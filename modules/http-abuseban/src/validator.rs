@@ -105,9 +105,8 @@ impl AbuseProtectionValidator {
             if let Some(entries) = block.directives.get(threshold_name) {
                 sub.insert(threshold_name.to_string());
                 for entry in entries {
-                    if let Some(ref children) = entry.children {
-                        Self::validate_threshold_block(children, threshold_name)?;
-                    }
+                    let children = Self::required_block(entry, threshold_name)?;
+                    Self::validate_threshold_block(children, threshold_name)?;
                 }
             }
         }
@@ -115,9 +114,8 @@ impl AbuseProtectionValidator {
         if let Some(entries) = block.directives.get("error_rate_threshold") {
             sub.insert("error_rate_threshold".to_string());
             for entry in entries {
-                if let Some(ref children) = entry.children {
-                    Self::validate_error_rate_threshold_block(children)?;
-                }
+                let children = Self::required_block(entry, "error_rate_threshold")?;
+                Self::validate_error_rate_threshold_block(children)?;
             }
         }
 
@@ -160,6 +158,19 @@ impl AbuseProtectionValidator {
             ctx.scope.clone()
         );
         Ok(())
+    }
+
+    /// A threshold without a block would count nothing.
+    fn required_block<'a>(
+        entry: &'a ServerConfigurationDirectiveEntry,
+        name: &str,
+    ) -> Result<&'a ServerConfigurationBlock, ConfigurationValidationError> {
+        entry.children.as_ref().ok_or_else(|| {
+            ConfigurationValidationError::from(format!(
+                "Invalid `{name}` - requires a block with `events` and `window`"
+            ))
+            .with_span(entry_span(entry))
+        })
     }
 
     fn validate_threshold_block(
@@ -300,5 +311,63 @@ impl AbuseProtectionValidator {
         })?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferron_core::config::validator::ConfigurationValidatorContext;
+
+    fn block(
+        name: &str,
+        args: Vec<ServerConfigurationValue>,
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationBlock {
+        let entry = ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        };
+        ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                std::iter::once((name.to_string(), vec![entry])).collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    fn validate(children: ServerConfigurationBlock) -> Result<(), String> {
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        AbuseProtectionValidator
+            .validate_block(&block("abuse_protection", vec![], Some(children)), &mut ctx)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_threshold_needs_a_block() {
+        for name in [
+            "rate_limit_threshold",
+            "brute_force_threshold",
+            "custom_threshold",
+            "error_rate_threshold",
+        ] {
+            let error = validate(block(name, vec![], None)).unwrap_err();
+            assert!(error.contains(&format!("`{name}`")), "{error}");
+        }
+        assert_eq!(
+            validate(block(
+                "error_rate_threshold",
+                vec![],
+                Some(ServerConfigurationBlock::default())
+            )),
+            Ok(())
+        );
     }
 }
