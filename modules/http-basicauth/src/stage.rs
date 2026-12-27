@@ -5,6 +5,7 @@
 //! requests when authentication fails.
 
 use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 
 use dashmap::DashMap;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
@@ -126,8 +127,14 @@ impl BasicAuthStage {
         HttpResponse::BuiltinError(status, Some(headers))
     }
 
-    fn make_lockout_response(ctx: &HttpContext, engine: &BruteForceEngine) -> HttpResponse {
-        let retry_after = ctx.remote_address.and_then(|a| engine.retry_after(a.ip()));
+    fn make_lockout_response(
+        ctx: &HttpContext,
+        engine: &BruteForceEngine,
+        now: Instant,
+    ) -> HttpResponse {
+        let retry_after = ctx
+            .remote_address
+            .and_then(|a| engine.retry_after(a.ip(), now));
         let mut header_map = HeaderMap::new();
         if let Some(duration) = retry_after {
             header_map.insert(
@@ -148,7 +155,7 @@ impl BasicAuthStage {
         username: &str,
         realm: &str,
     ) {
-        let locked = ip.is_some_and(|ip| engine.record_failure(ip));
+        let locked = ip.is_some_and(|ip| engine.record_failure(ip, Instant::now()));
         if let Some(ip) = ip {
             record_brute_force_abuse(
                 ctx,
@@ -245,8 +252,9 @@ impl Stage<HttpContext> for BasicAuthStage {
 
         // Only apply IP-based brute-force protection when a client IP is known
         // (e.g. not for Unix socket listeners, which have no remote address).
+        let now = Instant::now();
         if let Some(ip) = ip
-            && engine.is_locked(ip)
+            && engine.is_locked(ip, now)
         {
             ctx.events.emit(Event::Log(LogEvent {
                 level: LogLevel::Warn,
@@ -256,7 +264,7 @@ impl Stage<HttpContext> for BasicAuthStage {
                 attributes: vec![("client.address", LogAttributeValue::String(ip.to_string()))],
                 trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
             }));
-            ctx.res = Some(Self::make_lockout_response(ctx, &engine));
+            ctx.res = Some(Self::make_lockout_response(ctx, &engine, now));
             record_auth_result(ctx, AuthResult::Failure);
             return Ok(StageOutcome::Stop);
         }
@@ -265,7 +273,7 @@ impl Stage<HttpContext> for BasicAuthStage {
             let _fake_hash_matched = Self::verify_password("test", FAKE_HASH).await;
 
             if let Some(ip) = ip {
-                engine.record_failure(ip);
+                engine.record_failure(ip, Instant::now());
                 record_brute_force_abuse(
                     ctx,
                     ip,
