@@ -267,10 +267,17 @@ pub fn get_hostname_lock_key(port: u16, sni_hostname: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn test_config(domains: &[&str], cert_key: CertKeySpec) -> crate::config::AcmeConfig {
+    #[expect(
+        clippy::redundant_pub_crate,
+        reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+    )]
+    pub(crate) fn test_config(
+        domains: &[&str],
+        cert_key: CertKeySpec,
+    ) -> crate::config::AcmeConfig {
         let crypto_provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         crate::config::AcmeConfig {
             cert_key,

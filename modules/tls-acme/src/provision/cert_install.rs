@@ -70,16 +70,7 @@ pub(crate) async fn install_certified_key(
     if let Some((cert_path, key_path)) = &config.save_paths {
         tokio::fs::write(cert_path, &cache_data.certificate_chain_pem).await?;
 
-        let mut open_options = tokio::fs::OpenOptions::new();
-        open_options.write(true).create(true).truncate(true);
-
-        #[cfg(unix)]
-        open_options.mode(0o600);
-
-        let mut file = open_options.open(key_path).await?;
-        file.write_all(cache_data.private_key_pem.as_bytes())
-            .await?;
-        file.flush().await.unwrap_or_default();
+        save_private_key(key_path, &cache_data.private_key_pem).await?;
 
         if let Some(command) = &config.post_obtain_command {
             run_post_obtain_command(config, command, cert_path, key_path, &domains, event_sink)
@@ -88,6 +79,38 @@ pub(crate) async fn install_certified_key(
     }
 
     Ok(())
+}
+
+/// Writes a private key that users other than the owner and the group cannot
+/// access. The file is written in place, because it can be a symbolic link, and
+/// its owner and group can be set up for another program that reads the key.
+async fn save_private_key(key_path: &std::path::Path, key_pem: &str) -> std::io::Result<()> {
+    let mut open_options = tokio::fs::OpenOptions::new();
+    // Truncating only below keeps the old key if the permissions are refused.
+    open_options.write(true).create(true).truncate(false);
+
+    #[cfg(unix)]
+    open_options.mode(0o600);
+
+    let mut file = open_options.open(key_path).await?;
+    let metadata = file.metadata().await?;
+    if metadata.is_file() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let mode = metadata.permissions().mode();
+            if mode & 0o007 != 0 {
+                file.set_permissions(std::fs::Permissions::from_mode(mode & 0o770))
+                    .await?;
+            }
+        }
+        file.set_len(0).await?;
+    }
+    file.write_all(key_pem.as_bytes()).await?;
+    // `write_all` can return before the write reaches the file. Only the flush
+    // reports an error such as a full disk.
+    file.flush().await
 }
 
 /// Runs the configured post-obtain command after the certificate and key were
@@ -175,5 +198,86 @@ async fn run_post_obtain_command(
                 ferron_observability::LogAttributeValue::String(domains.to_string()),
             )],
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    use super::*;
+
+    // Requirement: other users cannot read a saved key, whatever permissions the
+    // file had. Access for a group and symbolic links keep working.
+    #[tokio::test]
+    async fn saved_keys_are_not_readable_by_others() {
+        let dir = tempfile::tempdir().unwrap();
+        for (before, after) in [
+            (None, 0o600),
+            (Some(0o644), 0o640),
+            (Some(0o666), 0o660),
+            (Some(0o640), 0o640),
+            (Some(0o600), 0o600),
+        ] {
+            let target = dir.path().join(format!("{before:?}.key"));
+            let link = dir.path().join(format!("{before:?}.link"));
+            if let Some(before) = before {
+                std::fs::write(&target, "a longer old key").unwrap();
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(before)).unwrap();
+            }
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+
+            save_private_key(&link, "new key").await.unwrap();
+
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "new key");
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, after);
+            assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        }
+    }
+
+    // Requirement: a key that could not be written is an error, and the
+    // post-obtain command does not run with it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_failed_key_write_skips_the_post_obtain_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("command-ran");
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .unwrap();
+        let cache_data = CertificateCacheData {
+            certificate_chain_pem: certificate.pem(),
+            private_key_pem: key.serialize_pem(),
+        };
+        let event_sink = Arc::new(ferron_observability::CompositeEventSink::new(vec![]));
+
+        for (key_path, saved) in [
+            (dir.path().join("saved.key"), true),
+            // Every write to this device fails with "no space left on device".
+            (Path::new("/dev/full").to_path_buf(), false),
+        ] {
+            let mut config = crate::cache::tests::test_config(
+                &["example.com"],
+                crate::config::CertKeySpec::Default,
+            );
+            config.save_paths = Some((dir.path().join("saved.crt"), key_path));
+            config.post_obtain_command = Some(format!("touch '{}'", marker.display()));
+
+            let result = install_certified_key(
+                &config,
+                vec![certificate.der().clone()],
+                PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
+                &cache_data,
+                &event_sink,
+            )
+            .await;
+
+            assert_eq!(result.is_ok(), saved);
+            assert_eq!(marker.exists(), saved);
+            let _already_missing = std::fs::remove_file(&marker);
+        }
     }
 }

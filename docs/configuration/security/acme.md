@@ -276,7 +276,9 @@ example.com {
 }
 ```
 
-With one path, the key path is the certificate path with a `.key` extension. After issuance, Ferron writes the private key with `0600` permissions on Unix.
+With one path, the key path is the certificate path with a `.key` extension. After issuance, Ferron creates the private key file with `0600` permissions on Unix. If the file already exists, Ferron keeps its owner, group, and group permissions, and removes any access for other users. To let another program read the key, create the file in advance with the group of that program and `0640` permissions.
+
+If Ferron cannot write a file or remove that access, it logs the error and does not run `post_obtain_command`.
 
 ## Verify certificates
 
@@ -291,7 +293,7 @@ openssl s_client -connect example.com -status -servername example.com </dev/null
 ## Security
 
 - Ferron never logs private keys or exposes them in error messages.
-- When Ferron saves keys to disk, it writes them with `0600` permissions on Unix.
+- When Ferron saves keys to disk, other users cannot read them on Unix. New key files get `0600` permissions.
 - In on-demand mode, always configure `on_demand_ask` in production. Without it, clients can request certificates for arbitrary hostnames.
 
 ## Observability
@@ -317,6 +319,7 @@ The ACME background task emits log events and metrics through the configured obs
 | `WARN`  | `Post-obtain command has malformed quoting for ...`                       | Post-obtain hook malformed command      |
 | `WARN`  | `Failed to save ACME account cache: <error>`                              | Account cache write failure             |
 | `WARN`  | `Failed to save ACME certificate cache: <error>`                          | Certificate cache write failure         |
+| `WARN`  | `Failed to install or save the cached ACME certificate for ...: <error>`  | Cached certificate or `save` failure    |
 | `WARN`  | `Broke a stale ACME provisioning lock for ...`                            | Stale lockfile cleared (holder crashed) |
 | `WARN`  | `Failed to acquire ACME provisioning lock for ..., proceeding without it` | Lock I/O failure, fail-open             |
 | `DEBUG` | `Skipping ACME provisioning for ...: a peer holds the provisioning lock`  | Contended cycle skipped (herd damping)  |
@@ -352,6 +355,7 @@ In OTLP `log_style modern`, the `summary` field acts as the log body and Ferron 
 | ACME post-obtain command empty      | WARN  | `ferron.acme.domains` (string)                                                                                                      |
 | ACME account cache save failed      | WARN  | `error.message` (string)                                                                                                            |
 | ACME certificate cache save failed  | WARN  | `error.message` (string)                                                                                                            |
+| ACME cached certificate not installed | WARN | `ferron.acme.domains` (string), `error.message` (string) |
 | ACME provisioning cycle started     | DEBUG | `ferron.acme.config_count` (int)                                                                                                    |
 | ACME account loaded from cache      | DEBUG | `ferron.acme.domains` (string), `ferron.acme.provider` (string)                                                                     |
 | ACME order created                  | DEBUG | `ferron.acme.domains` (string)                                                                                                      |

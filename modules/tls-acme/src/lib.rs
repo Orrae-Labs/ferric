@@ -718,17 +718,34 @@ async fn install_cached_certificates(
                 .collect::<Result<Vec<_>, _>>()
                 && let Ok(private_key) =
                     rustls_pki_types::PrivateKeyDer::from_pem_slice(data.private_key_pem.as_bytes())
-            {
-                // If installation fails, continue anyway.
-                // This is early and best-effort certificate installation from cache...
-                let _install_result = crate::provision::cert_install::install_certified_key(
+                && let Err(error) = crate::provision::cert_install::install_certified_key(
                     config,
                     certs,
                     private_key,
                     &data,
                     event_sink,
                 )
-                .await;
+                .await
+            {
+                // The provisioning cycle handles the certificate again, so
+                // the other certificates can go ahead.
+                let domains = config.domains.join(", ");
+                emit_log(
+                    event_sink,
+                    LogLevel::Warn,
+                    "ACME cached certificate not installed",
+                    &format!(
+                        "Failed to install or save the cached ACME certificate for {domains}: {error}"
+                    ),
+                    "ferron-tls-acme",
+                    vec![
+                        ("ferron.acme.domains", LogAttributeValue::String(domains)),
+                        (
+                            "error.message",
+                            LogAttributeValue::String(error.to_string()),
+                        ),
+                    ],
+                );
             }
         }
     }

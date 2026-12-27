@@ -203,6 +203,8 @@
 - **On-demand certificates on ports other than 443 are ordered once**: hostnames preloaded from the on-demand cache, and eager certificates, were recorded as port 443. On another port, the first request for a preloaded hostname ordered its certificate a second time. Each certificate now records its listener's port.
 - **Challenges are removed after a failed order**: HTTP-01 tokens, TLS-ALPN-01 certificates and DNS-01 TXT records were removed only when the order succeeded. They are now removed after a failed order too.
 - **Failed DNS-01 cleanup is logged**: the DNS-01 TXT record cleanup logged "completed" even when the DNS provider failed to delete the record. A failure is now logged at WARN with the error.
+- **Saved keys are never readable by all users**: `save` wrote the private key into an existing file without changing its permissions, so a file with `0644` permissions exposed the new key. Ferron now removes access for other users first. Group access, ownership and symbolic links stay as they are.
+- **`post_obtain_command` does not run after a failed save**: an error at the end of writing the key, such as a full disk, was ignored, and the command then ran with an incomplete key file. Ferron now logs the error and skips the command.
 
 #### Configuration migration
 
