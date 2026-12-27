@@ -209,8 +209,8 @@ struct RevalidatedTag {
 
 /// State captured during `run()` and used in `run_inverse()`.
 struct CapturedState {
-    pub(crate) accept_encoding: Option<String>,
-    pub(crate) user_agent: Option<String>,
+    accept_encoding: Option<String>,
+    user_agent: Option<String>,
     /// The tags `run()` mapped back in `If-None-Match`, so a 304 can carry
     /// the compressed tag again.
     revalidated: Vec<RevalidatedTag>,
