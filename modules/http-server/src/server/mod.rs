@@ -148,20 +148,22 @@ impl TcpPort {
 #[derive(Clone, Copy)]
 enum Listener {
     Tcp(TcpPort),
+    /// All Unix sockets. They have no HTTPS counterpart to redirect to, and
+    /// only `tls` directives of host blocks enable TLS on them.
     #[cfg(unix)]
-    Unix {
-        https_port: Option<u16>,
-        /// The port given to TLS providers, as the socket itself has none.
-        tls_port: u16,
-    },
+    Unix,
 }
+
+/// The port given to TLS providers for Unix sockets, which have none.
+#[cfg(unix)]
+const UNIX_TLS_PORT: u16 = 443;
 
 impl Listener {
     const fn https_port(self) -> Option<u16> {
         match self {
             Self::Tcp(port) => port.https_port(),
             #[cfg(unix)]
-            Self::Unix { https_port, .. } => https_port,
+            Self::Unix => None,
         }
     }
 
@@ -169,7 +171,7 @@ impl Listener {
         match self {
             Self::Tcp(port) => port.number(),
             #[cfg(unix)]
-            Self::Unix { tls_port, .. } => tls_port,
+            Self::Unix => UNIX_TLS_PORT,
         }
     }
 
@@ -186,7 +188,7 @@ impl Listener {
             }),
             Self::Tcp(_) => self,
             #[cfg(unix)]
-            Self::Unix { .. } => self,
+            Self::Unix => self,
         }
     }
 
@@ -195,7 +197,7 @@ impl Listener {
             Self::Tcp(TcpPort::Explicit { .. }) => true,
             Self::Tcp(TcpPort::Default { .. }) => false,
             #[cfg(unix)]
-            Self::Unix { .. } => false,
+            Self::Unix => false,
         }
     }
 
@@ -206,7 +208,7 @@ impl Listener {
             Self::Tcp(TcpPort::Explicit { .. }) => true,
             Self::Tcp(TcpPort::Default { port, https_port }) => https_port == Some(port),
             #[cfg(unix)]
-            Self::Unix { .. } => true,
+            Self::Unix => true,
         }
     }
 
@@ -216,7 +218,7 @@ impl Listener {
             Self::Tcp(TcpPort::Explicit { .. }) => false,
             Self::Tcp(TcpPort::Default { port, https_port }) => https_port == Some(port),
             #[cfg(unix)]
-            Self::Unix { https_port, .. } => https_port.is_some(),
+            Self::Unix => false,
         }
     }
 }
@@ -1435,18 +1437,11 @@ impl UnixHttpModule {
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: &[HostBlock],
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        // FIXME: `reload` uses the default HTTPS port and TLS port 0 instead,
-        // so a host without a `tls` directive gets implicit TLS only after a
-        // reload, and TLS providers see the port change.
-        let listener = Listener::Unix {
-            https_port: None,
-            tls_port: 443,
-        };
         let cfg = BasicHttpModule::build_server_config(
             registry,
             all_hosts,
             global_config,
-            listener,
+            Listener::Unix,
             &[],
         )?;
         Ok(Self {
@@ -1470,27 +1465,11 @@ impl UnixHttpModule {
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: &[HostBlock],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let https_port = global_config
-            .directives
-            .get("default_https_port")
-            .and_then(|e| e.first())
-            .and_then(|v| v.args.first())
-            .map_or(Some(443), |v| {
-                v.as_boolean().map_or_else(
-                    || v.as_number().and_then(|n| u16::try_from(n).ok()),
-                    |enabled| enabled.then_some(443),
-                )
-            });
-        // FIXME: port 0 is not a TLS port, and `new` uses 443.
-        let listener = Listener::Unix {
-            https_port,
-            tls_port: 0,
-        };
         let new_cfg = BasicHttpModule::build_server_config(
             registry,
             all_hosts,
             global_config,
-            listener,
+            Listener::Unix,
             &[],
         )?;
         let replaced_config = self.config.swap(Arc::new(new_cfg));
@@ -1849,6 +1828,31 @@ explicit.example:80 {
             assert_eq!(found.flatten(), Some(https_port), "{hostname}");
         }
         assert!(config.listener_security.tls_resolver().is_none());
+    }
+
+    // Requirement: a reload with the same configuration changes nothing. A
+    // redirect to HTTPS would send a proxy in front of the socket in circles.
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_socket_has_no_https_port_before_and_after_a_reload() {
+        let registry = ferron_core::registry::RegistryBuilder::new().build();
+        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
+        let configuration = crate::config::testing::parse("example.test {\n root /x\n}");
+        let hosts = crate::config::testing::http_hosts(&configuration);
+        let module = UnixHttpModule::new(&registry, &configuration.global_config, &hosts).unwrap();
+        for reload in [false, true] {
+            if reload {
+                module
+                    .reload(&registry, &configuration.global_config, &hosts)
+                    .unwrap();
+            }
+            let https_port = module
+                .config
+                .load()
+                .https_ports
+                .lookup(None, Some("example.test"));
+            assert_eq!(https_port, Some(None), "after a reload: {reload}");
+        }
     }
 
     // Requirement: a request may not use a host whose client authentication

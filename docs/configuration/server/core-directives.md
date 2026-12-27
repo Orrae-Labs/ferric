@@ -177,6 +177,8 @@ Default: none.
 > [!note]
 > With at least one `unix` directive, Ferron disables all TCP and QUIC (HTTP/3) listeners and serves HTTP only over Unix sockets. Host blocks then use the Unix sockets regardless of their port assignments, except for IP blocks because Unix sockets have no IP address. The `Host` header and TLS SNI still select the virtual host.
 >
+> Ferron doesn't redirect requests on a Unix socket to HTTPS, and doesn't turn on automatic TLS for it. Only a host block with its own `tls` directive makes the sockets use TLS.
+>
 > To serve TCP and Unix at the same time, do not use `unix`. Run a separate TCP terminator or reverse proxy in front of the Unix socket instead.
 
 > [!important]
