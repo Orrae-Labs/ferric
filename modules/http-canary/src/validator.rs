@@ -6,7 +6,6 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use crate::config::{SameSiteMode, UnknownSameSite};
 use crate::keyword::{AffinityKeyword, CanaryDirective, CookieDirective};
 
-/// Validator for `canary` configuration.
 #[derive(Default)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -31,7 +30,6 @@ impl ConfigurationValidator for CanaryValidator {
     }
 }
 
-/// Whether the block declares a `cookie`-based affinity.
 #[inline]
 fn has_cookie_affinity(block: &ServerConfigurationBlock) -> bool {
     block
@@ -44,7 +42,6 @@ fn has_cookie_affinity(block: &ServerConfigurationBlock) -> bool {
         == Some(AffinityKeyword::Cookie)
 }
 
-/// Error for an unknown sub-directive inside a `canary { ... }` block.
 fn unknown_canary_directive(
     key: &str,
     entries: &[ferron_core::config::ServerConfigurationDirectiveEntry],
@@ -56,7 +53,6 @@ fn unknown_canary_directive(
     .with_span(entries.first().and_then(entry_span))
 }
 
-/// Error for an unknown sub-directive inside a `cookie { ... }` block.
 fn unknown_cookie_directive(
     key: &str,
     entries: &[ferron_core::config::ServerConfigurationDirectiveEntry],
@@ -294,7 +290,6 @@ impl CanaryValidator {
         Ok(())
     }
 
-    /// Validate a `variant` entry and return its name on success.
     fn validate_variant_entry(
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<&str, ConfigurationValidationError> {

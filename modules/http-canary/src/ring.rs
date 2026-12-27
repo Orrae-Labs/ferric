@@ -90,7 +90,6 @@ impl VariantRing {
         h.write(key);
         let hash = h.finish();
 
-        // O(log N) jump to the first node >= target, wrapping around.
         let start_idx = self.nodes.partition_point(|(h, _)| *h < hash);
         self.nodes
             .get(start_idx)

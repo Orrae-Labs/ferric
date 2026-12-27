@@ -7,7 +7,6 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirective
 
 use crate::keyword::{AffinityKeyword, CanaryDirective, CookieDirective};
 
-/// `SameSite` attribute mode for the canary affinity cookie.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -21,7 +20,6 @@ pub(crate) enum SameSiteMode {
 }
 
 impl SameSiteMode {
-    /// Return the string representation for the `Set-Cookie` header.
     #[inline]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -73,15 +71,10 @@ impl std::str::FromStr for SameSiteMode {
 )]
 pub(crate) struct CookieConfig {
     pub ttl: Duration,
-    /// Cookie path.
     pub path: String,
-    /// Optional cookie domain.
     pub domain: Option<String>,
-    /// Whether to set the `Secure` flag.
     pub secure: bool,
-    /// Whether to set the `HttpOnly` flag.
     pub httponly: bool,
-    /// `SameSite` attribute.
     pub samesite: SameSiteMode,
 }
 
@@ -99,7 +92,6 @@ impl Default for CookieConfig {
     }
 }
 
-/// Affinity source for canary variant selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -121,7 +113,6 @@ pub(crate) enum CanaryAffinity {
     Hash(String),
 }
 
-/// A canary variant with its configured weight.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -132,18 +123,14 @@ pub(crate) struct CanaryVariant {
     pub weight: u32,
 }
 
-/// Parsed `canary` directive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct CanaryConfig {
-    /// The canary name (e.g. `ab_test`).
     pub name: String,
-    /// Where the sticky key comes from.
     pub affinity: CanaryAffinity,
-    /// Configured variants; the ring maps every key to one of them.
     pub variants: Vec<CanaryVariant>,
 }
 

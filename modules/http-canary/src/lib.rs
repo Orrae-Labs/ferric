@@ -44,13 +44,10 @@ use crate::keyword::{AffinityKeyword, CanaryDirective, CookieDirective};
 use crate::ring::VariantRing;
 use crate::validator::CanaryValidator;
 
-/// Variable holding the selected variant name.
 const CANARY_VARIANT_VAR: &str = "canary.variant";
 
-/// Variable holding the selected variant's configured weight.
 const CANARY_WEIGHT_VAR: &str = "canary.weight";
 
-/// Variable holding the sticky key value used for assignment.
 const CANARY_KEY_VAR: &str = "canary.key";
 
 /// Pending `Set-Cookie` to apply to the response in the inverse phase.
@@ -67,7 +64,6 @@ impl TypeMapKey for PendingCanaryCookie {
     type Value = Self;
 }
 
-/// Sticky key for a request, by the source it came from.
 enum AffinityKey {
     Ip(String),
     Cookie(String),
@@ -121,7 +117,6 @@ impl CanaryState {
     }
 }
 
-/// Module loader for the HTTP canary module.
 #[derive(Default)]
 pub struct HttpCanaryModuleLoader {
     state: Option<Arc<CanaryState>>,
@@ -213,7 +208,6 @@ impl ModuleLoader for HttpCanaryModuleLoader {
     }
 }
 
-/// Pipeline stage that assigns each request to a canary variant.
 struct CanaryStage {
     state: Arc<CanaryState>,
 }
@@ -392,8 +386,6 @@ impl CanaryState {
     }
 }
 
-/// Resolve the sticky key for the configured affinity source.
-///
 /// When the source is missing (no cookie, no header, unresolvable variable),
 /// the client IP is hashed instead, so every client still receives a stable
 /// variant. With `set_cookie` enabled and a missing cookie, a random key is
@@ -446,7 +438,6 @@ fn random_key() -> String {
     )
 }
 
-/// Registers the directives inside a `cookie { ... }` block of `canary`.
 fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
     use ferron_core::directives::{Directive, DirectiveSubblock};
     registry
