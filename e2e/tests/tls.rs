@@ -525,6 +525,99 @@ mtls.test:443 {
     container.stop().await.unwrap();
 }
 
+// A `client_auth` host without a port gets both default listeners. Without TLS
+// it cannot check a certificate, so it must not answer with its content, and a
+// client must not get it by claiming that a proxy handled TLS.
+#[tokio::test]
+async fn test_client_auth_host_is_not_served_over_http() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let mut config_file = common::create_temp_file();
+    let mut cert_file = common::create_temp_file();
+    let mut key_file = common::create_temp_file();
+
+    let names = ["mtls.test", "noredirect.test"];
+    let cert = rcgen::generate_simple_self_signed(names.map(String::from)).unwrap();
+    cert_file
+        .as_file_mut()
+        .write_all(cert.cert.pem().as_bytes())
+        .unwrap();
+    key_file
+        .as_file_mut()
+        .write_all(cert.signing_key.serialize_pem().as_bytes())
+        .unwrap();
+
+    config_file
+        .as_file_mut()
+        .write_all(
+            r#"
+*:80 {
+  root "/var/www/ferron"
+}
+
+mtls.test {
+  tls {
+    provider manual
+    cert "/etc/cert.pem"
+    key "/etc/key.pem"
+    client_auth
+    client_auth_ca "/etc/cert.pem"
+  }
+  root "/var/www/ferron"
+}
+
+noredirect.test {
+  tls {
+    provider manual
+    cert "/etc/cert.pem"
+    key "/etc/key.pem"
+    client_auth
+    client_auth_ca "/etc/cert.pem"
+  }
+  https_redirect false
+  root "/var/www/ferron"
+}
+"#
+            .as_bytes(),
+        )
+        .unwrap();
+
+    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+        .await
+        .unwrap();
+    let port = container
+        .get_host_port_ipv4(ContainerPort::Tcp(80))
+        .await
+        .unwrap();
+    let client = reqwest::ClientBuilder::new()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    for (host, forwarded_proto, status) in [
+        ("other.test", "https", 200),
+        ("mtls.test", "http", 308),
+        ("mtls.test", "https", 421),
+        ("noredirect.test", "http", 421),
+        ("noredirect.test", "https", 421),
+    ] {
+        let response = client
+            .get(format!("http://localhost:{port}/"))
+            .header("Host", host)
+            .header("X-Forwarded-Proto", forwarded_proto)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status().as_u16(),
+            status,
+            "{host}, X-Forwarded-Proto {forwarded_proto}"
+        );
+    }
+
+    container.stop().await.unwrap();
+}
+
 async fn create_ferron_container_with_ticket_keys(
     config_file: &Path,
     cert_file: &Path,

@@ -78,6 +78,8 @@ example.com {
 >
 > An explicit port such as `example.com:8080` has no separate HTTPS listener, so no redirect happens. This applies to that host only: with `example.com` and `other.example:80`, Ferron still redirects `example.com`. A host with both a block without a port and one with `:80` is redirected, unless the `:80` block has a `tls` directive.
 >
+> A host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls) is never served over plain HTTP. When it isn't redirected, for example because of `https_redirect false`, Ferron answers `421 Misdirected Request`.
+>
 > The redirect target is `default_https_port` (default: `443`). Ferron omits port `443` from the URL.
 
 ## Client IP from forwarded headers

@@ -6,15 +6,16 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
-use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpResponse};
+use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse};
 use ferron_observability::CompositeEventSink;
 use http::Response;
 use http_body_util::{BodyExt, Empty, Full};
 use parking_lot::Mutex;
 
-use super::{ConnectionSecurity, RequestHandlerInput, request_handler};
+use super::{ConnectionSecurity, HostAccess, RequestHandlerInput, request_handler};
 use crate::config::testing::{http_hosts, parse};
 use crate::config::{HttpTraceSettings, ThreeStageResolver, prepare_host_config};
+use crate::stages::HttpsRedirectStage;
 
 /// Records the request path that every pipeline run sees, as a backend would
 /// receive it.
@@ -132,19 +133,24 @@ impl TestServer {
         reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
     )]
     async fn get(&self, path: &str) -> (u16, Vec<String>) {
-        self.request(path, false).await
+        let request = http::Request::get(path)
+            .header(http::header::HOST, "localhost")
+            .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+            .unwrap();
+        self.request(request, HostAccess::Allowed, None).await
     }
 
     #[expect(
         clippy::future_not_send,
         reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
     )]
-    async fn request(&self, path: &str, misdirected: bool) -> (u16, Vec<String>) {
+    async fn request(
+        &self,
+        request: HttpRequest,
+        host_access: HostAccess<'_>,
+        https_port: Option<u16>,
+    ) -> (u16, Vec<String>) {
         self.seen_paths.lock().clear();
-        let request = http::Request::get(path)
-            .header(http::header::HOST, "localhost")
-            .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
-            .unwrap();
         let response = request_handler(
             request,
             RequestHandlerInput {
@@ -157,9 +163,9 @@ impl TestServer {
                 unix_socket_path: None,
                 hostname: Some("localhost".to_string()),
                 security: &ConnectionSecurity::Cleartext,
-                misdirected,
+                host_access,
                 http3_alt_svc: false,
-                https_port: None,
+                https_port,
                 events: CompositeEventSink::new(Vec::new()),
                 timeout_duration: None,
                 host_control_plane_metadata: None,
@@ -446,8 +452,71 @@ async fn misdirected_requests_reach_no_stage() {
     let (_dir, root) = web_root(&["s.txt"]);
     let server = TestServer::new(&format!("*:80 {{\n root {root}\n}}"));
 
-    assert_eq!(server.request("/s.txt", false).await.0, 200);
+    assert_eq!(server.get("/s.txt").await.0, 200);
     for path in ["/s.txt", "/nope", "/..%2f"] {
-        assert_eq!(server.request(path, true).await, (421, vec![]), "{path}");
+        let request = http::Request::get(path)
+            .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+            .unwrap();
+        assert_eq!(
+            server.request(request, HostAccess::Misdirected, None).await,
+            (421, vec![]),
+            "{path}"
+        );
+    }
+}
+
+// Requirement: without TLS, a host that authenticates its clients in the TLS
+// handshake answers with the redirect or not at all, whatever the request and
+// the configuration say about HTTPS.
+#[tokio::test(flavor = "current_thread")]
+async fn hosts_with_client_auth_are_not_served_without_tls() {
+    let (_dir, root) = web_root(&["s.txt"]);
+    let redirecting = TestServer::new(&format!("*:80 {{\n root {root}\n}}"));
+    let not_redirecting =
+        TestServer::new(&format!("*:80 {{\n root {root}\n https_redirect false\n}}"));
+    let cleartext_pipeline = Pipeline::new().add_stage(Arc::new(HttpsRedirectStage));
+
+    let cases = [
+        ("GET", "/s.txt", None, Some(443), 308, 421),
+        ("GET", "/nope", None, Some(443), 308, 421),
+        ("GET", "/s.txt", Some("https"), Some(443), 421, 421),
+        ("GET", "/s.txt", Some("HTTPS"), Some(443), 421, 421),
+        ("GET", "/s.txt", Some("http"), Some(443), 308, 421),
+        ("GET", "/s.txt", None, None, 421, 421),
+        ("GET", "/s.txt", None, Some(80), 421, 421),
+        ("OPTIONS", "*", Some("https"), Some(443), 421, 421),
+        (
+            "CONNECT",
+            "localhost:80",
+            Some("https"),
+            Some(443),
+            421,
+            421,
+        ),
+    ];
+    for (method, target, forwarded_proto, https_port, redirecting_status, status) in cases {
+        for (server, expected) in [
+            (&redirecting, redirecting_status),
+            (&not_redirecting, status),
+        ] {
+            let mut request = http::Request::builder()
+                .method(method)
+                .uri(target)
+                .header(http::header::HOST, "localhost");
+            if let Some(proto) = forwarded_proto {
+                request = request.header("x-forwarded-proto", proto);
+            }
+            let request = request
+                .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+                .unwrap();
+            let host_access = HostAccess::RequiresTls {
+                cleartext_pipeline: &cleartext_pipeline,
+            };
+            assert_eq!(
+                server.request(request, host_access, https_port).await,
+                (expected, vec![]),
+                "{method} {target}, X-Forwarded-Proto {forwarded_proto:?}, port {https_port:?}"
+            );
+        }
     }
 }

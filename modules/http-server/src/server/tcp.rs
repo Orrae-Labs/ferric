@@ -77,7 +77,7 @@ impl TcpListenerHandle {
                 options.multipath,
             )?;
 
-            if config.load().tls_resolver.is_some() {
+            if config.load().listener_security.tls_resolver().is_some() {
                 log_info!("HTTPS server listening on {}", address);
             } else {
                 log_info!("HTTP server listening on {}", address);
@@ -385,7 +385,12 @@ pub(super) async fn serve_tcp_connection(
         setup,
         http3_alt_svc,
     };
-    if accepted.server_config.tls_resolver.is_some() {
+    if accepted
+        .server_config
+        .listener_security
+        .tls_resolver()
+        .is_some()
+    {
         serve_tls(socket, accepted).await;
     } else {
         serve_cleartext(socket, accepted).await;
@@ -511,7 +516,12 @@ async fn serve_cleartext(socket: zincio::net::PollTcpStream, accepted: AcceptedT
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
-    let Some(tls_resolver) = accepted.server_config.tls_resolver.clone() else {
+    let Some(tls_resolver) = accepted
+        .server_config
+        .listener_security
+        .tls_resolver()
+        .cloned()
+    else {
         return;
     };
     let start_handshake = match accepted

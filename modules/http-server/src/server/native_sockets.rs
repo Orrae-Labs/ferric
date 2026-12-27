@@ -399,7 +399,7 @@ impl HttpConnection {
             unix_socket_path,
             hinted_hostname,
             security,
-            tls_resolver: server_config.tls_resolver.clone(),
+            listener_security: server_config.listener_security.clone(),
             client_auth,
             https_ports: Arc::clone(&server_config.https_ports),
             http3_alt_svc,

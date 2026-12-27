@@ -334,6 +334,28 @@ impl ConnectionSecurity {
     }
 }
 
+/// Whether the host of a request may be served over its connection.
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
+pub enum HostAccess<'a> {
+    Allowed,
+    /// The host requires other client authentication than the TLS handshake of
+    /// the connection did.
+    Misdirected,
+    /// The host authenticates its clients in the TLS handshake, but the
+    /// connection has no TLS.
+    RequiresTls {
+        /// The only stages that may answer the request.
+        cleartext_pipeline: &'a Pipeline<HttpContext>,
+    },
+}
+
 /// What [`request_handler`] needs to know besides the request itself.
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -352,9 +374,7 @@ pub struct RequestHandlerInput<'a> {
     pub unix_socket_path: Option<PathBuf>,
     pub hostname: Option<String>,
     pub security: &'a ConnectionSecurity,
-    /// Whether the host requires other client authentication than the TLS
-    /// handshake of the connection did.
-    pub misdirected: bool,
+    pub host_access: HostAccess<'a>,
     /// Whether responses on encrypted connections advertise HTTP/3.
     pub http3_alt_svc: bool,
     pub https_port: Option<u16>,
@@ -920,9 +940,11 @@ fn options_star_response(
 async fn request_handler_inner(mut request: HttpRequest, scope: &RequestScope<'_>) -> InnerOutcome {
     // Checked for every request, as HTTP/2 and keep-alive connections carry
     // requests for several hosts.
-    if scope.input.misdirected {
-        return scope.reject_before_routing(421).await;
-    }
+    let cleartext_pipeline = match scope.input.host_access {
+        HostAccess::Allowed => None,
+        HostAccess::Misdirected => return scope.reject_before_routing(421).await,
+        HostAccess::RequiresTls { cleartext_pipeline } => Some(cleartext_pipeline),
+    };
 
     let routing_path = match prepare_routing_path(&mut request, scope).await {
         Ok(routing_path) => routing_path,
@@ -953,6 +975,10 @@ async fn request_handler_inner(mut request: HttpRequest, scope: &RequestScope<'_
     let resolved_control_plane_metadata =
         ferron_observability::control_plane::ControlPlaneConfig::from_layered(&ctx.configuration)
             .map(|cp| cp.metadata);
+
+    if let Some(cleartext_pipeline) = cleartext_pipeline {
+        return answer_without_tls(ctx, scope, cleartext_pipeline, route).await;
+    }
 
     if is_options_star {
         return InnerOutcome {
@@ -996,6 +1022,41 @@ async fn request_handler_inner(mut request: HttpRequest, scope: &RequestScope<'_
         response,
         hide_server,
         report,
+    }
+}
+
+/// Answers a cleartext request to a host that authenticates its clients in the
+/// TLS handshake: with what `cleartext_pipeline` answers, else with 421.
+/// Nothing else of the host is reachable, whatever its other stages would do
+/// before the redirect to HTTPS.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn answer_without_tls(
+    mut ctx: HttpContext,
+    scope: &RequestScope<'_>,
+    cleartext_pipeline: &Pipeline<HttpContext>,
+    route: Option<String>,
+) -> InnerOutcome {
+    if let Err(error) = cleartext_pipeline.execute(&mut ctx).await {
+        scope.log_error(
+            format!("Pipeline execution error: {error}"),
+            "pipeline_error",
+            Some(error.to_string()),
+        );
+    }
+    let Some(HttpResponse::Custom(response)) = ctx.res else {
+        return scope.reject_before_routing(421).await;
+    };
+    InnerOutcome {
+        response: Ok(response),
+        hide_server: ctx.hide_server,
+        report: RequestReport {
+            final_remote_address: ctx.remote_address,
+            route,
+            ..RequestReport::default()
+        },
     }
 }
 

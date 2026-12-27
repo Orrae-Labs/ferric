@@ -62,7 +62,7 @@ impl UnixListenerHandle {
     ) -> Result<Self, io::Error> {
         let std_listener = build_unix_listener(options)?;
 
-        if config.load().tls_resolver.is_some() {
+        if config.load().listener_security.tls_resolver().is_some() {
             log_info!("HTTPS server listening on unix:{}", options.path.display());
         } else {
             log_info!("HTTP server listening on unix:{}", options.path.display());
@@ -271,7 +271,12 @@ pub(super) async fn serve_unix_connection(
             Some(TraceSampler::new(&accepted.server_config.trace_sampling)),
         ),
     );
-    if accepted.server_config.tls_resolver.is_some() {
+    if accepted
+        .server_config
+        .listener_security
+        .tls_resolver()
+        .is_some()
+    {
         serve_tls(socket, accepted, ip_observability).await;
     } else {
         serve_cleartext(socket, accepted, ip_observability).await;
@@ -343,7 +348,12 @@ async fn serve_tls(
     accepted: AcceptedUnix,
     ip_observability: CompositeEventSink,
 ) {
-    let Some(tls_resolver) = accepted.server_config.tls_resolver.clone() else {
+    let Some(tls_resolver) = accepted
+        .server_config
+        .listener_security
+        .tls_resolver()
+        .cloned()
+    else {
         return;
     };
     let start_handshake = match accepted

@@ -379,13 +379,25 @@ impl<C> StageRegistry<C> {
     where
         C: 'static,
     {
+        self.build_matching(|stage| stage.is_applicable(config))
+    }
+
+    /// Build a pipeline with only the stages that `include` accepts, ordered
+    /// like in [`build_all`](Self::build_all).
+    pub fn build_matching(
+        &self,
+        include: impl Fn(&dyn crate::pipeline::Stage<C>) -> bool,
+    ) -> crate::pipeline::Pipeline<C>
+    where
+        C: 'static,
+    {
         let factories = self.get_ordered_factories();
 
         let mut pipeline = crate::pipeline::Pipeline::new();
 
         for factory in factories {
             let stage = factory();
-            if stage.is_applicable(config) {
+            if include(stage.as_ref()) {
                 pipeline = pipeline.add_stage(stage);
             }
         }

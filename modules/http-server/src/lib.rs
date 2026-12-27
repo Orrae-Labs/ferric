@@ -22,7 +22,9 @@ mod validator;
 pub mod fuzz {
     pub use crate::config::resolver::ThreeStageResolver;
     pub use crate::config::trace::HttpTraceSettings;
-    pub use crate::handler::{ConnectionSecurity, RequestHandlerInput, request_handler};
+    pub use crate::handler::{
+        ConnectionSecurity, HostAccess, RequestHandlerInput, request_handler,
+    };
     pub use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
     pub use crate::util::canonicalize_url::canonicalize_path;
 }

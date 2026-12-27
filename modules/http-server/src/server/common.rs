@@ -19,7 +19,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
-use crate::handler::{ConnectionSecurity, RequestHandlerInput, request_handler};
+use crate::handler::{ConnectionSecurity, HostAccess, RequestHandlerInput, request_handler};
 pub(super) use crate::server::HttpServerConfig;
 use crate::server::tls_resolve::{ClientAuthPolicy, RadixTree, TlsResolverRadixTree};
 
@@ -55,9 +55,8 @@ pub(super) struct RequestHandlerState {
     /// Pre-normalized hostname from TLS SNI (available for per-request Host header overrides).
     pub hinted_hostname: Option<String>,
     pub security: ConnectionSecurity,
-    /// For the client authentication policy of each request's host. `None`
-    /// when the listener does not serve TLS.
-    pub tls_resolver: Option<Arc<TlsResolverRadixTree>>,
+    /// For the client authentication policy of each request's host.
+    pub listener_security: ListenerSecurity,
     /// What the connection's TLS handshake checked about the client.
     pub client_auth: Arc<ClientAuthPolicy>,
     pub http3_alt_svc: bool,
@@ -71,6 +70,40 @@ pub(super) struct RequestHandlerState {
 }
 
 pub(super) type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
+
+/// How a listener protects its connections, with the client authentication
+/// policy of each host.
+#[derive(Clone)]
+pub(super) enum ListenerSecurity {
+    Tls(Arc<TlsResolverRadixTree>),
+    Cleartext(Arc<CleartextHosts>),
+}
+
+impl ListenerSecurity {
+    /// The TLS settings by host, when the listener serves TLS.
+    pub(super) const fn tls_resolver(&self) -> Option<&Arc<TlsResolverRadixTree>> {
+        match self {
+            Self::Tls(tls_resolver) => Some(tls_resolver),
+            Self::Cleartext(_) => None,
+        }
+    }
+
+    fn client_auth(&self, ip: Option<IpAddr>, hostname: Option<&str>) -> Arc<ClientAuthPolicy> {
+        match self {
+            Self::Tls(tls_resolver) => tls_resolver.client_auth(ip, hostname),
+            Self::Cleartext(hosts) => hosts.client_auth.lookup(ip, hostname).unwrap_or_default(),
+        }
+    }
+}
+
+/// What a listener without TLS needs for hosts that authenticate their clients
+/// in the TLS handshake, which it must not serve.
+pub(super) struct CleartextHosts {
+    pub client_auth: RadixTree<Arc<ClientAuthPolicy>>,
+    /// The stages that may answer for such a host: the redirect to HTTPS and
+    /// what has to work before the host has a certificate.
+    pub pipeline: Pipeline<HttpContext>,
+}
 
 type ObservabilityProviderEntry = (
     Arc<dyn Provider<ObservabilityContext>>,
@@ -451,19 +484,24 @@ pub(super) fn build_request_handler(
             } else {
                 request_observability.with_trace_sampler(Some(sampler))
             };
-            let host_client_auth = state.tls_resolver.as_ref().map(|tls_resolver| {
-                tls_resolver.client_auth(
-                    state.local_address.map(|addr| addr.ip()),
-                    hostname.as_deref(),
-                )
-            });
-            let misdirected = host_client_auth
-                .as_ref()
-                .is_some_and(|policy| *policy != state.client_auth);
+            let host_client_auth = state.listener_security.client_auth(
+                state.local_address.map(|addr| addr.ip()),
+                hostname.as_deref(),
+            );
+            let host_access = if host_client_auth == state.client_auth {
+                HostAccess::Allowed
+            } else {
+                match &state.listener_security {
+                    ListenerSecurity::Tls(_) => HostAccess::Misdirected,
+                    ListenerSecurity::Cleartext(hosts) => HostAccess::RequiresTls {
+                        cleartext_pipeline: &hosts.pipeline,
+                    },
+                }
+            };
             // An HTTP/3 handshake never asks for a client certificate, so
             // hosts that need one do not send clients there.
-            let http3_alt_svc = state.http3_alt_svc
-                && host_client_auth.is_none_or(|policy| *policy == ClientAuthPolicy::Disabled);
+            let http3_alt_svc =
+                state.http3_alt_svc && *host_client_auth == ClientAuthPolicy::Disabled;
             let https_port = state
                 .https_ports
                 .lookup(
@@ -485,7 +523,7 @@ pub(super) fn build_request_handler(
                     unix_socket_path: state.unix_socket_path.clone(),
                     hostname,
                     security: &state.security,
-                    misdirected,
+                    host_access,
                     http3_alt_svc,
                     https_port,
                     events: request_observability,
