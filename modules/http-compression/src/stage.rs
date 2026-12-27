@@ -375,7 +375,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 
         // Take the response out temporarily; anything but a custom response is left alone.
         let response = match ctx.res.take() {
-            Some(HttpResponse::Custom(resp)) => resp,
+            Some(HttpResponse::Custom(response)) => response,
             other => {
                 ctx.res = other;
                 return Ok(());
@@ -797,17 +797,17 @@ fn determine_compression(accept_encoding: Option<&str>) -> Compression {
     };
 
     if accept_encoding == "*" {
-        for penc in PREFERRED_CONTENT_ENCODING {
-            if let Some(compression) = Compression::from_header_value(penc) {
+        for preferred_coding in PREFERRED_CONTENT_ENCODING {
+            if let Some(compression) = Compression::from_header_value(preferred_coding) {
                 return compression;
             }
         }
     }
 
-    for enc in parse_q_value_header_grouped(accept_encoding) {
-        for penc in PREFERRED_CONTENT_ENCODING {
-            if enc.contains(*penc)
-                && let Some(compression) = Compression::from_header_value(penc)
+    for equal_weight_codings in parse_q_value_header_grouped(accept_encoding) {
+        for preferred_coding in PREFERRED_CONTENT_ENCODING {
+            if equal_weight_codings.contains(*preferred_coding)
+                && let Some(compression) = Compression::from_header_value(preferred_coding)
             {
                 return compression;
             }
