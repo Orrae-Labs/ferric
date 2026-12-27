@@ -131,6 +131,7 @@
 - **The origin gets the `Host` that was checked**: for `GET http://allowed.example/` with `Host: denied.example`, Ferron checked `allowed.example` but sent the client's `Host`, so a client could reach another virtual host on the same address, one that `allow_domains` doesn't list. `Host` is now always taken from the request URI. Headers named in a `Connection` header, as well as `Proxy-Connection` and `Upgrade`, are no longer forwarded.
 - **Proxy credentials no longer reach the origin**: with `basic_auth` on a forward proxy, the client's `Authorization` header, which holds the username and password for the proxy, was sent on to the origin of every plain HTTP request. Ferron now removes it. Consider changing passwords that were used through such a proxy.
 - **`deny_ips "::/0"` denies IPv6 only**: Ferron also compared the IPv4-mapped form of an IPv4 address with every IPv6 range, so `::/0` or `::/64` denied all IPv4 destinations. Only a range inside `::ffff:0:0/96` now applies to IPv4 addresses. To deny all IPv4 destinations, add `0.0.0.0/0`.
+- **More ranges are denied by default**: without `deny_ips`, the forward proxy now also denies the Azure platform address `168.63.129.16`, `192.88.99.0/24`, `2001::/23` (including Teredo), `3fff::/20` and `5f00::/16`. The deny list, built-in or your own, also applies to the IPv4 address in `::a.b.c.d` and `::ffff:0:a.b.c.d`, so `::10.0.0.1` is denied as `10.0.0.1`.
 
 #### Forwarded authentication
 

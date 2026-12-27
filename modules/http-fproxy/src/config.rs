@@ -9,7 +9,7 @@ use ipnet::IpNet;
 
 /// Default denied IP ranges: addresses that are not public destinations. The list is documented
 /// in `docs/configuration/proxy/forward-proxy.md`.
-const DEFAULT_DENIED_IPS: [IpNet; 24] = [
+const DEFAULT_DENIED_IPS: [IpNet; 29] = [
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8),
     IpNet::new_assert(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 128),
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 0)), 8),
@@ -40,6 +40,11 @@ const DEFAULT_DENIED_IPS: [IpNet; 24] = [
     ),
     IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0)), 64),
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)), 32),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(168, 63, 129, 16)), 32),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(192, 88, 99, 0)), 24),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0)), 23),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0)), 20),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0x5f00, 0, 0, 0, 0, 0, 0, 0)), 16),
 ];
 
 fn default_allowed_ports() -> Vec<u16> {
@@ -317,15 +322,16 @@ fn is_ipv4_mapped(net: &IpNet) -> bool {
     }
 }
 
-/// The IPv4 address that a NAT64 gateway (`64:ff9b::/96`, RFC 6052) or a 6to4 relay
-/// (`2002::/16`, RFC 3056) sends the traffic for `ip` to.
+/// The IPv4 address that a NAT64 gateway (`64:ff9b::/96`, RFC 6052), a 6to4 relay (`2002::/16`,
+/// RFC 3056) or a translator (`::ffff:0:0:0/96`, RFC 2765) sends the traffic for `ip` to, or that
+/// an IPv4-compatible address (`::/96`, RFC 4291 section 2.5.5.1) stands for.
 fn embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     let from_segments =
         |high: u16, low: u16| Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));
     match ip.segments() {
-        [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x2002, high, low, ..] => {
-            Some(from_segments(high, low))
-        }
+        [0x64, 0xff9b, 0, 0, 0, 0, high, low]
+        | [0x2002, high, low, ..]
+        | [0, 0, 0, 0, 0 | 0xffff, 0, high, low] => Some(from_segments(high, low)),
         _ => None,
     }
 }
@@ -391,6 +397,11 @@ mod tests {
             "64:ff9b:1::/48",
             "100::/64",
             "169.254.169.254/32",
+            "168.63.129.16/32",
+            "192.88.99.0/24",
+            "2001::/23",
+            "3fff::/20",
+            "5f00::/16",
         ]
         .iter()
         .map(|range| range.parse().unwrap())
@@ -430,6 +441,16 @@ mod tests {
             "64:ff9b::a9fe:a9fe",
             "2002:a00:1::",
             "::ffff:10.0.0.1",
+            // IPv4-compatible and IPv4-translated forms.
+            "::10.0.0.1",
+            "::ffff:0:10.0.0.1",
+            "168.63.129.16",
+            "64:ff9b::168.63.129.16",
+            "192.88.99.1",
+            // Teredo, the newer documentation range and segment routing.
+            "2001::1",
+            "3fff::1",
+            "5f00::1",
         ] {
             assert!(ip_denied(&DEFAULT_DENIED_IPS, ip.parse().unwrap()), "{ip}");
         }
@@ -439,6 +460,7 @@ mod tests {
             "2001:4860:4860::8888",
             "64:ff9b::808:808",
             "2002:808:808::",
+            "2001:200::1",
         ] {
             assert!(!ip_denied(&DEFAULT_DENIED_IPS, ip.parse().unwrap()), "{ip}");
         }

@@ -59,8 +59,13 @@ When `deny_ips` is absent, Ferron denies these ranges:
 | `64:ff9b:1::/48`                                    | Local-use NAT64 (RFC 8215)      |
 | `100::/64`                                          | IPv6 discard prefix (RFC 6666)  |
 | `169.254.169.254/32`                                | Cloud metadata endpoint         |
+| `168.63.129.16/32`                                  | Azure platform services         |
+| `192.88.99.0/24`                                    | 6to4 relays (deprecated)        |
+| `2001::/23`                                         | IETF protocol assignments, including Teredo |
+| `3fff::/20`                                         | IPv6 documentation range (RFC 9637) |
+| `5f00::/16`                                         | Segment routing (RFC 9602)      |
 
-The deny list, built-in or your own, also applies to the IPv4 address inside an IPv4-mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address. For example, `64:ff9b::a00:1` is denied as `10.0.0.1`. An IPv6 range denies IPv4 addresses only if it lies inside `::ffff:0:0/96`, so `::/0` denies all of IPv6 and no IPv4 address.
+The deny list, built-in or your own, also applies to the IPv4 address inside an IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`), IPv4-translated (`::ffff:0:0:0/96`), NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address. For example, `64:ff9b::a00:1` is denied as `10.0.0.1`. An IPv6 range denies IPv4 addresses only if it lies inside `::ffff:0:0/96`, so `::/0` denies all of IPv6 and no IPv4 address.
 
 ### Security model
 
