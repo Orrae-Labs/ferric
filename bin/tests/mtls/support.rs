@@ -1,0 +1,392 @@
+//! A certificate authority, `ferron` processes and small HTTP peers for the mTLS tests.
+
+#![expect(
+    unreachable_pub,
+    reason = "`pub(crate)` in this private module trips `redundant_pub_crate`"
+)]
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    PKCS_ECDSA_P256_SHA256, SanType, SignatureAlgorithm, date_time_ymd,
+};
+use rustls::RootCertStore;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+
+const DEADLINE: Duration = Duration::from_secs(20);
+
+/// PEM files of a certificate and its private key.
+pub struct Identity {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+}
+
+impl Identity {
+    pub fn chain(&self) -> Vec<CertificateDer<'static>> {
+        CertificateDer::pem_file_iter(&self.cert)
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    pub fn private_key(&self) -> PrivateKeyDer<'static> {
+        PrivateKeyDer::from_pem_file(&self.key).unwrap()
+    }
+
+    /// Replaces the files of `self` with those of `other`.
+    pub fn replace_with(&self, other: &Self) {
+        std::fs::copy(&other.cert, &self.cert).unwrap();
+        std::fs::copy(&other.key, &self.key).unwrap();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Validity {
+    Current,
+    Expired,
+}
+
+/// A private CA whose files live in `dir`.
+pub struct Ca {
+    dir: PathBuf,
+    name: &'static str,
+    issuer: Issuer<'static, KeyPair>,
+    pub cert: PathBuf,
+}
+
+impl Ca {
+    pub fn new(dir: &Path, name: &'static str) -> Self {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.distinguished_name.push(DnType::CommonName, name);
+        let key = KeyPair::generate().unwrap();
+        let cert = dir.join(format!("{name}.crt"));
+        std::fs::write(&cert, params.self_signed(&key).unwrap().pem()).unwrap();
+        Self {
+            dir: dir.to_owned(),
+            name,
+            issuer: Issuer::new(params, key),
+            cert,
+        }
+    }
+
+    /// A server certificate for `localhost` and the loopback addresses.
+    pub fn server(&self) -> Identity {
+        self.issue("server", &PKCS_ECDSA_P256_SHA256, Validity::Current)
+    }
+
+    /// A client certificate with `cn` as its common name.
+    pub fn client(&self, cn: &str) -> Identity {
+        self.issue(cn, &PKCS_ECDSA_P256_SHA256, Validity::Current)
+    }
+
+    pub fn issue(
+        &self,
+        cn: &str,
+        algorithm: &'static SignatureAlgorithm,
+        validity: Validity,
+    ) -> Identity {
+        let key = KeyPair::generate_for(algorithm).unwrap();
+        let mut params = CertificateParams::default();
+        params.distinguished_name.push(DnType::CommonName, cn);
+        params.extended_key_usages = vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        params.subject_alt_names = vec![
+            SanType::DnsName("localhost".try_into().unwrap()),
+            SanType::IpAddress("127.0.0.1".parse().unwrap()),
+            SanType::IpAddress("::1".parse().unwrap()),
+        ];
+        if validity == Validity::Expired {
+            params.not_before = date_time_ymd(2020, 1, 1);
+            params.not_after = date_time_ymd(2021, 1, 1);
+        }
+        let cert = params.signed_by(&key, &self.issuer).unwrap();
+        let identity = Identity {
+            cert: self.dir.join(format!("{}-{cn}.crt", self.name)),
+            key: self.dir.join(format!("{}-{cn}.key", self.name)),
+        };
+        std::fs::write(&identity.cert, cert.pem()).unwrap();
+        std::fs::write(&identity.key, key.serialize_pem()).unwrap();
+        identity
+    }
+
+    pub fn roots(&self) -> Arc<RootCertStore> {
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_file(&self.cert).unwrap())
+            .unwrap();
+        Arc::new(roots)
+    }
+}
+
+/// A port nothing listens on.
+pub fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A `ferron run` process, stopped on drop.
+pub struct Ferron {
+    child: Child,
+    log: PathBuf,
+}
+
+impl Ferron {
+    /// Starts Ferron with `config` and waits for it to listen on `port`.
+    pub fn start(dir: &Path, name: &str, port: u16, config: &str) -> Self {
+        let mut ferron = Self::spawn(dir, name, config);
+        wait_until(&format!("{name} listens on {port}"), || {
+            if let Some(status) = ferron.child.try_wait().unwrap() {
+                panic!("{name} ended with {status}:\n{}", ferron.log());
+            }
+            TcpStream::connect(("127.0.0.1", port)).is_ok()
+        });
+        ferron
+    }
+
+    fn spawn(dir: &Path, name: &str, config: &str) -> Self {
+        let config_path = dir.join(format!("{name}.conf"));
+        std::fs::write(&config_path, config).unwrap();
+        let log = dir.join(format!("{name}.log"));
+        let log_file = std::fs::File::create(&log).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_ferron"))
+            .args(["run", "--config"])
+            .arg(&config_path)
+            .stdin(Stdio::null())
+            .stdout(log_file.try_clone().unwrap())
+            .stderr(log_file)
+            .spawn()
+            .unwrap();
+        Self { child, log }
+    }
+
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap()
+    }
+
+    /// Tells the process to load its configuration again.
+    pub fn reload(&self) {
+        let sent = Command::new("kill")
+            .args(["-HUP", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    }
+}
+
+impl Drop for Ferron {
+    fn drop(&mut self) {
+        let _already_ended = self.child.kill();
+        let _status = self.child.wait();
+        if std::thread::panicking() {
+            eprintln!("--- {} ---\n{}", self.log.display(), self.log());
+        }
+    }
+}
+
+/// Polls `condition` until it holds, and panics after [`DEADLINE`].
+pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < DEADLINE, "timed out waiting until {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[derive(Debug)]
+pub struct Response {
+    pub status: u16,
+    pub text: String,
+}
+
+fn request_text(host: &str, path: &str, headers: &[(&str, &str)]) -> String {
+    let mut request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        request.extend([name, ": ", value, "\r\n"]);
+    }
+    request.push_str("\r\n");
+    request
+}
+
+fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result<Response> {
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+    let mut bytes = Vec::new();
+    match stream.read_to_end(&mut bytes) {
+        Ok(_) => {}
+        // A peer may close the socket without a `close_notify`.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+        Err(e) => return Err(e),
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let status = text
+        .strip_prefix("HTTP/1.1 ")
+        .and_then(|rest| rest.get(..3))
+        .and_then(|status| status.parse().ok())
+        .ok_or_else(|| std::io::Error::other(format!("no response: {text:?}")))?;
+    Ok(Response { status, text })
+}
+
+fn connect(port: u16) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(DEADLINE))?;
+    Ok(stream)
+}
+
+/// Sends a request over cleartext HTTP.
+pub fn get(port: u16, host: &str, headers: &[(&str, &str)]) -> Response {
+    exchange(connect(port).unwrap(), &request_text(host, "/", headers)).unwrap()
+}
+
+/// Sends a request over HTTPS, with a client certificate or without one.
+pub fn get_tls(
+    port: u16,
+    roots: &Arc<RootCertStore>,
+    identity: Option<&Identity>,
+    host: &str,
+    headers: &[(&str, &str)],
+) -> std::io::Result<Response> {
+    let builder = ferron_tls::builder::client_config_builder()
+        .unwrap()
+        .with_root_certificates(Arc::clone(roots));
+    let config = match identity {
+        Some(identity) => builder
+            .with_client_auth_cert(identity.chain(), identity.private_key())
+            .unwrap(),
+        None => builder.with_no_client_auth(),
+    };
+    let connection =
+        rustls::ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
+            .map_err(std::io::Error::other)?;
+    exchange(
+        rustls::StreamOwned::new(connection, connect(port)?),
+        &request_text(host, "/", headers),
+    )
+}
+
+/// What a [`RawBackend`] saw of one request.
+pub struct Seen {
+    /// Whether the request came on a connection of its own.
+    pub connection: usize,
+    /// The first certificate of the client.
+    pub client_cert: Option<CertificateDer<'static>>,
+}
+
+/// An HTTPS backend that answers every request with fixed bytes and echoes
+/// what follows a `101` response.
+pub struct RawBackend {
+    pub address: SocketAddr,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl RawBackend {
+    pub fn start(bind: &str, ca: &Ca, server: &Identity, response: &'static str) -> Self {
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            ca.roots(),
+            Arc::new(ferron_tls::builder::post_quantum_provider()),
+        )
+        .allow_unauthenticated()
+        .build()
+        .unwrap();
+        let config = Arc::new(
+            ferron_tls::builder::server_config_builder()
+                .unwrap()
+                .with_client_cert_verifier(verifier)
+                .with_single_cert(server.chain(), server.private_key())
+                .unwrap(),
+        );
+        let listener = TcpListener::bind(bind).unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for (connection, stream) in listener.incoming().enumerate() {
+                let config = Arc::clone(&config);
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || {
+                    // The client side of the test reports a broken connection.
+                    let _connection_error = serve(stream?, config, connection, &log, response);
+                    std::io::Result::Ok(())
+                });
+            }
+        });
+        Self { address, seen }
+    }
+
+    pub fn take_seen(&self) -> Vec<Seen> {
+        std::mem::take(&mut *self.seen.lock())
+    }
+}
+
+fn serve(
+    stream: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    connection: usize,
+    log: &Mutex<Vec<Seen>>,
+    response: &str,
+) -> std::io::Result<()> {
+    let tls = rustls::ServerConnection::new(config).map_err(std::io::Error::other)?;
+    let mut stream = rustls::StreamOwned::new(tls, stream);
+    loop {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            if stream.read(&mut byte)? == 0 {
+                return Ok(());
+            }
+            head.extend(byte);
+        }
+        log.lock().push(Seen {
+            connection,
+            client_cert: stream
+                .conn
+                .peer_certificates()
+                .and_then(|chain| chain.first())
+                .map(|cert| cert.clone().into_owned()),
+        });
+        stream.write_all(response.as_bytes())?;
+        stream.flush()?;
+        if response.starts_with("HTTP/1.1 101") {
+            let mut byte = [0];
+            while stream.read(&mut byte)? != 0 {
+                stream.write_all(&byte)?;
+                stream.flush()?;
+            }
+            return Ok(());
+        }
+    }
+}
+
+/// Upgrades a connection to `port` and returns what comes back for `message`.
+pub fn upgrade_and_echo(port: u16, message: &str) -> String {
+    let mut stream = connect(port).unwrap();
+    stream
+        .write_all(
+            b"GET / HTTP/1.1\r\nHost: app.example\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n",
+        )
+        .unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        assert_eq!(stream.read(&mut byte).unwrap(), 1, "{head:?}");
+        head.extend(byte);
+    }
+    assert!(head.starts_with(b"HTTP/1.1 101"), "{head:?}");
+    stream.write_all(message.as_bytes()).unwrap();
+    let mut echo = vec![0; message.len()];
+    stream.read_exact(&mut echo).unwrap();
+    String::from_utf8(echo).unwrap()
+}

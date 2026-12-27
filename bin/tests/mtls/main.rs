@@ -1,0 +1,371 @@
+//! Mutual TLS across `ferron` processes: Ferron as the load balancer (the
+//! "edge") in front of Ferron or a raw TLS server as the backend.
+
+#![cfg(unix)]
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "a failed step must fail the test"
+)]
+
+mod support;
+
+use std::path::Path;
+
+use rcgen::{
+    PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PKCS_ED25519, PKCS_ML_DSA_65, PKCS_RSA_SHA256,
+};
+use tempfile::TempDir;
+
+use support::{
+    Ca, Ferron, Identity, RawBackend, Response, Validity, free_port, get, get_tls,
+    upgrade_and_echo, wait_until,
+};
+
+/// What the backend reports about the request it got.
+const ECHO: &str = r#"
+    status 200 {
+        body "cn=<{{mtls.cn}}> host=<{{request.header.host}}> ip=<{{remote.ip}}> version=<{{request.version}}> user=<{{request.header.x-client-cn}}>"
+    }
+"#;
+
+/// One worker thread, so that every request finds the pooled connections of
+/// the ones before it, and IPv4 only, since not every test host has IPv6.
+const GLOBAL: &str = r#"
+{
+    runtime {
+        cpu_affinity 0
+    }
+    tcp {
+        listen "0.0.0.0"
+    }
+}
+"#;
+
+/// A Ferron backend on `port` that requires a client certificate from `ca`.
+fn backend_config(port: u16, server: &Identity, ca: &Ca, directives: &str) -> String {
+    format!(
+        r#"
+{GLOBAL}
+*:{port} {{
+    tls {{
+        provider manual
+        cert "{}"
+        key "{}"
+        client_auth
+        client_auth_ca "{}"
+    }}
+    client_ip_from_header x-forwarded-for {{
+        trusted_proxy "127.0.0.1"
+    }}
+    {directives}
+}}
+"#,
+        server.cert.display(),
+        server.key.display(),
+        ca.cert.display(),
+    )
+}
+
+/// An edge on `port` with cleartext clients.
+fn edge_config(port: u16, proxy: &str) -> String {
+    format!(
+        r#"
+{GLOBAL}
+*:{port} {{
+    console_log
+    client_ip_from_header x-forwarded-for {{
+        trusted_proxy "127.0.0.1"
+    }}
+    proxy {{
+        {proxy}
+    }}
+}}
+"#
+    )
+}
+
+fn upstream(url: &str, ca: &Ca, identity: &Identity, directives: &str) -> String {
+    format!(
+        r#"
+        ca "{}"
+        upstream "{url}" {{
+            cert "{}"
+            key "{}"
+            {directives}
+        }}
+"#,
+        ca.cert.display(),
+        identity.cert.display(),
+        identity.key.display(),
+    )
+}
+
+struct Lab {
+    dir: TempDir,
+    ca: Ca,
+    server: Identity,
+}
+
+impl Lab {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = Ca::new(dir.path(), "backend-ca");
+        let server = ca.server();
+        Self { dir, ca, server }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Starts a backend that requires a certificate from this lab's CA.
+    fn backend(&self, directives: &str) -> (u16, Ferron) {
+        let port = free_port();
+        let config = backend_config(port, &self.server, &self.ca, directives);
+        (port, Ferron::start(self.path(), "backend", port, &config))
+    }
+
+    /// Starts an edge whose `proxy` block holds `proxy`.
+    fn edge(&self, proxy: &str) -> (u16, Ferron) {
+        let port = free_port();
+        let config = edge_config(port, proxy);
+        (port, Ferron::start(self.path(), "edge", port, &config))
+    }
+}
+
+fn assert_ok(response: &Response, expected: &str) {
+    assert_eq!(response.status, 200, "{response:?}");
+    assert!(response.text.contains(expected), "{response:?}");
+}
+
+#[test]
+fn the_edge_presents_its_certificate_and_keeps_host_and_client_ip() {
+    let lab = Lab::new();
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let (port, _edge) = lab.edge(&upstream(
+        &format!("https://localhost:{backend_port}"),
+        &lab.ca,
+        &lab.ca.client("edge"),
+        "",
+    ));
+
+    // Several hosts share the pooled connection; none gets another's answer.
+    for host in ["a.example", "b.example", "c.example", "a.example"] {
+        let response = get(port, host, &[("X-Forwarded-For", "203.0.113.9")]);
+        assert_ok(
+            &response,
+            &format!("cn=<edge> host=<{host}> ip=<203.0.113.9> version=<HTTP/1.1>"),
+        );
+    }
+}
+
+#[test]
+fn the_edge_presents_its_certificate_over_http2() {
+    let lab = Lab::new();
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let (port, _edge) = lab.edge(&format!(
+        "http2 true\n{}",
+        upstream(
+            &format!("https://localhost:{backend_port}"),
+            &lab.ca,
+            &lab.ca.client("edge"),
+            "",
+        )
+    ));
+    for host in ["a.example", "b.example"] {
+        assert_ok(
+            &get(port, host, &[]),
+            &format!("cn=<edge> host=<{host}> ip=<127.0.0.1> version=<HTTP/2.0>"),
+        );
+    }
+}
+
+#[test]
+fn a_backend_accepts_every_common_key_type() {
+    let lab = Lab::new();
+    let (backend_port, _backend) = lab.backend(ECHO);
+    for (cn, algorithm) in [
+        ("p256", &PKCS_ECDSA_P256_SHA256),
+        ("p384", &PKCS_ECDSA_P384_SHA384),
+        ("rsa2048", &PKCS_RSA_SHA256),
+        ("ed25519", &PKCS_ED25519),
+        ("mldsa65", &PKCS_ML_DSA_65),
+    ] {
+        let identity = lab.ca.issue(cn, algorithm, Validity::Current);
+        let (port, _edge) = lab.edge(&upstream(
+            &format!("https://localhost:{backend_port}"),
+            &lab.ca,
+            &identity,
+            "",
+        ));
+        assert_ok(&get(port, "app.example", &[]), &format!("cn=<{cn}>"));
+    }
+}
+
+#[test]
+fn a_server_certificate_is_checked_against_the_configured_ca_and_name() {
+    let lab = Lab::new();
+    let other_ca = Ca::new(lab.path(), "other-ca");
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let identity = lab.ca.client("edge");
+
+    // The name and the address are in the certificate.
+    for host in ["localhost", "127.0.0.1"] {
+        let url = format!("https://{host}:{backend_port}");
+        let (port, _edge) = lab.edge(&upstream(&url, &lab.ca, &identity, ""));
+        assert_ok(&get(port, "app.example", &[]), "cn=<edge>");
+        let (port, _edge) = lab.edge(&upstream(&url, &other_ca, &identity, ""));
+        assert_eq!(get(port, "app.example", &[]).status, 502, "{url}");
+    }
+    // 127.0.0.2 reaches the backend, but its certificate does not list it.
+    let url = format!("https://127.0.0.2:{backend_port}");
+    let (port, _edge) = lab.edge(&upstream(&url, &lab.ca, &identity, ""));
+    assert_eq!(get(port, "app.example", &[]).status, 502);
+}
+
+#[test]
+fn an_upgraded_connection_uses_the_client_certificate() {
+    let lab = Lab::new();
+    let identity = lab.ca.client("edge");
+    let backend = RawBackend::start(
+        "127.0.0.1:0",
+        &lab.ca,
+        &lab.server,
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n",
+    );
+    let (port, _edge) = lab.edge(&upstream(
+        &format!("https://{}", backend.address),
+        &lab.ca,
+        &identity,
+        "",
+    ));
+    assert_eq!(upgrade_and_echo(port, "hello"), "hello");
+    let seen = backend.take_seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].client_cert.as_ref(), identity.chain().first());
+}
+
+#[test]
+fn a_421_from_the_backend_is_not_retried() {
+    let lab = Lab::new();
+    let backend = RawBackend::start(
+        "127.0.0.1:0",
+        &lab.ca,
+        &lab.server,
+        "HTTP/1.1 421 Misdirected Request\r\nContent-Length: 0\r\n\r\n",
+    );
+    let (port, _edge) = lab.edge(&upstream(
+        &format!("https://{}", backend.address),
+        &lab.ca,
+        &lab.ca.client("edge"),
+        "",
+    ));
+    assert_eq!(get(port, "app.example", &[]).status, 421);
+    assert_eq!(backend.take_seen().len(), 1);
+}
+
+#[test]
+fn a_reload_picks_up_replaced_certificate_files() {
+    let lab = Lab::new();
+    let identity = lab.ca.client("edge");
+    let old_certificate = identity.chain().remove(0);
+    let replacement = lab.ca.client("edge-renewed");
+    let new_certificate = replacement.chain().remove(0);
+    let backend = RawBackend::start(
+        "127.0.0.1:0",
+        &lab.ca,
+        &lab.server,
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    );
+    let (port, edge) = lab.edge(&upstream(
+        &format!("https://localhost:{}", backend.address.port()),
+        &lab.ca,
+        &identity,
+        "",
+    ));
+    let presented = || {
+        assert_ok(&get(port, "app.example", &[]), "ok");
+        let mut seen = backend.take_seen();
+        assert_eq!(seen.len(), 1);
+        let seen = seen.remove(0);
+        (seen.client_cert.unwrap(), seen.connection)
+    };
+
+    let (certificate, first_connection) = presented();
+    assert_eq!(certificate, old_certificate);
+    identity.replace_with(&replacement);
+    // Until the reload, the pooled connection and its certificate stay.
+    assert_eq!(presented(), (old_certificate, first_connection));
+
+    edge.reload();
+    wait_until("the edge presents the new certificate", || {
+        presented().0 == new_certificate
+    });
+    // The connection with the old certificate is not taken up again.
+    for _ in 0..5 {
+        assert_eq!(presented().0, new_certificate);
+    }
+}
+
+/// A visitor with a certificate from one CA, an edge that authenticates it,
+/// and a backend that only knows the CA of the edge's own certificate.
+#[test]
+fn mtls_on_both_hops_keeps_the_identities_apart() {
+    let lab = Lab::new();
+    let visitor_ca = Ca::new(lab.path(), "visitor-ca");
+    let edge_server = visitor_ca.server();
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let url = format!("https://localhost:{backend_port}");
+
+    let port = free_port();
+    let config = backend_config(
+        port,
+        &edge_server,
+        &visitor_ca,
+        &format!(
+            "proxy {{\nrequest_header X-Client-CN \"{{{{mtls.cn}}}}\"\n{}\n}}",
+            upstream(&url, &lab.ca, &lab.ca.client("edge"), "")
+        ),
+    );
+    let edge = Ferron::start(lab.path(), "edge", port, &config);
+
+    let roots = visitor_ca.roots();
+    let visit = |identity: Option<&Identity>, headers: &[(&str, &str)]| {
+        get_tls(port, &roots, identity, "app.example", headers)
+    };
+    let alice = visitor_ca.client("alice");
+    let bob = visitor_ca.client("bob");
+    let expired = visitor_ca.issue("late", &PKCS_ECDSA_P256_SHA256, Validity::Expired);
+    let edge_ca_visitor = lab.ca.client("intruder");
+
+    // Without a certificate the edge accepts, no request is answered.
+    for refused in [None, Some(&expired), Some(&edge_ca_visitor)] {
+        assert!(visit(refused, &[]).is_err());
+    }
+
+    // Visitors share pooled backend connections but not their identity, and
+    // cannot claim another one, whatever the spelling of the header.
+    for _ in 0..3 {
+        for (visitor, cn) in [(&alice, "alice"), (&bob, "bob")] {
+            for forged in ["X-Client-CN", "x-client-cn"] {
+                let response =
+                    visit(Some(visitor), &[(forged, "root"), (forged, "admin")]).unwrap();
+                assert_ok(&response, &format!("user=<{cn}>"));
+                assert_ok(&response, "cn=<edge>");
+            }
+        }
+    }
+    drop(edge);
+
+    // The backend knows the CA of the edge only: a visitor certificate does
+    // not open it, not even when the edge presents one.
+    let server_roots = lab.ca.roots();
+    for refused in [None, Some(&alice)] {
+        assert!(get_tls(backend_port, &server_roots, refused, "app.example", &[]).is_err());
+    }
+    let (port, _edge) = lab.edge(&upstream(&url, &lab.ca, &alice, ""));
+    assert_eq!(get(port, "app.example", &[]).status, 502);
+}
