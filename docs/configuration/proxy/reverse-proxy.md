@@ -442,10 +442,12 @@ The reverse proxy manages these headers automatically:
 
 | Header                 | Behavior                                                                                                                                                            |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `X-Forwarded-For`      | With `client_ip_from_header` enabled, appends the extracted client IP to the existing chain. Otherwise, sets it to the direct peer IP.                              |
+| `X-Forwarded-For` | Set to the client IP, which replaces the value of the request. When the client IP is itself a `trusted_proxy`, Ferron appends it to the existing chain instead. |
 | `X-Forwarded-Proto`    | Always set to the incoming request scheme (`http` or `https`).                                                                                                      |
 | `X-Real-IP`            | Always set to the client IP.                                                                                                                                        |
-| `Forwarded` (RFC 7239) | With `client_ip_from_header` enabled, appends an element (`for=...;proto=...;by=...`). Otherwise, sets a single element. Ferron quotes IPv6 addresses per RFC 7239. |
+| `Forwarded` (RFC 7239) | Set to a single element (`for=...;proto=...;by=...`), or appended under the same condition as `X-Forwarded-For`. Ferron quotes IPv6 addresses per RFC 7239. |
+
+The client IP is the address of the connecting peer, or the one that [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers) finds. Ferron sends no client address for connections on a `unix` listener.
 
 ## Trace context injection
 

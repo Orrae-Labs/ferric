@@ -256,7 +256,7 @@ example.com {
 Place these inside a `location` or `if` block to protect a single path (such as `/wp-admin` or `/administrator`).
 
 > [!important]
-> If Ferron sits behind a reverse proxy or load balancer, configure `client_ip_from_header` with a `trusted_proxy` list. The IP rules then evaluate the real client IP rather than the address of the proxy.
+> If Ferron sits behind a reverse proxy or load balancer, configure `client_ip_from_header` with a `trusted_proxy` list that names every proxy in front of Ferron. The IP rules then evaluate the real client IP rather than the address of the proxy.
 
 ### Deny access to sensitive files
 

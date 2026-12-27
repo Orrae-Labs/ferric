@@ -853,6 +853,7 @@ fn build_request_context(
     ctx.encrypted = scope.input.security.is_encrypted();
     ctx.local_address = scope.input.local_address;
     ctx.remote_address = scope.input.remote_address;
+    ctx.peer_address = scope.input.remote_address;
     ctx.https_port = scope.input.https_port;
     ctx.req = Some(request);
 

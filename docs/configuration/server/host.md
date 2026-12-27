@@ -105,16 +105,25 @@ example.com {
 }
 ```
 
-### `x-forwarded-for`
+### How the client IP is chosen
 
-Ferron reads the `X-Forwarded-For` header and takes the first (leftmost) IP address from the comma-separated chain.
+Each proxy adds the address of its own peer to the end of the header, and a client can send any addresses of its own before that. Ferron therefore reads the header from the right, and only when the connecting peer matches a `trusted_proxy` entry:
 
-### `forwarded` (RFC 7239)
+1. The client IP is the first address from the right that is not a trusted proxy.
+2. If every address is a trusted proxy, it is the leftmost one.
+3. At an entry that is not an IP address, such as `unknown`, Ferron stops. The client IP is then the last trusted proxy it passed, or the connecting peer.
 
-Ferron reads the `Forwarded` header and takes the first `for=` token. Quoted and unquoted values are supported, including IPv6 addresses.
+For example, with `trusted_proxy "10.0.0.0/8"`, a connection from `10.0.0.1` with `X-Forwarded-For: 198.51.100.7, 203.0.113.5, 10.0.0.2` has the client IP `203.0.113.5`. Ferron ignores `198.51.100.7`, because `203.0.113.5` is not trusted and can have sent anything.
+
+Several header lines count as one list. Ferron skips empty elements and accepts addresses with a port, such as `203.0.113.5:4711` and `[2001:db8::1]:4711`. An IPv4-mapped IPv6 address such as `::ffff:10.0.0.1` counts as the IPv4 address.
+
+With `forwarded` (RFC 7239), Ferron reads the `for` parameter of each element in the same way. Quoted and unquoted values are supported. An element without `for`, with an obfuscated name such as `for=_hidden`, or with invalid syntax is not an IP address.
+
+> [!important]
+> List every proxy between the client and Ferron in `trusted_proxy`, not only the one that connects to Ferron. Otherwise the client IP is that of the first proxy missing from the list, and all clients behind that proxy share its rate limits and bans.
 
 > [!warning]
-> Ferron trusts a forwarded client IP header only when the connecting peer matches at least one `trusted_proxy` entry. With an empty `trusted_proxy` list, Ferron ignores the header. Keep the list limited to reverse proxies and load balancers that you control.
+> List only reverse proxies and load balancers that you control. With an empty `trusted_proxy` list, or when the connecting peer isn't listed, Ferron ignores the header. Clients of a `unix` listener have no IP address, so Ferron ignores the header there too.
 
 ## HTTP protocol settings
 

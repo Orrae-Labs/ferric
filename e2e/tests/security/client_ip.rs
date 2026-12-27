@@ -81,7 +81,7 @@ async fn test_client_ip_from_x_forwarded_for() {
         .write_all(
             br#"{
     client_ip_from_header x-forwarded-for {
-        trusted_proxy "0.0.0.0/0"
+        trusted_proxy "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16"
     }
 }
 
@@ -138,6 +138,23 @@ async fn test_client_ip_from_x_forwarded_for() {
         status, 200,
         "Expected 200 with X-Forwarded-For: 5.6.7.8 (client IP is not blocked), got {status}"
     );
+
+    // The client IP is the last address that is not a trusted proxy. A client can
+    // put anything before it.
+    for (chain, expected) in [
+        ("5.6.7.8, 1.2.3.4", 403),
+        ("5.6.7.8, 1.2.3.4:4711, 10.0.0.1", 403),
+        ("1.2.3.4, 5.6.7.8", 200),
+    ] {
+        let status = raw_http_get_with_header(
+            "127.0.0.1",
+            ferron_port,
+            "/index.html",
+            &[("X-Forwarded-For", chain)],
+        )
+        .await;
+        assert_eq!(status, expected, "X-Forwarded-For: {chain}");
+    }
 }
 
 #[tokio::test]

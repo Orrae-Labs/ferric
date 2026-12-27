@@ -51,16 +51,17 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
             return Ok(StageOutcome::Continue);
         };
 
-        let Some(remote) = ctx.remote_address else {
-            return Ok(StageOutcome::Continue);
-        };
-
-        if !config.is_trusted_proxy(remote.ip()) {
+        if !config.trusted_proxies().contains_peer(ctx) {
             return Ok(StageOutcome::Continue);
         }
 
-        let Some(ip) = config.extract_client_ip(ctx) else {
-            // Header present but couldn't be parsed, skip silently...
+        let (Some(remote), Some(ip)) = (
+            ctx.remote_address,
+            ctx.req
+                .as_ref()
+                .and_then(|req| config.extract_client_ip(req.headers())),
+        ) else {
+            // The header is missing or names no address, so the peer stays the client.
             return Ok(StageOutcome::Continue);
         };
 
@@ -137,6 +138,7 @@ mod tests {
         ctx.encrypted = false;
         ctx.local_address = Some("0.0.0.0:80".parse().unwrap());
         ctx.remote_address = Some("10.0.0.1:12345".parse().unwrap());
+        ctx.peer_address = ctx.remote_address;
 
         if let Some(directive) = config_directive {
             let mut directives = StdHashMap::default();
@@ -200,9 +202,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn extracts_first_ip_from_x_forwarded_for_chain() {
+    async fn extracts_last_untrusted_ip_from_x_forwarded_for_chain() {
         let mut ctx = make_test_context(
-            Some("192.0.2.1, 10.0.0.1, 172.16.0.1"),
+            Some("172.16.0.1, 192.0.2.1, 10.0.0.1"),
             None,
             Some("x-forwarded-for"),
             &["10.0.0.1/32"],
@@ -317,10 +319,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn extracts_first_forwarded_element() {
+    async fn extracts_last_untrusted_forwarded_element() {
         let mut ctx = make_test_context(
             None,
-            Some("for=192.0.2.60;proto=https, for=10.0.0.1;proto=http"),
+            Some("for=6.6.6.6, for=192.0.2.60;proto=https, for=10.0.0.1;proto=http"),
             Some("forwarded"),
             &["10.0.0.1/32"],
         );
@@ -366,5 +368,22 @@ mod tests {
         assert_eq!(result, StageOutcome::Continue);
         // "_hidden" is not an IP, so the stage should skip
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "10.0.0.1");
+    }
+
+    // Requirement: the stage also runs for the error configuration, and then
+    // still decides by the connecting peer.
+    #[tokio::test]
+    async fn running_twice_gives_the_same_address() {
+        let mut ctx = make_test_context(
+            Some("192.0.2.1, 10.0.0.2"),
+            None,
+            Some("x-forwarded-for"),
+            &["10.0.0.0/8"],
+        );
+        for _ in 0..2 {
+            ClientIpFromHeaderStage.run(&mut ctx).await.unwrap();
+            assert_eq!(ctx.remote_address, Some("192.0.2.1:12345".parse().unwrap()));
+        }
+        assert_eq!(ctx.peer_address, Some("10.0.0.1:12345".parse().unwrap()));
     }
 }

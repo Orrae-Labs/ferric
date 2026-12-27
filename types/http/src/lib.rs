@@ -94,8 +94,13 @@ pub struct HttpContext {
     pub encrypted: bool,
     /// The local socket address the client connected to.
     pub local_address: Option<SocketAddr>,
-    /// The remote client socket address.
+    /// The client socket address. The client IP stage replaces it with the
+    /// address that a trusted proxy reports.
     pub remote_address: Option<SocketAddr>,
+    /// The address of the connecting peer, after the PROXY protocol. No stage
+    /// changes it, so whether to trust forwarded headers depends on it.
+    /// `None` for a Unix socket.
+    pub peer_address: Option<SocketAddr>,
     /// The authenticated username, if any.
     pub auth_user: Option<String>,
     /// The port used for HTTPS redirection (e.g. `Some(443)`).
