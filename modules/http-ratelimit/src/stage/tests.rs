@@ -178,6 +178,35 @@ fn make_config_with_backend_and_log_rejections(
     config
 }
 
+// Requirement (rate-limit.md): a host with its own `rate_limit` block opts out
+// of the global zone, for requests to its locations as well.
+#[test]
+fn host_rate_limit_opts_out_of_the_global_zone_in_locations() {
+    let limited = make_rate_limit_config(10, 5).layers[0].clone();
+    let empty = Arc::new(ServerConfigurationBlock::default());
+    for (host, location, zone) in [
+        (
+            &limited,
+            &empty,
+            RateLimitZoneId::Host("a.test".to_string()),
+        ),
+        (
+            &empty,
+            &limited,
+            RateLimitZoneId::Host("a.test".to_string()),
+        ),
+        (&empty, &empty, RateLimitZoneId::Global),
+    ] {
+        let mut config = LayeredConfiguration::new();
+        config.add_layer(Arc::clone(&limited));
+        config.mark_end_of_global_layers();
+        config.add_layer(Arc::clone(host));
+        config.mark_current_skip_noinherit();
+        config.add_layer(Arc::clone(location));
+        assert_eq!(resolve_zone_id(&config, Some("a.test")), zone);
+    }
+}
+
 fn unique_prefix(tag: &str) -> String {
     format!("test:rl:{tag}:{}:", unique_suffix())
 }

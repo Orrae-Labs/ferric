@@ -375,25 +375,12 @@ fn has_global_zone(configuration: &ferron_core::config::layer::LayeredConfigurat
 fn has_own_rate_limit_block(
     configuration: &ferron_core::config::layer::LayeredConfiguration,
 ) -> bool {
-    // get_entries with inherit=false returns entries from the most recent layer
-    // that has the directive. If the host has its own rate_limit block, this
-    // returns the host's entries. If not, it falls back to global entries.
-    //
-    // To distinguish, we check if the LAST layer (host) has rate_limit entries.
-    if let Some(host_layer) = configuration.layers.last()
-        && let Some(entries) = host_layer.directives.get("rate_limit")
-    {
-        for entry in entries {
-            if let Some(children) = &entry.children {
-                // Host has a rate_limit block. If it doesn't have a zone
-                // directive, it's opting out of the global zone.
-                if !children.directives.contains_key("zone") {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    // The host can have several layers, with locations above them.
+    configuration
+        .get_host_chain_entries("rate_limit")
+        .iter()
+        .filter_map(|entry| entry.children.as_ref())
+        .any(|children| !children.directives.contains_key("zone"))
 }
 
 /// Resolve the rate limit zone ID for a request based on configuration.
