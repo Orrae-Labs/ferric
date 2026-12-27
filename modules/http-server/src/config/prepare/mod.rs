@@ -65,20 +65,13 @@ impl fmt::Display for PrepareError {
 
 impl std::error::Error for PrepareError {}
 
-/// Named and default host configurations for a given IP scope.
-///
-/// Separating the default host from named hosts enables:
-/// - Zero-allocation lookups via `HashMap::get(hostname)` using `&str` (Borrow)
-/// - Cheap `Arc::clone` instead of deep cloning on every request
 #[derive(Debug, Clone, Default)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct HostConfigs {
-    /// Default host config (for `host None` / `_` block)
     pub default_host: Option<Arc<PreparedHostConfigurationBlock>>,
-    /// Named host configs, keyed by hostname
     pub named_hosts: HashMap<String, Arc<PreparedHostConfigurationBlock>>,
 }
 
@@ -89,7 +82,7 @@ impl HostConfigs {
         Self::default()
     }
 
-    /// Insert a host configuration (None hostname = default)
+    /// A `None` hostname sets the default host.
     #[inline]
     pub(super) fn insert(
         &mut self,
@@ -268,7 +261,6 @@ fn prepare_host_block(
     let mut match_blocks = Vec::new();
     let mut error_configs: Vec<PreparedHostConfigurationErrorConfig> = Vec::new();
 
-    // Matches (locations)
     for entry in directives
         .remove(BlockDirective::Location.name())
         .unwrap_or_default()
@@ -285,7 +277,6 @@ fn prepare_host_block(
         }
     }
 
-    // Matches (if and if_not conditionals)
     let conditionals: [(BlockDirective, MakeConditionalMatcher); 2] = [
         (
             BlockDirective::If,
@@ -319,7 +310,6 @@ fn prepare_host_block(
         }
     }
 
-    // Error configs
     for entry in directives
         .remove(BlockDirective::HandleError.name())
         .unwrap_or_default()
@@ -333,7 +323,6 @@ fn prepare_host_block(
             .iter_mut()
             .find(|e| e.error_code == error_code)
         {
-            // Merge duplicate error configs
             merge_block_into(&mut existing.config, error_config.config);
         } else {
             error_configs.push(error_config);

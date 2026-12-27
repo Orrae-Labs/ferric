@@ -43,14 +43,13 @@ impl Default for HttpTraceSettings {
 }
 
 impl HttpTraceSettings {
-    /// Build the sampler used by the trace sinks for this host.
     #[inline]
     #[must_use]
     pub(crate) fn sampler(&self) -> TraceSampler {
         TraceSampler::new(&self.sampling)
     }
 
-    /// Whether `trace_sampling` drops every span.
+    /// False only when `trace_sampling` drops every span.
     ///
     /// Used to stamp the `sampled` flag on a generated trace context so that
     /// upstream services and access logs agree with what Ferron exports.
@@ -79,7 +78,6 @@ impl HttpTraceSettings {
     }
 }
 
-/// Return the `http` sub-block of a configuration block, if present.
 #[inline]
 fn http_block(block: Option<&ServerConfigurationBlock>) -> Option<&ServerConfigurationBlock> {
     block?
@@ -89,7 +87,6 @@ fn http_block(block: Option<&ServerConfigurationBlock>) -> Option<&ServerConfigu
         .and_then(|entry| entry.children.as_ref())
 }
 
-/// Return the `trace` sub-block nested inside an `http` block.
 #[inline]
 fn trace_block(http: Option<&ServerConfigurationBlock>) -> Option<&ServerConfigurationBlock> {
     http?

@@ -166,6 +166,8 @@ impl ThreeStageResolver {
         Some(ResolutionResult::new(
             base.configuration,
             base.location_path,
+            // FIXME: scopes whose only `handle_error` blocks have no status code are not counted, so
+            // the request handler keeps no copy of the request for them.
             base.matched_scopes
                 .iter()
                 .any(|s| !s.block.error_handlers.status_code_values.is_empty()),

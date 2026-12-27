@@ -4,22 +4,18 @@ use std::net::IpAddr;
 use ferron_core::config::ServerConfigurationMatcherExpr;
 use ferron_core::config::layer::LayeredConfiguration;
 
-/// Represents a resolved location path through the configuration tree
 #[derive(Debug, Clone, Default)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ResolvedLocationPath {
-    /// IP address filter (Stage 1)
     pub ip: Option<IpAddr>,
-    /// Hostname segments from root to leaf (Stage 2)
+    /// In written order, so the top-level domain is last.
     pub hostname_segments: Vec<String>,
-    /// Path segments from root to leaf (Stage 2)
     pub path_segments: Vec<String>,
-    /// Matched conditional expressions (Stage 2)
     pub conditionals: Vec<ServerConfigurationMatcherExpr>,
-    /// Error configuration key (Stage 3)
+    /// The status code whose error handlers are layered in.
     pub error_key: Option<u16>,
 }
 
@@ -56,17 +52,13 @@ impl fmt::Display for ResolvedLocationPath {
     }
 }
 
-/// Result of a configuration resolution
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ResolutionResult {
-    /// The layered configuration from all matched stages
     pub configuration: LayeredConfiguration,
-    /// The resolved location path
     pub location_path: ResolvedLocationPath,
-    /// Whether error configuration resolution is possible
     pub has_error_config: bool,
 }
 

@@ -91,8 +91,6 @@ impl RegexPattern {
 }
 
 impl CompiledMatcherExpr {
-    /// Create a new compiled matcher expression, pre-compiling regex if needed
-    ///
     /// # Errors
     ///
     /// Returns an error naming the pattern if the expression is a
@@ -120,7 +118,6 @@ impl CompiledMatcherExpr {
     }
 }
 
-/// Evaluate a collection of conditional expressions with AND logic (all must match).
 #[inline]
 pub(super) fn evaluate_matcher_conditions(
     exprs: &[CompiledMatcherExpr],
@@ -131,7 +128,6 @@ pub(super) fn evaluate_matcher_conditions(
         .all(|expr| evaluate_matcher_condition(expr, ctx))
 }
 
-/// Evaluate a single conditional matcher expression with given variables.
 #[inline]
 fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> bool {
     let left_val = resolve_matcher_operand(&expr.left, ctx);
@@ -144,9 +140,7 @@ fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> 
             matched != *negated
         }
         CompiledTest::In(right) => {
-            // Accept-Language header matching: check if left value is in the parsed Accept-Language header
             if let (Some(left), Some(right)) = (left_val, resolve_matcher_operand(right, ctx)) {
-                // Check if right looks like an Accept-Language header (contains q= or multiple comma-separated values)
                 let is_accept_language = right.contains("q=")
                     || (right.contains(',') && !right.split(',').any(|s| s.trim().is_empty()));
 
@@ -160,7 +154,6 @@ fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> 
                             })
                     })
                 } else {
-                    // Fallback to simple comma-separated list matching
                     right
                         .split(',')
                         .any(|item| item.trim().eq_ignore_ascii_case(&left))
@@ -172,7 +165,6 @@ fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> 
     }
 }
 
-/// Resolve the string value of a matcher operand from variables or literals.
 #[inline]
 fn resolve_matcher_operand<'a>(
     operand: &'a ServerConfigurationMatcherOperand,

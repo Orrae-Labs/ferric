@@ -1,5 +1,3 @@
-//! Configuration Resolver
-
 mod matcher;
 #[cfg(test)]
 mod tests;
@@ -7,7 +5,6 @@ mod three_stage;
 mod tree;
 mod types;
 
-// Re-export public types and the main resolver
 #[cfg_attr(
     not(feature = "fuzz"),
     expect(
