@@ -373,6 +373,16 @@ async fn http_1_status(port: u16, sni: &str, host: &str) -> std::io::Result<u16>
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
         .with_no_client_auth();
+    http_1_status_with(tls_config, port, sni, host).await
+}
+
+/// Like [`http_1_status`], for a client with this TLS configuration.
+async fn http_1_status_with(
+    tls_config: rustls::ClientConfig,
+    port: u16,
+    sni: &str,
+    host: &str,
+) -> std::io::Result<u16> {
     let tcp = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
     let mut stream = TlsConnector::from(Arc::new(tls_config))
         .connect(ServerName::try_from(sni.to_string()).unwrap(), tcp)
@@ -620,6 +630,105 @@ noredirect.test {
             "{host}, X-Forwarded-Proto {forwarded_proto}"
         );
     }
+
+    container.stop().await.unwrap();
+}
+
+// A load balancer connects with its client certificate and one server name, and
+// sends requests for many hosts. The block for the port has `client_auth`, so
+// hosts without `tls` need the certificate too, over plain HTTP as well.
+#[tokio::test]
+async fn test_client_auth_of_a_port_covers_hosts_behind_a_load_balancer() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let mut config_file = common::create_temp_file();
+    let mut cert_file = common::create_temp_file();
+    let mut key_file = common::create_temp_file();
+
+    let names = ["backend.internal", "public.test"];
+    let cert = rcgen::generate_simple_self_signed(names.map(String::from)).unwrap();
+    cert_file
+        .as_file_mut()
+        .write_all(cert.cert.pem().as_bytes())
+        .unwrap();
+    key_file
+        .as_file_mut()
+        .write_all(cert.signing_key.serialize_pem().as_bytes())
+        .unwrap();
+
+    config_file
+        .as_file_mut()
+        .write_all(
+            r#"
+*:80 {
+  root "/var/www/ferron"
+}
+
+*:443 {
+  tls {
+    provider manual
+    cert "/etc/cert.pem"
+    key "/etc/key.pem"
+    client_auth
+    client_auth_ca "/etc/cert.pem"
+  }
+  root "/var/www/ferron"
+}
+
+app.test {
+  https_redirect false
+  root "/var/www/ferron"
+}
+
+public.test {
+  tls "/etc/cert.pem" "/etc/key.pem"
+  root "/var/www/ferron"
+}
+"#
+            .as_bytes(),
+        )
+        .unwrap();
+
+    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+        .await
+        .unwrap();
+    let https_port = container
+        .get_host_port_ipv4(ContainerPort::Tcp(443))
+        .await
+        .unwrap();
+    let http_port = container
+        .get_host_port_ipv4(ContainerPort::Tcp(80))
+        .await
+        .unwrap();
+
+    let load_balancer = rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_client_auth_cert(
+            vec![cert.cert.der().clone()],
+            rustls::pki_types::PrivateKeyDer::try_from(cert.signing_key.serialize_der()).unwrap(),
+        )
+        .unwrap();
+    for host in ["app.test", "backend.internal", "127.0.0.1"] {
+        let status =
+            http_1_status_with(load_balancer.clone(), https_port, "backend.internal", host);
+        assert_eq!(status.await.unwrap(), 200, "{host}");
+        http_1_status(https_port, "backend.internal", host)
+            .await
+            .unwrap_err();
+        let status = http_1_status(https_port, "public.test", host);
+        assert_eq!(status.await.unwrap(), 421, "{host}");
+    }
+    let status = http_1_status(https_port, "public.test", "public.test");
+    assert_eq!(status.await.unwrap(), 200);
+
+    let response = reqwest::Client::new()
+        .get(format!("http://localhost:{http_port}/"))
+        .header("Host", "app.test")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 421);
 
     container.stop().await.unwrap();
 }
@@ -1037,7 +1146,9 @@ async fn test_tls_uses_post_quantum_key_exchange_only() {
 
     // A browser-like client that offers the hybrid group first.
     assert_eq!(
-        negotiated_group(port, vec![X25519MLKEM768, X25519]).await.unwrap(),
+        negotiated_group(port, vec![X25519MLKEM768, X25519])
+            .await
+            .unwrap(),
         NamedGroup::X25519MLKEM768
     );
     // A client that offers the hybrid group last still gets it, after a
