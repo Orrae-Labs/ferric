@@ -339,24 +339,36 @@ fn resolve_observability_sink_normalized(
     }
 }
 
+/// The hostname that selects the host block. In HTTP/2 and HTTP/3 it is that of
+/// `:authority`, because stages and backends get `:authority` as `Host`.
 #[inline]
 fn request_hostname_for_lookup<B>(
     request: &Request<B>,
     hinted_hostname: Option<&str>,
 ) -> Option<String> {
-    request
-        .headers()
-        .get(http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .and_then(normalize_host_for_lookup)
-        .or_else(|| {
-            request
-                .uri()
-                .authority()
-                .map(http::uri::Authority::as_str)
-                .and_then(normalize_host_for_lookup)
-        })
-        .or_else(|| hinted_hostname.map(std::borrow::ToOwned::to_owned))
+    let host = || {
+        request
+            .headers()
+            .get(http::header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .and_then(normalize_host_for_lookup)
+    };
+    let authority = || {
+        request
+            .uri()
+            .authority()
+            .map(http::uri::Authority::as_str)
+            .and_then(normalize_host_for_lookup)
+    };
+    let hostname = if matches!(
+        request.version(),
+        http::Version::HTTP_2 | http::Version::HTTP_3
+    ) {
+        authority().or_else(host)
+    } else {
+        host().or_else(authority)
+    };
+    hostname.or_else(|| hinted_hostname.map(std::borrow::ToOwned::to_owned))
 }
 
 #[inline]
@@ -548,5 +560,53 @@ impl rustls::server::ResolvesServerCert for NoCertResolver {
         _client_hello: rustls::server::ClientHello<'_>,
     ) -> Option<Arc<rustls::sign::CertifiedKey>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a request is routed by the name that the backend gets as
+    // `Host`, so that a client cannot send a name past its host block.
+    #[test]
+    fn hostname_is_the_one_that_is_forwarded() {
+        for (version, authority, host, expected) in [
+            (http::Version::HTTP_2, "a.test", Some("b.test"), "a.test"),
+            (
+                http::Version::HTTP_3,
+                "A.test:443",
+                Some("b.test"),
+                "a.test",
+            ),
+            (http::Version::HTTP_2, "a.test", None, "a.test"),
+            (http::Version::HTTP_11, "a.test", Some("b.test"), "b.test"),
+            (http::Version::HTTP_11, "a.test", None, "a.test"),
+        ] {
+            let mut request = Request::get(format!("https://{authority}/")).version(version);
+            if let Some(host) = host {
+                request = request.header(http::header::HOST, host);
+            }
+            assert_eq!(
+                request_hostname_for_lookup(&request.body(()).unwrap(), Some("sni.test"))
+                    .as_deref(),
+                Some(expected),
+                "{version:?} {authority} {host:?}"
+            );
+        }
+
+        let mut request = Request::get("/").body(()).unwrap();
+        *request.version_mut() = http::Version::HTTP_2;
+        assert_eq!(
+            request_hostname_for_lookup(&request, Some("sni.test")).as_deref(),
+            Some("sni.test")
+        );
+        request
+            .headers_mut()
+            .insert(http::header::HOST, http::HeaderValue::from_static("b.test"));
+        assert_eq!(
+            request_hostname_for_lookup(&request, Some("sni.test")).as_deref(),
+            Some("b.test")
+        );
     }
 }
