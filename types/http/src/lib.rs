@@ -24,6 +24,7 @@ pub mod field_list;
 pub mod file_descriptor;
 #[cfg(feature = "mtls")]
 pub mod mtls;
+pub mod path;
 pub mod span;
 pub mod trace_context;
 #[cfg(feature = "util")]

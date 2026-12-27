@@ -51,6 +51,8 @@ example.com {
 
 You can define multiple `status` directives. Ferron evaluates them in order, and the first matching rule wins.
 
+`url` and `regex` are compared with one spelling of the request path, whatever the client sent: `.` and `..` segments are resolved, characters that a path can hold (letters, digits and `-._~!$&'()*+,;=:@`) are decoded, and all other characters are escaped with uppercase digits. In `url` you can write the other characters either way, so `/ż` and `/%C5%BC` are the same. In `regex`, write them escaped, for example `^/%C5%BC`.
+
 ## Abort a connection
 
 `abort [bool: boolean]` closes the connection immediately without sending a response. When the directive is true or has no argument, Ferron terminates the connection. Default: `false`.

@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use ferron_http::path::{escape_path, is_path_char};
 use smallvec::SmallVec;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -19,7 +20,8 @@ pub struct CanonicalizedPath<'a> {
     /// - Characters that may stand in a path as they are, such as `a`, `+` or
     ///   `@`, decoded
     /// - `%2F`, `%5C` and `\` written as `/`
-    /// - Every other escape kept, with its hex digits uppercased
+    /// - Every other character escaped, with uppercase hex digits, also if the
+    ///   client sent it as it is, such as `ż` or `{`
     /// - Dot-segments and duplicate slashes resolved
     /// - Trailing slash preserved
     pub routing: Cow<'a, str>,
@@ -97,33 +99,6 @@ const fn hex_val(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
-}
-
-/// True if the byte may stand unescaped in a path segment: `pchar` without
-/// the escapes, per RFC 3986. An escape of such a byte means the byte itself,
-/// both for a file name and for nearly every backend.
-#[inline]
-const fn is_path_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-        || matches!(
-            b,
-            b'-' | b'.'
-                | b'_'
-                | b'~'
-                | b'!'
-                | b'$'
-                | b'&'
-                | b'\''
-                | b'('
-                | b')'
-                | b'*'
-                | b'+'
-                | b','
-                | b';'
-                | b'='
-                | b':'
-                | b'@'
-        )
 }
 
 /// Pops the last segment from a `/`-joined buffer built by pushing
@@ -246,6 +221,7 @@ pub fn canonicalize_path(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canoni
     // `/.well-known`, which the resolving path still handles correctly).
     let mut needs_decode = false;
     let mut needs_resolve = false;
+    let mut needs_escape = false;
     let mut prev = 0u8;
     for &b in bytes {
         if b < 0x20 || b == 0x7F {
@@ -256,28 +232,32 @@ pub fn canonicalize_path(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canoni
         } else if prev == b'/' && (b == b'/' || b == b'.') {
             needs_resolve = true;
         }
+        needs_escape |= !is_path_char(b) && !matches!(b, b'/' | b'%' | b'\\');
         prev = b;
     }
 
-    if needs_decode {
+    let mut canonicalized = if needs_decode {
         validate_escapes(bytes)?;
-        return decode_and_resolve(raw_path);
-    }
-
-    // Fast path: no encoding, no backslashes, no dot-segments, no duplicate slashes.
-    if !needs_resolve {
-        return Ok(CanonicalizedPath {
+        decode_and_resolve(raw_path)?
+    } else if needs_resolve {
+        resolve_unencoded(raw_path)?
+    } else {
+        // Fast path: no encoding, no backslashes, no dot-segments, no duplicate slashes.
+        CanonicalizedPath {
             routing: Cow::Borrowed(raw_path),
             forwarding: Cow::Borrowed(raw_path),
             original: Cow::Borrowed(raw_path),
-        });
+        }
+    };
+    // Rules compare text, so routing must not see two spellings of one path.
+    if needs_escape {
+        canonicalized.routing = Cow::Owned(escape_path(&canonicalized.routing).into_owned());
     }
-
-    resolve_unencoded(raw_path)
+    Ok(canonicalized)
 }
 
 /// Medium path: no percent-encoding or backslashes, only dot-segment / duplicate slash
-/// resolution. Routing and forwarding stay identical, so build once and
+/// resolution. Routing and forwarding stay identical here, so build once and
 /// clone. No per-segment allocations: segments are appended straight into
 /// the output buffer, `..` pops via `memrchr`.
 ///
@@ -555,6 +535,31 @@ mod tests {
         assert_eq!(result.routing, "/a%20%3F%23%25%22");
     }
 
+    // Requirement: routing sees one spelling of a character that needs an
+    // escape, on every way through the function.
+    #[test]
+    fn raw_and_escaped_spellings_route_the_same() {
+        for (raw, escaped) in [
+            ("ż", "%c5%bc"),
+            ("{1}", "%7b1%7D"),
+            ("\"|^[]", "%22%7C%5E%5B%5D"),
+        ] {
+            for (before, after) in [("/", ""), ("/a/../", "/b/"), ("/%41", "%2Fb"), ("//", "")] {
+                let raw_path = format!("{before}{raw}{after}");
+                let result = canonicalize_path(&raw_path).unwrap();
+                assert_eq!(
+                    result.routing,
+                    canonicalize_path(&format!("{before}{escaped}{after}"))
+                        .unwrap()
+                        .routing
+                );
+                assert!(result.routing.contains(&escaped.to_ascii_uppercase()));
+                // The backend still gets what the client wrote.
+                assert!(result.forwarding.contains(raw), "{}", result.forwarding);
+            }
+        }
+    }
+
     #[test]
     fn test_hex_uppercased() {
         let result = canonicalize_path("/%2f").unwrap();
@@ -613,7 +618,7 @@ mod tests {
     #[test]
     fn test_path_with_query_still_processed() {
         let result = canonicalize_path("/path?query=1").unwrap();
-        assert_eq!(result.routing, "/path?query=1");
+        assert_eq!(result.routing, "/path%3Fquery=1");
         assert_eq!(result.original, "/path?query=1");
     }
 
@@ -635,7 +640,7 @@ mod tests {
     #[test]
     fn test_utf8() {
         let result = canonicalize_path("/wziąść").unwrap();
-        assert_eq!(result.routing, "/wziąść");
+        assert_eq!(result.routing, "/wzi%C4%85%C5%9B%C4%87");
         assert_eq!(result.forwarding, "/wziąść");
         assert_eq!(result.original, "/wziąść");
     }

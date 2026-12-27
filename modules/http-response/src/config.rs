@@ -185,7 +185,8 @@ impl StatusRule {
                 name = children.get_value("name").and_then(RuleName::from_value);
                 url = children
                     .get_value("url")
-                    .and_then(|v| v.as_string_with_interpolations(ctx));
+                    .and_then(|v| v.as_string_with_interpolations(ctx))
+                    .map(|url| ferron_http::path::escape_path(&url).into_owned());
                 location = children
                     .get_value("location")
                     .and_then(|v| v.as_string_with_interpolations(ctx));

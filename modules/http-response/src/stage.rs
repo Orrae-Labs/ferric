@@ -800,6 +800,37 @@ mod tests {
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
     }
 
+    // Requirement: `url` can hold a character as it is, although the request
+    // path has it escaped.
+    #[tokio::test]
+    async fn status_url_matches_characters_that_need_an_escape() {
+        let stage = HttpResponseStage::new(Arc::new(ResponseEngine::new()));
+        for url in ["/ż {x}", "/%C5%BC%20%7Bx%7D"] {
+            let entry = |args, children| ServerConfigurationDirectiveEntry {
+                args,
+                children,
+                span: None,
+            };
+            let child = make_child_block(vec![(
+                "url",
+                vec![entry(vec![make_value_string(url)], None)],
+            )]);
+            let mut directives = FxHashMap::default();
+            directives.insert(
+                "status".to_string(),
+                vec![entry(vec![make_value_number(403)], Some(child))],
+            );
+            let mut ctx = make_test_context_with_request("/");
+            ctx.routing_uri = Some("/%C5%BC%20%7Bx%7D".parse().unwrap());
+            ctx.configuration = make_config_with_layer(directives);
+            assert_eq!(
+                stage.run(&mut ctx).await.unwrap(),
+                StageOutcome::Stop,
+                "{url}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn status_regex_match() {
         let engine = Arc::new(ResponseEngine::new());
