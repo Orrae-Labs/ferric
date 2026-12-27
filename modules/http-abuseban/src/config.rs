@@ -54,15 +54,14 @@ pub(crate) fn parse_abuse_protection_config(
         return Some(AbuseProtection::Disabled);
     }
 
-    entry.children.as_ref().and_then(|children| {
-        let log_rejections = children.get_flag("log_rejections");
-        parse_abuse_protection_block(children)
-            .ok()
-            .map(|registry_config| AbuseProtection::Enabled {
-                registry_config,
-                log_rejections,
-            })
-    })
+    let defaults = ServerConfigurationBlock::default();
+    let block = entry.children.as_ref().unwrap_or(&defaults);
+    parse_abuse_protection_block(block)
+        .ok()
+        .map(|registry_config| AbuseProtection::Enabled {
+            registry_config,
+            log_rejections: block.get_flag("log_rejections"),
+        })
 }
 
 /// Why an `abuse_protection` block could not be parsed.
@@ -255,6 +254,37 @@ mod tests {
             "status_codes",
             vec![ServerConfigurationValue::String(value.to_string(), None)],
         )])
+    }
+
+    // Requirement: `abuse_protection` and `abuse_protection true` without a
+    // block protect with the default thresholds.
+    #[test]
+    fn a_bare_directive_enables_the_defaults() {
+        let parse = |args| {
+            let mut config = ferron_core::config::layer::LayeredConfiguration::new();
+            config.add_layer(Arc::new(block(&[("abuse_protection", args)])));
+            parse_abuse_protection_config(&config).unwrap()
+        };
+        for args in [vec![], vec![ServerConfigurationValue::Boolean(true, None)]] {
+            match parse(args) {
+                AbuseProtection::Enabled {
+                    registry_config,
+                    log_rejections,
+                } => {
+                    assert_eq!(
+                        registry_config.thresholds.len(),
+                        AbuseRegistryConfig::default_thresholds().len()
+                    );
+                    assert_eq!(registry_config.ban_duration_secs, 15 * 60);
+                    assert!(!log_rejections);
+                }
+                AbuseProtection::Disabled => panic!("expected the defaults"),
+            }
+        }
+        assert!(matches!(
+            parse(vec![ServerConfigurationValue::Boolean(false, None)]),
+            AbuseProtection::Disabled
+        ));
     }
 
     #[test]

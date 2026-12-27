@@ -250,6 +250,10 @@
 
 - **A negative or huge decimal duration no longer stops the server**: a value such as `cors { max_age -1.5 }` passed validation and crashed the server on the first request. In other directives, such as `timeout` in `rate_limit_backend`, it crashed validation, including during a reload of a running server. Such a value now counts as an invalid duration, and an invalid `max_age` fails configuration validation.
 
+#### Abuse protection
+
+- **`abuse_protection` without a block enables the defaults**: `abuse_protection` or `abuse_protection true` passed validation but banned no one, although the documentation says it uses the default thresholds.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**
