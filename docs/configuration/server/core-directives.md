@@ -156,8 +156,9 @@ Default: none.
     unix /run/ferron.sock {
         backlog 128
         mode "0660"
-        owner ferron
-        group ferron
+        # Numeric IDs, or the names of a user and group that exist.
+        owner 1000
+        group 1000
     }
 
     # Relative path, resolved against the server working directory.
