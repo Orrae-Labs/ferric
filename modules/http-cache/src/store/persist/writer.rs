@@ -204,45 +204,58 @@ impl ZonePersistState {
     }
 
     fn push(&self, record: Vec<u8>) {
+        let dropped = self.enqueue(record);
+        if dropped > 0 {
+            self.report_overflow(dropped);
+        }
+    }
+
+    /// Returns how many of the oldest records were dropped to make room.
+    fn enqueue(&self, record: Vec<u8>) -> usize {
         let mut queue = self.queue.lock();
         let capacity = self.queue_capacity;
-        if queue.len() >= capacity {
+        let dropped = if queue.len() >= capacity {
             // Drop the oldest prefix, never a tail: the newest record for
             // every key stays in the suffix, so replay converges.
-            let drop = (queue.len().saturating_sub(capacity / 2)).max(1);
-            for _ in 0..drop {
-                queue.pop_front();
-            }
-            self.dropped.fetch_add(drop as u64, Ordering::Relaxed);
-            self.emit_metric(
-                "ferron.cache.persistence_dropped_records",
-                MetricType::Counter,
-                MetricValue::U64(drop as u64),
-                Some(RECORD_UNIT),
-                "Journal records dropped because a zone's write queue overflowed under backpressure.",
-            );
-            if !self.drop_warned.swap(true, Ordering::Relaxed) {
-                self.emit_log(
-                    LogLevel::Warn,
-                    format!(
-                        "cache persistence: dropping {drop} journal record(s) for zone `{}`: the write queue exceeded its capacity and the oldest records were discarded",
-                        self.label
-                    ),
-                    "Journal records dropped because the write queue exceeded capacity",
-                    vec![
-                        (
-                            "ferron.cache.zone",
-                            LogAttributeValue::String(self.label.clone()),
-                        ),
-                        (
-                            "cache.dropped.count",
-                            LogAttributeValue::I64(i64::try_from(drop).unwrap_or(i64::MAX)),
-                        ),
-                    ],
-                );
-            }
-        }
+            queue.len().saturating_sub(capacity / 2).max(1)
+        } else {
+            0
+        };
+        queue.drain(..dropped);
         queue.push_back(record);
+        dropped
+    }
+
+    fn report_overflow(&self, dropped: usize) {
+        self.dropped.fetch_add(dropped as u64, Ordering::Relaxed);
+        self.emit_metric(
+            "ferron.cache.persistence_dropped_records",
+            MetricType::Counter,
+            MetricValue::U64(dropped as u64),
+            Some(RECORD_UNIT),
+            "Journal records dropped because a zone's write queue overflowed under backpressure.",
+        );
+        if self.drop_warned.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.emit_log(
+            LogLevel::Warn,
+            format!(
+                "cache persistence: dropping {dropped} journal record(s) for zone `{}`: the write queue exceeded its capacity and the oldest records were discarded",
+                self.label
+            ),
+            "Journal records dropped because the write queue exceeded capacity",
+            vec![
+                (
+                    "ferron.cache.zone",
+                    LogAttributeValue::String(self.label.clone()),
+                ),
+                (
+                    "cache.dropped.count",
+                    LogAttributeValue::I64(i64::try_from(dropped).unwrap_or(i64::MAX)),
+                ),
+            ],
+        );
     }
 
     fn wake(&self) {
@@ -363,8 +376,9 @@ impl ZonePersistState {
     /// snapshot, renaming it into place, or truncating the journal.
     pub fn compact(&self) -> io::Result<CompactionStats> {
         self.flush()?;
-        // Take the source out so it can run without a lock held; only the
-        // writer thread reads or replaces it.
+        // Take the source out so that it runs without the lock held.
+        // FIXME: a source registered while this one runs is overwritten
+        // below, and later snapshots leave out the entries of its store.
         let source = self.entry_source.lock().take();
         let Some(source) = source else {
             return Ok(CompactionStats::default());
@@ -713,7 +727,8 @@ impl PersistManager {
         summary: &'static str,
         attributes: Vec<(&'static str, LogAttributeValue)>,
     ) {
-        self.events.lock().emit(Event::Log(LogEvent {
+        let events = Arc::clone(&self.events.lock());
+        events.emit(Event::Log(LogEvent {
             level,
             message,
             summary: Cow::Borrowed(summary),
@@ -732,7 +747,8 @@ impl PersistManager {
         unit: Option<&'static str>,
         description: &'static str,
     ) {
-        self.events.lock().emit(Event::Metric(MetricEvent {
+        let events = Arc::clone(&self.events.lock());
+        events.emit(Event::Metric(MetricEvent {
             name,
             attributes: vec![(
                 "ferron.cache.zone",
