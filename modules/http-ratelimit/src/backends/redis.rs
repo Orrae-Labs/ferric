@@ -143,7 +143,7 @@ impl RedisBackend {
     /// Create a backend from a Redis/Valkey URL.
     ///
     /// The URL is parsed with `redis::Client::open` and supports
-    /// `redis://`, `rediss://` and `valkey://` schemes. No connection is
+    /// `redis://` and `valkey://` schemes. No connection is
     /// opened until the first request.
     ///
     /// # Errors

@@ -262,6 +262,7 @@
 #### Rate limiting
 
 - **`rate_limit` without a block is a configuration error**: `rate_limit` or `rate_limit 100` was accepted and limited nothing.
+- **`rediss://` is a configuration error**: a `rate_limit_backend` with a `rediss://` URL was accepted, but Ferron has no TLS support for Redis. Every lookup failed, and with the default `fail_open true` every request was allowed. A `url` that the Redis client cannot parse is a configuration error too.
 
 ## Ferron 3.0.0-rc.11
 

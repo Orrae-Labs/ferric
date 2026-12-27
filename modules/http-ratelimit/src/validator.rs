@@ -192,7 +192,7 @@ impl RateLimitValidator {
     /// # Errors
     ///
     /// Returns an error if a `url` entry is not exactly one string, has a nested block,
-    /// or does not use the `redis://`, `rediss://` or `valkey://` scheme.
+    /// or does not use the `redis://` or `valkey://` scheme.
     fn validate_backend_url(
         block: &ServerConfigurationBlock,
         sub: &mut SeenDirectives,
@@ -216,15 +216,26 @@ impl RateLimitValidator {
             }
             if let Some(url) = entry.args.first().and_then(|v| v.as_str()) {
                 let lower = url.to_ascii_lowercase();
-                if !(lower.starts_with("redis://")
-                    || lower.starts_with("rediss://")
-                    || lower.starts_with("valkey://"))
-                {
+                // The Redis client is built without TLS, so every request to
+                // such a server fails, and `fail_open` then allows everything.
+                if lower.starts_with("rediss://") {
                     return Err(ConfigurationValidationError::from(
-                        "Invalid `url` — must start with redis://, rediss:// or valkey://",
+                        "Invalid `url` in `rate_limit_backend` - `rediss://` (TLS) is not supported; use `redis://` over a trusted network or through a TLS tunnel",
                     )
                     .with_span(entry_span(entry)));
                 }
+                if !(lower.starts_with("redis://") || lower.starts_with("valkey://")) {
+                    return Err(ConfigurationValidationError::from(
+                        "Invalid `url` - must start with redis:// or valkey://",
+                    )
+                    .with_span(entry_span(entry)));
+                }
+                redis::Client::open(url).map_err(|error| {
+                    ConfigurationValidationError::from(format!(
+                        "Invalid `url` in `rate_limit_backend` - {error}"
+                    ))
+                    .with_span(entry_span(entry))
+                })?;
             }
         }
         Ok(())
@@ -583,6 +594,28 @@ mod tests {
             let rate = block("rate", vec![number.clone()], None);
             let config = block("rate_limit", vec![], Some(rate));
             assert_eq!(validate(&config, is_global), Ok(()));
+        }
+    }
+
+    // Requirement: a URL that the Redis client cannot use is refused.
+    #[test]
+    fn accepted_url_schemes_work_and_others_are_refused() {
+        let validate_url = |url: &str| {
+            let url = ServerConfigurationValue::String(url.to_string(), None);
+            let children = block("url", vec![url], None);
+            validate(&block("rate_limit_backend", vec![], Some(children)), true)
+        };
+        for url in ["redis://127.0.0.1:6379/0", "valkey://127.0.0.1:6379/0"] {
+            assert_eq!(validate_url(url), Ok(()));
+        }
+        for url in [
+            "rediss://127.0.0.1:6379/0",
+            "REDISS://cache",
+            "http://cache",
+            "redis://127.0.0.1:port",
+        ] {
+            let error = validate_url(url).unwrap_err();
+            assert!(error.contains("`url`"), "{error}");
         }
     }
 }

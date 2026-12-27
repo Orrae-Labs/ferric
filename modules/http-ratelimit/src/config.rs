@@ -88,7 +88,7 @@ impl BackendConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct RedisConfig {
-    /// Redis/Valkey URL (`redis://`, `rediss://`, `valkey://`).
+    /// Redis/Valkey URL (`redis://`, `valkey://`).
     pub url: String,
     /// Prefix prepended to every Redis key.
     pub key_prefix: String,
