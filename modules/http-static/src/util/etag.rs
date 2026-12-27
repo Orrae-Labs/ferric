@@ -175,8 +175,7 @@ pub(crate) fn not_modified_etag(header: &str, etag: &str) -> Option<String> {
             // for range requests
             //
             // And Ferron's static file serving only emits weak ETags...
-            let suffix = suffix_opt.filter(|suffix| COMP_SUFFIXES.contains(&suffix.as_str()));
-            return Some(construct_etag(etag, suffix.as_deref(), true));
+            return Some(construct_etag(etag, suffix_opt.as_deref(), true));
         }
     }
 

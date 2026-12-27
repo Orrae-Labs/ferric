@@ -154,10 +154,9 @@ impl Stream for FileStream {
         if self.finished {
             return (0, Some(0));
         }
-        let chunks = self.remaining.map_or(0, |r| {
-            // Divide and add 1 if reminder > 0
-            r.saturating_div(MAX_BUFFER_SIZE_U64) + u64::from(r % MAX_BUFFER_SIZE_U64 != 0)
-        });
+        let chunks = self
+            .remaining
+            .map_or(0, |remaining| remaining.div_ceil(MAX_BUFFER_SIZE_U64));
         // A lower bound may be smaller than the truth, so saturate.
         (usize::try_from(chunks).unwrap_or(usize::MAX), None)
     }

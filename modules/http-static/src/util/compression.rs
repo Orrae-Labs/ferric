@@ -249,7 +249,7 @@ pub(crate) static NON_COMPRESSIBLE_FILE_EXTENSIONS: phf::Set<&'static str> = phf
 };
 
 macro_rules! compress_streaming {
-    ($fn_name:ident, $compression:expr_2021) => {
+    ($fn_name:ident, $compression:expr) => {
         #[expect(clippy::redundant_pub_crate, reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`")]
         pub(crate) fn $fn_name(
             file: ferron_http::file_descriptor::ReusedFile,
@@ -260,8 +260,7 @@ macro_rules! compress_streaming {
             let encoder = ($compression)(reader);
             StreamBody::new(
                 ReaderStream::with_capacity(encoder, COMPRESSED_STREAM_READER_BUFFER_SIZE)
-                    .map_ok(Frame::data)
-                    .map_err(|e| e),
+                    .map_ok(Frame::data),
             )
             .boxed_unsync()
         }
