@@ -17,6 +17,7 @@ use async_compression::tokio::bufread::{BrotliEncoder, DeflateEncoder, GzipEncod
 use async_compression::zstd::CParameter;
 use bytes::Bytes;
 use ferron_compression_dictionary::{DictionaryCoding, HASH_LEN};
+use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint as CoreStageConstraint;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
@@ -45,6 +46,8 @@ use self::negotiation::{
 use crate::dictionary::SharedDictionaries;
 
 const COMPRESSED_STREAM_READER_BUFFER_SIZE: usize = 16384;
+const ZSTD_LEVEL: i32 = 4;
+const BROTLI_QUALITY: u8 = 4;
 
 /// MIME types that should not be compressed (already compressed formats).
 static NON_COMPRESSIBLE_MIME_TYPES: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
@@ -227,6 +230,10 @@ impl DynamicCompressionStage {
     }
 }
 
+fn compression_enabled(configuration: &LayeredConfiguration) -> bool {
+    configuration.get_flag("dynamic_compressed", true)
+}
+
 /// Restores the compressed entity tag on a 304, so the client keeps the
 /// representation it cached.
 fn not_modified_response<B>(
@@ -325,9 +332,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             .and_then(|v| v.to_str().ok())
             .map(String::from);
 
-        let compression_enabled = ctx.configuration.get_flag("dynamic_compressed", true);
-
-        if !compression_enabled {
+        if !compression_enabled(&ctx.configuration) {
             return Ok(StageOutcome::Continue);
         }
 
@@ -891,7 +896,7 @@ compress!(compress_brotli, |reader| {
     BrotliEncoder::with_params(
         reader,
         EncoderParams::default()
-            .quality(Level::Precise(4))
+            .quality(Level::Precise(i32::from(BROTLI_QUALITY)))
             .window_size(17)
             .block_size(18),
     )
@@ -899,7 +904,7 @@ compress!(compress_brotli, |reader| {
 compress!(compress_zstd, |reader| {
     ZstdEncoder::with_quality_and_params(
         reader,
-        Level::Precise(4),
+        Level::Precise(ZSTD_LEVEL),
         &[CParameter::window_log(17), CParameter::hash_log(10)],
     )
 });

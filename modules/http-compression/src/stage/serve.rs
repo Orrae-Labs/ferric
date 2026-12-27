@@ -4,6 +4,7 @@ use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::{HttpContext, HttpResponse};
 
+use super::compression_enabled;
 use super::negotiation::{dictionary_response, request_path};
 use crate::dictionary::{DIRECTIVE, SharedDictionaries};
 
@@ -68,7 +69,7 @@ impl Stage<HttpContext> for DictionaryServingStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        if !ctx.configuration.get_flag("dynamic_compressed", true) {
+        if !compression_enabled(&ctx.configuration) {
             return Ok(StageOutcome::Continue);
         }
         let Some(request) = ctx.req.as_ref() else {

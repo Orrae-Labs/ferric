@@ -17,12 +17,9 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, StreamBody};
 
+use super::{BROTLI_QUALITY, ZSTD_LEVEL};
 use crate::dictionary::LoadedDictionary;
 
-/// The same level the module uses for plain Zstandard.
-const ZSTD_LEVEL: i32 = 4;
-/// The same quality the module uses for plain Brotli.
-const BROTLI_QUALITY: u32 = 4;
 /// Size of the buffer each Brotli step writes into.
 const BROTLI_OUTPUT_LEN: usize = 16384;
 
@@ -173,7 +170,10 @@ impl BrotliDelta {
         let mut state = brotli::enc::encode::BrotliEncoderStateStruct::new(
             brotli::enc::StandardAlloc::default(),
         );
-        state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, BROTLI_QUALITY);
+        state.set_parameter(
+            BrotliEncoderParameter::BROTLI_PARAM_QUALITY,
+            u32::from(BROTLI_QUALITY),
+        );
         state.set_parameter(
             BrotliEncoderParameter::BROTLI_PARAM_LGWIN,
             u32::from(window_log),
