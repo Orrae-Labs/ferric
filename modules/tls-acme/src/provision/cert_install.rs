@@ -68,9 +68,11 @@ pub(crate) async fn install_certified_key(
     );
 
     if let Some((cert_path, key_path)) = &config.save_paths {
+        // Opened first, so that a refused key does not leave the new certificate
+        // with the old key.
+        let key_file = open_private_key(key_path).await?;
         tokio::fs::write(cert_path, &cache_data.certificate_chain_pem).await?;
-
-        save_private_key(key_path, &cache_data.private_key_pem).await?;
+        write_private_key(key_file, &cache_data.private_key_pem).await?;
 
         if let Some(command) = &config.post_obtain_command {
             run_post_obtain_command(config, command, cert_path, key_path, &domains, event_sink)
@@ -81,30 +83,36 @@ pub(crate) async fn install_certified_key(
     Ok(())
 }
 
-/// Writes a private key that users other than the owner and the group cannot
+/// Opens a private key file that users other than the owner and the group cannot
 /// access. The file is written in place, because it can be a symbolic link, and
 /// its owner and group can be set up for another program that reads the key.
-async fn save_private_key(key_path: &std::path::Path, key_pem: &str) -> std::io::Result<()> {
+async fn open_private_key(key_path: &std::path::Path) -> std::io::Result<tokio::fs::File> {
     let mut open_options = tokio::fs::OpenOptions::new();
-    // Truncating only below keeps the old key if the permissions are refused.
+    // `write_private_key` truncates, so the old key stays if the permissions
+    // are refused.
     open_options.write(true).create(true).truncate(false);
 
     #[cfg(unix)]
     open_options.mode(0o600);
 
-    let mut file = open_options.open(key_path).await?;
-    let metadata = file.metadata().await?;
-    if metadata.is_file() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
+    let file = open_options.open(key_path).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
 
-            let mode = metadata.permissions().mode();
-            if mode & 0o007 != 0 {
-                file.set_permissions(std::fs::Permissions::from_mode(mode & 0o770))
-                    .await?;
-            }
+        let metadata = file.metadata().await?;
+        let mode = metadata.permissions().mode();
+        if metadata.is_file() && mode & 0o007 != 0 {
+            file.set_permissions(std::fs::Permissions::from_mode(mode & 0o770))
+                .await?;
         }
+    }
+    Ok(file)
+}
+
+/// Replaces the content of a file from [`open_private_key`].
+async fn write_private_key(mut file: tokio::fs::File, key_pem: &str) -> std::io::Result<()> {
+    if file.metadata().await?.is_file() {
         file.set_len(0).await?;
     }
     file.write_all(key_pem.as_bytes()).await?;
@@ -228,7 +236,8 @@ mod tests {
             }
             std::os::unix::fs::symlink(&target, &link).unwrap();
 
-            save_private_key(&link, "new key").await.unwrap();
+            let file = open_private_key(&link).await.unwrap();
+            write_private_key(file, "new key").await.unwrap();
 
             assert_eq!(std::fs::read_to_string(&target).unwrap(), "new key");
             let mode = std::fs::metadata(&target).unwrap().permissions().mode();
@@ -238,7 +247,8 @@ mod tests {
     }
 
     // Requirement: a key that could not be written is an error, and the
-    // post-obtain command does not run with it.
+    // post-obtain command does not run with it. A key file that cannot be
+    // opened leaves the certificate as it was.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_failed_key_write_skips_the_post_obtain_command() {
@@ -254,16 +264,21 @@ mod tests {
         };
         let event_sink = Arc::new(ferron_observability::CompositeEventSink::new(vec![]));
 
-        for (key_path, saved) in [
-            (dir.path().join("saved.key"), true),
+        let cert_path = dir.path().join("saved.crt");
+
+        for (key_path, cert_saved, saved) in [
+            (dir.path().join("saved.key"), true, true),
             // Every write to this device fails with "no space left on device".
-            (Path::new("/dev/full").to_path_buf(), false),
+            (Path::new("/dev/full").to_path_buf(), true, false),
+            // A directory cannot be opened for writing.
+            (dir.path().to_path_buf(), false, false),
         ] {
+            std::fs::write(&cert_path, "old").unwrap();
             let mut config = crate::cache::tests::test_config(
                 &["example.com"],
                 crate::config::CertKeySpec::Default,
             );
-            config.save_paths = Some((dir.path().join("saved.crt"), key_path));
+            config.save_paths = Some((cert_path.clone(), key_path));
             config.post_obtain_command = Some(format!("touch '{}'", marker.display()));
 
             let result = install_certified_key(
@@ -277,6 +292,8 @@ mod tests {
 
             assert_eq!(result.is_ok(), saved);
             assert_eq!(marker.exists(), saved);
+            let cert_is_old = std::fs::read_to_string(&cert_path).unwrap() == "old";
+            assert_eq!(cert_is_old, !cert_saved);
             let _already_missing = std::fs::remove_file(&marker);
         }
     }

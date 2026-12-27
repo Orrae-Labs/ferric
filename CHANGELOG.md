@@ -235,6 +235,7 @@
 - **Saved keys are never readable by all users**: `save` wrote the private key into an existing file without changing its permissions, so a file with `0644` permissions exposed the new key. Ferron now removes access for other users first. Group access, ownership and symbolic links stay as they are.
 - **`post_obtain_command` does not run after a failed save**: an error at the end of writing the key, such as a full disk, was ignored, and the command then ran with an incomplete key file. Ferron now logs the error and skips the command.
 - **On-demand hosts use their own approval endpoint**: with `on_demand`, a hostname that matched several host blocks on one port, such as `a.example.com` and `*.example.com`, could be approved by the endpoint of another block than its own, and certificates were shared between blocks and ports. Each host block now asks only its own `on_demand_ask` and serves only its own certificates.
+- **A key file that Ferron can't use no longer splits the saved pair**: `save` wrote the certificate before it opened the key file. If the key file could not be opened, or Ferron was not allowed to change its permissions, the new certificate was left with the old key, and a program that reads both failed at its next restart. Ferron now checks the key file first and leaves both files as they are.
 
 #### Configuration migration
 
