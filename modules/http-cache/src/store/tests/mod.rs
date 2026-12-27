@@ -18,6 +18,13 @@ mod coalesce;
 mod persist;
 mod update;
 
+fn follow(store: &CacheStore, cache_key: &str) -> Arc<Notify> {
+    match store.begin_fetch(cache_key) {
+        Fetch::Follower(notify) => notify,
+        Fetch::Leader => panic!("no fetch is in flight for {cache_key}"),
+    }
+}
+
 fn request_headers(pairs: &[(&HeaderName, &str)]) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (name, value) in pairs {

@@ -868,18 +868,16 @@ fn dictionary_requests_get_distinct_inflight_keys() {
         .expect("the stored variant gives a candidate key");
     assert_ne!(first_key, second_key);
 
-    let (first_is_leader, _first_notify) = store.begin_fetch(&first_key);
-    let (second_is_leader, _second_notify) = store.begin_fetch(&second_key);
-    assert!(first_is_leader);
-    assert!(
-        second_is_leader,
+    std::assert_matches!(store.begin_fetch(&first_key), Fetch::Leader);
+    std::assert_matches!(
+        store.begin_fetch(&second_key),
+        Fetch::Leader,
         "a request with another dictionary must not wait on the first fetch"
     );
     assert_eq!(store.active_locks(), 2);
 
     // Control: a second request with the same dictionary does coalesce.
-    let (first_again_is_leader, _first_again_notify) = store.begin_fetch(&first_key);
-    assert!(!first_again_is_leader);
+    std::assert_matches!(store.begin_fetch(&first_key), Fetch::Follower(_));
     assert_eq!(store.active_locks(), 2);
 }
 

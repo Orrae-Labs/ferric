@@ -22,7 +22,7 @@ use crate::policy::{
     StoreTerms, evaluate_response_policy, parse_request_policy, satisfies_freshness_constraints,
 };
 use crate::store::{
-    CacheStore, LookupEntry, LookupHit, LookupMiss, LookupOutcome, StoreStats, StoredEntry,
+    CacheStore, Fetch, LookupEntry, LookupHit, LookupMiss, LookupOutcome, StoreStats, StoredEntry,
     VaryRule, merge_revalidation_headers,
 };
 
@@ -408,17 +408,15 @@ fn found_entry(
     }
     match hit_kind {
         LookupHit::StaleWhileRevalidate if fwd.config.enable_stale_while_revalidate => {
-            let (is_leader, _notify) = fwd.store.begin_fetch(&cache_key);
             let scope = entry.scope;
-            let role = if is_leader {
-                StaleRole::Leader {
+            let role = match fwd.store.begin_fetch(&cache_key) {
+                Fetch::Leader => StaleRole::Leader {
                     inflight_key: cache_key,
-                }
-            } else {
-                StaleRole::Follower {
+                },
+                Fetch::Follower(_notify) => StaleRole::Follower {
                     entry: Box::new(entry),
                     stats,
-                }
+                },
             };
             LookupResult::StaleWhileRevalidate { scope, items, role }
         }
@@ -511,14 +509,15 @@ async fn coalesce_expired(
             &ctx.variables,
         )
         .unwrap_or_else(|| fwd.request.base_key.clone());
-    let (is_leader, notify) = fwd.store.begin_fetch(&coalesce_key);
-
-    if is_leader {
-        return Some(LookupResult::Miss {
-            stats,
-            inflight_key: Some(coalesce_key),
-        });
-    }
+    let notify = match fwd.store.begin_fetch(&coalesce_key) {
+        Fetch::Leader => {
+            return Some(LookupResult::Miss {
+                stats,
+                inflight_key: Some(coalesce_key),
+            });
+        }
+        Fetch::Follower(notify) => notify,
+    };
 
     // FIXME: a leader that completes between `begin_fetch` and `notified()` is
     // missed, and this request then waits for the whole timeout.

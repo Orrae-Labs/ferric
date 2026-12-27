@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use ahash::{AHashMap, AHashSet, RandomState};
+use dashmap::Entry;
 use http::header::{self, HeaderMap};
 use quick_cache::sync::Cache;
 use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
@@ -105,17 +106,24 @@ pub(crate) struct CacheStore {
     base_key_entries: Arc<dashmap::DashMap<String, FxHashSet<String>, FxBuildHasher>>,
     variants_by_base: dashmap::DashMap<String, Arc<Vec<StoredVariant>>, RandomState>,
     max_entries: AtomicUsize,
-    inflight: dashmap::DashMap<String, InflightEntry, FxBuildHasher>,
-    active_locks: AtomicUsize,
+    inflight: dashmap::DashMap<String, Arc<Notify>, FxBuildHasher>,
     persist: OnceLock<Arc<ZonePersistState>>,
     expired_count: Arc<AtomicUsize>,
     cleanup_task_active: AtomicBool,
     cached_len: AtomicUsize,
 }
 
-/// Tracks an in-flight upstream fetch for a specific cache key.
-struct InflightEntry {
-    notify: Arc<Notify>,
+/// The part a request plays in the upstream fetch for a cache key.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Fetch {
+    /// Fetches, and must call [`CacheStore::complete_fetch`] afterwards.
+    Leader,
+    /// Is notified when the leader completes.
+    Follower(Arc<Notify>),
 }
 
 /// Cache lifecycle hook, meant to write a `Delete` record for each eviction
@@ -189,7 +197,6 @@ impl CacheStore {
             variants_by_base: dashmap::DashMap::with_hasher(RandomState::new()),
             max_entries: AtomicUsize::new(max_entries),
             inflight: dashmap::DashMap::with_hasher(FxBuildHasher),
-            active_locks: AtomicUsize::new(0),
             persist: OnceLock::new(),
             expired_count: Arc::new(AtomicUsize::new(0)),
             cleanup_task_active: AtomicBool::new(false),
@@ -298,37 +305,25 @@ impl CacheStore {
     /// being coordinated by the singleflight mechanism.
     #[inline]
     pub(crate) fn active_locks(&self) -> usize {
-        self.active_locks.load(Ordering::Relaxed)
+        self.inflight.len()
     }
 
-    /// Try to become the in-flight fetch leader for `cache_key`.
     #[inline]
-    pub(crate) fn begin_fetch(&self, cache_key: &str) -> (bool, Arc<Notify>) {
-        let mut is_leader = false;
-        let notify = Arc::clone(
-            &self
-                .inflight
-                .entry(cache_key.to_string())
-                .or_insert_with(|| {
-                    is_leader = true;
-                    InflightEntry {
-                        notify: Arc::new(Notify::new()),
-                    }
-                })
-                .notify,
-        );
-        if is_leader {
-            self.active_locks.fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn begin_fetch(&self, cache_key: &str) -> Fetch {
+        match self.inflight.entry(cache_key.to_string()) {
+            Entry::Occupied(slot) => Fetch::Follower(Arc::clone(slot.get())),
+            Entry::Vacant(slot) => {
+                slot.insert(Arc::new(Notify::new()));
+                Fetch::Leader
+            }
         }
-        (is_leader, notify)
     }
 
     /// Complete an in-flight fetch: remove the entry and wake all waiters.
     #[inline]
     pub(crate) fn complete_fetch(&self, cache_key: &str) {
-        if let Some((_, entry)) = self.inflight.remove(cache_key) {
-            entry.notify.notify_waiters();
-            self.active_locks.fetch_sub(1, Ordering::Relaxed);
+        if let Some((_, notify)) = self.inflight.remove(cache_key) {
+            notify.notify_waiters();
         }
     }
 

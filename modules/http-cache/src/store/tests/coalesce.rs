@@ -1,15 +1,18 @@
-use super::*;
+use std::pin::pin;
+
+use futures_util::FutureExt;
 use rustc_hash::FxHashMap;
+
+use super::*;
+
 #[test]
 fn begin_fetch_returns_leader_and_follower() {
     let store = CacheStore::new(4);
 
-    let (is_leader_1, _) = store.begin_fetch("key1");
-    assert!(is_leader_1);
+    std::assert_matches!(store.begin_fetch("key1"), Fetch::Leader);
     assert_eq!(store.active_locks(), 1);
 
-    let (is_leader_2, _) = store.begin_fetch("key1");
-    assert!(!is_leader_2);
+    std::assert_matches!(store.begin_fetch("key1"), Fetch::Follower(_));
     assert_eq!(store.active_locks(), 1);
 
     store.complete_fetch("key1");
@@ -18,40 +21,20 @@ fn begin_fetch_returns_leader_and_follower() {
 
 #[test]
 fn complete_fetch_notifies_waiters() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     let store = CacheStore::new(4);
     let key = "https://example.com/notify-test";
 
-    let (_leader, _leader_notify) = store.begin_fetch(key);
-    let (follower, follower_notify) = store.begin_fetch(key);
-
-    assert!(!follower);
-
-    let fired = Arc::new(AtomicBool::new(false));
-    let fired_clone = fired.clone();
-    let handle = std::thread::spawn(move || {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async move {
-            follower_notify.notified().await;
-            fired_clone.store(true, Ordering::SeqCst);
-        });
-    });
-
-    // Give the thread time to start waiting
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::assert_matches!(store.begin_fetch(key), Fetch::Leader);
+    let notify = follow(&store, key);
+    let mut notified = pin!(notify.notified());
+    assert_eq!(notified.as_mut().now_or_never(), None);
 
     store.complete_fetch(key);
-    handle.join().unwrap();
-
-    assert!(fired.load(Ordering::SeqCst));
+    assert_eq!(notified.now_or_never(), Some(()));
 }
 
-#[tokio::test]
-async fn vary_variants_have_distinct_inflight_keys() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
+#[test]
+fn vary_variants_have_distinct_inflight_keys() {
     let store = Arc::new(CacheStore::new(4));
     let base_key = "https://example.com/vary";
     let cookies = AHashMap::default();
@@ -99,34 +82,23 @@ async fn vary_variants_have_distinct_inflight_keys() {
         "distinct vary variants must map to distinct entry keys"
     );
 
-    let (is_leader_gzip, _) = store.begin_fetch(&gzip_key);
-    assert!(is_leader_gzip);
-    let (is_leader_br, br_notify) = store.begin_fetch(&br_key);
-    assert!(
-        is_leader_br,
+    std::assert_matches!(store.begin_fetch(&gzip_key), Fetch::Leader);
+    std::assert_matches!(
+        store.begin_fetch(&br_key),
+        Fetch::Leader,
         "variant B must get its own in-flight slot, not coalesce onto variant A"
     );
+    let br_notify = follow(&store, &br_key);
+    let mut br_notified = pin!(br_notify.notified());
 
-    let fired = Arc::new(AtomicBool::new(false));
-    let fired_clone = fired.clone();
-    let handle = std::thread::spawn(move || {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async move {
-            br_notify.notified().await;
-            fired_clone.store(true, Ordering::SeqCst);
-        });
-    });
-
-    std::thread::sleep(Duration::from_millis(50));
     store.complete_fetch(&gzip_key);
-    assert!(
-        !handle.is_finished(),
+    assert_eq!(
+        br_notified.as_mut().now_or_never(),
+        None,
         "variant B follower must not be woken by variant A's completion"
     );
     store.complete_fetch(&br_key);
-    handle.join().unwrap();
-
-    assert!(fired.load(Ordering::SeqCst));
+    assert_eq!(br_notified.now_or_never(), Some(()));
 }
 
 #[tokio::test]
@@ -134,10 +106,8 @@ async fn follower_wait_times_out_when_leader_never_completes() {
     let store = Arc::new(CacheStore::new(4));
     let key = "https://example.com/hung-leader";
 
-    let (is_leader, _leader_notify) = store.begin_fetch(key);
-    assert!(is_leader);
-    let (is_follower, follower_notify) = store.begin_fetch(key);
-    assert!(!is_follower);
+    std::assert_matches!(store.begin_fetch(key), Fetch::Leader);
+    let follower_notify = follow(&store, key);
 
     let timed_out = tokio::time::timeout(Duration::from_millis(50), follower_notify.notified())
         .await
@@ -178,8 +148,8 @@ async fn follower_gets_cached_response_after_leader_stores() {
     }
 
     // Leader begins
-    let (is_leader, notify) = store.begin_fetch(base_key);
-    assert!(is_leader);
+    std::assert_matches!(store.begin_fetch(base_key), Fetch::Leader);
+    let notify = follow(&store, base_key);
 
     // Spawn a follower that waits
     let store_clone = store.clone();
@@ -253,8 +223,8 @@ async fn leader_non_cacheable_wakes_followers_without_cached_entry() {
     }
 
     // Leader begins
-    let (is_leader, notify) = store.begin_fetch(base_key);
-    assert!(is_leader);
+    std::assert_matches!(store.begin_fetch(base_key), Fetch::Leader);
+    let notify = follow(&store, base_key);
 
     let store_clone = store.clone();
     let base_key_clone = base_key.to_string();
