@@ -1102,10 +1102,12 @@ fn store_complete(
     crate::store::strip_store_headers(&mut stored_headers);
     let etag = stored_headers.get(header::ETAG).cloned();
     let last_modified = stored_headers.get(header::LAST_MODIFIED).cloned();
+    let evaluated_cookies =
+        (!vary_rule.cookie_names.is_empty()).then(|| vary_rule.cookie_names.clone());
     let stored_entry = StoredEntry {
         scope,
         base_key: state.base_key.clone(),
-        vary: vary_rule.clone(),
+        vary: vary_rule,
         status,
         headers: Arc::new(stored_headers),
         body: body_bytes,
@@ -1159,8 +1161,7 @@ fn store_complete(
             items: Some(items),
             stored: Some((scope, status.as_u16())),
             evictions: Some(evictions),
-            evaluated_cookies: (!vary_rule.cookie_names.is_empty())
-                .then_some(vary_rule.cookie_names.as_slice()),
+            evaluated_cookies: evaluated_cookies.as_deref(),
             ..CacheOutcome::new("miss", &state.zone_id, &state.base_key)
         },
     );
