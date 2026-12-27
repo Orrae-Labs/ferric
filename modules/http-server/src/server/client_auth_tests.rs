@@ -228,7 +228,8 @@ struct Answer {
     status: u16,
     content: String,
     identity: String,
-    advertises_http3: bool,
+    alt_svc: Option<String>,
+    location: Option<String>,
 }
 
 /// Requests each of `hosts` over one connection.
@@ -276,13 +277,18 @@ fn answers(
                     .headers()
                     .get("x-identity")
                     .map_or_default(|value| value.to_str().unwrap().to_owned());
-                let advertises_http3 = response.headers().contains_key(http::header::ALT_SVC);
+                let [alt_svc, location] =
+                    [http::header::ALT_SVC, http::header::LOCATION].map(|name| {
+                        let value = response.headers().get(name)?;
+                        Some(value.to_str().unwrap().to_owned())
+                    });
                 let body = response.into_body().collect().await.unwrap().to_bytes();
                 Answer {
                     status,
                     content: String::from_utf8_lossy(&body).into_owned(),
                     identity,
-                    advertises_http3,
+                    alt_svc,
+                    location,
                 }
             })
         })
@@ -327,7 +333,7 @@ fn assert_protected(
                             // A socket has no port to advertise.
                             let public = listener.0.is_some()
                                 && asked.as_ref().is_some_and(|policy| !policy.is_enabled());
-                            assert_eq!(answer.advertises_http3, public, "{host} on {context}");
+                            assert_eq!(answer.alt_svc.is_some(), public, "{host} on {context}");
                             reached.insert((listener.0, format!("{host} {}", answer.content)));
                         }
                     }
@@ -792,4 +798,56 @@ fn merged_blocks_that_disagree_on_client_auth_are_refused() {
     assert_eq!(error, None);
     // Two directives in one block.
     assert!(validation_error(&format!("m.test {{\n {}\n {mtls}\n}}\n", tls(""))).is_some());
+}
+
+// Requirement: the ports in a PROXY header are those of the load balancer. They
+// do not decide where Ferron redirects to, and which port it advertises.
+#[test]
+fn ports_of_a_proxy_header_change_no_redirect() {
+    let config = format!(
+        "*:8080 {{\n http {{\n protocol_proxy\n }}\n root explicit\n}}
+         *:8443 {{\n http {{\n protocol_proxy\n }}\n {}\n root tls\n}}
+         default.test {{\n {}\n root default\n}}
+         port.test:80 {{\n root port\n}}",
+        tls(""),
+        tls("")
+    );
+    let client = Client {
+        certificate: false,
+        forwarded_https: false,
+    };
+    let listeners = listeners(&registry(false), &config);
+    let answer = |port, destination_port, host| {
+        let (_, config) = listeners.iter().find(|(p, _)| *p == Some(port)).unwrap();
+        let security = match &config.tls_resolver {
+            None => ConnectionSecurity::Cleartext,
+            Some(_) => ConnectionSecurity::Tls {
+                server_name: None,
+                client_auth: Arc::default(),
+                peer_identity: None,
+                params: None,
+            },
+        };
+        let address = ConnectionAddr::Tcp {
+            // Not a trusted proxy.
+            remote_address: SocketAddr::from(([198, 51, 100, 7], 5)),
+            local_address: SocketAddr::from(([203, 0, 113, 1], destination_port)),
+        };
+        answers(config, address, security, client, &[host]).remove(0)
+    };
+
+    for destination_port in [80, 443, 8080, 8443] {
+        for (port, host) in [(8080, "a.test"), (80, "port.test")] {
+            assert_eq!(answer(port, destination_port, host).status, 200, "{host}");
+        }
+        for (port, host) in [(8443, "a.test"), (443, "default.test")] {
+            let answer = answer(port, destination_port, host);
+            assert_eq!(answer.status, 200, "{host}");
+            let advertised = answer.alt_svc.unwrap();
+            assert!(advertised.contains(&format!("\":{port}\"")), "{advertised}");
+        }
+    }
+    let redirected = answer(80, 80, "default.test");
+    assert_eq!(redirected.status, 308);
+    assert_eq!(redirected.location.unwrap(), "https://default.test/");
 }

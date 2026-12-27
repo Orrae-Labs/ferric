@@ -408,6 +408,7 @@ impl HttpConnection {
             security,
             before_tls_pipeline: Arc::clone(&server_config.before_tls_pipeline),
             https_ports: Arc::clone(&server_config.https_ports),
+            listener_port: server_config.port,
             http3_alt_svc,
             timeout_duration: connection_options.timeout,
             host_control_plane_metadata,

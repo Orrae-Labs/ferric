@@ -52,6 +52,7 @@ fuzz_target!(|input: &[u8]| {
                 before_tls_pipeline: &before_tls_pipeline,
                 http3_alt_svc: false,
                 https_port: None,
+                listener_port: None,
                 events,
                 timeout_duration: None,
                 host_control_plane_metadata: None,

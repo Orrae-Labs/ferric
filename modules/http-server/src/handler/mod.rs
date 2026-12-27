@@ -450,7 +450,11 @@ pub struct RequestHandlerInput<'a> {
     /// hosts with `client_auth` never do, as an HTTP/3 handshake does not ask
     /// for a client certificate.
     pub http3_alt_svc: bool,
+    /// The port that plain HTTP requests are redirected to.
     pub https_port: Option<u16>,
+    /// The port that the connection was accepted on, whatever a PROXY header
+    /// says. `None` for Unix sockets.
+    pub listener_port: Option<u16>,
     pub events: CompositeEventSink,
     pub timeout_duration: Option<std::time::Duration>,
     pub host_control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
@@ -468,12 +472,11 @@ impl RequestHandlerInput<'_> {
     }
 
     /// The port that responses advertise for HTTP/3.
-    fn http3_alt_port(&self, host_client_auth: &ClientAuthPolicy) -> Option<u16> {
+    const fn http3_alt_port(&self, host_client_auth: &ClientAuthPolicy) -> Option<u16> {
         if !self.http3_alt_svc || !self.security.is_encrypted() || host_client_auth.is_enabled() {
             return None;
         }
-        self.https_port
-            .or_else(|| self.local_address.map(|address| address.port()))
+        self.listener_port
     }
 }
 

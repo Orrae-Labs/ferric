@@ -58,6 +58,7 @@ pub(super) struct RequestHandlerState {
     pub before_tls_pipeline: Arc<Pipeline<HttpContext>>,
     pub http3_alt_svc: bool,
     pub https_ports: Arc<RadixTree<Option<u16>>>,
+    pub listener_port: Option<u16>,
     pub timeout_duration: Option<std::time::Duration>,
     /// Host-level control plane metadata (used as fallback for pre-resolution events).
     pub host_control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
@@ -483,6 +484,7 @@ pub(super) async fn handle_request(
             before_tls_pipeline: &state.before_tls_pipeline,
             http3_alt_svc: state.http3_alt_svc,
             https_port,
+            listener_port: state.listener_port,
             events: request_observability,
             timeout_duration: state.timeout_duration,
             host_control_plane_metadata: state.host_control_plane_metadata.clone(),

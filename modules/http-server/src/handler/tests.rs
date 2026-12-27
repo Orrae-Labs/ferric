@@ -184,6 +184,7 @@ impl TestServer {
                 before_tls_pipeline: &self.before_tls_pipeline,
                 http3_alt_svc: false,
                 https_port,
+                listener_port: None,
                 events: CompositeEventSink::new(Vec::new()),
                 timeout_duration: None,
                 host_control_plane_metadata: None,

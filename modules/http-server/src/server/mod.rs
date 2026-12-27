@@ -122,7 +122,11 @@ struct HttpServerConfig {
     ///
     /// Hosts that name the port of this listener and hosts that name none can
     /// share it, and only the latter have an HTTPS listener of their own.
+    /// The port that plain HTTP requests are redirected to, for each host.
     pub https_ports: Arc<self::tls_resolve::RadixTree<Option<u16>>>,
+    /// The port that the listener accepts connections on, or `None` for Unix
+    /// sockets. The PROXY protocol does not change it.
+    pub port: Option<u16>,
 }
 
 type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
@@ -136,8 +140,8 @@ type HostBlock = (ServerConfigurationHostFilters, ServerConfigurationBlock);
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum TcpPort {
-    /// A port that a host block names. It is its own HTTPS port, so the
-    /// redirect stage skips it, and only `tls` directives enable TLS on it.
+    /// A port that a host block names. It has no HTTPS counterpart to redirect
+    /// to, and only `tls` directives enable TLS on it.
     Explicit { port: u16 },
     /// The default HTTP or HTTPS port, for host blocks that name no port.
     Default {
@@ -154,10 +158,15 @@ impl TcpPort {
         }
     }
 
+    /// The port of the HTTPS listener that requests are redirected to, unless
+    /// this is the HTTPS listener itself.
     const fn https_port(self) -> Option<u16> {
         match self {
-            Self::Explicit { port } => Some(port),
-            Self::Default { https_port, .. } => https_port,
+            Self::Explicit { .. } => None,
+            Self::Default { port, https_port } => match https_port {
+                Some(https_port) if https_port != port => Some(https_port),
+                Some(_) | None => None,
+            },
         }
     }
 }
@@ -180,6 +189,15 @@ impl Listener {
     const fn https_port(self) -> Option<u16> {
         match self {
             Self::Tcp(port) => port.https_port(),
+            #[cfg(unix)]
+            Self::Unix => None,
+        }
+    }
+
+    /// The TCP port, or `None` for Unix sockets.
+    const fn port(self) -> Option<u16> {
+        match self {
+            Self::Tcp(port) => Some(port.number()),
             #[cfg(unix)]
             Self::Unix => None,
         }
@@ -1321,6 +1339,7 @@ impl BasicHttpModule {
             ),
             reload_token: CancellationToken::new(),
             https_ports: Arc::new(https_ports),
+            port: listener.port(),
         })
     }
 
@@ -1850,7 +1869,7 @@ mod tests {
     fn tcp_listener_tls_depends_on_how_the_port_was_chosen() {
         // (port, serves `tls` directives, allows implicit TLS, HTTPS port)
         for (port, serves_tls, implicit, https_port) in [
-            (TcpPort::Explicit { port: 8080 }, true, false, Some(8080)),
+            (TcpPort::Explicit { port: 8080 }, true, false, None),
             (
                 TcpPort::Default {
                     port: 443,
@@ -1858,7 +1877,7 @@ mod tests {
                 },
                 true,
                 true,
-                Some(443),
+                None,
             ),
             (
                 TcpPort::Default {
@@ -1946,16 +1965,15 @@ explicit.example:80 {
         )
         .unwrap();
 
-        // The stage redirects to any other port than that of the listener.
         for (hostname, https_port) in [
-            ("implicit.example", 443),
-            ("explicit.example", 80),
-            ("unknown.example", 443),
+            ("implicit.example", Some(443)),
+            ("explicit.example", None),
+            ("unknown.example", Some(443)),
         ] {
             let found = config
                 .https_ports
                 .lookup(Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), Some(hostname));
-            assert_eq!(found.flatten(), Some(https_port), "{hostname}");
+            assert_eq!(found, Some(https_port), "{hostname}");
         }
         assert!(config.tls_resolver.is_none());
     }
