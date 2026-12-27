@@ -140,6 +140,8 @@ The `access_pattern` directive sets the text pattern. Common patterns:
 | `%%`              | Literal `%` character                              | `%%`                               |
 | Other text        | Copied unchanged                                   | `"`, `-`                           |
 
+`%{format}t` and `timestamp_format` use strftime syntax. An invalid format is a configuration error.
+
 Header names are case-insensitive. Ferron converts hyphens to underscores internally. Use `%{Header-Name}o` for response headers.
 
 ## Application log formats

@@ -180,6 +180,7 @@
 - **A Prometheus token from a variable is enforced**: with `endpoint_auth_token "{{env.METRICS_TOKEN}}"`, Ferron ignored the token and served metrics to everyone. The variable is now resolved. A token that is missing, blank or names an unset variable is a configuration error.
 - **Request data can no longer move a log file**: in a path such as `/var/log/ferron/{{accesslog.header_host}}/access.log`, a value with `../` or `/` made Ferron create and append to files outside the configured directory, and each new value kept another file open. Each value now stays inside one part of the path, and at most 128 log files stay open. `{{accesslog.path}}` therefore no longer creates nested directories.
 - **Prometheus blocks on one listener must share the token**: when two blocks had the same `endpoint_listen` but only one had an `endpoint_auth_token`, or the tokens differed, the block that was used first decided for both, so the metrics could be served without a token. This is now a configuration error.
+- **Invalid timestamp formats no longer crash the server**: an invalid strftime format in `timestamp_format` or in `%{format}t` of `access_pattern` passed validation and stopped the server when it logged the first request. It is now a configuration error.
 
 #### CGI, FastCGI and SCGI
 

@@ -3,9 +3,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use chrono::format::{Item, StrftimeItems};
 use chrono::{DateTime, Local, TimeZone};
 use ferron_core::config::ServerConfigurationValue;
-use ferron_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
+use ferron_core::config::validator::{
+    ConfigurationValidationError, ConfigurationValidator, entry_span,
+};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::{config_validator_scoped_key, validate_directive};
@@ -167,12 +170,12 @@ impl FormatPattern {
                     output.push_str(value);
                 }
                 FormatToken::Timestamp(Some(format)) => {
-                    output.push_str(&now().format(format).to_string());
+                    push_timestamp(&mut output, &now(), format);
                 }
                 FormatToken::Timestamp(None) => {
                     // Use configured timestamp_format or CLF default
                     let fmt = timestamp_format.unwrap_or("%d/%b/%Y:%H:%M:%S %z");
-                    output.push_str(&now().format(fmt).to_string());
+                    push_timestamp(&mut output, &now(), fmt);
                 }
                 FormatToken::Literal(text) => {
                     output.push_str(text);
@@ -185,6 +188,23 @@ impl FormatPattern {
 
         output
     }
+}
+
+/// Appends `now` in the strftime `format`, or `-` when the format is invalid.
+/// Validation refuses invalid formats, but `to_string` would panic on one.
+fn push_timestamp<Tz: TimeZone>(output: &mut String, now: &DateTime<Tz>, format: &str)
+where
+    Tz::Offset: std::fmt::Display,
+{
+    if is_valid_strftime(format) {
+        output.push_str(&now.format(format).to_string());
+    } else {
+        output.push('-');
+    }
+}
+
+fn is_valid_strftime(format: &str) -> bool {
+    !StrftimeItems::new(format).any(|item| matches!(item, Item::Error))
 }
 
 fn parse_config(
@@ -420,6 +440,33 @@ impl ConfigurationValidator for TextFormatLogFormatConfigurationValidator {
         validate_directive!(config, validator_ctx.used_directives, access_pattern, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, timestamp_format, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
 
+        let (pattern, timestamp_format, _fields) = parse_config(config);
+        let pattern_formats = pattern.tokens.iter().filter_map(|token| match token {
+            FormatToken::Timestamp(format) => {
+                format.as_deref().map(|format| ("access_pattern", format))
+            }
+            FormatToken::Field(_)
+            | FormatToken::Header(_)
+            | FormatToken::ResponseHeader(_)
+            | FormatToken::Literal(_) => None,
+        });
+        let timestamp_format = timestamp_format
+            .as_deref()
+            .map(|format| ("timestamp_format", format));
+        for (directive, format) in pattern_formats.chain(timestamp_format) {
+            if !is_valid_strftime(format) {
+                let error = ConfigurationValidationError::from(format!(
+                    "Invalid `{directive}` - `{format}` is not a valid strftime format"
+                ));
+                let span = config
+                    .directives
+                    .get(directive)
+                    .and_then(|entries| entries.first())
+                    .and_then(entry_span);
+                return Err(error.with_span(span));
+            }
+        }
+
         Ok(())
     }
 }
@@ -642,5 +689,49 @@ mod tests {
         assert!(visitor.fields.contains_key("method"));
         assert!(visitor.fields.contains_key("status"));
         assert!(!visitor.fields.contains_key("path"));
+    }
+
+    fn validate(directive: &str, value: &str) -> Result<(), String> {
+        let entry = ferron_core::config::ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::String(value.to_string(), None)],
+            children: None,
+            span: None,
+        };
+        let config = ferron_core::config::ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once((directive.to_string(), vec![entry])).collect()),
+            ..Default::default()
+        };
+        let mut ctx = ferron_core::config::validator::ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        TextFormatLogFormatConfigurationValidator
+            .validate_block(&config, &mut ctx)
+            .map_err(|error| error.to_string())
+    }
+
+    // Requirement: a timestamp format that chrono cannot use is a
+    // configuration error, and never a panic while a request is logged.
+    #[test]
+    fn invalid_timestamp_formats_are_refused() {
+        assert_eq!(validate("timestamp_format", "%Y-%m-%d"), Ok(()));
+        assert_eq!(validate("access_pattern", "%t %{%H:%M}t %status"), Ok(()));
+        for (directive, value) in [
+            ("timestamp_format", "%Y-%Q"),
+            ("timestamp_format", "%"),
+            ("access_pattern", "%client_ip %{%Q}t"),
+        ] {
+            let error = validate(directive, value).unwrap_err();
+            assert!(error.contains(directive), "{error}");
+        }
+
+        let pattern = FormatPattern::parse("%t|%{%Q}t");
+        assert_eq!(
+            pattern.format(&HashMap::new(), Some("%Q"), fixed_time),
+            "-|-"
+        );
     }
 }
