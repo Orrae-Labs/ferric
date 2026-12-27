@@ -15,24 +15,22 @@ use rustc_hash::FxBuildHasher;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct BruteForceConfig {
-    pub enabled: bool,
+pub(crate) struct BruteForceLimits {
     /// The failed attempt within the window that triggers the lockout.
     pub max_attempts: usize,
     pub lockout_duration_secs: u64,
     pub window_secs: u64,
 }
 
-impl BruteForceConfig {
+impl BruteForceLimits {
     const DEFAULT_MAX_ATTEMPTS: usize = 5;
     const DEFAULT_LOCKOUT_DURATION_SECS: u64 = 900; // 15 minutes
     const DEFAULT_WINDOW_SECS: u64 = 300; // 5 minutes
 }
 
-impl Default for BruteForceConfig {
+impl Default for BruteForceLimits {
     fn default() -> Self {
         Self {
-            enabled: true,
             max_attempts: Self::DEFAULT_MAX_ATTEMPTS,
             lockout_duration_secs: Self::DEFAULT_LOCKOUT_DURATION_SECS,
             window_secs: Self::DEFAULT_WINDOW_SECS,
@@ -120,7 +118,7 @@ fn window_start(now: Instant, window: Duration) -> Instant {
 )]
 pub(crate) struct BruteForceEngine {
     trackers: DashMap<IpAddr, AttemptTracker, FxBuildHasher>,
-    config: BruteForceConfig,
+    limits: BruteForceLimits,
     /// The failure that takes this to zero evicts stale trackers and resets it to
     /// the number of trackers left (at least `MIN_FAILURES_PER_SWEEP`), so sweeping
     /// costs amortised O(1) per failure.
@@ -130,10 +128,10 @@ pub(crate) struct BruteForceEngine {
 impl BruteForceEngine {
     const MIN_FAILURES_PER_SWEEP: usize = 64;
 
-    pub(crate) fn new(config: BruteForceConfig) -> Self {
+    pub(crate) fn new(limits: BruteForceLimits) -> Self {
         Self {
             trackers: DashMap::with_hasher(FxBuildHasher),
-            config,
+            limits,
             failures_until_sweep: AtomicUsize::new(Self::MIN_FAILURES_PER_SWEEP),
         }
     }
@@ -141,18 +139,10 @@ impl BruteForceEngine {
     /// The time left until the lockout of `ip` expires. `None` if `ip` is not
     /// locked out.
     pub(crate) fn retry_after(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
-        if !self.config.enabled {
-            return None;
-        }
-
         self.trackers.get(&ip.to_canonical())?.retry_after(now)
     }
 
     pub(crate) fn is_locked(&self, ip: IpAddr, now: Instant) -> bool {
-        if !self.config.enabled {
-            return false;
-        }
-
         let ip = ip.to_canonical();
         let Some(tracker) = self.trackers.get(&ip) else {
             return false;
@@ -173,10 +163,6 @@ impl BruteForceEngine {
 
     /// Returns `true` if `ip` is locked out after this failure.
     pub(crate) fn record_failure(&self, ip: IpAddr, now: Instant) -> bool {
-        if !self.config.enabled {
-            return false;
-        }
-
         if self.failures_until_sweep.fetch_sub(1, Ordering::Relaxed) == 1 {
             self.evict_stale(now);
             self.failures_until_sweep.store(
@@ -185,7 +171,7 @@ impl BruteForceEngine {
             );
         }
 
-        let window = Duration::from_secs(self.config.window_secs);
+        let window = Duration::from_secs(self.limits.window_secs);
         let mut tracker = self
             .trackers
             .entry(ip.to_canonical())
@@ -200,12 +186,12 @@ impl BruteForceEngine {
             return true;
         }
 
-        let lockout_duration = Duration::from_secs(self.config.lockout_duration_secs);
-        tracker.record_failure(now, self.config.max_attempts, lockout_duration)
+        let lockout_duration = Duration::from_secs(self.limits.lockout_duration_secs);
+        tracker.record_failure(now, self.limits.max_attempts, lockout_duration)
     }
 
     fn evict_stale(&self, now: Instant) {
-        let window = Duration::from_secs(self.config.window_secs);
+        let window = Duration::from_secs(self.limits.window_secs);
         self.trackers
             .retain(|_, tracker| tracker.is_needed(now, window));
     }
@@ -215,9 +201,8 @@ impl BruteForceEngine {
 mod tests {
     use super::*;
 
-    fn make_test_config() -> BruteForceConfig {
-        BruteForceConfig {
-            enabled: true,
+    fn make_test_limits() -> BruteForceLimits {
+        BruteForceLimits {
             max_attempts: 3,
             lockout_duration_secs: 60,
             window_secs: 10,
@@ -226,7 +211,7 @@ mod tests {
 
     #[test]
     fn allows_attempts_below_threshold() {
-        let engine = BruteForceEngine::new(make_test_config());
+        let engine = BruteForceEngine::new(make_test_limits());
         let now = Instant::now();
 
         assert!(!engine.is_locked("127.0.0.1".parse().unwrap(), now));
@@ -238,7 +223,7 @@ mod tests {
 
     #[test]
     fn locks_after_max_attempts() {
-        let engine = BruteForceEngine::new(make_test_config());
+        let engine = BruteForceEngine::new(make_test_limits());
         let now = Instant::now();
 
         engine.record_failure("127.0.0.1".parse().unwrap(), now);
@@ -250,24 +235,8 @@ mod tests {
     }
 
     #[test]
-    fn disabled_engine_never_locks() {
-        let config = BruteForceConfig {
-            enabled: false,
-            ..make_test_config()
-        };
-        let engine = BruteForceEngine::new(config);
-        let now = Instant::now();
-
-        for _ in 0..100 {
-            engine.record_failure("127.0.0.1".parse().unwrap(), now);
-        }
-
-        assert!(!engine.is_locked("127.0.0.1".parse().unwrap(), now));
-    }
-
-    #[test]
     fn different_users_tracked_separately() {
-        let engine = BruteForceEngine::new(make_test_config());
+        let engine = BruteForceEngine::new(make_test_limits());
         let now = Instant::now();
 
         engine.record_failure("127.0.0.1".parse().unwrap(), now);
@@ -280,7 +249,7 @@ mod tests {
 
     #[test]
     fn stale_trackers_are_evicted() {
-        let engine = BruteForceEngine::new(make_test_config());
+        let engine = BruteForceEngine::new(make_test_limits());
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
         let first_failure = Instant::now();
         engine.record_failure(ip, first_failure);
@@ -300,7 +269,7 @@ mod tests {
 
     #[test]
     fn an_attempt_recorded_out_of_order_still_counts() {
-        let engine = BruteForceEngine::new(make_test_config());
+        let engine = BruteForceEngine::new(make_test_limits());
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
         let earlier = Instant::now();
         let later = earlier + Duration::from_secs(5);
@@ -316,7 +285,7 @@ mod tests {
 
     #[test]
     fn locked_trackers_are_evicted_after_the_lockout() {
-        let engine = BruteForceEngine::new(make_test_config());
+        let engine = BruteForceEngine::new(make_test_limits());
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
         let locked_at = Instant::now();
         for _ in 0..3 {
@@ -332,7 +301,7 @@ mod tests {
 
     #[test]
     fn recording_failures_sweeps_stale_trackers() {
-        let engine = BruteForceEngine::new(make_test_config());
+        let engine = BruteForceEngine::new(make_test_limits());
         let start = Instant::now();
         let later = start + Duration::from_secs(11);
         for host in 1..BruteForceEngine::MIN_FAILURES_PER_SWEEP {
@@ -353,7 +322,7 @@ mod tests {
 
     #[test]
     fn lookups_do_not_create_trackers() {
-        let engine = BruteForceEngine::new(make_test_config());
+        let engine = BruteForceEngine::new(make_test_limits());
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
         let now = Instant::now();
 
@@ -364,9 +333,9 @@ mod tests {
 
     #[test]
     fn expired_lockout_resets_the_attempt_history() {
-        let engine = BruteForceEngine::new(BruteForceConfig {
+        let engine = BruteForceEngine::new(BruteForceLimits {
             window_secs: 3600,
-            ..make_test_config()
+            ..make_test_limits()
         });
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
         let locked_at = Instant::now();

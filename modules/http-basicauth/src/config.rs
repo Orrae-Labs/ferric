@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 
 use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{ServerConfigurationBlock, Variables};
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry, Variables};
 
-use crate::brute_force::BruteForceConfig;
+use crate::brute_force::BruteForceLimits;
 
 /// The settings of all `basic_auth` blocks that apply to a request, merged.
 #[derive(Debug, Clone)]
@@ -20,7 +20,8 @@ pub(crate) struct BasicAuthConfig {
     pub realm: String,
     /// Map of username -> hashed password (Argon2, PBKDF2, scrypt or bcrypt).
     pub users: HashMap<String, String>,
-    pub brute_force: BruteForceConfig,
+    /// `None` if brute-force protection is disabled.
+    pub brute_force: Option<BruteForceLimits>,
 }
 
 impl BasicAuthConfig {
@@ -49,7 +50,7 @@ pub(crate) fn parse_basicauth_config(
     let mut merged_config = BasicAuthConfig {
         realm: BasicAuthConfig::DEFAULT_REALM.to_string(),
         users: HashMap::new(),
-        brute_force: BruteForceConfig::default(),
+        brute_force: parse_brute_force_limits(&entries),
     };
 
     for entry in entries {
@@ -83,15 +84,27 @@ fn parse_basicauth_block(
             }
         }
     }
+}
 
-    if let Some(protection_entries) = block.directives.get("brute_force_protection") {
-        for protection_entry in protection_entries {
-            config.brute_force.enabled = protection_entry.get_flag();
-            if let Some(ref protection_block) = protection_entry.children {
-                parse_brute_force_block(protection_block, &mut config.brute_force);
-            }
+/// The last `brute_force_protection` directive decides whether protection is on. The
+/// limits accumulate over all of them, those that disable protection included.
+fn parse_brute_force_limits(
+    basic_auth_entries: &[&ServerConfigurationDirectiveEntry],
+) -> Option<BruteForceLimits> {
+    let mut is_enabled = true;
+    let mut limits = BruteForceLimits::default();
+    for protection_entry in basic_auth_entries
+        .iter()
+        .filter_map(|entry| entry.children.as_ref())
+        .filter_map(|block| block.directives.get("brute_force_protection"))
+        .flatten()
+    {
+        is_enabled = protection_entry.get_flag();
+        if let Some(ref protection_block) = protection_entry.children {
+            parse_brute_force_block(protection_block, &mut limits);
         }
     }
+    is_enabled.then_some(limits)
 }
 
 fn parse_users_block(
@@ -112,12 +125,12 @@ fn parse_users_block(
     }
 }
 
-fn parse_brute_force_block(block: &ServerConfigurationBlock, brute_force: &mut BruteForceConfig) {
+fn parse_brute_force_block(block: &ServerConfigurationBlock, limits: &mut BruteForceLimits) {
     if let Some(max_attempts_val) = block.get_value("max_attempts")
         && let Some(max_attempts) = max_attempts_val.as_number()
         && max_attempts > 0
     {
-        brute_force.max_attempts = usize::try_from(max_attempts).unwrap_or(usize::MAX);
+        limits.max_attempts = usize::try_from(max_attempts).unwrap_or(usize::MAX);
     }
 
     if let Some(secs) = block
@@ -126,7 +139,7 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, brute_force: &mut B
         .map(|d| d.as_secs())
         && secs > 0
     {
-        brute_force.lockout_duration_secs = secs;
+        limits.lockout_duration_secs = secs;
     }
 
     if let Some(secs) = block
@@ -135,6 +148,99 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, brute_force: &mut B
         .map(|d| d.as_secs())
         && secs > 0
     {
-        brute_force.window_secs = secs;
+        limits.window_secs = secs;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferron_core::config::ServerConfigurationValue;
+    use rustc_hash::FxHashMap;
+    use std::sync::Arc;
+
+    fn block(
+        directives: Vec<(&str, ServerConfigurationDirectiveEntry)>,
+    ) -> ServerConfigurationBlock {
+        let mut entries: FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>> =
+            FxHashMap::default();
+        for (name, entry) in directives {
+            entries.entry(name.to_string()).or_default().push(entry);
+        }
+        ServerConfigurationBlock {
+            directives: Arc::new(entries),
+            matchers: FxHashMap::default(),
+            span: None,
+        }
+    }
+
+    const fn entry(
+        args: Vec<ServerConfigurationValue>,
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        }
+    }
+
+    fn protection(value: Option<bool>, max_attempts: i64) -> ServerConfigurationDirectiveEntry {
+        entry(
+            value
+                .map(|value| ServerConfigurationValue::Boolean(value, None))
+                .into_iter()
+                .collect(),
+            Some(block(vec![(
+                "max_attempts",
+                entry(
+                    vec![ServerConfigurationValue::Number(max_attempts, None)],
+                    None,
+                ),
+            )])),
+        )
+    }
+
+    fn brute_force_limits(
+        protection_entries: Vec<ServerConfigurationDirectiveEntry>,
+    ) -> Option<BruteForceLimits> {
+        let basic_auth = entry(
+            vec![],
+            Some(block(
+                protection_entries
+                    .into_iter()
+                    .map(|entry| ("brute_force_protection", entry))
+                    .collect(),
+            )),
+        );
+        parse_brute_force_limits(&[&basic_auth])
+    }
+
+    #[test]
+    fn brute_force_protection_is_on_by_default() {
+        assert_eq!(
+            brute_force_limits(vec![]),
+            Some(BruteForceLimits {
+                max_attempts: 5,
+                lockout_duration_secs: 900,
+                window_secs: 300,
+            })
+        );
+    }
+
+    #[test]
+    fn brute_force_protection_block_sets_the_limits() {
+        assert_eq!(
+            brute_force_limits(vec![protection(None, 3)]),
+            Some(BruteForceLimits {
+                max_attempts: 3,
+                ..BruteForceLimits::default()
+            })
+        );
+    }
+
+    #[test]
+    fn brute_force_protection_false_disables_it() {
+        assert_eq!(brute_force_limits(vec![protection(Some(false), 3)]), None);
     }
 }

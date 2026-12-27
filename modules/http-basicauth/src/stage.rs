@@ -19,7 +19,7 @@ use http::{HeaderMap, HeaderValue, Method};
 use rustc_hash::FxBuildHasher;
 use tokio::sync::Semaphore;
 
-use crate::brute_force::{BruteForceConfig, BruteForceEngine};
+use crate::brute_force::{BruteForceEngine, BruteForceLimits};
 use crate::config::parse_basicauth_config;
 
 /// Verified for unknown users, so that their response time is that of a hash
@@ -45,8 +45,8 @@ pub(crate) static GLOBAL_CONCURRENCY_SEMAPHORE: LazyLock<
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct BasicAuthStage {
-    /// Requests with equal brute-force settings share an engine.
-    engines: DashMap<BruteForceConfig, Arc<BruteForceEngine>, FxBuildHasher>,
+    /// Requests with equal brute-force limits share an engine.
+    engines: DashMap<BruteForceLimits, Arc<BruteForceEngine>, FxBuildHasher>,
 }
 
 impl BasicAuthStage {
@@ -54,6 +54,21 @@ impl BasicAuthStage {
         Self {
             engines: DashMap::with_hasher(FxBuildHasher),
         }
+    }
+
+    /// Returns an owned handle, so that callers hold no `DashMap` shard guard across an `.await`.
+    fn brute_force_engine(&self, limits: &BruteForceLimits) -> Arc<BruteForceEngine> {
+        self.engines.get(limits).map_or_else(
+            || {
+                Arc::clone(
+                    &self
+                        .engines
+                        .entry(limits.clone())
+                        .or_insert_with(|| Arc::new(BruteForceEngine::new(limits.clone()))),
+                )
+            },
+            |engine| Arc::clone(&engine),
+        )
     }
 
     /// Returns the username and the password from `Basic <base64(username:password)>`.
@@ -150,12 +165,14 @@ impl BasicAuthStage {
     /// protection and abuse tracking, logs it, and answers with an authentication challenge.
     fn reject_wrong_password(
         ctx: &mut HttpContext,
-        engine: &BruteForceEngine,
+        engine: Option<&BruteForceEngine>,
         ip: Option<std::net::IpAddr>,
         username: &str,
         realm: &str,
     ) {
-        let locked = ip.is_some_and(|ip| engine.record_failure(ip, Instant::now()));
+        let locked = ip
+            .zip(engine)
+            .is_some_and(|(ip, engine)| engine.record_failure(ip, Instant::now()));
         if let Some(ip) = ip {
             record_brute_force_abuse(
                 ctx,
@@ -216,20 +233,10 @@ impl Stage<HttpContext> for BasicAuthStage {
             return Ok(StageOutcome::Continue);
         };
 
-        // Clone the `Arc` out so no `DashMap` shard guard is held across the `.await`s below.
-        let engine = self.engines.get(&config.brute_force).map_or_else(
-            || {
-                Arc::clone(
-                    &self
-                        .engines
-                        .entry(config.brute_force.clone())
-                        .or_insert_with(|| {
-                            Arc::new(BruteForceEngine::new(config.brute_force.clone()))
-                        }),
-                )
-            },
-            |engine| Arc::clone(&engine),
-        );
+        let engine = config
+            .brute_force
+            .as_ref()
+            .map(|limits| self.brute_force_engine(limits));
 
         let auth_header = ctx
             .req
@@ -254,6 +261,7 @@ impl Stage<HttpContext> for BasicAuthStage {
         // (e.g. not for Unix socket listeners, which have no remote address).
         let now = Instant::now();
         if let Some(ip) = ip
+            && let Some(engine) = &engine
             && engine.is_locked(ip, now)
         {
             ctx.events.emit(Event::Log(LogEvent {
@@ -264,7 +272,7 @@ impl Stage<HttpContext> for BasicAuthStage {
                 attributes: vec![("client.address", LogAttributeValue::String(ip.to_string()))],
                 trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
             }));
-            ctx.res = Some(Self::make_lockout_response(ctx, &engine, now));
+            ctx.res = Some(Self::make_lockout_response(ctx, engine, now));
             record_auth_result(ctx, AuthResult::Failure);
             return Ok(StageOutcome::Stop);
         }
@@ -273,7 +281,9 @@ impl Stage<HttpContext> for BasicAuthStage {
             let _fake_hash_matched = Self::verify_password("test", FAKE_HASH).await;
 
             if let Some(ip) = ip {
-                engine.record_failure(ip, Instant::now());
+                if let Some(engine) = &engine {
+                    engine.record_failure(ip, Instant::now());
+                }
                 record_brute_force_abuse(
                     ctx,
                     ip,
@@ -308,7 +318,7 @@ impl Stage<HttpContext> for BasicAuthStage {
                 .insert("user.name", TraceAttributeValue::String(username));
             Ok(StageOutcome::Continue)
         } else {
-            Self::reject_wrong_password(ctx, &engine, ip, &username, &config.realm);
+            Self::reject_wrong_password(ctx, engine.as_deref(), ip, &username, &config.realm);
             Ok(StageOutcome::Stop)
         }
     }
@@ -405,8 +415,13 @@ mod tests {
     }
 
     fn make_basicauth_config(users: Vec<(&str, &str)>) -> LayeredConfiguration {
-        let mut inner_directives = FxHashMap::default();
+        make_basicauth_config_with(users, FxHashMap::default())
+    }
 
+    fn make_basicauth_config_with(
+        users: Vec<(&str, &str)>,
+        mut inner_directives: FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>,
+    ) -> LayeredConfiguration {
         let mut users_block_directives = FxHashMap::default();
         for (username, hash) in users {
             users_block_directives.insert(
@@ -494,6 +509,60 @@ mod tests {
             assert_eq!(result, StageOutcome::Stop, "should stop pipeline");
             assert!(ctx.res.is_some());
         });
+    }
+
+    /// Sends `count` requests with a wrong password and returns the response statuses.
+    fn wrong_password_statuses(
+        directives: FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>,
+        count: usize,
+    ) -> Vec<Option<u16>> {
+        let rt = zincio::RuntimeBuilder::new()
+            .driver(zincio::DriverKind::Mock)
+            .default_blocking_pool(64)
+            .build()
+            .expect("failed to build runtime");
+        rt.block_on(async move {
+            let stage = BasicAuthStage::new();
+            let config = make_basicauth_config_with(
+                vec![("alice", "$pbkdf2-sha256$1$c2FsdA$aGFzaA")],
+                directives,
+            );
+            let auth_header = make_basic_auth_header("alice", "wrong");
+            let mut statuses = Vec::new();
+            for _ in 0..count {
+                let mut ctx =
+                    make_test_context_with_auth_header(Some(&auth_header), Some(config.clone()));
+                stage.run(&mut ctx).await.unwrap();
+                statuses.push(ctx.res.and_then(|response| match response {
+                    HttpResponse::BuiltinError(status, _) => Some(status),
+                    HttpResponse::Custom(_) | HttpResponse::Abort => None,
+                }));
+            }
+            statuses
+        })
+    }
+
+    #[test]
+    fn locks_client_out_after_too_many_failures() {
+        let mut expected = vec![Some(401); 5];
+        expected.push(Some(429));
+        assert_eq!(wrong_password_statuses(FxHashMap::default(), 6), expected);
+    }
+
+    #[test]
+    fn disabled_brute_force_protection_never_locks() {
+        let directives = FxHashMap::from_iter([(
+            "brute_force_protection".to_string(),
+            vec![ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::Boolean(false, None)],
+                children: None,
+                span: None,
+            }],
+        )]);
+        assert_eq!(
+            wrong_password_statuses(directives, 100),
+            vec![Some(401); 100]
+        );
     }
 
     #[test]
