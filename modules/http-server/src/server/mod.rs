@@ -1150,9 +1150,6 @@ impl BasicHttpModule {
         https_port: Option<u16>,
         explicit_port: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Cancel the old reload token to trigger graceful shutdown of existing connections
-        let old_config = self.config.load();
-
         let new_config = Self::build_config(
             registry,
             port_config,
@@ -1160,10 +1157,8 @@ impl BasicHttpModule {
             https_port,
             explicit_port,
         )?;
-        self.config.store(Arc::new(new_config));
-
-        old_config.reload_token.cancel();
-
+        let replaced_config = self.config.swap(Arc::new(new_config));
+        replaced_config.reload_token.cancel();
         Ok(())
     }
 }
@@ -1176,7 +1171,7 @@ impl Module for BasicHttpModule {
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         let port = if self.port != 0 { self.port } else { 80 };
 
-        let config = self.config.load();
+        let config = self.config.load_full();
         let has_http3 = config.quic_tls_resolver.is_some();
         let listener_options = resolve_tcp_listener_options(&config.global_config, port)?;
         let listener =
@@ -1271,7 +1266,6 @@ impl UnixHttpModule {
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: Vec<(ServerConfigurationHostFilters, ServerConfigurationBlock)>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let old_config = self.config.load();
         let port_config = ferron_core::config::ServerConfigurationPort {
             port: Some(0),
             hosts: all_hosts,
@@ -1295,8 +1289,8 @@ impl UnixHttpModule {
             false,
             true,
         )?;
-        self.config.store(Arc::new(new_cfg));
-        old_config.reload_token.cancel();
+        let replaced_config = self.config.swap(Arc::new(new_cfg));
+        replaced_config.reload_token.cancel();
         Ok(())
     }
 }
@@ -1307,7 +1301,7 @@ impl Module for UnixHttpModule {
         "http-server-unix"
     }
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
-        let config = self.config.load();
+        let config = self.config.load_full();
         let unix_options = unix::resolve_unix_listener_options(&config.global_config)?;
         for opt in unix_options {
             let path = &opt.path;
