@@ -193,6 +193,13 @@ where
         self.inner.borrow_mut().evict_excess_idle()
     }
 
+    /// Removes every idle connection.
+    pub(super) fn take_idle(&self) -> FxHashMap<K, Vec<I>> {
+        let mut state = self.inner.borrow_mut();
+        state.idle_total = 0;
+        std::mem::take(&mut state.idle)
+    }
+
     /// Returns the number of idle connections for a given key.
     #[cfg(test)]
     #[inline]
@@ -510,6 +517,21 @@ mod tests {
         assert_eq!(item.inner(), Some(&42));
         assert_eq!(pool.outstanding_count(), 1);
         assert_eq!(pool.idle_count(&"key1".to_string()), 0);
+    }
+
+    #[test]
+    fn taking_the_idle_connections_keeps_the_others() {
+        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(2));
+        let (item, _) = pool.pull("key1".to_string(), |_| (true, true)).unwrap();
+        pool.return_connection("key2".to_string(), 42);
+        let (other, _) = pool.pull("key1".to_string(), |_| (true, true)).unwrap();
+
+        let idle = pool.take_idle();
+        assert_eq!(idle.get("key2"), Some(&vec![42]));
+        assert_eq!(pool.total_idle_count(), 0);
+        assert_eq!(pool.outstanding_count(), 1);
+        drop((item, other));
+        assert_eq!(pool.outstanding_count(), 0);
     }
 
     #[test]

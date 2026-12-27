@@ -99,6 +99,8 @@ pub(crate) struct ProxyConfig {
     pub concurrent_conns: Option<usize>,
     pub affinity: Option<crate::types::affinity::AffinityConfig>,
     pub metrics_resolved_ip: bool,
+    /// The configuration load this was read under.
+    pub generation: u64,
     pub ca_bundle: Option<std::sync::Arc<crate::types::upstream::CaBundle>>,
 }
 
@@ -125,6 +127,7 @@ impl Default for ProxyConfig {
             concurrent_conns: None,
             affinity: None,
             metrics_resolved_ip: false,
+            generation: 0,
             ca_bundle: None,
         }
     }

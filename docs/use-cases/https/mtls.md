@@ -235,6 +235,10 @@ example.com {
 
 The name must start with `_https.`, because Ferron connects to the backends of every other service name over plain HTTP. The certificate of each backend must be valid for the hostname in the SRV record. DNS chooses that hostname, so set `ca` to your own certificate authority if you do not control the DNS answers.
 
+### Rotate the certificate
+
+Replace the `cert` and `key` files, then reload Ferron. Replace both files before the reload: if they do not belong together, Ferron refuses the reload and keeps the old certificate. After the reload, new requests use the new certificate, and Ferron does not reuse connections that it opened with the old one.
+
 ### Health checks
 
 Active health checks use the same mTLS credentials as normal requests. A probe reflects reachability with client authentication.

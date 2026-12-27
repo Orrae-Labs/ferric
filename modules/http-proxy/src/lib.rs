@@ -303,6 +303,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
 
         tls_files.install();
         self::proxy::clear_tls_client_config_cache();
+        self::connections::retire_pooled_connections();
 
         // Prevent load balancing state memory leaks on config reload
         if let Some(ref state) = self.state {

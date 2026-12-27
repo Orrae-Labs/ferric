@@ -424,6 +424,9 @@ fn a_reload_picks_up_replaced_certificate_files() {
     for _ in 0..5 {
         assert_eq!(presented().0, new_certificate);
     }
+    wait_until("the old connection is closed", || {
+        backend.open_connections() == 1
+    });
 }
 
 #[test]

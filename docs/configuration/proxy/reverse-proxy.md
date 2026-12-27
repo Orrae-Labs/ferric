@@ -474,7 +474,7 @@ Injection happens after Ferron applies all `request_header` transformations:
 
 Ferron keeps a keep-alive connection pool for upstream backends:
 
-- Connection reuse: Ferron reuses pooled connections for later requests to the same upstream. `proxy` blocks share a connection only if the upstream, its client certificate, `ca`, `no_verification`, `http2`, and `http2_only` are the same.
+- Connection reuse: Ferron reuses pooled connections for later requests to the same upstream. `proxy` blocks share a connection only if the upstream, its client certificate, `ca`, `no_verification`, `http2`, and `http2_only` are the same. A configuration reload retires all pooled connections.
 - Idle eviction: Ferron evicts connections idle longer than `idle_timeout`.
 - HTTP/2 multiplexing: HTTP/2 connections share one TCP connection for multiple concurrent requests.
 
@@ -544,7 +544,9 @@ Ferron requires both `cert` and `key`. Both files must be PEM-encoded. A credent
 
 If the backend refuses the certificate, the client gets a `502 Bad Gateway`. The error log names the upstream and the TLS alert, such as `CertificateRequired`, `UnknownCA`, or `CertificateExpired`. In TLS 1.3 the refusal arrives after the handshake, so the log can show a closed connection instead if the backend resets it first.
 
-Credentials are scoped per upstream, so different backends can use different client certificates. Active health checks also use the configured mTLS credentials. Ferron caches the credentials in memory until a configuration reload or server shutdown.
+Credentials are scoped per upstream, so different backends can use different client certificates. Active health checks also use the configured mTLS credentials. Ferron keeps the credentials in memory, so replacing the files alone has no effect.
+
+To rotate a certificate, replace both files and then [reload the configuration](/docs/configuration/server/core-directives). New requests use the new files. Ferron does not reuse connections from before the reload: requests in progress finish on them, and each worker thread closes its idle ones when it handles its next proxied request. This also applies to `ca`.
 
 ### PROXY protocol
 

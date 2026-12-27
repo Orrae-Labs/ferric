@@ -144,6 +144,7 @@
 - **`srv _https._tcp...` uses TLS**: Ferron connected to the backends of every SRV record over plain HTTP, also for the `_https` service and when `cert` and `key` were set, as in the mTLS documentation. Names that start with `_https.` now use TLS with certificate checks. `cert` on any other SRV name is a configuration error. If your `_https` backends speak plain HTTP, rename the record before you upgrade.
 - **Upstreams with an IPv6 address work**: a URL such as `http://[2001:db8::1]:8080` was taken for a hostname that needs a DNS lookup, and every request failed. With `https://`, the TLS handshake also failed because of the brackets. The certificate is now checked for the address.
 - **The log says why a backend refused a connection**: when a backend refused the client certificate, the log showed only `connection error` or `operation was canceled`. It now names the TLS alert, such as `CertificateRequired` or `UnknownCA`. Messages about failed health checks also have the reason.
+- **A reload replaces upstream connections**: after a reload, idle connections that were opened with the old client certificate or trusted authorities stayed open until the backend or the idle timeout closed them. A reload now retires every pooled upstream connection. Requests in progress finish on theirs.
 
 #### Forward proxy
 

@@ -10,6 +10,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -303,6 +304,7 @@ pub struct Seen {
 pub struct RawBackend {
     pub address: SocketAddr,
     seen: Arc<Mutex<Vec<Seen>>>,
+    open: Arc<AtomicUsize>,
 }
 
 impl RawBackend {
@@ -325,18 +327,32 @@ impl RawBackend {
         let address = listener.local_addr().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
+        let open = Arc::new(AtomicUsize::new(0));
+        let open_connections = Arc::clone(&open);
         std::thread::spawn(move || {
             for (connection, stream) in listener.incoming().enumerate() {
                 let config = Arc::clone(&config);
                 let log = Arc::clone(&log);
+                let open = Arc::clone(&open_connections);
                 std::thread::spawn(move || {
+                    let stream = stream?;
+                    open.fetch_add(1, Ordering::SeqCst);
                     // The client side of the test reports a broken connection.
-                    let _connection_error = serve(stream?, config, connection, &log, response);
+                    let _connection_error = serve(stream, config, connection, &log, response);
+                    open.fetch_sub(1, Ordering::SeqCst);
                     std::io::Result::Ok(())
                 });
             }
         });
-        Self { address, seen }
+        Self {
+            address,
+            seen,
+            open,
+        }
+    }
+
+    pub fn open_connections(&self) -> usize {
+        self.open.load(Ordering::SeqCst)
     }
 
     pub fn take_seen(&self) -> Vec<Seen> {

@@ -7,7 +7,7 @@
 use std::cell::{Cell, OnceCell};
 use std::net::IpAddr;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::thread::ThreadId;
 use std::time::Duration;
@@ -60,6 +60,7 @@ pub(crate) struct ConnectionSetup {
     http2_only: bool,
     no_verification: bool,
     ca_bundle: Option<Arc<CaBundle>>,
+    generation: u64,
 }
 
 impl From<&ProxyConfig> for ConnectionSetup {
@@ -69,6 +70,7 @@ impl From<&ProxyConfig> for ConnectionSetup {
             http2_only: config.http2_only,
             no_verification: config.no_verification,
             ca_bundle: config.ca_bundle.clone(),
+            generation: config.generation,
         }
     }
 }
@@ -86,6 +88,8 @@ struct ThreadLocalPools {
     unix_pool: Rc<SingleThreadPool<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>>,
     /// Last per-thread TCP capacity that was synced into this TLS pool.
     last_global_limit: Cell<usize>,
+    /// The configuration load that the idle connections belong to.
+    last_generation: Cell<u64>,
     /// Cached thread ID for this thread, computed once at pool initialization.
     thread_id: ThreadId,
 }
@@ -103,6 +107,7 @@ impl ThreadLocalPools {
             #[cfg(unix)]
             unix_pool: Rc::new(SingleThreadPool::new_unbounded()),
             last_global_limit: Cell::new(per_thread),
+            last_generation: Cell::new(current_generation()),
             thread_id: std::thread::current().id(),
         }
     }
@@ -112,6 +117,20 @@ impl ThreadLocalPools {
         if self.last_global_limit.get() != per_thread {
             self.tcp_pool.update_capacity(per_thread);
             self.last_global_limit.set(per_thread);
+        }
+    }
+
+    /// Closes the idle connections from before the last configuration load.
+    fn close_retired(&self) {
+        let generation = current_generation();
+        if self.last_generation.replace(generation) == generation {
+            return;
+        }
+        let idle = self.tcp_pool.take_idle();
+        #[cfg(unix)]
+        let idle = idle.into_iter().chain(self.unix_pool.take_idle());
+        for (key, connections) in idle {
+            POOL_STATS.record_idle_eviction(self.thread_id, &key.upstream, connections.len());
         }
     }
 
@@ -137,6 +156,34 @@ impl ThreadLocalPools {
     ) -> &Rc<SingleThreadPool<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>> {
         &self.tcp_pool
     }
+}
+
+/// Counts the configuration loads. Connections from before the last one are not
+/// used again.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The current configuration load, for [`ProxyConfig::generation`].
+#[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn current_generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+/// Retires every pooled connection, so that new requests use the certificate
+/// files and trusted authorities that are configured now.
+///
+/// Requests in progress finish on their connection. Each thread closes its
+/// idle connections when it next uses its pool, since the pools are local to
+/// their threads.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn retire_pooled_connections() {
+    GENERATION.fetch_add(1, Ordering::Release);
 }
 
 /// Waiters for pool capacity, keyed by (local limit upstream, is Unix).
@@ -211,6 +258,13 @@ impl std::ops::DerefMut for PooledConnection {
 impl Drop for PooledConnection {
     #[inline]
     fn drop(&mut self) {
+        if let Some(item) = &mut self.inner
+            && item
+                .key()
+                .is_some_and(|key| key.setup.generation != current_generation())
+        {
+            *item.inner_mut() = None;
+        }
         if let Some(key) = self.inner.as_ref().and_then(|k| k.key()) {
             let stored = self.inner.as_ref().is_some_and(|i| i.inner().is_some()); // See what's in `pool.rs`...
             let thread_id = get_tls_thread_id();
@@ -482,6 +536,7 @@ impl ConnectionManager {
         let result = TLS_POOLS.with(|c| {
             let pools = c.get_or_init(|| ThreadLocalPools::new(per_thread));
             pools.sync_capacity(per_thread);
+            pools.close_retired();
             pools
                 .pool_for(&key.upstream)
                 .pull(key, |c| c.check_ready(Some(idle_timeout)))
@@ -513,6 +568,7 @@ impl ConnectionManager {
         let result = TLS_POOLS.with(|c| {
             let pools = c.get_or_init(|| ThreadLocalPools::new(per_thread));
             pools.sync_capacity(per_thread);
+            pools.close_retired();
             pools
                 .pool_for(&key.upstream)
                 .pull_with_local_limit(key, limit, |c| c.check_ready(Some(idle_timeout)))
@@ -543,6 +599,10 @@ pub(crate) fn return_connection_to_pool(
     local_limit_key: Option<&Arc<ResolvedUpstream>>,
     is_unix: bool,
 ) {
+    if key.setup.generation != current_generation() {
+        drop(wrapper);
+        return discard_connection_to_pool(key, local_limit_key, is_unix);
+    }
     let stored = TLS_POOLS.with(|tls| {
         let Some(pools) = tls.get() else {
             return false; // Pool not initialized, discard connection

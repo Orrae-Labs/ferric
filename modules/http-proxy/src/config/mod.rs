@@ -123,7 +123,12 @@ pub(crate) fn parse_proxy_config(
     let Some(entry) = entries.first() else {
         return Ok(None);
     };
-    let mut cfg = ProxyConfig::default();
+    let mut cfg = ProxyConfig {
+        // Before any file is read, so that a connection made with the files of
+        // an earlier load is never taken for a current one.
+        generation: crate::connections::current_generation(),
+        ..ProxyConfig::default()
+    };
 
     let default_timeout = Duration::from_millis(DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS);
     for arg in &entry.args {
