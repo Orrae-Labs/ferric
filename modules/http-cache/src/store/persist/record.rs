@@ -282,10 +282,7 @@ fn encode_entry_payload(
 ) -> Result<(), FieldTooLong> {
     put_str(out, key)?;
     put_str(out, &entry.base_key)?;
-    out.push(match entry.scope {
-        CacheScope::Public => 0,
-        CacheScope::Private => 1,
-    });
+    put_scope(out, entry.scope);
     put_u16(out, entry.status.as_u16());
     put_u16(out, len_u16(entry.headers.len())?);
     for (name, value) in &*entry.headers {
@@ -308,10 +305,7 @@ fn encode_entry_payload(
     put_opt_str(out, entry.private_key.as_deref())?;
     put_u16(out, len_u16(entry.tags.len())?);
     for tag in &entry.tags {
-        out.push(match tag.scope {
-            CacheScope::Public => 0,
-            CacheScope::Private => 1,
-        });
+        put_scope(out, tag.scope);
         put_str(out, &tag.name)?;
     }
     put_str(out, &entry.purge_url)?;
@@ -323,18 +317,14 @@ fn encode_entry_payload(
 
 fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
     let base_key = dec.str()?;
-    let scope = match dec.u8()? {
-        0 => CacheScope::Public,
-        1 => CacheScope::Private,
-        _ => return Err(DecodeError::Payload),
-    };
+    let scope = dec.scope()?;
     let status = StatusCode::from_u16(dec.u16()?).map_err(|_| DecodeError::Payload)?;
 
     let mut headers = HeaderMap::new();
     let header_count = dec.u16()?;
     for _ in 0..header_count {
-        let name = HeaderName::from_bytes(dec.raw_bytes(1)?).map_err(|_| DecodeError::Payload)?;
-        let value = HeaderValue::from_bytes(dec.raw_bytes(2)?).map_err(|_| DecodeError::Payload)?;
+        let name = HeaderName::from_bytes(dec.bytes8()?).map_err(|_| DecodeError::Payload)?;
+        let value = HeaderValue::from_bytes(dec.bytes16()?).map_err(|_| DecodeError::Payload)?;
         headers.append(name, value);
     }
 
@@ -342,13 +332,13 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
     let body = if body_len == 0 {
         None
     } else {
-        Some(Bytes::copy_from_slice(dec.raw(body_len)?))
+        Some(Bytes::copy_from_slice(dec.take(body_len)?))
     };
 
     let created_at = instant_from_epoch_ms(dec.i64()?);
     let ttl = Duration::from_millis(dec.u64()?);
-    let stale_while_revalidate = take_opt_duration(dec);
-    let stale_if_error = take_opt_duration(dec);
+    let stale_while_revalidate = take_opt_duration(dec)?;
+    let stale_if_error = take_opt_duration(dec)?;
     // An entry created before the earliest `Instant` this platform can
     // represent is long expired: restore it with no lifetime left.
     let (created_at, ttl, stale_while_revalidate, stale_if_error) = created_at.map_or_else(
@@ -362,13 +352,8 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
     let tag_count = dec.u16()?;
     let mut tags = Vec::with_capacity(tag_count as usize);
     for _ in 0..tag_count {
-        let scope = match dec.u8()? {
-            0 => CacheScope::Public,
-            1 => CacheScope::Private,
-            _ => return Err(DecodeError::Payload),
-        };
         tags.push(ScopedTag {
-            scope,
+            scope: dec.scope()?,
             name: dec.str()?,
         });
     }
@@ -425,8 +410,7 @@ fn decode_vary(dec: &mut Decoder<'_>) -> Result<VaryRule, DecodeError> {
     let mut header_names = Vec::new();
     let header_count = dec.u8()?;
     for _ in 0..header_count {
-        header_names
-            .push(HeaderName::from_bytes(dec.raw_bytes(1)?).map_err(|_| DecodeError::Payload)?);
+        header_names.push(HeaderName::from_bytes(dec.bytes8()?).map_err(|_| DecodeError::Payload)?);
     }
     let mut cookie_names = Vec::new();
     let cookie_count = dec.u16()?;
@@ -482,10 +466,10 @@ fn put_opt_duration(out: &mut Vec<u8>, duration: Option<Duration>) {
     }
 }
 
-fn take_opt_duration(dec: &mut Decoder<'_>) -> Option<Duration> {
-    match dec.u8().ok()? {
-        0 => None,
-        _ => Some(Duration::from_millis(dec.u64().ok()?)),
+fn take_opt_duration(dec: &mut Decoder<'_>) -> Result<Option<Duration>, DecodeError> {
+    match dec.u8()? {
+        0 => Ok(None),
+        _ => Ok(Some(Duration::from_millis(dec.u64()?))),
     }
 }
 
@@ -509,8 +493,15 @@ fn put_opt_bytes(out: &mut Vec<u8>, value: Option<&[u8]>) -> Result<(), FieldToo
 fn take_opt_bytes<'a>(dec: &mut Decoder<'a>) -> Result<Option<&'a [u8]>, DecodeError> {
     match dec.u8()? {
         0 => Ok(None),
-        _ => Ok(Some(dec.raw_bytes(2)?)),
+        _ => Ok(Some(dec.bytes16()?)),
     }
+}
+
+fn put_scope(out: &mut Vec<u8>, scope: CacheScope) {
+    out.push(match scope {
+        CacheScope::Public => 0,
+        CacheScope::Private => 1,
+    });
 }
 
 fn put_u8(out: &mut Vec<u8>, value: u8) {
@@ -608,22 +599,28 @@ impl<'a> Decoder<'a> {
         ))
     }
 
-    fn raw(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
+    fn scope(&mut self) -> Result<CacheScope, DecodeError> {
+        match self.u8()? {
+            0 => Ok(CacheScope::Public),
+            1 => Ok(CacheScope::Private),
+            _ => Err(DecodeError::Payload),
+        }
+    }
+
+    /// Bytes behind an 8-bit length prefix.
+    fn bytes8(&mut self) -> Result<&'a [u8], DecodeError> {
+        let len = usize::from(self.u8()?);
         self.take(len)
     }
 
-    fn raw_bytes(&mut self, prefix_len: u8) -> Result<&'a [u8], DecodeError> {
-        let len = match prefix_len {
-            1 => self.u8()? as usize,
-            2 => self.u16()? as usize,
-            _ => return Err(DecodeError::Payload),
-        };
+    /// Bytes behind a 16-bit length prefix.
+    fn bytes16(&mut self) -> Result<&'a [u8], DecodeError> {
+        let len = usize::from(self.u16()?);
         self.take(len)
     }
 
     fn str(&mut self) -> Result<String, DecodeError> {
-        let len = self.u16()? as usize;
-        std::str::from_utf8(self.take(len)?)
+        std::str::from_utf8(self.bytes16()?)
             .map(str::to_string)
             .map_err(|_| DecodeError::Payload)
     }
