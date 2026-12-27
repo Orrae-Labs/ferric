@@ -482,12 +482,11 @@ fn variants_by_base_kept_when_other_variant_survives_eviction() {
 }
 
 #[test]
-fn expired_entry_not_served_while_cleanup_throttled() {
+fn expired_entry_not_served_before_cleanup() {
     let store = CacheStore::new(4);
     let headers = HeaderMap::new();
     let cookies = AHashMap::default();
 
-    // The insert runs the scan, so the throttle window starts now.
     store.insert_with_request(
         stored_entry(
             "https://example.com/page",
@@ -521,8 +520,8 @@ fn expired_entry_not_served_while_cleanup_throttled() {
         );
     }
 
-    // Lookup happens inside the throttle window: the expired entry is still
-    // present in the cache, but the age checks skip it and it is not served.
+    // The cleanup task is not running: the expired entry is still present in
+    // the cache, but the age checks skip it and it is not served.
     let outcome = store.lookup(
         "https://example.com/page",
         &headers,
@@ -530,7 +529,7 @@ fn expired_entry_not_served_while_cleanup_throttled() {
         None,
         &FxHashMap::default(),
     );
-    //assert_eq!(outcome.stats.expired_evictions, 0);
+    assert_eq!(outcome.stats.expired_evictions, 0);
     assert!(outcome.entry.is_none());
     assert!(
         store

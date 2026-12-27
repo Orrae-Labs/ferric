@@ -47,11 +47,9 @@ pub(crate) use self::types::{
 /// arbitrary `Vary` combinations cannot grow it without limit.
 const MAX_VARIANTS_PER_BASE: usize = 64;
 
-/// Minimum interval between full expired-entry scans. `cleanup_expired`
-/// iterates the whole entry cache, so it runs at most once per second.
-/// Entries that fall outside their TTL plus stale-while-revalidate window are
-/// skipped lazily at lookup time even while the scan is throttled.
-const CLEANUP_INTERVAL_SECS: u64 = 1;
+/// `cleanup_expired` iterates the whole entry cache, so it runs on this
+/// interval and not per request. Lookups skip expired entries between scans.
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Build the candidate entry keys for a request under a set of registered
 /// variants, in lookup order: private variants (when a private key is present)
@@ -120,9 +118,11 @@ struct InflightEntry {
     notify: Arc<Notify>,
 }
 
-/// Cache lifecycle hook. Holds the optional persistence state so evictions
-/// (size pressure, capacity shrink, rejected overweight inserts) produce
-/// `Delete` records without touching the store's hot path.
+/// Cache lifecycle hook, meant to write a `Delete` record for each eviction
+/// (size pressure, capacity shrink, rejected overweight inserts).
+// FIXME: `persist` is always `None`: `CacheStore::new` passes none, and
+// `attach_persistence` only sets the store's own field. Evictions write no
+// `Delete`, so replay can bring an evicted entry back.
 #[derive(Clone, Default)]
 struct StoreLifecycle {
     persist: Option<Arc<ZonePersistState>>,
@@ -218,7 +218,6 @@ impl CacheStore {
         let _already_attached = self.persist.set(persist);
     }
 
-    /// Queue a `Put` record for a stored entry.
     #[inline]
     fn record_put(&self, key: &str, entry: &StoredEntry) {
         if let Some(persist) = self.persist.get() {
@@ -226,7 +225,6 @@ impl CacheStore {
         }
     }
 
-    /// Queue a `Delete` tombstone for a removed key.
     #[inline]
     fn record_delete(&self, key: &str) {
         if let Some(persist) = self.persist.get() {
@@ -510,9 +508,9 @@ impl CacheStore {
             entry.private_key = private_key.map(str::to_string);
         }
 
-        // Record before the insert: the lifecycle produces a `Delete` for the
-        // same key exactly when the entry is not admitted (overweight), so
-        // replay converges to the in-memory state either way.
+        // Record before the insert, so that a `Delete` for an entry that is
+        // not admitted (overweight) comes after its `Put`. That `Delete` is
+        // still missing: see the FIXME on `StoreLifecycle`.
         self.record_put(&key, &entry);
 
         self.remember_variant(&entry);
@@ -741,27 +739,23 @@ impl CacheStore {
         drop(variants);
     }
 
-    /// Replay a restored `Delete` tombstone into the store.
     pub(crate) fn restore_delete(&self, key: &str) {
         if let Some((_, entry)) = self.remove(key) {
             self.remove_orphaned_base_key(&entry.base_key);
         }
     }
 
-    /// Ensures the cleanup background task is spawned on secondary runtime.
     #[inline]
     pub(crate) fn ensure_cleanup_task(
         self: &Arc<Self>,
         secondary_runtime: &tokio::runtime::Handle,
     ) {
         if self.cleanup_task_active.swap(true, Ordering::Relaxed) {
-            // Task already spawned, don't spawn duplicates
             return;
         }
         let store = self.clone();
         secondary_runtime.spawn(async move {
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(CLEANUP_INTERVAL_SECS));
+            let mut interval = tokio::time::interval(CLEANUP_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;

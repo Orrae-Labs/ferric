@@ -118,7 +118,7 @@ pub struct HttpCacheStage {
     configs: Arc<DashMap<String, Arc<CacheConfig>>>,
     /// Config generation at which `configs` was last filled.
     config_generation: Arc<AtomicU64>,
-    /// Process-wide persistence manager (journal writer thread).
+    /// Process-wide persistence manager (journal writer task).
     persist: Arc<PersistManager>,
     /// Empty until the module starts.
     secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,

@@ -523,6 +523,8 @@ async fn coalesce_expired(
         });
     }
 
+    // FIXME: a leader that completes between `begin_fetch` and `notified()` is
+    // missed, and this request then waits for the whole timeout.
     let coalesced = zincio::time::timeout(fwd.config.coalesce_timeout, notify.notified())
         .await
         .is_ok();

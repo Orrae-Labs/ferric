@@ -25,7 +25,7 @@
 //! byte, so its entries are restored with that permission off: requests with
 //! `Authorization` go to the origin until the entry is replaced.
 //!
-//! A `Put` payload carries every `StoredEntry` field. `created_at: Instant`
+//! A `Put` payload carries every `StoredEntry` field except `lsc_cookies`. `created_at: Instant`
 //! is stored as a Unix epoch millisecond timestamp and re-derived on decode.
 //! All integers are big-endian. All strings/byte blobs are length-prefixed.
 //! Field values are stored as raw bytes (`http::HeaderValue` is not
@@ -133,8 +133,6 @@ pub(super) fn encode_delete(key: &str) -> Result<Vec<u8>, FieldTooLong> {
     frame(RECORD_DELETE, &payload)
 }
 
-/// Approximate serialized size of a `Put` record for `entry`. Used to bound
-/// the in-memory mutation queue rather than the true serialized length.
 fn estimate_entry_bytes(entry: &StoredEntry) -> usize {
     let mut size = 2 + entry.base_key.len() + 256;
     for (name, value) in &*entry.headers {
@@ -387,6 +385,8 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
         status,
         headers: Arc::new(headers),
         body,
+        // Never written to disk: session-scoped `Set-Cookie` rehydration
+        // metadata means nothing after a restart.
         lsc_cookies: Arc::new(Vec::new()),
         created_at,
         ttl,
@@ -404,8 +404,6 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
     })
 }
 
-/// `lsc_cookies` are never written to disk: they are session-scoped `Set-Cookie`
-/// rehydration metadata and cannot survive a process restart meaningfully.
 fn encode_vary(out: &mut Vec<u8>, vary: &VaryRule) -> Result<(), FieldTooLong> {
     put_u8(
         out,

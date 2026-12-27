@@ -56,16 +56,16 @@ const COMPACT_INTERVAL: Duration = Duration::from_secs(300);
 
 /// How long the writer sleeps at most when there is nothing to do. Bounds
 /// how quickly shutdown is observed and how promptly a freshly registered
-/// zone is picked up when no mutation ever wakes the thread.
+/// zone is picked up when no mutation ever wakes the task.
 const WRITER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Enumerates the live cache entries of a zone. Used by the writer thread to
+/// Enumerates the live cache entries of a zone. Used by the writer task to
 /// dump a snapshot without knowing anything about the in-memory store.
 pub(in crate::store) type EntrySource =
     Box<dyn Fn(&mut dyn FnMut(&str, &StoredEntry)) + Send + Sync>;
 
 /// Per-zone persistence state shared between the request path (producer)
-/// and the writer thread (consumer).
+/// and the writer task (consumer).
 pub struct ZonePersistState {
     label: String,
     dir: PathBuf,
@@ -163,8 +163,7 @@ impl ZonePersistState {
         self.active.load(Ordering::Relaxed)
     }
 
-    /// Records dropped by queue overflow (oldest prefix).
-    pub fn dropped_records(&self) -> u64 {
+    pub fn records_dropped_on_overflow(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
 
@@ -255,7 +254,6 @@ impl ZonePersistState {
         self.wake.notify_one();
     }
 
-    /// Emit a structured log event through the configured event sinks.
     fn emit_log(
         &self,
         level: LogLevel,
@@ -268,8 +266,6 @@ impl ZonePersistState {
         }
     }
 
-    /// Emit a cache persistence metric scoped by zone through the configured
-    /// event sinks.
     fn emit_metric(
         &self,
         name: &'static str,
@@ -290,7 +286,7 @@ impl ZonePersistState {
     }
 
     /// Drain the queue and append the batch to the journal. Returns early
-    /// when nothing is queued or the zone is inactive. Writer thread only.
+    /// when nothing is queued or the zone is inactive. Writer task only.
     pub(crate) fn flush(&self) -> io::Result<()> {
         if !self.active.load(Ordering::Relaxed) {
             return Ok(());
@@ -335,6 +331,10 @@ impl ZonePersistState {
 
     /// Point the compaction source at the live cache entries. The store
     /// calls this once at zone creation; compaction is a no-op without it.
+    // FIXME: zones are registered by label, and two zones can have the same
+    // one (a named zone called `global`, or named like a host). They then
+    // share this state, the later source replaces the earlier one, and a
+    // compaction drops the records of the other zone.
     pub fn register_entry_source(&self, source: EntrySource) {
         *self.entry_source.lock() = Some(source);
     }
@@ -362,7 +362,7 @@ impl ZonePersistState {
     }
 
     /// Write a full snapshot of the live entries and truncate the journal.
-    /// Writer thread only.
+    /// Writer task only.
     ///
     /// # Errors
     ///
@@ -406,13 +406,11 @@ impl ZonePersistState {
         fs::rename(&tmp_path, self.dir.join(SNAPSHOT_FILE))?;
         sync_dir(&self.dir)?;
 
-        // Truncate the journal in place, keeping the open handle for appends.
         self.swap_in_truncated_journal()?;
         *self.last_compact.lock() = Instant::now();
         Ok(CompactionStats { entries })
     }
 
-    /// Truncates the journal and replaces the append handle.
     #[expect(
         clippy::significant_drop_tightening,
         reason = "the journal lock is held across the truncate so no flush appends between truncation and the handle swap"
@@ -628,7 +626,6 @@ pub(crate) async fn restore_zone(
     stats
 }
 
-/// Result of a snapshot compaction.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CompactionStats {
     /// Entries written into the snapshot.
@@ -716,7 +713,6 @@ impl PersistManager {
         *self.events.lock() = events;
     }
 
-    /// Emit a structured log event through the configured event sinks.
     pub(crate) fn emit_log(
         &self,
         level: LogLevel,
@@ -734,8 +730,6 @@ impl PersistManager {
         }));
     }
 
-    /// Emit a cache persistence metric, scoped by zone, through the
-    /// configured event sinks.
     pub(crate) fn emit_metric(
         &self,
         name: &'static str,

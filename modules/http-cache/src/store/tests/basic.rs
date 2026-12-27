@@ -49,12 +49,12 @@ fn lookup_returns_matching_public_entry() {
 
     let LookupOutcome {
         entry: lookup,
-        stats: _,
+        stats,
         items: len,
         had_expired,
     } = store.lookup(base_key, &headers, &cookies, None, &FxHashMap::default());
     let (lookup, _key, _hit) = lookup.expect("expected cache hit");
-    //assert_eq!(stats.expired_evictions, 0);
+    assert_eq!(stats.expired_evictions, 0);
     assert_eq!(len, 1);
     assert!(!had_expired);
     assert_eq!(lookup.scope, CacheScope::Public);

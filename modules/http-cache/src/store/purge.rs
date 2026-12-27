@@ -25,6 +25,9 @@ pub(super) fn entry_matches_purge(
         return false;
     }
 
+    // FIXME: without a private key this matches the private entries of every
+    // user. That also happens for an `X-LiteSpeed-Purge` on a response to a
+    // request that has no identity.
     if operation.scope == CacheScope::Private
         && current_private_key.is_some()
         && entry.private_key.as_deref() != current_private_key

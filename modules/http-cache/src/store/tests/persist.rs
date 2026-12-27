@@ -273,7 +273,7 @@ fn purge_persists_tombstone() {
 }
 
 #[test]
-fn eviction_at_capacity_records_delete() {
+fn evicted_entry_is_not_restored_at_the_same_capacity() {
     zincio::RuntimeBuilder::new()
         .build()
         .unwrap()
@@ -675,7 +675,7 @@ fn overflow_drops_oldest_prefix() {
     }
     // Capacity 4: at the 5th push two records are dropped (len 4 -> 2),
     // the 6th push fits. The journal holds only k2..k5.
-    assert_eq!(zone.dropped_records(), 2);
+    assert_eq!(zone.records_dropped_on_overflow(), 2);
     zone.flush_all_sync().unwrap();
     let records = decode_file(&zone.journal_path());
     let keys: Vec<&str> = records
