@@ -235,6 +235,10 @@
 
 - **Accept errors no longer spin a CPU core**: the admin API and the Prometheus metrics endpoint retried a failed `accept` at once, in a loop, for example on `Too many open files`. They now log the error and wait before retrying, from 10 ms up to 1 second.
 
+#### Admin API
+
+- **`admin false` disables the admin API**: Ferron ignored the value, so `admin false` started an unauthenticated admin listener on `127.0.0.1:8081`.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

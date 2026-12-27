@@ -22,15 +22,15 @@ pub struct AdminConfig {
 }
 
 impl AdminConfig {
-    /// Returns `None` when the global block has no `admin` directive, which
-    /// disables the admin API.
+    /// Returns `None` when the global block has no `admin` directive or has
+    /// `admin false`, which disables the admin API.
     #[must_use]
     pub fn from_global(global_config: &ServerConfigurationBlock) -> Option<Self> {
         let admin_entries = global_config.directives.get("admin")?;
         let admin_entry = admin_entries.first()?;
-        // FIXME: `admin false` is accepted by the validator and the usage text
-        // (`admin [bool]`), but it still enables the admin API here, because
-        // the flag value is never read.
+        if !admin_entry.get_flag() {
+            return None;
+        }
         let empty_block = ServerConfigurationBlock::default();
         let admin_block = admin_entry.children.as_ref().unwrap_or(&empty_block);
 
@@ -79,4 +79,56 @@ fn parse_bool_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<
     let entries = block.directives.get(directive)?;
     let entry = entries.first()?;
     Some(entry.get_flag())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+
+    fn admin(
+        args: Vec<ServerConfigurationValue>,
+        children: &[(&str, ServerConfigurationValue)],
+    ) -> ServerConfigurationBlock {
+        let block = |directives: Vec<(String, ServerConfigurationDirectiveEntry)>| {
+            ServerConfigurationBlock {
+                directives: std::sync::Arc::new(
+                    directives
+                        .into_iter()
+                        .map(|(name, entry)| (name, vec![entry]))
+                        .collect(),
+                ),
+                matchers: HashMap::default(),
+                span: None,
+            }
+        };
+        let children = children
+            .iter()
+            .map(|(name, value)| {
+                let entry = ServerConfigurationDirectiveEntry {
+                    args: vec![value.clone()],
+                    children: None,
+                    span: None,
+                };
+                ((*name).to_string(), entry)
+            })
+            .collect();
+        block(vec![(
+            "admin".to_string(),
+            ServerConfigurationDirectiveEntry {
+                args,
+                children: Some(block(children)),
+                span: None,
+            },
+        )])
+    }
+
+    #[test]
+    fn admin_false_disables_the_admin_api() {
+        let flag = |value| vec![ServerConfigurationValue::Boolean(value, None)];
+        assert!(AdminConfig::from_global(&admin(flag(false), &[])).is_none());
+        assert!(AdminConfig::from_global(&admin(flag(true), &[])).is_some());
+        assert!(AdminConfig::from_global(&admin(vec![], &[])).is_some());
+        assert!(AdminConfig::from_global(&ServerConfigurationBlock::default()).is_none());
+    }
 }
