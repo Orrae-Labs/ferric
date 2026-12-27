@@ -38,9 +38,11 @@ pub mod adapter;
 mod duration;
 pub mod layer;
 mod macros;
+mod secret;
 pub mod validator;
 
 pub use duration::*;
+pub use secret::SecretError;
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};

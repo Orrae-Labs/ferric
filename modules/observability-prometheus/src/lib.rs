@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ferron_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
-use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::{
+    SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::{Registry, RegistryBuilder};
@@ -104,7 +106,13 @@ impl EventSink for PrometheusEventSink {
     }
 }
 
-fn parse_prometheus_config(config: &ServerConfigurationBlock) -> PrometheusBackendConfig {
+/// # Errors
+///
+/// Returns an error when `endpoint_auth_token` holds no usable token. The
+/// endpoint must not start then, since it would be open to everyone.
+fn parse_prometheus_config(
+    config: &ServerConfigurationBlock,
+) -> Result<PrometheusBackendConfig, SecretError> {
     let listen = config
         .get_value("endpoint_listen")
         .and_then(|v| v.as_str())
@@ -118,9 +126,11 @@ fn parse_prometheus_config(config: &ServerConfigurationBlock) -> PrometheusBacke
         .to_string();
 
     let auth_token = config
-        .get_value("endpoint_auth_token")
-        .and_then(|v| v.as_str())
-        .map(std::string::ToString::to_string);
+        .directives
+        .get("endpoint_auth_token")
+        .and_then(|entries| entries.first())
+        .map(ServerConfigurationDirectiveEntry::get_secret)
+        .transpose()?;
 
     let native_histograms = config
         .get_value("endpoint_native_histograms")
@@ -129,13 +139,13 @@ fn parse_prometheus_config(config: &ServerConfigurationBlock) -> PrometheusBacke
 
     let baggage_promotions = parse_baggage_promotions(config);
 
-    PrometheusBackendConfig {
+    Ok(PrometheusBackendConfig {
         listen,
         format,
         auth_token,
         native_histograms,
         baggage_promotions,
-    }
+    })
 }
 
 fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKeyPromotion> {
@@ -221,7 +231,10 @@ impl Module for PrometheusObservabilityModule {
                     .observability_event_queue_len
                     .fetch_sub(1, Ordering::Relaxed);
 
-                let config = parse_prometheus_config(&msg.log_config);
+                // Validation refuses such a configuration, so no event gets here.
+                let Ok(config) = parse_prometheus_config(&msg.log_config) else {
+                    continue;
+                };
 
                 let cache_key = config_cache_key(&config);
                 let entry = providers.entry(cache_key).or_insert_with(|| {

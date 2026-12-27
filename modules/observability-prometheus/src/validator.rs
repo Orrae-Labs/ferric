@@ -1,6 +1,7 @@
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::config::validator::{
-    ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
+    entry_span,
 };
 use ferron_core::{validate_directive, validate_nested};
 
@@ -22,10 +23,16 @@ impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
         validate_directive!(config, validator_ctx.used_directives, endpoint_native_histograms, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
 
         let endpoint_listen_value = config.get_value("endpoint_listen");
-        let has_auth_token = config
-            .get_value("endpoint_auth_token")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.is_empty());
+        let auth_token_entries = config.directives.get("endpoint_auth_token");
+        for entry in auth_token_entries.into_iter().flatten() {
+            entry.get_secret().map_err(|error| {
+                ConfigurationValidationError::from(format!(
+                    "Invalid `endpoint_auth_token` - {error}"
+                ))
+                .with_span(entry_span(entry))
+            })?;
+        }
+        let has_auth_token = auth_token_entries.is_some();
 
         if let Some(endpoint_listen) = endpoint_listen_value.and_then(|value| value.as_str()) {
             let Ok(addr) = endpoint_listen.parse::<std::net::SocketAddr>() else {
@@ -134,4 +141,76 @@ fn validate_baggage_block(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferron_core::config::validator::ConfigurationValidatorContext;
+    use ferron_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+        ServerConfigurationInterpolatedStringPart,
+    };
+
+    fn block(directive: &str, args: Vec<ServerConfigurationValue>) -> ServerConfigurationBlock {
+        let entry = ServerConfigurationDirectiveEntry {
+            args,
+            children: None,
+            span: None,
+        };
+        ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                std::iter::once((directive.to_string(), vec![entry])).collect(),
+            ),
+            matchers: std::collections::HashMap::default(),
+            span: None,
+        }
+    }
+
+    fn variable(name: &str) -> ServerConfigurationValue {
+        ServerConfigurationValue::InterpolatedString(
+            vec![ServerConfigurationInterpolatedStringPart::Variable(
+                name.to_string(),
+            )],
+            None,
+        )
+    }
+
+    fn validate(config: &ServerConfigurationBlock) -> Result<(), String> {
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        PrometheusObservabilityConfigurationValidator
+            .validate_block(config, &mut ctx)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_configured_token_is_used_or_refused_but_never_dropped() {
+        // Cargo sets `CARGO_MANIFEST_DIR` for every test run.
+        let from_env = block(
+            "endpoint_auth_token",
+            vec![variable("env.CARGO_MANIFEST_DIR")],
+        );
+        assert_eq!(validate(&from_env), Ok(()));
+        let token = crate::parse_prometheus_config(&from_env)
+            .ok()
+            .and_then(|config| config.auth_token);
+        assert_eq!(token, std::env::var("CARGO_MANIFEST_DIR").ok());
+
+        for args in [
+            vec![],
+            vec![ServerConfigurationValue::String(String::new(), None)],
+            vec![variable("env.FERRON_TEST_UNSET_TOKEN")],
+        ] {
+            let config = block("endpoint_auth_token", args);
+            let error = validate(&config).unwrap_err();
+            assert!(error.contains("`endpoint_auth_token`"), "{error}");
+            assert!(crate::parse_prometheus_config(&config).is_err());
+        }
+    }
 }

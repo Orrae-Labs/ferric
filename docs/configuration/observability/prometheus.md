@@ -26,6 +26,8 @@ example.com {
 | `endpoint_native_histograms` | `<bool>`           | Add native exponential histograms to protobuf output.              | `false`                        |
 | `endpoint_auth_token`        | `<token>`          | Require `Authorization: Bearer <token>` on scrape requests.        | none (authentication disabled) |
 
+`endpoint_auth_token` accepts `{{env.NAME}}`, for example `endpoint_auth_token "{{env.METRICS_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error, so the endpoint never starts without the authentication you asked for. Set the variable for `ferron validate` and `ferron doctor` too.
+
 ### Socket address format
 
 `endpoint_listen` accepts standard Rust socket address syntax:
