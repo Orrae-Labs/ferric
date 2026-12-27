@@ -61,9 +61,18 @@ impl<T> ErrorHandlerStatusLookup<T> {
 
 #[derive(Debug)]
 struct CompiledBlock {
-    layer: Arc<ServerConfigurationBlock>,
+    /// At least one, the most specific last.
+    layers: Vec<Arc<ServerConfigurationBlock>>,
     branches: HostLookupTree<Arc<Self>>,
     error_handlers: ErrorHandlerStatusLookup<Arc<Self>>,
+}
+
+impl CompiledBlock {
+    fn add_layers_to(&self, configuration: &mut LayeredConfiguration) {
+        for layer in &self.layers {
+            configuration.add_layer(Arc::clone(layer));
+        }
+    }
 }
 
 /// A host block and the hostname it is configured for.
@@ -200,7 +209,7 @@ impl ThreeStageResolver {
             let remaining_path_keys =
                 Self::path_lookup_key_from_segments(&scope.remaining_path_segments);
             for handler in scope.block.error_handlers.get(error_code) {
-                base.configuration.add_layer(Arc::clone(&handler.layer));
+                handler.add_layers_to(&mut base.configuration);
                 has_error_config = true;
                 Self::apply_nested_layers(
                     handler,
@@ -281,11 +290,16 @@ impl ThreeStageResolver {
         }
 
         Arc::new(CompiledBlock {
-            layer: Arc::new(ServerConfigurationBlock {
-                directives: Arc::clone(&block.directives),
-                matchers: FxHashMap::default(),
-                span: None,
-            }),
+            layers: std::iter::once(&block.directives)
+                .chain(&block.overlays)
+                .map(|directives| {
+                    Arc::new(ServerConfigurationBlock {
+                        directives: Arc::clone(directives),
+                        matchers: FxHashMap::default(),
+                        span: None,
+                    })
+                })
+                .collect(),
             branches,
             error_handlers,
         })
@@ -358,16 +372,21 @@ impl ThreeStageResolver {
         let mut matched_conditionals = Vec::new();
 
         for host_match in &host_matches {
-            configuration.add_layer(Arc::clone(&host_match.block.layer));
+            // Lookups that do not inherit start at the first layer of the last
+            // host, so that they skip the less specific hosts.
+            let mut layers = host_match.block.layers.iter().cloned();
+            if let Some(layer) = layers.next() {
+                configuration.add_layer(layer);
+                configuration.mark_current_skip_noinherit();
+            }
+            for layer in layers {
+                configuration.add_layer(layer);
+            }
             matched_scopes.push(MatchedScope {
                 block: Arc::clone(&host_match.block),
                 remaining_path_segments: request_path_segments.clone(),
             });
         }
-
-        // Mark the current layer index to skip no-inherit rules, so that any higher-level scopes
-        // that are less specific than the last matched host are not inherited.
-        configuration.mark_current_skip_noinherit();
 
         if let Some(host_match) = host_matches.last() {
             // Don't add higher-level scopes under hosts that are less specific than the last
@@ -432,8 +451,7 @@ impl ThreeStageResolver {
             .collect::<Vec<_>>();
 
         for branch_match in matches {
-            walk.configuration
-                .add_layer(Arc::clone(&branch_match.block.layer));
+            branch_match.block.add_layers_to(walk.configuration);
 
             let mut full_path_segments = matched_path_prefix.to_vec();
             full_path_segments.extend(Self::matched_location_segments(&branch_match.matched_keys));
@@ -498,7 +516,7 @@ impl ThreeStageResolver {
             .collect::<Vec<_>>();
 
         for branch_match in matches {
-            configuration.add_layer(Arc::clone(&branch_match.block.layer));
+            branch_match.block.add_layers_to(configuration);
 
             let (remaining_path_keys, remaining_path_segments) =
                 Self::remaining_after(&branch_match, request_path_keys, request_path_segments);

@@ -142,7 +142,9 @@ impl<T> HostLookupTree<T> {
         }
     }
 
-    /// Returns the value slot for `key`, creating the nodes on its path.
+    /// Returns the value slot for `key`, creating the nodes on its path. A
+    /// conditional key always gets a new node, as the order of the conditions
+    /// matters.
     /// Returns `None` if a conditional key in `key` does not compile (an
     /// invalid regex); nodes for the keys before it may already exist then,
     /// with empty values.
@@ -154,21 +156,13 @@ impl<T> HostLookupTree<T> {
 
         while let Some(key) = key_option.take() {
             if let HostLookupKey::Conditional(conditional) = &key {
-                let existing = current_node
-                    .children_predicate
-                    .iter()
-                    .position(|child| child.key == key);
-                let child = if let Some(index) = existing {
-                    current_node.children_predicate.get_mut(index)
-                } else {
-                    let matcher = ConditionalMatcher::compile(conditional)?;
-                    current_node.children_predicate.push(PredicateChild {
-                        key,
-                        matcher,
-                        node: HostLookupNode::default(),
-                    });
-                    current_node.children_predicate.last_mut()
-                }?;
+                let matcher = ConditionalMatcher::compile(conditional)?;
+                current_node.children_predicate.push(PredicateChild {
+                    key,
+                    matcher,
+                    node: HostLookupNode::default(),
+                });
+                let child = current_node.children_predicate.last_mut()?;
 
                 current_node = &mut child.node;
                 key_option = key_iter.next();

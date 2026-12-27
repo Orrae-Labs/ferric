@@ -82,7 +82,13 @@ include "sites/*.ferron"
 >
 > Ferron loads files matched by an `include` glob in alphabetical order.
 >
-> `example.com` and `example.com:80` are the same host on port `80` and merge as well. The block without a port comes first there. With `unix` listeners, all blocks for a hostname merge, whatever their ports.
+> `example.com` and `example.com:80` are the same host on port `80` and merge as well. There, the block with the port is the more specific one:
+>
+> - Where only one value counts, as for `root`, `proxy`, `tls` or `basic_auth { realm }`, the block with the port wins. A `location` or `if` block still wins over directives directly in either host block.
+> - The settings in `http { ... }` are taken one by one, so a setting that only the block without a port has still applies.
+> - Directives that add up, such as `header` and the `users` of `basic_auth`, come from both blocks.
+>
+> With `unix` listeners, all blocks for a hostname merge this way, whatever their ports. A higher port wins over a lower one.
 
 ## Runtime
 

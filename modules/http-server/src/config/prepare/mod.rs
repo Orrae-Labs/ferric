@@ -130,20 +130,26 @@ impl HostConfigs {
         Self::default()
     }
 
-    /// A `None` hostname sets the default host.
-    #[inline]
+    /// A `None` hostname sets the default host. A second block for a host is
+    /// layered over the first one.
     pub(super) fn insert(
         &mut self,
         hostname: Option<String>,
         config: Arc<PreparedHostConfigurationBlock>,
     ) {
+        let existing = match &hostname {
+            Some(name) => self.named_hosts.get_mut(name),
+            None => self.default_host.as_mut(),
+        };
+        if let Some(existing) = existing {
+            overlay_block(Arc::make_mut(existing), Arc::unwrap_or_clone(config));
+            return;
+        }
         match hostname {
             Some(name) => {
                 self.named_hosts.insert(name, config);
             }
-            None => {
-                self.default_host = Some(config);
-            }
+            None => self.default_host = Some(config),
         }
     }
 }
@@ -156,10 +162,15 @@ pub(super) type PreparedConfiguration = HashMap<Option<IpAddr>, HostConfigs>;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct PreparedHostConfigurationBlock {
-    pub directives: Arc<FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>>,
+    pub directives: Arc<PreparedDirectives>,
+    /// Directives of blocks for the same requests that take precedence over
+    /// `directives`, the most specific last.
+    pub overlays: Vec<Arc<PreparedDirectives>>,
     pub matches: Vec<PreparedHostConfigurationMatch>,
     pub error_config: Vec<PreparedHostConfigurationErrorConfig>,
 }
+
+type PreparedDirectives = FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>;
 
 impl TryFrom<ServerConfigurationBlock> for PreparedHostConfigurationBlock {
     type Error = PrepareError;
@@ -220,7 +231,8 @@ pub(crate) struct PreparedHostConfigurationErrorConfig {
     pub config: PreparedHostConfigurationBlock,
 }
 
-/// Prepares host blocks for routing, grouped by IP scope and hostname.
+/// Prepares host blocks for routing, grouped by IP scope and hostname. When a
+/// host has several blocks, a later one takes precedence over an earlier one.
 ///
 /// # Errors
 ///
@@ -264,7 +276,40 @@ fn merge_block_into(
     for (name, entries) in Arc::unwrap_or_clone(other.directives) {
         directives.entry(name).or_default().extend(entries);
     }
+    target.overlays.extend(other.overlays);
     target.matches.extend(other.matches);
+    target.error_config.extend(other.error_config);
+}
+
+/// Layers `other` over `target`, which applies to the same requests. The two
+/// keep their own directives, so that a lookup that uses one entry finds the
+/// one of `other`, and one that uses all of them finds both.
+fn overlay_block(
+    target: &mut PreparedHostConfigurationBlock,
+    other: PreparedHostConfigurationBlock,
+) {
+    target.overlays.push(other.directives);
+    target.overlays.extend(other.overlays);
+    for new_match in other.matches {
+        let existing = match new_match.matcher {
+            PreparedHostConfigurationMatcher::Location(_) => target
+                .matches
+                .iter_mut()
+                .find(|existing| existing.matcher.is_same_as(&new_match.matcher)),
+            // Conditional blocks apply in order, so this one has to stay
+            // behind all of those that it takes precedence over.
+            PreparedHostConfigurationMatcher::IfConditional(_)
+            | PreparedHostConfigurationMatcher::IfNotConditional(_) => None,
+        };
+        if let Some(existing) = existing {
+            overlay_block(
+                Arc::make_mut(&mut existing.config),
+                Arc::unwrap_or_clone(new_match.config),
+            );
+        } else {
+            target.matches.push(new_match);
+        }
+    }
     target.error_config.extend(other.error_config);
 }
 
@@ -435,6 +480,7 @@ fn prepare_host_block(
 
     Ok(PreparedHostConfigurationBlock {
         directives: Arc::new(directives),
+        overlays: Vec::new(),
         matches: match_blocks,
         error_config: error_configs,
     })

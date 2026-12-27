@@ -221,6 +221,40 @@ impl Listener {
     }
 }
 
+/// One block per host with all directives of its blocks, for the settings that
+/// are read before routing. Where only one entry counts, only the one of the
+/// last block with the directive is kept.
+fn merge_host_blocks(host_blocks: &[HostBlock]) -> Vec<HostBlock> {
+    let mut hosts: Vec<HostBlock> = Vec::new();
+    for (filters, block) in host_blocks {
+        let Some((_, existing)) = hosts.iter_mut().find(|(other, _)| other == filters) else {
+            hosts.push((filters.clone(), block.clone()));
+            continue;
+        };
+        let http = layered_http_config(existing, block);
+        let directives = Arc::make_mut(&mut existing.directives);
+        for (name, entries) in block.directives.iter() {
+            match name.as_str() {
+                "tls" | "control_plane" => {
+                    directives.insert(name.clone(), entries.clone());
+                }
+                "http" => {
+                    let entry = ServerConfigurationDirectiveEntry {
+                        children: http.clone(),
+                        ..ServerConfigurationDirectiveEntry::default()
+                    };
+                    directives.insert(name.clone(), vec![entry]);
+                }
+                _ => directives
+                    .entry(name.clone())
+                    .or_default()
+                    .extend(entries.iter().cloned()),
+            }
+        }
+    }
+    hosts
+}
+
 #[inline]
 fn get_host_config_iter(
     hosts: &[HostBlock],
@@ -482,29 +516,28 @@ pub(crate) fn validate_http_settings(
     Ok(())
 }
 
-/// Merge the global `http` block with a host block's `http` block.
+/// Layers the `http` block of `config` over that of `base`: of the global
+/// block, or of a less specific block for the same host.
 ///
 /// Connection options are read from host scope before routing, so the two
-/// `http` blocks are layered per directive here. A directive the host block
-/// does not set keeps the global value, which matches how directives in every
-/// other Ferron block inherit. Replacing the whole block would silently drop
-/// the global settings for directives the host did not mention.
-fn effective_http_config(
-    global_config: &ServerConfigurationBlock,
+/// `http` blocks are layered per directive here. A directive that `config`
+/// does not set keeps the value of `base`, which matches how directives in
+/// every other Ferron block inherit. Replacing the whole block would silently
+/// drop the settings that `config` does not mention.
+fn layered_http_config(
+    base: &ServerConfigurationBlock,
     config: &ServerConfigurationBlock,
 ) -> Option<ServerConfigurationBlock> {
-    let global_http = http_config(global_config);
-    let host_http = http_config(config);
-
-    let Some(host_http) = host_http else {
-        return global_http.cloned();
+    let base_http = http_config(base);
+    let Some(http) = http_config(config) else {
+        return base_http.cloned();
     };
 
     let mut directives: rustc_hash::FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>> =
-        global_http.map_or_else(rustc_hash::FxHashMap::default, |block| {
+        base_http.map_or_else(rustc_hash::FxHashMap::default, |block| {
             (*block.directives).clone()
         });
-    for (directive, entries) in host_http.directives.iter() {
+    for (directive, entries) in http.directives.iter() {
         directives.insert(directive.clone(), entries.clone());
     }
 
@@ -559,7 +592,7 @@ fn resolve_http_connection_options(
     global_config: &ServerConfigurationBlock,
     config: &ServerConfigurationBlock,
 ) -> anyhow::Result<common::HttpConnectionOptions> {
-    let effective_http = effective_http_config(global_config, config);
+    let effective_http = layered_http_config(global_config, config);
     let http_config = effective_http.as_ref();
     Ok(common::HttpConnectionOptions {
         timeout: http_config
@@ -1025,15 +1058,17 @@ pub(crate) struct BasicHttpModule {
 }
 
 impl BasicHttpModule {
-    /// Builds the configuration of a listener. `listener` tells how its port
+    /// Builds the configuration of a listener. When a host has several blocks,
+    /// the later one takes precedence. `listener` tells how its port
     /// was chosen, except for the hosts in `explicit_hosts`, which name it.
     fn build_server_config(
         registry: &Arc<ferron_core::registry::Registry>,
-        hosts: &[HostBlock],
+        host_blocks: &[HostBlock],
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         listener: Listener,
         explicit_hosts: &[ServerConfigurationHostFilters],
     ) -> Result<HttpServerConfig, Box<dyn std::error::Error>> {
+        let hosts = &merge_host_blocks(host_blocks);
         let mut http_connection_options_resolver = RadixTree::new();
         let mut observability_resolver = RadixTree::new();
         let mut trace_settings_resolver: RadixTree<Arc<HttpTraceSettings>> = RadixTree::new();
@@ -1135,7 +1170,7 @@ impl BasicHttpModule {
             error_pipeline: Arc::new(error_pipeline),
             global_config: Arc::clone(global_config),
             config_resolver: Arc::new(ThreeStageResolver::from_prepared_with_global(
-                prepare_host_config(hosts.to_vec())?,
+                prepare_host_config(host_blocks.to_vec())?,
                 Arc::clone(global_config),
             )),
             listener_security: if tls_resolvers.enabled {
@@ -2022,6 +2057,111 @@ no-tls-block.wild.example:443 {
                     "{host} on {ip:?} is served by {served_by}, but uses {policy:?}"
                 );
             }
+        }
+    }
+
+    fn precedence_block(name: &str, limit: u32, http: &str, tls: &str) -> String {
+        format!(
+            "example.test {{
+                root /{name}
+                proxy http://{name}.test
+                basic_auth {{
+                    realm {name}
+                }}
+                cache {{
+                    max_response_size {limit}
+                }}
+                header +X-Test {name}
+                http {{
+                    h2_max_concurrent_streams {limit}
+                    {http}
+                }}
+                tls {{
+                    provider test
+                    {tls}
+                }}
+            }}"
+        )
+    }
+
+    // Requirement: of two blocks for one host, the later one wins for every
+    // setting of which only one entry counts, and `http` directives are taken
+    // one by one. Settings that add up come from both blocks.
+    #[test]
+    fn the_last_block_of_a_host_takes_precedence() {
+        let registry = ferron_core::registry::RegistryBuilder::new()
+            .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
+            .build();
+        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
+        let first = precedence_block("first", 1, "h2_max_header_list_size 1\n url_test first", "");
+        let second = precedence_block("second", 2, "", "client_auth");
+        for (blocks, winner) in [([&first, &second], "second"), ([&second, &first], "first")] {
+            let hosts: Vec<_> = blocks
+                .iter()
+                .flat_map(|block| {
+                    crate::config::testing::http_hosts(&crate::config::testing::parse(block))
+                })
+                .collect();
+            let config = BasicHttpModule::build_server_config(
+                &registry,
+                &hosts,
+                &Arc::default(),
+                Listener::Tcp(TcpPort::Explicit { port: 443 }),
+                &[],
+            )
+            .unwrap();
+            let second_wins = winner == "second";
+
+            let limit = if second_wins { 2 } else { 1 };
+            let host = Some("example.test");
+            let connection_options = config
+                .http_connection_options_resolver
+                .lookup(None, host)
+                .unwrap();
+            assert_eq!(connection_options.h2.max_concurrent_streams, Some(limit));
+            assert_eq!(connection_options.h2.max_header_list_size, Some(1));
+            assert_eq!(
+                *config
+                    .listener_security
+                    .tls_resolver()
+                    .unwrap()
+                    .client_auth(None, host)
+                    != ClientAuthPolicy::Disabled,
+                second_wins
+            );
+
+            let resolution = config
+                .config_resolver
+                .resolve(None, "example.test", "/", &HttpContext::default())
+                .unwrap();
+            let configuration = resolution.configuration;
+            let root = configuration.get_value("root", false).unwrap();
+            assert_eq!(root.as_str(), Some(format!("/{winner}").as_str()));
+            let nested = |block, directive| {
+                configuration
+                    .get_nested_value(block, directive, false)
+                    .and_then(ServerConfigurationValue::as_str)
+            };
+            assert_eq!(nested("basic_auth", "realm"), Some(winner));
+            // Only the first block has it.
+            assert_eq!(nested("http", "url_test"), Some("first"));
+            // The consumers of these read the first of all entries.
+            for (directive, value) in [
+                ("proxy", format!("http://{winner}.test")),
+                ("cache", format!("Number({limit},")),
+            ] {
+                let entries = configuration.get_entries(directive, false);
+                assert_eq!(entries.len(), 2, "{directive}");
+                let text = format!("{:?}", entries[0]);
+                assert!(text.contains(&value), "{text}");
+            }
+            let headers: Vec<_> = configuration
+                .get_entries_in_application_order("header", false)
+                .iter()
+                .filter_map(|entry| entry.args.last()?.as_str())
+                .collect();
+            assert_eq!(headers.len(), 2);
+            assert_eq!(headers.last(), Some(&winner));
         }
     }
 

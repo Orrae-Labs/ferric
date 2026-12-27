@@ -3,14 +3,12 @@ use std::sync::Arc;
 
 use ferron_core::builtin::BuiltinConfigurationValidator;
 use ferron_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
-    ServerConfigurationPort, ServerConfigurationValue,
+    ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
 };
 use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
 use ferron_http::HttpContext;
-use rustc_hash::FxHashMap;
 
 #[cfg(unix)]
 use crate::server::UnixHttpModule;
@@ -158,12 +156,15 @@ fn explicit_hosts(listeners: &[PortListener], port: u16) -> Vec<ServerConfigurat
         .collect()
 }
 
-fn merge_listeners_by_port(listeners: Vec<PortListener>) -> Vec<PortListener> {
+/// Merges the listeners of each port. A host can have several blocks then, and
+/// the one that names the port, as the most specific one, comes last.
+fn merge_listeners_by_port(mut listeners: Vec<PortListener>) -> Vec<PortListener> {
+    listeners.sort_by_key(|listener| listener.explicit);
     let mut merged: Vec<PortListener> = Vec::new();
     for listener in listeners {
         if let Some(existing) = merged.iter_mut().find(|l| l.port == listener.port) {
             existing.explicit &= listener.explicit;
-            merge_hosts(&mut existing.hosts, listener.hosts);
+            existing.hosts.extend(listener.hosts);
         } else {
             merged.push(listener);
         }
@@ -171,67 +172,16 @@ fn merge_listeners_by_port(listeners: Vec<PortListener>) -> Vec<PortListener> {
     merged
 }
 
-/// Adds `new_hosts` to `hosts`, merging the blocks of a host that is in both.
-fn merge_hosts(hosts: &mut Vec<HostBlock>, new_hosts: Vec<HostBlock>) {
-    for (filters, new_block) in new_hosts {
-        if let Some((_, existing_block)) = hosts
-            .iter_mut()
-            .find(|(existing_filters, _)| existing_filters == &filters)
-        {
-            merge_host_block(existing_block, new_block);
-        } else {
-            hosts.push((filters, new_block));
-        }
-    }
-}
-
-/// Appends the directives of `new_block` to those of `block`, as the
-/// configuration adapters do for two blocks of one host.
-fn merge_host_block(block: &mut ServerConfigurationBlock, new_block: ServerConfigurationBlock) {
-    let mut new_directives = Arc::unwrap_or_clone(new_block.directives);
-    let new_names: Vec<_> = new_block.matchers.keys().cloned().collect();
-    for (name, matcher) in new_block.matchers {
-        let is_other_matcher = block
-            .matchers
-            .get(&name)
-            .is_some_and(|existing| existing.exprs != matcher.exprs);
-        let name = if is_other_matcher {
-            // Each block means its own matcher, so the new one gets a name
-            // that is free in both.
-            let mut free_name = name.clone();
-            while block.matchers.contains_key(&free_name) || new_names.contains(&free_name) {
-                free_name.push('\'');
-            }
-            rename_matcher_uses(&mut new_directives, &name, &free_name);
-            free_name
-        } else {
-            name
-        };
-        block.matchers.insert(name, matcher);
-    }
-
-    let directives = Arc::make_mut(&mut block.directives);
-    for (name, entries) in new_directives {
-        directives.entry(name).or_default().extend(entries);
-    }
-}
-
-/// Makes the `if` and `if_not` blocks that name the matcher `from` name `to`.
-/// Blocks nested in them have matchers of their own.
-fn rename_matcher_uses(
-    directives: &mut FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>,
-    from: &str,
-    to: &str,
-) {
-    for directive in ["if", "if_not"] {
-        for entry in directives.get_mut(directive).into_iter().flatten() {
-            if let Some(ServerConfigurationValue::String(name, _)) = entry.args.first_mut()
-                && name == from
-            {
-                *name = to.to_string();
-            }
-        }
-    }
+/// The hosts of every port, for listeners without one. As on a port, a block
+/// without a port comes before the others of the host.
+#[cfg(unix)]
+fn hosts_of_all_ports(port_configs: &[ServerConfigurationPort]) -> Vec<HostBlock> {
+    let mut port_configs: Vec<_> = port_configs.iter().collect();
+    port_configs.sort_by_key(|port_config| port_config.port);
+    port_configs
+        .into_iter()
+        .flat_map(|port_config| port_config.hosts.iter().cloned())
+        .collect()
 }
 
 fn queue_nested_blocks<'a>(
@@ -440,10 +390,7 @@ impl BasicHttpModuleLoader {
         port_configs: &[ServerConfigurationPort],
     ) -> Result<(), Box<dyn std::error::Error>> {
         UnixHttpModule::validate_listeners(&config.global_config)?;
-        let mut all_hosts = Vec::new();
-        for port_config in port_configs {
-            merge_hosts(&mut all_hosts, port_config.hosts.clone());
-        }
+        let all_hosts = hosts_of_all_ports(port_configs);
         if let Some(cached) = self.unix_cache.take() {
             cached.reload(registry, &config.global_config, &all_hosts)?;
             modules.push(cached.clone());
@@ -842,7 +789,11 @@ fn register_http_server_trace_directives(registry: &mut DirectiveRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::{ServerConfiguration, ServerConfigurationPort};
+    use ferron_core::config::{
+        ServerConfiguration, ServerConfigurationDirectiveEntry, ServerConfigurationPort,
+        ServerConfigurationValue,
+    };
+    use rustc_hash::FxHashMap;
     use std::collections::{BTreeMap, HashMap};
     use std::sync::Arc;
 
@@ -887,43 +838,79 @@ mod tests {
         .collect()
     }
 
-    fn root_of(listener: &PortListener, host: Option<&str>) -> Option<String> {
-        listener
-            .hosts
+    /// The values of `directive`, from the least to the most specific block.
+    fn values_at(hosts: &[HostBlock], directive: &str, path: &str) -> Vec<String> {
+        let resolver = crate::config::ThreeStageResolver::from_prepared_with_global(
+            crate::config::prepare_host_config(hosts.to_vec()).unwrap(),
+            Arc::default(),
+        );
+        let mut ctx = HttpContext::default();
+        ctx.original_uri = Some(path.parse().unwrap());
+        resolver
+            .resolve(None, "example.test", path, &ctx)
+            .unwrap()
+            .configuration
+            .get_entries_in_application_order(directive, false)
             .iter()
-            .find(|(filters, _)| filters.host.as_deref() == host)
-            .and_then(|(_, block)| block.get_value("root"))
-            .and_then(ServerConfigurationValue::as_str)
-            .map(str::to_owned)
+            .filter_map(|entry| entry.get_value()?.as_str().map(str::to_owned))
+            .collect()
     }
 
+    fn listeners_of(config: &str) -> Vec<PortListener> {
+        port_listeners(
+            &ferron_core::registry::Registry::new(),
+            &crate::config::testing::parse(config).ports["http"],
+            Some(80),
+            Some(443),
+        )
+    }
+
+    // Requirement: the block that names the port comes last, whatever the order
+    // of the blocks in the configuration.
     #[test]
-    fn merge_listeners_by_port_keeps_the_hosts_of_both_listeners() {
-        let merged = merge_listeners_by_port(vec![
-            PortListener {
-                port: 80,
-                explicit: true,
-                hosts: vec![make_host_block(None, root("/a"))],
-            },
-            PortListener {
-                port: 80,
-                explicit: true,
-                hosts: vec![
-                    make_host_block(Some("example.test"), root("/b")),
-                    make_host_block(None, root("/c")),
-                ],
-            },
-        ]);
-        assert_eq!(merged.len(), 1);
-        let port_80 = &merged[0];
-        assert_eq!(port_80.hosts.len(), 2);
-        assert_eq!(
-            root_of(port_80, Some("example.test")).as_deref(),
-            Some("/b")
-        );
-        // The same host on both listeners is merged, and the first value stays
-        // first, as for two blocks of one host in one file.
-        assert_eq!(root_of(port_80, None).as_deref(), Some("/a"));
+    fn the_block_with_the_port_has_the_last_word() {
+        let without_port =
+            "example.test {\n root /default\n location /a {\n root /default-a\n }\n}\n";
+        let with_port = "example.test:80 {\n root /port\n location /a {\n root /port-a\n }\n}\n";
+        for (first, second) in [(without_port, with_port), (with_port, without_port)] {
+            for reverse in [false, true] {
+                let mut listeners = listeners_of(&format!("{first}{second}"));
+                if reverse {
+                    listeners.reverse();
+                }
+                let [listener] = <[_; 1]>::try_from(merge_listeners_by_port(listeners))
+                    .unwrap_or_else(|listeners| panic!("{} listeners", listeners.len()));
+                assert!(!listener.explicit);
+                assert_eq!(
+                    values_at(&listener.hosts, "root", "/"),
+                    ["/default", "/port"]
+                );
+                assert_eq!(
+                    values_at(&listener.hosts, "root", "/a"),
+                    ["/default", "/port", "/default-a", "/port-a"]
+                );
+            }
+        }
+    }
+
+    // Requirement: on a socket, which has no port, every block of a host
+    // applies, those without a port first.
+    #[cfg(unix)]
+    #[test]
+    fn sockets_layer_the_blocks_of_all_ports() {
+        let mut ports = crate::config::testing::parse(
+            "example.test:8443 {\n root /8443\n}\nexample.test:80 {\n root /80\n}\n\
+             example.test {\n root /default\n}\n",
+        )
+        .ports["http"]
+            .clone();
+        for _ in 0..ports.len() {
+            ports.rotate_left(1);
+            assert_eq!(
+                values_at(&hosts_of_all_ports(&ports), "root", "/"),
+                ["/default", "/80", "/8443"]
+            );
+        }
     }
 
     /// Prepares `hosts` for routing and returns the status directives that

@@ -47,6 +47,7 @@ fn string_block(name: &str, value: &str) -> PreparedHostConfigurationBlock {
 
     PreparedHostConfigurationBlock {
         directives: Arc::new(directives),
+        overlays: Vec::new(),
         matches: Vec::new(),
         error_config: Vec::new(),
     }
@@ -147,6 +148,7 @@ fn resolves_wildcard_hosts_using_lookup_tree_keys() {
 fn layers_multiple_matching_locations_additively() {
     let host = PreparedHostConfigurationBlock {
         directives: Arc::new(FxHashMap::default()),
+        overlays: Vec::new(),
         matches: vec![
             PreparedHostConfigurationMatch {
                 matcher: PreparedHostConfigurationMatcher::Location("/".to_string()),
@@ -202,6 +204,7 @@ fn layers_multiple_matching_conditionals_additively() {
 
     let block = PreparedHostConfigurationBlock {
         directives: Arc::new(FxHashMap::default()),
+        overlays: Vec::new(),
         matches: vec![
             PreparedHostConfigurationMatch {
                 matcher: PreparedHostConfigurationMatcher::IfConditional(vec![expr_get]),
@@ -252,6 +255,7 @@ fn resolves_nested_location_inside_a_conditional_scope() {
 
     let conditional_block = PreparedHostConfigurationBlock {
         directives: Arc::new(FxHashMap::default()),
+        overlays: Vec::new(),
         matches: vec![PreparedHostConfigurationMatch {
             matcher: PreparedHostConfigurationMatcher::Location("/admin".to_string()),
             config: Arc::new(string_block("nested", "hit")),
@@ -261,6 +265,7 @@ fn resolves_nested_location_inside_a_conditional_scope() {
 
     let host = PreparedHostConfigurationBlock {
         directives: Arc::new(FxHashMap::default()),
+        overlays: Vec::new(),
         matches: vec![PreparedHostConfigurationMatch {
             matcher: PreparedHostConfigurationMatcher::IfConditional(vec![expr_post]),
             config: Arc::new(conditional_block),
@@ -302,6 +307,7 @@ fn resolves_nested_location_inside_a_conditional_scope() {
 fn layers_error_handlers_from_matching_scopes() {
     let api_location = PreparedHostConfigurationBlock {
         directives: Arc::new(FxHashMap::default()),
+        overlays: Vec::new(),
         matches: Vec::new(),
         error_config: vec![PreparedHostConfigurationErrorConfig {
             error_code: Some(404),
@@ -311,6 +317,7 @@ fn layers_error_handlers_from_matching_scopes() {
 
     let host = PreparedHostConfigurationBlock {
         directives: Arc::new(FxHashMap::default()),
+        overlays: Vec::new(),
         matches: vec![PreparedHostConfigurationMatch {
             matcher: PreparedHostConfigurationMatcher::Location("/api".to_string()),
             config: Arc::new(api_location),
