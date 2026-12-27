@@ -395,6 +395,8 @@ mod tests {
             .filter_map(|refusal| skip_of(&DeltaDecision::refused(refusal)))
             .chain([DeltaSkip::UnknownDictionary])
             .collect();
+        // Every refusal over HTTPS, and the unknown dictionary.
+        assert_eq!(reasons.len(), 4);
         let mut values: Vec<&str> = reasons.iter().map(|reason| reason.as_str()).collect();
         values.sort_unstable();
         values.dedup();
