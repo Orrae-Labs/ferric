@@ -31,8 +31,8 @@ use super::helpers::{
     resolve_zone_id,
 };
 use super::key::{
-    KeyContext, RequestHost, build_base_key, build_private_cache_key, build_vary_rule,
-    has_vary_cookie_alias, parse_cookies,
+    CertificateDigest, KeyContext, RequestHost, build_base_key, build_private_cache_key,
+    build_vary_rule, has_vary_cookie_alias, parse_cookies,
 };
 use super::outcome::{
     CacheOutcome, CacheResult, emit_eviction_metrics, emit_request_metric,
@@ -140,6 +140,7 @@ impl ForwardRequest {
                     .configuration
                     .get_entries("forward_proxy", true)
                     .is_empty(),
+                client_certificate: CertificateDigest::of_client(ctx),
             },
             &request_headers,
             ctx.original_uri.as_ref(),

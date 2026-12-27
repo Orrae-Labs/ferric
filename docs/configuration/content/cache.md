@@ -255,12 +255,13 @@ Cache keys include the full URL, so `https://example.com/page` and `https://www.
 - The lowercased `Host` header with its port. A `Host` header that differs in case or has a trailing dot doesn't fragment the cache.
 - The port of the listener that got the request, or that it was a Unix socket. HTTP/1.1, HTTP/2 and HTTP/3 on one port share entries. With [`protocol_proxy`](/docs/configuration/server/host#protocol_proxy), this is the port that Ferron listens on, not the one in the PROXY header.
 - Which host blocks, `location` blocks, and `if` and `if_not` blocks matched. Local IP addresses share entries unless a host block names one of them.
+- The client certificate, on a host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls). See [Client certificates](#client-certificates).
 - The absolute URL of a request to a forward proxy.
 - The path with the query string.
 
 A `Host` header therefore can't reach the entries of another host, path or port. A request doesn't use the cache when it has no usable `Host` header, or when `Host` differs from the host in an absolute request target.
 
-Clients that match different `if` or `if_not` blocks therefore never get each other's responses, and clients that match the same blocks share them. This also applies to blocks that don't change the response, so each such block on a cached URL can double the number of stored responses and lower the hit rate.
+Clients that match different `if` or `if_not` blocks therefore never get each other's responses, and clients that match the same blocks share them, unless they have different client certificates. This also applies to blocks that don't change the response, so each such block on a cached URL can double the number of stored responses and lower the hit rate.
 
 The key holds which blocks matched, but not these:
 
@@ -329,7 +330,7 @@ example.com {
 
 ### PURGE method cache invalidation
 
-With `purge_method`, Ferron accepts `PURGE` for cache invalidation. A `PURGE` request to a URL removes all cached entries for that URL, both public and private. Later requests fetch fresh content.
+With `purge_method`, Ferron accepts `PURGE` for cache invalidation. A `PURGE` request to a URL removes all cached entries for that URL, both public and private, for all client certificates. Later requests fetch fresh content.
 
 Use the URL that clients request. The entries for it are also removed when a `location` or `rewrite` changed the path before the response was stored. `X-LiteSpeed-Purge: url=...` works in the same way.
 
@@ -380,6 +381,17 @@ Host: example.com
 - The same rule applies when reading the cache. A request with `Authorization` gets a stored public response only when that response has `must-revalidate`, `public` or `s-maxage`, even when a request without `Authorization` stored it. Otherwise the request goes to the origin and the stored response stays for other requests. A `304 Not Modified` that revalidates an entry can grant or remove this permission.
 
 With forwarded authentication (`auth_to`), the authentication backend checks each request before the cache lookup, but the user it authenticated is not a client identity for the cache. See [Use with the HTTP cache](/docs/configuration/security/forwarded-auth#use-with-the-http-cache) for responses that depend on the user.
+
+### Client certificates
+
+On a host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), the cache key holds the SHA-256 of the certificate that the client presented. A response that the backend made for one certificate, for example from [`mtls.cn` in a header](/docs/use-cases/https/mtls#pass-the-clients-identity-to-a-backend), is never served to a client with another one. This applies to public and private responses, and no `Vary` header is needed.
+
+- A load balancer that connects with one certificate shares one set of responses between all visitors. If the response depends on a header that it sends for the visitor, name the header in `vary`, or let the backend send it in `Vary`.
+- Visitors who present their own certificates each get their own stored responses, also of files that are the same for everyone. Set `max_entries` high enough for that, or serve shared files from a host without `client_auth`.
+- A new certificate starts without stored responses, even for the same name. Those of the old one stay until they expire, are evicted or are purged.
+- With `client_auth_required false`, all clients without a certificate share the responses that were made for a client without one.
+- On a host without `client_auth`, a certificate that the client presented for another host doesn't count, and `mtls.cn` is empty there.
+- A certificate is not a client identity for private responses, because the one of a load balancer stands for all visitors. A private response is only stored with one of the identities above.
 
 ### Stale-while-revalidate
 
@@ -569,7 +581,7 @@ Persistence runs on a background task, so its metrics follow the writer schedule
 | ---------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------- |
 | `ferron.cache.result`                    | string | Lookup outcome: `hit`, `miss`, `bypass`, `stale`, `revalidate`, `purge`, or `purge_rejected`.                                 |
 | `ferron.cache.zone`                      | string | Cache zone that served the request.                                                                                          |
-| `ferron.cache.key_fingerprint`           | string | Truncated cache key, up to 48 characters, without the query string. Helps diagnose misses. May include `q=<16 hex chars>`, and `h=<16 hex chars>` when the base key was truncated. Ends with the listener as `l=<port>`, the matched blocks as `c=<16 hex chars>`, and `t=<origin>` for an absolute request target. |
+| `ferron.cache.key_fingerprint`           | string | Truncated cache key, up to 48 characters, without the query string. Helps diagnose misses. May include `q=<16 hex chars>`, and `h=<16 hex chars>` when the base key was truncated. Ends with the listener as `l=<port>`, the matched blocks as `c=<16 hex chars>`, the SHA-256 of the client certificate as `i=<16 hex chars>` if there is one, and `t=<origin>` for an absolute request target. |
 | `ferron.cache.detail`                    | string | Why the response was not served from or stored in the cache. Present on `miss` and `bypass`.                                  |
 | `ferron.cache.bypass_reason`             | string | Request-side reason the lookup was bypassed, such as `error-handling` or `ambiguous-host`.                                                      |
 | `ferron.cache.coalesced`                 | bool   | Whether this request was a follower held behind a singleflight lock for the same key.                                        |

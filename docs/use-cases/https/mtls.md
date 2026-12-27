@@ -177,6 +177,8 @@ admin.example.com {
 
 `request_header -X_Client_CN` removes the spelling with underscores. Many backends, such as CGI and WSGI applications, treat both spellings as one header, so a client could otherwise add a second value. For a name with more hyphens, remove every mix of hyphens and underscores that your backend doesn't tell apart, or choose a name without hyphens.
 
+With [`cache`](/docs/configuration/content/cache#client-certificates) on the host, every client certificate has its own stored responses, so a response for one client doesn't reach another. Behind a load balancer, all visitors have its certificate. If the backend's response depends on a header that the load balancer sends for the visitor, name that header in the `vary` directive of `cache`, or have the backend send it in `Vary`.
+
 > [!warning]
 > The backend must accept the header only from Ferron. If clients can reach the backend directly, they can send any name.
 

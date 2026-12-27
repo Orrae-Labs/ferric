@@ -3,7 +3,9 @@ use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 
 use ahash::{AHashMap, AHashSet};
+use ferron_http::HttpContext;
 use ferron_http::configuration_id::ConfigurationId;
+use ferron_http::mtls::MtlsCertificates;
 use http::header::{HeaderMap, HeaderName};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -109,10 +111,35 @@ pub(super) struct KeyContext {
     pub(super) version: http::Version,
     /// Whether a forward proxy can answer requests with an absolute target.
     pub(super) forward_proxy: bool,
+    pub(super) client_certificate: Option<CertificateDigest>,
+}
+
+/// SHA-256 of the certificate that the client presented to a host with
+/// `client_auth`.
+///
+/// Any stage can use the identity of the client, also in a way that `Vary` does
+/// not show: `proxy` can send it to the backend in a header that the client did
+/// not send. The digest covers the whole certificate, not only its name, as a
+/// CA can issue several for one name.
+#[derive(Clone, Copy)]
+pub(super) struct CertificateDigest([u8; aws_lc_rs::digest::SHA256_OUTPUT_LEN]);
+
+impl CertificateDigest {
+    /// `None` if the host did not ask for a certificate or got none.
+    pub(super) fn of_client(ctx: &HttpContext) -> Option<Self> {
+        let certificate = ctx.get::<MtlsCertificates>()?.0.first()?;
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, certificate);
+        let mut bytes = [0; aws_lc_rs::digest::SHA256_OUTPUT_LEN];
+        for (byte, value) in bytes.iter_mut().zip(digest.as_ref()) {
+            *byte = *value;
+        }
+        Some(Self(bytes))
+    }
 }
 
 /// Builds the part of the key that all variants of a response share: scheme,
-/// `Host`, listener, configuration, absolute target, and path with query.
+/// `Host`, listener, configuration, client certificate, absolute target, and
+/// path with query.
 ///
 /// It needs no method, because only `GET` and `HEAD` use the cache and only
 /// responses to `GET` are stored.
@@ -132,8 +159,9 @@ pub(super) fn build_base_key(
         .path_and_query()
         .map_or("/", http::uri::PathAndQuery::as_str);
     let target = absolute_target(context, scheme, uri);
-    let mut key =
-        String::with_capacity(scheme.len() + host.len() + target.len() + path_and_query.len() + 45);
+    let mut key = String::with_capacity(
+        scheme.len() + host.len() + target.len() + path_and_query.len() + 110,
+    );
     key.push_str(scheme);
     key.push_str("://");
     key.push_str(&host);
@@ -146,6 +174,12 @@ pub(super) fn build_base_key(
     key.push(PART_END);
     let configuration = u128::from_be_bytes(*context.configuration.as_bytes());
     let _infallible = write!(key, "{configuration:032x}");
+    key.push(PART_END);
+    if let Some(CertificateDigest(bytes)) = context.client_certificate {
+        for byte in bytes {
+            let _infallible = write!(key, "{byte:02x}");
+        }
+    }
     key.push(PART_END);
     key.push_str(&target);
     key.push(PART_END);
@@ -362,18 +396,20 @@ fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
 /// string and, when truncated, of the untruncated base are appended: two
 /// requests that would otherwise share a fingerprint differ in their
 /// `q=`/`h=` tag. The listener is appended as `l=`, the start of the
-/// configuration identity as `c=`, and the target of a request with an absolute
-/// one as `t=`.
+/// configuration identity as `c=`, the start of the digest of a client
+/// certificate as `i=`, and the target of a request with an absolute one as `t=`.
 pub(super) fn cache_key_fingerprint(key: &str) -> String {
     const MAX_LEN: usize = 48;
-    const CONFIGURATION_LEN: usize = 16;
-    let parts: Vec<_> = key.splitn(5, PART_END).collect();
+    const DIGEST_LEN: usize = 16;
+    let parts: Vec<_> = key.splitn(6, PART_END).collect();
     let (host, rest, listener_tags) = match *parts {
-        [host, listener, configuration, target, rest] => {
-            let configuration = configuration
-                .get(..CONFIGURATION_LEN)
-                .unwrap_or(configuration);
-            let mut tags = format!(" l={listener} c={configuration}");
+        [host, listener, configuration, certificate, target, rest] => {
+            let start = |digest: &'_ str| digest.get(..DIGEST_LEN).unwrap_or(digest).to_owned();
+            let mut tags = format!(" l={listener} c={}", start(configuration));
+            if !certificate.is_empty() {
+                // Writing to a `String` cannot fail.
+                let _infallible = write!(tags, " i={}", start(certificate));
+            }
             if !target.is_empty() {
                 // Writing to a `String` cannot fail.
                 let _infallible = write!(tags, " t={target}");

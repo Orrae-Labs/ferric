@@ -607,6 +607,7 @@ version = "3.0.0-rc.11"
 dependencies = [
  "ahash",
  "async-trait",
+ "aws-lc-rs",
  "bytes",
  "cidr",
  "crc32fast",

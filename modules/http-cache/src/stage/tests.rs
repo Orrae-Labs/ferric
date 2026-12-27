@@ -8,6 +8,7 @@ use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use ferron_http::configuration_id::ConfigurationId;
+use ferron_http::mtls::MtlsCertificates;
 use ferron_observability::CompositeEventSink;
 use http::Request;
 use http::header;
@@ -25,6 +26,7 @@ const HTTPS: KeyContext = KeyContext {
     configuration: SITE,
     version: http::Version::HTTP_11,
     forward_proxy: false,
+    client_certificate: None,
 };
 
 #[inline]
@@ -505,7 +507,7 @@ fn base_key_uses_scheme_host_and_path() {
     let key = build_base_key(HTTPS, request.headers(), None, request.uri());
     assert_eq!(
         key,
-        "https://example.com\x00443\x005e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\0\0/test?q=1"
+        "https://example.com\x00443\x005e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\0\0\0/test?q=1"
     );
 }
 
@@ -522,7 +524,7 @@ fn base_key_prefers_original_uri() {
     );
     assert_eq!(
         key,
-        "https://example.com\x00443\x005e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\0\0/canonical/path"
+        "https://example.com\x00443\x005e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\0\0\0/canonical/path"
     );
 }
 
@@ -881,6 +883,22 @@ fn coalesce_timeout_defaults_and_parses() {
     );
 }
 
+/// The in-flight key of a request that goes on to the upstream, if it leads the
+/// fetch.
+fn led_key(ctx: &HttpContext) -> Option<&str> {
+    let state = ctx
+        .extensions
+        .get::<RequestStateKey>()
+        .expect("the request goes on to the upstream");
+    match &state.lookup_result {
+        LookupResult::Miss { inflight_key, .. } => inflight_key.as_deref(),
+        LookupResult::Hit
+        | LookupResult::StaleWhileRevalidate { .. }
+        | LookupResult::Revalidate { .. }
+        | LookupResult::Bypass => panic!("an expired entry is a miss"),
+    }
+}
+
 // Requirement: a follower whose leader never completes stops waiting after
 // `coalesce_timeout` and fetches from the upstream itself.
 #[test]
@@ -893,20 +911,6 @@ fn follower_fetches_upstream_when_the_leader_hangs() {
         let mut ctx = test_context("/hung-leader");
         ctx.configuration = config_with_coalesce_timeout(Some(0));
         ctx
-    }
-
-    fn led_key(ctx: &HttpContext) -> Option<&str> {
-        let state = ctx
-            .extensions
-            .get::<RequestStateKey>()
-            .expect("the request goes on to the upstream");
-        match &state.lookup_result {
-            LookupResult::Miss { inflight_key, .. } => inflight_key.as_deref(),
-            LookupResult::Hit
-            | LookupResult::StaleWhileRevalidate { .. }
-            | LookupResult::Revalidate { .. }
-            | LookupResult::Bypass => panic!("an expired entry is a miss"),
-        }
     }
 
     zincio::RuntimeBuilder::new()
@@ -1315,7 +1319,7 @@ fn a_non_ascii_host_is_part_of_the_base_key() {
     assert_ne!(base_key(b"\xe9.test"), base_key(b"\xe8.test"));
     assert_eq!(
         base_key(b"Example.COM"),
-        "https://example.com\x00443\x005e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\0\0/"
+        "https://example.com\x00443\x005e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\0\0\0/"
     );
 }
 
@@ -1969,6 +1973,130 @@ fn requests_share_entries_only_within_one_configuration() {
     });
 }
 
+/// A request for `/account` on a connection with `certificate`.
+fn certificate_request(
+    method: &str,
+    certificate: Option<&[u8]>,
+    headers: &[(&'static str, &str)],
+) -> HttpContext {
+    let mut ctx = cached_context("/account", headers);
+    *ctx.req.as_mut().unwrap().method_mut() = http::Method::from_bytes(method.as_bytes()).unwrap();
+    if let Some(certificate) = certificate {
+        let chain = [certificate, b"intermediate"].map(|der| der.to_vec().into());
+        ctx.insert::<MtlsCertificates>(MtlsCertificates(chain.into()));
+    }
+    ctx
+}
+
+const CERTIFICATES: [Option<&[u8]>; 3] = [Some(b"alice"), Some(b"bob"), None];
+
+// Requirement: the response for one client certificate never answers another
+// one or a client without any, whatever the response says. A load balancer with
+// one certificate keeps its cache hits.
+#[test]
+fn clients_share_entries_only_with_the_same_certificate() {
+    const SESSION: &[(&str, &str)] = &[("cookie", "phpsessid=0123456789abcdef")];
+    for (request_headers, response_headers) in [
+        (&[][..], &[("cache-control", "public, max-age=60")][..]),
+        // The header that `proxy` adds is not part of the request here.
+        (
+            &[],
+            &[("cache-control", "max-age=60"), ("vary", "X-Client-CN")],
+        ),
+        // One session can be used with several certificates.
+        (SESSION, &[("cache-control", "private, max-age=60")]),
+        (
+            SESSION,
+            &[("x-litespeed-cache-control", "private, max-age=60")],
+        ),
+    ] {
+        block_on(async {
+            let stage = test_stage();
+            let answer = async |certificate, body| {
+                let mut ctx = certificate_request("GET", certificate, request_headers);
+                if response_headers[0].0.starts_with("x-litespeed") {
+                    let setting = "litespeed_override_cache_control";
+                    let enabled = ServerConfigurationValue::Boolean(true, None);
+                    ctx.configuration = cache_configuration([(setting, enabled)]);
+                }
+                let upstream = upstream_response(http::StatusCode::OK, response_headers, body);
+                let (asked_upstream, _, body) = exchange(&stage, &mut ctx, upstream).await;
+                (asked_upstream, body)
+            };
+            for (certificate, body) in CERTIFICATES.into_iter().zip(["a", "b", "none"]) {
+                assert_eq!(answer(certificate, body).await, (true, body.to_owned()));
+            }
+            for (certificate, body) in CERTIFICATES.into_iter().zip(["a", "b", "none"]) {
+                assert_eq!(answer(certificate, "new").await, (false, body.to_owned()));
+            }
+        });
+    }
+}
+
+// Requirement: a client does not wait for the response that is on its way for
+// another certificate.
+#[test]
+fn fetches_for_different_certificates_are_not_coalesced() {
+    block_on(async {
+        let stage = test_stage();
+        let get = |certificate| certificate_request("GET", certificate, &[]);
+        for certificate in CERTIFICATES {
+            let headers = [("cache-control", "public, max-age=1")];
+            let page = upstream_response(http::StatusCode::OK, &headers, "expires");
+            assert!(exchange(&stage, &mut get(certificate), page).await.0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+
+        // The contexts hold the in-flight keys.
+        let mut leaders = CERTIFICATES.map(get);
+        for leader in &mut leaders {
+            stage.run(leader).await.unwrap();
+            assert!(led_key(leader).is_some());
+        }
+        let mut follower = get(CERTIFICATES[0]);
+        stage.run(&mut follower).await.unwrap();
+        assert_eq!(led_key(&follower), None);
+    });
+}
+
+// Requirement: a certificate is no identity for `private` responses. That of a
+// load balancer stands for all visitors.
+#[test]
+fn a_certificate_does_not_make_private_responses_storable() {
+    block_on(async {
+        let stage = test_stage();
+        for _ in 0..2 {
+            let mut ctx = certificate_request("GET", Some(b"balancer"), &[]);
+            let private = [("cache-control", "private, max-age=60")];
+            let upstream = upstream_response(http::StatusCode::OK, &private, "visitor");
+            assert!(exchange(&stage, &mut ctx, upstream).await.0);
+        }
+    });
+}
+
+// Requirement: a purge removes the entries of all certificates, whichever one
+// the purging client has.
+#[test]
+fn a_purge_reaches_the_entries_of_all_certificates() {
+    for purging in CERTIFICATES {
+        block_on(async move {
+            let stage = test_stage();
+            for certificate in CERTIFICATES {
+                let mut ctx = certificate_request("GET", certificate, &[]);
+                assert!(exchange(&stage, &mut ctx, public_page("old")).await.0);
+            }
+            let mut purge = certificate_request("PURGE", purging, &[]);
+            purge.configuration = listener_configuration(&[]);
+            let (_, status, body) = exchange(&stage, &mut purge, public_page("unused")).await;
+            assert_eq!((status, body.as_str()), (http::StatusCode::OK, "Purged"));
+            for certificate in CERTIFICATES {
+                let mut ctx = certificate_request("GET", certificate, &[]);
+                assert!(exchange(&stage, &mut ctx, public_page("new")).await.0);
+            }
+        });
+    }
+}
+
 // Requirement: a response is stored for the configuration that made it, even if
 // a later stage changes what a condition tests.
 #[test]
@@ -2189,13 +2317,13 @@ fn cache_key_fingerprint_shows_listener_and_configuration() {
 
     let configuration = "0123456789abcdef0123456789abcdef";
     assert_eq!(
-        cache_key_fingerprint(&format!("http://a.test\080\0{configuration}\0\0/s")),
+        cache_key_fingerprint(&format!("http://a.test\080\0{configuration}\0\0\0/s")),
         "http://a.test/s l=80 c=0123456789abcdef"
     );
     assert_eq!(
         cache_key_fingerprint(&format!(
-            "http://a.test\0unix\0{configuration}\0https://a.test\0/s"
+            "http://a.test\0unix\0{configuration}\0{configuration}\0https://a.test\0/s"
         )),
-        "http://a.test/s l=unix c=0123456789abcdef t=https://a.test"
+        "http://a.test/s l=unix c=0123456789abcdef i=0123456789abcdef t=https://a.test"
     );
 }
