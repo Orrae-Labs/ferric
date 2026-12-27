@@ -138,9 +138,18 @@ The cache reads the request after `copy` has set the headers, so each value of `
 
 When `vary_cookies` names a cookie whose value several users share, such as a language, a `private` response is shared between them unless the cache also varies on the identity header.
 
+### Forwarding headers
+
+The auth backend can trust the forwarding headers, because Ferron removes the client's own values of these headers from the auth request:
+
+- `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Uri` and `X-Forwarded-Method`. Ferron sets them from the request it received. `X-Forwarded-Host` is the value of the `Host` header, or the HTTP/2 and HTTP/3 authority.
+- `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`, unless the request comes from a trusted proxy of `client_ip_from_header`. Ferron sets the first three when it knows the client address.
+
+If a proxy in front of Ferron changes the host, set the original one with `request_header X-Forwarded-Host "..."`.
+
 ### Transform request headers
 
-`request_header` changes the request that Ferron sends to the auth backend. Ferron applies it before it injects its own forwarding headers.
+`request_header` changes the request that Ferron sends to the auth backend. It can override `X-Forwarded-Host`. Ferron sets the other forwarding headers afterwards, so `request_header` can't change those, except the client address headers on a listener without client addresses, such as a Unix socket.
 
 ```ferron
 example.com {
@@ -192,9 +201,9 @@ example.com {
 ## Authentication flow
 
 1. The stage parses the `auth_to` configuration for the request.
-2. It builds an HTTP request with the original method, path, query string, and headers.
+2. It builds an HTTP request with the original headers, without the client's own [forwarding headers](#forwarding-headers), and sets `X-Forwarded-Host` to the host of the request.
 3. It applies the configured `request_header` transformations.
-4. It adds the forwarding headers: `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Uri`, `X-Forwarded-Method`, `X-Real-IP`, and `Forwarded`.
+4. It adds the other forwarding headers: `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Uri`, `X-Forwarded-Method`, `X-Real-IP`, and `Forwarded`. The address headers are left out when the listener knows no client address, such as a Unix socket.
 5. It sends the request to the backend through the connection pool.
 6. On a `2xx` response, it removes the client's values of the `copy` headers, copies the backend's values to the original request, and continues the pipeline.
 7. On a `4xx` or `5xx` response, it returns the backend response to the client. With `intercept_errors`, it returns a custom error response instead. The pipeline stops.

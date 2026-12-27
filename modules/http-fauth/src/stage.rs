@@ -25,6 +25,26 @@ pub(crate) struct ForwardedAuthenticationStage {
     client: Arc<ForwardedAuthClient>,
 }
 
+/// Headers that state the client address. Only a trusted proxy may send them.
+const CLIENT_ADDRESS_HEADERS: &[&str] = &[
+    "x-forwarded-for",
+    "x-real-ip",
+    "forwarded",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+];
+
+/// Headers that describe the original request. Ferron sets them itself.
+const ORIGINAL_REQUEST_HEADERS: &[&str] = &[
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-uri",
+    "x-forwarded-method",
+];
+
 impl ForwardedAuthenticationStage {
     pub(crate) const fn new(client: Arc<ForwardedAuthClient>) -> Self {
         Self { client }
@@ -140,10 +160,23 @@ impl ForwardedAuthenticationStage {
             return Err("Failed to get headers for auth request".into());
         };
         Self::copy_client_headers(original_request.headers(), headers);
+        let from_trusted_proxy = Self::client_ip_from_header_enabled(ctx);
+        // The backend trusts these headers, and Ferron has no value of its own
+        // for some of them on every listener (a Unix socket has no addresses).
+        for name in ORIGINAL_REQUEST_HEADERS {
+            headers.remove(*name);
+        }
+        if !from_trusted_proxy {
+            for name in CLIENT_ADDRESS_HEADERS {
+                headers.remove(*name);
+            }
+        }
+        if let Some(host) = original_request.headers().get(http::header::HOST) {
+            headers.insert("x-forwarded-host", host.clone());
+        }
 
-        // Apply request_header transformations (add/replace/remove) before
-        // Ferron injects its own forwarding headers, so a user-configured
-        // request_header can still override an auto-injected header below.
+        // `request_header` comes after `X-Forwarded-Host`, so that it can change
+        // it. The forwarding headers below replace what it sets.
         for name in &config.headers_to_remove {
             headers.remove(name);
         }
@@ -162,7 +195,7 @@ impl ForwardedAuthenticationStage {
         // are known (not the case for Unix socket listeners).
         if let (Some(client_ip), Some(local_ip)) = (client_ip, local_ip) {
             let client_ip_str = client_ip.to_string();
-            if Self::client_ip_from_header_enabled(ctx) {
+            if from_trusted_proxy {
                 Self::append_x_forwarded_for(headers, &client_ip_str);
                 Self::append_forwarded(headers, client_ip, proto, local_ip);
             } else {
@@ -654,5 +687,91 @@ mod tests {
             values(&headers, "x-forwarded-for"),
             ["192.0.2.1, 192.0.2.2, 192.0.2.3"]
         );
+    }
+
+    #[test]
+    fn client_forwarding_headers_do_not_reach_the_auth_backend() {
+        // As on a Unix socket listener, which knows no addresses.
+        let ctx = context(&[
+            ("host", "shop.example.com"),
+            ("x-forwarded-host", "admin.example.com"),
+            ("x-forwarded-for", "10.0.0.1"),
+            ("x-real-ip", "10.0.0.1"),
+            ("forwarded", "for=10.0.0.1"),
+            ("true-client-ip", "10.0.0.1"),
+            ("x-other", "kept"),
+        ]);
+        let headers = auth_request_headers(&ctx, &auth_config(&[]));
+        assert_eq!(values(&headers, "x-forwarded-host"), ["shop.example.com"]);
+        for name in [
+            "x-forwarded-for",
+            "x-real-ip",
+            "forwarded",
+            "true-client-ip",
+        ] {
+            assert_eq!(values(&headers, name), Vec::<String>::new(), "{name}");
+        }
+        assert_eq!(values(&headers, "x-other"), ["kept"]);
+    }
+
+    #[test]
+    fn without_a_host_no_client_value_is_sent() {
+        let ctx = context(&[("x-forwarded-host", "admin.example.com")]);
+        let headers = auth_request_headers(&ctx, &auth_config(&[]));
+        assert!(!headers.contains_key("x-forwarded-host"));
+    }
+
+    #[test]
+    fn request_header_can_set_forwarding_headers() {
+        let ctx = context(&[("host", "a.example.com"), ("x-real-ip", "10.0.0.1")]);
+        let mut config = auth_config(&[]);
+        for (name, value) in [
+            ("x-forwarded-host", "b.example.com"),
+            ("x-real-ip", "192.0.2.7"),
+        ] {
+            config
+                .headers_to_replace
+                .push((http::HeaderName::from_static(name), value.to_string()));
+        }
+        let headers = auth_request_headers(&ctx, &config);
+        assert_eq!(values(&headers, "x-forwarded-host"), ["b.example.com"]);
+        assert_eq!(values(&headers, "x-real-ip"), ["192.0.2.7"]);
+    }
+
+    #[test]
+    fn only_a_trusted_proxy_extends_the_forwarded_chain() {
+        use ferron_core::config::{
+            ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+        };
+
+        let block = |name: &str, value: &str, children| ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    name.to_string(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args: vec![ServerConfigurationValue::String(value.to_string(), None)],
+                        children,
+                        span: None,
+                    }],
+                ))
+                .collect(),
+            ),
+            ..Default::default()
+        };
+        for (peer, chain) in [
+            ("192.0.2.1:1000", "10.0.0.1, 192.0.2.1"),
+            ("198.51.100.1:1000", "198.51.100.1"),
+        ] {
+            let mut ctx = context(&[("x-forwarded-for", "10.0.0.1")]);
+            ctx.remote_address = Some(peer.parse().unwrap());
+            ctx.local_address = Some("192.0.2.2:80".parse().unwrap());
+            ctx.configuration.add_layer(Arc::new(block(
+                "client_ip_from_header",
+                "x-forwarded-for",
+                Some(block("trusted_proxy", "192.0.2.1", None)),
+            )));
+            let headers = auth_request_headers(&ctx, &auth_config(&[]));
+            assert_eq!(values(&headers, "x-forwarded-for"), [chain]);
+        }
     }
 }
