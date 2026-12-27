@@ -7,6 +7,7 @@ use ferron_observability::{
     MetricValue,
 };
 use ferron_tls::observability;
+use ferron_tls::on_demand::{ASK_TIMEOUT, MAX_CONCURRENT_REQUESTS, RequestLog};
 use http_body_util::{BodyExt, Empty};
 use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -88,6 +89,9 @@ fn emit_metric(
     }));
 }
 
+/// How long the certificate endpoint can take to send its whole response.
+const CERTIFICATE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Deserialize)]
 struct TlsHttpResponse {
     private_key: String,
@@ -141,23 +145,26 @@ async fn request_certified_key(
             );
         })?;
 
-    let response = hyper_client.request(request).await.map_err(|e| {
-        let duration = start.elapsed().as_secs_f64();
-        emit_metric(
-            event_sink,
-            "ferron.tls_http.request_duration_seconds",
-            MetricValue::F64(duration),
-            MetricType::Histogram(None),
-            Some("s"),
-            Some("HTTP request duration for TLS certificate endpoint"),
-            vec![("status", MetricAttributeValue::StaticStr("error"))],
-        );
-        warn.warn(
-            "TLS-HTTP request failed",
-            &format!("Failed to send HTTP request for `tls-http`: {e}"),
-            vec![("error.message", LogAttributeValue::String(e.to_string()))],
-        );
-    })?;
+    let deadline = tokio::time::Instant::now() + CERTIFICATE_REQUEST_TIMEOUT;
+    let response = before(deadline, hyper_client.request(request))
+        .await
+        .map_err(|e| {
+            let duration = start.elapsed().as_secs_f64();
+            emit_metric(
+                event_sink,
+                "ferron.tls_http.request_duration_seconds",
+                MetricValue::F64(duration),
+                MetricType::Histogram(None),
+                Some("s"),
+                Some("HTTP request duration for TLS certificate endpoint"),
+                vec![("status", MetricAttributeValue::StaticStr("error"))],
+            );
+            warn.warn(
+                "TLS-HTTP request failed",
+                &format!("Failed to send HTTP request for `tls-http`: {e}"),
+                vec![("error.message", LogAttributeValue::String(e.to_string()))],
+            );
+        })?;
 
     let duration = start.elapsed().as_secs_f64();
     emit_metric(
@@ -194,9 +201,7 @@ async fn request_certified_key(
         return Err(());
     }
 
-    let body_bytes = response
-        .into_body()
-        .collect()
+    let body_bytes = before(deadline, response.into_body().collect())
         .await
         .map_err(|e| {
             warn.warn(
@@ -208,6 +213,17 @@ async fn request_certified_key(
         .to_bytes();
 
     parse_certified_key(&body_bytes, &warn)
+}
+
+/// Waits for `result`, or fails once `deadline` has passed.
+async fn before<T, E>(
+    deadline: tokio::time::Instant,
+    result: impl Future<Output = Result<T, E>>,
+) -> Result<T, Box<dyn std::error::Error + Send + Sync>>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    Ok(tokio::time::timeout_at(deadline, result).await??)
 }
 
 /// Parse the endpoint's JSON response and load its certificate chain and
@@ -408,8 +424,8 @@ impl ResolvesServerCert for OnDemandCertResolver {
             return Some(cert.clone());
         }
 
-        // The channel is unbounded, so the send fails only when the background
-        // task has stopped; then nobody can fetch the certificate anyway.
+        // The send fails when too many requests wait, and the next handshake
+        // asks again, or when the background task has stopped.
         let _request_not_queued = self.on_demand_tx.try_send(OnDemandRequest {
             sni: sni.to_string(),
             port: self.port,
@@ -423,7 +439,8 @@ impl ResolvesServerCert for OnDemandCertResolver {
 ///
 /// Receives requests from the resolver, checks the
 /// approval endpoint (if configured), fetches the certificate, stores it in
-/// the SNI map, and spawns a per-SNI refresh task.
+/// the SNI map, and spawns a per-SNI refresh task. Requests are handled at the
+/// same time, up to [`MAX_CONCURRENT_REQUESTS`].
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -434,108 +451,125 @@ pub(crate) async fn run_tls_http_background_task(
     sni_cert_lock: SniCertLock,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
 ) {
-    let mut existing_combinations: std::collections::HashSet<OnDemandRequest> =
-        std::collections::HashSet::new();
+    let requests = Arc::new(RequestLog::new([]));
+    let mut in_progress = tokio::task::JoinSet::new();
 
-    while let Ok(incoming) = on_demand_rx.recv().await {
-        if !existing_combinations.insert(incoming.clone()) {
+    while let Ok(request) = on_demand_rx.recv().await {
+        while in_progress.try_join_next().is_some() {}
+        if !requests.begin(&request) {
             continue;
         }
-        let OnDemandRequest {
-            sni: sni_hostname,
-            port,
-        } = incoming;
-
-        emit_log(
-            &event_sink,
-            LogLevel::Info,
-            "On-demand certificate requested",
-            &format!("On-demand certificate requested for SNI {sni_hostname}:{port}"),
-            "ferron-tls-http",
-            vec![
-                ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
-                ("tls.port", LogAttributeValue::I64(i64::from(port))),
-            ],
-        );
-        emit_metric(
-            &event_sink,
-            "ferron.tls_http.on_demand_requests_total",
-            MetricValue::U64(1),
-            MetricType::Counter,
-            Some("{request}"),
-            Some("Total on-demand certificate requests"),
-            vec![],
-        );
-
-        let configs_guard = on_demand_configs.read().await;
-        let config = configs_guard.iter().find(|c| c.port == port).cloned();
-        drop(configs_guard);
-
-        let Some(config) = config else {
-            emit_log(
-                &event_sink,
-                LogLevel::Error,
-                "On-demand config not found",
-                &format!(
-                    "No on-demand configuration found for port {port}, request for {sni_hostname} ignored"
-                ),
-                "ferron-tls-http",
-                vec![
-                    ("tls.sni", LogAttributeValue::String(sni_hostname)),
-                    ("tls.port", LogAttributeValue::I64(i64::from(port))),
-                ],
-            );
-            continue;
-        };
-
-        if !is_issuance_allowed(&sni_hostname, &config, &event_sink).await {
-            continue;
+        if in_progress.len() >= MAX_CONCURRENT_REQUESTS {
+            let _finished_request = in_progress.join_next().await;
         }
-
-        let Ok(certified_key) = fetch_cert_for_domain(
-            &config.endpoint.url,
-            &sni_hostname,
-            config.endpoint.verification,
-            &event_sink,
-        )
-        .await
-        else {
-            continue;
-        };
-
-        if let Some(first_cert) = certified_key.cert.first() {
-            observability::emit_certificate_not_after(
-                &event_sink,
-                "http",
-                &sni_hostname,
-                first_cert,
-            );
-        }
-
-        sni_cert_lock
-            .write()
-            .await
-            .insert(sni_hostname.clone(), certified_key);
-
-        emit_log(
-            &event_sink,
-            LogLevel::Info,
-            "On-demand certificate fetched",
-            &format!("On-demand TLS certificate fetched for {sni_hostname}:{port}"),
-            "ferron-tls-http",
-            vec![
-                ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
-                ("tls.port", LogAttributeValue::I64(i64::from(port))),
-            ],
-        );
-
-        tokio::spawn(refresh_on_demand_cert_loop(
-            sni_hostname,
-            config,
-            sni_cert_lock.clone(),
-            event_sink.clone(),
-        ));
+        let requests = requests.clone();
+        let on_demand_configs = on_demand_configs.clone();
+        let sni_cert_lock = sni_cert_lock.clone();
+        let event_sink = event_sink.clone();
+        in_progress.spawn(async move {
+            let outcome =
+                handle_on_demand_request(&request, &on_demand_configs, &sni_cert_lock, &event_sink)
+                    .await;
+            if outcome.is_none() {
+                requests.refuse(&request);
+            }
+        });
     }
+}
+
+/// Fetches and stores the certificate for one request. Returns `None` when no
+/// certificate was stored; the reason is logged.
+async fn handle_on_demand_request(
+    requested: &OnDemandRequest,
+    on_demand_configs: &TokioRwLock<Vec<TlsHttpOnDemandConfigData>>,
+    sni_cert_lock: &SniCertLock,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) -> Option<()> {
+    let OnDemandRequest {
+        sni: sni_hostname,
+        port,
+    } = requested;
+    let request_attributes = || {
+        vec![
+            ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
+            ("tls.port", LogAttributeValue::I64(i64::from(*port))),
+        ]
+    };
+
+    emit_log(
+        event_sink,
+        LogLevel::Info,
+        "On-demand certificate requested",
+        &format!("On-demand certificate requested for SNI {sni_hostname}:{port}"),
+        "ferron-tls-http",
+        request_attributes(),
+    );
+    emit_metric(
+        event_sink,
+        "ferron.tls_http.on_demand_requests_total",
+        MetricValue::U64(1),
+        MetricType::Counter,
+        Some("{request}"),
+        Some("Total on-demand certificate requests"),
+        vec![],
+    );
+
+    let configs_guard = on_demand_configs.read().await;
+    let config = configs_guard.iter().find(|c| c.port == *port).cloned();
+    drop(configs_guard);
+
+    let Some(config) = config else {
+        emit_log(
+            event_sink,
+            LogLevel::Error,
+            "On-demand config not found",
+            &format!(
+                "No on-demand configuration found for port {port}, request for {sni_hostname} ignored"
+            ),
+            "ferron-tls-http",
+            request_attributes(),
+        );
+        return None;
+    };
+
+    if !is_issuance_allowed(sni_hostname, &config, event_sink).await {
+        return None;
+    }
+
+    let certified_key = fetch_cert_for_domain(
+        &config.endpoint.url,
+        sni_hostname,
+        config.endpoint.verification,
+        event_sink,
+    )
+    .await
+    .ok()?;
+
+    if let Some(first_cert) = certified_key.cert.first() {
+        observability::emit_certificate_not_after(event_sink, "http", sni_hostname, first_cert);
+    }
+
+    sni_cert_lock
+        .write()
+        .await
+        .insert(sni_hostname.clone(), certified_key);
+
+    emit_log(
+        event_sink,
+        LogLevel::Info,
+        "On-demand certificate fetched",
+        &format!("On-demand TLS certificate fetched for {sni_hostname}:{port}"),
+        "ferron-tls-http",
+        request_attributes(),
+    );
+
+    tokio::spawn(refresh_on_demand_cert_loop(
+        sni_hostname.clone(),
+        config,
+        sni_cert_lock.clone(),
+        event_sink.clone(),
+    ));
+    Some(())
 }
 
 /// Ask the approval endpoint (if configured) whether a certificate may be
@@ -692,7 +726,7 @@ async fn check_ask_endpoint(
     }
 
     let request = request_builder.body(Empty::<hyper::body::Bytes>::new())?;
-    let response = client.request(request).await?;
+    let response = tokio::time::timeout(ASK_TIMEOUT, client.request(request)).await??;
 
     Ok(response.status().is_success())
 }
@@ -937,4 +971,123 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn std::error::
     }
 
     Ok(root_store)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Answers `/ask` and `/cert` requests. Requests for `slow.example` get no
+    /// answer, and `/ask` refuses `refused.example`.
+    async fn serve(listener: tokio::net::TcpListener, certificate: String) {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let certificate = certificate.clone();
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut chunk = [0; 1024];
+                while !request.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut chunk).await {
+                        Ok(len @ 1..) => request.extend_from_slice(&chunk[..len]),
+                        Ok(0) | Err(_) => return,
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                if request.contains("domain=slow.example") {
+                    return std::future::pending().await;
+                }
+                let status = if request.contains("domain=refused.example") {
+                    "403 Forbidden"
+                } else {
+                    "200 OK"
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{certificate}",
+                    certificate.len()
+                );
+                let _client_gone = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    }
+
+    // Requirement: an endpoint that hangs for one hostname does not hold up the
+    // certificates of others.
+    #[tokio::test]
+    async fn a_hanging_endpoint_does_not_block_other_hostnames() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .unwrap();
+        let body = serde_json::json!({
+            "private_key": key.serialize_pem(),
+            "certificate": certificate.pem(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, body.to_string()));
+
+        let config = TlsHttpOnDemandConfigData {
+            endpoint: CertEndpoint {
+                url: format!("http://{address}/cert").parse().unwrap(),
+                refresh_interval: std::time::Duration::from_hours(1),
+                verification: Verification::Enabled,
+            },
+            ask: Some(AskEndpoint {
+                url: format!("http://{address}/ask"),
+                auth: None,
+                verification: Verification::Enabled,
+            }),
+            port: 443,
+        };
+        let certificates = SniCertLock::default();
+        let (tx, rx) = async_channel::bounded(8);
+        for sni in ["slow.example", "refused.example", "good.example"] {
+            tx.try_send(OnDemandRequest {
+                sni: sni.to_string(),
+                port: 443,
+            })
+            .unwrap();
+        }
+        let task = tokio::spawn(run_tls_http_background_task(
+            rx,
+            Arc::new(TokioRwLock::new(vec![config])),
+            certificates.clone(),
+            Arc::new(ferron_observability::CompositeEventSink::new(vec![])),
+        ));
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !certificates.read().await.contains_key("good.example") {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(certificates.read().await.len(), 1);
+        task.abort();
+    }
+
+    // Requirement: requests to an endpoint that never answers end. The paused
+    // clock jumps to the next timer once nothing else can run.
+    #[tokio::test(start_paused = true)]
+    async fn requests_to_a_silent_endpoint_time_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, String::new()));
+        let event_sink = Arc::new(ferron_observability::CompositeEventSink::new(vec![]));
+
+        let ask = AskEndpoint {
+            url: format!("http://{address}/ask"),
+            auth: None,
+            verification: Verification::Enabled,
+        };
+        assert!(
+            check_ask_endpoint("slow.example", Some(&ask))
+                .await
+                .is_err()
+        );
+        let url = format!("http://{address}/cert").parse().unwrap();
+        let certificate =
+            fetch_cert_for_domain(&url, "slow.example", Verification::Enabled, &event_sink).await;
+        assert!(certificate.is_err());
+    }
 }

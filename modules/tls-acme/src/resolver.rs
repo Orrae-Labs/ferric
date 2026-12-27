@@ -67,7 +67,8 @@ impl ResolvesServerCert for AcmeResolver {
             && let Some((tx, port)) = &self.on_demand_tx
             && let Some(server_name) = server_name_string
         {
-            // On-demand TLS channel would be unbounded...
+            // The send fails when too many requests wait, and the next
+            // handshake asks again.
             let _request_not_queued = tx.try_send(OnDemandRequest {
                 sni_hostname: server_name,
                 port: *port,

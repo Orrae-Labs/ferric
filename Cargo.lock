@@ -2125,6 +2125,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "parking_lot",
+ "rcgen",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",

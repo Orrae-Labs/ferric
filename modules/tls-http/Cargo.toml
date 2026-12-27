@@ -41,5 +41,19 @@ serde = { version = "1.0.228", features = ["derive"] }
 async-channel = "2.5.0"
 urlencoding = "2"
 
+[dev-dependencies]
+rcgen = { version = "0.14.1", default-features = false, features = [
+    "crypto",
+    "aws_lc_rs",
+    "pem",
+] }
+tokio = { version = "1.52.3", features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt",
+    "test-util",
+] }
+
 [lints]
 workspace = true

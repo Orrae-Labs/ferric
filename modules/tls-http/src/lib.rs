@@ -46,7 +46,7 @@ struct OnDemandState {
 
 impl OnDemandState {
     fn new() -> Self {
-        let (tx, rx) = async_channel::unbounded();
+        let (tx, rx) = async_channel::bounded(ferron_tls::on_demand::REQUEST_QUEUE_LEN);
         Self {
             on_demand_configs: Arc::new(RwLock::new(Vec::new())),
             on_demand_tx: tx,

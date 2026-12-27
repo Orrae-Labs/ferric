@@ -33,6 +33,8 @@ pub mod directives;
 /// Unified TLS observability helpers shared by every TLS provider.
 #[cfg(feature = "observability")]
 pub mod observability;
+/// Limits and bookkeeping for on-demand certificate requests.
+pub mod on_demand;
 /// TLS session ticket key management.
 pub mod tickets;
 

@@ -219,7 +219,7 @@ pub fn match_hostname(pattern: &str, hostname: &str) -> bool {
 /// # Errors
 ///
 /// Returns an error when the endpoint URL is invalid, the HTTPS client
-/// configuration cannot be built, or the request fails.
+/// configuration cannot be built, or the request fails or takes too long.
 pub async fn check_ask_endpoint(
     domain: &str,
     ask: Option<&AskEndpoint>,
@@ -272,7 +272,8 @@ pub async fn check_ask_endpoint(
         request_builder = request_builder.header("Authorization", auth);
     }
     let request = request_builder.body(http_body_util::Empty::<hyper::body::Bytes>::new())?;
-    let response = client.request(request).await?;
+    let response =
+        tokio::time::timeout(ferron_tls::on_demand::ASK_TIMEOUT, client.request(request)).await??;
 
     Ok(response.status().is_success())
 }
