@@ -198,19 +198,12 @@ impl PredicateMatcher {
     ) -> Option<usize> {
         match self {
             Self::HostDomainWildcard => {
-                if !input.get(index).is_some_and(HostLookupKey::is_domain_level) {
-                    return None;
-                }
-
-                let mut consumed = 0;
-                while input
-                    .get(index + consumed)
-                    .is_some_and(HostLookupKey::is_domain_level)
-                {
-                    consumed += 1;
-                }
-
-                Some(consumed)
+                let consumed = input
+                    .get(index..)?
+                    .iter()
+                    .take_while(|key| key.is_domain_level())
+                    .count();
+                (consumed > 0).then_some(consumed)
             }
             Self::Conditional(conditional) => conditional.matches(ctx).then_some(0),
         }
