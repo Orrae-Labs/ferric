@@ -290,13 +290,14 @@ fn test_if_directive_undefined_matcher_error() {
 
     let result = prepare_host_block(block);
 
-    assert!(result.is_err());
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("Undefined matcher")
+    let error = result.unwrap_err();
+    assert_eq!(
+        error,
+        PrepareError::UndefinedMatcher {
+            name: "undefined_matcher".to_string()
+        }
     );
+    assert_eq!(error.to_string(), "Undefined matcher 'undefined_matcher'");
 }
 
 #[test]
@@ -526,13 +527,14 @@ fn test_handle_error_missing_block_error() {
 
     let result = prepare_host_block(block);
 
-    assert!(result.is_err());
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("Error directive must have a block")
+    let error = result.unwrap_err();
+    assert_eq!(
+        error,
+        PrepareError::MissingBlock {
+            directive: BlockDirective::HandleError
+        }
     );
+    assert_eq!(error.to_string(), "Error directive must have a block");
 }
 
 #[test]
@@ -694,13 +696,14 @@ fn test_location_missing_children_error() {
 
     let result = prepare_host_block(block);
 
-    assert!(result.is_err());
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("Location directive must have a block")
+    let error = result.unwrap_err();
+    assert_eq!(
+        error,
+        PrepareError::MissingBlock {
+            directive: BlockDirective::Location
+        }
     );
+    assert_eq!(error.to_string(), "Location directive must have a block");
 }
 
 #[test]
@@ -731,11 +734,63 @@ fn test_if_not_missing_children_error() {
 
     let result = prepare_host_block(block);
 
-    assert!(result.is_err());
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("`if_not` directive must have a block")
+    let error = result.unwrap_err();
+    assert_eq!(
+        error,
+        PrepareError::MissingBlock {
+            directive: BlockDirective::IfNot
+        }
     );
+    assert_eq!(error.to_string(), "`if_not` directive must have a block");
+}
+
+#[test]
+fn if_without_a_block_is_refused() {
+    let mut block = create_block_with_directives(vec![(
+        "if".to_string(),
+        vec![ServerConfigurationValue::String("test".into(), None)],
+        None,
+    )]);
+    block.matchers.insert(
+        "test".to_string(),
+        ServerConfigurationMatcher {
+            exprs: vec![create_eq_expr("foo", "bar")],
+            span: None,
+        },
+    );
+
+    let error = prepare_host_block(block).unwrap_err();
+
+    assert_eq!(
+        error,
+        PrepareError::MissingBlock {
+            directive: BlockDirective::If
+        }
+    );
+    assert_eq!(error.to_string(), "`if` directive must have a block");
+}
+
+// Requirement: a `handle_error` code is within `0..=65535`.
+#[test]
+fn handle_error_code_outside_u16_is_refused() {
+    let prepare_code = |code| {
+        prepare_host_block(create_block_with_directives(vec![(
+            "handle_error".to_string(),
+            vec![ServerConfigurationValue::Number(code, None)],
+            Some(create_block_with_directives(vec![])),
+        )]))
+    };
+
+    for (code, expected) in [(0, 0), (65535, u16::MAX)] {
+        let block = prepare_code(code).unwrap();
+        assert_eq!(block.error_config[0].error_code, Some(expected));
+    }
+    for code in [-1, 65536] {
+        let error = prepare_code(code).unwrap_err();
+        assert_eq!(error, PrepareError::InvalidErrorCode { code });
+        assert_eq!(
+            error.to_string(),
+            format!("Invalid error code {code} in `handle_error` directive")
+        );
+    }
 }

@@ -72,6 +72,7 @@ impl ConditionalMatcher {
             .map(CompiledMatcherExpr::new)
             .collect();
 
+        // FIXME: an invalid regex drops the whole `if` or `if_not` block without an error or a log.
         compiled_exprs.ok().map(|compiled_exprs| Self {
             compiled_exprs,
             negated: key.negated,

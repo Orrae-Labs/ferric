@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 
 use ferron_core::config::{
@@ -7,6 +8,30 @@ use ferron_core::config::{
 use ferron_http::HttpContext;
 use ferron_http::variables::resolve_variable;
 use regex::Regex;
+
+/// A static regex pattern that does not compile.
+#[derive(Debug)]
+pub(super) struct InvalidPattern {
+    pattern: String,
+    source: regex::Error,
+}
+
+impl fmt::Display for InvalidPattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Invalid regex pattern '{}': {}",
+            self.pattern, self.source
+        )
+    }
+}
+
+impl std::error::Error for InvalidPattern {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // `Display` already prints the regex error.
+        self.source.source()
+    }
+}
 
 /// A matcher expression with pre-compiled regex patterns for efficient evaluation.
 ///
@@ -29,7 +54,7 @@ impl CompiledMatcherExpr {
     /// Returns an error naming the pattern if the expression is a
     /// `Regex`/`NotRegex` operation with a static pattern that does not compile.
     #[inline]
-    pub(super) fn new(expr: ServerConfigurationMatcherExpr) -> Result<Self, String> {
+    pub(super) fn new(expr: ServerConfigurationMatcherExpr) -> Result<Self, InvalidPattern> {
         let compiled_regex = if matches!(
             expr.op,
             ServerConfigurationMatcherOperator::Regex
@@ -48,7 +73,7 @@ impl CompiledMatcherExpr {
             if let Some(pattern) = pattern {
                 match Regex::new(&pattern) {
                     Ok(regex) => Some(Arc::new(regex)),
-                    Err(e) => return Err(format!("Invalid regex pattern '{pattern}': {e}")),
+                    Err(source) => return Err(InvalidPattern { pattern, source }),
                 }
             } else {
                 None
@@ -176,6 +201,25 @@ mod tests {
         let ctx = make_test_context();
 
         assert!(evaluate_matcher_condition(&compiled, &ctx));
+    }
+
+    #[test]
+    fn static_pattern_that_does_not_compile_is_refused() {
+        let regex_expr = |pattern: &str| ServerConfigurationMatcherExpr {
+            left: ServerConfigurationMatcherOperand::String("test".to_string()),
+            op: ServerConfigurationMatcherOperator::Regex,
+            right: ServerConfigurationMatcherOperand::String(pattern.to_string()),
+        };
+
+        assert!(CompiledMatcherExpr::new(regex_expr("(a)")).is_ok());
+
+        let error = CompiledMatcherExpr::new(regex_expr("(a")).unwrap_err();
+        assert_eq!(error.pattern, "(a");
+        std::assert_matches!(error.source, regex::Error::Syntax(_));
+        assert_eq!(
+            error.to_string(),
+            format!("Invalid regex pattern '(a': {}", error.source)
+        );
     }
 
     #[test]
