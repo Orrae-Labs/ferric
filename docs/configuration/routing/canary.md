@@ -7,7 +7,7 @@ description: "Weighted, sticky variant selection for canary rollouts and A/B tes
 
 ## `canary`
 
-`canary <name: string> { ... }` assigns a variant from the sticky key and the configured variant weights. Ferron evaluates blocks in declaration order and uses the first block that matches the current host. Default: none.
+`canary <name: string> { ... }` assigns a variant from the sticky key and the configured variant weights. Ferron uses one block per request: the first one in the most specific scope that has a `canary` block, such as a `location` before its host. Default: none.
 
 | Sub-directive | Arguments                                                    | Description                                                                                                                                                      | Default |
 | ------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |

@@ -311,6 +311,10 @@
 
 - **A more specific `json_errors` wins**: a global or host-wide `json_errors` turned a `json_errors false` in a location back on, and its `format`, `type_uri` and `trace_id` replaced those of the location. The most specific block now wins, option by option.
 
+#### HTTP canary
+
+- **A more specific `canary` wins**: a `canary` block in the global or host scope was used instead of the one in a location or host block below it, and the last of several blocks in one scope instead of the first. Ferron now uses the first block of the most specific scope that has one. If a scope has several `canary` blocks, check that the one that should apply comes first.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

@@ -622,6 +622,17 @@ mod tests {
         config
     }
 
+    // Requirement: a more specific scope overrides a less specific one.
+    #[test]
+    fn most_specific_canary_applies() {
+        let mut config = make_canary_config(&[], &[("outer", 1)]);
+        for layer in make_canary_config(&[], &[("inner", 1)]).layers.iter() {
+            config.add_layer(Arc::clone(layer));
+        }
+        let variants = parse_canary_config(&config).unwrap().variants;
+        assert!(format!("{variants:?}").contains("inner"), "{variants:?}");
+    }
+
     fn make_canary_config_with_cookie(
         affinity: &[&str],
         variants: &[(&str, i64)],
