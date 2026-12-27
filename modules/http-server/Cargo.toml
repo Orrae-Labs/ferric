@@ -47,6 +47,9 @@ ferron-observability = { path = "../../types/observability" }
 ferron-http = { path = "../../types/http", features = ["util", "mtls"] }
 ferron-tls = { path = "../../types/tls", features = ["observability"] }
 
+[dev-dependencies]
+tempfile = "3.27.0"
+
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", features = ["fs", "user"] }
 

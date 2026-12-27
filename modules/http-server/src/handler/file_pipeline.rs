@@ -904,44 +904,21 @@ pub(super) fn strip_matched_path_prefix(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use tempfile::TempDir;
 
     use super::*;
 
-    struct TestDir {
-        path: PathBuf,
-    }
-
-    impl TestDir {
-        fn new(name: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system time before UNIX epoch")
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "ferron-http-server-{name}-{}-{unique}",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&path).expect("failed to create test directory");
-            Self { path }
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            // Best-effort cleanup; a leftover temp directory does not fail a test.
-            let _cleanup_result = std::fs::remove_dir_all(&self.path);
-        }
+    fn test_dir() -> TempDir {
+        TempDir::new().expect("failed to create test directory")
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn resolves_path_info_when_request_descends_below_a_file() {
-        let root = TestDir::new("path-info");
-        std::fs::write(root.path.join("index.html"), b"hello").expect("failed to write file");
+        let root = test_dir();
+        std::fs::write(root.path().join("index.html"), b"hello").expect("failed to write file");
 
         let resolved =
-            resolve_http_file_target(&root.path, "/index.html/test", None, SymlinkMode::Off)
+            resolve_http_file_target(root.path(), "/index.html/test", None, SymlinkMode::Off)
                 .await
                 .expect("resolution should succeed")
                 .expect("file should resolve");
@@ -949,7 +926,7 @@ mod tests {
         assert!(resolved.metadata.is_file());
         assert_eq!(
             resolved.file_path,
-            root.path
+            root.path()
                 .join("index.html")
                 .canonicalize()
                 .expect("failed to canonicalize file"),
@@ -959,8 +936,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn path_info_keeps_every_segment_below_the_file_and_the_trailing_slash() {
-        let root = TestDir::new("path-info-segments");
-        std::fs::write(root.path.join("app.php"), b"hello").expect("failed to write file");
+        let root = test_dir();
+        std::fs::write(root.path().join("app.php"), b"hello").expect("failed to write file");
 
         for (request_path, path_info) in [
             ("/app.php", None),
@@ -968,7 +945,7 @@ mod tests {
             ("/app.php/a/b/", Some("/a/b/")),
         ] {
             let resolved =
-                resolve_http_file_target(&root.path, request_path, None, SymlinkMode::Off)
+                resolve_http_file_target(root.path(), request_path, None, SymlinkMode::Off)
                     .await
                     .expect("resolution should succeed")
                     .expect("file should resolve");
@@ -978,20 +955,21 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn returns_none_for_missing_files() {
-        let root = TestDir::new("missing-file");
+        let root = test_dir();
 
-        let resolved = resolve_http_file_target(&root.path, "/missing.txt", None, SymlinkMode::Off)
-            .await
-            .expect("resolution should succeed");
+        let resolved =
+            resolve_http_file_target(root.path(), "/missing.txt", None, SymlinkMode::Off)
+                .await
+                .expect("resolution should succeed");
 
         assert!(resolved.is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn rejects_parent_directory_traversal() {
-        let root = TestDir::new("parent-traversal");
+        let root = test_dir();
 
-        let error = resolve_http_file_target(&root.path, "/../secret.txt", None, SymlinkMode::Off)
+        let error = resolve_http_file_target(root.path(), "/../secret.txt", None, SymlinkMode::Off)
             .await
             .expect_err("traversal should be rejected");
 
@@ -1001,11 +979,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn rejects_symlink_targets_outside_the_webroot() {
-        let base = TestDir::new("symlink-traversal");
-        let root = base.path.join("root");
+        let base = test_dir();
+        let root = base.path().join("root");
         std::fs::create_dir_all(&root).expect("failed to create webroot");
 
-        let outside = base.path.join("outside.txt");
+        let outside = base.path().join("outside.txt");
         std::fs::write(&outside, b"secret").expect("failed to write outside file");
         std::os::unix::fs::symlink(&outside, root.join("escape.txt"))
             .expect("failed to create symlink");
@@ -1020,12 +998,12 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn rejects_alternate_data_stream_access() {
-        let root = TestDir::new("ads-rejection");
-        std::fs::write(root.path.join("file.txt"), b"content").expect("failed to write file");
+        let root = test_dir();
+        std::fs::write(root.path().join("file.txt"), b"content").expect("failed to write file");
 
         // Windows ADS-style path: /file.txt::$DATA
         let error =
-            resolve_http_file_target(&root.path, "/file.txt::$DATA", None, SymlinkMode::Off)
+            resolve_http_file_target(root.path(), "/file.txt::$DATA", None, SymlinkMode::Off)
                 .await
                 .expect_err("ADS access should be rejected");
 

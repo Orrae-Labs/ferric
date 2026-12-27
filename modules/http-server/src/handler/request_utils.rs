@@ -503,18 +503,42 @@ mod tests {
 
     #[test]
     fn check_backslash_in_path_rejects_literal_backslash() {
-        assert!(check_backslash_in_path("/path\\to\\resource", true).is_err());
-        assert!(check_backslash_in_path("/foo\\bar", true).is_err());
-        assert!(check_backslash_in_path("\\leading", true).is_err());
-        assert!(check_backslash_in_path("/trailing\\", true).is_err());
+        assert_eq!(
+            check_backslash_in_path("/path\\to\\resource", true),
+            Err(BackslashError::Literal)
+        );
+        assert_eq!(
+            check_backslash_in_path("/foo\\bar", true),
+            Err(BackslashError::Literal)
+        );
+        assert_eq!(
+            check_backslash_in_path("\\leading", true),
+            Err(BackslashError::Literal)
+        );
+        assert_eq!(
+            check_backslash_in_path("/trailing\\", true),
+            Err(BackslashError::Literal)
+        );
     }
 
     #[test]
     fn check_backslash_in_path_rejects_percent_encoded_backslash() {
-        assert!(check_backslash_in_path("/path%5Cto%5Cresource", true).is_err());
-        assert!(check_backslash_in_path("/path%5cto%5cresource", true).is_err());
-        assert!(check_backslash_in_path("/path%5Cto", true).is_err());
-        assert!(check_backslash_in_path("/path%5cto", true).is_err());
+        assert_eq!(
+            check_backslash_in_path("/path%5Cto%5Cresource", true),
+            Err(BackslashError::PercentEncoded)
+        );
+        assert_eq!(
+            check_backslash_in_path("/path%5cto%5cresource", true),
+            Err(BackslashError::PercentEncoded)
+        );
+        assert_eq!(
+            check_backslash_in_path("/path%5Cto", true),
+            Err(BackslashError::PercentEncoded)
+        );
+        assert_eq!(
+            check_backslash_in_path("/path%5cto", true),
+            Err(BackslashError::PercentEncoded)
+        );
     }
 
     #[test]
