@@ -474,6 +474,16 @@ mod tests {
         format!("Basic {encoded}")
     }
 
+    fn assert_auth_challenge(ctx: &HttpContext) {
+        let Some(HttpResponse::BuiltinError(401, Some(headers))) = &ctx.res else {
+            panic!("expected a 401 response with headers");
+        };
+        assert_eq!(
+            headers.get(http::header::WWW_AUTHENTICATE).unwrap(),
+            "Basic realm=\"Restricted Access\", charset=\"UTF-8\""
+        );
+    }
+
     #[tokio::test]
     async fn rejects_missing_auth_header() {
         let stage = BasicAuthStage::new(Arc::default());
@@ -483,7 +493,7 @@ mod tests {
         let result = stage.run(&mut ctx).await.unwrap();
 
         assert_eq!(result, StageOutcome::Stop, "should stop pipeline");
-        assert!(ctx.res.is_some());
+        assert_auth_challenge(&ctx);
     }
 
     #[test]
@@ -505,7 +515,7 @@ mod tests {
             let result = stage.run(&mut ctx).await.unwrap();
 
             assert_eq!(result, StageOutcome::Stop, "should stop pipeline");
-            assert!(ctx.res.is_some());
+            assert_auth_challenge(&ctx);
         });
     }
 

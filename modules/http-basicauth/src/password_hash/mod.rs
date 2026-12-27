@@ -346,6 +346,12 @@ mod tests {
     const ARGON2ID_HASH_2: &str = "$argon2id$v=19$m=19456,t=2,p=1$\
         ZiPoEVmYo3b2r6Y2oZ8+JA$23gV15+t9eGAkldj1mkCEJXmwkxR9uoq65B4bG29I34";
     #[cfg(not(feature = "fips"))]
+    const ARGON2ID_HASH_AT_ITERATION_LIMIT: &str = "$argon2id$v=19$m=8,t=32768,p=1$\
+        MDEyMzQ1Njc4OWFiY2RlZg$y0mHw6uYXGotbw/TK5ut+StZ9IqaUa34T076UxuTL+s";
+    #[cfg(not(feature = "fips"))]
+    const ARGON2ID_HASH_ABOVE_ITERATION_LIMIT: &str = "$argon2id$v=19$m=8,t=32769,p=1$\
+        MDEyMzQ1Njc4OWFiY2RlZg$7tBRauJiAY5Dt3tlralA/QM/zIkF+Qwia29Dts2zjBY";
+    #[cfg(not(feature = "fips"))]
     const SCRYPT_HASH: &str = "$scrypt$ln=14,r=8,p=1$\
         M1J2e6IxMyKOibSPlT0NKw==$K2jSRWWk89vtjk0207snEFx7Opbfi08uhqg8AZWIObw=";
     const PBKDF2_SHA256_HASH: &str = "$pbkdf2-sha256$600000$\
@@ -556,44 +562,103 @@ mod tests {
         assert!(!verify("wrong", &hash));
     }
 
+    /// Hash `PASSWORD` with the cheapest valid Argon2id parameters.
+    #[cfg(not(feature = "fips"))]
+    fn argon2id_hash(m_cost: u32, t_cost: u32, p_cost: u32, salt: &[u8]) -> String {
+        let algorithm = argon2::Algorithm::Argon2id;
+        let version = argon2::Version::V0x13;
+        let params = argon2::Params::new(m_cost, t_cost, p_cost, Some(32)).unwrap();
+        let mut derived = [0u8; 32];
+        argon2::Argon2::new(algorithm, version, params)
+            .hash_password_into(PASSWORD.as_bytes(), salt, &mut derived)
+            .unwrap();
+        argon2_phc_string(algorithm, version, m_cost, t_cost, p_cost, salt, &derived)
+    }
+
+    // Each invalid parameter would match the digest if it were raised to the
+    // nearest valid value instead of rejected.
+    #[cfg(not(feature = "fips"))]
     #[test]
     fn rejects_argon2_hashes_with_invalid_parameters() {
-        let salt_b64 = STANDARD_NO_PAD.encode(b"0123456789abcdef");
-        let short_salt_b64 = STANDARD_NO_PAD.encode(b"short");
-        let hash_b64 = STANDARD_NO_PAD.encode([0u8; 32]);
-        for hash in [
-            format!("$argon2id$v=19$m=19456,t=2,p=1${short_salt_b64}${hash_b64}"),
-            format!("$argon2id$v=19$m=19456,t=0,p=1${salt_b64}${hash_b64}"),
-            format!("$argon2id$v=19$m=19456,t=2,p=0${salt_b64}${hash_b64}"),
-            format!("$argon2id$v=19$m=4,t=2,p=1${salt_b64}${hash_b64}"),
-            format!("$argon2id$v=18$m=19456,t=2,p=1${salt_b64}${hash_b64}"),
+        let valid = argon2id_hash(8, 1, 1, b"0123456789abcdef");
+        assert!(verify(PASSWORD, &valid), "{valid}");
+        for (valid_parameter, invalid_parameter) in [
+            ("$v=19$", "$v=18$"),
+            ("$m=8,", "$m=4,"),
+            (",t=1,", ",t=0,"),
+            (",p=1$", ",p=0$"),
         ] {
-            assert!(!verify("password", &hash), "{hash}");
+            let invalid = valid.replacen(valid_parameter, invalid_parameter, 1);
+            assert_ne!(invalid, valid);
+            assert!(!verify(PASSWORD, &invalid), "{invalid}");
         }
+    }
+
+    // Each digest matches its parameters, so only the limits refuse the hashes
+    // above them. The memory limit has no such case: a digest above it needs
+    // more than 4 GiB to derive. The two hashes for the iteration limit are
+    // constants because deriving them takes seconds in a debug build.
+    #[cfg(not(feature = "fips"))]
+    #[test]
+    fn rejects_argon2_hashes_above_the_iteration_and_thread_limits() {
+        let salt = b"0123456789abcdef";
+        let m_cost = 8 * (MAX_THREADS + 1);
+        for (at_limit, above_limit) in [
+            (
+                ARGON2ID_HASH_AT_ITERATION_LIMIT.to_string(),
+                ARGON2ID_HASH_ABOVE_ITERATION_LIMIT.to_string(),
+            ),
+            (
+                argon2id_hash(m_cost, 1, MAX_THREADS, salt),
+                argon2id_hash(m_cost, 1, MAX_THREADS + 1, salt),
+            ),
+        ] {
+            assert!(verify(PASSWORD, &at_limit), "{at_limit}");
+            assert!(!verify(PASSWORD, &above_limit), "{above_limit}");
+        }
+    }
+
+    // The salt feeds the digest, so no digest of a too short salt can be derived.
+    // The control shows that one more byte is all that the rejected hash lacks.
+    #[cfg(not(feature = "fips"))]
+    #[test]
+    fn rejects_argon2_hashes_with_a_short_salt() {
+        let valid = argon2id_hash(8, 1, 1, b"01234567");
+        assert!(verify(PASSWORD, &valid), "{valid}");
+
+        let invalid = valid.replacen(&B64.encode(b"01234567"), &B64.encode(b"0123456"), 1);
+        assert_ne!(invalid, valid);
+        assert!(!verify(PASSWORD, &invalid), "{invalid}");
     }
 
     #[test]
     fn rejects_malformed_hashes() {
+        // Most cases are damaged copies of these hashes.
+        assert!(verify(PASSWORD, PBKDF2_SHA256_HASH));
+        #[cfg(not(feature = "fips"))]
+        for valid in [ARGON2ID_HASH_1, SCRYPT_HASH, BCRYPT_HASH] {
+            assert!(verify(PASSWORD, valid), "should accept {valid}");
+        }
+
         let cases = [
-            "plaintext",                                                            // not hashed
-            "$argon2id$v=19$m=19456,t=2,p=1",                                       // missing field
-            "$argon2id$v=19$m=19456,t=2,p=1$abc",                                   // missing field
-            "$argon2x$v=19$m=19456,t=2,p=1$abc$def",                                // wrong variant
-            "$argon2id$v=18$m=19456,t=2,p=1$c2FsdA$aGFzaA==",                       // wrong version
-            "$argon2id$v=19$m=19456,t=2$c2FsdA$aGFzaA==",                           // missing field
-            "$argon2id$v=19$m=19456,t=2,p=1$x$aGFzaA==",                            // invalid hash
-            "$argon2id$v=19$m=99999999999,t=2,p=1$c2FsdA$aGFzaA==", // extreme parameters!
-            "$argon2id$v=19$m=8388608,t=99999999,p=1$c2FsdA$aGFzaA==", // extreme parameters!
-            "$argon2id$v=19$m=8388608,t=2,p=999$c2FsdA$aGFzaA==",   // extreme parameters!
-            "$pbkdf2-sha256$600000$!!!$!!!",                        // "!!!"
-            "$pbkdf2-sha256$0$c2FsdA$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // 0 iters
-            "$pbkdf2-sha256$99999999999$c2FsdA$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // extreme parameters!
-            "$pbkdf2-sha256$x=1$c2FsdA$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // malformed parameters
+            "plaintext",                                             // not hashed
+            "$argon2id$v=19$m=19456,t=2,p=1",                        // missing field
+            "$argon2id$v=19$m=19456,t=2,p=1$p4ZwOkPffNeVtgmOBgr/ZA", // missing field
+            "$argon2x$v=19$m=19456,t=2,p=1$p4ZwOkPffNeVtgmOBgr/ZA$bPiMPdlq3NoWLe0ogU4XBTc/PjXAHAEDuYXSka2xKtU", // wrong variant
+            "$argon2id$v=18$m=19456,t=2,p=1$p4ZwOkPffNeVtgmOBgr/ZA$bPiMPdlq3NoWLe0ogU4XBTc/PjXAHAEDuYXSka2xKtU", // wrong version
+            "$argon2id$v=19$m=19456,t=2$p4ZwOkPffNeVtgmOBgr/ZA$bPiMPdlq3NoWLe0ogU4XBTc/PjXAHAEDuYXSka2xKtU", // missing field
+            "$argon2id$v=19$m=19456,t=2,p=1$x$bPiMPdlq3NoWLe0ogU4XBTc/PjXAHAEDuYXSka2xKtU", // invalid salt
+            "$argon2id$v=19$m=99999999999,t=2,p=1$p4ZwOkPffNeVtgmOBgr/ZA$bPiMPdlq3NoWLe0ogU4XBTc/PjXAHAEDuYXSka2xKtU", // extreme parameters!
+            "$argon2id$v=19$m=8388608,t=2,p=1$p4ZwOkPffNeVtgmOBgr/ZA$bPiMPdlq3NoWLe0ogU4XBTc/PjXAHAEDuYXSka2xKtU", // over the memory limit
+            "$pbkdf2-sha256$600000$!!!$!!!", // "!!!"
+            "$pbkdf2-sha256$0$q/OlsSBToMqk35bOAlik5w==$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // 0 iters
+            "$pbkdf2-sha256$99999999999$q/OlsSBToMqk35bOAlik5w==$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // extreme parameters!
+            "$pbkdf2-sha256$x=600000$q/OlsSBToMqk35bOAlik5w==$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // malformed parameters
             "$pbkdf2-sha256$i=600000,l=16$\
                 q/OlsSBToMqk35bOAlik5w==$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=",
             "$pbkdf2-sha256$600000$$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // "$$"
-            "$pbkdf2-sha256$600000$c2FsdA$",                                       // missing field
-            "$pbkdf2-md5$600000$c2FsdA$ZGVyaXZlZA==", // broken algorithm (MD5)
+            "$pbkdf2-sha256$600000$q/OlsSBToMqk35bOAlik5w==$",                     // missing field
+            "$pbkdf2-md5$600000$q/OlsSBToMqk35bOAlik5w==$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // broken algorithm (MD5)
             "$scrypt$ln=0,r=8,p=1$M1J2e6IxMyKOibSPlT0NKw==$K2jSRWWk89vtjk0207snEFx7Opbfi08uhqg8AZWIObw=", // ln = 0
             "$scrypt$ln=100,r=8,p=1$M1J2e6IxMyKOibSPlT0NKw==$K2jSRWWk89vtjk0207snEFx7Opbfi08uhqg8AZWIObw=", // wrong ln
             "$scrypt$ln=14,r=0,p=1$M1J2e6IxMyKOibSPlT0NKw==$K2jSRWWk89vtjk0207snEFx7Opbfi08uhqg8AZWIObw=", // r = 0
@@ -618,11 +683,12 @@ mod tests {
         assert!(!verify(PASSWORD, "{SHA}2jmj7l5rSw0yVb/vlWAYkK/YBwk="));
     }
 
+    // Requirement: verifying the fake hash runs the full key derivation, which a
+    // malformed hash would skip.
     #[test]
     fn fake_hash_is_verifiable() {
         let fake = crate::stage::FAKE_HASH;
-        // The stage relies on this hash to always fail for the probe
-        // password without panicking.
+        assert!(verify("fake", fake));
         assert!(!verify("test", fake));
     }
 }
