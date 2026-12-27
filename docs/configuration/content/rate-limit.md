@@ -43,7 +43,7 @@ You can define several `rate_limit` blocks to apply several rules at once, for e
 
 A `rate_limit` without a block is a configuration error.
 
-Without `log_rejections`, Ferron logs only the first rejection for a key, then at most one per minute.
+Without `log_rejections`, Ferron logs only the first rejection for a key, then at most one per minute. Ferron tracks up to 10,000 keys for this. While that many keys were logged within the last minute, rejections of further keys are not logged, but the metrics still count them.
 
 ## Key types
 

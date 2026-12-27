@@ -37,8 +37,9 @@ use rustc_hash::FxBuildHasher;
 /// rejection for a key, further rejections for the same key stay silent
 /// until this window elapses. Bounds log volume under rejection storms.
 const REJECTION_LOG_SUPPRESSION_SECS: u64 = 60;
-/// Cap on keys tracked for rejection-log suppression; entries older than
-/// the suppression window are evicted opportunistically past this bound.
+/// Cap on keys tracked for rejection-log suppression. While that many keys
+/// were logged within the suppression window, rejections of further keys are
+/// not logged.
 const MAX_REJECTION_LOG_KEYS: usize = 10_000;
 
 /// Shared rate limit engine that manages backends per scope.
@@ -61,7 +62,13 @@ pub(crate) struct RateLimitEngine {
     /// Bounds transition-log volume: a key logs at most once per
     /// suppression window while it stays over limit.
     rejection_logs: DashMap<(String, String, String), Instant, FxBuildHasher>,
+    /// When `rejection_logs` was last cleared of old entries.
+    last_rejection_log_sweep: Mutex<Option<Instant>>,
 }
+
+/// Least time between two sweeps of the rejection-log keys, since each sweep
+/// visits every key.
+const REJECTION_LOG_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 
 impl RateLimitEngine {
     #[must_use]
@@ -70,6 +77,7 @@ impl RateLimitEngine {
             memory_backends: Mutex::new(HashMap::new()),
             redis_backends: Mutex::new(HashMap::new()),
             rejection_logs: DashMap::with_hasher(FxBuildHasher),
+            last_rejection_log_sweep: Mutex::new(None),
         }
     }
 
@@ -169,15 +177,12 @@ impl RateLimitEngine {
     /// bypass this and log every rejection.
     fn should_log_rejection(&self, zone: &str, fingerprint: &str, lookup_key: &str) -> bool {
         use dashmap::mapref::entry::Entry;
-        // Opportunistically evict stale suppression entries past the cap.
-        // This must happen before taking the entry below: `len`/`retain`
-        // lock every shard and would deadlock against the entry guard.
+        // Both calls must happen before taking the entry below: `len` and
+        // `retain` lock every shard and would deadlock against its guard.
         if self.rejection_logs.len() >= MAX_REJECTION_LOG_KEYS {
-            let now = Instant::now();
-            let window = Duration::from_secs(REJECTION_LOG_SUPPRESSION_SECS);
-            self.rejection_logs
-                .retain(|_, logged_at| now.duration_since(*logged_at) < window);
+            self.sweep_rejection_logs();
         }
+        let is_full = self.rejection_logs.len() >= MAX_REJECTION_LOG_KEYS;
         let key = (
             zone.to_string(),
             fingerprint.to_string(),
@@ -200,11 +205,28 @@ impl RateLimitEngine {
                     false
                 }
             }
+            Entry::Vacant(_) if is_full => false,
             Entry::Vacant(slot) => {
                 slot.insert(now);
                 true
             }
         }
+    }
+
+    fn sweep_rejection_logs(&self) {
+        let now = Instant::now();
+        {
+            let mut last_sweep = self.last_rejection_log_sweep.lock();
+            if last_sweep
+                .is_some_and(|last| now.duration_since(last) < REJECTION_LOG_SWEEP_INTERVAL)
+            {
+                return;
+            }
+            *last_sweep = Some(now);
+        }
+        let window = Duration::from_secs(REJECTION_LOG_SUPPRESSION_SECS);
+        self.rejection_logs
+            .retain(|_, logged_at| now.saturating_duration_since(*logged_at) < window);
     }
 
     /// Check all rate limit rules against the current request.

@@ -484,3 +484,26 @@ async fn rejection_logs_every_request_when_opted_in() {
         "opted-in per-request rejections must all be logged"
     );
 }
+
+// Requirement: rejections of many distinct keys do not grow the log
+// suppression table past its cap, and old keys make room for new ones.
+#[test]
+fn rejection_log_keys_are_bounded() {
+    let engine = RateLimitEngine::new();
+    for index in 0..MAX_REJECTION_LOG_KEYS + 500 {
+        let logged = engine.should_log_rejection("global", "rule", &index.to_string());
+        assert_eq!(logged, index < MAX_REJECTION_LOG_KEYS);
+    }
+    assert_eq!(engine.rejection_logs.len(), MAX_REJECTION_LOG_KEYS);
+
+    let expired = Instant::now()
+        .checked_sub(Duration::from_secs(REJECTION_LOG_SUPPRESSION_SECS + 1))
+        .unwrap();
+    engine
+        .rejection_logs
+        .iter_mut()
+        .for_each(|mut logged_at| *logged_at = expired);
+    *engine.last_rejection_log_sweep.lock() = None;
+    assert!(engine.should_log_rejection("global", "rule", "new key"));
+    assert_eq!(engine.rejection_logs.len(), 1);
+}
