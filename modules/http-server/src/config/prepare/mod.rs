@@ -264,14 +264,9 @@ fn handle_error_code(
 fn prepare_host_block(
     config: ferron_core::config::ServerConfigurationBlock,
 ) -> Result<PreparedHostConfigurationBlock, PrepareError> {
-    // Unwrap the Arc or clone if shared
-    let mut directives = Arc::try_unwrap(config.directives).unwrap_or_else(|arc| (*arc).clone());
-
-    let mut block = PreparedHostConfigurationBlock {
-        directives: Arc::new(FxHashMap::default()), // Placeholder, will be set at the end
-        matches: Vec::new(),
-        error_config: Vec::new(),
-    };
+    let mut directives = Arc::unwrap_or_clone(config.directives);
+    let mut match_blocks = Vec::new();
+    let mut error_configs: Vec<PreparedHostConfigurationErrorConfig> = Vec::new();
 
     // Matches (locations)
     for entry in directives
@@ -284,7 +279,7 @@ fn prepare_host_block(
             let matcher = PreparedHostConfigurationMatcher::Location(location.clone());
             let config = Arc::new(prepare_child_block(entry, BlockDirective::Location)?);
             push_or_merge_match(
-                &mut block.matches,
+                &mut match_blocks,
                 PreparedHostConfigurationMatch { matcher, config },
             );
         }
@@ -317,7 +312,7 @@ fn prepare_host_block(
                 let matcher = make_matcher(exprs);
                 let config = Arc::new(prepare_child_block(entry, directive)?);
                 push_or_merge_match(
-                    &mut block.matches,
+                    &mut match_blocks,
                     PreparedHostConfigurationMatch { matcher, config },
                 );
             }
@@ -334,21 +329,22 @@ fn prepare_host_block(
             error_code,
             config: prepare_child_block(entry, BlockDirective::HandleError)?,
         };
-        if let Some(existing) = block
-            .error_config
+        if let Some(existing) = error_configs
             .iter_mut()
             .find(|e| e.error_code == error_code)
         {
             // Merge duplicate error configs
             merge_block_into(&mut existing.config, error_config.config);
         } else {
-            block.error_config.push(error_config);
+            error_configs.push(error_config);
         }
     }
 
-    block.directives = Arc::new(directives);
-
-    Ok(block)
+    Ok(PreparedHostConfigurationBlock {
+        directives: Arc::new(directives),
+        matches: match_blocks,
+        error_config: error_configs,
+    })
 }
 
 #[cfg(test)]
