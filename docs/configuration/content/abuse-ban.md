@@ -36,7 +36,7 @@ Place the `abuse_protection` block inside an HTTP host block. A bare `abuse_prot
 | `allowlist`             | `<string> [<string> ...]` | IP addresses or CIDR ranges exempt from bans. | none                 |
 | `log_rejections`        | `[bool]`                  | Per-request ban rejection debug logs.         | `false`              |
 
-A threshold directive without a block is a configuration error.
+A threshold directive without a block is a configuration error. You can repeat a threshold directive, for example with a short and a long window. Ferron bans an IP when any of them is reached.
 
 You can specify `allowlist` more than once. Ban starts and expirations always log. Per-request rejections stay quiet by default because a ban wave would flood the log. Set `log_rejections` to get `DEBUG` rejection logs, and watch the `ferron.abuseban.rejected` counter for rejection volume.
 

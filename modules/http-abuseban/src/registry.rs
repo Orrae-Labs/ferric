@@ -336,19 +336,20 @@ impl AbuseRegistry {
             threshold: TrackedThreshold::Event(event.event_type),
         };
 
-        let Some(threshold) = config
+        let thresholds: Vec<_> = config
             .thresholds
             .iter()
-            .find(|t| t.event_type == event.event_type)
-        else {
+            .filter(|t| t.event_type == event.event_type)
+            .collect();
+        if thresholds.is_empty() {
             return EventResult::Recorded;
-        };
+        }
 
-        self.record_tracked_event(key, threshold, event, config)
+        self.record_tracked_event(key, &thresholds, event, config)
     }
 
     /// Records one event in the tracker under `key` and bans the client once
-    /// `threshold` is met.
+    /// any of `thresholds` is met. All of them count the events of this key.
     ///
     /// The tracker's shard lock is held from the count through the removal, so
     /// a concurrent event for the same key cannot land in a tracker that is
@@ -356,7 +357,7 @@ impl AbuseRegistry {
     fn record_tracked_event(
         &self,
         key: TrackerKey,
-        threshold: &EventThreshold,
+        thresholds: &[&EventThreshold],
         event: &AbuseEvent,
         config: &AbuseRegistryConfig,
     ) -> EventResult {
@@ -366,10 +367,18 @@ impl AbuseRegistry {
         };
 
         let now = Instant::now();
-        let window = Duration::from_secs(threshold.window_secs);
-        tracker.get_mut().record(now, window);
+        let window = |threshold: &EventThreshold| Duration::from_secs(threshold.window_secs);
+        let longest_window = thresholds
+            .iter()
+            .map(|t| window(t))
+            .max()
+            .unwrap_or_default();
+        tracker.get_mut().record(now, longest_window);
 
-        if tracker.get().count(now, window) < threshold.events_count {
+        let is_met = |threshold: &&EventThreshold| {
+            tracker.get().count(now, window(threshold)) >= threshold.events_count
+        };
+        if !thresholds.iter().any(is_met) {
             return EventResult::Recorded;
         }
 
@@ -394,23 +403,32 @@ impl AbuseRegistry {
             return EventResult::Recorded;
         };
 
-        for error_threshold in &config.error_rate_thresholds {
-            if !error_threshold.status_codes.contains(&status_code) {
+        self.evict_stale_trackers(Instant::now());
+
+        // Thresholds with the same status codes share one tracker, so they are
+        // checked together and one response counts once.
+        let mut groups: Vec<(&[u16], Vec<&EventThreshold>)> = Vec::new();
+        for threshold in &config.error_rate_thresholds {
+            if !threshold.status_codes.contains(&status_code) {
                 continue;
             }
+            match groups
+                .iter_mut()
+                .find(|(status_codes, _)| *status_codes == threshold.status_codes)
+            {
+                Some((_, group)) => group.push(&threshold.event_threshold),
+                None => groups.push((&threshold.status_codes, vec![&threshold.event_threshold])),
+            }
+        }
 
-            self.evict_stale_trackers(Instant::now());
-
-            // FIXME: two error-rate thresholds with the same status code list
-            // share one tracker, so one response is recorded once per such
-            // threshold and they ban after fewer responses than configured.
+        for (status_codes, thresholds) in groups {
             let key = TrackerKey {
                 ip: event.ip.to_canonical(),
                 threshold: TrackedThreshold::ErrorRate {
-                    status_codes: error_threshold.status_codes.as_slice().into(),
+                    status_codes: status_codes.into(),
                 },
             };
-            match self.record_tracked_event(key, &error_threshold.event_threshold, event, config) {
+            match self.record_tracked_event(key, &thresholds, event, config) {
                 EventResult::BanTriggered => return EventResult::BanTriggered,
                 EventResult::Recorded => {}
             }
@@ -1052,6 +1070,61 @@ mod tests {
             EventResult::BanTriggered
         );
         assert!(is_banned(&registry, ip, &config));
+    }
+
+    // Requirement: one response counts once, however many thresholds watch the
+    // same status codes, and each of those thresholds can ban.
+    #[test]
+    fn thresholds_for_the_same_status_codes_count_a_response_once() {
+        let event = AbuseEvent::with_status_code(
+            AbuseEventType::ErrorRate,
+            test_ip(),
+            "Error rate: 404 responses".into(),
+            40,
+            404,
+        );
+        for (thresholds, bans_after) in [([(6, 60), (4, 600)], 4), ([(4, 60), (6, 600)], 4)] {
+            let config = AbuseRegistryConfig {
+                error_rate_thresholds: thresholds
+                    .map(|(events, window)| {
+                        ErrorRateThresholdConfig::new(events, window, vec![404])
+                    })
+                    .to_vec(),
+                ..make_test_config()
+            };
+            let registry = AbuseRegistry::new();
+            let needed = (1..=10).find(|_| {
+                registry.record_event_with_config(&event, &config) == EventResult::BanTriggered
+            });
+            assert_eq!(needed, Some(bans_after));
+        }
+    }
+
+    // Requirement: every threshold for an event type applies, not only the first.
+    #[test]
+    fn every_threshold_of_an_event_type_applies() {
+        let config = AbuseRegistryConfig {
+            thresholds: vec![
+                EventThreshold::new(AbuseEventType::BruteForceFailure, 50, 600),
+                EventThreshold::new(AbuseEventType::BruteForceFailure, 2, 60),
+            ],
+            ..make_test_config()
+        };
+        let event = AbuseEvent::new(
+            AbuseEventType::BruteForceFailure,
+            test_ip(),
+            "Brute force".into(),
+            50,
+        );
+        let registry = AbuseRegistry::new();
+        assert_eq!(
+            registry.record_event_with_config(&event, &config),
+            EventResult::Recorded
+        );
+        assert_eq!(
+            registry.record_event_with_config(&event, &config),
+            EventResult::BanTriggered
+        );
     }
 
     #[test]

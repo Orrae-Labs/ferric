@@ -255,6 +255,7 @@
 - **`abuse_protection` without a block enables the defaults**: `abuse_protection` or `abuse_protection true` passed validation but banned no one, although the documentation says it uses the default thresholds.
 - **Thresholds without a block are configuration errors**: `rate_limit_threshold`, `brute_force_threshold`, `custom_threshold` and `error_rate_threshold` without a block were accepted and counted nothing.
 - **Abuse events count for their whole window**: an error response counted with a 60 second window deleted the events that a 300 second threshold still needed, so a client that also caused errors might never be banned. A shorter window on another host had the same effect. Each count now keeps its own window.
+- **Repeated thresholds each apply, and count an event once**: with two `error_rate_threshold` blocks for the same status codes, each response counted twice, so clients were banned too early. Of several `rate_limit_threshold`, `brute_force_threshold` or `custom_threshold` blocks, only the first one had an effect.
 
 #### Rate limiting
 
