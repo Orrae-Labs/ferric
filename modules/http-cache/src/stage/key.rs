@@ -64,46 +64,25 @@ pub(super) fn parse_cookies(headers: &HeaderMap) -> AHashMap<String, String> {
 /// Build the private-scope key component for a request, or `None` when the
 /// request carries no client identity.
 ///
-/// The key requires at least one identifying component: an authenticated user,
-/// a recognized private cookie, or a cookie explicitly declared as a `Vary`
-/// cookie. When none is present the caller must not store in private scope
-/// (`private-no-identity`); the key must never be derived from the client IP
-/// alone, otherwise a CGNAT-shared address would leak one user's private
-/// response to another.
+/// An identity is an authenticated user or a recognized session cookie. When
+/// there is none, the caller must not store in private scope
+/// (`private-no-identity`). A vary cookie is not an identity: many users can
+/// have the same `logged_in=1` or `_lscache_vary` value, just as they can
+/// share an IP address behind CGNAT.
 pub(super) fn build_private_cache_key(
     cookies: &AHashMap<String, String>,
     auth_user: Option<&str>,
-    vary_cookie_names: &[String],
 ) -> Option<String> {
-    let mut components = Vec::new();
+    let mut components: Vec<_> = cookies
+        .iter()
+        .filter(|(name, value)| is_private_cookie_name(name) && value.len() >= 16)
+        .map(|(name, value)| {
+            let value = crate::store::normalize_key_value(value);
+            format!("cookie:{name}={}", truncate_cookie_value(&value))
+        })
+        .collect();
     if let Some(auth_user) = auth_user {
         components.push(format!("auth={auth_user}"));
-    }
-
-    let mut matched_private_cookie = false;
-    for (name, value) in cookies {
-        if is_private_cookie_name(name) && value.len() >= 16 {
-            matched_private_cookie = true;
-            let value = crate::store::normalize_key_value(value);
-            components.push(format!("cookie:{name}={}", truncate_cookie_value(&value)));
-        }
-    }
-
-    // Without an authenticated user or a recognized private cookie, an explicit
-    // Vary cookie still identifies the client, as does an automatic
-    // `_lscache_vary*` cookie. Do not fall back to every cookie: arbitrary
-    // cookies would explode the private-key space.
-    if !matched_private_cookie {
-        for (name, value) in cookies {
-            if vary_cookie_names
-                .iter()
-                .any(|candidate| key_text(candidate.as_bytes()).eq_ignore_ascii_case(name))
-                || crate::lscache::is_default_vary_cookie_name(name)
-            {
-                let value = crate::store::normalize_key_value(value);
-                components.push(format!("cookie:{name}={}", truncate_cookie_value(&value)));
-            }
-        }
     }
 
     if components.is_empty() {

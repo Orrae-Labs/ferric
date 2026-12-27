@@ -97,7 +97,7 @@ Ferron then gives `X-LiteSpeed-Cache-Control` priority over `Cache-Control` and 
 
 ## Authenticated responses
 
-Ferron partitions private responses by client context. The partition uses the client IP, the authenticated username, and detected private cookies. Authenticated users receive their own cached responses.
+Ferron partitions private responses by client. The partition uses the authenticated username and recognized session cookies. A private response to a client with neither is not stored. Authenticated users receive their own cached responses.
 
 ```ferron
 example.com {

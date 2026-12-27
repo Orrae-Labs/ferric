@@ -77,7 +77,7 @@ Responses larger than `max_response_size` are still served, but Ferron does not 
 
 `purge_method` requires either HTTP basic authentication in the same scope or a matching `purge_allowed_ips` entry. Ferron returns `403 Forbidden` for an unauthenticated request from an IP that is not allowed. `purge_allowed_ips` passes matching IPs and also passes requests that already authenticated with basic authentication.
 
-`vary` adds request headers to the cache key, on top of the standard `Vary` response headers from the origin. A header that is absent, one that is empty and one with a non-ASCII value each get their own stored response. `vary_cookies` adds named cookies to the key. A cookie listed in `vary_cookies` also counts as client identity for private responses. This keeps high-entropy tracking or session cookies from fragmenting the cache.
+`vary` adds request headers to the cache key, on top of the standard `Vary` response headers from the origin. A header that is absent, one that is empty and one with a non-ASCII value each get their own stored response. `vary_cookies` adds named cookies to the key. A cookie listed in `vary_cookies` separates responses, but it does not identify a client, so it doesn't allow Ferron to store `private` responses (see [Public and private cache behavior](#public-and-private-cache-behavior)). Naming only the cookies that matter keeps high-entropy tracking or session cookies from fragmenting the cache.
 
 `ignore` removes response headers from the stored copy only. The live response still includes them.
 
@@ -353,7 +353,8 @@ Host: example.com
 ### Public and private cache behavior
 
 - Ferron does not store public responses that contain `Set-Cookie`.
-- Ferron partitions private responses by client identity. An identity is an authenticated user, a recognized private cookie such as `phpsessid`, a cookie named in `vary_cookies`, or an automatic `_lscache_vary` cookie. Ferron never keys a private response on the client IP address alone.
+- Ferron partitions private responses by client identity. An identity is an authenticated user or a session cookie that Ferron recognizes: `phpsessid`, `frontend`, `xf_session`, `lsc_private` or `wp_woocommerce_session_*`, with a value of at least 16 characters. The names are case-insensitive.
+- A cookie named in `vary_cookies` or `X-LiteSpeed-Vary`, an automatic `_lscache_vary` cookie, and the client IP address are not identities, because several users can have the same value, such as `logged_in=1`. They still separate stored responses of clients that have an identity.
 - A private response with no client identity is served uncached and not stored. Clients behind the same public IP do not share private data.
 - The private cache key uses at most 8 cookie components and truncates each cookie value to 256 characters. This bounds the key space against arbitrary session cookies.
 - Ferron stores a public response to a request with an `Authorization` header only when the response has `must-revalidate`, `public` or `s-maxage`, the directives RFC 9111 section 3.5 lists. A bare `max-age` does not allow it, and neither does `proxy-revalidate`, which only restricts reuse once the response is stale.

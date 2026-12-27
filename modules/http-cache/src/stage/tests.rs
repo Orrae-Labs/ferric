@@ -4,6 +4,9 @@ use super::helpers::{
 use super::outcome::{CacheOutcome, CacheResult, report};
 use super::*;
 use ferron_core::config::layer::LayeredConfiguration;
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
 use ferron_observability::CompositeEventSink;
 use http::Request;
 use http::header;
@@ -40,7 +43,7 @@ fn test_context(path: &str) -> HttpContext {
 fn parses_private_key_from_cookies() {
     let mut cookies = ahash::AHashMap::default();
     cookies.insert("PHPSESSID".to_string(), "1234567890abcdef".to_string());
-    let key = build_private_cache_key(&cookies, Some("user"), &[]).unwrap();
+    let key = build_private_cache_key(&cookies, Some("user")).unwrap();
     assert!(key.contains("auth=user"));
     assert!(key.contains("cookie:PHPSESSID=1234567890abcdef"));
     assert!(!key.contains("ip="));
@@ -437,30 +440,27 @@ fn report_omits_detail_and_bypass_reason_fields_when_absent() {
 }
 
 #[test]
-fn private_key_requires_identity_without_falling_back_to_ip() {
-    // No auth, no private cookie, no declared vary cookie: no identity, so no
-    // key. The caller must treat the response as not storable in private scope
-    // rather than keying on the client IP alone.
-    let empty = ahash::AHashMap::default();
-    assert!(build_private_cache_key(&empty, None, &[]).is_none());
-
-    let mut cookies = ahash::AHashMap::default();
-    cookies.insert("visitor_id".to_string(), "abcdef1234567890".to_string());
-    assert!(build_private_cache_key(&cookies, None, &[]).is_none());
-
-    // A declared vary cookie is an identifying component.
-    let key = build_private_cache_key(&cookies, None, &["visitor_id".to_string()]);
-    assert_eq!(key.as_deref(), Some("cookie:visitor_id=abcdef1234567890"));
-}
-
-#[test]
-fn private_key_treats_default_vary_cookie_as_identity() {
-    // An automatic `_lscache_vary` cookie identifies the client for private
-    // responses even without an explicit `vary_cookies` declaration.
-    let mut cookies = ahash::AHashMap::default();
-    cookies.insert("_lscache_vary".to_string(), "logged-in".to_string());
-    let key = build_private_cache_key(&cookies, None, &[]);
-    assert_eq!(key.as_deref(), Some("cookie:_lscache_vary=logged-in"));
+fn private_key_requires_a_user_or_a_session_cookie() {
+    let cookies = |cookies: &[(&str, &str)]| {
+        cookies
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect::<ahash::AHashMap<_, _>>()
+    };
+    assert_eq!(build_private_cache_key(&cookies(&[]), None), None);
+    // Any number of users can share these.
+    for name in ["visitor_id", "_lscache_vary", "_litespeed_vary"] {
+        let shared = cookies(&[(name, "abcdef1234567890")]);
+        assert_eq!(build_private_cache_key(&shared, None), None, "{name}");
+    }
+    let session = cookies(&[
+        ("lsc_private", "abcdef1234567890"),
+        ("_lscache_vary", "logged-in"),
+    ]);
+    assert_eq!(
+        build_private_cache_key(&session, None).as_deref(),
+        Some("cookie:lsc_private=abcdef1234567890")
+    );
 }
 
 #[test]
@@ -468,35 +468,20 @@ fn private_key_caps_cookie_components_and_value_length() {
     let mut cookies = ahash::AHashMap::default();
     for index in 0..20 {
         cookies.insert(
-            format!("session_{index}"),
+            format!("wp_woocommerce_session_{index}"),
             format!("cookie_value_for_user_{index}_abcdefgh"),
         );
     }
-    // With a declared vary cookie each one is an identity candidate, but the
-    // key must cap the number of cookie components.
-    let vary_names: Vec<String> = (0..20).map(|i| format!("session_{i}")).collect();
-    let key = build_private_cache_key(&cookies, None, &vary_names).unwrap();
+    let key = build_private_cache_key(&cookies, None).unwrap();
     assert_eq!(key.matches("cookie:").count(), 8);
 
     // Individual cookie values longer than the cap are truncated.
     let mut long = ahash::AHashMap::default();
     let long_value = "x".repeat(1000);
     long.insert("lsc_private".to_string(), long_value);
-    let key = build_private_cache_key(&long, None, &[]).unwrap();
+    let key = build_private_cache_key(&long, None).unwrap();
     assert!(key.contains("cookie:lsc_private="));
     assert!(key.split('=').next_back().unwrap().len() <= 256);
-}
-
-#[test]
-fn private_key_ignores_arbitrary_cookies_without_vary_declaration() {
-    // Arbitrary cookies must not appear in the key unless declared as vary or
-    // private cookie names.
-    let mut cookies = ahash::AHashMap::default();
-    cookies.insert("visitor_id".to_string(), "abcdef1234567890".to_string());
-    cookies.insert("tracking".to_string(), "uuid_value_16chars".to_string());
-    let key = build_private_cache_key(&cookies, None, &["tracking".to_string()]).unwrap();
-    assert!(key.contains("cookie:tracking="));
-    assert!(!key.contains("visitor_id"));
 }
 
 #[test]
@@ -803,24 +788,30 @@ fn get_or_build_retries_failed_builds() {
 }
 
 fn config_with_coalesce_timeout(coalesce_timeout: Option<u64>) -> LayeredConfiguration {
-    use ferron_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
-    };
+    let coalesce_timeout = coalesce_timeout.map(|seconds| {
+        (
+            "coalesce_timeout",
+            ServerConfigurationValue::Number(i64::try_from(seconds).unwrap(), None),
+        )
+    });
+    cache_configuration(coalesce_timeout)
+}
 
-    let mut inner_directives = FxHashMap::default();
-    if let Some(secs) = coalesce_timeout {
-        inner_directives.insert(
-            "coalesce_timeout".to_string(),
-            vec![ServerConfigurationDirectiveEntry {
-                args: vec![ServerConfigurationValue::Number(
-                    i64::try_from(secs).unwrap(),
-                    None,
-                )],
+/// A host with a `cache` block that has one value for each of `settings`.
+fn cache_configuration(
+    settings: impl IntoIterator<Item = (&'static str, ServerConfigurationValue)>,
+) -> LayeredConfiguration {
+    let inner_directives = settings
+        .into_iter()
+        .map(|(name, value)| {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![value],
                 children: None,
                 span: None,
-            }],
-        );
-    }
+            };
+            (name.to_string(), vec![entry])
+        })
+        .collect();
     let inner_block = ServerConfigurationBlock {
         directives: Arc::new(inner_directives),
         matchers: FxHashMap::default(),
@@ -963,9 +954,6 @@ fn follower_fetches_upstream_when_the_leader_hangs() {
 #[test]
 fn config_cache_is_keyed_per_configuration_and_cleared_on_reload() {
     use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
-    };
     use rustc_hash::FxHashMap;
     use std::sync::Arc;
 
@@ -1228,10 +1216,6 @@ fn vary_on_a_copied_identity_header_separates_users() {
 
 #[test]
 fn location_cache_settings_apply_whichever_request_comes_first() {
-    use ferron_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
-    };
-
     let mut host = test_context("/");
     let host_configuration = config_with_coalesce_timeout(None);
     let mut location_configuration = host_configuration.clone();
@@ -1299,11 +1283,6 @@ fn a_non_ascii_cookie_does_not_hide_the_others() {
     assert_eq!(cookies.get("logged_in").map(String::as_str), Some("alice"));
     assert_eq!(cookies.get("n").map(String::as_str), Some("Jos\\xe9"));
     assert_eq!(cookies.get("e").map(String::as_str), Some(""));
-
-    let vary = ["logged_in".to_string()];
-    let key = |headers: &HeaderMap| build_private_cache_key(&parse_cookies(headers), None, &vary);
-    assert_eq!(key(&headers).as_deref(), Some("cookie:logged_in=alice"));
-    assert_eq!(key(&HeaderMap::new()), None);
 }
 
 #[test]
@@ -1486,5 +1465,57 @@ fn a_private_purge_without_an_identity_removes_nothing() {
             asked.push(exchange(&stage, &mut as_alice(), page()).await.0);
         }
         assert_eq!(asked, [false, false]);
+    });
+}
+
+// Requirement: a `private` response is only reused for the user it was made for. Users can
+// share the value of a vary cookie, so it does not identify one.
+#[test]
+fn a_shared_vary_cookie_does_not_share_private_responses() {
+    block_on(async {
+        let stage = test_stage();
+        for cookie in ["logged_in=1", "_lscache_vary=logged-in"] {
+            for user in ["alice", "bob"] {
+                let mut ctx = cached_context("/account", &[("cookie", cookie)]);
+                ctx.configuration = cache_configuration([(
+                    "vary_cookies",
+                    ServerConfigurationValue::String("logged_in".to_string(), None),
+                )]);
+                let private = [("cache-control", "private, max-age=60")];
+                let upstream = upstream_response(http::StatusCode::OK, &private, user);
+                let answer = exchange(&stage, &mut ctx, upstream).await;
+                let expected = (true, http::StatusCode::OK, user.to_string());
+                assert_eq!(answer, expected, "{cookie}");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_session_cookie_or_a_user_gets_its_own_private_response() {
+    block_on(async {
+        let stage = test_stage();
+        let context = |session: Option<&str>, user: Option<&str>| {
+            let cookie = session.map(|id| format!("logged_in=1; PHPSESSID={id}"));
+            let headers: Vec<_> = cookie.iter().map(|it| ("cookie", it.as_str())).collect();
+            let mut ctx = cached_context("/account", &headers);
+            ctx.auth_user = user.map(str::to_string);
+            ctx
+        };
+        let clients = [
+            (Some("alice-0123456789"), None),
+            (Some("bob-0123456789ab"), None),
+            (None, Some("alice")),
+            (None, Some("bob")),
+        ];
+        for first in [true, false] {
+            for (index, (session, user)) in clients.iter().enumerate() {
+                let private = [("cache-control", "private, max-age=60")];
+                let body = format!("client {index}");
+                let upstream = upstream_response(http::StatusCode::OK, &private, &body);
+                let answer = exchange(&stage, &mut context(*session, *user), upstream).await;
+                assert_eq!(answer, (first, http::StatusCode::OK, body));
+            }
+        }
     });
 }

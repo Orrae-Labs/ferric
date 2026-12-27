@@ -96,11 +96,7 @@ impl ForwardRequest {
             ctx.original_uri.as_ref(),
             request.uri(),
         );
-        let private_key = build_private_cache_key(
-            &request_cookies,
-            ctx.auth_user.as_deref(),
-            &config.vary_cookies,
-        );
+        let private_key = build_private_cache_key(&request_cookies, ctx.auth_user.as_deref());
         Some(Self {
             method: request.method().clone(),
             path: request.uri().path().to_owned(),
