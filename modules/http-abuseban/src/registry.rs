@@ -118,29 +118,45 @@ impl BanEntry {
 /// Per-event tracker: stores timestamps of recent events for a given IP + event type.
 #[derive(Debug)]
 struct EventTracker {
-    /// Timestamps of events within the current window (per event type).
+    /// Timestamps of events within `keep_for`.
     events: Vec<Instant>,
+    /// The longest window that counts these events. Hosts share the registry
+    /// and can have different windows for one kind of event.
+    keep_for: Duration,
 }
 
 impl EventTracker {
     const fn new() -> Self {
-        Self { events: Vec::new() }
+        Self {
+            events: Vec::new(),
+            keep_for: Duration::ZERO,
+        }
     }
 
-    fn prune(&mut self, window: Duration) {
-        let cutoff = Instant::now()
-            .checked_sub(window)
-            .unwrap_or_else(Instant::now);
-        self.events.retain(|&t| t >= cutoff);
+    /// Records an event at `now` that a threshold with `window` counts.
+    fn record(&mut self, now: Instant, window: Duration) {
+        self.keep_for = self.keep_for.max(window);
+        let keep_for = self.keep_for;
+        self.events.retain(|&t| is_within(now, t, keep_for));
+        self.events.push(now);
     }
 
-    fn record(&mut self) {
-        self.events.push(Instant::now());
+    fn count(&self, now: Instant, window: Duration) -> usize {
+        self.events
+            .iter()
+            .filter(|&&t| is_within(now, t, window))
+            .count()
     }
 
-    const fn count(&self) -> usize {
-        self.events.len()
+    fn is_stale(&self, now: Instant) -> bool {
+        self.count(now, self.keep_for) == 0
     }
+}
+
+/// Compares ages, because `now - window` may lie before the earliest
+/// [`Instant`] that the platform can represent.
+fn is_within(now: Instant, event: Instant, window: Duration) -> bool {
+    now.saturating_duration_since(event) <= window
 }
 
 /// The client and threshold an [`EventTracker`] counts events for.
@@ -313,17 +329,7 @@ impl AbuseRegistry {
             return self.record_error_rate_event(event, config);
         }
 
-        // Opportunistically evict trackers whose events are all older than the
-        // largest configured window. Prevents unbounded memory growth from
-        // many distinct IP+event_type combinations.
-        let max_window_secs = config
-            .thresholds
-            .iter()
-            .map(|t| t.window_secs)
-            .max()
-            .unwrap_or(3600);
-        let eviction_window = Duration::from_secs(max_window_secs);
-        self.evict_stale_trackers_with_window(eviction_window);
+        self.evict_stale_trackers(Instant::now());
 
         let key = TrackerKey {
             ip: event.ip.to_canonical(),
@@ -359,12 +365,11 @@ impl AbuseRegistry {
             Entry::Vacant(slot) => slot.insert_entry(EventTracker::new()),
         };
 
-        tracker
-            .get_mut()
-            .prune(Duration::from_secs(threshold.window_secs));
-        tracker.get_mut().record();
+        let now = Instant::now();
+        let window = Duration::from_secs(threshold.window_secs);
+        tracker.get_mut().record(now, window);
 
-        if tracker.get().count() < threshold.events_count {
+        if tracker.get().count(now, window) < threshold.events_count {
             return EventResult::Recorded;
         }
 
@@ -394,8 +399,7 @@ impl AbuseRegistry {
                 continue;
             }
 
-            let eviction_window = Duration::from_secs(error_threshold.event_threshold.window_secs);
-            self.evict_stale_trackers_with_window(eviction_window);
+            self.evict_stale_trackers(Instant::now());
 
             // FIXME: two error-rate thresholds with the same status code list
             // share one tracker, so one response is recorded once per such
@@ -415,15 +419,12 @@ impl AbuseRegistry {
         EventResult::Recorded
     }
 
-    /// Evict event trackers whose events are all older than `max_window`.
-    /// Passing a conservative window ensures we keep at least as much
-    /// state as any configured threshold needs.
-    fn evict_stale_trackers_with_window(&self, max_window: Duration) {
-        let cutoff = Instant::now()
-            .checked_sub(max_window)
-            .unwrap_or_else(Instant::now);
+    /// Removes trackers whose events no threshold counts any more, so that many
+    /// distinct clients do not grow the map without bound. Each tracker knows
+    /// its own window, so a short window elsewhere cannot remove it early.
+    fn evict_stale_trackers(&self, now: Instant) {
         self.event_trackers
-            .retain(|_, tracker| tracker.events.iter().any(|&t| t >= cutoff));
+            .retain(|_, tracker| !tracker.is_stale(now));
     }
 }
 
@@ -879,17 +880,76 @@ mod tests {
         let recent_key = tracker_key("192.0.2.1");
         let stale_key = tracker_key("192.0.2.2");
         let mut recent = EventTracker::new();
-        recent.record();
+        recent.record(Instant::now(), Duration::from_hours(1));
         registry.event_trackers.insert(recent_key.clone(), recent);
         registry
             .event_trackers
             .insert(stale_key.clone(), EventTracker::new());
 
-        registry.evict_stale_trackers_with_window(Duration::from_secs(3600));
+        registry.evict_stale_trackers(Instant::now());
 
         assert!(registry.event_trackers.contains_key(&recent_key));
         assert!(!registry.event_trackers.contains_key(&stale_key));
         assert_eq!(registry.event_trackers.len(), 1);
+    }
+
+    // Requirement: events count for the whole window of their own threshold,
+    // whatever windows other thresholds and other hosts use.
+    #[test]
+    fn a_short_window_does_not_drop_events_of_a_longer_one() {
+        let long_window = AbuseRegistryConfig {
+            thresholds: vec![EventThreshold::new(
+                AbuseEventType::RateLimitExceeded,
+                3,
+                300,
+            )],
+            error_rate_thresholds: vec![ErrorRateThresholdConfig::new(50, 60, vec![404])],
+            ..make_test_config()
+        };
+        // Another host, with a 10 second window for the same event type.
+        let short_window = make_test_config();
+        let rate_limited = AbuseEvent::new(
+            AbuseEventType::RateLimitExceeded,
+            test_ip(),
+            "Too fast".into(),
+            50,
+        );
+        let not_found = AbuseEvent::with_status_code(
+            AbuseEventType::ErrorRate,
+            test_ip(),
+            "Error rate: 404 responses".into(),
+            40,
+            404,
+        );
+
+        for (other_event, other_config) in
+            [(&not_found, &long_window), (&rate_limited, &short_window)]
+        {
+            let registry = AbuseRegistry::new();
+            let mut tracker = EventTracker::new();
+            let earlier = Instant::now()
+                .checked_sub(Duration::from_secs(100))
+                .unwrap();
+            for _ in 0..2 {
+                tracker.record(earlier, Duration::from_secs(300));
+            }
+            registry.event_trackers.insert(
+                TrackerKey {
+                    ip: test_ip(),
+                    threshold: TrackedThreshold::Event(AbuseEventType::RateLimitExceeded),
+                },
+                tracker,
+            );
+
+            assert_eq!(
+                registry.record_event_with_config(other_event, other_config),
+                EventResult::Recorded
+            );
+            assert_eq!(
+                registry.record_event_with_config(&rate_limited, &long_window),
+                EventResult::BanTriggered
+            );
+        }
     }
 
     #[test]
