@@ -6,6 +6,7 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationMatcherEx
 use ferron_http::HttpContext;
 use rustc_hash::FxHashMap;
 
+use super::super::path::path_segments;
 use super::super::prepare::{
     PreparedConfiguration, PreparedHostConfigurationBlock, PreparedHostConfigurationErrorConfig,
     PreparedHostConfigurationMatch, PreparedHostConfigurationMatcher,
@@ -311,7 +312,7 @@ impl ThreeStageResolver {
     /// the key must not mark where a path starts.
     #[inline]
     fn path_lookup_key(path: &str) -> Vec<HostLookupKey> {
-        Self::path_lookup_key_from_segments(&Self::split_path_segments(path))
+        Self::path_lookup_key_from_segments(&path_segments(path))
     }
 
     #[inline]
@@ -320,14 +321,6 @@ impl ThreeStageResolver {
             .iter()
             .cloned()
             .map(HostLookupKey::LocationSegment)
-            .collect()
-    }
-
-    #[inline]
-    fn split_path_segments(path: &str) -> Vec<String> {
-        path.split('/')
-            .filter(|segment| !segment.is_empty())
-            .map(str::to_string)
             .collect()
     }
 
@@ -412,7 +405,7 @@ impl ThreeStageResolver {
         }
 
         let request_path_keys = Self::path_lookup_key(path);
-        let request_path_segments = Self::split_path_segments(path);
+        let request_path_segments = path_segments(path);
 
         let mut configuration = LayeredConfiguration::new();
         if let Some(global) = self.global.clone() {

@@ -11,7 +11,7 @@ use ferron_core::config::{
 use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
 
 use crate::config::{
-    BlockDirective, PrepareError, block_argument, check_patterns, handle_error_codes,
+    BlockDirective, PrepareError, block_argument, check_patterns, handle_error_codes, path_segments,
 };
 
 #[expect(
@@ -510,13 +510,12 @@ fn add_location_best_practice_diagnostics(
 
     for entry in config.directives.get("location").unwrap_or(&vec![]) {
         if let Some(pathname) = entry.args.first().and_then(|value| value.as_str()) {
-            if unique_pathnames.contains(pathname) {
+            // `/admin` and `/admin/` are one location.
+            if !unique_pathnames.insert(path_segments(pathname)) {
                 ctx.add_best_practice_violation(
                     format!("`location` block with duplicate pathname: {pathname}"),
                     entry_span(entry),
                 );
-            } else {
-                unique_pathnames.insert(pathname.to_string());
             }
         }
     }

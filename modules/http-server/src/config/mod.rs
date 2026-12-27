@@ -1,3 +1,4 @@
+mod path;
 mod prepare;
 #[expect(
     clippy::redundant_pub_crate,
@@ -16,6 +17,11 @@ pub(crate) mod testing;
 )]
 pub(crate) mod trace;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use path::path_segments;
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

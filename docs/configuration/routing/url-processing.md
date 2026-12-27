@@ -22,6 +22,7 @@ example.com {
 
 - The path is one plain string. Quote it if it looks like a number: `location "123"`. Interpolation is not supported.
 - Matching is prefix-based and the most specific location wins.
+- `/admin`, `/admin/` and `//admin` are the same location. Ferron merges blocks for the same location in one enclosing block.
 - Matching a location also strips its prefix from the URL.
 - Ferron supports prefixes only. There is no regex form such as `location ~`. Use a `match` block with `if` or `if_not` for pattern routing. See [Conditionals and variables](/docs/configuration/fundamentals/conditionals).
 - Ferron selects the `location` block once, on the original URL, before pipeline stages run. A later `rewrite` does not move the request to a different `location` block. See [Request pipeline order](/docs/configuration/fundamentals/request-pipeline).

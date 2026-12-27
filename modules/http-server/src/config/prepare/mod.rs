@@ -9,6 +9,7 @@ use ferron_core::config::{
 };
 use rustc_hash::FxHashMap;
 
+use super::path::path_segments;
 use super::resolver::{InvalidPattern, check_patterns};
 
 /// A directive whose child block becomes a configuration of its own.
@@ -190,6 +191,21 @@ pub(crate) enum PreparedHostConfigurationMatcher {
     IfNotConditional(Vec<ServerConfigurationMatcherExpr>),
 }
 
+impl PreparedHostConfigurationMatcher {
+    /// Whether both match the same requests, so that their blocks are one.
+    fn is_same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Location(a), Self::Location(b)) => path_segments(a) == path_segments(b),
+            (Self::IfConditional(a), Self::IfConditional(b))
+            | (Self::IfNotConditional(a), Self::IfNotConditional(b)) => a == b,
+            (
+                Self::Location(_) | Self::IfConditional(_) | Self::IfNotConditional(_),
+                Self::Location(_) | Self::IfConditional(_) | Self::IfNotConditional(_),
+            ) => false,
+        }
+    }
+}
+
 /// Builds a conditional matcher from the expressions of a named matcher.
 type MakeConditionalMatcher =
     fn(Vec<ServerConfigurationMatcherExpr>) -> PreparedHostConfigurationMatcher;
@@ -258,7 +274,10 @@ fn push_or_merge_match(
     matches: &mut Vec<PreparedHostConfigurationMatch>,
     new_match: PreparedHostConfigurationMatch,
 ) {
-    if let Some(existing) = matches.iter_mut().find(|m| m.matcher == new_match.matcher) {
+    if let Some(existing) = matches
+        .iter_mut()
+        .find(|m| m.matcher.is_same_as(&new_match.matcher))
+    {
         merge_block_into(
             Arc::make_mut(&mut existing.config),
             Arc::unwrap_or_clone(new_match.config),

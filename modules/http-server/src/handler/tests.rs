@@ -234,3 +234,32 @@ async fn error_rerun_starts_from_the_path_before_rewrites() {
         (404, vec!["/app/v2/x".to_string(), "/app/v2/x".to_string()])
     );
 }
+
+// Requirement: spellings of one path are one location. The later block must
+// not replace the earlier one and its protection.
+#[tokio::test(flavor = "current_thread")]
+async fn spellings_of_one_location_are_merged() {
+    for (first, second) in [
+        ("/admin", "/admin/"),
+        ("/admin/", "/admin"),
+        ("/a/b", "a//b/"),
+    ] {
+        for (first_directive, second_directive) in [
+            ("test_status 401", "test_marker"),
+            ("test_marker", "test_status 401"),
+        ] {
+            let server = TestServer::new(&format!(
+                "*:80 {{
+                    location {first} {{
+                        {first_directive}
+                    }}
+                    location {second} {{
+                        {second_directive}
+                    }}
+                }}"
+            ));
+            let (status, _) = server.get(&format!("{first}/x")).await;
+            assert_eq!(status, 401, "{first} {second} {first_directive}");
+        }
+    }
+}
