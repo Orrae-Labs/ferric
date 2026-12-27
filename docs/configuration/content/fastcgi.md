@@ -213,7 +213,7 @@ Ferron sets these FastCGI environment variables automatically.
 | `SERVER_ADMIN`    | Administrator email from `admin_email`.                         |
 | `HTTPS`           | `on` for encrypted connections.                                 |
 
-An `environment` directive overrides an automatically set variable with the same name.
+An `environment` directive overrides an automatically set variable with the same name, except `GATEWAY_INTERFACE`, `QUERY_STRING`, `REQUEST_METHOD` and `SERVER_PROTOCOL`. It also replaces the variable of a request header: with `environment HTTP_X_FOO "value"`, a client can't change `HTTP_X_FOO` with an `X-Foo` header.
 
 FastCGI applications receive `REMOTE_USER` and `AUTH_TYPE` only when used with `http-basicauth`. For related configuration, see [Static file serving](/docs/configuration/content/static-files), [URL rewriting](/docs/configuration/routing/rewrite), and [HTTP headers and CORS](/docs/configuration/content/headers).
 

@@ -159,7 +159,7 @@ Ferron sets these CGI environment variables automatically.
 | `SERVER_ADMIN`    | Administrator email from `admin_email`.                            |
 | `HTTPS`           | `on` when the connection is encrypted.                             |
 
-An `environment` directive overrides an automatically set variable with the same name.
+An `environment` directive overrides an automatically set variable with the same name, except `GATEWAY_INTERFACE`, `QUERY_STRING`, `REQUEST_METHOD` and `SERVER_PROTOCOL`. It also replaces the variable of a request header: with `environment HTTP_X_FOO "value"`, a client can't change `HTTP_X_FOO` with an `X-Foo` header.
 
 ## Trace context injection
 

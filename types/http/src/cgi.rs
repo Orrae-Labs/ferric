@@ -30,6 +30,28 @@ pub fn remove_ambiguous_headers(headers: &mut HeaderMap) {
     }
 }
 
+/// Removes the request headers whose variable is in `variables`, the names of the variables that
+/// the configuration sets.
+///
+/// Otherwise the client's value would be appended to the configured one, or replace it.
+pub fn remove_overridden_headers<'a>(
+    headers: &mut HeaderMap,
+    variables: impl IntoIterator<Item = &'a String>,
+) {
+    for variable in variables {
+        let name = variable.to_ascii_lowercase().replace('_', "-");
+        // Only these two variables have no `HTTP_` prefix (RFC 3875 section 4.1).
+        let header = match name.as_str() {
+            "content-length" | "content-type" => name.as_str(),
+            _ => match name.strip_prefix("http-") {
+                Some("content-length" | "content-type") | None => continue,
+                Some(header) => header,
+            },
+        };
+        headers.remove(header);
+    }
+}
+
 /// Whether a program that reads headers as CGI variables takes `name` for the header `other`,
 /// such as `X_Auth_User` for `x-auth-user`.
 ///
@@ -95,6 +117,27 @@ mod tests {
         names.sort_unstable();
         assert_eq!(names, ["proxy-authorization", "remote-user", "x-2"]);
         assert_eq!(headers.get_all("remote-user").iter().count(), 2);
+    }
+
+    #[test]
+    fn configured_variables_replace_request_headers() {
+        let mut headers = HeaderMap::new();
+        for name in ["x-foo", "x-bar", "foo", "content-type", "content-length"] {
+            headers.append(name, HeaderValue::from_static("a"));
+            headers.append(name, HeaderValue::from_static("b"));
+        }
+        let variables = [
+            "HTTP_X_FOO",
+            "FOO",
+            "content_type",
+            "HTTP_CONTENT_LENGTH",
+            "HTTP_NOT A HEADER",
+        ]
+        .map(str::to_string);
+        remove_overridden_headers(&mut headers, &variables);
+        let mut names: Vec<_> = headers.keys().map(HeaderName::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["content-length", "foo", "x-bar"]);
     }
 
     #[test]

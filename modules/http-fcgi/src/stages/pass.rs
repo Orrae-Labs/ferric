@@ -83,7 +83,11 @@ impl FcgiPassStage {
         let env_builder = base_environment(ctx, &request)
             .server("Ferron".to_string())
             .request_uri(original_request_uri);
-        let env_builder = finish_environment(env_builder, ctx, config.environment);
+        let env_builder = finish_environment(env_builder, ctx, &config.environment);
+        ferron_http::cgi::remove_overridden_headers(
+            request.headers_mut(),
+            config.environment.keys(),
+        );
 
         let backend = Backend {
             url: &config.backend_server,

@@ -57,7 +57,11 @@ impl Stage<HttpContext> for ScgiStage {
             ferron_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
         }
 
-        let env_builder = build_environment(ctx, &request, config.environment);
+        let env_builder = build_environment(ctx, &request, &config.environment);
+        ferron_http::cgi::remove_overridden_headers(
+            request.headers_mut(),
+            config.environment.keys(),
+        );
 
         let scgi_to_fixed = if let Some(stripped) = config.backend_server.strip_prefix("unix:///") {
             // hyper::Uri fails to parse a string if there is an empty authority, so add an "ignore" authority to Unix socket URLs
@@ -144,7 +148,7 @@ const REQUEST_UNIT: &str = "{request}";
 fn build_environment<B>(
     ctx: &HttpContext,
     request: &http::Request<B>,
-    environment: HashMap<String, String>,
+    environment: &HashMap<String, String>,
 ) -> cegla_scgi::client::CgiBuilder {
     let original_request_uri = ctx.original_uri.as_ref().unwrap_or_else(|| request.uri());
     let mut env_builder = cegla_scgi::client::CgiBuilder::new();
@@ -197,7 +201,7 @@ fn build_environment<B>(
     }
 
     for (env_var_key, env_var_value) in environment {
-        env_builder = env_builder.var(env_var_key, env_var_value);
+        env_builder = env_builder.var(env_var_key.clone(), env_var_value.clone());
     }
 
     env_builder
@@ -365,7 +369,27 @@ mod tests {
                         "scgi".to_string(),
                         vec![ServerConfigurationDirectiveEntry {
                             args: vec![ServerConfigurationValue::String(backend, None)],
-                            children: None,
+                            children: Some(ServerConfigurationBlock {
+                                directives: Arc::new(
+                                    std::iter::once((
+                                        "environment".to_string(),
+                                        vec![ServerConfigurationDirectiveEntry {
+                                            args: ["HTTP_X_FOO", "operator"]
+                                                .map(|arg| {
+                                                    ServerConfigurationValue::String(
+                                                        arg.to_string(),
+                                                        None,
+                                                    )
+                                                })
+                                                .to_vec(),
+                                            children: None,
+                                            span: None,
+                                        }],
+                                    ))
+                                    .collect(),
+                                ),
+                                ..Default::default()
+                            }),
                             span: None,
                         }],
                     ))
@@ -409,5 +433,11 @@ mod tests {
         let variables = variables_sent(&[("host", "a.example.com:8080")]);
         assert_eq!(variables["SERVER_NAME"], "a.example.com");
         assert_eq!(variables["SERVER_SOFTWARE"], "Ferron");
+    }
+
+    #[test]
+    fn a_client_cannot_change_a_configured_variable() {
+        let variables = variables_sent(&[("x-foo", "client")]);
+        assert_eq!(variables["HTTP_X_FOO"], "operator");
     }
 }

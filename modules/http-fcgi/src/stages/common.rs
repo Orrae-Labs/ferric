@@ -77,7 +77,7 @@ pub(super) fn base_environment(
 pub(super) fn finish_environment(
     mut env_builder: cegla_fcgi::client::CgiBuilder,
     http: &HttpContext,
-    environment: HashMap<String, String>,
+    environment: &HashMap<String, String>,
 ) -> cegla_fcgi::client::CgiBuilder {
     if let Some(addr) = http.local_address {
         env_builder = env_builder.server_address(std::net::SocketAddr::new(
@@ -93,7 +93,7 @@ pub(super) fn finish_environment(
     }
 
     for (env_var_key, env_var_value) in environment {
-        env_builder = env_builder.var(env_var_key, env_var_value);
+        env_builder = env_builder.var(env_var_key.clone(), env_var_value.clone());
     }
 
     env_builder
@@ -446,7 +446,27 @@ mod tests {
                         directive.to_string(),
                         vec![ServerConfigurationDirectiveEntry {
                             args: vec![ServerConfigurationValue::String(backend, None)],
-                            children: None,
+                            children: Some(ServerConfigurationBlock {
+                                directives: Arc::new(
+                                    std::iter::once((
+                                        "environment".to_string(),
+                                        vec![ServerConfigurationDirectiveEntry {
+                                            args: ["HTTP_X_FOO", "operator"]
+                                                .map(|arg| {
+                                                    ServerConfigurationValue::String(
+                                                        arg.to_string(),
+                                                        None,
+                                                    )
+                                                })
+                                                .to_vec(),
+                                            children: None,
+                                            span: None,
+                                        }],
+                                    ))
+                                    .collect(),
+                                ),
+                                ..Default::default()
+                            }),
                             span: None,
                         }],
                     ))
@@ -498,6 +518,15 @@ mod tests {
             assert!(variables.contains("SERVER_NAMEa.example.com"));
             assert!(!variables.contains("SERVER_NAMEa.example.com:8080"));
             assert!(variables.contains("SERVER_SOFTWAREFerron"));
+        }
+    }
+
+    #[test]
+    fn a_client_cannot_change_a_configured_variable() {
+        for route in [Route::Pass, Route::File] {
+            let variables = sent(route, &[("x-foo", "client")]);
+            assert!(variables.contains("HTTP_X_FOOoperator"));
+            assert!(!variables.contains("client"));
         }
     }
 }

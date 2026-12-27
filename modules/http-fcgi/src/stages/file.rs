@@ -80,7 +80,11 @@ impl FcgiFileStage {
             .server("Ferron".to_string())
             .script_path(file_path, file_root, path_info)
             .request_uri(original_request_uri);
-        let env_builder = finish_environment(env_builder, &ctx.http, config.environment);
+        let env_builder = finish_environment(env_builder, &ctx.http, &config.environment);
+        ferron_http::cgi::remove_overridden_headers(
+            request.headers_mut(),
+            config.environment.keys(),
+        );
 
         let backend = Backend {
             url: &config.backend_server,

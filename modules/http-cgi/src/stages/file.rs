@@ -81,7 +81,11 @@ impl Stage<HttpFileContext> for CgiStage {
             ferron_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
         }
 
-        let env_builder = build_environment(ctx, &request, config.environment).await;
+        let env_builder = build_environment(ctx, &request, &config.environment).await;
+        ferron_http::cgi::remove_overridden_headers(
+            request.headers_mut(),
+            config.environment.keys(),
+        );
 
         let process_start = Instant::now();
         let executable_params = resolve_executable(&ctx.file_path, &config.interpreters).await?;
@@ -207,7 +211,7 @@ async fn absolute_path(path: &Path) -> PathBuf {
 async fn build_environment<B>(
     ctx: &HttpFileContext,
     request: &http::Request<B>,
-    environment: HashMap<String, String>,
+    environment: &HashMap<String, String>,
 ) -> cegla_cgi::client::CgiBuilder {
     let original_request_uri = ctx
         .http
@@ -276,7 +280,7 @@ async fn build_environment<B>(
     }
 
     for (env_var_key, env_var_value) in environment {
-        env_builder = env_builder.var(env_var_key, env_var_value);
+        env_builder = env_builder.var(env_var_key.clone(), env_var_value.clone());
     }
 
     env_builder
@@ -505,7 +509,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::sync::Arc;
 
-        use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+        use ferron_core::config::{
+            ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+        };
         use http_body_util::Empty;
 
         use super::*;
@@ -539,7 +545,27 @@ mod tests {
                         "cgi".to_string(),
                         vec![ServerConfigurationDirectiveEntry {
                             args: Vec::new(),
-                            children: None,
+                            children: Some(ServerConfigurationBlock {
+                                directives: Arc::new(
+                                    std::iter::once((
+                                        "environment".to_string(),
+                                        vec![ServerConfigurationDirectiveEntry {
+                                            args: ["HTTP_X_FOO", "operator"]
+                                                .map(|arg| {
+                                                    ServerConfigurationValue::String(
+                                                        arg.to_string(),
+                                                        None,
+                                                    )
+                                                })
+                                                .to_vec(),
+                                            children: None,
+                                            span: None,
+                                        }],
+                                    ))
+                                    .collect(),
+                                ),
+                                ..Default::default()
+                            }),
                             span: None,
                         }],
                     ))
@@ -596,5 +622,12 @@ mod tests {
                 .lines()
                 .any(|line| line == "SERVER_SOFTWARE=Ferron")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_client_cannot_change_a_configured_variable() {
+        let variables = variables_received(&[("x-foo", "client")]);
+        assert!(variables.lines().any(|line| line == "HTTP_X_FOO=operator"));
     }
 }

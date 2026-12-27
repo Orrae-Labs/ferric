@@ -197,6 +197,7 @@
 
 - **Headers that share a variable with another header are dropped**: CGI variable names turn `-`, `_`, `.` and other characters into `_`, so a client that sent `Remote_User: admin` could add to or replace the `HTTP_REMOTE_USER` that an application takes from the trusted `Remote-User` header. Ferron now drops request headers whose name contains anything other than letters, digits and hyphens before it calls a CGI program or a FastCGI or SCGI backend. No directive turns this off. An application that reads such a header must use a name with hyphens; the variable name stays the same.
 - **`SERVER_NAME` is set, and `SERVER_SOFTWARE` is `Ferron`**: `SERVER_SOFTWARE` held the name of the host block instead of `Ferron`, for example `*.example.com`, and `SERVER_NAME` was missing. `SERVER_NAME` is now the host that the client requested, without the port, or the local IP address when the request has no valid `Host` header.
+- **A request header can't change a variable that `environment` sets**: with `environment HTTP_X_FOO "value"`, a client that sent `X-Foo: other` made the application see `value, other`. Ferron now drops a request header whose variable is set with `environment`. This also applies to `CONTENT_TYPE` and `CONTENT_LENGTH`.
 
 #### FastCGI
 
