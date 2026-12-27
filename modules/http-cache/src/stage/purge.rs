@@ -342,7 +342,7 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn std::error::
                     Err(err) => {
                         ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
                     }
-                    _ => {
+                    Ok(()) => {
                         found_any = true;
                     }
                 }
