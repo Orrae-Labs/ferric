@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::handler::ConnectionSecurity;
 
 use super::common::{
-    CleartextProtocol, ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions,
+    CleartextProtocol, ConfigArcSwap, ConnectionCountGuard, ConnectionSetup, HttpConnectionOptions,
     HttpServerConfig, NoCertResolver, emit_error, normalize_host_for_lookup,
     resolve_http_connection_options, resolve_observability_sink, resolve_root_observability_sink,
 };
@@ -201,6 +201,7 @@ async fn accept_loop(
             server_config: config.load_full(),
             unix_path: unix_path.clone(),
             shutdown_token: (*cancel_token).clone(),
+            setup: ConnectionSetup::start((*cancel_token).clone()),
             http3_alt_svc,
         };
         zincio::spawn_detached(async move {
@@ -211,11 +212,12 @@ async fn accept_loop(
 }
 
 /// An accepted Unix socket connection.
-struct AcceptedUnix {
-    server_config: Arc<HttpServerConfig>,
-    unix_path: PathBuf,
-    shutdown_token: CancellationToken,
-    http3_alt_svc: bool,
+pub(super) struct AcceptedUnix {
+    pub(super) server_config: Arc<HttpServerConfig>,
+    pub(super) unix_path: PathBuf,
+    pub(super) shutdown_token: CancellationToken,
+    pub(super) setup: ConnectionSetup,
+    pub(super) http3_alt_svc: bool,
 }
 
 impl AcceptedUnix {
@@ -256,7 +258,10 @@ impl AcceptedUnix {
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
-async fn serve_unix_connection(socket: zincio::net::PollUnixStream, accepted: AcceptedUnix) {
+pub(super) async fn serve_unix_connection(
+    socket: zincio::net::PollUnixStream,
+    accepted: AcceptedUnix,
+) {
     let ip_observability = resolve_observability_sink(
         &accepted.server_config.observability_resolver,
         None,
@@ -341,29 +346,35 @@ async fn serve_tls(
     let Some(tls_resolver) = accepted.server_config.tls_resolver.clone() else {
         return;
     };
-    let start_handshake =
-        match tokio_rustls::LazyConfigAcceptor::new(Acceptor::default(), socket.into()).await {
-            Ok(start_handshake) => start_handshake,
-            Err(e) => {
-                emit_error(
-                    &ip_observability,
-                    format!(
-                        "Failed to start TLS handshake on unix:{} {e}",
-                        accepted.unix_path.display()
+    let start_handshake = match accepted
+        .setup
+        .run(tokio_rustls::LazyConfigAcceptor::new(
+            Acceptor::default(),
+            socket.into(),
+        ))
+        .await
+    {
+        Ok(start_handshake) => start_handshake,
+        Err(e) => {
+            emit_error(
+                &ip_observability,
+                format!(
+                    "Failed to start TLS handshake on unix:{} {e}",
+                    accepted.unix_path.display()
+                ),
+                vec![
+                    (
+                        "error.type",
+                        LogAttributeValue::String("unix_tls_handshake_error".into()),
                     ),
-                    vec![
-                        (
-                            "error.type",
-                            LogAttributeValue::String("unix_tls_handshake_error".into()),
-                        ),
-                        ("error.message", LogAttributeValue::String(e.to_string())),
-                        accepted.server_address_attr(),
-                    ],
-                );
-                emit_connection_error_metric(&ip_observability, Transport::Unix, "tls_handshake");
-                return;
-            }
-        };
+                    ("error.message", LogAttributeValue::String(e.to_string())),
+                    accepted.server_address_attr(),
+                ],
+            );
+            emit_connection_error_metric(&ip_observability, Transport::Unix, "tls_handshake");
+            return;
+        }
+    };
     let sni = start_handshake
         .client_hello()
         .server_name()
@@ -383,7 +394,10 @@ async fn serve_tls(
     };
 
     let handshake_start = Instant::now();
-    let handshake_result = host_tls.resolver.handshake(start_handshake).await;
+    let handshake_result = accepted
+        .setup
+        .run(host_tls.resolver.handshake(start_handshake))
+        .await;
     let handshake_duration = handshake_start.elapsed();
     let host = hinted_hostname
         .clone()
@@ -493,7 +507,11 @@ async fn reject_without_certificate(
     let tls_config = builder
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(NoCertResolver));
-    if let Err(e) = start_handshake.into_stream(Arc::new(tls_config)).await {
+    if let Err(e) = accepted
+        .setup
+        .run(start_handshake.into_stream(Arc::new(tls_config)))
+        .await
+    {
         emit_error(
             tls_observability,
             format!("Failed to start TLS handshake: {e}"),

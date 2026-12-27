@@ -16,6 +16,7 @@ use ferron_observability::{
 use http::Request;
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
 use crate::handler::{ConnectionSecurity, RequestHandlerInput, request_handler};
@@ -525,6 +526,68 @@ impl HttpConnectionOptions {
     #[must_use]
     pub(super) fn alpn_protocols(&self) -> Vec<Vec<u8>> {
         self.protocols.alpn_protocols_tcp()
+    }
+}
+
+/// How long a client has to send the PROXY header and to finish the TLS
+/// handshake. This leaves room for a few lost packets on a slow connection.
+const CONNECTION_SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Ends the setup of a connection, which is everything before HTTP, when the
+/// client is too slow or the listener is shut down.
+pub(super) struct ConnectionSetup {
+    deadline: std::time::Instant,
+    shutdown_token: CancellationToken,
+}
+
+impl ConnectionSetup {
+    /// Starts the setup time of a connection that was just accepted.
+    pub(super) fn start(shutdown_token: CancellationToken) -> Self {
+        Self::with_timeout(shutdown_token, CONNECTION_SETUP_TIMEOUT)
+    }
+
+    pub(super) fn with_timeout(
+        shutdown_token: CancellationToken,
+        timeout: std::time::Duration,
+    ) -> Self {
+        Self {
+            deadline: std::time::Instant::now() + timeout,
+            shutdown_token,
+        }
+    }
+
+    /// Runs one step of the setup. All steps share one deadline, so a client
+    /// cannot extend it by finishing a step.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `step`, `TimedOut` after the deadline, or
+    /// `ConnectionAborted` when the listener is shut down.
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+    )]
+    pub(super) async fn run<T, E: From<std::io::Error>>(
+        &self,
+        step: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let remaining = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        tokio::select! {
+            biased;
+            result = step => result,
+            () = self.shutdown_token.cancelled() => Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "the listener is shutting down",
+            )
+            .into()),
+            () = zincio::time::sleep(remaining) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the client took too long to set up the connection",
+            )
+            .into()),
+        }
     }
 }
 

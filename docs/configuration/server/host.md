@@ -146,6 +146,8 @@ At least one protocol must stay enabled.
 
 Default: `timeout "5m"`.
 
+This timeout doesn't cover the time before a request. A client has 15 seconds in total to send the PROXY header, if enabled, and to finish the TLS handshake. After that, Ferron closes the connection. This limit can't be changed.
+
 ### `options_allowed_methods`
 
 `options_allowed_methods <methods: string>` sets the methods advertised in the `Allow` header for `OPTIONS *` requests. Ferron sends them as a comma-separated list. The directive applies to server-wide `OPTIONS *` only, not to `OPTIONS /path`.

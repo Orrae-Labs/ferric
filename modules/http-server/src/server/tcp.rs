@@ -18,7 +18,7 @@ use crate::util::proxy_protocol::{ProxyAddresses, read_proxy_header};
 use crate::handler::ConnectionSecurity;
 
 use super::common::{
-    CleartextProtocol, ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions,
+    CleartextProtocol, ConfigArcSwap, ConnectionCountGuard, ConnectionSetup, HttpConnectionOptions,
     HttpServerConfig, NoCertResolver, emit_error, normalize_host_for_lookup,
     resolve_http_connection_options, resolve_observability_sink, resolve_root_observability_sink,
 };
@@ -233,10 +233,12 @@ async fn accept_loop(
         let connection_cancel_token = cancel_token.clone();
         zincio::spawn_detached(async move {
             let _conn_guard = ConnectionCountGuard::new();
+            let shutdown_token = (*connection_cancel_token).clone();
             serve_tcp_connection(
                 socket,
                 server_config,
-                (*connection_cancel_token).clone(),
+                shutdown_token.clone(),
+                ConnectionSetup::start(shutdown_token),
                 http3_alt_svc,
             )
             .await;
@@ -296,12 +298,13 @@ fn report_connection_error(
 async fn connection_addresses(
     socket: zincio::net::PollTcpStream,
     server_config: &HttpServerConfig,
+    setup: &ConnectionSetup,
 ) -> Option<(zincio::net::PollTcpStream, SocketAddr, SocketAddr)> {
     // The PROXY header arrives before the request, so this
     // comes from the global `http` block or the host block
     // without a hostname for this port.
     let (socket, proxy_addresses) = if server_config.proxy_protocol_enabled {
-        match read_proxy_header(socket).await {
+        match setup.run(read_proxy_header(socket)).await {
             Ok(header) => header,
             Err(e) => {
                 report_listener_error(
@@ -352,14 +355,15 @@ async fn connection_addresses(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
-async fn serve_tcp_connection(
+pub(super) async fn serve_tcp_connection(
     socket: zincio::net::PollTcpStream,
     server_config: Arc<HttpServerConfig>,
     shutdown_token: CancellationToken,
+    setup: ConnectionSetup,
     http3_alt_svc: bool,
 ) {
     let Some((socket, remote_addr, local_addr)) =
-        connection_addresses(socket, &server_config).await
+        connection_addresses(socket, &server_config, &setup).await
     else {
         return;
     };
@@ -378,6 +382,7 @@ async fn serve_tcp_connection(
         local_addr,
         ip_observability,
         shutdown_token,
+        setup,
         http3_alt_svc,
     };
     if accepted.server_config.tls_resolver.is_some() {
@@ -395,6 +400,7 @@ struct AcceptedTcp {
     /// Observability for the local IP, before a hostname is known.
     ip_observability: CompositeEventSink,
     shutdown_token: CancellationToken,
+    setup: ConnectionSetup,
     http3_alt_svc: bool,
 }
 
@@ -508,28 +514,34 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
     let Some(tls_resolver) = accepted.server_config.tls_resolver.clone() else {
         return;
     };
-    let start_handshake =
-        match tokio_rustls::LazyConfigAcceptor::new(Acceptor::default(), socket.into()).await {
-            Ok(start_handshake) => start_handshake,
-            Err(e) => {
-                report_connection_error(
-                    &accepted.ip_observability,
-                    format!(
-                        "Failed to start TLS handshake ({}) {e}",
-                        accepted.client_label()
-                    ),
-                    "tcp_tls_handshake_error",
-                    Some(e.to_string()),
-                    accepted.addrs(),
-                );
-                emit_connection_error_metric(
-                    &accepted.ip_observability,
-                    Transport::Tcp,
-                    "tls_handshake",
-                );
-                return;
-            }
-        };
+    let start_handshake = match accepted
+        .setup
+        .run(tokio_rustls::LazyConfigAcceptor::new(
+            Acceptor::default(),
+            socket.into(),
+        ))
+        .await
+    {
+        Ok(start_handshake) => start_handshake,
+        Err(e) => {
+            report_connection_error(
+                &accepted.ip_observability,
+                format!(
+                    "Failed to start TLS handshake ({}) {e}",
+                    accepted.client_label()
+                ),
+                "tcp_tls_handshake_error",
+                Some(e.to_string()),
+                accepted.addrs(),
+            );
+            emit_connection_error_metric(
+                &accepted.ip_observability,
+                Transport::Tcp,
+                "tls_handshake",
+            );
+            return;
+        }
+    };
     let sni = start_handshake
         .client_hello()
         .server_name()
@@ -542,7 +554,10 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
     };
 
     let handshake_start = Instant::now();
-    let handshake_result = host_tls.resolver.handshake(start_handshake).await;
+    let handshake_result = accepted
+        .setup
+        .run(host_tls.resolver.handshake(start_handshake))
+        .await;
     let handshake_duration = handshake_start.elapsed();
     let host = hinted_hostname
         .clone()
@@ -659,7 +674,11 @@ async fn reject_without_certificate(
     let tls_config = builder
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(NoCertResolver));
-    if let Err(e) = start_handshake.into_stream(Arc::new(tls_config)).await {
+    if let Err(e) = accepted
+        .setup
+        .run(start_handshake.into_stream(Arc::new(tls_config)))
+        .await
+    {
         report_connection_error(
             &accepted.host_observability(hinted_hostname),
             format!(

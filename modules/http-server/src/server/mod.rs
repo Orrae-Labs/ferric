@@ -1696,6 +1696,106 @@ no-tls-block.wild.example:443 {
         }
     }
 
+    /// A server configuration with TLS, and with the PROXY protocol for TCP.
+    fn tls_server_config() -> Arc<HttpServerConfig> {
+        let registry = ferron_core::registry::RegistryBuilder::new()
+            .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
+            .build();
+        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
+        let configuration = crate::config::testing::parse(
+            "{\n http {\n protocol_proxy\n }\n}\n*:443 {\n tls {\n provider test\n }\n}\n",
+        );
+        let config = BasicHttpModule::build_server_config(
+            &registry,
+            &crate::config::testing::http_hosts(&configuration),
+            &configuration.global_config,
+            Listener::Tcp(TcpPort::Explicit { port: 443 }),
+        )
+        .unwrap();
+        assert!(config.proxy_protocol_enabled && config.tls_resolver.is_some());
+        Arc::new(config)
+    }
+
+    /// Runs `connection` and checks that it ends without the client doing
+    /// anything more.
+    fn assert_ends(connection: impl Future<Output = ()> + 'static) {
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                zincio::time::timeout(std::time::Duration::from_secs(10), connection)
+                    .await
+                    .expect("the connection should have been closed");
+            });
+    }
+
+    // Requirement: a client that stops sending before the TLS handshake is
+    // done cannot hold a connection open.
+    #[test]
+    fn a_silent_client_is_disconnected() {
+        use std::io::Write as _;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        for sent in [
+            "",
+            "PROXY TCP4 ",
+            "PROXY TCP4 192.0.2.1 192.0.2.2 1 443\r\n",
+        ] {
+            for shut_down in [false, true] {
+                let mut client =
+                    std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                client.write_all(sent.as_bytes()).unwrap();
+                let (socket, _) = listener.accept().unwrap();
+                socket.set_nonblocking(true).unwrap();
+                let config = tls_server_config();
+                assert_ends(async move {
+                    let token = CancellationToken::new();
+                    let timeout = if shut_down {
+                        token.cancel();
+                        std::time::Duration::from_secs(60)
+                    } else {
+                        std::time::Duration::from_millis(50)
+                    };
+                    let socket = zincio::net::TcpStream::from_std(socket).unwrap();
+                    tcp::serve_tcp_connection(
+                        socket.into_poll().unwrap(),
+                        config,
+                        token.clone(),
+                        common::ConnectionSetup::with_timeout(token, timeout),
+                        false,
+                    )
+                    .await;
+                });
+                drop(client);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_client_is_disconnected_from_a_unix_socket() {
+        let (client, socket) = std::os::unix::net::UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let config = tls_server_config();
+        assert_ends(async move {
+            let token = CancellationToken::new();
+            let socket = zincio::net::UnixStream::from_std(socket).unwrap();
+            let accepted = unix::AcceptedUnix {
+                server_config: config,
+                unix_path: "/run/test.sock".into(),
+                shutdown_token: token.clone(),
+                setup: common::ConnectionSetup::with_timeout(
+                    token,
+                    std::time::Duration::from_millis(50),
+                ),
+                http3_alt_svc: false,
+            };
+            unix::serve_unix_connection(socket.into_poll().unwrap(), accepted).await;
+        });
+        drop(client);
+    }
+
     struct UnusedStage;
 
     #[async_trait::async_trait(?Send)]

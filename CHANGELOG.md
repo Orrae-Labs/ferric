@@ -107,6 +107,7 @@
 - **Proper extended CONNECT support**: previously, extended CONNECT requests for HTTP/2 and HTTP/3 were not handled correctly, which could lead to connection stalls or dropped connections. This has been fixed.
 - **`mtls.cn` variable fix**: fixed `mtls.cn` resolving to an empty string due to improper parsing of the common name (CN) of the client certificate. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1027))
 - **Requests for missing files no longer use up memory**: the error of opening a file was cached for each path and never removed, so a client that requested many different missing paths made memory use grow without a bound. The cache now holds at most 256 paths per thread and removes expired errors.
+- **Silent clients are disconnected**: a client that connected to a TLS or PROXY protocol listener, on TCP or a Unix socket, and then sent nothing stayed connected for as long as it wanted, so a few clients could use up all file descriptors. A client now has 15 seconds to send the PROXY header and finish the TLS handshake. Shutting down a listener also closes connections that are still in this phase.
 
 #### Reverse proxy
 
