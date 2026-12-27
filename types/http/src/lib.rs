@@ -17,6 +17,7 @@
 pub mod abuse;
 pub mod access_log;
 pub mod cache_control;
+pub mod cgi;
 pub mod client_ip;
 pub mod entity_tag;
 pub mod field_list;

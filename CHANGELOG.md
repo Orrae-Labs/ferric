@@ -162,6 +162,10 @@
 - **OTLP traces batch size error**: an `export_batch_size` below 1 in the `traces` block was reported as an error in the OTLP logs settings. The message now names traces.
 - **Prometheus histogram buckets without native histograms**: when `endpoint_native_histograms` was off, every histogram used the default bucket boundaries instead of the ones its metric defines, so `http_server_request_duration_seconds` lacked its 0.075, 0.75 and 7.5 buckets. The metric's own boundaries are now used in both modes.
 
+#### CGI, FastCGI and SCGI
+
+- **Headers that share a variable with another header are dropped**: CGI variable names turn `-`, `_`, `.` and other characters into `_`, so a client that sent `Remote_User: admin` could add to or replace the `HTTP_REMOTE_USER` that an application takes from the trusted `Remote-User` header. Ferron now drops request headers whose name contains anything other than letters, digits and hyphens before it calls a CGI program or a FastCGI or SCGI backend. No directive turns this off. An application that reads such a header must use a name with hyphens; the variable name stays the same.
+
 #### FastCGI
 
 - **FastCGI log target and URL error**: the "FastCGI service unavailable" log used the `ferron-http-scgi` target, so filters on `ferron-http-fcgi` missed it; it now uses `ferron-http-fcgi`. A TCP backend URL without a host reported that the port was missing; it now says the host is missing.

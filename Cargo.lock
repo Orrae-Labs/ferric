@@ -1409,6 +1409,7 @@ dependencies = [
  "rustc-hash",
  "send_wrapper",
  "shlex",
+ "tempfile",
  "tokio",
  "zincio",
  "zincio-cegla",

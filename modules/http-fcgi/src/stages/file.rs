@@ -48,10 +48,7 @@ impl FcgiFileStage {
             return Ok(StageOutcome::Continue);
         };
 
-        // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
-        request
-            .headers_mut()
-            .remove(http::header::HeaderName::from_static("proxy"));
+        ferron_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx
             .http

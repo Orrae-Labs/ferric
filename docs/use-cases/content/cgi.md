@@ -29,6 +29,7 @@ Ferron treats scripts inside a `cgi-bin` directory as CGI programs. The director
 Ferron does the following for CGI requests:
 
 - Removes the `Proxy` header to prevent the [httpoxy](https://httpoxy.org/) vulnerability.
+- Drops headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User`, because a program can't tell them from `Remote-User`.
 - Sets the working directory to the directory that contains the script.
 - Returns `500 Internal Server Error` and logs a `WARN` message when a script exits with a non-zero status.
 - Logs stderr output from the script as a warning, trimmed before logging.

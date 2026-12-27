@@ -86,6 +86,8 @@ Values use the same interpolation syntax as other directives. Variables set here
 
 Ferron removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability. Ferron sets `SERVER_SOFTWARE`, `SERVER_NAME`, and `SERVER_PORT` automatically, and also sets `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN`.
 
+Ferron also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
+
 Ferron sets the working directory to the directory that contains the script file. If a script exits with a non-zero status, Ferron returns `500 Internal Server Error`. It trims the stderr output and logs a `WARN` message.
 
 ## Default interpreters

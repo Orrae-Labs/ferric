@@ -372,3 +372,121 @@ fn record_success(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+
+    use ferron_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
+    use ferron_core::pipeline::Stage;
+    use ferron_http::HttpFileContext;
+    use http_body_util::Empty;
+
+    use super::super::{FcgiFileStage, FcgiPassStage};
+    use super::*;
+
+    #[derive(Clone, Copy)]
+    enum Route {
+        Pass,
+        File,
+    }
+
+    /// Runs a stage against a local backend and returns the start of the request, up to the
+    /// variables, as text.
+    fn sent(route: Route, headers: &[(&'static str, &str)]) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let backend = format!("tcp://{}", listener.local_addr().unwrap());
+        let received = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut received = Vec::new();
+            let mut chunk = [0; 4096];
+            // `cegla` writes this variable last.
+            while !String::from_utf8_lossy(&received).contains("GATEWAY_INTERFACE") {
+                let read = socket.read(&mut chunk).unwrap();
+                assert_ne!(read, 0, "the request ended early");
+                received.extend_from_slice(&chunk[..read]);
+            }
+            let id = [received[2], received[3]];
+            let record = |kind: u8, content: &[u8]| {
+                let length = u8::try_from(content.len()).unwrap();
+                [&[1, kind, id[0], id[1], 0, length, 0, 0], content].concat()
+            };
+            // FCGI_STDOUT with the response, its end, and FCGI_END_REQUEST.
+            let answer = [
+                record(6, b"Status: 200 OK\r\n\r\n"),
+                record(6, b""),
+                record(3, &[0; 8]),
+            ];
+            socket.write_all(&answer.concat()).unwrap();
+            String::from_utf8_lossy(&received).into_owned()
+        });
+
+        let mut request = http::Request::new(
+            Empty::new()
+                .map_err(|never: std::convert::Infallible| match never {})
+                .boxed_unsync(),
+        );
+        for (name, value) in headers {
+            request.headers_mut().append(*name, value.parse().unwrap());
+        }
+        let directive = match route {
+            Route::Pass => "fcgi",
+            Route::File => "fcgi_php",
+        };
+        let mut http = HttpContext::default();
+        http.req = Some(request);
+        http.configuration
+            .add_layer(Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(
+                    std::iter::once((
+                        directive.to_string(),
+                        vec![ServerConfigurationDirectiveEntry {
+                            args: vec![ServerConfigurationValue::String(backend, None)],
+                            children: None,
+                            span: None,
+                        }],
+                    ))
+                    .collect(),
+                ),
+                ..Default::default()
+            }));
+        let client = Arc::new(FcgiClient::new(1));
+        zincio::RuntimeBuilder::new()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                match route {
+                    Route::Pass => FcgiPassStage::new(client).run(&mut http).await,
+                    Route::File => {
+                        let mut file = HttpFileContext::default();
+                        file.http = http;
+                        file.file_root = "/srv".into();
+                        file.file_path = "/srv/index.php".into();
+                        FcgiFileStage::new(client).run(&mut file).await
+                    }
+                }
+                .unwrap();
+            });
+        received.join().unwrap()
+    }
+
+    #[test]
+    fn a_header_with_an_underscore_does_not_reach_the_backend() {
+        for route in [Route::Pass, Route::File] {
+            let variables = sent(
+                route,
+                &[
+                    ("remote-user", "alice"),
+                    ("remote_user", "admin"),
+                    ("proxy", "http://attacker.example"),
+                ],
+            );
+            assert!(variables.contains("HTTP_REMOTE_USERalice"));
+            assert!(!variables.contains("admin"));
+            assert!(!variables.contains("HTTP_PROXY"));
+        }
+    }
+}

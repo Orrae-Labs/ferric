@@ -72,10 +72,7 @@ impl Stage<HttpFileContext> for CgiStage {
             return Ok(StageOutcome::Continue);
         };
 
-        // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
-        request
-            .headers_mut()
-            .remove(http::header::HeaderName::from_static("proxy"));
+        ferron_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx
             .http
@@ -500,5 +497,87 @@ mod tests {
         assert_eq!(default_interpreter(".exe"), expected(empty));
         assert_eq!(default_interpreter(".bat"), expected(&["cmd", "/c"]));
         assert_eq!(default_interpreter(".vbs"), expected(&["cscript"]));
+    }
+
+    /// Runs a CGI program that prints its variables and returns its output.
+    #[cfg(unix)]
+    fn variables_received(headers: &[(&'static str, &str)]) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+
+        use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+        use http_body_util::Empty;
+
+        use super::*;
+
+        let root = tempfile::tempdir().unwrap();
+        let script = root.path().join("cgi-bin/env.cgi");
+        std::fs::create_dir(root.path().join("cgi-bin")).unwrap();
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'Content-Type: text/plain\\n\\n'\nenv\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut request = http::Request::new(
+            Empty::new()
+                .map_err(|never: std::convert::Infallible| match never {})
+                .boxed_unsync(),
+        );
+        for (name, value) in headers {
+            request.headers_mut().append(*name, value.parse().unwrap());
+        }
+        let mut ctx = HttpFileContext::default();
+        ctx.http.req = Some(request);
+        ctx.http
+            .configuration
+            .add_layer(Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(
+                    std::iter::once((
+                        "cgi".to_string(),
+                        vec![ServerConfigurationDirectiveEntry {
+                            args: Vec::new(),
+                            children: None,
+                            span: None,
+                        }],
+                    ))
+                    .collect(),
+                ),
+                ..Default::default()
+            }));
+        ctx.file_root = root.path().to_path_buf();
+        ctx.file_path.clone_from(&script);
+        zincio::RuntimeBuilder::new()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                ctx.file = Some(
+                    ferron_http::file_descriptor::ReusedFile::open(&script)
+                        .await
+                        .unwrap(),
+                );
+                CgiStage.run(&mut ctx).await.unwrap();
+                let Some(HttpResponse::Custom(response)) = ctx.http.res.take() else {
+                    panic!("the program did not answer");
+                };
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                String::from_utf8(body.to_vec()).unwrap()
+            })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_header_with_an_underscore_does_not_reach_the_program() {
+        let variables = variables_received(&[
+            ("remote-user", "alice"),
+            ("remote_user", "admin"),
+            ("proxy", "http://attacker.example"),
+        ]);
+        let http_variables: Vec<_> = variables
+            .lines()
+            .filter(|line| line.starts_with("HTTP_REMOTE_USER=") || line.starts_with("HTTP_PROXY="))
+            .collect();
+        assert_eq!(http_variables, ["HTTP_REMOTE_USER=alice"]);
     }
 }

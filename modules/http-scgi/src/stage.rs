@@ -51,10 +51,7 @@ impl Stage<HttpContext> for ScgiStage {
             return Ok(StageOutcome::Continue);
         };
 
-        // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
-        request
-            .headers_mut()
-            .remove(http::header::HeaderName::from_static("proxy"));
+        ferron_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx.get::<ferron_http::trace_context::TraceContextKey>() {
             ferron_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
@@ -313,4 +310,96 @@ fn record_success(
         "ferron.scgi.backend_url".into(),
         CustomAccessLogField::String(backend_url.to_string()),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+
+    use ferron_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
+    use http_body_util::Empty;
+
+    use super::*;
+
+    /// Runs the stage against a local backend and returns the variables that it received.
+    fn variables_sent(headers: &[(&'static str, &str)]) -> HashMap<String, String> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let backend = format!("tcp://{}", listener.local_addr().unwrap());
+        let received = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut length = String::new();
+            let mut byte = [0];
+            loop {
+                socket.read_exact(&mut byte).unwrap();
+                if byte == *b":" {
+                    break;
+                }
+                length.push(char::from(byte[0]));
+            }
+            let mut netstring = vec![0; length.parse::<usize>().unwrap() + 1];
+            socket.read_exact(&mut netstring).unwrap();
+            socket
+                .write_all(b"Status: 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            netstring
+        });
+
+        let mut request = http::Request::new(
+            Empty::new()
+                .map_err(|never: std::convert::Infallible| match never {})
+                .boxed_unsync(),
+        );
+        for (name, value) in headers {
+            request.headers_mut().append(*name, value.parse().unwrap());
+        }
+        let mut ctx = HttpContext::default();
+        ctx.req = Some(request);
+        ctx.configuration
+            .add_layer(Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(
+                    std::iter::once((
+                        "scgi".to_string(),
+                        vec![ServerConfigurationDirectiveEntry {
+                            args: vec![ServerConfigurationValue::String(backend, None)],
+                            children: None,
+                            span: None,
+                        }],
+                    ))
+                    .collect(),
+                ),
+                ..Default::default()
+            }));
+        zincio::RuntimeBuilder::new()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                ScgiStage.run(&mut ctx).await.unwrap();
+            });
+
+        let netstring = received.join().unwrap();
+        let fields: Vec<_> = netstring
+            .split(|&byte| byte == 0)
+            .map(|field| String::from_utf8(field.to_vec()).unwrap())
+            .collect();
+        fields
+            .as_chunks()
+            .0
+            .iter()
+            .map(|[name, value]| (name.clone(), value.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_header_with_an_underscore_does_not_reach_the_backend() {
+        let variables = variables_sent(&[
+            ("remote-user", "alice"),
+            ("remote_user", "admin"),
+            ("proxy", "http://attacker.example"),
+        ]);
+        assert_eq!(variables["HTTP_REMOTE_USER"], "alice");
+        assert!(!variables.contains_key("HTTP_PROXY"));
+    }
 }
