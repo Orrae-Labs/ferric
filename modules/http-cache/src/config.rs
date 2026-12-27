@@ -437,12 +437,12 @@ pub(crate) fn parse_global_zone_max_entries(
                     .and_then(|v| v.as_str())
                     .is_some_and(|name| name == zone_name)
                     && let Some(zone_block) = &zone_entry.children
-                    && let Some(max_entries_entries) = zone_block.directives.get("max_entries")
-                    && let Some(entry) = max_entries_entries.first()
-                    && let Some(value) = entry.args.first()
-                    && let Some(n) = value.as_number()
+                    && let Some(max_entries_directives) = zone_block.directives.get("max_entries")
+                    && let Some(directive) = max_entries_directives.first()
+                    && let Some(value) = directive.args.first()
+                    && let Some(max_entries) = value.as_number()
                 {
-                    return Some(non_negative_usize(n));
+                    return Some(non_negative_usize(max_entries));
                 }
             }
         }
