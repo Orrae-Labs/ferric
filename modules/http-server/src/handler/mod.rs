@@ -3,6 +3,8 @@ mod file_pipeline;
 mod observability;
 mod pipeline;
 mod request_utils;
+#[cfg(test)]
+mod tests;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -1014,7 +1016,7 @@ async fn run_request_pipelines(
         )
     });
     ctx.req = Some(http::Request::from_parts(request_parts, body));
-    ctx.original_uri = Some(request_uri);
+    ctx.original_uri = Some(request_uri.clone());
 
     execute_pipeline_stages(
         ctx,
@@ -1043,9 +1045,12 @@ async fn run_request_pipelines(
     if ctx.req.is_none() {
         ctx.req = cloned_request;
     }
-    if ctx.req.is_none() {
+    let Some(request) = &mut ctx.req else {
         return;
-    }
+    };
+    // The first run stripped the location prefix and may have rewritten the
+    // path. The rerun does both again, so it has to start from the same URI.
+    *request.uri_mut() = request_uri;
     let Some(error_resolution) = scope.input.config_resolver.resolve_error_scoped(
         scope.input.local_address.map(|la| la.ip()),
         scope.input.hostname.as_deref().unwrap_or(""),

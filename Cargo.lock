@@ -1699,6 +1699,7 @@ dependencies = [
  "bytes",
  "chrono",
  "cidr",
+ "ferron-config-ferronconf",
  "ferron-core",
  "ferron-http",
  "ferron-observability",

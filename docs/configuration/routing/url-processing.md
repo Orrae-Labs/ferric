@@ -98,6 +98,8 @@ example.com {
 }
 ```
 
+When the error handler runs, the request path is again the original path without the matched `location` prefix. Rewrites from before the error do not carry over.
+
 ## URL redirects
 
 `trailing_slash_redirect [bool: boolean]` enables automatic 301 redirects from a directory path without a trailing slash to the same path with one. When omitted, the value is `true`.

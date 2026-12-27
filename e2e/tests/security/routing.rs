@@ -268,3 +268,37 @@ match any_get {
 
     container.stop().await.unwrap();
 }
+
+// Requirement: `handle_error` in a location does not serve a file that a nested
+// path of the location protects.
+#[tokio::test]
+async fn test_error_handler_does_not_strip_the_location_twice() {
+    let (container, base, _files) = start_with_files(
+        r#"
+*:80 {
+    root "/var/www/ferron"
+    location /a {
+        handle_error 404 {
+            header +X-Error-Handler yes
+        }
+    }
+    location /a/admin {
+        status 403
+    }
+}
+"#,
+        &["admin/test.txt"],
+    )
+    .await;
+    let client = reqwest::Client::new();
+
+    for (path, expected) in [("/a/admin/test.txt", 403), ("/a/nope/admin/test.txt", 404)] {
+        assert_eq!(
+            status_of(&client, format!("{base}{path}")).await,
+            expected,
+            "{path}"
+        );
+    }
+
+    container.stop().await.unwrap();
+}

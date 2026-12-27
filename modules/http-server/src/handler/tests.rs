@@ -1,0 +1,255 @@
+//! Requests through the whole handler: routing, prefix stripping, pipelines
+//! and the error-scoped rerun, for configurations written as an operator would.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ferron_core::config::{ServerConfiguration, ServerConfigurationValue};
+use ferron_core::loader::ModuleLoader;
+use ferron_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
+use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpResponse};
+use ferron_observability::CompositeEventSink;
+use http::Response;
+use http_body_util::{BodyExt, Empty, Full};
+use parking_lot::Mutex;
+
+use super::{ConnectionSecurity, RequestHandlerInput, request_handler};
+use crate::config::{HttpTraceSettings, ThreeStageResolver, prepare_host_config};
+
+/// Parses `config` with the `ferronconf` adapter.
+fn parse(config: &str) -> ServerConfiguration {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(config.as_bytes()).unwrap();
+
+    let mut adapters = HashMap::new();
+    ferron_config_ferronconf::FerronConfConfigurationAdapterModuleLoader
+        .register_configuration_adapters(&mut adapters);
+    let params = HashMap::from([("file".to_string(), file.path().display().to_string())]);
+    let (configuration, _, _) = adapters["ferronconf"].adapt(&params).unwrap();
+    configuration
+}
+
+/// Records the request path that every pipeline run sees, as a backend would
+/// receive it.
+struct RecordPath(Arc<Mutex<Vec<String>>>);
+
+#[async_trait(?Send)]
+impl Stage<HttpContext> for RecordPath {
+    fn name(&self) -> &'static str {
+        "test_record_path"
+    }
+
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        let path = ctx.req.as_ref().unwrap().uri().path().to_string();
+        self.0.lock().push(path);
+        Ok(StageOutcome::Continue)
+    }
+}
+
+/// Answers with the status of the `test_status` directive, standing in for a
+/// stage that protects a location.
+struct Guard;
+
+#[async_trait(?Send)]
+impl Stage<HttpContext> for Guard {
+    fn name(&self) -> &'static str {
+        "test_guard"
+    }
+
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        let status = ctx
+            .configuration
+            .get_value("test_status", true)
+            .and_then(ServerConfigurationValue::as_number);
+        let Some(status) = status else {
+            return Ok(StageOutcome::Continue);
+        };
+        ctx.res = Some(HttpResponse::BuiltinError(
+            u16::try_from(status).unwrap(),
+            None,
+        ));
+        Ok(StageOutcome::Stop)
+    }
+}
+
+/// Prepends the `test_rewrite` value to the request path.
+struct Rewrite;
+
+#[async_trait(?Send)]
+impl Stage<HttpContext> for Rewrite {
+    fn name(&self) -> &'static str {
+        "test_rewrite"
+    }
+
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        if let Some(prefix) = ctx
+            .configuration
+            .get_value("test_rewrite", true)
+            .and_then(|value| value.as_str())
+        {
+            let request = ctx.req.as_mut().unwrap();
+            *request.uri_mut() = format!("{prefix}{}", request.uri().path()).parse().unwrap();
+        }
+        Ok(StageOutcome::Continue)
+    }
+}
+
+/// Answers 200 for every request that resolves to a file.
+struct ServeFile;
+
+#[async_trait(?Send)]
+impl Stage<HttpFileContext> for ServeFile {
+    fn name(&self) -> &'static str {
+        "test_serve_file"
+    }
+
+    async fn run(&self, ctx: &mut HttpFileContext) -> Result<StageOutcome, PipelineError> {
+        ctx.http.res = Some(HttpResponse::Custom(Response::new(
+            Full::from("file").map_err(|e| match e {}).boxed_unsync(),
+        )));
+        Ok(StageOutcome::Stop)
+    }
+}
+
+struct TestServer {
+    pipeline: Pipeline<HttpContext>,
+    file_pipeline: Pipeline<HttpFileContext>,
+    error_pipeline: Pipeline<HttpErrorContext>,
+    resolver: ThreeStageResolver,
+    seen_paths: Arc<Mutex<Vec<String>>>,
+}
+
+impl TestServer {
+    fn new(config: &str) -> Self {
+        let configuration = parse(config);
+        let hosts = configuration.ports["http"]
+            .iter()
+            .flat_map(|port| port.hosts.clone())
+            .collect();
+        let seen_paths = Arc::new(Mutex::new(Vec::new()));
+        Self {
+            pipeline: Pipeline::new()
+                .add_stage(Arc::new(Rewrite))
+                .add_stage(Arc::new(RecordPath(Arc::clone(&seen_paths))))
+                .add_stage(Arc::new(Guard)),
+            file_pipeline: Pipeline::new().add_stage(Arc::new(ServeFile)),
+            error_pipeline: Pipeline::new(),
+            resolver: ThreeStageResolver::from_prepared_with_global(
+                prepare_host_config(hosts).unwrap(),
+                configuration.global_config,
+            ),
+            seen_paths,
+        }
+    }
+
+    /// Requests `path` and returns the status and the paths the pipeline runs
+    /// saw.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
+    )]
+    async fn get(&self, path: &str) -> (u16, Vec<String>) {
+        self.seen_paths.lock().clear();
+        let request = http::Request::get(path)
+            .header(http::header::HOST, "localhost")
+            .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+            .unwrap();
+        let response = request_handler(
+            request,
+            RequestHandlerInput {
+                pipeline: &self.pipeline,
+                file_pipeline: &self.file_pipeline,
+                error_pipeline: &self.error_pipeline,
+                config_resolver: &self.resolver,
+                local_address: Some("127.0.0.1:80".parse().unwrap()),
+                remote_address: Some("127.0.0.1:12345".parse().unwrap()),
+                unix_socket_path: None,
+                hostname: Some("localhost".to_string()),
+                security: &ConnectionSecurity::Cleartext,
+                http3_alt_svc: false,
+                https_port: None,
+                events: CompositeEventSink::new(Vec::new()),
+                timeout_duration: None,
+                host_control_plane_metadata: None,
+                host_control_plane_span_links: None,
+                trace_settings: Arc::new(HttpTraceSettings::default()),
+            },
+        )
+        .await
+        .unwrap();
+        let seen_paths = std::mem::take(&mut *self.seen_paths.lock());
+        (response.status().as_u16(), seen_paths)
+    }
+}
+
+/// A web root with an empty file for each of `files`, and its path quoted for
+/// a configuration file.
+fn web_root(files: &[&str]) -> (tempfile::TempDir, String) {
+    let root = tempfile::tempdir().unwrap();
+    for file in files {
+        let path = root.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"").unwrap();
+    }
+    let quoted = format!("{:?}", root.path().display().to_string());
+    (root, quoted)
+}
+
+// Requirement: the error-scoped rerun handles the same path as the first run.
+// Stripping the location prefix again would turn `/a/nope/admin/s.txt` into
+// `/admin/s.txt` and serve the file that `/a/admin` protects.
+#[tokio::test(flavor = "current_thread")]
+async fn error_rerun_strips_the_location_prefix_once() {
+    let (_dir, root) = web_root(&["admin/s.txt"]);
+    let server = TestServer::new(&format!(
+        "*:80 {{
+            root {root}
+            location /a {{
+                handle_error 404 {{
+                    test_marker
+                }}
+            }}
+            location /a/admin {{
+                test_status 401
+            }}
+        }}"
+    ));
+
+    assert_eq!(
+        server.get("/a/admin/s.txt").await,
+        (401, vec!["/s.txt".to_string()])
+    );
+    assert_eq!(
+        server.get("/a/nope/admin/s.txt").await,
+        (
+            404,
+            vec![
+                "/nope/admin/s.txt".to_string(),
+                "/nope/admin/s.txt".to_string()
+            ]
+        )
+    );
+}
+
+// Requirement: a rewrite that both runs apply starts from the request path in
+// each of them.
+#[tokio::test(flavor = "current_thread")]
+async fn error_rerun_starts_from_the_path_before_rewrites() {
+    let server = TestServer::new(
+        "*:80 {
+            location /a {
+                test_rewrite /app/v2
+                handle_error 404 {
+                    test_marker
+                }
+            }
+        }",
+    );
+
+    assert_eq!(
+        server.get("/a/x").await,
+        (404, vec!["/app/v2/x".to_string(), "/app/v2/x".to_string()])
+    );
+}
