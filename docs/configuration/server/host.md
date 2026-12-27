@@ -59,6 +59,8 @@ example.com {
 
 An explicit port (for example, `example.com:8080`) starts one listener on that port only. Ferron does not add ACME TLS, so configure TLS explicitly.
 
+The `tls` directive of a block with an explicit port also covers host blocks without a port that share it, when they have no `tls` directive of their own and the block matches their name. For example, with `*:443 { tls ... }` and `example.com { ... }`, Ferron serves the certificate of `*:443` for `example.com` and doesn't request one with ACME.
+
 ## HTTPS redirect
 
 `https_redirect <bool>` enables or disables the automatic HTTP to HTTPS redirect. The redirect uses `308 Permanent Redirect`, which preserves the method and body.

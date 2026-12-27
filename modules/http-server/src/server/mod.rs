@@ -1203,10 +1203,22 @@ impl BasicHttpModule {
         explicit_hosts: &[ServerConfigurationHostFilters],
         tls_resolvers: &mut TlsResolvers,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // The hosts that a `tls` directive of a block with this port covers.
+        let mut explicit_tls = RadixTree::new();
+        for (filters, host_block) in hosts {
+            if listener.for_host(filters, explicit_hosts).is_explicit()
+                && enabled_tls_entries(host_block).next().is_some()
+            {
+                insert_by_host(&mut explicit_tls, filters, ());
+            }
+        }
         for (filters, host_block) in hosts {
             let listener = listener.for_host(filters, explicit_hosts);
             if listener.allows_implicit_tls()
                 && host_block.directives.get("tls").is_none()
+                && explicit_tls
+                    .lookup(filters.ip, filters.host.as_deref())
+                    .is_none()
                 && implicit_tls_applicable(&tls_resolvers.tcp, filters)
             {
                 let http_connection_options = host_connection_options(global_config, host_block)?;
@@ -1857,6 +1869,42 @@ explicit.example:80 {
             assert_eq!(found.flatten(), Some(https_port), "{hostname}");
         }
         assert!(config.listener_security.tls_resolver().is_none());
+    }
+
+    // Requirement: a certificate that the operator set up for a port is served
+    // for the hosts that share the port, instead of an automatic one.
+    #[test]
+    fn a_certificate_for_the_port_covers_hosts_without_a_port() {
+        let registry = ferron_core::registry::RegistryBuilder::new()
+            .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
+            .build();
+        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
+        for (explicit, covered) in [("*", true), ("*.example.test", true), ("other.test", false)] {
+            // The global `tls` stands for automatic TLS.
+            let configuration = crate::config::testing::parse(&format!(
+                "{{\n tls {{\n provider test\n }}\n}}
+                 {explicit}:443 {{\n tls {{\n provider test\n }}\n}}
+                 app.example.test {{\n root /x\n}}"
+            ));
+            let host = (explicit != "*").then(|| explicit.to_string());
+            let config = BasicHttpModule::build_server_config(
+                &registry,
+                &crate::config::testing::http_hosts(&configuration),
+                &configuration.global_config,
+                Listener::Tcp(TcpPort::Default {
+                    port: 443,
+                    https_port: Some(443),
+                }),
+                &[ServerConfigurationHostFilters { ip: None, host }],
+            )
+            .unwrap();
+            let resolver = config.listener_security.tls_resolver().unwrap();
+            let settings_of = |hostname: &str| resolver.lookup(None, Some(hostname));
+            let app = settings_of("app.example.test").expect("the host has TLS");
+            let explicit_name = explicit.replace('*', "unknown");
+            let explicit = settings_of(&explicit_name).unwrap();
+            assert_eq!(Arc::ptr_eq(&app, &explicit), covered, "{explicit_name}");
+        }
     }
 
     // Requirement: a reload with the same configuration changes nothing. A
