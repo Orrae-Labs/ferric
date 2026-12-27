@@ -8,6 +8,9 @@ description: "The `rewrite` directive for transforming request URLs with regular
 > [!important]
 > A rewrite does not trigger a new round of `location` matching. Ferron selects the `location` block once, on the original URL, and strips the matched prefix before rewrite rules run. Rules therefore see the location-stripped path. Use `match` blocks with `if` or `if_not` for regex routing. See [Request pipeline order](/docs/configuration/fundamentals/request-pipeline).
 
+> [!warning]
+> Do not use `rewrite` to block access to a path. Rules match the path as the client wrote it, apart from the dot segments and repeated slashes that `url_sanitize` resolves. Escapes stay encoded, so a rule for `^/private/` does not match `/priv%61te/`, although both name the same file. To protect a path, use a `location` block with, for example, [`status 403`](/docs/configuration/routing/response) or [`basic_auth`](/docs/configuration/security/basic-auth). `location` blocks compare decoded paths.
+
 > [!info]
 > For `url_sanitize` interaction, see [HTTP protocol settings](/docs/configuration/server/host#http-protocol-settings). For static file serving, see [Static file serving](/docs/configuration/content/static-files).
 
