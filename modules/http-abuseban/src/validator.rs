@@ -7,6 +7,7 @@ use ferron_core::config::{
 };
 
 use crate::config::EVENT_THRESHOLD_DIRECTIVES;
+use crate::registry::AbuseRegistryConfig;
 
 const NON_EVENT_DIRECTIVES: &[&str] = &[
     "ban_duration",
@@ -297,18 +298,19 @@ impl AbuseProtectionValidator {
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        let arg = entry.args.first().ok_or_else(|| {
-            ConfigurationValidationError::from(format!(
-                "Invalid `{name}` — must be a duration value"
+        let is_usable = entry
+            .args
+            .first()
+            .and_then(ServerConfigurationValue::as_duration)
+            .is_some_and(|duration| {
+                (1..=AbuseRegistryConfig::MAX_DURATION_SECS).contains(&duration.as_secs())
+            });
+        if !is_usable {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `{name}` - must be a duration from 1 second to 100 years"
             ))
-            .with_span(entry_span(entry))
-        })?;
-        arg.as_duration().ok_or_else(|| {
-            ConfigurationValidationError::from(format!(
-                "Invalid `{name}` — must be a duration value"
-            ))
-            .with_span(entry_span(entry))
-        })?;
+            .with_span(entry_span(entry)));
+        }
 
         Ok(())
     }
@@ -369,5 +371,27 @@ mod tests {
             )),
             Ok(())
         );
+    }
+
+    #[test]
+    fn durations_must_be_usable() {
+        let string = |value: &str| ServerConfigurationValue::String(value.to_string(), None);
+        let number = |value| ServerConfigurationValue::Number(value, None);
+        for value in [string("15m"), number(1), string("36500d")] {
+            assert_eq!(validate(block("ban_duration", vec![value], None)), Ok(()));
+        }
+        for value in [
+            string("soon"),
+            string("0"),
+            string("0.5s"),
+            string("36501d"),
+            number(i64::MAX),
+        ] {
+            let error = validate(block("ban_duration", vec![value.clone()], None)).unwrap_err();
+            assert!(error.contains("`ban_duration`"), "{error}");
+            let window = block("window", vec![value], None);
+            let error = validate(block("error_rate_threshold", vec![], Some(window))).unwrap_err();
+            assert!(error.contains("`window`"), "{error}");
+        }
     }
 }

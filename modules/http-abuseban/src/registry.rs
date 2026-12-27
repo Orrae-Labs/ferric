@@ -84,6 +84,9 @@ pub(crate) struct AbuseRegistryConfig {
 }
 
 impl AbuseRegistryConfig {
+    /// Longest accepted `ban_duration` and `window`: 100 years. The end of a
+    /// much longer ban would overflow [`Instant`].
+    pub(crate) const MAX_DURATION_SECS: u64 = 100 * 365 * 24 * 60 * 60;
     pub(crate) const DEFAULT_BAN_DURATION: Duration = Duration::from_mins(15);
 
     pub(crate) fn default_thresholds() -> Vec<EventThreshold> {
@@ -382,7 +385,11 @@ impl AbuseRegistry {
             return EventResult::Recorded;
         }
 
-        let ban_duration = Duration::from_secs(config.ban_duration_secs);
+        let ban_duration = Duration::from_secs(
+            config
+                .ban_duration_secs
+                .min(AbuseRegistryConfig::MAX_DURATION_SECS),
+        );
         let ban_entry = BanEntry {
             reason: event.reason.clone(),
             expires_at: Instant::now() + ban_duration,
@@ -1355,6 +1362,15 @@ mod tests {
         assert_eq!(registry.check_ban(test_ip(), &config), BanCheck::Clean);
         assert!(!is_banned(&registry, test_ip(), &config));
         assert_eq!(registry.active_ban_count(), 0);
+    }
+
+    #[test]
+    fn a_huge_ban_duration_bans_without_a_panic() {
+        let config = AbuseRegistryConfig {
+            ban_duration_secs: u64::MAX,
+            ..make_test_config()
+        };
+        ban_test_ip(&AbuseRegistry::new(), &config);
     }
 
     #[test]
