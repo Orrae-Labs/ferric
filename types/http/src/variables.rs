@@ -67,9 +67,21 @@ pub fn canonicalize_ip(ip: std::net::IpAddr) -> String {
     }
 }
 
-#[inline]
-fn maybe_decode_uri(uri: &str) -> String {
-    urlencoding::decode(uri).map_or_else(|_| uri.to_owned(), std::borrow::Cow::into_owned)
+/// The decoded path that conditions compare with.
+///
+/// Decoding `%2F` can put two slashes next to each other, as in `/%2Fadmin`.
+/// Routing and files treat them as one, so a condition has to see one as well.
+/// Bytes that are not UTF-8 become U+FFFD instead of leaving the whole path
+/// encoded.
+fn decode_path(path: &str) -> String {
+    let bytes = urlencoding::decode_binary(path.as_bytes());
+    let mut decoded = String::with_capacity(bytes.len());
+    for character in String::from_utf8_lossy(&bytes).chars() {
+        if character != '/' || !decoded.ends_with('/') {
+            decoded.push(character);
+        }
+    }
+    decoded
 }
 
 /// Resolves `mtls.cn`: the common name of the client certificate, or an
@@ -208,7 +220,7 @@ pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
             .as_ref()
             .map(http::Uri::path)
             .or_else(|| ctx.req.as_ref().map(|r| r.uri().path()))
-            .map(maybe_decode_uri),
+            .map(decode_path),
         var::REQUEST_URI_QUERY => ctx
             .original_uri
             .as_ref()

@@ -395,3 +395,37 @@ async fn encoded_characters_do_not_bypass_a_location() {
         }
     }
 }
+
+// Requirement: an `if` block that guards a path applies to every spelling that
+// reaches the file.
+#[tokio::test(flavor = "current_thread")]
+async fn encoded_characters_do_not_bypass_a_path_condition() {
+    let (_dir, root) = web_root(&["admin/s.txt"]);
+    let server = TestServer::new(&format!(
+        r#"
+match admin {{
+    request.uri.path ~ "^/admin(/|$)"
+}}
+
+*:80 {{
+    root {root}
+    if admin {{
+        test_status 401
+    }}
+}}
+"#
+    ));
+
+    for path in [
+        "/admin/s.txt",
+        "/%61dmin/s.txt",
+        "/%2Fadmin/s.txt",
+        "/%2F%2fadmin/s.txt",
+        "/admin%2Fs.txt",
+        // The path is not UTF-8, so it names no file, but a backend may use it.
+        "/%61dmin/%FF",
+    ] {
+        let (status, _) = server.get(path).await;
+        assert_eq!(status, 401, "{path}");
+    }
+}
