@@ -13,7 +13,7 @@ use crate::types::health::{
     ExpectedStatusCodes, HealthCheckMethod, HealthCheckState, HealthCheckStateMap,
     UpstreamHealthCheckConfig,
 };
-use crate::types::upstream::{MtlsCredentials, ResolvedUpstream, Upstream};
+use crate::types::upstream::{CaBundle, MtlsCredentials, ResolvedUpstream, Upstream};
 
 use hyper_rustls::HttpsConnectorBuilder;
 
@@ -105,7 +105,7 @@ async fn probe_upstream(
     upstream: &Arc<ResolvedUpstream>,
     config: &UpstreamHealthCheckConfig,
     mtls: Option<Arc<MtlsCredentials>>,
-    ca_bundle: Option<CaBundle>,
+    ca_bundle: Option<Arc<CaBundle>>,
 ) -> ProbeResult {
     let start = SystemTime::now();
     let method = config.method.as_str();
@@ -152,9 +152,6 @@ async fn probe_upstream(
     }
 }
 
-/// Trusted CA certificates for upstream TLS verification.
-type CaBundle = Arc<Vec<rustls::pki_types::CertificateDer<'static>>>;
-
 /// Settings for the HTTP client one probe uses.
 struct ProbeClientOptions {
     /// Disable TLS certificate verification.
@@ -164,7 +161,7 @@ struct ProbeClientOptions {
     /// Address the connection is pinned to, if any.
     pinned: Option<std::net::SocketAddr>,
     /// Custom CA bundle replacing the default roots.
-    ca_bundle: Option<CaBundle>,
+    ca_bundle: Option<Arc<CaBundle>>,
 }
 
 /// Execute an HTTP probe request using hyper-util + hyper-rustls.
@@ -546,7 +543,7 @@ pub(crate) fn spawn_health_check_task(
     runtime_handle: &tokio::runtime::Handle,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
     metrics_resolved_ip: bool,
-    ca_bundle: Option<CaBundle>,
+    ca_bundle: Option<Arc<CaBundle>>,
 ) -> tokio::task::JoinHandle<()> {
     runtime_handle.spawn(async move {
         let probe_configs = collect_probe_configs(&upstreams);
@@ -745,7 +742,7 @@ async fn resolve_probe_upstreams(
 struct ProbeRun {
     state_map: HealthCheckStateMap,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
-    ca_bundle: Option<CaBundle>,
+    ca_bundle: Option<Arc<CaBundle>>,
     metrics_resolved_ip: bool,
 }
 

@@ -99,7 +99,7 @@ pub(crate) struct ProxyConfig {
     pub concurrent_conns: Option<usize>,
     pub affinity: Option<crate::types::affinity::AffinityConfig>,
     pub metrics_resolved_ip: bool,
-    pub ca_bundle: Option<std::sync::Arc<Vec<rustls::pki_types::CertificateDer<'static>>>>,
+    pub ca_bundle: Option<std::sync::Arc<crate::types::upstream::CaBundle>>,
 }
 
 impl Default for ProxyConfig {

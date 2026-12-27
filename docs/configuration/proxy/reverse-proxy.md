@@ -512,10 +512,12 @@ example.com {
 | Directive         | Arguments         | Description                                                              | Default                           |
 | ----------------- | ----------------- | ------------------------------------------------------------------------ | --------------------------------- |
 | `no_verification` | `[bool: boolean]` | Disable TLS certificate checks for HTTPS upstreams.                      | `false`                           |
-| `ca`              | `<path: string>`  | CA bundle path for TLS certificate verification of upstream connections. | none (system or Mozilla CA roots) |
+| `ca`              | `<path: string>`  | CA bundle path for TLS certificate verification of upstream connections. | none (system and Mozilla CA roots) |
 
 > [!warning]
 > Use `no_verification true` only in testing or trusted internal networks. For trusted internal networks, prefer `ca` with a CA bundle path.
+
+`ca` replaces the default roots. With it, Ferron trusts only the certificate authorities in the bundle, so a certificate from a public CA is no longer accepted. The bundle also applies to active health checks. Ferron checks the hostname or the IP address in the upstream URL against the names in the certificate. A bundle that Ferron cannot read, or that has no valid certificate, is a configuration error: startup fails, and a reload keeps the old configuration.
 
 HTTPS upstreams must support TLS 1.3 with ML-KEM key exchange, for example `x25519mlkem768`. Ferron offers only post-quantum key exchange groups, so a backend without them fails the handshake and the request gets a `502 Bad Gateway`. See [Post-quantum key exchange](/docs/configuration/security/tls#post-quantum-key-exchange).
 

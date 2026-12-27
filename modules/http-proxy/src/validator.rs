@@ -12,7 +12,9 @@ use ferron_core::config::{
 };
 use http::header::HeaderName;
 
-use crate::config::tls_files::{CredentialEntries, TlsFileError, read_credentials};
+use crate::config::tls_files::{
+    CredentialEntries, TlsFileError, fixed_ca_path, read_ca_bundle, read_credentials,
+};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -150,6 +152,8 @@ fn validate_proxy_block(
             first_entry_span(block, "no_verification"),
         );
     }
+    ferron_core::validate_nested!(block, used(sub), ca, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+    validate_ca_bundle(block, ctx)?;
     ferron_core::validate_nested!(block, used(sub), proxy_header, optional args(1) => [ServerConfigurationValue::String(_, _)]);
     if block.directives.contains_key("request_header") {
         sub.insert("request_header".to_string());
@@ -372,6 +376,19 @@ fn validate_client_certificate(
     }
 }
 
+/// Checks that the CA bundle of a `proxy` block can be used.
+fn validate_ca_bundle(
+    block: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+) -> Result<(), ConfigurationValidationError> {
+    let bundle =
+        fixed_ca_path(block).and_then(|path| path.as_deref().map(read_ca_bundle).transpose());
+    match bundle {
+        Ok(_) => Ok(()),
+        Err(problem) => report_tls_file_problem(&problem, first_entry_span(block, "ca"), ctx),
+    }
+}
+
 /// Refuses a TLS file with unusable contents.
 ///
 /// The file may be absent or unreadable where the configuration is only
@@ -390,6 +407,7 @@ fn report_tls_file_problem(
         TlsFileError::Unpaired { .. }
         | TlsFileError::NotAPath { .. }
         | TlsFileError::Pem { .. }
+        | TlsFileError::NoUsableCa { .. }
         | TlsFileError::Credential { .. } => {
             Err(ConfigurationValidationError::from(problem.to_string()).with_span(span))
         }
@@ -761,16 +779,15 @@ mod tests {
             directives: Arc::new(directives),
             ..ServerConfigurationBlock::default()
         };
-        let children = directives
+        let (ca, credential): (Vec<_>, Vec<_>) = directives
             .iter()
             .map(|(name, value)| ((*name).to_owned(), vec![entry(value, None)]))
-            .collect();
+            .partition(|(name, _)| name == "ca");
+        let upstream = entry(url, Some(block(credential.into_iter().collect())));
         block(
-            std::iter::once((
-                "upstream".to_owned(),
-                vec![entry(url, Some(block(children)))],
-            ))
-            .collect(),
+            ca.into_iter()
+                .chain(std::iter::once(("upstream".to_owned(), vec![upstream])))
+                .collect(),
         )
     }
 
@@ -781,6 +798,7 @@ mod tests {
         std::fs::write(&empty, "").unwrap();
         let empty = empty.to_str().unwrap();
         for (url, directives, reason) in [
+            ("https://b", vec![("ca", empty)], empty),
             ("https://b", vec![("cert", empty)], "`cert` needs `key`"),
             ("https://b", vec![("key", empty)], "`key` needs `cert`"),
             ("https://b", vec![("cert", empty), ("key", empty)], empty),

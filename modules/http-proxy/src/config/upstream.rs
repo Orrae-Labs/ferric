@@ -8,9 +8,8 @@ use ferron_core::config::ServerConfigurationDirectiveEntry;
 use super::resilience::parse_active_health_check;
 use super::types::ProxyConfig;
 use super::{
-    DEFAULT_CONNECTION_TIMEOUT_MS, DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS, TLS_FILE_CACHE, first_arg,
-    first_duration, first_flag, first_number, first_str, first_string,
-    tls_files::client_credentials,
+    DEFAULT_CONNECTION_TIMEOUT_MS, DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS, first_arg, first_duration,
+    first_flag, first_number, first_str, first_string, tls_files::client_credentials,
 };
 use crate::types::health::UpstreamHealthCheckConfig;
 use crate::types::upstream::SrvUpstream;
@@ -218,17 +217,4 @@ pub(super) fn parse_srv_entry(
     }));
 
     Ok(())
-}
-
-#[inline]
-pub(super) fn read_tls_data(path: &str) -> Result<std::sync::Arc<Vec<u8>>, std::io::Error> {
-    if let Some(cached) = TLS_FILE_CACHE.get(path) {
-        return Ok(cached.clone());
-    }
-
-    Ok(TLS_FILE_CACHE
-        .entry(path.to_string())
-        .or_try_insert_with(|| std::fs::read(path).map(std::sync::Arc::new))?
-        .downgrade()
-        .clone())
 }

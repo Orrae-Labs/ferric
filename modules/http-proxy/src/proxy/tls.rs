@@ -5,7 +5,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 
-use crate::types::upstream::MtlsCredentials;
+use crate::types::upstream::{CaBundle, MtlsCredentials};
 
 /// Cached client configs keyed by `(http2, http2_only, no_verification)`.
 type TlsClientConfigMap = HashMap<(bool, bool, bool), Arc<ClientConfig>>;
@@ -24,7 +24,7 @@ fn build_tls_config(
     http2_only: bool,
     no_verification: bool,
     mtls_credentials: Option<Arc<MtlsCredentials>>,
-    ca_bundle: Option<Arc<Vec<CertificateDer<'static>>>>,
+    ca_bundle: Option<Arc<CaBundle>>,
 ) -> ClientConfig {
     let builder = ferron_tls::builder::client_config_builder()
         .expect("failed to initialize Rustls client builder");
@@ -33,12 +33,7 @@ fn build_tls_config(
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
     } else if let Some(bundle) = ca_bundle {
-        let mut root_store = rustls::RootCertStore::empty();
-        for cert in &*bundle {
-            // An unparsable CA certificate is skipped; the rest of the bundle still applies.
-            let _skipped_if_invalid = root_store.add(cert.to_owned());
-        }
-        builder.with_root_certificates(root_store)
+        builder.with_root_certificates(bundle.roots())
     } else {
         let mut root_store = rustls::RootCertStore::empty();
 
@@ -85,7 +80,7 @@ pub(crate) fn cached_tls_config(
     http2_only: bool,
     no_verification: bool,
     mtls_credentials: Option<Arc<MtlsCredentials>>,
-    ca_bundle: Option<Arc<Vec<CertificateDer<'static>>>>,
+    ca_bundle: Option<Arc<CaBundle>>,
 ) -> Arc<ClientConfig> {
     let tls_client_config_cache =
         (mtls_credentials.is_none() && ca_bundle.is_none()).then(|| TLS_CLIENT_CONFIG_CACHE.load());

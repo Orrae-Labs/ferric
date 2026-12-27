@@ -11,14 +11,11 @@ mod types;
 mod upstream;
 
 use std::error::Error;
-use std::sync::LazyLock;
 use std::time::Duration;
 
-use dashmap::DashMap;
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use rustls::pki_types::pem::PemObject;
 
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -49,13 +46,6 @@ use crate::types::upstream::ProxyHeader;
 const DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS: u64 = 60_000;
 /// Default connection timeout in milliseconds.
 const DEFAULT_CONNECTION_TIMEOUT_MS: u64 = 2_000;
-/// mTLS file cache
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) static TLS_FILE_CACHE: LazyLock<DashMap<String, std::sync::Arc<Vec<u8>>>> =
-    LazyLock::new(DashMap::new);
 
 /// The first argument of the first entry of a directive.
 fn first_arg(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&ServerConfigurationValue> {
@@ -112,19 +102,6 @@ fn non_negative_usize(number: i64) -> Option<usize> {
     } else {
         Some(usize::try_from(number).unwrap_or(usize::MAX))
     }
-}
-
-/// Loads a PEM certificate chain from `path`. `what` names the file in the error.
-fn load_certificates(
-    path: &str,
-    what: &str,
-) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, Box<dyn Error + Send + Sync>> {
-    let pem = self::upstream::read_tls_data(path)
-        .map_err(|e| format!("Can't read {what} for reverse proxy: {e}"))?;
-    let certificates = rustls::pki_types::CertificateDer::pem_slice_iter(&pem)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Can't read {what} for reverse proxy: {e}"))?;
-    Ok(certificates)
 }
 
 /// Parse proxy configuration from a server configuration block.
@@ -362,12 +339,7 @@ fn parse_proxy_block(
                     cfg.retry_budget = Some(retry_budget);
                 }
             }
-            "ca" => {
-                if let Some(path) = first_string(entries, ctx) {
-                    cfg.ca_bundle =
-                        Some(std::sync::Arc::new(load_certificates(&path, "CA bundle")?));
-                }
-            }
+            "ca" => cfg.ca_bundle = tls_files::ca_bundle(block, ctx)?,
             "proxy_header" => {
                 if let Some(version) = first_str(entries) {
                     cfg.proxy_header = match version {

@@ -16,7 +16,7 @@ use parking_lot::RwLock;
 use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
-use crate::types::upstream::MtlsCredentials;
+use crate::types::upstream::{CaBundle, MtlsCredentials};
 
 /// The files in use, replaced as a whole on each configuration load.
 static TLS_FILES: LazyLock<RwLock<TlsFiles>> = LazyLock::new(RwLock::default);
@@ -43,6 +43,8 @@ pub(crate) enum TlsFileError {
         path: String,
         source: pem::Error,
     },
+    /// None of the certificates in a CA bundle can be parsed.
+    NoUsableCa { path: String },
     /// The certificate or the key is not supported, or they do not belong
     /// together.
     Credential {
@@ -72,6 +74,10 @@ impl fmt::Display for TlsFileError {
                 path,
                 source,
             } => write!(f, "Cannot use the `{directive}` file `{path}`: {source}"),
+            Self::NoUsableCa { path } => write!(
+                f,
+                "Cannot use the `ca` file `{path}`: it has no valid certificate"
+            ),
             Self::Credential { cert, key, source } => write!(
                 f,
                 "Cannot use the client certificate `{cert}` with the key `{key}`: {source}"
@@ -83,7 +89,7 @@ impl fmt::Display for TlsFileError {
 impl std::error::Error for TlsFileError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Unpaired { .. } | Self::NotAPath { .. } => None,
+            Self::Unpaired { .. } | Self::NotAPath { .. } | Self::NoUsableCa { .. } => None,
             Self::Read { source, .. } => Some(source),
             Self::Pem { source, .. } => Some(source),
             Self::Credential { source, .. } => Some(source),
@@ -96,6 +102,8 @@ impl std::error::Error for TlsFileError {
 pub(crate) struct TlsFiles {
     /// Client credentials by the paths of `cert` and `key`.
     credentials: HashMap<String, HashMap<String, Arc<MtlsCredentials>>>,
+    /// Bundles of trusted certificate authorities by the path of `ca`.
+    ca_bundles: HashMap<String, Arc<CaBundle>>,
 }
 
 impl TlsFiles {
@@ -128,6 +136,10 @@ impl TlsFiles {
     }
 
     fn load_proxy(&mut self, proxy: &ServerConfigurationBlock) -> Result<(), TlsFileError> {
+        if let Some(path) = fixed_ca_path(proxy)? {
+            let bundle = Arc::new(read_ca_bundle(&path)?);
+            self.ca_bundles.insert(path, bundle);
+        }
         for upstream in ["upstream", "srv"]
             .into_iter()
             .filter_map(|name| proxy.directives.get(name))
@@ -169,13 +181,7 @@ impl<'config> CredentialEntries<'config> {
     pub(crate) fn of(
         block: &'config ServerConfigurationBlock,
     ) -> Result<Option<Self>, TlsFileError> {
-        let entry = |name| {
-            block
-                .directives
-                .get(name)
-                .and_then(|entries| entries.first())
-        };
-        let entries = match (entry("cert"), entry("key")) {
+        let entries = match (first_entry(block, "cert"), first_entry(block, "key")) {
             (None, None) => return Ok(None),
             (Some(cert), Some(key)) => Self { cert, key },
             (Some(_), None) => {
@@ -236,6 +242,65 @@ pub(super) fn client_credentials(
     Ok(Some(credentials))
 }
 
+/// The path of the `ca` directive of a `proxy` block, unless it depends on
+/// the request.
+///
+/// # Errors
+///
+/// When the value is not a path.
+pub(crate) fn fixed_ca_path(
+    proxy: &ServerConfigurationBlock,
+) -> Result<Option<String>, TlsFileError> {
+    let Some(entry) = first_entry(proxy, "ca") else {
+        return Ok(None);
+    };
+    path(entry, "ca", &HashMap::new())?;
+    Ok(fixed_path(entry, "ca"))
+}
+
+/// The CA bundle that a `proxy` block configures, if any.
+///
+/// # Errors
+///
+/// When a configured bundle cannot be used. There is no fallback to the
+/// public certificate authorities.
+pub(super) fn ca_bundle(
+    proxy: &ServerConfigurationBlock,
+    variables: &impl Variables,
+) -> Result<Option<Arc<CaBundle>>, TlsFileError> {
+    let Some(entry) = first_entry(proxy, "ca") else {
+        return Ok(None);
+    };
+    let path = path(entry, "ca", variables)?;
+    if let Some(bundle) = TLS_FILES.read().ca_bundles.get(&path) {
+        return Ok(Some(Arc::clone(bundle)));
+    }
+    let bundle = Arc::new(read_ca_bundle(&path)?);
+    TLS_FILES
+        .write()
+        .ca_bundles
+        .insert(path, Arc::clone(&bundle));
+    Ok(Some(bundle))
+}
+
+/// Reads a CA bundle.
+///
+/// # Errors
+///
+/// When the file cannot be read or parsed, or has no usable certificate.
+pub(crate) fn read_ca_bundle(path: &str) -> Result<CaBundle, TlsFileError> {
+    let (bundle, left_out) =
+        CaBundle::new(read_certificates("ca", path)?).ok_or_else(|| TlsFileError::NoUsableCa {
+            path: path.to_owned(),
+        })?;
+    if left_out > 0 {
+        ferron_core::log_warn!(
+            "Ferron does not trust {left_out} certificates of the `ca` file `{path}`, because it cannot parse them"
+        );
+    }
+    Ok(bundle)
+}
+
 /// Reads a client certificate chain and its key.
 ///
 /// # Errors
@@ -281,6 +346,16 @@ fn read_file(directive: &'static str, path: &str) -> Result<Vec<u8>, TlsFileErro
         path: path.to_owned(),
         source,
     })
+}
+
+fn first_entry<'config>(
+    block: &'config ServerConfigurationBlock,
+    directive: &str,
+) -> Option<&'config ServerConfigurationDirectiveEntry> {
+    block
+        .directives
+        .get(directive)
+        .and_then(|entries| entries.first())
 }
 
 fn path(
@@ -414,6 +489,44 @@ mod tests {
                 .filter_map(|(name, value)| Some((name, entry(vec![value?], None))))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_ca_bundle_that_cannot_be_used_is_refused() {
+        let files = Files::new();
+        let (cert, key) = files.identity("ca");
+        let invalid = files.write(
+            "invalid.pem",
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        );
+        let load = |value: ServerConfigurationValue| {
+            let proxy = block(vec![("ca", entry(vec![value], None))]);
+            let on_request = ca_bundle(&proxy, &HashMap::new());
+            let config = ServerConfiguration {
+                global_config: Arc::new(block(vec![("proxy", entry(Vec::new(), Some(proxy)))])),
+                ..ServerConfiguration::default()
+            };
+            assert_eq!(TlsFiles::load(&config).is_ok(), on_request.is_ok());
+            on_request.map(|bundle| bundle.unwrap().roots().len())
+        };
+
+        for (value, reason) in [
+            (ServerConfigurationValue::Number(1, None), "Invalid `ca`"),
+            (text(&files.write("empty.pem", "")), "Cannot use the `ca`"),
+            (text(&key), "Cannot use the `ca`"),
+            (text(&invalid), "no valid certificate"),
+            (text(&files.path("missing.pem")), "Cannot read the `ca`"),
+        ] {
+            let refusal = load(value).unwrap_err().to_string();
+            assert!(refusal.contains(reason), "{refusal:?} for {reason:?}");
+        }
+        assert_eq!(load(text(&cert)).unwrap(), 1);
+
+        // One certificate that cannot be parsed does not disable the others.
+        let mixed = ["ca.crt", "invalid.pem"]
+            .map(|name| std::fs::read_to_string(files.path(name)).unwrap())
+            .concat();
+        assert_eq!(load(text(&files.write("mixed.pem", &mixed))).unwrap(), 1);
     }
 
     /// Refused on load and for a request, for the same reason.

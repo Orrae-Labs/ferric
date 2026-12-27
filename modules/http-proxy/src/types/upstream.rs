@@ -264,6 +264,35 @@ impl std::hash::Hash for MtlsCredentials {
     }
 }
 
+/// The certificate authorities that an upstream certificate must chain to.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CaBundle(Arc<rustls::RootCertStore>);
+
+impl CaBundle {
+    /// Trusts `certificates`, and returns how many of them were left out
+    /// because their encoding is not supported.
+    ///
+    /// Gives `None` when no certificate is left.
+    #[must_use]
+    pub(crate) fn new(
+        certificates: Vec<rustls::pki_types::CertificateDer<'static>>,
+    ) -> Option<(Self, usize)> {
+        let mut roots = rustls::RootCertStore::empty();
+        let (added, left_out) = roots.add_parsable_certificates(certificates);
+        (added > 0).then(|| (Self(Arc::new(roots)), left_out))
+    }
+
+    /// The trust anchors for a TLS client configuration.
+    #[must_use]
+    pub(crate) fn roots(&self) -> Arc<rustls::RootCertStore> {
+        Arc::clone(&self.0)
+    }
+}
+
 macro_rules! deref_upstreaminner {
     ($($t:ty),+) => {
         $(

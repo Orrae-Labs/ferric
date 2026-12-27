@@ -174,7 +174,7 @@ impl ProxyState {
         upstreams: &[Upstream],
         event_sink: ferron_observability::CompositeEventSink,
         metrics_resolved_ip: bool,
-        ca_bundle: Option<&Arc<Vec<rustls::pki_types::CertificateDer<'static>>>>,
+        ca_bundle: Option<&Arc<types::upstream::CaBundle>>,
     ) {
         if self.health_check_tasks.contains_key(config_keys) {
             return;
@@ -301,7 +301,6 @@ impl ModuleLoader for ReverseProxyModuleLoader {
             }
         }
 
-        self::config::TLS_FILE_CACHE.clear();
         tls_files.install();
         self::proxy::clear_tls_client_config_cache();
 
