@@ -27,7 +27,71 @@ pub(super) enum HostLookupKey {
 impl HostLookupKey {
     #[inline]
     const fn is_predicate(&self) -> bool {
-        matches!(self, Self::HostDomainLevelWildcard | Self::Conditional(_))
+        match self {
+            Self::HostDomainLevelWildcard | Self::Conditional(_) => true,
+            Self::IsLoopback
+            | Self::IPv4Octet(_)
+            | Self::IPv6Octet(_)
+            | Self::HostDomainLevel(_)
+            | Self::HostnameEnd
+            | Self::LocationSegment(_) => false,
+        }
+    }
+
+    #[inline]
+    const fn is_domain_level(&self) -> bool {
+        match self {
+            Self::HostDomainLevel(_) => true,
+            Self::IsLoopback
+            | Self::IPv4Octet(_)
+            | Self::IPv6Octet(_)
+            | Self::HostDomainLevelWildcard
+            | Self::HostnameEnd
+            | Self::LocationSegment(_)
+            | Self::Conditional(_) => false,
+        }
+    }
+
+    #[inline]
+    pub(super) const fn is_hostname_part(&self) -> bool {
+        match self {
+            Self::HostDomainLevel(_) | Self::HostDomainLevelWildcard | Self::HostnameEnd => true,
+            Self::IsLoopback
+            | Self::IPv4Octet(_)
+            | Self::IPv6Octet(_)
+            | Self::LocationSegment(_)
+            | Self::Conditional(_) => false,
+        }
+    }
+
+    /// The location segment, or `None` for the empty one that stands for the
+    /// leading slash of a path.
+    #[inline]
+    pub(super) fn named_location_segment(&self) -> Option<&str> {
+        match self {
+            Self::LocationSegment(segment) => (!segment.is_empty()).then_some(segment.as_str()),
+            Self::IsLoopback
+            | Self::IPv4Octet(_)
+            | Self::IPv6Octet(_)
+            | Self::HostDomainLevel(_)
+            | Self::HostDomainLevelWildcard
+            | Self::HostnameEnd
+            | Self::Conditional(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(super) const fn conditional(&self) -> Option<&ConditionalLookupKey> {
+        match self {
+            Self::Conditional(conditional) => Some(conditional),
+            Self::IsLoopback
+            | Self::IPv4Octet(_)
+            | Self::IPv6Octet(_)
+            | Self::HostDomainLevel(_)
+            | Self::HostDomainLevelWildcard
+            | Self::HostnameEnd
+            | Self::LocationSegment(_) => None,
+        }
     }
 }
 
@@ -86,6 +150,14 @@ impl ConditionalMatcher {
     }
 }
 
+/// When a node tries a predicate child, relative to its fixed child. Later
+/// matches are layered over earlier ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PredicateOrder {
+    BeforeFixed,
+    AfterFixed,
+}
+
 #[derive(Debug)]
 pub(super) enum PredicateMatcher {
     HostDomainWildcard,
@@ -110,6 +182,14 @@ impl PredicateMatcher {
     }
 
     #[inline]
+    const fn order(&self) -> PredicateOrder {
+        match self {
+            Self::HostDomainWildcard => PredicateOrder::BeforeFixed,
+            Self::Conditional(_) => PredicateOrder::AfterFixed,
+        }
+    }
+
+    #[inline]
     fn consumed_input_len(
         &self,
         input: &[HostLookupKey],
@@ -118,15 +198,15 @@ impl PredicateMatcher {
     ) -> Option<usize> {
         match self {
             Self::HostDomainWildcard => {
-                if !matches!(input.get(index), Some(HostLookupKey::HostDomainLevel(_))) {
+                if !input.get(index).is_some_and(HostLookupKey::is_domain_level) {
                     return None;
                 }
 
                 let mut consumed = 0;
-                while matches!(
-                    input.get(index + consumed),
-                    Some(HostLookupKey::HostDomainLevel(_))
-                ) {
+                while input
+                    .get(index + consumed)
+                    .is_some_and(HostLookupKey::is_domain_level)
+                {
                     consumed += 1;
                 }
 
@@ -317,32 +397,15 @@ impl<T> HostLookupTree<T> {
             });
         }
 
-        for predicate_child in &node.children_predicate {
-            if !matches!(
-                predicate_child.matcher,
-                PredicateMatcher::HostDomainWildcard
-            ) {
-                continue;
-            }
-
-            let Some(consumed) = predicate_child
-                .matcher
-                .consumed_input_len(input, index, ctx)
-            else {
-                continue;
-            };
-
-            matched_keys.push(predicate_child.key.clone());
-            Self::collect_matches(
-                &predicate_child.node,
-                input,
-                index + consumed,
-                ctx,
-                matched_keys,
-                matches,
-            );
-            matched_keys.pop();
-        }
+        Self::collect_predicate_matches(
+            node,
+            PredicateOrder::BeforeFixed,
+            input,
+            index,
+            ctx,
+            matched_keys,
+            matches,
+        );
 
         if let Some((child_key, child_node)) = Self::find_matching_fixed_child(node, input, index) {
             matched_keys.extend(child_key.0.iter().cloned());
@@ -357,11 +420,32 @@ impl<T> HostLookupTree<T> {
             matched_keys.truncate(matched_keys.len() - child_key.0.len());
         }
 
-        for predicate_child in &node.children_predicate {
-            if !matches!(predicate_child.matcher, PredicateMatcher::Conditional(_)) {
-                continue;
-            }
+        Self::collect_predicate_matches(
+            node,
+            PredicateOrder::AfterFixed,
+            input,
+            index,
+            ctx,
+            matched_keys,
+            matches,
+        );
+    }
 
+    #[inline]
+    fn collect_predicate_matches<'a>(
+        node: &'a HostLookupNode<T>,
+        order: PredicateOrder,
+        input: &[HostLookupKey],
+        index: usize,
+        ctx: &HttpContext,
+        matched_keys: &mut Vec<HostLookupKey>,
+        matches: &mut Vec<HostLookupMatch<'a, T>>,
+    ) {
+        for predicate_child in node
+            .children_predicate
+            .iter()
+            .filter(|child| child.matcher.order() == order)
+        {
             let Some(consumed) = predicate_child
                 .matcher
                 .consumed_input_len(input, index, ctx)

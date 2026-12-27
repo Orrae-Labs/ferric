@@ -9,7 +9,7 @@
 //! keyed the same way as the observability sinks.
 
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
-use ferron_observability::sampler::{TraceSampler, TraceSamplingConfig};
+use ferron_observability::sampler::{TraceSampler, TraceSamplingConfig, TraceSamplingMode};
 
 /// Trace behaviour for one host.
 #[derive(Clone, Debug)]
@@ -57,10 +57,14 @@ impl HttpTraceSettings {
     #[inline]
     #[must_use]
     pub(crate) const fn default_sampled(&self) -> bool {
-        !matches!(
-            self.sampling.mode,
-            ferron_observability::sampler::TraceSamplingMode::AlwaysOff
-        )
+        match self.sampling.mode {
+            TraceSamplingMode::AlwaysOff => false,
+            TraceSamplingMode::AlwaysOn
+            | TraceSamplingMode::ParentBasedAlwaysOn
+            | TraceSamplingMode::TraceIdRatioBased { .. }
+            | TraceSamplingMode::ParentBasedTraceIdRatio { .. }
+            | TraceSamplingMode::AttributeBased { .. } => true,
+        }
     }
 
     /// The probability that `trace_sampling` applies to traces Ferron starts.

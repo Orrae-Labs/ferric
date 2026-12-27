@@ -672,54 +672,29 @@ impl ThreeStageResolver {
     #[inline]
     fn matched_location_segments(keys: &[HostLookupKey]) -> Vec<String> {
         keys.iter()
-            .filter_map(|key| match key {
-                HostLookupKey::LocationSegment(segment) if !segment.is_empty() => {
-                    Some(segment.clone())
-                }
-                HostLookupKey::IsLoopback
-                | HostLookupKey::IPv4Octet(_)
-                | HostLookupKey::IPv6Octet(_)
-                | HostLookupKey::HostDomainLevel(_)
-                | HostLookupKey::HostDomainLevelWildcard
-                | HostLookupKey::HostnameEnd
-                | HostLookupKey::LocationSegment(_)
-                | HostLookupKey::Conditional(_) => None,
-            })
+            .filter_map(HostLookupKey::named_location_segment)
+            .map(str::to_string)
             .collect()
     }
 
     #[inline]
     fn matched_conditionals(keys: &[HostLookupKey]) -> Vec<ServerConfigurationMatcherExpr> {
-        let mut conditionals = Vec::new();
-
-        for key in keys {
-            if let HostLookupKey::Conditional(conditional) = key {
-                conditionals.extend(conditional.exprs.clone());
-            }
-        }
-
-        conditionals
+        keys.iter()
+            .filter_map(HostLookupKey::conditional)
+            .flat_map(|conditional| conditional.exprs.iter().cloned())
+            .collect()
     }
 
     #[inline]
     fn consumed_location_segments(keys: &[HostLookupKey]) -> usize {
         keys.iter()
-            .filter(
-                |key| matches!(key, HostLookupKey::LocationSegment(segment) if !segment.is_empty()),
-            )
+            .filter_map(HostLookupKey::named_location_segment)
             .count()
     }
 
     #[inline]
     fn has_hostname_keys(keys: &[HostLookupKey]) -> bool {
-        keys.iter().any(|key| {
-            matches!(
-                key,
-                HostLookupKey::HostDomainLevel(_)
-                    | HostLookupKey::HostDomainLevelWildcard
-                    | HostLookupKey::HostnameEnd
-            )
-        })
+        keys.iter().any(HostLookupKey::is_hostname_part)
     }
 }
 
