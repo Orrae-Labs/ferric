@@ -21,6 +21,9 @@ pub(crate) enum ProxyError {
     RequestConstructError(String),
     SendRequestError(String),
     Timeout(String),
+    /// Other requests used every connection that the limits allow, for this
+    /// long.
+    NoFreeConnection(std::time::Duration),
     Other(String),
 }
 
@@ -63,6 +66,10 @@ impl fmt::Display for ProxyError {
             Self::RequestConstructError(s) => write!(f, "Request construct failed: {s}"),
             Self::SendRequestError(s) => write!(f, "Send request failed: {s}"),
             Self::Timeout(s) => write!(f, "Timeout: {s}"),
+            Self::NoFreeConnection(waited) => write!(
+                f,
+                "no free connection within {waited:?}, as other requests use all that `limit` or `proxy_concurrent_conns` allows"
+            ),
             Self::Other(s) => write!(f, "{s}"),
         }
     }
@@ -83,6 +90,7 @@ impl StdError for ProxyError {
             | Self::RequestConstructError(_)
             | Self::SendRequestError(_)
             | Self::Timeout(_)
+            | Self::NoFreeConnection(_)
             | Self::Other(_) => None,
         }
     }
@@ -160,6 +168,7 @@ impl ProxyError {
             Self::RequestConstructError(_) => "request_construct_error",
             Self::SendRequestError(_) => "send_request_error",
             Self::Timeout(_) => "timeout",
+            Self::NoFreeConnection(_) => "no_free_connection",
             Self::Other(_) => "other",
         }
     }
@@ -180,6 +189,7 @@ impl ProxyError {
             Self::RequestConstructError(_) => "Reverse proxy: request construction failed",
             Self::SendRequestError(_) => "Reverse proxy: sending request failed",
             Self::Timeout(_) => "Reverse proxy: timeout",
+            Self::NoFreeConnection(_) => "Reverse proxy: no free connection",
             Self::Other(_) => "Reverse proxy: other error",
         }
     }
@@ -192,7 +202,9 @@ impl ProxyError {
     #[must_use]
     pub(crate) fn http_status_hint(&self) -> Option<StatusCode> {
         match self {
-            Self::ConnectFailedUnavailable(_) => Some(StatusCode::SERVICE_UNAVAILABLE),
+            Self::ConnectFailedUnavailable(_) | Self::NoFreeConnection(_) => {
+                Some(StatusCode::SERVICE_UNAVAILABLE)
+            }
             Self::Timeout(_) => Some(StatusCode::GATEWAY_TIMEOUT),
             Self::Io(io_err) => Some(match io_err.kind() {
                 std::io::ErrorKind::ConnectionRefused

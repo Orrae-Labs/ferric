@@ -338,11 +338,14 @@ fn handle_attempt_failure(
     // same-upstream retry will be attempted; it is forgiven if
     // the retry succeeds. Subsequent failures are recorded.
     let reused_this_attempt = metrics.connection_reused && !reused_before;
-    let can_retry_same =
-        *same_upstream_attempt < config.max_retries_per_upstream && ctx.req.is_some();
+    // The backend was not asked, and has just been waited for.
+    let is_pool_full = matches!(e, ProxyError::NoFreeConnection(_));
+    let can_retry_same = !is_pool_full
+        && *same_upstream_attempt < config.max_retries_per_upstream
+        && ctx.req.is_some();
     let is_stale_reuse =
         reused_this_attempt && can_retry_same && matches!(e, ProxyError::SendRequestError(_));
-    if !is_stale_reuse {
+    if !is_stale_reuse && !is_pool_full {
         let changed = record_backend_transport_failure(
             Some(&scope.shared.circuit_breaker_state),
             Some(&scope.shared.flapping_state),
@@ -477,6 +480,7 @@ async fn proxy_to_backend(
     // before falling back to another backend via retry_connection.
     let mut same_upstream_attempt: u32 = 0;
     loop {
+        let mut is_backend_asked = true;
         let tracker_for_attempt = selected.tracker.clone();
         let reused_before = metrics.connection_reused;
         let outcome =
@@ -490,6 +494,7 @@ async fn proxy_to_backend(
                     resp,
                 )),
                 Err(e) => {
+                    is_backend_asked = !matches!(e, ProxyError::NoFreeConnection(_));
                     let Some(outcome) = handle_attempt_failure(
                         scope,
                         ctx,
@@ -507,7 +512,10 @@ async fn proxy_to_backend(
                 }
             };
         if let BackendOutcome::Respond(_) = outcome {
-            circuit_timeout_guard.cancel();
+            // Without a result, a half-open circuit still needs its trial.
+            if is_backend_asked {
+                circuit_timeout_guard.cancel();
+            }
             metrics.circuit_breaker_metrics = backend_set.get_circuit_metrics();
         }
         return Ok(outcome);

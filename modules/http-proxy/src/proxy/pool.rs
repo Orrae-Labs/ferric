@@ -67,13 +67,29 @@ impl PoolTarget<'_> {
 }
 
 /// Pulls a pool item for the target, recording pool wait metrics.
+///
+/// # Errors
+///
+/// Returns [`ProxyError::NoFreeConnection`] when the limits leave no connection
+/// for as long as connecting to the backend may take.
 #[expect(
     clippy::future_not_send,
     reason = "the pools belong to one thread, and so do the requests that use them"
 )]
-async fn pull_item(target: &PoolTarget<'_>, metrics: &mut ProxyMetrics) -> PooledConnection {
+async fn pull_item(
+    target: &PoolTarget<'_>,
+    metrics: &mut ProxyMetrics,
+) -> Result<PooledConnection, ProxyError> {
     let mut pull_start = None;
-    let item_fut = target.cm.pull(target.key(), target.local_limit);
+    let item_fut = async {
+        let pull = target.cm.pull(target.key(), target.local_limit);
+        let Some(limit) = target.upstream.connection_timeout else {
+            return Ok(pull.await);
+        };
+        zincio::time::timeout(limit, pull)
+            .await
+            .map_err(|_| ProxyError::NoFreeConnection(limit))
+    };
     let pull_start_set_fut = async {
         if pull_start.is_none() {
             pull_start = Some(std::time::Instant::now());
@@ -106,7 +122,8 @@ async fn pull_item(target: &PoolTarget<'_>, metrics: &mut ProxyMetrics) -> Poole
 ///
 /// # Errors
 ///
-/// Returns an error when a new connection cannot be established (connect,
+/// Returns an error when no connection becomes free in time, when a new
+/// connection cannot be established (connect,
 /// PROXY header, TLS or HTTP handshake failure, or connection timeout), or
 /// when sending the request or handling an upgrade fails.
 #[inline]
@@ -120,7 +137,7 @@ pub(super) async fn try_send_with_pool(
     tracked_connection: Option<Arc<()>>,
     metrics: &mut ProxyMetrics,
 ) -> Result<ferron_http::HttpResponse, ProxyError> {
-    let mut item = pull_item(target, metrics).await;
+    let mut item = pull_item(target, metrics).await?;
 
     let (is_ready, should_keep) = item.inner_mut().as_mut().map_or((false, false), |wrapper| {
         wrapper.check_ready(Some(target.idle_timeout))

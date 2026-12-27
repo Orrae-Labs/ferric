@@ -157,6 +157,7 @@
 - **More spellings of a controlled header are dropped**: a client could still send `X.User` or `X~User` next to an `X-User` that `request_header` sets, and some backends read those as the verified header. Ferron now drops client headers that differ from it only in characters other than letters and digits.
 - **`request_header -X_User` keeps `X-User`**: a removal of the underscore spelling, a common defence against forged headers, also removed the header with hyphens, so a backend behind two proxies lost the verified identity. This affected only unreleased versions.
 - **Idle connections no longer block requests**: when the connection pool was full of idle connections to other backends, or of idle connections for other clients with `proxy_header`, a request waited for its own connection until its `timeout` ended. Ferron now closes an idle connection to make room: a closed or expired one first, else the least recently used one. Requests that wait for a connection are now also served in order by the thread that they run on, so that a freed connection can't go unnoticed.
+- **A request waits only briefly for a free connection**: when other requests used every connection that `limit` or `proxy_concurrent_conns` allows, a request waited until its `timeout` ended, by default for minutes. It now waits for at most the `connection_timeout` of the upstream (2 seconds by default), then goes to another backend or gets a `503 Service Unavailable`. If you use `limit` to queue requests for a slow backend, raise `connection_timeout`.
 
 #### Forward proxy
 

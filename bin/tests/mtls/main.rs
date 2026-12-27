@@ -17,6 +17,8 @@ use std::io::{BufRead as _, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use rcgen::{
     PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PKCS_ED25519, PKCS_ML_DSA_65, PKCS_RSA_SHA256,
@@ -512,6 +514,60 @@ fn idle_connections_make_room_for_other_upstreams() {
             assert_ok(&get(port, host, &[]), &format!("host: {host}"));
         }
     }
+}
+
+/// Starts a cleartext backend that answers each request after `finish` got a
+/// message.
+fn slow_backend() -> (u16, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (arrive, arrived) = mpsc::channel();
+    let (finish, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            stream.peek(&mut [0]).unwrap();
+            arrive.send(()).unwrap();
+            finished.recv().unwrap();
+            answer_with_heads(stream).unwrap();
+        }
+    });
+    (port, arrived, finish)
+}
+
+#[test]
+fn a_request_waits_only_briefly_for_a_connection() {
+    let lab = Lab::new();
+    let port = free_port();
+    let (busy, arrived, finish) = slow_backend();
+    let busy = format!(
+        "upstream \"http://127.0.0.1:{busy}\" {{\nlimit 1\nconnection_timeout \"0.3s\"\n}}\n\
+         circuit_breaker {{\nmax_fails 1\n}}"
+    );
+    let spare = format!(
+        "{busy}\nupstream \"http://127.0.0.1:{}\" {{\npriority 1\n}}",
+        cleartext_backend()
+    );
+    let config = hosts_config(
+        port,
+        "first",
+        &[("busy.example", busy), ("spare.example", spare)],
+    );
+    let edge = Ferron::start(lab.path(), "edge", port, &config);
+
+    let first = std::thread::spawn(move || get(port, "busy.example", &[]));
+    arrived.recv().unwrap();
+    let start = Instant::now();
+    assert_eq!(get(port, "busy.example", &[]).status, 503);
+    assert!(start.elapsed() >= Duration::from_millis(300));
+    assert!(edge.log().contains("no free connection"), "{}", edge.log());
+    // Another backend takes over.
+    assert_ok(&get(port, "spare.example", &[]), "host: spare.example");
+
+    // A full pool is no failure of the backend.
+    finish.send(()).unwrap();
+    assert_ok(&first.join().unwrap(), "host: busy.example");
+    assert_ok(&get(port, "busy.example", &[]), "host: busy.example");
 }
 
 #[test]
