@@ -369,64 +369,32 @@ impl CacheStore {
         let now = Instant::now();
         let has_authorization = headers.contains_key(header::AUTHORIZATION);
         let mut first_stale: Option<(LookupEntry, String, LookupHit)> = None;
-        for key in &candidate_keys {
-            if let Some(entry) = self.entries.get(key) {
-                // RFC 9111 section 3.5: a shared cache must not use a stored
-                // response for a request with `Authorization` unless the
-                // response allows it. Such a request goes to the origin.
-                if has_authorization
-                    && entry.scope == CacheScope::Public
-                    && !entry.answers_authorized
-                {
-                    continue;
-                }
-                let age = now.saturating_duration_since(entry.created_at);
-                if age <= entry.ttl {
-                    return LookupOutcome {
-                        entry: Some((
-                            LookupEntry {
-                                scope: entry.scope,
-                                status: entry.status,
-                                headers: Arc::clone(&entry.headers),
-                                body: entry.body.clone(),
-                                lsc_cookies: Arc::clone(&entry.lsc_cookies),
-                                age,
-                                etag: entry.etag.clone(),
-                                last_modified: entry.last_modified.clone(),
-                                stale_if_error: entry.stale_if_error,
-                                must_revalidate: entry.must_revalidate,
-                                ttl: entry.ttl,
-                            },
-                            key.clone(),
-                            LookupHit::Fresh,
-                        )),
-                        stats,
-                        items: self.cached_len.load(Ordering::Relaxed),
-                        had_expired: false,
-                    };
-                }
-                if first_stale.is_none() {
-                    let swr_window = entry.stale_while_revalidate.unwrap_or_default();
-                    if age <= entry.ttl + swr_window && !entry.must_revalidate {
-                        first_stale = Some((
-                            LookupEntry {
-                                scope: entry.scope,
-                                status: entry.status,
-                                headers: Arc::clone(&entry.headers),
-                                body: entry.body.clone(),
-                                lsc_cookies: Arc::clone(&entry.lsc_cookies),
-                                age,
-                                etag: entry.etag.clone(),
-                                last_modified: entry.last_modified.clone(),
-                                stale_if_error: entry.stale_if_error,
-                                must_revalidate: entry.must_revalidate,
-                                ttl: entry.ttl,
-                            },
-                            key.clone(),
-                            LookupHit::StaleWhileRevalidate,
-                        ));
-                    }
-                }
+        for key in candidate_keys {
+            let Some(entry) = self.entries.get(&key) else {
+                continue;
+            };
+            // RFC 9111 section 3.5: a shared cache must not use a stored
+            // response for a request with `Authorization` unless the
+            // response allows it. Such a request goes to the origin.
+            if has_authorization && entry.scope == CacheScope::Public && !entry.answers_authorized {
+                continue;
+            }
+            let age = now.saturating_duration_since(entry.created_at);
+            if age <= entry.ttl {
+                return LookupOutcome {
+                    entry: Some((LookupEntry::from_stored(entry, age), key, LookupHit::Fresh)),
+                    stats,
+                    items: self.cached_len.load(Ordering::Relaxed),
+                    had_expired: false,
+                };
+            }
+            let swr_window = entry.stale_while_revalidate.unwrap_or_default();
+            if first_stale.is_none() && age <= entry.ttl + swr_window && !entry.must_revalidate {
+                first_stale = Some((
+                    LookupEntry::from_stored(entry, age),
+                    key,
+                    LookupHit::StaleWhileRevalidate,
+                ));
             }
         }
 
@@ -589,14 +557,12 @@ impl CacheStore {
                 continue;
             };
             entry.ttl = Duration::ZERO;
-            let updated = entry.clone();
-            drop(entry);
             if self
                 .entries
-                .replace(key.clone(), updated.clone(), false)
+                .replace(key.clone(), entry.clone(), false)
                 .is_ok()
             {
-                self.record_put(&key, &updated);
+                self.record_put(&key, &entry);
             }
         }
 
@@ -653,7 +619,7 @@ impl CacheStore {
         cache_key: &str,
         new_headers: HeaderMap,
         litespeed_override_cache_control: bool,
-    ) -> Option<HeaderMap> {
+    ) -> Option<Arc<HeaderMap>> {
         let mut entry = self.entries.get(cache_key)?;
         let mut new_headers = new_headers;
         strip_store_headers(&mut new_headers);
@@ -683,17 +649,16 @@ impl CacheStore {
             litespeed_override_cache_control,
         );
 
-        let entry2 = entry.clone();
         let replaced = self
             .entries
-            .replace(cache_key.to_string(), entry2.clone(), false);
+            .replace(cache_key.to_string(), entry.clone(), false);
         // Only mirror the revalidated state when it was actually admitted;
         // an overweight replacement is evicted again by the lifecycle, so
         // replaying a Put here would diverge from memory.
         if replaced.is_ok() {
-            self.record_put(cache_key, &entry2);
+            self.record_put(cache_key, &entry);
         }
-        Some((*entry.headers).clone())
+        Some(entry.headers)
     }
 
     /// Replay a restored `Put` record into the store. Returns `false` when

@@ -81,6 +81,24 @@ pub(crate) struct LookupEntry {
     pub ttl: Duration,
 }
 
+impl LookupEntry {
+    pub(super) fn from_stored(stored: StoredEntry, age: Duration) -> Self {
+        Self {
+            scope: stored.scope,
+            status: stored.status,
+            headers: stored.headers,
+            body: stored.body,
+            lsc_cookies: stored.lsc_cookies,
+            age,
+            etag: stored.etag,
+            last_modified: stored.last_modified,
+            stale_if_error: stored.stale_if_error,
+            must_revalidate: stored.must_revalidate,
+            ttl: stored.ttl,
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 #[expect(
     clippy::redundant_pub_crate,

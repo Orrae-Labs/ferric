@@ -262,13 +262,10 @@ fn frame(kind: u8, payload: &[u8]) -> Result<Vec<u8>, FieldTooLong> {
     let total_len = u32::try_from(4 + 1 + payload.len()).map_err(|_| FieldTooLong)?;
     let mut buf = Vec::with_capacity(8 + payload.len());
     buf.extend_from_slice(&total_len.to_be_bytes());
-    let crc = crc32fast::hash(&{
-        let mut body = Vec::with_capacity(1 + payload.len());
-        body.push(kind);
-        body.extend_from_slice(payload);
-        body
-    });
-    buf.extend_from_slice(&crc.to_be_bytes());
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&[kind]);
+    crc.update(payload);
+    buf.extend_from_slice(&crc.finalize().to_be_bytes());
     buf.push(kind);
     buf.extend_from_slice(payload);
     Ok(buf)

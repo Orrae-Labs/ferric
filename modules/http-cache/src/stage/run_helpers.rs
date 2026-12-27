@@ -877,11 +877,11 @@ fn serve_revalidated(
         .unwrap_or_else(|| {
             let mut merged_headers = (*cached_entry.headers).clone();
             merge_revalidation_headers(&mut merged_headers, fresh_headers);
-            merged_headers
+            Arc::new(merged_headers)
         });
 
     let mut entry = (**cached_entry).clone();
-    entry.headers = Arc::new(fresh_headers);
+    entry.headers = fresh_headers;
     let response_200 = serve(
         entry,
         ServedState::Revalidated,
