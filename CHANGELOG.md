@@ -268,6 +268,7 @@
 #### Local TLS
 
 - **A local CA that cannot be read is not replaced**: if `ca.crt` or `ca.key` existed but could not be read, for example after a permission change, Ferron created a new CA over it, and every client that trusted the old CA rejected the new certificates. It now reports an error that names the file and leaves both files unchanged.
+- **Cached private keys always get `0600` permissions**: a key file that already existed with wider permissions kept them when Ferron wrote a new key into it.
 
 ## Ferron 3.0.0-rc.11
 

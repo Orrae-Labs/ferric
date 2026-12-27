@@ -286,3 +286,30 @@ fn test_unreadable_ca_is_not_replaced() {
         assert_eq!(read_files(), before);
     }
 }
+
+// Requirement: only the owner can read a saved key, also when a file with
+// wider permissions was there before.
+#[cfg(unix)]
+#[test]
+fn test_saved_keys_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = tempdir().unwrap();
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    for name in ["ca.key", "leaf.key"] {
+        let path = temp_dir.path().join(name);
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    cache.save_ca("certificate", "new").unwrap();
+    cache.save_leaf("leaf", "certificate", "new").unwrap();
+
+    for name in ["ca.key", "leaf.key"] {
+        let path = temp_dir.path().join(name);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
+    assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 4);
+}
