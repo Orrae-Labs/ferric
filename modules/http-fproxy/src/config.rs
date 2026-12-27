@@ -297,13 +297,24 @@ pub(crate) fn port_allowed(allow_ports: &[u16], port: u16) -> bool {
 )]
 pub(crate) fn ip_denied(deny_ips: &[IpNet], ip: IpAddr) -> bool {
     let ip = ip.to_canonical();
-    let (v4, v6) = match ip {
-        IpAddr::V4(v4) => (Some(v4), v4.to_ipv6_mapped()),
-        IpAddr::V6(v6) => (embedded_ipv4(v6), v6),
+    let (v4, mapped) = match ip {
+        IpAddr::V4(v4) => (Some(v4), Some(v4.to_ipv6_mapped())),
+        IpAddr::V6(v6) => (embedded_ipv4(v6), None),
     };
     deny_ips.iter().any(|net| {
-        net.contains(&IpAddr::V6(v6)) || v4.is_some_and(|v4| net.contains(&IpAddr::V4(v4)))
+        net.contains(&ip)
+            || v4.is_some_and(|v4| net.contains(&IpAddr::V4(v4)))
+            || mapped.is_some_and(|v6| is_ipv4_mapped(net) && net.contains(&IpAddr::V6(v6)))
     })
+}
+
+/// Whether `net` lies inside `::ffff:0:0/96`, so that it stands for IPv4 addresses. A wider range
+/// such as `::/0` is about IPv6 only.
+fn is_ipv4_mapped(net: &IpNet) -> bool {
+    match net {
+        IpNet::V4(_) => false,
+        IpNet::V6(net) => net.prefix_len() >= 96 && net.network().to_ipv4_mapped().is_some(),
+    }
 }
 
 /// The IPv4 address that a NAT64 gateway (`64:ff9b::/96`, RFC 6052) or a 6to4 relay
@@ -439,6 +450,16 @@ mod tests {
         assert!(ip_denied(&denied, "10.1.2.3".parse().unwrap()));
         assert!(ip_denied(&denied, "::ffff:10.1.2.3".parse().unwrap()));
         assert!(!ip_denied(&denied, "11.1.2.3".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_wide_ipv6_range_does_not_deny_ipv4_addresses() {
+        let denied = ["::/0".parse().unwrap()];
+        assert!(ip_denied(&denied, "2001:4860:4860::8888".parse().unwrap()));
+        assert!(!ip_denied(&denied, "8.8.8.8".parse().unwrap()));
+        assert!(!ip_denied(&denied, "::ffff:8.8.8.8".parse().unwrap()));
+        let denied = ["::ffff:0:0/96".parse().unwrap()];
+        assert!(ip_denied(&denied, "8.8.8.8".parse().unwrap()));
     }
 
     fn string(value: &str) -> ServerConfigurationValue {
