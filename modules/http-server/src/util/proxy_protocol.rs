@@ -11,10 +11,11 @@
 // The above copyright notice and this permission notice shall be included in all
 // copies or substantial portions of the Software.
 
+use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
 use ppp::HeaderResult;
-use ppp::v2::{IPv4, IPv6};
+use ppp::v2::{IPv4, IPv6, Unix};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// The length of a v1 header in bytes.
@@ -61,6 +62,62 @@ impl From<IPv6> for ProxyAddresses {
     }
 }
 
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ProxyHeaderError {
+    Io(std::io::Error),
+    /// The stream starts with neither the v1 nor the v2 prefix.
+    NotProxyProtocol,
+    /// No line end within the longest v1 header the protocol allows.
+    UnterminatedV1,
+    /// The v2 header does not fit the read buffer.
+    V2TooLong,
+    InvalidV1,
+    InvalidV2,
+    UnixAddresses(Box<Unix>),
+}
+
+impl fmt::Display for ProxyHeaderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::NotProxyProtocol | Self::UnterminatedV1 => {
+                f.write_str("No valid Proxy Protocol header detected")
+            }
+            Self::V2TooLong => f.write_str("PROXY protocol V2 header too long"),
+            Self::InvalidV1 => f.write_str("No valid V1 Proxy Protocol header received"),
+            Self::InvalidV2 => f.write_str("No valid V2 Proxy Protocol header received"),
+            Self::UnixAddresses(unix) => write!(
+                f,
+                "Unix socket addresses are not supported. Addresses: {unix:?}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProxyHeaderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => error.source(),
+            Self::NotProxyProtocol
+            | Self::UnterminatedV1
+            | Self::V2TooLong
+            | Self::InvalidV1
+            | Self::InvalidV2
+            | Self::UnixAddresses(_) => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for ProxyHeaderError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
 /// Reads the PROXY protocol header from the given `AsyncRead`.
 ///
 /// Returns the stream with the header consumed, then the addresses the header
@@ -68,17 +125,15 @@ impl From<IPv6> for ProxyAddresses {
 ///
 /// # Errors
 ///
-/// Returns an I/O error if reading fails, and an
-/// [`std::io::ErrorKind::InvalidData`] error if no valid v1 or v2 header is
-/// present, a v2 header is longer than the read buffer, or a v2 header
-/// carries Unix socket addresses.
+/// Returns [`ProxyHeaderError::Io`] if reading fails, and the variant that
+/// names the fault for a header that is missing, invalid or unsupported.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn read_proxy_header<I>(
     mut stream: I,
-) -> Result<(I, Option<ProxyAddresses>), std::io::Error>
+) -> Result<(I, Option<ProxyAddresses>), ProxyHeaderError>
 where
     I: AsyncRead + Unpin,
 {
@@ -97,10 +152,7 @@ where
         if &buffer[..V2_PREFIX_LEN] == ppp::v2::PROTOCOL_PREFIX {
             read_v2_header(&mut stream, &mut buffer).await?;
         } else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "No valid Proxy Protocol header detected",
-            ));
+            return Err(ProxyHeaderError::NotProxyProtocol);
         }
     }
 
@@ -116,27 +168,14 @@ where
             ppp::v2::Addresses::IPv4(ip) => Some(ip.into()),
             ppp::v2::Addresses::IPv6(ip) => Some(ip.into()),
             ppp::v2::Addresses::Unix(unix) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("Unix socket addresses are not supported. Addresses: {unix:?}"),
-                ));
+                return Err(ProxyHeaderError::UnixAddresses(Box::new(unix)));
             }
             ppp::v2::Addresses::Unspecified => None,
         },
         // FIXME: `HeaderResult::parse` retries an invalid v2 header as v1, so
         // an invalid v2 header is reported here as an invalid v1 header.
-        HeaderResult::V1(Err(_error)) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "No valid V1 Proxy Protocol header received",
-            ));
-        }
-        HeaderResult::V2(Err(_error)) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "No valid V2 Proxy Protocol header received",
-            ));
-        }
+        HeaderResult::V1(Err(_error)) => return Err(ProxyHeaderError::InvalidV1),
+        HeaderResult::V2(Err(_error)) => return Err(ProxyHeaderError::InvalidV2),
     };
 
     Ok((stream, addresses))
@@ -145,7 +184,7 @@ where
 async fn read_v2_header<I>(
     mut stream: I,
     buffer: &mut [u8; READ_BUFFER_LEN],
-) -> Result<(), std::io::Error>
+) -> Result<(), ProxyHeaderError>
 where
     I: AsyncRead + Unpin,
 {
@@ -160,10 +199,7 @@ where
     // - PROXY v2 header with IPv6 would have 52 bytes
     // - PROXY v2 header with Unix sockets would have 232 bytes
     let Some(remaining) = buffer.get_mut(V2_MINIMUM_LEN..full_length) else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "PROXY protocol V2 header too long",
-        ));
+        return Err(ProxyHeaderError::V2TooLong);
     };
     // Read the remaining header length
     stream.read_exact(remaining).await?;
@@ -174,7 +210,7 @@ where
 async fn read_v1_header<I>(
     mut stream: I,
     buffer: &mut [u8; READ_BUFFER_LEN],
-) -> Result<(), std::io::Error>
+) -> Result<(), ProxyHeaderError>
 where
     I: AsyncRead + Unpin,
 {
@@ -190,14 +226,13 @@ where
         previous = byte;
     }
 
-    Err(std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        "No valid Proxy Protocol header detected",
-    ))
+    Err(ProxyHeaderError::UnterminatedV1)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     const AFTER_HEADER: &[u8] = b"GET / HTTP/1.1\r\n";
@@ -251,6 +286,53 @@ mod tests {
         assert_eq!(
             read_addresses(&v2_header(0x21, &ipv6)).await,
             Some(addresses("[2001:db8::1]:1234", "[2001:db8::2]:443"))
+        );
+    }
+
+    async fn read_error(input: &[u8]) -> ProxyHeaderError {
+        read_proxy_header(input).await.unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn each_header_fault_has_its_own_variant() {
+        let not_proxy = read_error(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").await;
+        assert_matches!(not_proxy, ProxyHeaderError::NotProxyProtocol);
+        assert_eq!(
+            not_proxy.to_string(),
+            "No valid Proxy Protocol header detected"
+        );
+
+        let unterminated = read_error(&[b"PROXY ".as_slice(), &[b'a'; 200]].concat()).await;
+        assert_matches!(unterminated, ProxyHeaderError::UnterminatedV1);
+        assert_eq!(
+            unterminated.to_string(),
+            "No valid Proxy Protocol header detected"
+        );
+
+        let too_long = read_error(&v2_header(0x11, &[0; READ_BUFFER_LEN])).await;
+        assert_matches!(too_long, ProxyHeaderError::V2TooLong);
+        assert_eq!(too_long.to_string(), "PROXY protocol V2 header too long");
+
+        let invalid_v1 = read_error(b"PROXY TCP4 nonsense\r\n").await;
+        assert_matches!(invalid_v1, ProxyHeaderError::InvalidV1);
+        assert_eq!(
+            invalid_v1.to_string(),
+            "No valid V1 Proxy Protocol header received"
+        );
+
+        let unix = read_error(&v2_header(0x31, &[0; 216])).await;
+        assert_matches!(unix, ProxyHeaderError::UnixAddresses(_));
+        assert!(
+            unix.to_string().starts_with(
+                "Unix socket addresses are not supported. Addresses: Unix { source: ["
+            )
+        );
+
+        let truncated = read_error(b"PROXY TCP4 192.0.2.1").await;
+        assert_matches!(
+            truncated,
+            ProxyHeaderError::Io(ref error)
+                if error.kind() == std::io::ErrorKind::UnexpectedEof
         );
     }
 
