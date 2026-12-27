@@ -50,7 +50,6 @@ use crate::server::tls_resolve::{HostTlsSettings, RadixTree, TlsResolverRadixTre
 mod common;
 mod native_sockets;
 mod quic;
-mod sni;
 mod tcp;
 mod tls_resolve;
 #[cfg(unix)]
@@ -678,12 +677,7 @@ fn insert_by_host<T: Clone>(
     filters: &ServerConfigurationHostFilters,
     value: T,
 ) {
-    match (&filters.host, filters.ip) {
-        (Some(host), Some(ip)) => tree.insert_ip_and_hostname(ip, host, value),
-        (Some(host), None) => tree.insert_hostname(host, value),
-        (None, Some(ip)) => tree.insert_ip(ip, value),
-        (None, None) => tree.set_root_data(value),
-    }
+    tree.insert(filters.ip, filters.host.as_deref(), value);
 }
 
 /// The connection options of a host block layered over the global block.
@@ -931,15 +925,16 @@ impl BasicHttpModule {
         let mut trace_settings_resolver: RadixTree<Arc<HttpTraceSettings>> = RadixTree::new();
         let mut tls_resolvers = TlsResolvers::new();
         let mut https_ports = RadixTree::new();
-        https_ports.set_root_data(listener.https_port());
+        https_ports.insert(None, None, listener.https_port());
 
         // Global trace settings act as the fallback for every host. Each host
         // below re-resolves the settings with its own block layered on top, so
         // this root entry only serves requests that match no host block at all.
-        trace_settings_resolver.set_root_data(Arc::new(resolve_trace_settings(
-            Some(global_config.as_ref()),
+        trace_settings_resolver.insert(
             None,
-        )));
+            None,
+            Arc::new(resolve_trace_settings(Some(global_config.as_ref()), None)),
+        );
 
         // The PROXY protocol header arrives before the request, so it cannot be
         // enabled per named host. Read it from the global `http` block and let
@@ -949,7 +944,7 @@ impl BasicHttpModule {
 
         let global_observability_entries = global_observability_entries(registry, global_config)?;
         if !global_observability_entries.is_empty() {
-            observability_resolver.set_root_data(global_observability_entries);
+            observability_resolver.insert(None, None, global_observability_entries);
         }
 
         for (filters, host_block) in hosts {
@@ -1803,6 +1798,114 @@ no-tls-block.wild.example:443 {
                 let policy = tls_resolver.client_auth(ip, Some(hostname));
                 assert_eq!(policy == public, same_as_public, "{hostname}");
                 assert_eq!(policy == admin, same_as_admin, "{hostname}");
+            }
+        }
+    }
+
+    // Requirement: the client authentication policy of a request is that of
+    // the host block that serves it, however the client writes the host. A
+    // client that finds a name for which they differ gets past the 421 check.
+    #[test]
+    fn routing_and_client_auth_use_the_same_host_block() {
+        let registry = ferron_core::registry::RegistryBuilder::new()
+            .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
+            .build();
+        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
+        // `root` names the CA of the block, so that both lookups can be compared.
+        let blocks = [
+            "*",
+            "192.0.2.1",
+            "::1",
+            "*.pub.test",
+            "a.b.pub.test",
+            "*.b.pub.test",
+            "x.*.pub.test",
+            "*.*.multi.test",
+            "test",
+            "pub.test",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let name = if name.contains(':') {
+                format!("[{name}]")
+            } else {
+                (*name).to_string()
+            };
+            format!(
+                "{name}:443 {{\n root \"/{index}\"\n tls {{\n provider test\n \
+                 client_auth\n client_auth_ca \"/{index}\"\n }}\n}}\n"
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat();
+        let configuration = crate::config::testing::parse(&blocks);
+        let config = BasicHttpModule::build_server_config(
+            &registry,
+            &crate::config::testing::http_hosts(&configuration),
+            &configuration.global_config,
+            Listener::Tcp(TcpPort::Explicit { port: 443 }),
+            &[],
+        )
+        .unwrap();
+        let tls_resolver = config.tls_resolver.unwrap();
+
+        for host in [
+            "",
+            ".",
+            ":443",
+            "*",
+            "*.",
+            "*.*",
+            "other.test",
+            "pub.test",
+            "PUB.test.",
+            "pub.test.:443",
+            "*.pub.test",
+            "*.PUB.test.:443",
+            "a.*.pub.test",
+            "x.*.pub.test",
+            "x.y.pub.test",
+            "*.b.pub.test",
+            "a.*.b.pub.test",
+            "a.b.pub.test",
+            "a.b.*",
+            "a..pub.test",
+            ".pub.test",
+            "*..pub.test",
+            "%2a.pub.test",
+            "user@a.pub.test",
+            "a.multi.test",
+            "*.*.multi.test",
+            "192.0.2.1",
+            "192.0.2.1:443",
+            "[::1]",
+            "[::1]:443",
+            "[*.pub.test]",
+            "::1",
+        ] {
+            let hostname = common::normalize_host_for_lookup(host);
+            for ip in [None, Some("192.0.2.1"), Some("::1"), Some("192.0.2.9")] {
+                let ip = ip.map(|ip| ip.parse().unwrap());
+                let resolution = config
+                    .config_resolver
+                    .resolve(
+                        ip,
+                        hostname.as_deref().unwrap_or_default(),
+                        "/",
+                        &HttpContext::default(),
+                    )
+                    .unwrap();
+                let served_by = resolution
+                    .configuration
+                    .get_value("root", false)
+                    .and_then(ServerConfigurationValue::as_str)
+                    .unwrap();
+                let policy = tls_resolver.client_auth(ip, hostname.as_deref());
+                assert!(
+                    format!("{policy:?}").contains(&format!("{served_by:?}")),
+                    "{host} on {ip:?} is served by {served_by}, but uses {policy:?}"
+                );
             }
         }
     }

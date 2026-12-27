@@ -47,7 +47,7 @@ impl<T> Edge<T> {
 
 /// A radix tree over the labels of hostnames, from the last label to the first.
 #[derive(Debug)]
-pub(in crate::server) struct HostnameRadixTree<T> {
+pub(super) struct HostnameRadixTree<T> {
     root: Node<T>,
 }
 
@@ -60,7 +60,7 @@ impl<T> Default for HostnameRadixTree<T> {
 impl<T> HostnameRadixTree<T> {
     #[inline]
     #[must_use]
-    pub(in crate::server) const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             root: Node::empty(),
         }
@@ -69,7 +69,7 @@ impl<T> HostnameRadixTree<T> {
     /// A leading `*` label makes `value` apply to the names below the rest of
     /// `matcher`, and not to that name itself.
     #[inline]
-    pub(in crate::server) fn insert(&mut self, matcher: &str, value: T) {
+    pub(super) fn insert(&mut self, matcher: &str, value: T) {
         let mut labels: Vec<&str> = Vec::new();
         let mut is_wildcard = false;
         for part in matcher.split('.').rev() {
@@ -124,9 +124,11 @@ impl<T> HostnameRadixTree<T> {
         }
     }
 
-    /// An exact entry outranks a wildcard entry, and the closest wildcard wins.
-    #[inline]
-    pub(in crate::server) fn get(&self, hostname: &str) -> Option<&T> {
+    /// Calls `found` with every value for `hostname`, the most specific last: an
+    /// exact entry outranks a wildcard entry, and the closest wildcard wins.
+    ///
+    /// `hostname` comes from a client, so a `*` in it is a label like any other.
+    pub(super) fn for_each_match<'a>(&'a self, hostname: &str, mut found: impl FnMut(&'a T)) {
         let labels: Vec<&str> = hostname
             .split('.')
             .rev()
@@ -135,11 +137,12 @@ impl<T> HostnameRadixTree<T> {
 
         let mut current_node = &self.root;
         let mut remaining = labels.as_slice();
-        let mut value = None;
         loop {
             // A wildcard does not match the name it is defined on.
-            if !remaining.is_empty() && current_node.wildcard_value.is_some() {
-                value = current_node.wildcard_value.as_ref();
+            if !remaining.is_empty()
+                && let Some(value) = &current_node.wildcard_value
+            {
+                found(value);
             }
             let Some((first_label, following)) = remaining.split_first() else {
                 break;
@@ -159,11 +162,20 @@ impl<T> HostnameRadixTree<T> {
             remaining = below_edge;
         }
 
-        if remaining.is_empty() && current_node.exact_value.is_some() {
-            value = current_node.exact_value.as_ref();
+        if remaining.is_empty()
+            && let Some(value) = &current_node.exact_value
+        {
+            found(value);
         }
+    }
 
-        value
+    /// The most specific value for `hostname`.
+    #[inline]
+    #[cfg(test)]
+    fn get(&self, hostname: &str) -> Option<&T> {
+        let mut last = None;
+        self.for_each_match(hostname, |value| last = Some(value));
+        last
     }
 }
 

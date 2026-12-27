@@ -6,13 +6,14 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationMatcherEx
 use ferron_http::HttpContext;
 use rustc_hash::FxHashMap;
 
+use super::super::host_map::RadixTree;
 use super::super::path::path_segments;
 use super::super::prepare::{
     PreparedConfiguration, PreparedHostConfigurationBlock, PreparedHostConfigurationErrorConfig,
     PreparedHostConfigurationMatch, PreparedHostConfigurationMatcher,
 };
 use super::tree::{
-    ConditionalLookupKey, HostLookupKey, HostLookupMatch, HostLookupTree, PredicateMatcher,
+    ConditionalLookupKey, ConditionalMatcher, HostLookupKey, HostLookupMatch, HostLookupTree,
 };
 use super::types::{ResolutionResult, ResolvedLocationPath};
 
@@ -65,6 +66,14 @@ struct CompiledBlock {
     error_handlers: ErrorHandlerStatusLookup<Arc<Self>>,
 }
 
+/// A host block and the hostname it is configured for.
+#[derive(Debug)]
+struct CompiledHost {
+    block: Arc<CompiledBlock>,
+    /// Empty for a block without a hostname.
+    hostname_segments: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 struct ResolvedBlockMatch {
     block: Arc<CompiledBlock>,
@@ -103,8 +112,7 @@ struct BaseResolution {
 )]
 pub struct ThreeStageResolver {
     global: Option<Arc<ServerConfigurationBlock>>,
-    generic_hosts: HostLookupTree<Arc<CompiledBlock>>,
-    scoped_hosts: HostLookupTree<Arc<CompiledBlock>>,
+    hosts: RadixTree<CompiledHost>,
 }
 
 impl ThreeStageResolver {
@@ -117,11 +125,10 @@ impl ThreeStageResolver {
             reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
         )
     )]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             global: None,
-            generic_hosts: HostLookupTree::new(),
-            scoped_hosts: HostLookupTree::new(),
+            hosts: RadixTree::new(),
         }
     }
 
@@ -224,87 +231,16 @@ impl ThreeStageResolver {
         hostname: Option<&str>,
         block: Arc<CompiledBlock>,
     ) {
-        if let Some(ip) = ip {
-            let key = Self::scoped_host_lookup_key(ip, hostname);
-            if let Some(slot) = self.scoped_hosts.insert_node(key) {
-                *slot = Some(block);
-            }
-        } else {
-            let key = Self::generic_host_lookup_key(hostname);
-            if let Some(slot) = self.generic_hosts.insert_node(key) {
-                *slot = Some(block);
-            }
-        }
-    }
-
-    #[inline]
-    fn generic_host_lookup_key(hostname: Option<&str>) -> Vec<HostLookupKey> {
-        let mut key = Vec::new();
-
-        if let Some(hostname) = hostname {
-            key.extend(Self::hostname_lookup_keys(hostname));
-        }
-
-        key
-    }
-
-    #[inline]
-    fn scoped_host_lookup_key(ip: IpAddr, hostname: Option<&str>) -> Vec<HostLookupKey> {
-        let mut key = Self::ip_lookup_keys(ip);
-
-        if let Some(hostname) = hostname {
-            key.extend(Self::hostname_lookup_keys(hostname));
-        }
-
-        key
-    }
-
-    #[inline]
-    fn hostname_lookup_keys(hostname: &str) -> Vec<HostLookupKey> {
-        let mut key = Vec::new();
-
-        for segment in hostname
-            .split('.')
-            .rev()
-            .filter(|segment| !segment.is_empty())
-        {
-            if segment == "*" {
-                key.push(HostLookupKey::HostDomainLevelWildcard);
-            } else {
-                key.push(HostLookupKey::HostDomainLevel(segment.to_string()));
-            }
-        }
-
-        if !key.is_empty() {
-            key.push(HostLookupKey::HostnameEnd);
-        }
-
-        key
-    }
-
-    #[inline]
-    fn request_hostname_lookup_key(hostname: &str) -> Vec<HostLookupKey> {
-        Self::hostname_lookup_keys(hostname)
-    }
-
-    #[inline]
-    fn ip_lookup_keys(ip: IpAddr) -> Vec<HostLookupKey> {
-        if ip.is_loopback() {
-            return vec![HostLookupKey::IsLoopback];
-        }
-
-        match ip {
-            IpAddr::V4(ipv4) => ipv4
-                .octets()
+        let host = CompiledHost {
+            block,
+            hostname_segments: hostname
                 .into_iter()
-                .map(HostLookupKey::IPv4Octet)
+                .flat_map(|hostname| hostname.split('.'))
+                .filter(|segment| !segment.is_empty())
+                .map(str::to_string)
                 .collect(),
-            IpAddr::V6(ipv6) => ipv6
-                .octets()
-                .into_iter()
-                .map(HostLookupKey::IPv6Octet)
-                .collect(),
-        }
+        };
+        self.hosts.insert(ip, hostname, host);
     }
 
     /// The key of a location or request path: its non-empty segments. A nested
@@ -366,20 +302,20 @@ impl ThreeStageResolver {
                 Some((Self::path_lookup_key(path), child_block))
             }
             PreparedHostConfigurationMatcher::IfConditional(exprs) => {
-                let key = HostLookupKey::Conditional(ConditionalLookupKey {
+                let key = ConditionalLookupKey {
                     exprs: exprs.clone(),
                     negated: false,
-                });
-                PredicateMatcher::from_key(&key)?;
-                Some((vec![key], child_block))
+                };
+                ConditionalMatcher::compile(&key)?;
+                Some((vec![HostLookupKey::Conditional(key)], child_block))
             }
             PreparedHostConfigurationMatcher::IfNotConditional(exprs) => {
-                let key = HostLookupKey::Conditional(ConditionalLookupKey {
+                let key = ConditionalLookupKey {
                     exprs: exprs.clone(),
                     negated: true,
-                });
-                PredicateMatcher::from_key(&key)?;
-                Some((vec![key], child_block))
+                };
+                ConditionalMatcher::compile(&key)?;
+                Some((vec![HostLookupKey::Conditional(key)], child_block))
             }
         }
     }
@@ -399,7 +335,9 @@ impl ThreeStageResolver {
         path: &str,
         ctx: &HttpContext,
     ) -> Option<BaseResolution> {
-        let host_matches = self.resolve_host_matches(ip, hostname, ctx);
+        let mut host_matches = Vec::new();
+        self.hosts
+            .for_each_match(ip, Some(hostname), |host| host_matches.push(host));
         if host_matches.is_empty() {
             return None;
         }
@@ -451,7 +389,7 @@ impl ThreeStageResolver {
 
         let hostname_segments = host_matches
             .last()
-            .map_or_default(|host_match| Self::matched_hostname_segments(&host_match.matched_keys));
+            .map_or_default(|host_match| host_match.hostname_segments.clone());
 
         Some(BaseResolution {
             configuration,
@@ -464,65 +402,6 @@ impl ThreeStageResolver {
             },
             matched_scopes,
         })
-    }
-
-    #[inline]
-    fn resolve_host_matches(
-        &self,
-        ip: Option<IpAddr>,
-        hostname: &str,
-        ctx: &HttpContext,
-    ) -> Vec<ResolvedBlockMatch> {
-        let generic_request_key = Self::request_hostname_lookup_key(hostname);
-        let scoped_request_key = ip.map(|ip| Self::scoped_host_lookup_key(ip, Some(hostname)));
-
-        let generic_matches = self
-            .generic_hosts
-            .get(&generic_request_key, ctx)
-            .into_iter()
-            .map(Self::owned_lookup_match)
-            .collect::<Vec<_>>();
-        let scoped_matches = scoped_request_key.map(|srk| {
-            self.scoped_hosts
-                .get(&srk, ctx)
-                .into_iter()
-                .map(Self::owned_lookup_match)
-                .collect::<Vec<_>>()
-        });
-
-        let mut matches = Vec::new();
-
-        if let Some(default_match) = generic_matches
-            .iter()
-            .find(|matched| matched.matched_keys.is_empty())
-        {
-            matches.push(default_match.clone());
-        }
-
-        if let Some(scoped_matches) = &scoped_matches {
-            matches.extend(
-                scoped_matches
-                    .iter()
-                    .filter(|matched| !Self::has_hostname_keys(&matched.matched_keys))
-                    .cloned(),
-            );
-        }
-        matches.extend(
-            generic_matches
-                .iter()
-                .filter(|matched| Self::has_hostname_keys(&matched.matched_keys))
-                .cloned(),
-        );
-        if let Some(scoped_matches) = &scoped_matches {
-            matches.extend(
-                scoped_matches
-                    .iter()
-                    .filter(|matched| Self::has_hostname_keys(&matched.matched_keys))
-                    .cloned(),
-            );
-        }
-
-        matches
     }
 
     #[inline]
@@ -635,26 +514,6 @@ impl ThreeStageResolver {
     }
 
     #[inline]
-    fn matched_hostname_segments(keys: &[HostLookupKey]) -> Vec<String> {
-        let mut hostname_segments = keys
-            .iter()
-            .filter_map(|key| match key {
-                HostLookupKey::HostDomainLevel(segment) => Some(segment.clone()),
-                HostLookupKey::HostDomainLevelWildcard => Some("*".to_string()),
-                HostLookupKey::IsLoopback
-                | HostLookupKey::IPv4Octet(_)
-                | HostLookupKey::IPv6Octet(_)
-                | HostLookupKey::HostnameEnd
-                | HostLookupKey::LocationSegment(_)
-                | HostLookupKey::Conditional(_) => None,
-            })
-            .collect::<Vec<_>>();
-
-        hostname_segments.reverse();
-        hostname_segments
-    }
-
-    #[inline]
     fn matched_location_segments(keys: &[HostLookupKey]) -> Vec<String> {
         keys.iter()
             .filter_map(HostLookupKey::location_segment)
@@ -675,11 +534,6 @@ impl ThreeStageResolver {
         keys.iter()
             .filter_map(HostLookupKey::location_segment)
             .count()
-    }
-
-    #[inline]
-    fn has_hostname_keys(keys: &[HostLookupKey]) -> bool {
-        keys.iter().any(HostLookupKey::is_hostname_part)
     }
 }
 

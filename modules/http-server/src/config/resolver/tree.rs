@@ -14,67 +14,16 @@ pub(super) struct ConditionalLookupKey {
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum HostLookupKey {
-    IsLoopback,
-    IPv4Octet(u8),
-    IPv6Octet(u8),
-    HostDomainLevel(String),
-    HostDomainLevelWildcard,
-    HostnameEnd,
     LocationSegment(String),
     Conditional(ConditionalLookupKey),
 }
 
 impl HostLookupKey {
     #[inline]
-    const fn is_predicate(&self) -> bool {
-        match self {
-            Self::HostDomainLevelWildcard | Self::Conditional(_) => true,
-            Self::IsLoopback
-            | Self::IPv4Octet(_)
-            | Self::IPv6Octet(_)
-            | Self::HostDomainLevel(_)
-            | Self::HostnameEnd
-            | Self::LocationSegment(_) => false,
-        }
-    }
-
-    #[inline]
-    const fn is_domain_level(&self) -> bool {
-        match self {
-            Self::HostDomainLevel(_) => true,
-            Self::IsLoopback
-            | Self::IPv4Octet(_)
-            | Self::IPv6Octet(_)
-            | Self::HostDomainLevelWildcard
-            | Self::HostnameEnd
-            | Self::LocationSegment(_)
-            | Self::Conditional(_) => false,
-        }
-    }
-
-    #[inline]
-    pub(super) const fn is_hostname_part(&self) -> bool {
-        match self {
-            Self::HostDomainLevel(_) | Self::HostDomainLevelWildcard | Self::HostnameEnd => true,
-            Self::IsLoopback
-            | Self::IPv4Octet(_)
-            | Self::IPv6Octet(_)
-            | Self::LocationSegment(_)
-            | Self::Conditional(_) => false,
-        }
-    }
-
-    #[inline]
     pub(super) const fn location_segment(&self) -> Option<&str> {
         match self {
             Self::LocationSegment(segment) => Some(segment.as_str()),
-            Self::IsLoopback
-            | Self::IPv4Octet(_)
-            | Self::IPv6Octet(_)
-            | Self::HostDomainLevel(_)
-            | Self::HostDomainLevelWildcard
-            | Self::HostnameEnd
-            | Self::Conditional(_) => None,
+            Self::Conditional(_) => None,
         }
     }
 
@@ -82,26 +31,20 @@ impl HostLookupKey {
     pub(super) const fn conditional(&self) -> Option<&ConditionalLookupKey> {
         match self {
             Self::Conditional(conditional) => Some(conditional),
-            Self::IsLoopback
-            | Self::IPv4Octet(_)
-            | Self::IPv6Octet(_)
-            | Self::HostDomainLevel(_)
-            | Self::HostDomainLevelWildcard
-            | Self::HostnameEnd
-            | Self::LocationSegment(_) => None,
+            Self::LocationSegment(_) => None,
         }
     }
 }
 
 #[derive(Debug)]
-pub(in crate::config::resolver) struct ConditionalMatcher {
+pub(super) struct ConditionalMatcher {
     compiled_exprs: Vec<CompiledMatcherExpr>,
     negated: bool,
 }
 
 impl ConditionalMatcher {
     #[inline]
-    fn compile(key: &ConditionalLookupKey) -> Option<Self> {
+    pub(super) fn compile(key: &ConditionalLookupKey) -> Option<Self> {
         let compiled_exprs: Result<Vec<_>, _> = key
             .exprs
             .iter()
@@ -124,70 +67,10 @@ impl ConditionalMatcher {
     }
 }
 
-/// When a node tries a predicate child, relative to its fixed child. Later
-/// matches are layered over earlier ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PredicateOrder {
-    BeforeFixed,
-    AfterFixed,
-}
-
-#[derive(Debug)]
-pub(super) enum PredicateMatcher {
-    HostDomainWildcard,
-    Conditional(ConditionalMatcher),
-}
-
-impl PredicateMatcher {
-    #[inline]
-    pub(super) fn from_key(key: &HostLookupKey) -> Option<Self> {
-        match key {
-            HostLookupKey::HostDomainLevelWildcard => Some(Self::HostDomainWildcard),
-            HostLookupKey::Conditional(conditional) => {
-                ConditionalMatcher::compile(conditional).map(Self::Conditional)
-            }
-            HostLookupKey::IsLoopback
-            | HostLookupKey::IPv4Octet(_)
-            | HostLookupKey::IPv6Octet(_)
-            | HostLookupKey::HostDomainLevel(_)
-            | HostLookupKey::HostnameEnd
-            | HostLookupKey::LocationSegment(_) => None,
-        }
-    }
-
-    #[inline]
-    const fn order(&self) -> PredicateOrder {
-        match self {
-            Self::HostDomainWildcard => PredicateOrder::BeforeFixed,
-            Self::Conditional(_) => PredicateOrder::AfterFixed,
-        }
-    }
-
-    #[inline]
-    fn consumed_input_len(
-        &self,
-        input: &[HostLookupKey],
-        index: usize,
-        ctx: &HttpContext,
-    ) -> Option<usize> {
-        match self {
-            Self::HostDomainWildcard => {
-                let consumed = input
-                    .get(index..)?
-                    .iter()
-                    .take_while(|key| key.is_domain_level())
-                    .count();
-                (consumed > 0).then_some(consumed)
-            }
-            Self::Conditional(conditional) => conditional.matches(ctx).then_some(0),
-        }
-    }
-}
-
 #[derive(Debug)]
 struct PredicateChild<T> {
     key: HostLookupKey,
-    matcher: PredicateMatcher,
+    matcher: ConditionalMatcher,
     node: HostLookupNode<T>,
 }
 
@@ -270,7 +153,7 @@ impl<T> HostLookupTree<T> {
         let mut key_option = key_iter.next();
 
         while let Some(key) = key_option.take() {
-            if key.is_predicate() {
+            if let HostLookupKey::Conditional(conditional) = &key {
                 let existing = current_node
                     .children_predicate
                     .iter()
@@ -278,7 +161,7 @@ impl<T> HostLookupTree<T> {
                 let child = if let Some(index) = existing {
                     current_node.children_predicate.get_mut(index)
                 } else {
-                    let matcher = PredicateMatcher::from_key(&key)?;
+                    let matcher = ConditionalMatcher::compile(conditional)?;
                     current_node.children_predicate.push(PredicateChild {
                         key,
                         matcher,
@@ -296,7 +179,8 @@ impl<T> HostLookupTree<T> {
                 Entry::Vacant(vacant) => {
                     key_option = key_iter.next();
                     let mut rest = Vec::new();
-                    while let Some(next_key) = key_option.take_if(|key| !key.is_predicate()) {
+                    while let Some(next_key) = key_option.take_if(|key| key.conditional().is_none())
+                    {
                         rest.push(next_key);
                         key_option = key_iter.next();
                     }
@@ -355,16 +239,6 @@ impl<T> HostLookupTree<T> {
             });
         }
 
-        Self::collect_predicate_matches(
-            node,
-            PredicateOrder::BeforeFixed,
-            input,
-            index,
-            ctx,
-            matched_keys,
-            matches,
-        );
-
         if let Some((first_key, child)) = Self::find_matching_fixed_child(node, input, index) {
             let edge_len = 1 + child.rest.len();
             matched_keys.push(first_key.clone());
@@ -380,48 +254,14 @@ impl<T> HostLookupTree<T> {
             matched_keys.truncate(matched_keys.len() - edge_len);
         }
 
-        Self::collect_predicate_matches(
-            node,
-            PredicateOrder::AfterFixed,
-            input,
-            index,
-            ctx,
-            matched_keys,
-            matches,
-        );
-    }
-
-    #[inline]
-    fn collect_predicate_matches<'a>(
-        node: &'a HostLookupNode<T>,
-        order: PredicateOrder,
-        input: &[HostLookupKey],
-        index: usize,
-        ctx: &HttpContext,
-        matched_keys: &mut Vec<HostLookupKey>,
-        matches: &mut Vec<HostLookupMatch<'a, T>>,
-    ) {
-        for predicate_child in node
-            .children_predicate
-            .iter()
-            .filter(|child| child.matcher.order() == order)
-        {
-            let Some(consumed) = predicate_child
-                .matcher
-                .consumed_input_len(input, index, ctx)
-            else {
+        // Later matches are layered over earlier ones, so conditions outrank
+        // locations.
+        for child in &node.children_predicate {
+            if !child.matcher.matches(ctx) {
                 continue;
-            };
-
-            matched_keys.push(predicate_child.key.clone());
-            Self::collect_matches(
-                &predicate_child.node,
-                input,
-                index + consumed,
-                ctx,
-                matched_keys,
-                matches,
-            );
+            }
+            matched_keys.push(child.key.clone());
+            Self::collect_matches(&child.node, input, index, ctx, matched_keys, matches);
             matched_keys.pop();
         }
     }
@@ -504,35 +344,5 @@ mod tests {
 
         assert_eq!(tree.insert_node(location("abc")), Some(&mut Some(1)));
         assert_eq!(tree.insert_node(location("ab")), Some(&mut None));
-    }
-
-    // Requirement: a wildcard needs at least one domain level and takes all
-    // that follow.
-    #[test]
-    fn wildcard_takes_one_or_more_domain_levels() {
-        let level = |name: &str| HostLookupKey::HostDomainLevel(name.to_string());
-        let mut tree = HostLookupTree::new();
-        *tree
-            .insert_node(vec![
-                level("com"),
-                HostLookupKey::HostDomainLevelWildcard,
-                HostLookupKey::HostnameEnd,
-            ])
-            .unwrap() = Some(());
-
-        for (levels, expected) in [
-            (vec!["com"], 0),
-            (vec!["com", "a"], 1),
-            (vec!["com", "a", "b"], 1),
-            (vec!["org", "a"], 0),
-        ] {
-            let mut input: Vec<_> = levels.iter().copied().map(level).collect();
-            input.push(HostLookupKey::HostnameEnd);
-            assert_eq!(
-                tree.get(&input, &HttpContext::default()).len(),
-                expected,
-                "{levels:?}"
-            );
-        }
     }
 }

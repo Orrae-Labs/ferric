@@ -466,10 +466,10 @@ mod tests {
             |name| -> Arc<dyn ResolvesServerCert> { Arc::new(Recorder(name, Arc::clone(&used))) };
         let ip: IpAddr = "192.0.2.1".parse().unwrap();
         let mut resolvers = QuicCertResolvers::new();
-        resolvers.insert_ip(ip, resolver("ip"));
-        resolvers.insert_ip_and_hostname(ip, "both.test", resolver("ip and hostname"));
-        resolvers.insert_hostname("host.test", resolver("hostname"));
-        resolvers.set_root_data(resolver("root"));
+        resolvers.insert(Some(ip), None, resolver("ip"));
+        resolvers.insert(Some(ip), Some("both.test"), resolver("ip and hostname"));
+        resolvers.insert(None, Some("host.test"), resolver("hostname"));
+        resolvers.insert(None, None, resolver("root"));
         let quic_resolver = QuicTlsResolver::new(resolvers).unwrap();
 
         let server = quinn::Endpoint::server(
