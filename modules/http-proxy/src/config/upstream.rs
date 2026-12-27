@@ -13,7 +13,9 @@ use super::{
 };
 use crate::types::health::UpstreamHealthCheckConfig;
 use crate::types::upstream::SrvUpstream;
-use crate::types::upstream::{MtlsCredentials, StaticUpstream, Upstream, UpstreamInner};
+use crate::types::upstream::{
+    BackendSettings, MtlsCredentials, StaticUpstream, Upstream, UpstreamInner,
+};
 
 /// Sub-directives shared by `upstream` and `srv` blocks.
 struct CommonUpstreamOptions {
@@ -102,10 +104,7 @@ impl CommonUpstreamOptions {
     }
 
     /// Fills in default timeouts and builds the shared upstream settings.
-    fn into_parts(
-        self,
-        mtls: Option<Arc<MtlsCredentials>>,
-    ) -> (UpstreamInner, UpstreamHealthCheckConfig, Vec<IpAddr>) {
+    fn into_parts(self, mtls: Option<Arc<MtlsCredentials>>) -> (UpstreamInner, Vec<IpAddr>) {
         let connection_timeout = if self.connection_timeout_disabled {
             self.connection_timeout
         } else {
@@ -121,8 +120,12 @@ impl CommonUpstreamOptions {
             idle_timeout: self
                 .idle_timeout
                 .unwrap_or(Duration::from_millis(DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS)),
+            settings: Arc::new(BackendSettings {
+                health_check: self.health_check_config,
+                ..BackendSettings::default()
+            }),
         };
-        (inner, self.health_check_config, self.dns_servers)
+        (inner, self.dns_servers)
     }
 }
 
@@ -168,11 +171,10 @@ pub(super) fn parse_upstream_entry(
         }
     }
 
-    let (inner, health_check_config, dns_servers) = options.into_parts(mtls);
+    let (inner, dns_servers) = options.into_parts(mtls);
     cfg.upstreams.push(Upstream::Static(StaticUpstream {
         url,
         unix_socket,
-        health_check_config,
         logical_dns,
         dns_servers,
         inner,
@@ -208,11 +210,10 @@ pub(super) fn parse_srv_entry(
         }
     }
 
-    let (inner, health_check_config, dns_servers) = options.into_parts(mtls);
+    let (inner, dns_servers) = options.into_parts(mtls);
     cfg.upstreams.push(Upstream::Srv(SrvUpstream {
         srv_name,
         dns_servers,
-        health_check_config,
         inner,
     }));
 

@@ -56,7 +56,7 @@ impl PoolTarget<'_> {
         PoolKey {
             upstream: Arc::clone(&self.upstream),
             client_ip: self.client_ip,
-            setup: self.config.into(),
+            generation: self.config.generation,
         }
     }
 

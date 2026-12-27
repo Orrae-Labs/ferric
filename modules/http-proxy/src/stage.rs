@@ -76,7 +76,6 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             &config.upstreams,
             ctx.events.clone(),
             config.metrics_resolved_ip,
-            config.ca_bundle.as_ref(),
         );
 
         let (algorithm, ring) = self.algorithm_for(&config_key, &config);

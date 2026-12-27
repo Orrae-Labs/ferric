@@ -20,9 +20,8 @@ mod pool;
 mod stats;
 
 use self::pool::SingleThreadPool;
-use crate::config::ProxyConfig;
 use crate::send_request::SendRequestWrapper;
-use crate::types::upstream::{CaBundle, ResolvedUpstream};
+use crate::types::upstream::ResolvedUpstream;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -38,41 +37,12 @@ pub(crate) use stats::*;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct PoolKey {
-    /// The backend, with its client certificate.
+    /// The backend, with how connections to it are set up.
     pub upstream: Arc<ResolvedUpstream>,
     /// The client address in the PROXY protocol header, if one is sent.
     pub client_ip: Option<IpAddr>,
-    /// How the connection was set up.
-    pub setup: ConnectionSetup,
-}
-
-/// The settings of a `proxy` block that a connection keeps for its lifetime.
-///
-/// Host blocks can name the same backend with different settings. One that
-/// verifies the backend must not get a connection that another opened without.
-#[derive(Clone, PartialEq, Eq, Hash)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct ConnectionSetup {
-    http2: bool,
-    http2_only: bool,
-    no_verification: bool,
-    ca_bundle: Option<Arc<CaBundle>>,
-    generation: u64,
-}
-
-impl From<&ProxyConfig> for ConnectionSetup {
-    fn from(config: &ProxyConfig) -> Self {
-        Self {
-            http2: config.http2,
-            http2_only: config.http2_only,
-            no_verification: config.no_verification,
-            ca_bundle: config.ca_bundle.clone(),
-            generation: config.generation,
-        }
-    }
+    /// The configuration load that the connection belongs to.
+    pub generation: u64,
 }
 
 /// Thread-local pool storage.
@@ -261,7 +231,7 @@ impl Drop for PooledConnection {
         if let Some(item) = &mut self.inner
             && item
                 .key()
-                .is_some_and(|key| key.setup.generation != current_generation())
+                .is_some_and(|key| key.generation != current_generation())
         {
             *item.inner_mut() = None;
         }
@@ -599,7 +569,7 @@ pub(crate) fn return_connection_to_pool(
     local_limit_key: Option<&Arc<ResolvedUpstream>>,
     is_unix: bool,
 ) {
-    if key.setup.generation != current_generation() {
+    if key.generation != current_generation() {
         drop(wrapper);
         return discard_connection_to_pool(key, local_limit_key, is_unix);
     }
@@ -723,11 +693,11 @@ mod tests {
 
     use std::sync::Arc;
 
-    fn key(upstream: &Arc<ResolvedUpstream>, config: &ProxyConfig) -> PoolKey {
+    fn key(upstream: &Arc<ResolvedUpstream>) -> PoolKey {
         PoolKey {
             upstream: Arc::clone(upstream),
             client_ip: None,
-            setup: config.into(),
+            generation: current_generation(),
         }
     }
 
@@ -743,6 +713,7 @@ mod tests {
                 connection_timeout: None,
                 idle_timeout: std::time::Duration::from_secs(60),
                 limit: None,
+                settings: Arc::default(),
             },
             dns_status: crate::types::upstream::DnsResolutionStatus::default(),
         });
@@ -750,10 +721,7 @@ mod tests {
 
         let cm = ConnectionManager::with_global_limit(2);
         let mut conn = cm
-            .try_pull(
-                key(&upstream, &ProxyConfig::default()),
-                Duration::from_secs(10),
-            )
+            .try_pull(key(&upstream), Duration::from_secs(10))
             .expect("failed to pull connection");
 
         *conn.inner_mut() = Some(item);

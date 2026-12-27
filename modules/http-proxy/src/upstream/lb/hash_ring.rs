@@ -186,6 +186,7 @@ mod tests {
                 connection_timeout: None,
                 idle_timeout: std::time::Duration::from_secs(60),
                 limit: None,
+                settings: Arc::default(),
             },
             dns_status: crate::types::upstream::DnsResolutionStatus::default(),
         })
@@ -204,6 +205,7 @@ mod tests {
                 connection_timeout: None,
                 idle_timeout: std::time::Duration::from_secs(60),
                 limit: None,
+                settings: Arc::default(),
             },
             dns_status: crate::types::upstream::DnsResolutionStatus::default(),
         })

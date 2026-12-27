@@ -209,7 +209,6 @@ mod tests {
         StaticUpstream {
             url: url.to_owned(),
             unix_socket: None,
-            health_check_config: crate::types::health::UpstreamHealthCheckConfig::default(),
             logical_dns: false,
             dns_servers: Vec::new(),
             inner: UpstreamInner {
@@ -219,6 +218,7 @@ mod tests {
                 connection_timeout: None,
                 idle_timeout: Duration::from_secs(60),
                 limit: None,
+                settings: Arc::default(),
             },
         }
     }

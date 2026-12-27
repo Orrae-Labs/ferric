@@ -167,6 +167,7 @@ mod tests {
                 connection_timeout: None,
                 idle_timeout: Duration::MAX,
                 limit: None,
+                settings: Arc::default(),
             },
             dns_status: crate::types::upstream::DnsResolutionStatus::NotApplicable,
         })

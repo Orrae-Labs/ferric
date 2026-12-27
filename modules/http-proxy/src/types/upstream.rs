@@ -53,6 +53,41 @@ pub struct UpstreamInner {
     pub idle_timeout: std::time::Duration,
     /// Per-upstream connection limit.
     pub limit: Option<usize>,
+    /// How Ferron connects to the backend and checks its health.
+    pub settings: Arc<BackendSettings>,
+}
+
+/// How Ferron connects to a backend and checks its health.
+///
+/// Host blocks can name the same backend with different settings, and a wrong
+/// setting makes the backend fail for that host alone. The settings are part of
+/// what tells backends apart, so the hosts share its connections and its health
+/// only when they are equal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackendSettings {
+    /// How connections are set up.
+    pub(crate) connection: ConnectionSetup,
+    /// The active health checks.
+    pub(crate) health_check: crate::types::health::UpstreamHealthCheckConfig,
+}
+
+/// The settings of a `proxy` block that a connection keeps for its lifetime.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ConnectionSetup {
+    /// Offer HTTP/2 as well as HTTP/1.1.
+    pub http2: bool,
+    /// Use HTTP/2 only.
+    pub http2_only: bool,
+    /// Accept any server certificate.
+    pub no_verification: bool,
+    /// The certificate authorities to trust instead of the default ones.
+    pub ca_bundle: Option<Arc<CaBundle>>,
+    /// The PROXY protocol header to send.
+    pub proxy_header: Option<ProxyHeader>,
 }
 
 impl std::hash::Hash for UpstreamInner {
@@ -90,7 +125,7 @@ pub struct ResolvedUpstream {
 }
 
 /// Proxy protocol version to send to backends.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -113,8 +148,6 @@ pub(crate) struct StaticUpstream {
     pub url: String,
     /// Optional Unix socket path.
     pub unix_socket: Option<String>,
-    /// Active health check configuration for this upstream.
-    pub health_check_config: crate::types::health::UpstreamHealthCheckConfig,
     /// Use logical DNS mode (`ToSocketAddrs` at connect time, one backend).
     ///
     /// When false (default) and the URL contains a hostname, A/AAAA records
@@ -141,8 +174,6 @@ pub(crate) struct SrvUpstream {
     pub srv_name: String,
     /// Custom DNS servers (empty = use system resolver).
     pub dns_servers: Vec<std::net::IpAddr>,
-    /// Active health check configuration for this upstream.
-    pub health_check_config: crate::types::health::UpstreamHealthCheckConfig,
     /// Inner upstream data
     pub inner: UpstreamInner,
 }
@@ -161,6 +192,23 @@ pub(crate) enum Upstream {
 }
 
 impl Upstream {
+    /// The settings shared by static and SRV upstreams.
+    pub(crate) const fn inner(&self) -> &UpstreamInner {
+        match self {
+            Self::Static(cfg) => &cfg.inner,
+            Self::Srv(cfg) => &cfg.inner,
+        }
+    }
+
+    /// Sets how Ferron connects to the backends of this upstream.
+    pub(crate) fn set_connection_setup(&mut self, connection: ConnectionSetup) {
+        let inner = match self {
+            Self::Static(cfg) => &mut cfg.inner,
+            Self::Srv(cfg) => &mut cfg.inner,
+        };
+        Arc::make_mut(&mut inner.settings).connection = connection;
+    }
+
     /// Resolve this upstream to a list of concrete `ResolvedUpstream` entries.
     ///
     /// Static upstreams resolve A/AAAA records via Hickory for hostnames
@@ -303,16 +351,6 @@ impl PartialEq for CaBundle {
 }
 
 impl Eq for CaBundle {}
-
-impl std::hash::Hash for CaBundle {
-    // A bundle can hold hundreds of certificates, and this runs per request.
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.roots.len().hash(state);
-        if let Some(first) = self.0.roots.first() {
-            first.subject_public_key_info.as_ref().hash(state);
-        }
-    }
-}
 
 macro_rules! deref_upstreaminner {
     ($($t:ty),+) => {

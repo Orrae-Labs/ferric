@@ -137,7 +137,6 @@ pub(crate) fn parse_proxy_config(
                 crate::types::upstream::StaticUpstream {
                     url,
                     unix_socket: None,
-                    health_check_config: crate::types::health::UpstreamHealthCheckConfig::default(),
                     inner: crate::types::upstream::UpstreamInner {
                         limit: None,
                         weight: 1,
@@ -147,6 +146,7 @@ pub(crate) fn parse_proxy_config(
                             DEFAULT_CONNECTION_TIMEOUT_MS,
                         )),
                         idle_timeout: default_timeout,
+                        settings: std::sync::Arc::default(),
                     },
                     logical_dns: false,
                     dns_servers: Vec::new(),
@@ -161,6 +161,16 @@ pub(crate) fn parse_proxy_config(
 
     if cfg.upstreams.is_empty() {
         return Ok(None);
+    }
+    let connection = crate::types::upstream::ConnectionSetup {
+        http2: cfg.http2,
+        http2_only: cfg.http2_only,
+        no_verification: cfg.no_verification,
+        ca_bundle: cfg.ca_bundle.clone(),
+        proxy_header: cfg.proxy_header,
+    };
+    for upstream in &mut cfg.upstreams {
+        upstream.set_connection_setup(connection.clone());
     }
 
     if let Some(conns_entry) = ctx

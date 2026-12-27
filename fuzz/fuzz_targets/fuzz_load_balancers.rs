@@ -59,6 +59,7 @@ fn parse_input(input: &[u8]) -> Option<ParsedInput<'_>> {
                 connection_timeout: None,
                 idle_timeout: std::time::Duration::from_secs(60),
                 limit: None,
+                settings: Arc::default(),
             },
             connect_to: None,
             dns_status: ferron_http_proxy::fuzz::DnsResolutionStatus::NotApplicable,

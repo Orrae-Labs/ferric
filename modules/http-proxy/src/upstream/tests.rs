@@ -28,6 +28,7 @@ fn make_upstream(url: &str) -> Arc<ResolvedUpstream> {
             connection_timeout: None,
             idle_timeout: std::time::Duration::from_secs(60),
             limit: None,
+            settings: Arc::default(),
         },
         dns_status: crate::types::upstream::DnsResolutionStatus::default(),
     })
@@ -45,6 +46,7 @@ fn make_upstream_with_weight(url: &str, weight: u32) -> Arc<ResolvedUpstream> {
             connection_timeout: None,
             idle_timeout: std::time::Duration::from_secs(60),
             limit: None,
+            settings: Arc::default(),
         },
         dns_status: crate::types::upstream::DnsResolutionStatus::default(),
     })

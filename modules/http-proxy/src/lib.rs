@@ -20,7 +20,9 @@ mod validator;
 pub mod fuzz {
     pub use crate::config::P2cEwmaParams;
     pub use crate::types::ConnectionsTrackState;
-    pub use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, UpstreamInner};
+    pub use crate::types::upstream::{
+        BackendSettings, DnsResolutionStatus, ResolvedUpstream, UpstreamInner,
+    };
     pub use crate::upstream::lb::p2c_ewma::{
         EwmaStateMap, compute_score, get_decayed_ewma, is_warming_up, update_ewma,
     };
@@ -174,16 +176,14 @@ impl ProxyState {
         upstreams: &[Upstream],
         event_sink: ferron_observability::CompositeEventSink,
         metrics_resolved_ip: bool,
-        ca_bundle: Option<&Arc<types::upstream::CaBundle>>,
     ) {
         if self.health_check_tasks.contains_key(config_keys) {
             return;
         }
 
-        let has_health_checks = upstreams.iter().any(|u| match u {
-            Upstream::Static(cfg) => cfg.health_check_config.enabled,
-            Upstream::Srv(cfg) => cfg.health_check_config.enabled,
-        });
+        let has_health_checks = upstreams
+            .iter()
+            .any(|upstream| upstream.inner().settings.health_check.enabled);
 
         if !has_health_checks {
             return;
@@ -206,7 +206,6 @@ impl ProxyState {
                 &runtime_handle,
                 Arc::new(event_sink),
                 metrics_resolved_ip,
-                ca_bundle.cloned(),
             );
 
             task.abort_handle()

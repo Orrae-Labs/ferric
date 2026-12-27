@@ -323,13 +323,7 @@ fn connections_are_not_shared_between_different_tls_settings() {
     ];
     let mut config = String::from(GLOBAL);
     for (host, proxy) in &hosts {
-        // The hosts share the health of the backend, and one of them never
-        // gets through.
-        writeln!(
-            config,
-            "{host}:{port} {{\nproxy {{\ncircuit_breaker false\n{proxy}\n}}\n}}"
-        )
-        .unwrap();
+        writeln!(config, "{host}:{port} {{\nproxy {{\n{proxy}\n}}\n}}").unwrap();
     }
     let _edge = Ferron::start(lab.path(), "edge", port, &config);
 
@@ -340,6 +334,99 @@ fn connections_are_not_shared_between_different_tls_settings() {
         assert_eq!(get(port, "wrong-ca.example", &[]).status, 502);
         assert_ok(&get(port, "http2.example", &[]), "version=<HTTP/2.0>");
         assert_ok(&get(port, "one.example", &[]), "version=<HTTP/1.1>");
+    }
+}
+
+/// An edge on `port` with one host for each of the `proxy` blocks, and a page
+/// that shows which `load` of the configuration is in use.
+fn hosts_config(port: u16, load: &str, hosts: &[(&str, String)]) -> String {
+    let mut config =
+        format!("{GLOBAL}\nload.example:{port} {{\nstatus 200 {{\nbody \"{load}\"\n}}\n}}\n");
+    for (host, proxy) in hosts {
+        writeln!(
+            config,
+            "{host}:{port} {{\nconsole_log\nproxy {{\n{proxy}\n}}\n}}"
+        )
+        .unwrap();
+    }
+    config
+}
+
+#[test]
+fn hosts_share_the_health_of_a_backend_only_with_equal_settings() {
+    let lab = Lab::new();
+    let other_ca = Ca::new(lab.path(), "other-ca");
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let url = format!("https://localhost:{backend_port}");
+    let edge = lab.ca.client("edge");
+    let port = free_port();
+    let breaker = "circuit_breaker {\nopen_duration \"1h\"\n}\n";
+    let right = format!("{breaker}{}", upstream(&url, &lab.ca, &edge, ""));
+    let wrong = format!("{breaker}{}", upstream(&url, &other_ca, &edge, ""));
+    let mut hosts = [
+        ("right.example", right.clone()),
+        ("wrong.example", wrong.clone()),
+        ("also-wrong.example", wrong),
+    ];
+    let ferron = Ferron::start(
+        lab.path(),
+        "edge",
+        port,
+        &hosts_config(port, "first", &hosts),
+    );
+
+    wait_until("the circuit breaker is open", || {
+        get(port, "wrong.example", &[]).status == 503
+    });
+    assert_ok(&get(port, "right.example", &[]), "cn=<edge>");
+    assert_eq!(get(port, "also-wrong.example", &[]).status, 503);
+
+    // A reload keeps the state of the settings that stay.
+    let [_, (_, corrected), _] = &mut hosts;
+    *corrected = right;
+    ferron.reload_with(&hosts_config(port, "second", &hosts));
+    wait_until("the second configuration is in use", || {
+        get(port, "load.example", &[]).text.contains("second")
+    });
+    assert_eq!(get(port, "also-wrong.example", &[]).status, 503);
+    assert_ok(&get(port, "wrong.example", &[]), "cn=<edge>");
+}
+
+#[test]
+fn a_failing_probe_affects_only_the_hosts_that_configure_it() {
+    let lab = Lab::new();
+    let (backend_port, _backend) = lab
+        .backend("location /healthy {\nstatus 200\n}\nlocation /sick {\nstatus 500\n}\nstatus 200");
+    let url = format!("https://localhost:{backend_port}");
+    let edge = lab.ca.client("edge");
+    let checked = |uri: &str| {
+        let probe = format!(
+            "active_check {{\nuri \"{uri}\"\ninterval \"0.2s\"\nconsecutive_fails 1\n\
+             consecutive_passes 1\n}}"
+        );
+        upstream(&url, &lab.ca, &edge, &probe)
+    };
+    let hosts = [
+        ("healthy.example", checked("/healthy")),
+        ("sick.example", checked("/sick")),
+        ("unchecked.example", upstream(&url, &lab.ca, &edge, "")),
+    ];
+    let port = free_port();
+    let _ferron = Ferron::start(
+        lab.path(),
+        "edge",
+        port,
+        &hosts_config(port, "first", &hosts),
+    );
+
+    wait_until("the probe has failed", || {
+        get(port, "sick.example", &[]).status == 503
+    });
+    for _ in 0..10 {
+        assert_eq!(get(port, "sick.example", &[]).status, 503);
+        assert_eq!(get(port, "healthy.example", &[]).status, 200);
+        assert_eq!(get(port, "unchecked.example", &[]).status, 200);
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 

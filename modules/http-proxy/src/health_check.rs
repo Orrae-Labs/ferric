@@ -131,12 +131,8 @@ struct ProbeResult {
 /// Returns a `ProbeResult` containing the HTTP status, response time, optional body,
 /// and any error that occurred.
 #[inline]
-async fn probe_upstream(
-    upstream: &Arc<ResolvedUpstream>,
-    config: &UpstreamHealthCheckConfig,
-    mtls: Option<Arc<MtlsCredentials>>,
-    ca_bundle: Option<Arc<CaBundle>>,
-) -> ProbeResult {
+async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
+    let config = &upstream.settings.health_check;
     let start = SystemTime::now();
     let method = config.method.as_str();
     let uri = &config.uri;
@@ -155,10 +151,10 @@ async fn probe_upstream(
         config.body_match.as_deref(),
         ProbeClientOptions {
             no_verification,
-            mtls,
+            mtls: upstream.mtls.clone(),
             pinned: upstream.connect_to,
             unix_socket: upstream.proxy_unix.as_deref(),
-            ca_bundle,
+            ca_bundle: upstream.settings.connection.ca_bundle.clone(),
         },
     )
     .await;
@@ -432,7 +428,7 @@ fn record_probe_failure(
 /// Process a probe result and update health check state.
 #[inline]
 fn process_probe_result(
-    upstream: &Arc<ResolvedUpstream>,
+    upstream: &ResolvedUpstream,
     config: &UpstreamHealthCheckConfig,
     result: &[(Arc<ResolvedUpstream>, ProbeResult)],
     state_map: &HealthCheckStateMap,
@@ -477,7 +473,7 @@ fn process_probe_result(
 
 /// Emit the probe duration and the success, failure or partial-success metric.
 fn emit_probe_metrics(
-    upstream: &Arc<ResolvedUpstream>,
+    upstream: &ResolvedUpstream,
     duration_secs: f64,
     (successes, failures): (usize, usize),
     event_sink: &ferron_observability::CompositeEventSink,
@@ -589,24 +585,29 @@ pub(crate) fn spawn_health_check_task(
     runtime_handle: &tokio::runtime::Handle,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
     metrics_resolved_ip: bool,
-    ca_bundle: Option<Arc<CaBundle>>,
 ) -> tokio::task::JoinHandle<()> {
     runtime_handle.spawn(async move {
-        let probe_configs = collect_probe_configs(&upstreams);
+        let checked: Vec<Upstream> = upstreams
+            .into_iter()
+            .filter(|upstream| upstream.inner().settings.health_check.enabled)
+            .collect();
 
-        if probe_configs.is_empty() {
+        if checked.is_empty() {
             std::future::pending::<()>().await;
             return;
         }
 
-        for (upstream_type, config, _) in &probe_configs {
-            log_health_check_init(&event_sink, upstream_type, config);
+        for upstream in &checked {
+            log_health_check_init(
+                &event_sink,
+                upstream,
+                &upstream.inner().settings.health_check,
+            );
         }
 
         let run = ProbeRun {
             state_map,
             event_sink,
-            ca_bundle,
             metrics_resolved_ip,
         };
         let mut last_probe_times: HashMap<Arc<ResolvedUpstream>, tokio::time::Instant> =
@@ -617,18 +618,19 @@ pub(crate) fn spawn_health_check_task(
 
             let mut probes_due = Vec::new();
 
-            for (upstream_url, config, mtls) in &probe_configs {
-                let upstreams = resolve_probe_upstreams(upstream_url, &run.event_sink).await;
+            for upstream in &checked {
+                let interval = upstream.inner().settings.health_check.interval;
+                let upstreams = resolve_probe_upstreams(upstream, &run.event_sink).await;
 
                 for upstream in upstreams {
                     let last_probe = last_probe_times.get(&upstream);
                     let elapsed = last_probe.map_or(Duration::MAX, tokio::time::Instant::elapsed);
 
-                    if elapsed >= config.interval {
-                        probes_due.push((upstream.clone(), config.clone(), mtls.clone()));
+                    if elapsed >= interval {
+                        probes_due.push(upstream.clone());
                         next_wake = now;
                     } else {
-                        let time_until_due = config.interval.saturating_sub(elapsed);
+                        let time_until_due = interval.saturating_sub(elapsed);
                         if time_until_due < next_wake - now {
                             next_wake = now + time_until_due;
                         }
@@ -637,7 +639,7 @@ pub(crate) fn spawn_health_check_task(
             }
 
             if !probes_due.is_empty() {
-                for (upstream, _, _) in &probes_due {
+                for upstream in &probes_due {
                     last_probe_times.insert(Arc::clone(upstream), now);
                 }
                 run.probe_all(probes_due).await;
@@ -648,47 +650,10 @@ pub(crate) fn spawn_health_check_task(
     })
 }
 
-/// One upstream with health checks enabled: the upstream, its health check
-/// settings and its client certificate.
-type ProbeConfig = (
-    Upstream,
-    UpstreamHealthCheckConfig,
-    Option<Arc<MtlsCredentials>>,
-);
-
-/// One resolved backend due for a probe.
-type DueProbe = (
-    Arc<ResolvedUpstream>,
-    UpstreamHealthCheckConfig,
-    Option<Arc<MtlsCredentials>>,
-);
-
-/// Probe results grouped by backend URL and Unix socket path, for reporting
-/// without the resolved IP.
-type AggregatedProbeResults = dashmap::DashMap<
-    (String, Option<String>),
-    (
-        Arc<ResolvedUpstream>,
-        UpstreamHealthCheckConfig,
-        Vec<(Arc<ResolvedUpstream>, ProbeResult)>,
-    ),
->;
-
-/// Collect the upstreams that have health checks enabled.
-fn collect_probe_configs(upstreams: &[Upstream]) -> Vec<ProbeConfig> {
-    upstreams
-        .iter()
-        .filter_map(|upstream| {
-            let (health_check_config, mtls) = match upstream {
-                Upstream::Static(cfg) => (&cfg.health_check_config, &cfg.mtls),
-                Upstream::Srv(cfg) => (&cfg.health_check_config, &cfg.mtls),
-            };
-            health_check_config
-                .enabled
-                .then(|| (upstream.clone(), health_check_config.clone(), mtls.clone()))
-        })
-        .collect()
-}
+/// Probe results grouped by backend without its resolved IP, for reporting
+/// without it.
+type AggregatedProbeResults =
+    dashmap::DashMap<ResolvedUpstream, Vec<(Arc<ResolvedUpstream>, ProbeResult)>>;
 
 /// Human-readable description of an upstream for the health check startup log.
 fn upstream_description(upstream: &Upstream) -> String {
@@ -788,44 +753,41 @@ async fn resolve_probe_upstreams(
 struct ProbeRun {
     state_map: HealthCheckStateMap,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
-    ca_bundle: Option<Arc<CaBundle>>,
     metrics_resolved_ip: bool,
 }
 
 impl ProbeRun {
     /// Probe every due backend concurrently, then report the results.
-    async fn probe_all(&self, probes_due: Vec<DueProbe>) {
+    async fn probe_all(&self, probes_due: Vec<Arc<ResolvedUpstream>>) {
         let mut probe_tasks = Vec::new();
         let aggregated_probe_results: Arc<AggregatedProbeResults> =
             Arc::new(dashmap::DashMap::default());
         let metrics_resolved_ip = self.metrics_resolved_ip;
 
-        for (probe_target, config, mtls) in probes_due {
+        for probe_target in probes_due {
             let state_map = Arc::clone(&self.state_map);
             let aggregated_probe_results = Arc::clone(&aggregated_probe_results);
             let event_sink = self.event_sink.clone();
-            let ca_bundle = self.ca_bundle.clone();
             probe_tasks.push(tokio::spawn(async move {
-                let result = probe_upstream(&probe_target, &config, mtls, ca_bundle).await;
+                let result = probe_upstream(&probe_target).await;
                 if metrics_resolved_ip {
                     process_probe_result(
                         &probe_target,
-                        &config,
+                        &probe_target.settings.health_check,
                         &[(probe_target.clone(), result)],
                         &state_map,
                         &event_sink,
                         metrics_resolved_ip,
                     );
                 } else {
-                    let key = (
-                        probe_target.proxy_to.clone(),
-                        probe_target.proxy_unix.clone(),
-                    );
+                    let backend = ResolvedUpstream {
+                        connect_to: None,
+                        ..ResolvedUpstream::clone(&probe_target)
+                    };
                     aggregated_probe_results
-                        .entry(key)
-                        .or_insert_with(|| (probe_target.clone(), config.clone(), Vec::new()))
-                        .2
-                        .push((probe_target.clone(), result));
+                        .entry(backend)
+                        .or_default()
+                        .push((probe_target, result));
                 }
             }));
         }
@@ -836,11 +798,10 @@ impl ProbeRun {
         }
 
         for value in aggregated_probe_results.iter() {
-            let (upstream, config, results) = &*value;
             process_probe_result(
-                upstream,
-                config,
-                results,
+                value.key(),
+                &value.key().settings.health_check,
+                value.value(),
                 &self.state_map,
                 &self.event_sink,
                 metrics_resolved_ip,
@@ -868,6 +829,7 @@ mod tests {
                 connection_timeout: None,
                 idle_timeout: Duration::from_secs(60),
                 limit: None,
+                settings: Arc::default(),
             },
             dns_status: crate::types::upstream::DnsResolutionStatus::NotApplicable,
         })

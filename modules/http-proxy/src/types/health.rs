@@ -28,7 +28,7 @@ impl HealthCheckMethod {
 }
 
 /// Expected HTTP status codes for health check success.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -66,7 +66,7 @@ impl ExpectedStatusCodes {
 /// This struct defines how the proxy actively probes upstream backends
 /// to determine their health status. When enabled, the proxy sends
 /// periodic HTTP requests to a configured endpoint.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

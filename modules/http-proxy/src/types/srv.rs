@@ -29,7 +29,6 @@ pub(super) async fn resolve_srv(srv_data: SrvUpstream) -> Vec<Arc<ResolvedUpstre
     let SrvUpstream {
         srv_name,
         dns_servers,
-        health_check_config: _,
         inner,
     } = srv_data;
     let scheme = srv_scheme(&srv_name);
@@ -153,7 +152,6 @@ mod tests {
         SrvUpstream {
             srv_name: name.to_owned(),
             dns_servers: Vec::new(),
-            health_check_config: crate::types::health::UpstreamHealthCheckConfig::default(),
             inner: UpstreamInner {
                 weight,
                 mtls: None,
@@ -161,6 +159,7 @@ mod tests {
                 connection_timeout: None,
                 idle_timeout: Duration::from_secs(60),
                 limit: None,
+                settings: Arc::default(),
             },
         }
     }

@@ -252,7 +252,7 @@ pub(crate) fn inject_upstream_state_span_attributes(
 )]
 pub(crate) fn resolved_ip_attrs(
     metrics_resolved_ip: bool,
-    backend: &Arc<types::upstream::ResolvedUpstream>,
+    backend: &types::upstream::ResolvedUpstream,
 ) -> Vec<(&'static str, ferron_observability::MetricAttributeValue)> {
     use ferron_observability::MetricAttributeValue;
     let mut attrs = Vec::with_capacity(2);
@@ -318,7 +318,7 @@ pub(crate) fn emit_backend_excluded(
 )]
 pub(crate) fn emit_backend_unhealthy(
     events: &ferron_observability::CompositeEventSink,
-    backend: &Arc<types::upstream::ResolvedUpstream>,
+    backend: &types::upstream::ResolvedUpstream,
     health_check_type: &'static str,
     trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
@@ -620,6 +620,7 @@ mod tests {
                 connection_timeout: Some(Duration::from_secs(5)),
                 idle_timeout: Duration::from_secs(60),
                 limit: None,
+                settings: Arc::default(),
             },
         })
     }

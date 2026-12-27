@@ -142,6 +142,7 @@ pub fn free_port() -> u16 {
 /// A `ferron run` process, stopped on drop.
 pub struct Ferron {
     child: Child,
+    config: PathBuf,
     log: PathBuf,
 }
 
@@ -202,7 +203,11 @@ impl Ferron {
             .stderr(log_file)
             .spawn()
             .unwrap();
-        Self { child, log }
+        Self {
+            child,
+            config: config_path,
+            log,
+        }
     }
 
     pub fn log(&self) -> String {
@@ -216,6 +221,12 @@ impl Ferron {
             .status()
             .unwrap();
         assert!(sent.success());
+    }
+
+    /// Tells the process to load `config`.
+    pub fn reload_with(&self, config: &str) {
+        std::fs::write(&self.config, config).unwrap();
+        self.reload();
     }
 }
 

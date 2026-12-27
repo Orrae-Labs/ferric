@@ -57,6 +57,8 @@ example.com {
 | `flapping_window`      | `<duration: string>` | Time window for counting state transitions for flapping detection.                                                                                                                                                                         | `10s`    |
 | `slow_start`           | `<duration: string>` | Slow-start window after a backend recovers from half-open to closed. During slow-start, the load balancer applies a decaying virtual connection penalty to prevent a thundering herd. The backend appears busier than it is. `0` disables. | `0`      |
 
+Hosts that name the same backend share its connections, its circuit breaker and its health only if they also set the same `ca`, `no_verification`, `http2`, `http2_only` and `proxy_header`, and the same directives inside `upstream` or `srv`. A wrong `ca` or a failing `active_check` of one host does not stop requests of a host with other settings. This state survives a reload for settings that stay the same, except the result of the active checks, which start again.
+
 ### Retry budget nested directives
 
 | Nested directive | Arguments          | Description                                                                                                                             | Default     |
@@ -119,7 +121,7 @@ example.com {
 Multiple domains can share one Apache backend IP, with Apache selecting the vhost by `Host`:
 
 - Keep the wire `Host` header intact (default). Do not normalize it to `request.host`, or distinct domains behind a wildcard or catch-all collapse into one vhost.
-- Isolate circuit breakers per domain. Use a separate `proxy {}` block or a distinct `upstream` URL per vhost. The breaker key is the upstream URL or IP, not `Host`, so one bare `http://192.0.2.10/` shared by several domains trips as one breaker.
+- Isolate circuit breakers per domain. Use a separate `proxy {}` block or a distinct `upstream` URL per vhost. The breaker belongs to the upstream URL or IP and its settings, not to `Host`, so one bare `http://192.0.2.10/` shared by several domains with the same settings trips as one breaker.
 - Set `idle_timeout` at or below Apache `KeepAliveTimeout`, often `5s`.
 - Point `active_check.uri` at a real per-vhost path. The default probe can hit the Apache default vhost instead of your domain.
 - For `https` backends, TLS SNI uses the upstream URL host, not the client `Host`. Use per-vhost upstream hostnames when Apache uses SNI-based vhosts.
