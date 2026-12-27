@@ -72,8 +72,7 @@ impl std::str::FromStr for SameSiteMode {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct CookieConfig {
-    /// Cookie TTL (`None` = browser-session cookie).
-    pub ttl: Option<Duration>,
+    pub ttl: Duration,
     /// Cookie path.
     pub path: String,
     /// Optional cookie domain.
@@ -90,7 +89,7 @@ impl Default for CookieConfig {
     #[inline]
     fn default() -> Self {
         Self {
-            ttl: Some(Duration::from_hours(168)),
+            ttl: Duration::from_hours(168),
             path: "/".to_string(),
             domain: None,
             secure: false,
@@ -110,7 +109,12 @@ pub(crate) enum CanaryAffinity {
     /// Hash the client IP address.
     Ip,
     /// Hash the value of the named request cookie.
-    Cookie(String),
+    Cookie {
+        name: String,
+        /// Attributes of the cookie that Ferron sets when the request has none.
+        /// `None` when `set_cookie` is off.
+        issued: Option<CookieConfig>,
+    },
     /// Hash the value of the named request header.
     Header(String),
     /// Hash the resolved value of the named variable.
@@ -139,11 +143,6 @@ pub(crate) struct CanaryConfig {
     pub name: String,
     /// Where the sticky key comes from.
     pub affinity: CanaryAffinity,
-    /// Whether Ferron sets the affinity cookie itself when the request has none.
-    pub set_cookie: bool,
-    /// Cookie attributes for the affinity cookie. Ferron emits a persistent
-    /// cookie by default; this controls its lifetime and other attributes.
-    pub cookie: CookieConfig,
     /// Configured variants; the ring maps every key to one of them.
     pub variants: Vec<CanaryVariant>,
 }
@@ -182,19 +181,9 @@ fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Canar
         }
     }
 
-    let set_cookie = block
-        .directives
-        .get(CanaryDirective::SetCookie.as_str())
-        .and_then(|entries| entries.first())
-        .is_some_and(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
-
-    let cookie = parse_cookie_config(block);
-
     Some(CanaryConfig {
         name,
         affinity,
-        set_cookie,
-        cookie,
         variants,
     })
 }
@@ -209,7 +198,12 @@ fn parse_affinity(block: &ServerConfigurationBlock) -> Option<CanaryAffinity> {
     let source_name = entry.args.get(1).and_then(|arg| arg.as_str());
     match keyword {
         AffinityKeyword::Ip => Some(CanaryAffinity::Ip),
-        AffinityKeyword::Cookie => Some(CanaryAffinity::Cookie(source_name?.to_string())),
+        AffinityKeyword::Cookie => Some(CanaryAffinity::Cookie {
+            name: source_name?.to_string(),
+            issued: block
+                .get_flag(CanaryDirective::SetCookie.as_str())
+                .then(|| parse_cookie_config(block)),
+        }),
         AffinityKeyword::Header => Some(CanaryAffinity::Header(source_name?.to_lowercase())),
         AffinityKeyword::Hash => Some(CanaryAffinity::Hash(source_name?.to_string())),
     }
@@ -245,7 +239,7 @@ fn parse_cookie_config(block: &ServerConfigurationBlock) -> CookieConfig {
                         .first()
                         .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
                     {
-                        cookie.ttl = Some(ttl);
+                        cookie.ttl = ttl;
                     }
                 }
                 CookieDirective::Path => {

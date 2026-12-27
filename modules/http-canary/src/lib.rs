@@ -66,14 +66,37 @@ impl TypeMapKey for PendingCanaryCookie {
     type Value = Self;
 }
 
-/// Resolved sticky key for a request.
-struct AffinityKey {
-    /// The value hashed into the variant ring.
-    value: String,
-    /// Where the key came from: `ip`, `cookie`, `header`, `hash`, or `generated`.
-    source: &'static str,
-    /// Whether Ferron must persist the key in the affinity cookie.
-    set_cookie: bool,
+/// Sticky key for a request, by the source it came from.
+enum AffinityKey {
+    Ip(String),
+    Cookie(String),
+    Header(String),
+    Hash(String),
+    /// Random key that the response persists in the affinity cookie.
+    Generated(PendingCanaryCookie),
+}
+
+impl AffinityKey {
+    #[inline]
+    fn value(&self) -> &str {
+        match self {
+            Self::Ip(value) | Self::Cookie(value) | Self::Header(value) | Self::Hash(value) => {
+                value
+            }
+            Self::Generated(pending) => &pending.value,
+        }
+    }
+
+    #[inline]
+    const fn source(&self) -> &'static str {
+        match self {
+            Self::Ip(_) => AffinityKeyword::Ip.as_str(),
+            Self::Cookie(_) => AffinityKeyword::Cookie.as_str(),
+            Self::Header(_) => AffinityKeyword::Header.as_str(),
+            Self::Hash(_) => AffinityKeyword::Hash.as_str(),
+            Self::Generated(_) => "generated",
+        }
+    }
 }
 
 /// Compiled canary configuration for a specific configuration generation.
@@ -241,30 +264,31 @@ impl Stage<HttpContext> for CanaryStage {
 
         let compiled = self.state.get_or_insert(&config_key, &config);
 
-        let resolution = affinity_key(&compiled.config.affinity, ctx, compiled.config.set_cookie);
-        let variant_index = compiled.ring.get(resolution.value.as_bytes());
+        let key = affinity_key(&compiled.config.affinity, ctx);
+        let variant_index = compiled.ring.get(key.value().as_bytes());
         let Some(variant) = variant_index.and_then(|i| compiled.config.variants.get(i)) else {
             // No variants configured, nothing to branch on.
             return Ok(StageOutcome::Continue);
         };
 
         let variant_name = variant.name.clone();
-        if resolution.set_cookie
-            && let CanaryAffinity::Cookie(name) = &compiled.config.affinity
-        {
-            ctx.extensions
-                .insert::<PendingCanaryCookie>(PendingCanaryCookie {
-                    name: name.clone(),
-                    value: resolution.value.clone(),
-                    cookie: compiled.config.cookie.clone(),
-                });
-        }
+        let key_source = key.source();
+        let key_value = match key {
+            AffinityKey::Ip(value)
+            | AffinityKey::Cookie(value)
+            | AffinityKey::Header(value)
+            | AffinityKey::Hash(value) => value,
+            AffinityKey::Generated(pending) => {
+                let value = pending.value.clone();
+                ctx.extensions.insert::<PendingCanaryCookie>(pending);
+                value
+            }
+        };
         ctx.variables
             .insert(CANARY_VARIANT_VAR.to_string(), variant_name.clone());
         ctx.variables
             .insert(CANARY_WEIGHT_VAR.to_string(), variant.weight.to_string());
-        ctx.variables
-            .insert(CANARY_KEY_VAR.to_string(), resolution.value);
+        ctx.variables.insert(CANARY_KEY_VAR.to_string(), key_value);
 
         custom_access_log_fields(ctx).insert(
             "ferron.canary.variant".into(),
@@ -300,7 +324,7 @@ impl Stage<HttpContext> for CanaryStage {
         );
         ctx.get_span_attributes().insert(
             "ferron.canary.key_source",
-            TraceAttributeValue::String(resolution.source.to_string()),
+            TraceAttributeValue::String(key_source.to_string()),
         );
         ctx.get_span_attributes().insert(
             "ferron.canary.weight",
@@ -318,10 +342,8 @@ impl Stage<HttpContext> for CanaryStage {
         let cookie = &pending.cookie;
         let mut cookie_value = format!("{}={}; Path={}", pending.name, pending.value, cookie.path);
 
-        if let Some(ttl) = cookie.ttl {
-            cookie_value.push_str("; Max-Age=");
-            cookie_value.push_str(&ttl.as_secs().to_string());
-        }
+        cookie_value.push_str("; Max-Age=");
+        cookie_value.push_str(&cookie.ttl.as_secs().to_string());
 
         if let Some(ref domain) = cookie.domain {
             cookie_value.push_str("; Domain=");
@@ -387,73 +409,53 @@ impl CanaryState {
 /// When the source is missing (no cookie, no header, unresolvable variable),
 /// the client IP is hashed instead, so every client still receives a stable
 /// variant. With `set_cookie` enabled and a missing cookie, a random key is
-/// generated instead and flagged for persistence in the response cookie.
-fn affinity_key(affinity: &CanaryAffinity, ctx: &HttpContext, set_cookie: bool) -> AffinityKey {
-    let candidate = match affinity {
+/// generated instead.
+fn affinity_key(affinity: &CanaryAffinity, ctx: &HttpContext) -> AffinityKey {
+    let key = match affinity {
         CanaryAffinity::Ip => None,
-        CanaryAffinity::Cookie(name) => Some(resolve_variable(
-            &format!("{}{}", var::REQUEST_COOKIE_PREFIX, name),
-            ctx,
-        )),
-        CanaryAffinity::Header(name) => Some(resolve_variable(
-            &format!("{}{}", var::REQUEST_HEADER_PREFIX, name),
-            ctx,
-        )),
-        CanaryAffinity::Hash(variable) => Some(resolve_variable(variable, ctx)),
+        CanaryAffinity::Cookie { name, issued } => {
+            let cookie = resolve_variable(&format!("{}{}", var::REQUEST_COOKIE_PREFIX, name), ctx);
+            match (cookie, issued) {
+                (Some(value), _) => non_empty(value).map(AffinityKey::Cookie),
+                (None, Some(cookie)) => Some(AffinityKey::Generated(PendingCanaryCookie {
+                    name: name.clone(),
+                    value: random_key(),
+                    cookie: cookie.clone(),
+                })),
+                (None, None) => None,
+            }
+        }
+        CanaryAffinity::Header(name) => {
+            resolve_variable(&format!("{}{}", var::REQUEST_HEADER_PREFIX, name), ctx)
+                .and_then(non_empty)
+                .map(AffinityKey::Header)
+        }
+        CanaryAffinity::Hash(variable) => resolve_variable(variable, ctx)
+            .and_then(non_empty)
+            .filter(|_| ctx.variables.contains_key(variable))
+            .map(AffinityKey::Hash),
     };
 
-    match candidate {
-        Some(Some(value)) if !value.is_empty() && !is_unresolved(&value, affinity, ctx) => {
-            AffinityKey {
-                value,
-                source: affinity_source(affinity),
-                set_cookie: false,
-            }
-        }
-        Some(None) if set_cookie && matches!(affinity, CanaryAffinity::Cookie(_)) => {
-            // No cookie in the request: generate a fresh sticky key and
-            // persist it in a Set-Cookie response header.
-            let random_bytes: [u8; 16] = rand::random();
-            AffinityKey {
-                value: random_bytes.iter().fold(
-                    String::with_capacity(random_bytes.len() * 2),
-                    |mut hex, b| {
-                        // Writing to a `String` cannot fail.
-                        let _infallible = write!(hex, "{b:02x}");
-                        hex
-                    },
-                ),
-                source: "generated",
-                set_cookie: true,
-            }
-        }
-        _ => AffinityKey {
-            value: resolve_variable(var::REMOTE_IP, ctx).unwrap_or_default(),
-            source: AffinityKeyword::Ip.as_str(),
-            set_cookie: false,
+    key.unwrap_or_else(|| {
+        AffinityKey::Ip(resolve_variable(var::REMOTE_IP, ctx).unwrap_or_default())
+    })
+}
+
+#[inline]
+fn non_empty(value: String) -> Option<String> {
+    (!value.is_empty()).then_some(value)
+}
+
+fn random_key() -> String {
+    let random_bytes: [u8; 16] = rand::random();
+    random_bytes.iter().fold(
+        String::with_capacity(random_bytes.len() * 2),
+        |mut hex, b| {
+            // Writing to a `String` cannot fail.
+            let _infallible = write!(hex, "{b:02x}");
+            hex
         },
-    }
-}
-
-/// Plain-text source label for the span attribute.
-#[inline]
-const fn affinity_source(affinity: &CanaryAffinity) -> &'static str {
-    match affinity {
-        CanaryAffinity::Ip => AffinityKeyword::Ip.as_str(),
-        CanaryAffinity::Cookie(_) => AffinityKeyword::Cookie.as_str(),
-        CanaryAffinity::Header(_) => AffinityKeyword::Header.as_str(),
-        CanaryAffinity::Hash(_) => AffinityKeyword::Hash.as_str(),
-    }
-}
-
-/// Detect variable names that `resolve_variable` left unresolved (it echoes
-/// the name itself as a fallback for custom variables).
-#[inline]
-fn is_unresolved(_value: &str, affinity: &CanaryAffinity, ctx: &HttpContext) -> bool {
-    match affinity {
-        CanaryAffinity::Hash(variable) => !ctx.variables.contains_key(variable),
-        CanaryAffinity::Ip | CanaryAffinity::Cookie(_) | CanaryAffinity::Header(_) => false,
-    }
+    )
 }
 
 /// Registers the directives inside a `cookie { ... }` block of `canary`.
@@ -830,6 +832,43 @@ mod tests {
         let mut ctx2 = make_test_context("/any?bucket=alpha", Some(config));
         stage.run(&mut ctx2).await.unwrap();
         assert_eq!(ctx2.variables.get(CANARY_VARIANT_VAR).unwrap(), &variant);
+    }
+
+    #[tokio::test]
+    async fn hash_affinity_uses_stored_variable_value() {
+        let config = make_canary_config(&["hash", "tenant"], &[("stable", 1), ("new", 1)]);
+        let mut ctx = make_test_context("/any", Some(config));
+        ctx.variables
+            .insert("tenant".to_string(), "acme".to_string());
+        let stage = CanaryStage {
+            state: Arc::new(CanaryState::default()),
+        };
+        stage.run(&mut ctx).await.unwrap();
+        assert_eq!(ctx.variables.get(CANARY_KEY_VAR), Some(&"acme".to_string()));
+    }
+
+    #[tokio::test]
+    async fn set_cookie_keeps_ip_fallback_for_empty_cookie() {
+        let config = make_canary_config_with_set_cookie(
+            &["cookie", "ab_variant"],
+            &[("stable", 1), ("new", 1)],
+            true,
+        );
+        let mut ctx = make_test_context("/any", Some(config));
+        if let Some(req) = &mut ctx.req {
+            req.headers_mut()
+                .insert("cookie", "ab_variant=".parse().unwrap());
+        }
+        let stage = CanaryStage {
+            state: Arc::new(CanaryState::default()),
+        };
+        stage.run(&mut ctx).await.unwrap();
+        stage.run_inverse(&mut ctx).await.unwrap();
+        assert_eq!(
+            ctx.variables.get(CANARY_KEY_VAR),
+            Some(&"192.0.2.1".to_string())
+        );
+        assert!(ctx.res.is_none());
     }
 
     #[tokio::test]
