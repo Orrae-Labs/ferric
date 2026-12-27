@@ -522,6 +522,23 @@ fn base_key_prefers_original_uri() {
 }
 
 #[test]
+fn cache_key_fingerprint_truncates_inside_a_multibyte_character() {
+    use super::key::cache_key_fingerprint;
+
+    // A request path may hold raw UTF-8, so every alignment around the
+    // truncation point must be safe.
+    for padding in 0..4 {
+        let key = format!(
+            "https://example.com/{}{}",
+            "a".repeat(padding),
+            "\u{20ac}".repeat(30)
+        );
+        let fingerprint = cache_key_fingerprint(&key);
+        assert!(fingerprint.contains("... h="), "{fingerprint}");
+    }
+}
+
+#[test]
 fn cache_key_fingerprint_does_not_leak_query_string() {
     use super::key::cache_key_fingerprint;
 

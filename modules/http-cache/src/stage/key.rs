@@ -223,7 +223,10 @@ pub(super) fn cache_key_fingerprint(key: &str) -> String {
         // two keys (e.g. two long paths sharing the same 48-char prefix), so
         // tag the full untruncated `cleaned` string as well.
         let head_tag = format!("{:016x}", xxh3_64(cleaned.as_bytes()));
-        let mut out = format!("{}... h={head_tag}", &cleaned[..MAX_LEN]);
+        let mut out = format!(
+            "{}... h={head_tag}",
+            &cleaned[..cleaned.floor_char_boundary(MAX_LEN)]
+        );
         if let Some(tag) = query_tag {
             // Writing to a `String` cannot fail.
             let _infallible = write!(out, " q={tag}");
