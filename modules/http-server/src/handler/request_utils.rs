@@ -145,7 +145,9 @@ fn is_valid_reg_name(name: &str) -> bool {
 }
 
 /// Checks the host of the request and brings the `Host` header into one
-/// spelling.
+/// spelling. If the request target has an authority, the header is replaced
+/// with it (RFC 9112, section 3.2.2), so that nothing reads another host than
+/// the one that the request was routed by.
 ///
 /// # Errors
 ///
@@ -154,35 +156,37 @@ fn is_valid_reg_name(name: &str) -> bool {
 /// header can be empty, which is how a client says that there is no host.
 #[inline]
 pub(super) fn normalize_host_header(request: &mut HttpRequest) -> Result<(), HostHeaderError> {
-    if let Some(authority) = request.uri().authority()
-        && !is_valid_authority(authority.as_str())
-    {
+    let mut host_headers = request.headers().get_all(http::header::HOST).iter();
+    let host_header = host_headers
+        .next()
+        .map(HeaderValue::to_str)
+        .transpose()
+        .map_err(HostHeaderError::NotVisibleAscii)?;
+    if host_headers.next().is_some() {
+        return Err(HostHeaderError::Multiple);
+    }
+    if host_header.is_some_and(|host| !host.is_empty() && !is_valid_authority(host)) {
         return Err(HostHeaderError::InvalidAuthority);
     }
-    let mut host_header_option = request.headers().get_all(http::header::HOST).iter();
-    if let Some(header_data) = host_header_option.next() {
-        if host_header_option.next().is_some() {
-            return Err(HostHeaderError::Multiple);
-        }
-        let host_header = header_data
-            .to_str()
-            .map_err(HostHeaderError::NotVisibleAscii)?;
-        if !host_header.is_empty() && !is_valid_authority(host_header) {
-            return Err(HostHeaderError::InvalidAuthority);
-        }
-        let without_dot = host_header.strip_suffix('.');
-        // Fast path: avoid allocation when header is already lowercase and has no trailing dot
-        // (common for wrk / static file benchmarks).
-        if without_dot.is_none() && !host_header.bytes().any(|b| b.is_ascii_uppercase()) {
-            return Ok(());
-        }
-        let normalized = without_dot.unwrap_or(host_header).to_ascii_lowercase();
-        let host_header_value =
-            HeaderValue::from_str(&normalized).map_err(HostHeaderError::InvalidNormalized)?;
-        request
-            .headers_mut()
-            .insert(http::header::HOST, host_header_value);
+    let authority = request.uri().authority().map(http::uri::Authority::as_str);
+    if authority.is_some_and(|authority| !is_valid_authority(authority)) {
+        return Err(HostHeaderError::InvalidAuthority);
     }
+
+    let Some(host) = authority.or(host_header) else {
+        return Ok(());
+    };
+    let without_dot = host.strip_suffix('.').unwrap_or(host);
+    // Most requests have the header in the right form already.
+    let is_normalized = without_dot.len() == host.len()
+        && !host.bytes().any(|b| b.is_ascii_uppercase())
+        && host_header == Some(host);
+    if is_normalized {
+        return Ok(());
+    }
+    let normalized = HeaderValue::from_str(&without_dot.to_ascii_lowercase())
+        .map_err(HostHeaderError::InvalidNormalized)?;
+    request.headers_mut().insert(http::header::HOST, normalized);
     Ok(())
 }
 
@@ -724,6 +728,38 @@ mod tests {
             let mut request = request_with_hosts(&[host.as_bytes()]);
             normalize_host_header(&mut request).expect("a text host should be accepted");
             assert_eq!(request.headers()[http::header::HOST], normalized, "{host}");
+        }
+    }
+
+    // Requirement: the host in an absolute-form request target replaces the
+    // `Host` header, which still has to be valid.
+    #[test]
+    fn the_host_of_the_request_target_replaces_the_header() {
+        for (target, hosts, expected) in [
+            ("http://a.test/", &[&b"b.test"[..]][..], Some("a.test")),
+            ("http://A.test:8080/", &[b"b.test"], Some("a.test:8080")),
+            ("http://a.test/", &[b"a.test:80"], Some("a.test")),
+            ("http://a.test/", &[b""], Some("a.test")),
+            ("http://a.test/", &[], Some("a.test")),
+            ("/", &[b"b.test"], Some("b.test")),
+            ("/", &[], None),
+            ("http://a.test/", &[b"a.test", b"b.test"], Some("Multiple")),
+            (
+                "http://a.test/",
+                &[b"b.test/admin"],
+                Some("InvalidAuthority"),
+            ),
+        ] {
+            let mut request = request_with_hosts(hosts);
+            *request.uri_mut() = target.parse().expect("valid URI");
+            let host = match normalize_host_header(&mut request) {
+                Ok(()) => request
+                    .headers()
+                    .get(http::header::HOST)
+                    .map(|host| host.to_str().expect("text").to_owned()),
+                Err(error) => Some(format!("{error:?}")),
+            };
+            assert_eq!(host.as_deref(), expected, "{target} {hosts:?}");
         }
     }
 

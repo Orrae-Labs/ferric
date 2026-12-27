@@ -80,6 +80,9 @@ impl Stage<HttpContext> for Content {
         response
             .headers_mut()
             .insert("x-identity", http::HeaderValue::from_static(identity));
+        if let Some(host) = ctx.req.as_ref().and_then(|req| req.headers().get("host")) {
+            response.headers_mut().insert("x-host", host.clone());
+        }
         ctx.res = Some(HttpResponse::Custom(response));
         Ok(StageOutcome::Stop)
     }
@@ -224,15 +227,19 @@ fn connections(
     connections
 }
 
+#[derive(Debug, PartialEq)]
 struct Answer {
     status: u16,
     content: String,
     identity: String,
     alt_svc: Option<String>,
     location: Option<String>,
+    /// The `Host` header that a backend would get.
+    host: Option<String>,
 }
 
-/// Requests each of `hosts` over one connection.
+/// Requests each of `hosts` over one connection, also with another host in the
+/// `Host` header than in the request target, which must make no difference.
 fn answers(
     config: &Arc<HttpServerConfig>,
     address: ConnectionAddr,
@@ -260,39 +267,53 @@ fn answers(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
+    let answer = |target: &str, host_header: &str| {
+        let mut request = http::Request::get(target).header(http::header::HOST, host_header);
+        if client.forwarded_https {
+            request = request.header("x-forwarded-proto", "https");
+        }
+        let request = request
+            .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+            .unwrap();
+        runtime.block_on(answer(&state, request))
+    };
     hosts
         .iter()
         .map(|host| {
-            let mut request = http::Request::get("/").header(http::header::HOST, *host);
-            if client.forwarded_https {
-                request = request.header("x-forwarded-proto", "https");
+            let origin_form = answer("/", host);
+            for other in hosts {
+                let absolute_form = answer(&format!("http://{host}/"), other);
+                assert_eq!(absolute_form, origin_form, "{host}, Host: {other}");
             }
-            let request: HttpRequest = request
-                .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
-                .unwrap();
-            runtime.block_on(async {
-                let response = handle_request(&state, request).await.unwrap();
-                let status = response.status().as_u16();
-                let identity = response
-                    .headers()
-                    .get("x-identity")
-                    .map_or_default(|value| value.to_str().unwrap().to_owned());
-                let [alt_svc, location] =
-                    [http::header::ALT_SVC, http::header::LOCATION].map(|name| {
-                        let value = response.headers().get(name)?;
-                        Some(value.to_str().unwrap().to_owned())
-                    });
-                let body = response.into_body().collect().await.unwrap().to_bytes();
-                Answer {
-                    status,
-                    content: String::from_utf8_lossy(&body).into_owned(),
-                    identity,
-                    alt_svc,
-                    location,
-                }
-            })
+            origin_form
         })
         .collect()
+}
+
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
+)]
+async fn answer(state: &common::RequestHandlerState, request: HttpRequest) -> Answer {
+    let response = handle_request(state, request).await.unwrap();
+    let header = |name: &str| {
+        let value = response.headers().get(name)?;
+        Some(value.to_str().unwrap().to_owned())
+    };
+    let status = response.status().as_u16();
+    let [identity, alt_svc, location, host] =
+        ["x-identity", "alt-svc", "location", "x-host"].map(header);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    // Error pages differ in their trace ID.
+    let content = if status == 200 { &*body } else { b"" };
+    Answer {
+        status,
+        content: String::from_utf8_lossy(content).into_owned(),
+        identity: identity.unwrap_or_default(),
+        alt_svc,
+        location,
+        host,
+    }
 }
 
 /// Checks that `protected` content of `config` is served only over a

@@ -335,36 +335,25 @@ fn resolve_observability_sink_normalized(
     }
 }
 
-/// The hostname that selects the host block. In HTTP/2 and HTTP/3 it is that of
-/// `:authority`, because stages and backends get `:authority` as `Host`.
+/// The hostname that selects the host block. A request target with an authority
+/// (absolute-form in HTTP/1.1, `:authority` in HTTP/2 and HTTP/3) names the
+/// host, whatever the `Host` header says (RFC 9112, section 3.2.2). Stages and
+/// backends get that authority as `Host` too.
 #[inline]
 fn request_hostname_for_lookup<B>(
     request: &Request<B>,
     hinted_hostname: Option<&str>,
 ) -> Option<String> {
-    let host = || {
-        request
-            .headers()
-            .get(http::header::HOST)
-            .and_then(|value| value.to_str().ok())
-            .and_then(normalize_host_for_lookup)
+    let host_header = || {
+        let value = request.headers().get(http::header::HOST)?;
+        value.to_str().ok()
     };
-    let authority = || {
-        request
-            .uri()
-            .authority()
-            .map(http::uri::Authority::as_str)
-            .and_then(normalize_host_for_lookup)
-    };
-    let hostname = if matches!(
-        request.version(),
-        http::Version::HTTP_2 | http::Version::HTTP_3
-    ) {
-        authority().or_else(host)
-    } else {
-        host().or_else(authority)
-    };
-    hostname.or_else(|| hinted_hostname.map(std::borrow::ToOwned::to_owned))
+    request
+        .uri()
+        .authority()
+        .map_or_else(host_header, |authority| Some(authority.as_str()))
+        .and_then(normalize_host_for_lookup)
+        .or_else(|| hinted_hostname.map(std::borrow::ToOwned::to_owned))
 }
 
 #[inline]
@@ -646,7 +635,8 @@ mod tests {
                 "a.test",
             ),
             (http::Version::HTTP_2, "a.test", None, "a.test"),
-            (http::Version::HTTP_11, "a.test", Some("b.test"), "b.test"),
+            (http::Version::HTTP_11, "a.test", Some("b.test"), "a.test"),
+            (http::Version::HTTP_10, "a.test", Some("b.test"), "a.test"),
             (http::Version::HTTP_11, "a.test", None, "a.test"),
         ] {
             let mut request = Request::get(format!("https://{authority}/")).version(version);
