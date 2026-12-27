@@ -401,7 +401,7 @@ impl HttpConnection {
             security,
             tls_resolver: server_config.tls_resolver.clone(),
             client_auth,
-            https_port: server_config.https_port,
+            https_ports: Arc::clone(&server_config.https_ports),
             http3_alt_svc,
             timeout_duration: connection_options.timeout,
             host_control_plane_metadata,

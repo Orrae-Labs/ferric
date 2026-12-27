@@ -97,17 +97,19 @@ struct HttpServerConfig {
     /// Cancelled when a reload replaces this configuration, to shut down its
     /// connections gracefully.
     pub reload_token: CancellationToken,
-    /// The canonical HTTPS port for this server (default: 443).
-    /// Used for HTTP-to-HTTPS redirects and URL generation.
-    /// `None` if HTTPS is disabled or not applicable for this listener.
-    pub https_port: Option<u16>,
+    /// The HTTPS port of each host, for HTTP-to-HTTPS redirects and URL
+    /// generation. `None` if HTTPS is disabled.
+    ///
+    /// Hosts that name the port of this listener and hosts that name none can
+    /// share it, and only the latter have an HTTPS listener of their own.
+    pub https_ports: Arc<self::tls_resolve::RadixTree<Option<u16>>>,
 }
 
 type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
 
 type HostBlock = (ServerConfigurationHostFilters, ServerConfigurationBlock);
 
-/// The TCP port of a listener, and how the configuration chose it.
+/// The TCP port of a listener, and how the configuration of a host chose it.
 #[derive(Clone, Copy)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -166,6 +168,23 @@ impl Listener {
             Self::Tcp(port) => port.number(),
             #[cfg(unix)]
             Self::Unix { tls_port, .. } => tls_port,
+        }
+    }
+
+    /// This listener, as it is for the host with `filters`. The hosts in
+    /// `explicit_hosts` name its port.
+    fn for_host(
+        self,
+        filters: &ServerConfigurationHostFilters,
+        explicit_hosts: &[ServerConfigurationHostFilters],
+    ) -> Self {
+        match self {
+            Self::Tcp(port) if explicit_hosts.contains(filters) => Self::Tcp(TcpPort::Explicit {
+                port: port.number(),
+            }),
+            Self::Tcp(_) => self,
+            #[cfg(unix)]
+            Self::Unix { .. } => self,
         }
     }
 
@@ -898,16 +917,21 @@ pub(crate) struct BasicHttpModule {
 }
 
 impl BasicHttpModule {
+    /// Builds the configuration of a listener. `listener` tells how its port
+    /// was chosen, except for the hosts in `explicit_hosts`, which name it.
     fn build_server_config(
         registry: &Arc<ferron_core::registry::Registry>,
         hosts: &[HostBlock],
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         listener: Listener,
+        explicit_hosts: &[ServerConfigurationHostFilters],
     ) -> Result<HttpServerConfig, Box<dyn std::error::Error>> {
         let mut http_connection_options_resolver = RadixTree::new();
         let mut observability_resolver = RadixTree::new();
         let mut trace_settings_resolver: RadixTree<Arc<HttpTraceSettings>> = RadixTree::new();
         let mut tls_resolvers = TlsResolvers::new();
+        let mut https_ports = RadixTree::new();
+        https_ports.set_root_data(listener.https_port());
 
         // Global trace settings act as the fallback for every host. Each host
         // below re-resolves the settings with its own block layered on top, so
@@ -929,6 +953,9 @@ impl BasicHttpModule {
         }
 
         for (filters, host_block) in hosts {
+            let listener = listener.for_host(filters, explicit_hosts);
+            insert_by_host(&mut https_ports, filters, listener.https_port());
+
             let http_connection_options = host_connection_options(global_config, host_block)?;
             if filters.host.is_none() && filters.ip.is_none() {
                 proxy_protocol_enabled = http_connection_options.proxy_protocol_enabled;
@@ -978,6 +1005,7 @@ impl BasicHttpModule {
         // Implicit TLS depends on the resolvers of every explicit `tls` directive,
         // so it needs a second pass.
         for (filters, host_block) in hosts {
+            let listener = listener.for_host(filters, explicit_hosts);
             if listener.allows_implicit_tls()
                 && host_block.directives.get("tls").is_none()
                 && implicit_tls_applicable(&tls_resolvers.tcp, filters)
@@ -1015,7 +1043,7 @@ impl BasicHttpModule {
             trace_sampling: trace_sampling_config(global_config),
             proxy_protocol_enabled,
             reload_token: CancellationToken::new(),
-            https_port: listener.https_port(),
+            https_ports: Arc::new(https_ports),
         })
     }
 
@@ -1135,9 +1163,15 @@ impl BasicHttpModule {
         hosts: &[HostBlock],
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         port: TcpPort,
+        explicit_hosts: &[ServerConfigurationHostFilters],
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let config =
-            Self::build_server_config(registry, hosts, global_config, Listener::Tcp(port))?;
+        let config = Self::build_server_config(
+            registry,
+            hosts,
+            global_config,
+            Listener::Tcp(port),
+            explicit_hosts,
+        )?;
         Ok(Self {
             config: Arc::new(ArcSwap::new(Arc::new(config))),
             listeners: Mutex::new(Vec::new()),
@@ -1162,9 +1196,15 @@ impl BasicHttpModule {
         hosts: &[HostBlock],
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         port: TcpPort,
+        explicit_hosts: &[ServerConfigurationHostFilters],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let new_config =
-            Self::build_server_config(registry, hosts, global_config, Listener::Tcp(port))?;
+        let new_config = Self::build_server_config(
+            registry,
+            hosts,
+            global_config,
+            Listener::Tcp(port),
+            explicit_hosts,
+        )?;
         let replaced_config = self.config.swap(Arc::new(new_config));
         replaced_config.reload_token.cancel();
         Ok(())
@@ -1257,8 +1297,13 @@ impl UnixHttpModule {
             https_port: None,
             tls_port: 443,
         };
-        let cfg =
-            BasicHttpModule::build_server_config(registry, all_hosts, global_config, listener)?;
+        let cfg = BasicHttpModule::build_server_config(
+            registry,
+            all_hosts,
+            global_config,
+            listener,
+            &[],
+        )?;
         Ok(Self {
             config: Arc::new(ArcSwap::new(Arc::new(cfg))),
             listeners: Mutex::new(Vec::new()),
@@ -1296,8 +1341,13 @@ impl UnixHttpModule {
             https_port,
             tls_port: 0,
         };
-        let new_cfg =
-            BasicHttpModule::build_server_config(registry, all_hosts, global_config, listener)?;
+        let new_cfg = BasicHttpModule::build_server_config(
+            registry,
+            all_hosts,
+            global_config,
+            listener,
+            &[],
+        )?;
         let replaced_config = self.config.swap(Arc::new(new_cfg));
         replaced_config.reload_token.cancel();
         Ok(())
@@ -1607,6 +1657,55 @@ mod tests {
         }
     }
 
+    // Requirement: a host that names the default HTTP port does not change
+    // what the other hosts on that port do.
+    #[test]
+    fn a_host_that_names_a_port_changes_only_itself() {
+        let registry = ferron_core::registry::RegistryBuilder::new()
+            .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
+            .build();
+        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
+        let configuration = crate::config::testing::parse(
+            r"
+implicit.example {
+    tls {
+        provider test
+    }
+}
+
+explicit.example:80 {
+}
+",
+        );
+        let config = BasicHttpModule::build_server_config(
+            &registry,
+            &crate::config::testing::http_hosts(&configuration),
+            &configuration.global_config,
+            Listener::Tcp(TcpPort::Default {
+                port: 80,
+                https_port: Some(443),
+            }),
+            &[ServerConfigurationHostFilters {
+                ip: None,
+                host: Some("explicit.example".to_string()),
+            }],
+        )
+        .unwrap();
+
+        // The stage redirects to any other port than that of the listener.
+        for (hostname, https_port) in [
+            ("implicit.example", 443),
+            ("explicit.example", 80),
+            ("unknown.example", 443),
+        ] {
+            let found = config
+                .https_ports
+                .lookup(Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), Some(hostname));
+            assert_eq!(found.flatten(), Some(https_port), "{hostname}");
+        }
+        assert!(config.tls_resolver.is_none());
+    }
+
     // Requirement: a request may not use a host whose client authentication
     // the handshake of its connection did not do. The policies of two names
     // are equal exactly when one handshake is enough for both.
@@ -1682,6 +1781,7 @@ no-tls-block.wild.example:443 {
             &crate::config::testing::http_hosts(&configuration),
             &configuration.global_config,
             Listener::Tcp(TcpPort::Explicit { port: 443 }),
+            &[],
         )
         .unwrap();
         let tls_resolver = config.tls_resolver.unwrap();
@@ -1721,6 +1821,7 @@ no-tls-block.wild.example:443 {
             &crate::config::testing::http_hosts(&configuration),
             &configuration.global_config,
             Listener::Tcp(TcpPort::Explicit { port: 443 }),
+            &[],
         )
         .unwrap();
         assert!(config.proxy_protocol_enabled && config.tls_resolver.is_some());

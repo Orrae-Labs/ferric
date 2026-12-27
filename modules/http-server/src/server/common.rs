@@ -61,7 +61,7 @@ pub(super) struct RequestHandlerState {
     /// What the connection's TLS handshake checked about the client.
     pub client_auth: Arc<ClientAuthPolicy>,
     pub http3_alt_svc: bool,
-    pub https_port: Option<u16>,
+    pub https_ports: Arc<RadixTree<Option<u16>>>,
     pub timeout_duration: Option<std::time::Duration>,
     /// Host-level control plane metadata (used as fallback for pre-resolution events).
     pub host_control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
@@ -466,6 +466,13 @@ pub(super) fn build_request_handler(
             // hosts that need one do not send clients there.
             let http3_alt_svc = state.http3_alt_svc
                 && host_client_auth.is_none_or(|policy| *policy == ClientAuthPolicy::Disabled);
+            let https_port = state
+                .https_ports
+                .lookup(
+                    state.local_address.map(|addr| addr.ip()),
+                    hostname.as_deref(),
+                )
+                .flatten();
             let (parts, body) = request.into_parts();
             let request = Request::from_parts(parts, body.boxed_unsync());
             request_handler(
@@ -482,7 +489,7 @@ pub(super) fn build_request_handler(
                     security: &state.security,
                     misdirected,
                     http3_alt_svc,
-                    https_port: state.https_port,
+                    https_port,
                     events: request_observability,
                     timeout_duration: state.timeout_duration,
                     host_control_plane_metadata: state.host_control_plane_metadata.clone(),

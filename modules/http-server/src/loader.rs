@@ -2,11 +2,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use ferron_core::builtin::BuiltinConfigurationValidator;
-#[cfg(unix)]
-use ferron_core::config::ServerConfigurationPort;
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
-    ServerConfigurationValue,
+    ServerConfigurationPort, ServerConfigurationValue,
 };
 use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
 use ferron_core::loader::ModuleLoader;
@@ -55,6 +53,8 @@ type HostBlock = (ServerConfigurationHostFilters, ServerConfigurationBlock);
 
 struct PortListener {
     port: u16,
+    /// Whether every host names the port.
+    explicit: bool,
     hosts: Vec<HostBlock>,
 }
 
@@ -90,6 +90,7 @@ fn expand_default_ports(
     {
         listeners.push(PortListener {
             port: http_port,
+            explicit: false,
             hosts: plain_hosts,
         });
     }
@@ -99,6 +100,7 @@ fn expand_default_ports(
     {
         listeners.push(PortListener {
             port: https_port,
+            explicit: false,
             hosts: tls_hosts,
         });
     }
@@ -110,10 +112,57 @@ fn expand_default_ports(
     }
 }
 
+/// The listeners of every host block. One port can have several.
+fn port_listeners(
+    registry: &ferron_core::registry::Registry,
+    port_configs: &[ServerConfigurationPort],
+    default_port: Option<u16>,
+    default_https: Option<u16>,
+) -> Vec<PortListener> {
+    let mut listeners = Vec::new();
+    for port_config in port_configs {
+        if let Some(port) = port_config.port {
+            listeners.push(PortListener {
+                port,
+                explicit: true,
+                hosts: port_config.hosts.clone(),
+            });
+        } else {
+            expand_default_ports(
+                registry,
+                &port_config.hosts,
+                default_port,
+                default_https,
+                &mut listeners,
+            );
+        }
+    }
+    listeners
+}
+
+/// The hosts on `port` that have the settings of a named port. A host that also
+/// has a block without a port keeps the settings of the default port, unless
+/// the block with the port has a `tls` directive for it.
+fn explicit_hosts(listeners: &[PortListener], port: u16) -> Vec<ServerConfigurationHostFilters> {
+    let hosts = |explicit: bool| {
+        listeners
+            .iter()
+            .filter(move |listener| listener.port == port && listener.explicit == explicit)
+            .flat_map(|listener| &listener.hosts)
+    };
+    hosts(true)
+        .filter(|(filters, block)| {
+            block.directives.contains_key("tls") || !hosts(false).any(|(other, _)| other == filters)
+        })
+        .map(|(filters, _)| filters.clone())
+        .collect()
+}
+
 fn merge_listeners_by_port(listeners: Vec<PortListener>) -> Vec<PortListener> {
     let mut merged: Vec<PortListener> = Vec::new();
     for listener in listeners {
         if let Some(existing) = merged.iter_mut().find(|l| l.port == listener.port) {
+            existing.explicit &= listener.explicit;
             merge_hosts(&mut existing.hosts, listener.hosts);
         } else {
             merged.push(listener);
@@ -323,26 +372,22 @@ impl ModuleLoader for BasicHttpModuleLoader {
             let default_port = resolve_default_http_port(&config);
             let default_https = resolve_default_https_port(&config);
 
-            let mut listeners = Vec::new();
-            for port_config in port_configs {
-                if let Some(port) = port_config.port {
-                    listeners.push(PortListener {
-                        port,
-                        hosts: port_config.hosts.clone(),
-                    });
-                } else {
-                    expand_default_ports(
-                        &registry,
-                        &port_config.hosts,
-                        default_port,
-                        default_https,
-                        &mut listeners,
-                    );
-                }
-            }
+            let listeners = port_listeners(&registry, port_configs, default_port, default_https);
+            let explicit_hosts_by_port: HashMap<_, _> = listeners
+                .iter()
+                .map(|listener| (listener.port, explicit_hosts(&listeners, listener.port)))
+                .collect();
 
-            for PortListener { port, hosts } in merge_listeners_by_port(listeners) {
-                let tcp_port = if port_configs.iter().any(|pc| pc.port == Some(port)) {
+            for listener in merge_listeners_by_port(listeners) {
+                let PortListener {
+                    port,
+                    explicit,
+                    hosts,
+                } = listener;
+                let explicit_hosts = explicit_hosts_by_port
+                    .get(&port)
+                    .map_or_default(Vec::as_slice);
+                let tcp_port = if explicit {
                     TcpPort::Explicit { port }
                 } else {
                     TcpPort::Default {
@@ -352,7 +397,13 @@ impl ModuleLoader for BasicHttpModuleLoader {
                 };
 
                 if let Some(cached) = self.cache.get(&port) {
-                    cached.reload(&registry, &hosts, &config.global_config, tcp_port)?;
+                    cached.reload(
+                        &registry,
+                        &hosts,
+                        &config.global_config,
+                        tcp_port,
+                        explicit_hosts,
+                    )?;
                     new_cache.insert(port, cached.clone());
                 } else {
                     let http_module = Arc::new(BasicHttpModule::new(
@@ -360,6 +411,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
                         &hosts,
                         &config.global_config,
                         tcp_port,
+                        explicit_hosts,
                     )?);
                     modules.push(http_module.clone());
                     new_cache.insert(port, http_module);
@@ -850,10 +902,12 @@ mod tests {
         let merged = merge_listeners_by_port(vec![
             PortListener {
                 port: 80,
+                explicit: true,
                 hosts: vec![make_host_block(None, root("/a"))],
             },
             PortListener {
                 port: 80,
+                explicit: true,
                 hosts: vec![
                     make_host_block(Some("example.test"), root("/b")),
                     make_host_block(None, root("/c")),
@@ -935,6 +989,7 @@ example.test:80 {
             .iter()
             .map(|port| PortListener {
                 port: port.port.unwrap_or(80),
+                explicit: port.port.is_some(),
                 hosts: port.hosts.clone(),
             })
             .collect();
@@ -954,6 +1009,40 @@ example.test:80 {
                 "{path}"
             );
         }
+    }
+
+    // Requirement: hosts that name a default port and hosts that name none can
+    // share that port, and each host keeps its own settings.
+    #[test]
+    fn explicit_hosts_are_those_without_a_default_port_block() {
+        let config = crate::config::testing::parse(
+            "both.test {\n}\nboth.test:80 {\n}\n\
+             tls.test {\n}\ntls.test:80 {\n tls\n}\n\
+             implicit.test {\n}\nexplicit.test:80 {\n}\nother.test:8080 {\n}\n",
+        );
+        let listeners = port_listeners(
+            &ferron_core::registry::Registry::new(),
+            &config.ports["http"],
+            Some(80),
+            Some(443),
+        );
+        let explicit = |port| {
+            let mut names: Vec<_> = explicit_hosts(&listeners, port)
+                .into_iter()
+                .filter_map(|filters| filters.host)
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(explicit(80), ["explicit.test", "tls.test"]);
+        assert_eq!(explicit(8080), ["other.test"]);
+
+        let mut ports: Vec<_> = merge_listeners_by_port(listeners)
+            .iter()
+            .map(|listener| (listener.port, listener.explicit))
+            .collect();
+        ports.sort_unstable();
+        assert_eq!(ports, [(80, false), (8080, true)]);
     }
 
     #[test]

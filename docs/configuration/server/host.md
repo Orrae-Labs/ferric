@@ -76,7 +76,7 @@ example.com {
 > [!note]
 > Ferron never redirects `localhost` hostnames, because they have no HTTPS listener.
 >
-> An explicit port such as `example.com:8080` has no separate HTTPS listener, so no redirect happens.
+> An explicit port such as `example.com:8080` has no separate HTTPS listener, so no redirect happens. This applies to that host only: with `example.com` and `other.example:80`, Ferron still redirects `example.com`. A host with both a block without a port and one with `:80` is redirected, unless the `:80` block has a `tls` directive.
 >
 > The redirect target is `default_https_port` (default: `443`). Ferron omits port `443` from the URL.
 
