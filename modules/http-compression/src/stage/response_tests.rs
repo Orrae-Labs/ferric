@@ -105,7 +105,9 @@ fn respond(
     block_on(stage.run_inverse(&mut ctx)).unwrap();
     match ctx.res.take() {
         Some(HttpResponse::Custom(response)) => response,
-        Some(_) | None => panic!("no custom response"),
+        Some(HttpResponse::BuiltinError(..) | HttpResponse::Abort) | None => {
+            panic!("no custom response")
+        }
     }
 }
 

@@ -376,7 +376,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
         // Take the response out temporarily; anything but a custom response is left alone.
         let response = match ctx.res.take() {
             Some(HttpResponse::Custom(response)) => response,
-            other => {
+            other @ (None | Some(HttpResponse::BuiltinError(..) | HttpResponse::Abort)) => {
                 ctx.res = other;
                 return Ok(());
             }

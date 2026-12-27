@@ -192,9 +192,17 @@ impl Fixture {
         }
         ctx.res = Some(HttpResponse::Custom(response));
         block_on(self.stage.run_inverse(ctx)).unwrap();
-        match ctx.res.take() {
-            Some(HttpResponse::Custom(response)) => response,
-            Some(_) | None => panic!("no custom response"),
+        take_custom_response(ctx)
+    }
+}
+
+fn take_custom_response(
+    ctx: &mut HttpContext,
+) -> http::Response<http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error>> {
+    match ctx.res.take() {
+        Some(HttpResponse::Custom(response)) => response,
+        Some(HttpResponse::BuiltinError(..) | HttpResponse::Abort) | None => {
+            panic!("no custom response")
         }
     }
 }
@@ -596,9 +604,7 @@ fn the_dictionary_is_served_at_its_url_over_https_only() {
         StageOutcome::Stop
     );
     block_on(fixture.stage.run_inverse(&mut ctx)).unwrap();
-    let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
-        panic!("no dictionary response");
-    };
+    let response = take_custom_response(&mut ctx);
     assert_eq!(response.status(), http::StatusCode::OK);
     assert_eq!(
         header_text(&response, HeaderName::from_static("use-as-dictionary")),
@@ -628,9 +634,7 @@ fn the_dictionary_response_itself_gets_plain_compression() {
         StageOutcome::Stop
     );
     block_on(fixture.stage.run_inverse(&mut ctx)).unwrap();
-    let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
-        panic!("no dictionary response");
-    };
+    let response = take_custom_response(&mut ctx);
     assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["gzip"]);
     assert!(response.headers().get(header::LINK).is_none());
     let mut decoded = Vec::new();
