@@ -30,7 +30,7 @@ impl ConfigurationValidator for CanaryValidator {
         if let Some(entries) = config.directives.get("canary") {
             ctx.used_directives.insert("canary".to_string());
             for entry in entries {
-                Self::validate_canary_entry(entry, ctx)?;
+                Self::validate_canary_entry(entry)?;
             }
         }
 
@@ -77,7 +77,6 @@ fn unknown_cookie_directive(
 impl CanaryValidator {
     fn validate_canary_entry(
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         let [name] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
@@ -105,14 +104,12 @@ impl CanaryValidator {
             .with_span(entry_span(entry)));
         };
 
-        Self::validate_canary_block(children, ctx)
+        Self::validate_canary_block(children)
     }
 
     fn validate_canary_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
-        let mut sub = std::collections::HashSet::new();
         let mut variant_names = std::collections::HashSet::new();
         let mut variant_count = 0usize;
 
@@ -121,7 +118,6 @@ impl CanaryValidator {
                 return Err(unknown_canary_directive(key, entries));
             }
 
-            sub.insert(key.clone());
             for entry in entries {
                 match key.as_str() {
                     "affinity" => Self::validate_affinity_entry(entry)?,
@@ -136,18 +132,12 @@ impl CanaryValidator {
                         }
                     }
                     "set_cookie" => Self::validate_set_cookie_entry(entry)?,
-                    "cookie" => Self::validate_cookie_entry(entry, ctx)?,
+                    "cookie" => Self::validate_cookie_entry(entry)?,
                     // Checked against `CANARY_BLOCK_DIRECTIVES` above; kept as an error so a list/match mismatch cannot panic.
                     _ => return Err(unknown_canary_directive(key, entries)),
                 }
             }
         }
-        ferron_core::check_unused_subdirectives!(
-            block,
-            sub,
-            &mut ctx.diagnostics,
-            ctx.scope.clone()
-        );
 
         if variant_count == 0 {
             return Err(ConfigurationValidationError::from(
@@ -156,7 +146,7 @@ impl CanaryValidator {
             .with_span(block.span.clone()));
         }
 
-        if sub.contains("set_cookie") && !has_cookie_affinity(block) {
+        if block.directives.contains_key("set_cookie") && !has_cookie_affinity(block) {
             return Err(ConfigurationValidationError::from(
                 "Invalid `canary` — `set_cookie` requires `affinity cookie <name>` in the same block",
             )
@@ -182,7 +172,6 @@ impl CanaryValidator {
 
     fn validate_cookie_entry(
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-        _ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         let Some(children) = &entry.children else {
             return Ok(());
