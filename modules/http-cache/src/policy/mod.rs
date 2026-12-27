@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ferron_http::cache_control;
 use http::{HeaderMap, StatusCode, header};
@@ -103,6 +103,14 @@ struct StandardCacheControl {
     /// one still sets `s_maxage` to zero (stale), but does not make the
     /// response public.
     s_maxage_valid: bool,
+}
+
+impl StandardCacheControl {
+    /// `s-maxage` counts because it implies `proxy-revalidate` (RFC 9111
+    /// section 5.2.2.10).
+    const fn requires_revalidation(&self) -> bool {
+        self.must_revalidate || self.proxy_revalidate || self.s_maxage.is_some()
+    }
 }
 
 #[expect(
@@ -221,18 +229,15 @@ pub(crate) fn evaluate_response_policy(
     litespeed_override_cache_control: bool,
 ) -> ResponseCacheDecision {
     let standard = parse_standard_cache_control(headers);
-    // Only a LiteSpeed field that decides policy replaces the standard rules;
-    // otherwise the origin's `private`, `no-store` and lifetimes stay.
-    let litespeed_overrides_response_policy = litespeed_override_cache_control
-        && ls_control.is_some_and(LiteSpeedCacheControl::decides_policy);
+    let overriding = overriding_control(ls_control, litespeed_override_cache_control);
 
-    if (!litespeed_overrides_response_policy && standard.no_store)
+    if (overriding.is_none() && standard.no_store)
         || ls_control.is_some_and(|control| control.no_store)
     {
         return ResponseCacheDecision::reject("response-no-store");
     }
 
-    if (!litespeed_overrides_response_policy && standard.no_cache)
+    if (overriding.is_none() && standard.no_cache)
         || ls_control.is_some_and(|control| control.no_cache)
     {
         return ResponseCacheDecision::reject("response-no-cache");
@@ -241,12 +246,10 @@ pub(crate) fn evaluate_response_policy(
     // LiteSpeed headers drive the scope only when they override the policy.
     // Without the override flag, they may still reject storage (no-store /
     // no-cache), but they must not decide scope or TTL.
-    let explicit_private = (litespeed_overrides_response_policy
-        && ls_control.is_some_and(|control| control.private))
-        || (!litespeed_overrides_response_policy && standard.private);
-    let explicit_public = (litespeed_overrides_response_policy
-        && ls_control.is_some_and(|control| control.public || control.shared))
-        || (!litespeed_overrides_response_policy && (standard.public || standard.s_maxage_valid));
+    let (explicit_private, explicit_public) = overriding.map_or(
+        (standard.private, standard.public || standard.s_maxage_valid),
+        |control| (control.private, control.public || control.shared),
+    );
 
     let scope = if explicit_private {
         CacheScope::Private
@@ -258,10 +261,10 @@ pub(crate) fn evaluate_response_policy(
 
     // RFC 9111 section 3.5: a shared cache may store a response to an
     // authorized request only when the response explicitly authorizes it.
-    let shared_cache_authorized =
-        shared_cache_authorized(&standard, ls_control, litespeed_overrides_response_policy);
-
-    if has_authorization && scope == CacheScope::Public && !shared_cache_authorized {
+    if has_authorization
+        && scope == CacheScope::Public
+        && !shared_cache_authorized(&standard, overriding)
+    {
         return ResponseCacheDecision::reject("authorization-public");
     }
 
@@ -269,18 +272,9 @@ pub(crate) fn evaluate_response_policy(
         return ResponseCacheDecision::reject("public-set-cookie");
     }
 
-    let Some(ttl) = choose_ttl(
-        scope,
-        headers,
-        &standard,
-        ls_control,
-        litespeed_overrides_response_policy,
-    ) else {
+    let Some(ttl) = choose_ttl(scope, headers, &standard, overriding) else {
         return ResponseCacheDecision::reject("zero-ttl");
     };
-
-    let must_revalidate =
-        standard.must_revalidate || standard.proxy_revalidate || standard.s_maxage.is_some();
 
     ResponseCacheDecision {
         store: true,
@@ -288,7 +282,7 @@ pub(crate) fn evaluate_response_policy(
         ttl: Some(ttl),
         stale_while_revalidate: standard.stale_while_revalidate,
         stale_if_error: standard.stale_if_error,
-        must_revalidate,
+        must_revalidate: standard.requires_revalidation(),
         no_cache_field_names: standard.no_cache_field_names,
         reason: "storable",
     }
@@ -312,9 +306,7 @@ fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
     let field = cache_control::CacheControl::parse_lines(headers.get_all(header::CACHE_CONTROL));
     let directives = field.directives();
     let mut parsed = StandardCacheControl {
-        public: directives
-            .iter()
-            .any(|directive| directive.is("public") && directive.argument().is_none()),
+        public: has_bare_directive(directives, "public"),
         // RFC 9111 section 5.2.2.7: the qualified form, `private="field"`,
         // lets a shared cache store the rest of the response. Ferron treats
         // it as unqualified, which is always allowed and never leaks the
@@ -333,18 +325,13 @@ fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
         stale_if_error: first_delta_seconds(directives, "stale-if-error"),
         ..StandardCacheControl::default()
     };
-    let bare = |name: &str| {
-        directives
-            .iter()
-            .any(|directive| directive.is(name) && directive.argument().is_none())
-    };
     parsed.s_maxage_valid = directives
         .iter()
         .find(|directive| directive.is("s-maxage"))
         .is_some_and(|directive| directive.delta_seconds().is_some());
     // RFC 9111 section 3.5 names exactly these three.
     parsed.shared_cache_permitted =
-        parsed.public || bare("must-revalidate") || parsed.s_maxage_valid;
+        parsed.public || has_bare_directive(directives, "must-revalidate") || parsed.s_maxage_valid;
     // RFC 9111 section 5.2.2.4: `no-cache` with a list of field names lets
     // the response be stored without those fields. The argument is usually a
     // quoted string, but the token form is valid for one name. An argument
@@ -392,6 +379,12 @@ fn has_directive(directives: &[cache_control::Directive<'_>], name: &str) -> boo
     directives.iter().any(|directive| directive.is(name))
 }
 
+fn has_bare_directive(directives: &[cache_control::Directive<'_>], name: &str) -> bool {
+    directives
+        .iter()
+        .any(|directive| directive.is(name) && directive.argument().is_none())
+}
+
 /// A freshness lifetime directive (`max-age`, `s-maxage`): the value of
 /// its first occurrence (RFC 9111 section 4.2.1). A first occurrence with a
 /// missing or invalid argument, such as `max-age=1.5`, gives zero, so the
@@ -422,22 +415,21 @@ fn choose_ttl(
     scope: CacheScope,
     headers: &HeaderMap,
     standard: &StandardCacheControl,
-    ls_control: Option<&LiteSpeedCacheControl>,
-    litespeed_overrides_response_policy: bool,
+    overriding: Option<&LiteSpeedCacheControl>,
 ) -> Option<Duration> {
     // RFC 9111 section 4.2.1: freshness lifetime is the FIRST applicable directive,
     // not the minimum of all candidates. A shared cache uses, in order:
     // s-maxage, max-age, Expires-Date, then the heuristic.
     // `None` signals that no freshness lifetime can be derived (not storable).
-    if litespeed_overrides_response_policy {
+    if let Some(control) = overriding {
         // LiteSpeed headers fully replace standard Cache-Control.
         if scope == CacheScope::Public
-            && let Some(ttl) = ls_control.and_then(|control| control.s_maxage)
+            && let Some(ttl) = control.s_maxage
         {
             return Some(ttl);
         }
 
-        if let Some(ttl) = ls_control.and_then(|control| control.max_age) {
+        if let Some(ttl) = control.max_age {
             return Some(ttl);
         }
     }
@@ -465,11 +457,11 @@ fn choose_ttl(
     // freshness, so a guessed lifetime is not used. This also suppresses the
     // LiteSpeed fallback, which would otherwise generate a lifetime the
     // origin did not authorize.
-    if standard.must_revalidate || standard.proxy_revalidate || standard.s_maxage.is_some() {
+    if standard.requires_revalidation() {
         return None;
     }
 
-    if litespeed_overrides_response_policy {
+    if overriding.is_some() {
         // LSCache (as originally implemented by LiteSpeed) does NOT cache the
         // response unless cache headers are set. So do the same for the LSCache
         // compatiblility layer.
@@ -492,12 +484,9 @@ pub(crate) fn permits_authorized_reuse(
     ls_control: Option<&LiteSpeedCacheControl>,
     litespeed_override_cache_control: bool,
 ) -> bool {
-    let litespeed_overrides = litespeed_override_cache_control
-        && ls_control.is_some_and(LiteSpeedCacheControl::decides_policy);
     shared_cache_authorized(
         &parse_standard_cache_control(headers),
-        ls_control,
-        litespeed_overrides,
+        overriding_control(ls_control, litespeed_override_cache_control),
     )
 }
 
@@ -508,14 +497,21 @@ pub(crate) fn permits_authorized_reuse(
 /// directives count; standard directives are ignored.
 fn shared_cache_authorized(
     standard: &StandardCacheControl,
-    ls_control: Option<&LiteSpeedCacheControl>,
-    litespeed_overrides: bool,
+    overriding: Option<&LiteSpeedCacheControl>,
 ) -> bool {
-    if litespeed_overrides {
-        ls_control.is_some_and(|control| control.public || control.shared)
-    } else {
-        standard.shared_cache_permitted
-    }
+    overriding.map_or(standard.shared_cache_permitted, |control| {
+        control.public || control.shared
+    })
+}
+
+/// The `X-LiteSpeed-Cache-Control` field that replaces the standard rules,
+/// if any. A field that decides nothing does not, so the origin's
+/// `private`, `no-store` and lifetimes stay.
+fn overriding_control(
+    ls_control: Option<&LiteSpeedCacheControl>,
+    litespeed_override_cache_control: bool,
+) -> Option<&LiteSpeedCacheControl> {
+    ls_control.filter(|control| litespeed_override_cache_control && control.decides_policy())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -543,23 +539,18 @@ pub(crate) fn recalculate_freshness(
     litespeed_override_cache_control: bool,
 ) -> Freshness {
     let standard = parse_standard_cache_control(headers);
-    let litespeed_overrides = litespeed_override_cache_control
-        && ls_control.is_some_and(LiteSpeedCacheControl::decides_policy);
+    let overriding = overriding_control(ls_control, litespeed_override_cache_control);
 
     // A stored entry whose merged headers carry no explicit freshness (for
     // example must-revalidate without a lifetime) becomes perpetually stale:
     // it stays stored but must revalidate on every request.
-    let ttl = choose_ttl(scope, headers, &standard, ls_control, litespeed_overrides)
-        .unwrap_or(Duration::ZERO);
-
-    let must_revalidate =
-        standard.must_revalidate || standard.proxy_revalidate || standard.s_maxage.is_some();
+    let ttl = choose_ttl(scope, headers, &standard, overriding).unwrap_or(Duration::ZERO);
 
     Freshness {
         ttl,
         stale_while_revalidate: standard.stale_while_revalidate,
         stale_if_error: standard.stale_if_error,
-        must_revalidate,
+        must_revalidate: standard.requires_revalidation(),
     }
 }
 
@@ -575,15 +566,19 @@ pub(crate) fn strip_no_cache_fields(headers: &mut HeaderMap, field_names: &[Stri
     }
 }
 
+fn response_date(headers: &HeaderMap) -> SystemTime {
+    headers
+        .get(header::DATE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| httpdate::parse_http_date(value).ok())
+        .unwrap_or_else(SystemTime::now)
+}
+
 #[inline]
 fn expires_delta(headers: &HeaderMap) -> Option<Duration> {
     let expires = headers.get(header::EXPIRES)?.to_str().ok()?;
     let expires_at = httpdate::parse_http_date(expires).ok()?;
-    let date = headers
-        .get(header::DATE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| httpdate::parse_http_date(value).ok())
-        .unwrap_or_else(std::time::SystemTime::now);
+    let date = response_date(headers);
 
     Some(expires_at.duration_since(date).unwrap_or(Duration::ZERO))
 }
@@ -593,11 +588,7 @@ fn last_modified_delta(headers: &HeaderMap) -> Option<Duration> {
     // is valid. This is typically calculated as 10% of the time since the resource was
     // last modified (if a `Last-Modified` date is present).
     let last_modified = headers.get(header::LAST_MODIFIED)?.to_str().ok()?;
-    let date = headers
-        .get(header::DATE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| httpdate::parse_http_date(value).ok())
-        .unwrap_or_else(std::time::SystemTime::now);
+    let date = response_date(headers);
 
     Some(
         date.duration_since(httpdate::parse_http_date(last_modified).unwrap_or(date))
