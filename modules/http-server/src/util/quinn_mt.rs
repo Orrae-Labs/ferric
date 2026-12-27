@@ -121,6 +121,10 @@ fn endpoint_index(key: impl Hash, endpoint_count: usize) -> usize {
     usize::try_from(hasher.finish() % count).unwrap_or(0)
 }
 
+/// How many datagrams an endpoint can have waiting. More are dropped, as the
+/// kernel does when a socket buffer is full, and QUIC sends the data again.
+const MAX_QUEUED_DATAGRAMS: usize = 1024;
+
 /// Copies as much of `src` as fits into the front of `dst` and returns the
 /// number of bytes copied.
 #[inline]
@@ -391,10 +395,11 @@ fn extract_short_conn_id(packet: &[u8]) -> Option<&[u8; SERVER_CID_LEN]> {
 /// are delivered to the application.
 ///
 /// This queue also supports wakers so that it can be used in poll functions of Futures.
+/// Only the driver task of one endpoint receives from it, so it keeps one waker.
 #[derive(Debug)]
 struct QuinnMTDatagramQueue {
     inner: Mutex<VecDeque<QuinnMTDatagram>>,
-    wakers: Mutex<smallvec::SmallVec<[Waker; 8]>>,
+    waker: Mutex<Option<Waker>>,
 }
 
 impl QuinnMTDatagramQueue {
@@ -414,7 +419,10 @@ impl QuinnMTDatagramQueue {
         let mut inner = self.inner.lock();
         inner.pop_front().map_or_else(
             || {
-                self.wakers.lock().push(cx.waker().clone());
+                match &mut *self.waker.lock() {
+                    Some(waker) => waker.clone_from(cx.waker()),
+                    slot @ None => *slot = Some(cx.waker().clone()),
+                }
                 Poll::Pending
             },
             Poll::Ready,
@@ -423,12 +431,16 @@ impl QuinnMTDatagramQueue {
 
     #[inline]
     fn send(&self, datagram: QuinnMTDatagram) {
-        self.inner.lock().push_back(datagram);
+        let mut inner = self.inner.lock();
+        if inner.len() >= MAX_QUEUED_DATAGRAMS {
+            return;
+        }
+        inner.push_back(datagram);
+        drop(inner);
         // A receiver registers its waker while it still holds `inner`, so a
-        // push that lands after its empty check is always followed by this
-        // drain seeing the waker.
-        let wakers = std::mem::take(&mut *self.wakers.lock());
-        for waker in wakers {
+        // push that lands after its empty check always finds the waker here.
+        let waker = self.waker.lock().take();
+        if let Some(waker) = waker {
             waker.wake();
         }
     }
@@ -439,7 +451,7 @@ impl Default for QuinnMTDatagramQueue {
     fn default() -> Self {
         Self {
             inner: parking_lot::Mutex::new(VecDeque::with_capacity(64)),
-            wakers: parking_lot::Mutex::new(smallvec::SmallVec::new()),
+            waker: parking_lot::Mutex::new(None),
         }
     }
 }
@@ -490,5 +502,47 @@ mod tests {
         assert_eq!(extract_short_conn_id(&[0x40, 1, 2, 3, 4, 5, 6, 7]), None);
         assert_eq!(extract_short_conn_id(&[0xC0, 1, 2, 3, 4, 5, 6, 7, 8]), None);
         assert_eq!(extract_short_conn_id(&[]), None);
+    }
+
+    // Requirement: an endpoint that gets no forwarded datagrams polls its queue
+    // again and again, which must not use more memory each time.
+    #[test]
+    fn a_queue_keeps_only_the_last_waker() {
+        struct CountWakes(std::sync::atomic::AtomicUsize);
+        impl std::task::Wake for CountWakes {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+
+        let queue = QuinnMTDatagramQueue::new();
+        let wake_count = Arc::new(CountWakes(std::sync::atomic::AtomicUsize::new(0)));
+        for _ in 0..100 {
+            let waker = Waker::from(wake_count.clone());
+            assert!(queue.poll_recv(&Context::from_waker(&waker)).is_pending());
+        }
+        assert_eq!(Arc::strong_count(&wake_count), 2);
+
+        queue.send(datagram());
+        queue.send(datagram());
+        assert_eq!(wake_count.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(Arc::strong_count(&wake_count), 1);
+    }
+
+    #[test]
+    fn a_full_queue_drops_datagrams() {
+        let queue = QuinnMTDatagramQueue::new();
+        for _ in 0..MAX_QUEUED_DATAGRAMS * 2 {
+            queue.send(datagram());
+        }
+        let received = std::iter::from_fn(|| queue.try_recv()).count();
+        assert_eq!(received, MAX_QUEUED_DATAGRAMS);
+    }
+
+    fn datagram() -> QuinnMTDatagram {
+        QuinnMTDatagram {
+            data: b"datagram".to_smallvec(),
+            meta: quinn::udp::RecvMeta::default(),
+        }
     }
 }
