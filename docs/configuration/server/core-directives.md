@@ -236,7 +236,7 @@ The `admin` block configures the built-in administration endpoints. Without an `
 ```
 
 > [!note]
-> `/config` redacts sensitive directive names, including `key`, `cert`, `private_key`, `password`, `secret`, `token`, `ticket_keys`, `bearer`, `passwd`, and `htpasswd`.
+> `/config` redacts sensitive directive names, including `key`, `cert`, `private_key`, `password`, `secret`, `token`, `ticket_keys`, `bearer`, `passwd`, `htpasswd`, `authorization`, `on_demand_ask_auth`, `eab`, and `service_account_json`. For `request_header` and `environment`, it shows the name and redacts the value. In URLs, it redacts the username and password. Other values are shown, so do not put a secret into, for example, the query string of a URL.
 
 ## Admin API security
 

@@ -17,18 +17,58 @@ const SENSITIVE_DIRECTIVES: &[&str] = &[
     "bearer",
     "passwd",
     "htpasswd",
+    "authorization",
+    "ask_auth",
 ];
+
+/// Sensitive directives whose names are too short or too specific to match as
+/// a substring.
+const SENSITIVE_DIRECTIVE_NAMES: &[&str] = &["eab", "service_account_json"];
+
+/// Directives whose first argument is a name, and whose other arguments can
+/// hold a credential, such as an API key for a backend.
+const NAMED_VALUE_DIRECTIVES: &[&str] = &["request_header", "environment"];
+
+const REDACTED: &str = "[redacted]";
 
 fn is_sensitive(name: &str) -> bool {
     let name_lower = name.to_lowercase();
     SENSITIVE_DIRECTIVES
         .iter()
         .any(|sensitive| name_lower.contains(sensitive))
+        || SENSITIVE_DIRECTIVE_NAMES.contains(&name_lower.as_str())
+}
+
+/// Replaces the username and password of every URL in `text`.
+fn redact_url_credentials(text: &str) -> String {
+    let mut redacted = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("://") {
+        redacted.push_str(before);
+        redacted.push_str("://");
+        let authority_len = after
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(after.len());
+        let (authority, tail) = after.split_at(authority_len);
+        match authority.rsplit_once('@') {
+            Some((_credentials, host)) => {
+                redacted.push_str(REDACTED);
+                redacted.push('@');
+                redacted.push_str(host);
+            }
+            None => redacted.push_str(authority),
+        }
+        rest = tail;
+    }
+    redacted.push_str(rest);
+    redacted
 }
 
 fn value_to_json(value: &ferron_core::config::ServerConfigurationValue) -> Value {
     match value {
-        ferron_core::config::ServerConfigurationValue::String(s, _) => Value::String(s.clone()),
+        ferron_core::config::ServerConfigurationValue::String(s, _) => {
+            Value::String(redact_url_credentials(s))
+        }
         ferron_core::config::ServerConfigurationValue::Number(n, _) => Value::Number((*n).into()),
         ferron_core::config::ServerConfigurationValue::Float(f, _) => {
             serde_json::Number::from_f64(*f).map_or(Value::Null, Value::Number)
@@ -48,7 +88,7 @@ fn value_to_json(value: &ferron_core::config::ServerConfigurationValue) -> Value
                     }
                 }
             }
-            Value::String(s)
+            Value::String(redact_url_credentials(&s))
         }
     }
 }
@@ -62,7 +102,7 @@ fn block_to_json(
 
     for (name, entries) in block.directives.iter() {
         if sanitize_all || is_sensitive(name) {
-            map.insert(name.clone(), Value::String("[redacted]".to_string()));
+            map.insert(name.clone(), Value::String(REDACTED.to_string()));
             continue;
         }
 
@@ -71,7 +111,12 @@ fn block_to_json(
             .map(|entry| {
                 let mut entry_map = Map::new();
 
-                let args_json: Vec<Value> = entry.args.iter().map(value_to_json).collect();
+                let mut args_json: Vec<Value> = entry.args.iter().map(value_to_json).collect();
+                if NAMED_VALUE_DIRECTIVES.contains(&name.as_str()) {
+                    for arg in args_json.iter_mut().skip(1) {
+                        *arg = Value::String(REDACTED.to_string());
+                    }
+                }
                 entry_map.insert("args".to_string(), Value::Array(args_json));
 
                 if let Some(children) = &entry.children {
@@ -193,6 +238,76 @@ mod tests {
         assert!(!is_sensitive("k"));
         assert!(!is_sensitive("s"));
         assert!(!is_sensitive("h"));
+    }
+
+    // Requirement: `/config` shows no credential, whichever documented directive
+    // holds it, and still shows what the directive applies to.
+    #[test]
+    fn credentials_are_redacted() {
+        let block =
+            |directives: &[(&str, &[&str])]| ferron_core::config::ServerConfigurationBlock {
+                directives: std::sync::Arc::new(
+                    directives
+                        .iter()
+                        .map(|(name, args)| {
+                            let entry = ferron_core::config::ServerConfigurationDirectiveEntry {
+                                args: args
+                                    .iter()
+                                    .map(|arg| {
+                                        ferron_core::config::ServerConfigurationValue::String(
+                                            (*arg).to_string(),
+                                            None,
+                                        )
+                                    })
+                                    .collect(),
+                                children: None,
+                                span: None,
+                            };
+                            ((*name).to_string(), vec![entry])
+                        })
+                        .collect(),
+                ),
+                ..Default::default()
+            };
+        let config = block(&[
+            ("eab", &["key-id", "s3cret"]),
+            ("on_demand_ask_auth", &["Bearer s3cret"]),
+            ("authorization", &["Bearer s3cret"]),
+            ("service_account_json", &["s3cret"]),
+            ("request_header", &["+X-Api", "s3cret"]),
+            ("environment", &["DB_PASS", "s3cret"]),
+            ("url", &["redis://user:s3cret@cache:6379/0"]),
+            ("proxy", &["http://127.0.0.1:3000/@home"]),
+        ]);
+
+        assert_eq!(
+            block_to_json(&config, false),
+            serde_json::json!({
+                "eab": "[redacted]",
+                "on_demand_ask_auth": "[redacted]",
+                "authorization": "[redacted]",
+                "service_account_json": "[redacted]",
+                "request_header": [{ "args": ["+X-Api", "[redacted]"] }],
+                "environment": [{ "args": ["DB_PASS", "[redacted]"] }],
+                "url": [{ "args": ["redis://[redacted]@cache:6379/0"] }],
+                "proxy": [{ "args": ["http://127.0.0.1:3000/@home"] }],
+            })
+        );
+    }
+
+    #[test]
+    fn url_credentials_are_redacted_everywhere_in_a_value() {
+        for (value, expected) in [
+            ("plain", "plain"),
+            ("user@example.com", "user@example.com"),
+            ("redis://:p@ss@cache", "redis://[redacted]@cache"),
+            (
+                "curl http://a:b@one/x http://two/@y https://c@three?z",
+                "curl http://[redacted]@one/x http://two/@y https://[redacted]@three?z",
+            ),
+        ] {
+            assert_eq!(redact_url_credentials(value), expected);
+        }
     }
 
     // Requirement: `/config` reports each port number and each host's IP and

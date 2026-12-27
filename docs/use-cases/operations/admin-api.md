@@ -36,7 +36,7 @@ The admin API runs on a separate HTTP listener. It provides health checks, serve
 | `/reload`   | `GET`      | `reload_get` | Reload the configuration with a GET request.        |
 | `/runtime`  | `GET`      | `runtime`    | Runtime information.                                |
 
-`/config` replaces TLS keys, passwords, tokens, bearer credentials, and htpasswd entries with `"[redacted]"`. You cannot disable the redaction.
+`/config` replaces TLS keys, passwords, tokens, bearer credentials, `Authorization` values, ACME EAB keys, credentials in URLs, and htpasswd entries with `"[redacted]"`. You cannot disable the redaction.
 
 ## Use the health endpoint
 
