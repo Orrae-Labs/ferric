@@ -197,7 +197,7 @@ example.com {
 }
 ```
 
-Both directives are required. The certificate chain and private key must use PEM encoding.
+Both directives are required. The certificate chain and private key must use PEM encoding. Ferron does not start, or keeps its old configuration on a reload, if it cannot use them.
 
 ### One credential per upstream
 

@@ -1,0 +1,520 @@
+//! The certificate files that `proxy` blocks name.
+//!
+//! Every file whose path is known when the configuration loads is read and
+//! checked then, so a credential that cannot be used stops the load instead of
+//! a request. A path with a variable of the request is checked on first use.
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+use std::{fmt, io};
+
+use ferron_core::config::{
+    ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+    ServerConfigurationInterpolatedStringPart, ServerConfigurationValue, Variables,
+};
+use parking_lot::RwLock;
+use rustls::pki_types::pem::{self, PemObject};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+use crate::types::upstream::MtlsCredentials;
+
+/// The files in use, replaced as a whole on each configuration load.
+static TLS_FILES: LazyLock<RwLock<TlsFiles>> = LazyLock::new(RwLock::default);
+
+/// Why the certificate files of an upstream cannot be used.
+#[derive(Debug)]
+pub(crate) enum TlsFileError {
+    /// Only one of `cert` and `key` is set.
+    Unpaired {
+        present: &'static str,
+        missing: &'static str,
+    },
+    /// The directive has no value, or one that is not a file path.
+    NotAPath { directive: &'static str },
+    /// The file could not be read.
+    Read {
+        directive: &'static str,
+        path: String,
+        source: io::Error,
+    },
+    /// The file is not PEM, or has no section of the kind the directive needs.
+    Pem {
+        directive: &'static str,
+        path: String,
+        source: pem::Error,
+    },
+    /// The certificate or the key is not supported, or they do not belong
+    /// together.
+    Credential {
+        cert: String,
+        key: String,
+        source: rustls::Error,
+    },
+}
+
+impl fmt::Display for TlsFileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unpaired { present, missing } => write!(
+                f,
+                "`{present}` needs `{missing}` next to it, or the upstream gets no client certificate"
+            ),
+            Self::NotAPath { directive } => {
+                write!(f, "Invalid `{directive}`: expected the path of a PEM file")
+            }
+            Self::Read {
+                directive,
+                path,
+                source,
+            } => write!(f, "Cannot read the `{directive}` file `{path}`: {source}"),
+            Self::Pem {
+                directive,
+                path,
+                source,
+            } => write!(f, "Cannot use the `{directive}` file `{path}`: {source}"),
+            Self::Credential { cert, key, source } => write!(
+                f,
+                "Cannot use the client certificate `{cert}` with the key `{key}`: {source}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TlsFileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unpaired { .. } | Self::NotAPath { .. } => None,
+            Self::Read { source, .. } => Some(source),
+            Self::Pem { source, .. } => Some(source),
+            Self::Credential { source, .. } => Some(source),
+        }
+    }
+}
+
+/// Certificate files, parsed.
+#[derive(Default)]
+pub(crate) struct TlsFiles {
+    /// Client credentials by the paths of `cert` and `key`.
+    credentials: HashMap<String, HashMap<String, Arc<MtlsCredentials>>>,
+}
+
+impl TlsFiles {
+    /// Reads every file that a `proxy` block anywhere in `config` names.
+    ///
+    /// # Errors
+    ///
+    /// The first [`TlsFileError`].
+    pub(crate) fn load(config: &ServerConfiguration) -> Result<Self, TlsFileError> {
+        let mut files = Self::default();
+        files.load_block(&config.global_config)?;
+        for port in config.ports.values().flatten() {
+            for (_filters, host) in &port.hosts {
+                files.load_block(host)?;
+            }
+        }
+        Ok(files)
+    }
+
+    fn load_block(&mut self, block: &ServerConfigurationBlock) -> Result<(), TlsFileError> {
+        for (name, entries) in block.directives.iter() {
+            for children in entries.iter().filter_map(|entry| entry.children.as_ref()) {
+                if name == "proxy" {
+                    self.load_proxy(children)?;
+                }
+                self.load_block(children)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn load_proxy(&mut self, proxy: &ServerConfigurationBlock) -> Result<(), TlsFileError> {
+        for upstream in ["upstream", "srv"]
+            .into_iter()
+            .filter_map(|name| proxy.directives.get(name))
+            .flatten()
+            .filter_map(|entry| entry.children.as_ref())
+        {
+            if let Some((cert, key)) =
+                CredentialEntries::of(upstream)?.and_then(CredentialEntries::fixed_paths)
+            {
+                let credentials = Arc::new(read_credentials(&cert, &key)?);
+                self.credentials
+                    .entry(cert)
+                    .or_default()
+                    .insert(key, credentials);
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes these the files that requests use.
+    pub(crate) fn install(self) {
+        *TLS_FILES.write() = self;
+    }
+}
+
+/// The `cert` and `key` directives of an `upstream` or `srv` block.
+#[derive(Clone, Copy)]
+pub(crate) struct CredentialEntries<'config> {
+    pub(crate) cert: &'config ServerConfigurationDirectiveEntry,
+    pub(crate) key: &'config ServerConfigurationDirectiveEntry,
+}
+
+impl<'config> CredentialEntries<'config> {
+    /// The credential that `block` configures, if any.
+    ///
+    /// # Errors
+    ///
+    /// When only one of the two directives is set, or one is not a path.
+    pub(crate) fn of(
+        block: &'config ServerConfigurationBlock,
+    ) -> Result<Option<Self>, TlsFileError> {
+        let entry = |name| {
+            block
+                .directives
+                .get(name)
+                .and_then(|entries| entries.first())
+        };
+        let entries = match (entry("cert"), entry("key")) {
+            (None, None) => return Ok(None),
+            (Some(cert), Some(key)) => Self { cert, key },
+            (Some(_), None) => {
+                return Err(TlsFileError::Unpaired {
+                    present: "cert",
+                    missing: "key",
+                });
+            }
+            (None, Some(_)) => {
+                return Err(TlsFileError::Unpaired {
+                    present: "key",
+                    missing: "cert",
+                });
+            }
+        };
+        let no_variables = HashMap::new();
+        path(entries.cert, "cert", &no_variables)?;
+        path(entries.key, "key", &no_variables)?;
+        Ok(Some(entries))
+    }
+
+    /// The paths, unless they depend on the request.
+    pub(crate) fn fixed_paths(self) -> Option<(String, String)> {
+        Some((fixed_path(self.cert, "cert")?, fixed_path(self.key, "key")?))
+    }
+}
+
+/// The client certificate that `block` configures for its upstream, if any.
+///
+/// # Errors
+///
+/// When a configured certificate cannot be used. There is no fallback to a
+/// connection without one.
+pub(super) fn client_credentials(
+    block: &ServerConfigurationBlock,
+    variables: &impl Variables,
+) -> Result<Option<Arc<MtlsCredentials>>, TlsFileError> {
+    let Some(entries) = CredentialEntries::of(block)? else {
+        return Ok(None);
+    };
+    let cert = path(entries.cert, "cert", variables)?;
+    let key = path(entries.key, "key", variables)?;
+    if let Some(credentials) = TLS_FILES
+        .read()
+        .credentials
+        .get(&cert)
+        .and_then(|by_key| by_key.get(&key))
+    {
+        return Ok(Some(Arc::clone(credentials)));
+    }
+    let credentials = Arc::new(read_credentials(&cert, &key)?);
+    TLS_FILES
+        .write()
+        .credentials
+        .entry(cert)
+        .or_default()
+        .insert(key, Arc::clone(&credentials));
+    Ok(Some(credentials))
+}
+
+/// Reads a client certificate chain and its key.
+///
+/// # Errors
+///
+/// When a file cannot be read or parsed, or the two do not belong together.
+pub(crate) fn read_credentials(cert: &str, key: &str) -> Result<MtlsCredentials, TlsFileError> {
+    let chain = read_certificates("cert", cert)?;
+    let pem = read_file("key", key)?;
+    let private_key = PrivateKeyDer::from_pem_slice(&pem).map_err(|source| TlsFileError::Pem {
+        directive: "key",
+        path: key.to_owned(),
+        source,
+    })?;
+    MtlsCredentials::new(chain, private_key).map_err(|source| TlsFileError::Credential {
+        cert: cert.to_owned(),
+        key: key.to_owned(),
+        source,
+    })
+}
+
+/// Reads the certificates of a PEM file, at least one.
+fn read_certificates(
+    directive: &'static str,
+    path: &str,
+) -> Result<Vec<CertificateDer<'static>>, TlsFileError> {
+    let pem_error = |source| TlsFileError::Pem {
+        directive,
+        path: path.to_owned(),
+        source,
+    };
+    let certificates = CertificateDer::pem_slice_iter(&read_file(directive, path)?)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(pem_error)?;
+    if certificates.is_empty() {
+        return Err(pem_error(pem::Error::NoItemsFound));
+    }
+    Ok(certificates)
+}
+
+fn read_file(directive: &'static str, path: &str) -> Result<Vec<u8>, TlsFileError> {
+    std::fs::read(path).map_err(|source| TlsFileError::Read {
+        directive,
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn path(
+    entry: &ServerConfigurationDirectiveEntry,
+    directive: &'static str,
+    variables: &impl Variables,
+) -> Result<String, TlsFileError> {
+    entry
+        .args
+        .first()
+        .and_then(|value| value.as_string_with_interpolations(variables))
+        .filter(|path| !path.is_empty())
+        .ok_or(TlsFileError::NotAPath { directive })
+}
+
+/// The path of `entry`, unless it has a variable other than `env.NAME`.
+fn fixed_path(
+    entry: &ServerConfigurationDirectiveEntry,
+    directive: &'static str,
+) -> Option<String> {
+    let depends_on_request = entry.args.first().is_some_and(|value| match value {
+        ServerConfigurationValue::InterpolatedString(parts, _) => {
+            parts.iter().any(|part| match part {
+                ServerConfigurationInterpolatedStringPart::Variable(name) => {
+                    !name.starts_with("env.")
+                }
+                ServerConfigurationInterpolatedStringPart::String(_) => false,
+            })
+        }
+        ServerConfigurationValue::String(..)
+        | ServerConfigurationValue::Number(..)
+        | ServerConfigurationValue::Float(..)
+        | ServerConfigurationValue::Boolean(..) => false,
+    });
+    if depends_on_request {
+        return None;
+    }
+    path(entry, directive, &HashMap::new()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Files {
+        dir: tempfile::TempDir,
+    }
+
+    impl Files {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+            }
+        }
+
+        fn write(&self, name: &str, content: &str) -> String {
+            let path = self.path(name);
+            std::fs::write(&path, content).unwrap();
+            path
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.dir.path().join(name).to_str().unwrap().to_owned()
+        }
+
+        /// A certificate and its key.
+        fn identity(&self, name: &str) -> (String, String) {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let cert = rcgen::CertificateParams::default()
+                .self_signed(&key)
+                .unwrap();
+            (
+                self.write(&format!("{name}.crt"), &cert.pem()),
+                self.write(&format!("{name}.key"), &key.serialize_pem()),
+            )
+        }
+    }
+
+    fn text(value: &str) -> ServerConfigurationValue {
+        ServerConfigurationValue::String(value.to_owned(), None)
+    }
+
+    fn entry(
+        args: Vec<ServerConfigurationValue>,
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        }
+    }
+
+    fn block(
+        directives: Vec<(&str, ServerConfigurationDirectiveEntry)>,
+    ) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: Arc::new(
+                directives
+                    .into_iter()
+                    .map(|(name, entry)| (name.to_owned(), vec![entry]))
+                    .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    /// `location /app { proxy { <directive> <argument> { <upstream> } } }`
+    fn configuration(directive: &str, upstream: ServerConfigurationBlock) -> ServerConfiguration {
+        let proxy = block(vec![(
+            directive,
+            entry(vec![text("backend")], Some(upstream)),
+        )]);
+        let location = block(vec![("proxy", entry(Vec::new(), Some(proxy)))]);
+        ServerConfiguration {
+            global_config: Arc::new(block(vec![(
+                "location",
+                entry(vec![text("/app")], Some(location)),
+            )])),
+            ..ServerConfiguration::default()
+        }
+    }
+
+    fn credentials(
+        cert: Option<ServerConfigurationValue>,
+        key: Option<ServerConfigurationValue>,
+    ) -> ServerConfigurationBlock {
+        block(
+            [("cert", cert), ("key", key)]
+                .into_iter()
+                .filter_map(|(name, value)| Some((name, entry(vec![value?], None))))
+                .collect(),
+        )
+    }
+
+    /// Refused on load and for a request, for the same reason.
+    fn refusal(upstream: &ServerConfigurationBlock) -> String {
+        let mut reasons = ["upstream", "srv"].map(|directive| {
+            TlsFiles::load(&configuration(directive, upstream.clone()))
+                .err()
+                .unwrap()
+                .to_string()
+        });
+        reasons.sort();
+        let on_request = client_credentials(upstream, &HashMap::new())
+            .unwrap_err()
+            .to_string();
+        assert!(reasons.iter().all(|reason| *reason == on_request));
+        on_request
+    }
+
+    #[test]
+    fn a_client_certificate_that_cannot_be_used_is_refused() {
+        let files = Files::new();
+        let (cert, key) = files.identity("one");
+        let (_, other_key) = files.identity("two");
+        let empty = files.write("empty.pem", "");
+        let garbage = files.write(
+            "garbage.pem",
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+        );
+        let missing = files.path("missing.pem");
+        let number = ServerConfigurationValue::Number(1, None);
+
+        for (cert, key, reason) in [
+            (Some(text(&cert)), None, "`cert` needs `key`"),
+            (None, Some(text(&key)), "`key` needs `cert`"),
+            (Some(number.clone()), Some(text(&key)), "Invalid `cert`"),
+            (Some(text(&cert)), Some(number), "Invalid `key`"),
+            (Some(text("")), Some(text(&key)), "Invalid `cert`"),
+            (Some(text(&empty)), Some(text(&key)), "`cert` file"),
+            (Some(text(&cert)), Some(text(&empty)), "`key` file"),
+            (Some(text(&key)), Some(text(&key)), "`cert` file"),
+            (Some(text(&cert)), Some(text(&cert)), "`key` file"),
+            (Some(text(&missing)), Some(text(&key)), "Cannot read"),
+            (Some(text(&cert)), Some(text(&missing)), "Cannot read"),
+            (
+                Some(text(&cert)),
+                Some(text(&garbage)),
+                "Cannot use the client",
+            ),
+            (
+                Some(text(&cert)),
+                Some(text(&other_key)),
+                "Cannot use the client",
+            ),
+        ] {
+            let refusal = refusal(&credentials(cert, key));
+            assert!(refusal.contains(reason), "{refusal:?} for {reason:?}");
+            assert!(!refusal.contains("AAAA"), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn a_matching_certificate_and_key_are_loaded_once() {
+        let files = Files::new();
+        let (cert, key) = files.identity("one");
+        let upstream = credentials(Some(text(&cert)), Some(text(&key)));
+        TlsFiles::load(&configuration("upstream", upstream.clone())).unwrap();
+
+        let first = client_credentials(&upstream, &HashMap::new()).unwrap();
+        let second = client_credentials(&upstream, &HashMap::new()).unwrap();
+        assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+        assert!(
+            client_credentials(&credentials(None, None), &HashMap::new())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_path_with_a_request_variable_is_checked_per_request() {
+        let files = Files::new();
+        let (cert, key) = files.identity("app");
+        let interpolated = |extension: &str| {
+            ServerConfigurationValue::InterpolatedString(
+                vec![
+                    ServerConfigurationInterpolatedStringPart::String(files.path("")),
+                    ServerConfigurationInterpolatedStringPart::Variable("request.host".to_owned()),
+                    ServerConfigurationInterpolatedStringPart::String(extension.to_owned()),
+                ],
+                None,
+            )
+        };
+        assert_eq!((cert, key), (files.path("app.crt"), files.path("app.key")));
+        let upstream = credentials(Some(interpolated(".crt")), Some(interpolated(".key")));
+        TlsFiles::load(&configuration("upstream", upstream.clone())).unwrap();
+
+        let host = |name: &str| HashMap::from([("request.host".to_owned(), name.to_owned())]);
+        assert!(
+            client_credentials(&upstream, &host("app"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(client_credentials(&upstream, &host("other")).is_err());
+    }
+}

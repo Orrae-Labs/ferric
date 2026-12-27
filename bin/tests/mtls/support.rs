@@ -157,6 +157,19 @@ impl Ferron {
         ferron
     }
 
+    /// Starts Ferron with a `config` it must refuse, and returns its log.
+    pub fn refused(dir: &Path, name: &str, config: &str) -> String {
+        let mut ferron = Self::spawn(dir, name, config);
+        wait_until(&format!("{name} refuses its configuration"), || {
+            ferron
+                .child
+                .try_wait()
+                .unwrap()
+                .is_some_and(|status| !status.success())
+        });
+        ferron.log()
+    }
+
     fn spawn(dir: &Path, name: &str, config: &str) -> Self {
         let config_path = dir.join(format!("{name}.conf"));
         std::fs::write(&config_path, config).unwrap();

@@ -219,29 +219,48 @@ pub(crate) fn is_ip_literal_or_localhost(url: &str) -> bool {
         || host.ends_with(".localdomain6")
 }
 
-/// mTLS credentials for a peer.
-#[derive(Eq, PartialEq, Debug)]
-pub struct MtlsCredentials {
-    /// The client certificate chains, with each certificate encoded as DER.
-    pub certs: Vec<rustls::pki_types::CertificateDer<'static>>,
-    /// The private key, encoded as DER.
-    pub key: rustls::pki_types::PrivateKeyDer<'static>,
-}
+/// A client certificate chain and its private key, ready for TLS handshakes.
+///
+/// Two values are equal when their chains are: [`Self::new`] ties the key to
+/// the first certificate.
+#[derive(Debug)]
+pub struct MtlsCredentials(Arc<rustls::sign::CertifiedKey>);
 
-impl Clone for MtlsCredentials {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            certs: self.certs.clone(),
-            key: self.key.clone_key(),
-        }
+impl MtlsCredentials {
+    /// Checks that the key type is supported and that `key` belongs to the
+    /// first certificate of `chain`.
+    ///
+    /// # Errors
+    ///
+    /// The reason from rustls when the credential cannot be used.
+    pub fn new(
+        chain: Vec<rustls::pki_types::CertificateDer<'static>>,
+        key: rustls::pki_types::PrivateKeyDer<'static>,
+    ) -> Result<Self, rustls::Error> {
+        let provider = ferron_tls::builder::post_quantum_provider();
+        rustls::sign::CertifiedKey::from_der(chain, key, &provider)
+            .map(|certified_key| Self(Arc::new(certified_key)))
+    }
+
+    /// Presents this credential to every server that asks for one.
+    #[must_use]
+    pub fn resolver(&self) -> Arc<dyn rustls::client::ResolvesClientCert> {
+        Arc::new(rustls::sign::SingleCertAndKey::from(Arc::clone(&self.0)))
     }
 }
+
+impl PartialEq for MtlsCredentials {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.cert == other.0.cert
+    }
+}
+
+impl Eq for MtlsCredentials {}
 
 impl std::hash::Hash for MtlsCredentials {
     #[inline]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.certs.hash(state);
+        self.0.cert.hash(state);
     }
 }
 

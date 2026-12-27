@@ -58,10 +58,7 @@ fn build_tls_config(
         builder.with_root_certificates(root_store)
     };
     let mut tls_client_config = if let Some(client_auth) = mtls_credentials {
-        builder
-            .clone()
-            .with_client_auth_cert(client_auth.certs.clone(), client_auth.key.clone_key())
-            .unwrap_or_else(|_| builder.with_no_client_auth())
+        builder.with_client_cert_resolver(client_auth.resolver())
     } else {
         builder.with_no_client_auth()
     };

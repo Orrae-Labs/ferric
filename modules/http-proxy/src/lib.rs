@@ -274,6 +274,9 @@ impl ModuleLoader for ReverseProxyModuleLoader {
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Before anything changes, so that a refused reload changes nothing.
+        let tls_files = self::config::tls_files::TlsFiles::load(&config)?;
+
         let _ = self.state.as_ref().map(|s| s.get_conn_manager());
 
         if let Some(configured_limit) = config
@@ -299,6 +302,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
         }
 
         self::config::TLS_FILE_CACHE.clear();
+        tls_files.install();
         self::proxy::clear_tls_client_config_cache();
 
         // Prevent load balancing state memory leaks on config reload

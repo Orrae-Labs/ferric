@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferron_core::config::ServerConfigurationDirectiveEntry;
-use rustls::pki_types::pem::PemObject;
 
 use super::resilience::parse_active_health_check;
 use super::types::ProxyConfig;
 use super::{
     DEFAULT_CONNECTION_TIMEOUT_MS, DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS, TLS_FILE_CACHE, first_arg,
-    first_duration, first_flag, first_number, first_str, first_string, load_certificates,
+    first_duration, first_flag, first_number, first_str, first_string,
+    tls_files::client_credentials,
 };
 use crate::types::health::UpstreamHealthCheckConfig;
 use crate::types::upstream::SrvUpstream;
@@ -25,8 +25,6 @@ struct CommonUpstreamOptions {
     health_check_config: UpstreamHealthCheckConfig,
     weight: u32,
     priority: u16,
-    mtls_cert: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
-    mtls_key: Option<rustls::pki_types::PrivateKeyDer<'static>>,
     dns_servers: Vec<IpAddr>,
 }
 
@@ -40,8 +38,6 @@ impl CommonUpstreamOptions {
             health_check_config: UpstreamHealthCheckConfig::default(),
             weight: 1,
             priority: 0,
-            mtls_cert: None,
-            mtls_key: None,
             dns_servers: Vec::new(),
         }
     }
@@ -51,19 +47,8 @@ impl CommonUpstreamOptions {
         &mut self,
         name: &str,
         entries: &[ServerConfigurationDirectiveEntry],
-        ctx: &ferron_http::HttpContext,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         match name {
-            "cert" => {
-                if let Some(path) = first_string(entries, ctx) {
-                    self.mtls_cert = Some(load_certificates(&path, "mTLS certificate")?);
-                }
-            }
-            "key" => {
-                if let Some(path) = first_string(entries, ctx) {
-                    self.mtls_key = Some(load_private_key(&path)?);
-                }
-            }
             "limit" => {
                 if let Some(limit) = first_number(entries).filter(|limit| *limit > 0) {
                     self.limit = Some(usize::try_from(limit).unwrap_or(usize::MAX));
@@ -118,17 +103,15 @@ impl CommonUpstreamOptions {
     }
 
     /// Fills in default timeouts and builds the shared upstream settings.
-    fn into_parts(self) -> (UpstreamInner, UpstreamHealthCheckConfig, Vec<IpAddr>) {
+    fn into_parts(
+        self,
+        mtls: Option<Arc<MtlsCredentials>>,
+    ) -> (UpstreamInner, UpstreamHealthCheckConfig, Vec<IpAddr>) {
         let connection_timeout = if self.connection_timeout_disabled {
             self.connection_timeout
         } else {
             self.connection_timeout
                 .or(Some(Duration::from_millis(DEFAULT_CONNECTION_TIMEOUT_MS)))
-        };
-        let mtls = if let (Some(certs), Some(key)) = (self.mtls_cert, self.mtls_key) {
-            Some(Arc::new(MtlsCredentials { certs, key }))
-        } else {
-            None
         };
         let inner = UpstreamInner {
             limit: self.limit,
@@ -144,23 +127,12 @@ impl CommonUpstreamOptions {
     }
 }
 
-/// Loads a PEM private key for mTLS from `path`.
-fn load_private_key(
-    path: &str,
-) -> Result<rustls::pki_types::PrivateKeyDer<'static>, Box<dyn Error + Send + Sync>> {
-    let pem = read_tls_data(path)
-        .map_err(|e| format!("Can't read mTLS private key for reverse proxy: {e}"))?;
-    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(&pem)
-        .map_err(|e| format!("Can't read mTLS private key for reverse proxy: {e}"))?;
-    Ok(key)
-}
-
 /// Parses an `upstream` entry and appends it to `cfg.upstreams`.
 ///
 /// # Errors
 ///
-/// Returns an error when the URL is missing, an mTLS file cannot be read, or
-/// the `active_check` block is invalid.
+/// Returns an error when the URL is missing, a client certificate cannot be
+/// used, or the `active_check` block is invalid.
 #[inline]
 pub(super) fn parse_upstream_entry(
     entry: &ServerConfigurationDirectiveEntry,
@@ -176,8 +148,10 @@ pub(super) fn parse_upstream_entry(
     let mut options = CommonUpstreamOptions::new();
     let mut unix_socket: Option<String> = None;
     let mut logical_dns: bool = false;
+    let mut mtls = None;
 
     if let Some(block) = &entry.children {
+        mtls = client_credentials(block, ctx)?;
         for (name, entries) in block.directives.iter() {
             match name.as_str() {
                 "unix" => {
@@ -190,12 +164,12 @@ pub(super) fn parse_upstream_entry(
                         logical_dns = flag;
                     }
                 }
-                other => options.apply(other, entries, ctx)?,
+                other => options.apply(other, entries)?,
             }
         }
     }
 
-    let (inner, health_check_config, dns_servers) = options.into_parts();
+    let (inner, health_check_config, dns_servers) = options.into_parts(mtls);
     cfg.upstreams.push(Upstream::Static(StaticUpstream {
         url,
         unix_socket,
@@ -212,8 +186,8 @@ pub(super) fn parse_upstream_entry(
 ///
 /// # Errors
 ///
-/// Returns an error when the SRV name is missing, an mTLS file cannot be
-/// read, or the `active_check` block is invalid.
+/// Returns an error when the SRV name is missing, a client certificate cannot be
+/// used, or the `active_check` block is invalid.
 #[inline]
 pub(super) fn parse_srv_entry(
     entry: &ServerConfigurationDirectiveEntry,
@@ -227,13 +201,15 @@ pub(super) fn parse_srv_entry(
         .ok_or("srv requires an SRV record name argument")?;
 
     let mut options = CommonUpstreamOptions::new();
+    let mut mtls = None;
     if let Some(block) = &entry.children {
+        mtls = client_credentials(block, ctx)?;
         for (name, entries) in block.directives.iter() {
-            options.apply(name, entries, ctx)?;
+            options.apply(name, entries)?;
         }
     }
 
-    let (inner, health_check_config, dns_servers) = options.into_parts();
+    let (inner, health_check_config, dns_servers) = options.into_parts(mtls);
     cfg.upstreams.push(Upstream::Srv(SrvUpstream {
         srv_name,
         dns_servers,

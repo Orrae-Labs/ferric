@@ -2,6 +2,11 @@
 
 mod directives;
 mod resilience;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod tls_files;
 mod types;
 mod upstream;
 
@@ -128,7 +133,7 @@ fn load_certificates(
 ///
 /// Returns an error when a `proxy` sub-directive has an invalid value (an
 /// unknown algorithm, PROXY header version, affinity type or header name),
-/// or when a CA bundle or mTLS file cannot be read or parsed.
+/// or when a CA bundle or client certificate cannot be used.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,

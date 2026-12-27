@@ -534,7 +534,11 @@ example.com {
 }
 ```
 
-Ferron requires both `cert` and `key`. Both files must be PEM-encoded. Credentials are scoped per upstream, so different backends can use different client certificates. Active health checks also use the configured mTLS credentials. Ferron caches the credentials in memory until a configuration reload or server shutdown.
+Ferron requires both `cert` and `key`. Both files must be PEM-encoded. A credential that Ferron cannot use is a configuration error, and Ferron never connects without the certificate instead. This covers a missing or unreadable file, a file without a certificate or key, an unsupported key type, and a key that does not belong to the certificate. Startup fails, and a reload keeps the old configuration. `cert` on an `http://` upstream is an error too.
+
+`ferron validate` checks files that exist, and `ferron doctor` also reports missing ones. If a path contains a request variable such as `{{request.host}}`, Ferron checks the files when a request needs them.
+
+Credentials are scoped per upstream, so different backends can use different client certificates. Active health checks also use the configured mTLS credentials. Ferron caches the credentials in memory until a configuration reload or server shutdown.
 
 ### PROXY protocol
 

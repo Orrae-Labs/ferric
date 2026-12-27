@@ -136,6 +136,7 @@
 - **`ferron.proxy.pool.outstanding` no longer drifts up**: each idle connection found dead or not ready on reuse was dropped without being counted as returned, so the gauge grew by one each time. It now goes back down.
 - **`X-Forwarded-For` and `Forwarded` chains on several lines are kept**: when a trusted proxy sent one of these headers on more than one line, only the first line was sent on, with the client address added, and the rest was lost. A backend that reads the client address from the end of the chain could then use the wrong one. All lines are now joined into one.
 - **Active health checks work again**: the first `active_check` probe hit a panic while Ferron set up its TLS client. A release build ended the whole server process on the first request to such an upstream. Probes of `https://` upstreams could not work either. Both now work, and probes present the client certificate of the upstream (`cert` and `key`).
+- **A client certificate that cannot be used is an error**: with `cert` and `key` on an upstream, Ferron connected without a client certificate if the key did not belong to the certificate or had an unsupported type, or if only one of the two was set. Startup and reload now fail with the name of the file, also for files that are missing, unreadable or empty. `cert` on an `http://` upstream is an error as well. Before you upgrade, run `ferron doctor`.
 
 #### Forward proxy
 

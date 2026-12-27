@@ -344,6 +344,43 @@ fn a_reload_picks_up_replaced_certificate_files() {
     }
 }
 
+#[test]
+fn an_unusable_credential_stops_the_load() {
+    let lab = Lab::new();
+    let one = lab.ca.client("one");
+    let two = lab.ca.client("two");
+    let mixed = Identity {
+        cert: one.cert,
+        key: two.key,
+    };
+    let port = free_port();
+    let config = edge_config(port, &upstream("https://localhost:1", &lab.ca, &mixed, ""));
+    let log = Ferron::refused(lab.path(), "edge", &config);
+    assert!(log.contains("one.crt") && log.contains("two.key"), "{log}");
+}
+
+#[test]
+fn a_reload_with_an_unusable_credential_keeps_the_old_one() {
+    let lab = Lab::new();
+    let identity = lab.ca.client("edge");
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let (port, edge) = lab.edge(&upstream(
+        &format!("https://localhost:{backend_port}"),
+        &lab.ca,
+        &identity,
+        "",
+    ));
+    assert_ok(&get(port, "app.example", &[]), "cn=<edge>");
+    std::fs::write(&identity.key, "").unwrap();
+    edge.reload();
+    wait_until("the reload is refused", || {
+        edge.log().contains("backend-ca-edge.key")
+    });
+    for _ in 0..3 {
+        assert_ok(&get(port, "app.example", &[]), "cn=<edge>");
+    }
+}
+
 /// A visitor with a certificate from one CA, an edge that authenticates it,
 /// and a backend that only knows the CA of the edge's own certificate.
 #[test]

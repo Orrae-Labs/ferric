@@ -8,9 +8,11 @@ use ferron_core::config::validator::{
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
-    ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
+    ServerConfigurationInterpolatedStringPart, ServerConfigurationSpan, ServerConfigurationValue,
 };
 use http::header::HeaderName;
+
+use crate::config::tls_files::{CredentialEntries, TlsFileError, read_credentials};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -300,6 +302,8 @@ fn validate_upstream_directives(
             }
             if let Some(up_block) = &e.children {
                 validate_upstream_block(up_block, ctx)?;
+                validate_client_certificate(up_block, ctx)?;
+                refuse_unused_client_certificate(e, up_block)?;
             }
         }
     }
@@ -349,6 +353,69 @@ fn validate_upstream_block(
     Ok(())
 }
 
+/// Checks that the client certificate of an `upstream` or `srv` block can be
+/// used.
+fn validate_client_certificate(
+    block: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+) -> Result<(), ConfigurationValidationError> {
+    let span = || first_entry_span(block, "cert").or_else(|| first_entry_span(block, "key"));
+    let paths = CredentialEntries::of(block)
+        .map_err(|e| ConfigurationValidationError::from(e.to_string()).with_span(span()))?
+        .and_then(CredentialEntries::fixed_paths);
+    let Some((cert, key)) = paths else {
+        return Ok(());
+    };
+    match read_credentials(&cert, &key) {
+        Ok(_) => Ok(()),
+        Err(problem) => report_tls_file_problem(&problem, span(), ctx),
+    }
+}
+
+/// Refuses a TLS file with unusable contents.
+///
+/// The file may be absent or unreadable where the configuration is only
+/// checked, so that is advice here. Ferron refuses it when it loads the
+/// configuration.
+fn report_tls_file_problem(
+    problem: &TlsFileError,
+    span: Option<ServerConfigurationSpan>,
+    ctx: &mut ConfigurationValidatorContext,
+) -> Result<(), ConfigurationValidationError> {
+    match problem {
+        TlsFileError::Read { .. } => {
+            ctx.add_best_practice_violation(problem.to_string(), span);
+            Ok(())
+        }
+        TlsFileError::Unpaired { .. }
+        | TlsFileError::NotAPath { .. }
+        | TlsFileError::Pem { .. }
+        | TlsFileError::Credential { .. } => {
+            Err(ConfigurationValidationError::from(problem.to_string()).with_span(span))
+        }
+    }
+}
+
+/// Refuses `cert` on an upstream that Ferron connects to without TLS.
+fn refuse_unused_client_certificate(
+    entry: &ServerConfigurationDirectiveEntry,
+    block: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    let without_tls = entry
+        .args
+        .first()
+        .and_then(ServerConfigurationValue::as_str)
+        .and_then(|url| url.get(..7))
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"));
+    if without_tls && block.directives.contains_key("cert") {
+        return Err(ConfigurationValidationError::from(
+            "`cert` has no effect on an `http://` upstream; use an `https://` URL",
+        )
+        .with_span(first_entry_span(block, "cert")));
+    }
+    Ok(())
+}
+
 fn validate_srv_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
@@ -365,6 +432,7 @@ fn validate_srv_directives(
             }
             if let Some(srv_block) = &e.children {
                 validate_srv_block(srv_block, ctx)?;
+                validate_client_certificate(srv_block, ctx)?;
             }
         }
     }
@@ -681,5 +749,68 @@ mod tests {
             assert!(validate_upstream_block(&block, &mut context()).is_ok());
             assert!(validate_srv_block(&block, &mut context()).is_ok());
         }
+    }
+
+    fn upstream(url: &str, directives: &[(&str, &str)]) -> ServerConfigurationBlock {
+        let entry = |value: &str, children| ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::String(value.to_owned(), None)],
+            children,
+            span: None,
+        };
+        let block = |directives| ServerConfigurationBlock {
+            directives: Arc::new(directives),
+            ..ServerConfigurationBlock::default()
+        };
+        let children = directives
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), vec![entry(value, None)]))
+            .collect();
+        block(
+            std::iter::once((
+                "upstream".to_owned(),
+                vec![entry(url, Some(block(children)))],
+            ))
+            .collect(),
+        )
+    }
+
+    #[test]
+    fn unusable_client_certificates_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.pem");
+        std::fs::write(&empty, "").unwrap();
+        let empty = empty.to_str().unwrap();
+        for (url, directives, reason) in [
+            ("https://b", vec![("cert", empty)], "`cert` needs `key`"),
+            ("https://b", vec![("key", empty)], "`key` needs `cert`"),
+            ("https://b", vec![("cert", empty), ("key", empty)], empty),
+            (
+                "HTTP://b",
+                vec![("cert", "/absent.crt"), ("key", "/absent.key")],
+                "`https://`",
+            ),
+        ] {
+            let error = validate_proxy_block(&upstream(url, &directives), &mut context())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    // `ferron validate` also runs where the files do not exist, such as on the
+    // examples in the documentation.
+    #[test]
+    fn an_absent_client_certificate_is_advice() {
+        let mut ctx = context();
+        let block = upstream(
+            "https://b",
+            &[("cert", "/absent.crt"), ("key", "/absent.key")],
+        );
+        validate_proxy_block(&block, &mut ctx).unwrap();
+        assert!(
+            ctx.diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("/absent.crt"))
+        );
     }
 }
