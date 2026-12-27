@@ -7,6 +7,7 @@ use http::header::{HeaderMap, HeaderName};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::config::CacheConfig;
+use crate::lscache::is_default_vary_cookie_name;
 use crate::store::{VaryRule, key_text};
 
 pub(super) const PRIVATE_COOKIE_NAMES: &[&str] =
@@ -166,6 +167,39 @@ pub(super) fn build_vary_rule(
         value: ls_vary.value.clone(),
         no_vary,
     })
+}
+
+/// Whether PHP would read a request cookie under the name of a cookie that the
+/// rule puts into the key, although the key counts that cookie as absent or
+/// takes its value from another one.
+///
+/// A client could otherwise store the response to `logged.in=1` as the one for
+/// clients without `logged_in`.
+pub(super) fn has_vary_cookie_alias(cookies: &AHashMap<String, String>, rule: &VaryRule) -> bool {
+    let vary_names: Vec<_> = rule
+        .cookie_names
+        .iter()
+        .map(|name| (name, php_cookie_name(name)))
+        .collect();
+    cookies.keys().any(|name| {
+        let whole = php_cookie_name(name);
+        // `name[key]=value` sets a key of the array `name`.
+        let array = php_cookie_name(name.split_once('[').map_or(name, |(array, _)| array));
+        [whole, array].iter().any(|read_as| {
+            let is_listed = vary_names
+                .iter()
+                .any(|(vary_name, vary_read_as)| *vary_name != name && vary_read_as == read_as);
+            let is_automatic = !rule.no_vary
+                && !is_default_vary_cookie_name(name)
+                && is_default_vary_cookie_name(read_as);
+            is_listed || is_automatic
+        })
+    })
+}
+
+/// The key of a cookie in PHP's `$_COOKIE`, which has `_` for `.`, space and `[`.
+fn php_cookie_name(name: &str) -> String {
+    name.replace(['.', ' ', '['], "_")
 }
 
 #[inline]

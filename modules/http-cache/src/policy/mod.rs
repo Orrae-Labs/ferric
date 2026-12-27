@@ -89,6 +89,8 @@ pub(crate) enum RejectReason {
     /// is stored.
     ZeroTtl,
     PrivateNoIdentity,
+    /// A request cookie has a name that PHP reads as the one of a vary cookie.
+    VaryCookieAlias,
 }
 
 impl RejectReason {
@@ -103,6 +105,7 @@ impl RejectReason {
             Self::PublicSetCookie => "public-set-cookie",
             Self::ZeroTtl => "zero-ttl",
             Self::PrivateNoIdentity => "private-no-identity",
+            Self::VaryCookieAlias => "vary-cookie-alias",
         }
     }
 }
@@ -730,7 +733,8 @@ pub(crate) fn reuse_after_revalidation(
             | RejectReason::NotCacheable
             | RejectReason::AuthorizationPublic
             | RejectReason::PublicSetCookie
-            | RejectReason::PrivateNoIdentity,
+            | RejectReason::PrivateNoIdentity
+            | RejectReason::VaryCookieAlias,
         ) => return None,
     };
     Some(RevalidatedReuse {

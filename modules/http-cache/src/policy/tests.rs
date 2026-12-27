@@ -35,6 +35,7 @@ fn reason_codes_are_stable() {
         (RejectReason::PublicSetCookie, "public-set-cookie"),
         (RejectReason::ZeroTtl, "zero-ttl"),
         (RejectReason::PrivateNoIdentity, "private-no-identity"),
+        (RejectReason::VaryCookieAlias, "vary-cookie-alias"),
     ] {
         assert_eq!(reason.as_str(), code);
     }

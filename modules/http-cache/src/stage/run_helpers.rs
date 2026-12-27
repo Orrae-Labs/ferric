@@ -30,7 +30,9 @@ use super::helpers::{
     client_conditionals_indicate_not_modified, propagation_secret_verified, purge_allowed,
     resolve_zone_id,
 };
-use super::key::{build_base_key, build_private_cache_key, build_vary_rule, parse_cookies};
+use super::key::{
+    build_base_key, build_private_cache_key, build_vary_rule, has_vary_cookie_alias, parse_cookies,
+};
 use super::outcome::{
     CacheOutcome, CacheResult, emit_eviction_metrics, emit_request_metric,
     emit_singleflight_metrics, emit_store_metric, report,
@@ -735,6 +737,15 @@ pub(super) async fn run_inverse_handler(
         ls_control.as_ref(),
         state.config.litespeed_override_cache_control,
     );
+
+    let decision = match (decision, &vary_rule) {
+        (ResponseCacheDecision::Store(_), Some(rule))
+            if has_vary_cookie_alias(&state.request_cookies, rule) =>
+        {
+            ResponseCacheDecision::Reject(RejectReason::VaryCookieAlias)
+        }
+        (decision, _) => decision,
+    };
 
     match (decision, vary_rule) {
         (ResponseCacheDecision::Store(terms), Some(vary_rule)) => {

@@ -1702,3 +1702,43 @@ fn a_304_that_varies_on_more_drops_the_entry() {
         });
     }
 }
+
+// Requirement: PHP reads `logged.in` as `logged_in`, so the response to such a
+// request is not stored as the one for a client without the cookie.
+#[test]
+fn a_cookie_that_php_reads_as_a_vary_cookie_prevents_storing() {
+    for (cookie, stored) in [
+        ("logged.in=1", false),
+        ("logged in=1", false),
+        ("logged[in=1", false),
+        ("logged_in[x]=1", false),
+        ("_lscache_vary[x]=1", true),
+        ("logged.in=1; logged_in=0", false),
+        (".lscache_vary=1", false),
+        ("logged_in=1", true),
+        ("_lscache_vary=1", true),
+        ("logged-in=1; other.name=1", true),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let public = [("cache-control", "public, max-age=60")];
+            for asked_upstream in [true, !stored] {
+                let mut ctx = cached_context("/page", &[("cookie", cookie)]);
+                ctx.configuration = cache_configuration([
+                    (
+                        "vary_cookies",
+                        ServerConfigurationValue::String("logged_in".to_string(), None),
+                    ),
+                    (
+                        "litespeed_override_cache_control",
+                        ServerConfigurationValue::Boolean(true, None),
+                    ),
+                ]);
+                let upstream = upstream_response(http::StatusCode::OK, &public, "page");
+                let answer = exchange(&stage, &mut ctx, upstream).await;
+                let expected = (asked_upstream, http::StatusCode::OK, "page".to_string());
+                assert_eq!(answer, expected, "{cookie}");
+            }
+        });
+    }
+}
