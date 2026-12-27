@@ -4,6 +4,7 @@ use std::fmt::Write;
 use arrayvec::ArrayString;
 use ferron_http::HttpContext;
 use ferron_http::client_ip::ClientIpFromHeaderConfig;
+use ferron_http::field_list::append_list_element;
 use http::header::{HeaderName, HeaderValue};
 use http::{Request, Uri};
 
@@ -191,25 +192,12 @@ pub(super) fn set_x_forwarded_for(headers: &mut http::HeaderMap, client_ip_str: 
 }
 
 #[inline]
-pub(super) fn append_x_forwarded_for(headers: &mut http::HeaderMap, client_ip_str: &str) {
-    if let Some(existing) = headers.get("x-forwarded-for")
-        && let Ok(existing_str) = existing.to_str()
-    {
-        let mut buf = String::with_capacity(existing_str.len() + client_ip_str.len() + 2);
-        buf.push_str(existing_str);
-        buf.push(',');
-        buf.push(' ');
-        buf.push_str(client_ip_str);
-        // Convert to Bytes to avoid additional heap allocations in HeaderValue::from_str
-        let buf = bytes::Bytes::from_owner(buf);
-        if let Ok(hv) = HeaderValue::from_maybe_shared(buf) {
-            headers.insert("x-forwarded-for", hv);
-            return;
-        }
-    }
-    if let Ok(hv) = HeaderValue::from_str(client_ip_str) {
-        headers.insert("x-forwarded-for", hv);
-    }
+fn append_x_forwarded_for(headers: &mut http::HeaderMap, client_ip_str: &str) {
+    append_list_element(
+        headers,
+        HeaderName::from_static("x-forwarded-for"),
+        client_ip_str,
+    );
 }
 
 #[inline]
@@ -228,33 +216,14 @@ pub(super) fn set_forwarded(
 }
 
 #[inline]
-pub(super) fn append_forwarded(
+fn append_forwarded(
     headers: &mut http::HeaderMap,
     client_ip_str: &str,
     proto: &'static str,
     local_ip_str: &str,
 ) {
-    let element_buf = build_forwarded_element(client_ip_str, proto, local_ip_str);
-    if let Some(existing) = headers.get("forwarded")
-        && let Ok(existing_str) = existing.to_str()
-    {
-        let mut buf = String::with_capacity(existing_str.len() + element_buf.len() + 2);
-        buf.push_str(existing_str);
-        buf.push(',');
-        buf.push(' ');
-        buf.push_str(&element_buf);
-        // Convert to Bytes to avoid additional heap allocations in HeaderValue::from_str
-        let buf = bytes::Bytes::from_owner(buf);
-        if let Ok(hv) = HeaderValue::from_maybe_shared(buf) {
-            headers.insert("forwarded", hv);
-            return;
-        }
-    }
-    // Convert to Bytes to avoid additional heap allocations in HeaderValue::from_str
-    let buf = bytes::Bytes::from_owner(element_buf);
-    if let Ok(hv) = HeaderValue::from_maybe_shared(buf) {
-        headers.insert("forwarded", hv);
-    }
+    let element = build_forwarded_element(client_ip_str, proto, local_ip_str);
+    append_list_element(headers, HeaderName::from_static("forwarded"), &element);
 }
 
 /// Build a Forwarded header element into a `String`.
@@ -289,4 +258,35 @@ fn build_forwarded_element(client_ip_str: &str, proto: &str, local_ip_str: &str)
         buf.push_str(local_ip_str);
     }
     buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a field on several lines means the same as one line that joins them (RFC 9110
+    // section 5.3), so a trusted chain is extended as a whole.
+    #[test]
+    fn a_chain_on_several_lines_is_kept_in_full() {
+        let mut headers = http::HeaderMap::new();
+        for (name, value) in [
+            ("x-forwarded-for", &b"192.0.2.1"[..]),
+            ("x-forwarded-for", b"192.0.2.2, unknown\xff"),
+            ("forwarded", b"for=192.0.2.1"),
+            ("forwarded", b"for=192.0.2.2"),
+        ] {
+            headers.append(name, HeaderValue::from_bytes(value).unwrap());
+        }
+        append_x_forwarded_for(&mut headers, "192.0.2.3");
+        append_forwarded(&mut headers, "192.0.2.3", "https", "192.0.2.4");
+        let lines = |name: &str| headers.get_all(name).iter().cloned().collect::<Vec<_>>();
+        assert_eq!(
+            lines("x-forwarded-for"),
+            [HeaderValue::from_bytes(b"192.0.2.1, 192.0.2.2, unknown\xff, 192.0.2.3").unwrap()]
+        );
+        assert_eq!(
+            lines("forwarded"),
+            ["for=192.0.2.1, for=192.0.2.2, for=192.0.2.3;proto=https;by=192.0.2.4"]
+        );
+    }
 }

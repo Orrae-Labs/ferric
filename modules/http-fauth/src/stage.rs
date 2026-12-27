@@ -8,6 +8,7 @@ use ferron_core::registry::StageConstraint;
 use ferron_http::HttpContext;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::client_ip::ClientIpFromHeaderConfig;
+use ferron_http::field_list::append_list_element;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
 use http::Request;
@@ -63,22 +64,12 @@ impl ForwardedAuthenticationStage {
         }
     }
 
-    /// Appends `element` to the comma-separated list in the header `name`, which
-    /// can span several lines.
-    fn append_list_element(headers: &mut http::HeaderMap, name: &'static str, element: &str) {
-        let mut list = Vec::new();
-        for line in headers.get_all(name) {
-            list.extend_from_slice(line.as_bytes());
-            list.extend_from_slice(b", ");
-        }
-        list.extend_from_slice(element.as_bytes());
-        if let Ok(value) = http::HeaderValue::from_bytes(&list) {
-            headers.insert(name, value);
-        }
-    }
-
     fn append_x_forwarded_for(headers: &mut http::HeaderMap, client_ip_str: &str) {
-        Self::append_list_element(headers, "x-forwarded-for", client_ip_str);
+        append_list_element(
+            headers,
+            http::HeaderName::from_static("x-forwarded-for"),
+            client_ip_str,
+        );
     }
 
     /// Copies the client's headers that describe the request, not its body, with every line of
@@ -124,7 +115,11 @@ impl ForwardedAuthenticationStage {
         local_ip: IpAddr,
     ) {
         let element = Self::build_forwarded_element(client_ip, proto, local_ip);
-        Self::append_list_element(headers, "forwarded", &element);
+        append_list_element(
+            headers,
+            http::HeaderName::from_static("forwarded"),
+            &element,
+        );
     }
 
     fn build_forwarded_element(client_ip: IpAddr, proto: &str, local_ip: IpAddr) -> String {

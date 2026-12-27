@@ -52,6 +52,22 @@ pub fn elements_of_lines<'a>(
         .collect()
 }
 
+/// Appends `element` to the list in the header `name` and joins the lines of
+/// the list into one, so that a recipient that reads one line gets all of it.
+///
+/// Does nothing when `element` is not valid in a field value.
+pub fn append_list_element(headers: &mut http::HeaderMap, name: http::HeaderName, element: &str) {
+    let mut list = Vec::new();
+    for line in headers.get_all(&name) {
+        list.extend_from_slice(line.as_bytes());
+        list.extend_from_slice(b", ");
+    }
+    list.extend_from_slice(element.as_bytes());
+    if let Ok(value) = http::HeaderValue::from_maybe_shared(bytes::Bytes::from(list)) {
+        headers.insert(name, value);
+    }
+}
+
 /// The tokens of one line, split on every comma and trimmed of `OWS`.
 fn token_list(value: &[u8]) -> Vec<&[u8]> {
     value
