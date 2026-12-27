@@ -42,7 +42,9 @@ use super::response_helpers::{
     response_from_streaming_parts, strip_internal_headers,
 };
 use super::served::{ServedState, serve, serve_not_modified};
-use super::{HttpCacheStage, InflightGuard, LookupResult, RequestState, RequestStateKey};
+use super::{
+    HttpCacheStage, InflightGuard, LookupResult, RequestState, RequestStateKey, StaleRole,
+};
 
 const LOG_TARGET: &str = "ferron-http-cache";
 
@@ -187,6 +189,12 @@ pub(super) async fn run_forward(
     };
 
     if request.request_policy.only_if_cached && !matches!(lookup_result, LookupResult::Hit) {
+        // FIXME: when this request leads a fetch, its in-flight key is never
+        // released, because the guard is created further down. Once the
+        // entry has expired, later requests for the key wait up to
+        // `coalesce_timeout` for a leader that does not exist. In a stale
+        // window they are served the stale entry, and nothing refreshes it
+        // for the rest of the window.
         reject_only_if_cached(ctx, fwd);
         return Ok(StageOutcome::Stop);
     }
@@ -194,10 +202,11 @@ pub(super) async fn run_forward(
     let outcome = match &lookup_result {
         LookupResult::Hit
         | LookupResult::StaleWhileRevalidate {
-            inflight_key: None, ..
+            role: StaleRole::Follower { .. },
+            ..
         } => StageOutcome::Stop,
         LookupResult::StaleWhileRevalidate {
-            inflight_key: Some(_),
+            role: StaleRole::Leader { .. },
             ..
         }
         | LookupResult::Revalidate { .. }
@@ -408,13 +417,17 @@ fn found_entry(
         LookupHit::StaleWhileRevalidate if fwd.config.enable_stale_while_revalidate => {
             let (is_leader, _notify) = fwd.store.begin_fetch(&cache_key);
             let scope = entry.scope;
-            LookupResult::StaleWhileRevalidate {
-                entry: Box::new(entry),
-                stats,
-                inflight_key: is_leader.then_some(cache_key),
-                scope: Some(scope),
-                items,
-            }
+            let role = if is_leader {
+                StaleRole::Leader {
+                    inflight_key: cache_key,
+                }
+            } else {
+                StaleRole::Follower {
+                    entry: Box::new(entry),
+                    stats,
+                }
+            };
+            LookupResult::StaleWhileRevalidate { scope, items, role }
         }
         LookupHit::StaleWhileRevalidate => LookupResult::Revalidate {
             entry: Box::new(entry),
@@ -587,16 +600,18 @@ fn reject_only_if_cached(ctx: &mut HttpContext, fwd: Forward<'_>) {
 /// The guard that wakes coalesced waiters once this request's upstream
 /// fetch completes, when this request leads one.
 fn inflight_guard(lookup_result: &LookupResult, store: &Arc<CacheStore>) -> Option<InflightGuard> {
-    match lookup_result {
-        LookupResult::Miss { inflight_key, .. }
-        | LookupResult::StaleWhileRevalidate { inflight_key, .. } => {
-            inflight_key.as_ref().map(|key| InflightGuard {
-                store: Arc::clone(store),
-                cache_key: key.clone(),
-            })
-        }
+    let led_key = match lookup_result {
+        LookupResult::Miss { inflight_key, .. } => inflight_key.as_ref(),
+        LookupResult::StaleWhileRevalidate { role, .. } => match role {
+            StaleRole::Leader { inflight_key } => Some(inflight_key),
+            StaleRole::Follower { .. } => None,
+        },
         LookupResult::Hit | LookupResult::Revalidate { .. } | LookupResult::Bypass => None,
-    }
+    };
+    led_key.map(|key| InflightGuard {
+        store: Arc::clone(store),
+        cache_key: key.clone(),
+    })
 }
 
 /// Adds the cached validators to the request so the upstream can answer 304.
@@ -624,10 +639,14 @@ fn add_revalidation_conditionals(ctx: &mut HttpContext, entry: &LookupEntry) {
 fn report_forward_outcome(ctx: &mut HttpContext, fwd: Forward<'_>, lookup_result: &LookupResult) {
     let result = match lookup_result {
         LookupResult::StaleWhileRevalidate {
-            inflight_key: Some(_),
+            role: StaleRole::Leader { .. },
             ..
         } => CacheResult::Stale,
-        LookupResult::Hit | LookupResult::StaleWhileRevalidate { .. } => CacheResult::Hit,
+        LookupResult::Hit
+        | LookupResult::StaleWhileRevalidate {
+            role: StaleRole::Follower { .. },
+            ..
+        } => CacheResult::Hit,
         LookupResult::Revalidate { .. } => CacheResult::Revalidate,
         LookupResult::Miss { .. } => CacheResult::Miss,
         LookupResult::Bypass => CacheResult::Bypass,
@@ -771,14 +790,12 @@ fn answered_in_forward_pass(ctx: &mut HttpContext, state: &RequestState) -> bool
         // emits the canonical eviction/store/request metrics
         // once. The follower serves the stale entry immediately.
         LookupResult::StaleWhileRevalidate {
-            inflight_key: Some(_),
+            role: StaleRole::Leader { .. },
             ..
         }
         | LookupResult::Bypass => false,
         LookupResult::StaleWhileRevalidate {
-            stats,
-            inflight_key: None,
-            entry,
+            role: StaleRole::Follower { entry, stats },
             scope,
             items,
         } => {
@@ -792,7 +809,7 @@ fn answered_in_forward_pass(ctx: &mut HttpContext, state: &RequestState) -> bool
             report(
                 ctx,
                 &CacheOutcome {
-                    scope: *scope,
+                    scope: Some(*scope),
                     items: Some(*items),
                     ..CacheOutcome::new(CacheResult::Stale, &state.zone_id, &state.base_key)
                 },
@@ -1148,7 +1165,7 @@ fn store_complete(
             ctx,
             &state.zone_id,
             CacheResult::Revalidated,
-            *stale_scope,
+            Some(*stale_scope),
             *stale_items,
             None,
         );

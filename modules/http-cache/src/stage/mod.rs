@@ -60,12 +60,9 @@ struct RequestState {
 enum LookupResult {
     Hit,
     StaleWhileRevalidate {
-        entry: Box<LookupEntry>,
-        stats: StoreStats,
-        /// Key for inflight coalescing on expired-entry misses.
-        inflight_key: Option<String>,
-        scope: Option<CacheScope>,
+        scope: CacheScope,
         items: usize,
+        role: StaleRole,
     },
     Revalidate {
         entry: Box<LookupEntry>,
@@ -78,6 +75,18 @@ enum LookupResult {
         inflight_key: Option<String>,
     },
     Bypass,
+}
+
+/// What a request that found an entry in its stale-while-revalidate window
+/// does with it.
+enum StaleRole {
+    /// Fetches the fresh response and is answered with it.
+    Leader { inflight_key: String },
+    /// Is answered with the stale entry, while another request leads.
+    Follower {
+        entry: Box<LookupEntry>,
+        stats: StoreStats,
+    },
 }
 
 /// RAII guard that calls `complete_fetch` when dropped, notifying coalesced waiters.
