@@ -1376,3 +1376,32 @@ fn a_304_with_a_litespeed_private_directive_drops_the_public_entry() {
     assert!(reuse(CacheScope::Private, true).is_some());
     assert!(reuse(CacheScope::Public, false).is_some());
 }
+
+#[test]
+fn an_only_if_cached_504_does_not_keep_the_fetch_lead() {
+    for cache_control in [
+        "public, max-age=0",
+        "public, max-age=0, stale-while-revalidate=600",
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let mut ctx = cached_context("/page", &[]);
+            let upstream = upstream_response(
+                http::StatusCode::OK,
+                &[("cache-control", cache_control)],
+                "stored",
+            );
+            exchange(&stage, &mut ctx, upstream).await;
+
+            let mut ctx = cached_context("/page", &[("cache-control", "only-if-cached")]);
+            let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+            let (asked_upstream, status, _) = exchange(&stage, &mut ctx, unused).await;
+            assert!(!asked_upstream);
+            assert_eq!(status, http::StatusCode::GATEWAY_TIMEOUT);
+
+            let zone = CacheZoneId::Host("example.com".to_string());
+            let store = stage.get_or_create_zone(&zone, &ctx.configuration).await;
+            assert_eq!(store.active_locks(), 0, "{cache_control}");
+        });
+    }
+}

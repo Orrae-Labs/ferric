@@ -187,13 +187,11 @@ pub(super) async fn run_forward(
         return Ok(StageOutcome::Stop);
     };
 
+    // Created before any return, so a request that leads a fetch always
+    // releases its in-flight key.
+    let inflight_guard = inflight_guard(&lookup_result, &store);
+
     if request.request_policy.only_if_cached && !matches!(lookup_result, LookupResult::Hit) {
-        // FIXME: when this request leads a fetch, its in-flight key is never
-        // released, because the guard is created further down. Once the
-        // entry has expired, later requests for the key wait up to
-        // `coalesce_timeout` for a leader that does not exist. In a stale
-        // window they are served the stale entry, and nothing refreshes it
-        // for the rest of the window.
         reject_only_if_cached(ctx, fwd);
         return Ok(StageOutcome::Stop);
     }
@@ -212,8 +210,6 @@ pub(super) async fn run_forward(
         | LookupResult::Miss { .. }
         | LookupResult::Bypass => StageOutcome::Continue,
     };
-
-    let inflight_guard = inflight_guard(&lookup_result, &store);
 
     if let LookupResult::Revalidate { ref entry, .. } = lookup_result {
         add_revalidation_conditionals(ctx, entry);
