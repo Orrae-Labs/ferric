@@ -75,14 +75,12 @@ impl DictionaryRequest {
         else {
             return DeltaDecision::Skip(DeltaSkip::UnknownDictionary);
         };
-        let offer = match unchecked.check_origin(access_control_allow_origin) {
-            Ok(offer) => offer,
-            Err(refusal) => return DeltaDecision::refused(refusal),
-        };
-        // `DictionaryOffer` holds at least one coding, best first.
-        match offer.codings().first() {
-            Some(&coding) => DeltaDecision::Delta(Delta { dictionary, coding }),
-            None => DeltaDecision::Skip(DeltaSkip::EncodingNotAccepted),
+        match unchecked.check_origin(access_control_allow_origin) {
+            Ok(offer) => DeltaDecision::Delta(Delta {
+                dictionary,
+                coding: offer.best_coding(),
+            }),
+            Err(refusal) => DeltaDecision::refused(refusal),
         }
     }
 

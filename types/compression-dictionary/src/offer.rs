@@ -71,7 +71,9 @@ pub struct UncheckedOffer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DictionaryOffer {
     hash: DictionaryHash,
-    codings: Vec<DictionaryCoding>,
+    best_coding: DictionaryCoding,
+    /// Accepted codings after `best_coding`, best first.
+    other_codings: Vec<DictionaryCoding>,
 }
 
 impl DictionaryOffer {
@@ -79,11 +81,13 @@ impl DictionaryOffer {
     /// when `codings` is empty, since an offer accepts at least one coding.
     #[must_use]
     pub fn new(hash: DictionaryHash, codings: Vec<DictionaryCoding>) -> Option<Self> {
-        if codings.is_empty() {
-            None
-        } else {
-            Some(Self { hash, codings })
-        }
+        let mut codings = codings.into_iter();
+        let best_coding = codings.next()?;
+        Some(Self {
+            hash,
+            best_coding,
+            other_codings: codings.collect(),
+        })
     }
 
     /// The dictionary the client holds.
@@ -92,10 +96,14 @@ impl DictionaryOffer {
         &self.hash
     }
 
-    /// Accepted codings, best first. Never empty.
     #[must_use]
-    pub const fn codings(&self) -> &[DictionaryCoding] {
-        self.codings.as_slice()
+    pub const fn best_coding(&self) -> DictionaryCoding {
+        self.best_coding
+    }
+
+    /// Accepted codings, best first.
+    pub fn codings(&self) -> impl Iterator<Item = DictionaryCoding> {
+        std::iter::once(self.best_coding).chain(self.other_codings.iter().copied())
     }
 }
 
@@ -242,9 +250,21 @@ mod tests {
         // Control: one coding is enough.
         assert_eq!(
             DictionaryOffer::new(rfc_hash(), vec![DictionaryCoding::Brotli])
-                .map(|offer| offer.codings().to_vec()),
+                .map(|offer| offer.codings().collect::<Vec<_>>()),
             Some(vec![DictionaryCoding::Brotli])
         );
+    }
+
+    #[test]
+    fn an_offer_keeps_its_codings_in_order() {
+        for codings in [
+            [DictionaryCoding::Zstandard, DictionaryCoding::Brotli],
+            [DictionaryCoding::Brotli, DictionaryCoding::Zstandard],
+        ] {
+            let offer = DictionaryOffer::new(rfc_hash(), codings.to_vec()).unwrap();
+            assert_eq!(offer.best_coding(), codings[0]);
+            assert_eq!(offer.codings().collect::<Vec<_>>(), codings);
+        }
     }
 
     #[test]

@@ -106,7 +106,7 @@ pub(super) async fn open_delta(
         return Err(SkipReason::AssetNameNotUtf8);
     };
     let mut reason = SkipReason::NoSidecar;
-    for &coding in request.codings() {
+    for coding in request.codings() {
         let path = asset_path.with_file_name(sidecar_file_name(file_name, request.hash(), coding));
         match open_sidecar(&path, root, symlink_mode, asset_modified, request, coding).await {
             Ok(file_and_len) => {
