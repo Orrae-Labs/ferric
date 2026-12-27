@@ -319,8 +319,8 @@ fn decode_and_resolve(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canonical
     let mut routing: SmallVec<[u8; 128]> = SmallVec::with_capacity(raw_path.len());
     let mut forwarding: SmallVec<[u8; 128]> = SmallVec::with_capacity(raw_path.len());
     for seg in raw_path.split('/').skip(1) {
-        let sb = seg.as_bytes();
-        if !sb.contains(&b'%') {
+        let segment_bytes = seg.as_bytes();
+        if !segment_bytes.contains(&b'%') {
             match seg {
                 "" | "." => {}
                 ".." => {
@@ -329,14 +329,14 @@ fn decode_and_resolve(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canonical
                 }
                 _ => {
                     routing.push(b'/');
-                    routing.extend_from_slice(sb);
+                    routing.extend_from_slice(segment_bytes);
                     forwarding.push(b'/');
-                    forwarding.extend_from_slice(sb);
+                    forwarding.extend_from_slice(segment_bytes);
                 }
             }
             continue;
         }
-        decode_segment(sb, &mut routing, &mut forwarding)?;
+        decode_segment(segment_bytes, &mut routing, &mut forwarding)?;
     }
 
     // Track trailing slash: present if path ends with `/` and is not just `"/"`.
@@ -372,24 +372,24 @@ fn decode_and_resolve(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canonical
 /// The errors of [`decode_escape`], and [`CanonicalizationError::RootEscape`]
 /// if the decoded segment is `..` at the root.
 fn decode_segment(
-    sb: &[u8],
+    segment_bytes: &[u8],
     routing: &mut SmallVec<[u8; 128]>,
     forwarding: &mut SmallVec<[u8; 128]>,
 ) -> Result<(), CanonicalizationError> {
-    let r_mark = routing.len();
+    let routing_mark = routing.len();
     routing.push(b'/');
     forwarding.push(b'/');
     // Raw runs (bytes with no `%`) are copied whole, so multi-byte UTF-8 is
     // never split.
-    let mut rest = sb;
+    let mut rest = segment_bytes;
     while let Some((run, after)) = split_at_percent(rest) {
         routing.extend_from_slice(run);
         forwarding.extend_from_slice(run);
         let (escape, tail) = decode_escape(after)?;
         let value = escape.value;
         let slash = value == b'/' || value == b'\\'; // Also, "\" for Windows
-        let u1 = escape.high.to_ascii_uppercase();
-        let u2 = escape.low.to_ascii_uppercase();
+        let high_hex = escape.high.to_ascii_uppercase();
+        let low_hex = escape.low.to_ascii_uppercase();
         if is_unreserved(value) || slash {
             // Decode unreserved characters for routing; forwarding
             // keeps the encoding but uppercased.
@@ -402,12 +402,12 @@ fn decode_segment(
         } else {
             // Reserved characters stay encoded in both views.
             routing.push(b'%');
-            routing.push(u1);
-            routing.push(u2);
+            routing.push(high_hex);
+            routing.push(low_hex);
         }
         forwarding.push(b'%');
-        forwarding.push(u1);
-        forwarding.push(u2);
+        forwarding.push(high_hex);
+        forwarding.push(low_hex);
         rest = tail;
     }
     routing.extend_from_slice(rest);
@@ -416,11 +416,11 @@ fn decode_segment(
     // Per-view dot rules on the just-decoded segment. The forwarding
     // view of an encoded segment always contains `%`, so it can never
     // be `.`/`..`/empty and is kept as appended.
-    // `r_mark + 1` skips the `'/'` just pushed (ASCII boundary).
-    match routing.get(r_mark + 1..) {
-        Some(b".") => routing.truncate(r_mark),
+    // `routing_mark + 1` skips the `'/'` just pushed (ASCII boundary).
+    match routing.get(routing_mark + 1..) {
+        Some(b".") => routing.truncate(routing_mark),
         Some(b"..") => {
-            routing.truncate(r_mark);
+            routing.truncate(routing_mark);
             pop_segment(routing)?;
         }
         _ => {}
