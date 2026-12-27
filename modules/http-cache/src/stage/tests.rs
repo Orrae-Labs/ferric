@@ -1519,3 +1519,54 @@ fn a_session_cookie_or_a_user_gets_its_own_private_response() {
         }
     });
 }
+
+// Requirement: applications read the first or the last value of a repeated cookie, so requests
+// that differ in any of them never share a response.
+#[test]
+fn every_value_of_a_repeated_cookie_is_part_of_the_key() {
+    block_on(async {
+        let stage = test_stage();
+        let requests: [&[&str]; 9] = [
+            &["lang=2"],
+            &["lang=1; lang=2"],
+            &["lang=2; lang=1"],
+            &["lang=3", "lang=2"],
+            &["lang=1; lang=2; lang=2"],
+            &["lang=12"],
+            &[],
+            &["lang"],
+            &["lang; lang"],
+        ];
+        for (index, lines) in requests.iter().enumerate() {
+            let headers: Vec<_> = lines.iter().map(|line| ("cookie", *line)).collect();
+            let mut ctx = cached_context("/page", &headers);
+            ctx.configuration = cache_configuration([(
+                "vary_cookies",
+                ServerConfigurationValue::String("lang".to_string(), None),
+            )]);
+            let public = [("cache-control", "public, max-age=60")];
+            let body = format!("variant {index}");
+            let upstream = upstream_response(http::StatusCode::OK, &public, &body);
+            let answer = exchange(&stage, &mut ctx, upstream).await;
+            assert_eq!(answer, (true, http::StatusCode::OK, body), "{lines:?}");
+        }
+    });
+}
+
+#[test]
+fn a_repeated_session_cookie_does_not_match_the_session_of_another_user() {
+    use super::key::parse_cookies;
+
+    let key = |cookie: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        build_private_cache_key(&parse_cookies(&headers), None)
+    };
+    let (alice, bob) = ("PHPSESSID=alice-0123456789", "PHPSESSID=bob-0123456789ab");
+    let both = key(&format!("{alice}; {bob}"));
+    assert!(both.is_some());
+    assert_ne!(both, key(alice));
+    assert_ne!(both, key(bob));
+    // Two short values do not add up to a session.
+    assert_eq!(key("PHPSESSID=guest-01; PHPSESSID=guest-02"), None);
+}

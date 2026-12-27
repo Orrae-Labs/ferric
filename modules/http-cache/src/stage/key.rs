@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 
 use ahash::{AHashMap, AHashSet};
@@ -41,20 +42,29 @@ pub(super) fn build_base_key(
 }
 
 /// The request cookies, with names and values in the form of [`key_text`].
+///
+/// The values of a repeated name are joined with `;`, which no value contains, in
+/// the order of the request: applications differ in which one they read. A name
+/// without `=` counts as an empty value, as in PHP.
 pub(super) fn parse_cookies(headers: &HeaderMap) -> AHashMap<String, String> {
-    let mut cookies = AHashMap::default();
+    let mut cookies: AHashMap<String, String> = AHashMap::default();
     for line in headers.get_all(http::header::COOKIE) {
         for cookie in line.as_bytes().split(|&byte| byte == b';') {
             let mut parts = cookie.splitn(2, |&byte| byte == b'=');
-            let (Some(name), Some(value)) = (parts.next(), parts.next()) else {
+            let name = parts.next().unwrap_or_default().trim_ascii();
+            if name.is_empty() {
                 continue;
-            };
-            let name = name.trim_ascii();
-            if !name.is_empty() {
-                cookies.insert(
-                    key_text(name).into_owned(),
-                    key_text(value.trim_ascii()).into_owned(),
-                );
+            }
+            let value = key_text(parts.next().unwrap_or_default().trim_ascii());
+            match cookies.entry(key_text(name).into_owned()) {
+                Entry::Occupied(mut values) => {
+                    let values = values.get_mut();
+                    values.push(';');
+                    values.push_str(&value);
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(value.into_owned());
+                }
             }
         }
     }
@@ -76,7 +86,9 @@ pub(super) fn build_private_cache_key(
 ) -> Option<String> {
     let session_cookies: Vec<_> = cookies
         .iter()
-        .filter(|(name, value)| is_private_cookie_name(name) && value.len() >= 16)
+        .filter(|(name, values)| {
+            is_private_cookie_name(name) && values.split(';').any(|value| value.len() >= 16)
+        })
         .collect();
     if session_cookies.len() > MAX_PRIVATE_KEY_COOKIES
         || session_cookies

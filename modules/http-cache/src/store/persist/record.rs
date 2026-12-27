@@ -5,7 +5,7 @@
 //! ```text
 //! u32 total_len      length in bytes of everything after this field
 //! u32 crc32          CRC32 of `kind` + `payload`
-//! u8  kind           0x05 = Put (full entry), 0x02 = Delete (key)
+//! u8  kind           0x06 = Put (full entry), 0x02 = Delete (key)
 //! payload            record-specific body
 //! ```
 //!
@@ -13,7 +13,9 @@
 //! and for the format of the entry key. The older kinds decode as
 //! [`DecodedRecord::LegacyPut`] and restore drops them:
 //!
-//! - `0x04`: written before an absent, an empty and a non-ASCII `Vary` value
+//! - `0x05`: written when the key had only the last value of a repeated
+//!   cookie, although the application may have answered for the first one.
+//! - `0x04`: also written before an absent, an empty and a non-ASCII `Vary` value
 //!   had different keys, so its key can match a request that the entry
 //!   doesn't answer. Its policy also stored `206`, `304`, `412` and `416`
 //!   responses.
@@ -50,7 +52,10 @@ use crate::policy::CacheScope;
 use crate::store::types::{StoredEntry, VaryRule};
 
 /// `Put` with the current entry key format and cache policy.
-const RECORD_PUT: u8 = 0x05;
+const RECORD_PUT: u8 = 0x06;
+/// `Put` with only the last value of a repeated cookie in the entry key.
+/// Decoded, never written.
+const RECORD_PUT_LAST_COOKIE: u8 = 0x05;
 /// `Put` with the entry key format that merged absent, empty and non-ASCII
 /// values. Decoded, never written.
 const RECORD_PUT_MERGED_KEYS: u8 = 0x04;
@@ -235,13 +240,16 @@ pub(in crate::store) fn decode_next(
                 entry: Box::new(entry),
             }
         }
-        RECORD_PUT_MERGED_KEYS | RECORD_PUT_WITHOUT_AUTHORIZED | RECORD_PUT_LEGACY => {
+        RECORD_PUT_LAST_COOKIE
+        | RECORD_PUT_MERGED_KEYS
+        | RECORD_PUT_WITHOUT_AUTHORIZED
+        | RECORD_PUT_LEGACY => {
             // Decode the whole entry so a damaged record is still reported
             // as corruption rather than silently skipped.
             let mut dec = Decoder::new(payload);
             let key = dec.str()?;
             decode_entry(&mut dec)?;
-            if kind == RECORD_PUT_MERGED_KEYS {
+            if matches!(kind, RECORD_PUT_LAST_COOKIE | RECORD_PUT_MERGED_KEYS) {
                 dec.flag()?;
             }
             if !dec.is_done() {
@@ -649,9 +657,9 @@ mod tests {
     use crate::store::types::{StoredEntry, VaryRule};
 
     use super::{
-        DecodeError, DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_LEGACY,
-        RECORD_PUT_MERGED_KEYS, RECORD_PUT_WITHOUT_AUTHORIZED, decode_next, encode_delete,
-        encode_entry_payload, encode_put, frame,
+        DecodeError, DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_LAST_COOKIE,
+        RECORD_PUT_LEGACY, RECORD_PUT_MERGED_KEYS, RECORD_PUT_WITHOUT_AUTHORIZED, decode_next,
+        encode_delete, encode_entry_payload, encode_put, frame,
     };
 
     fn test_entry() -> StoredEntry {
@@ -1008,7 +1016,8 @@ mod tests {
         let without_authorized = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload).unwrap();
         payload.push(1);
         let merged_keys = frame(RECORD_PUT_MERGED_KEYS, &payload).unwrap();
-        for blob in [without_authorized, merged_keys] {
+        let last_cookie = frame(RECORD_PUT_LAST_COOKIE, &payload).unwrap();
+        for blob in [without_authorized, merged_keys, last_cookie] {
             let (record, end) = decode_next(&blob, 0).unwrap().unwrap();
             assert_eq!(
                 record,
@@ -1019,8 +1028,10 @@ mod tests {
             assert_eq!(end, blob.len());
         }
         *payload.last_mut().unwrap() = 2;
-        let damaged = frame(RECORD_PUT_MERGED_KEYS, &payload).unwrap();
-        assert_eq!(decode_next(&damaged, 0), Err(DecodeError::Payload));
+        for kind in [RECORD_PUT_MERGED_KEYS, RECORD_PUT_LAST_COOKIE] {
+            let damaged = frame(kind, &payload).unwrap();
+            assert_eq!(decode_next(&damaged, 0), Err(DecodeError::Payload));
+        }
     }
 
     #[test]
