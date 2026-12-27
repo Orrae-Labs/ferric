@@ -63,7 +63,7 @@ impl SymlinkMode {
 /// TTL for pooled file handles (200ms).
 const FD_CACHE_TTL: Duration = Duration::from_millis(200);
 
-/// Maximum number of pooled file handles across all paths.
+/// Maximum number of paths, and of pooled file handles across all paths.
 const FD_CACHE_MAX_ENTRIES_PREEMPTIVE: usize = 256;
 
 /// A pooled file handle with insertion timestamp for TTL-based eviction.
@@ -104,25 +104,41 @@ impl FdPool {
         self.entries.values().map(|v| v.handles.len()).sum()
     }
 
-    /// Evict expired handles from the pool.
+    /// Whether the pool holds the maximum number of paths or handles.
+    #[inline]
+    fn is_full(&self) -> bool {
+        self.entries.len() >= FD_CACHE_MAX_ENTRIES_PREEMPTIVE
+            || self.total_handles() >= FD_CACHE_MAX_ENTRIES_PREEMPTIVE
+    }
+
+    /// Evict expired handles and errors from the pool.
     #[inline]
     fn evict_if_full(&mut self) {
-        let total = self.total_handles();
-        if total < FD_CACHE_MAX_ENTRIES_PREEMPTIVE {
+        if !self.is_full() {
             return;
         }
 
-        let mut expired_paths: Vec<_> = Vec::new();
-        for (path, item) in &mut self.entries {
+        self.entries.retain(|_, item| {
             item.handles
                 .retain(|h| h.pooled_at.elapsed() < FD_CACHE_TTL);
-            if item.handles.is_empty() {
-                expired_paths.push(path.clone());
-            }
+            item.error
+                .take_if(|error| error.pooled_at.elapsed() >= FD_CACHE_TTL);
+            !item.handles.is_empty() || item.error.is_some()
+        });
+    }
+
+    /// Caches the error of opening a file, unless the pool is full of recent
+    /// entries. Clients choose the paths, so their number has to be bounded.
+    #[inline]
+    fn cache_error(&mut self, path_key: (PathBuf, SymlinkMode), error: io::Error) {
+        self.evict_if_full();
+        if self.is_full() {
+            return;
         }
-        for path in expired_paths {
-            self.entries.remove(&path);
-        }
+        self.entries.entry(path_key).or_default().error = Some(PooledError {
+            error,
+            pooled_at: Instant::now(),
+        });
     }
 }
 
@@ -253,12 +269,8 @@ impl ReusedFile {
             Err(e) => {
                 let e2 = clone_io_error(&e);
                 FD_REUSE_CACHE.with(|c| {
-                    let mut cache = c.borrow_mut();
                     let path_key = (path.as_ref().to_path_buf(), symlink_mode);
-                    cache.entries.entry(path_key).or_default().error = Some(PooledError {
-                        error: e2,
-                        pooled_at: Instant::now(),
-                    });
+                    c.borrow_mut().cache_error(path_key, e2);
                 });
                 return Err(e)?;
             }
@@ -546,6 +558,27 @@ async fn check_symlinks_in_path(path: &Path, root: &Path, mode: SymlinkMode) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: requests for files that do not exist must not grow the
+    // cache without a bound.
+    #[test]
+    fn cached_errors_are_bounded_and_expire() {
+        let mut pool = FdPool::new();
+        let key = |i: usize| (PathBuf::from(format!("/missing/{i}")), SymlinkMode::Off);
+        let not_found = || io::Error::from(io::ErrorKind::NotFound);
+
+        for i in 0..FD_CACHE_MAX_ENTRIES_PREEMPTIVE * 2 {
+            pool.cache_error(key(i), not_found());
+        }
+        assert_eq!(pool.entries.len(), FD_CACHE_MAX_ENTRIES_PREEMPTIVE);
+
+        let expired = Instant::now().checked_sub(FD_CACHE_TTL).unwrap();
+        for item in pool.entries.values_mut() {
+            item.error.as_mut().unwrap().pooled_at = expired;
+        }
+        pool.cache_error(key(usize::MAX), not_found());
+        assert_eq!(pool.entries.keys().collect::<Vec<_>>(), [&key(usize::MAX)]);
+    }
 
     #[test]
     fn pool_eviction_removes_expired() {
