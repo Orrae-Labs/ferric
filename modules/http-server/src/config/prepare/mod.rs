@@ -199,20 +199,14 @@ pub(crate) fn prepare_host_config(
 /// nested matches and error configurations are appended.
 fn merge_block_into(
     target: &mut PreparedHostConfigurationBlock,
-    other: &PreparedHostConfigurationBlock,
+    other: PreparedHostConfigurationBlock,
 ) {
-    let mut new_directives = (*target.directives).clone();
-    for (k, v) in other.directives.iter() {
-        new_directives
-            .entry(k.clone())
-            .or_default()
-            .extend(v.iter().cloned());
+    let directives = Arc::make_mut(&mut target.directives);
+    for (name, entries) in Arc::unwrap_or_clone(other.directives) {
+        directives.entry(name).or_default().extend(entries);
     }
-    target.matches.extend(other.matches.iter().cloned());
-    target
-        .error_config
-        .extend(other.error_config.iter().cloned());
-    target.directives = Arc::new(new_directives);
+    target.matches.extend(other.matches);
+    target.error_config.extend(other.error_config);
 }
 
 /// Adds a match block, merging it into an earlier block with the same
@@ -222,9 +216,10 @@ fn push_or_merge_match(
     new_match: PreparedHostConfigurationMatch,
 ) {
     if let Some(existing) = matches.iter_mut().find(|m| m.matcher == new_match.matcher) {
-        let mut merged = (*existing.config).clone();
-        merge_block_into(&mut merged, &new_match.config);
-        existing.config = Arc::new(merged);
+        merge_block_into(
+            Arc::make_mut(&mut existing.config),
+            Arc::unwrap_or_clone(new_match.config),
+        );
     } else {
         matches.push(new_match);
     }
@@ -314,11 +309,11 @@ fn prepare_host_block(
                 let exprs = config
                     .matchers
                     .get(matcher_name)
-                    .cloned()
                     .ok_or_else(|| PrepareError::UndefinedMatcher {
                         name: matcher_name.clone(),
                     })?
-                    .exprs;
+                    .exprs
+                    .clone();
                 let matcher = make_matcher(exprs);
                 let config = Arc::new(prepare_child_block(entry, directive)?);
                 push_or_merge_match(
@@ -345,7 +340,7 @@ fn prepare_host_block(
             .find(|e| e.error_code == error_code)
         {
             // Merge duplicate error configs
-            merge_block_into(&mut existing.config, &error_config.config);
+            merge_block_into(&mut existing.config, error_config.config);
         } else {
             block.error_config.push(error_config);
         }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -61,19 +62,24 @@ impl CompiledMatcherExpr {
                 | ServerConfigurationMatcherOperator::NotRegex
         ) {
             let pattern = match &expr.right {
-                ServerConfigurationMatcherOperand::String(s) => Some(s.clone()),
+                ServerConfigurationMatcherOperand::String(s) => Some(Cow::Borrowed(s.as_str())),
                 ServerConfigurationMatcherOperand::Identifier(_name) => {
                     // For identifiers, pattern is dynamic; will be compiled at runtime
                     None
                 }
-                ServerConfigurationMatcherOperand::Integer(n) => Some(n.to_string()),
-                ServerConfigurationMatcherOperand::Float(f) => Some(f.to_string()),
+                ServerConfigurationMatcherOperand::Integer(n) => Some(Cow::Owned(n.to_string())),
+                ServerConfigurationMatcherOperand::Float(f) => Some(Cow::Owned(f.to_string())),
             };
 
             if let Some(pattern) = pattern {
                 match Regex::new(&pattern) {
                     Ok(regex) => Some(Arc::new(regex)),
-                    Err(source) => return Err(InvalidPattern { pattern, source }),
+                    Err(source) => {
+                        return Err(InvalidPattern {
+                            pattern: pattern.into_owned(),
+                            source,
+                        });
+                    }
                 }
             } else {
                 None
@@ -102,7 +108,11 @@ pub(super) fn evaluate_matcher_conditions(
 
 /// Whether `left` matches the precompiled regex, or else the right operand
 /// compiled now. `None` when there is no right operand or it does not compile.
-fn regex_matches(compiled: Option<&Regex>, left: &str, right: Option<String>) -> Option<bool> {
+fn regex_matches(
+    compiled: Option<&Regex>,
+    left: &str,
+    right: Option<Cow<'_, str>>,
+) -> Option<bool> {
     if let Some(regex) = compiled {
         return Some(regex.is_match(left));
     }
@@ -158,15 +168,17 @@ fn evaluate_matcher_condition(compiled_expr: &CompiledMatcherExpr, ctx: &HttpCon
 
 /// Resolve the string value of a matcher operand from variables or literals.
 #[inline]
-fn resolve_matcher_operand(
-    operand: &ServerConfigurationMatcherOperand,
+fn resolve_matcher_operand<'a>(
+    operand: &'a ServerConfigurationMatcherOperand,
     ctx: &HttpContext,
-) -> Option<String> {
+) -> Option<Cow<'a, str>> {
     match operand {
-        ServerConfigurationMatcherOperand::Identifier(name) => resolve_variable(name, ctx),
-        ServerConfigurationMatcherOperand::String(s) => Some(s.clone()),
-        ServerConfigurationMatcherOperand::Integer(n) => Some(n.to_string()),
-        ServerConfigurationMatcherOperand::Float(f) => Some(f.to_string()),
+        ServerConfigurationMatcherOperand::Identifier(name) => {
+            resolve_variable(name, ctx).map(Cow::Owned)
+        }
+        ServerConfigurationMatcherOperand::String(s) => Some(Cow::Borrowed(s)),
+        ServerConfigurationMatcherOperand::Integer(n) => Some(Cow::Owned(n.to_string())),
+        ServerConfigurationMatcherOperand::Float(f) => Some(Cow::Owned(f.to_string())),
     }
 }
 
