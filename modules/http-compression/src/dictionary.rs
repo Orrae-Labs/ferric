@@ -70,8 +70,6 @@ pub(crate) struct ConfiguredDictionary {
     pattern: MatchPattern,
     /// The path Ferron serves the dictionary at.
     url: String,
-    /// `Use-As-Dictionary` for the dictionary response.
-    use_as_dictionary: HeaderValue,
     /// `Link` for responses the pattern matches.
     link: HeaderValue,
 }
@@ -94,13 +92,11 @@ impl ConfiguredDictionary {
                 pattern: pattern.as_str().to_owned(),
             })
         };
-        let use_as_dictionary = pattern.use_as_dictionary_value().clone();
         let link = header(format!("<{url}>; rel=\"compression-dictionary\""))?;
         Ok(Self {
             dictionary,
             pattern,
             url,
-            use_as_dictionary,
             link,
         })
     }
@@ -126,7 +122,7 @@ impl ConfiguredDictionary {
     /// `Use-As-Dictionary` for the dictionary response.
     #[must_use]
     pub(crate) const fn use_as_dictionary(&self) -> &HeaderValue {
-        &self.use_as_dictionary
+        self.pattern.use_as_dictionary_value()
     }
 
     /// `Link` for responses the pattern matches.
