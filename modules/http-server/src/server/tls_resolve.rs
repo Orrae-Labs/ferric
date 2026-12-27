@@ -1,12 +1,26 @@
 use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use crate::server::sni::HostnameRadixTree;
 
+/// The address that entries for `ip` are stored under. The configuration
+/// resolver treats every loopback address as one, so this does too.
+const fn ip_key(ip: IpAddr) -> IpAddr {
+    let ip = ip.to_canonical();
+    if ip.is_loopback() {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    } else {
+        ip
+    }
+}
+
 /// Values by IP address, by hostname, or by both. The root data applies when
 /// no entry matches. A hostname entry does not match subdomains; an entry
 /// such as `*.example.com` does.
+///
+/// The entry found has to be the one of the host block that serves the
+/// request, so the order of precedence is that of `ThreeStageResolver`.
 #[derive(Debug)]
 pub(super) struct RadixTree<T> {
     root_data: Option<T>,
@@ -39,7 +53,7 @@ impl<T: Clone> RadixTree<T> {
 
     #[inline]
     pub(super) fn insert_ip(&mut self, ip: IpAddr, data: T) {
-        self.ip_map.insert(ip.to_canonical(), data);
+        self.ip_map.insert(ip_key(ip), data);
     }
 
     #[inline]
@@ -49,7 +63,7 @@ impl<T: Clone> RadixTree<T> {
 
     #[inline]
     pub(super) fn insert_ip_and_hostname(&mut self, ip: IpAddr, hostname: &str, data: T) {
-        let tree = self.ip_host_trees.entry(ip.to_canonical()).or_default();
+        let tree = self.ip_host_trees.entry(ip_key(ip)).or_default();
         tree.insert(hostname, data);
     }
 
@@ -68,7 +82,7 @@ impl<T: Clone> RadixTree<T> {
     #[inline]
     fn lookup_ip(&self, ip: IpAddr) -> Option<T> {
         self.ip_map
-            .get(&ip.to_canonical())
+            .get(&ip_key(ip))
             .cloned()
             .or_else(|| self.root_data.clone())
     }
@@ -83,22 +97,17 @@ impl<T: Clone> RadixTree<T> {
 
     /// Order of precedence:
     /// 1. ip-specific hostname exact/wildcard
-    /// 2. ip-only entry
-    /// 3. hostname-only entry (including wildcard)
+    /// 2. hostname-only entry (including wildcard)
+    /// 3. ip-only entry
     /// 4. root data fallback
     #[inline]
     pub(super) fn lookup_ip_and_hostname(&self, ip: IpAddr, hostname: &str) -> Option<T> {
-        if let Some(tree) = self.ip_host_trees.get(&ip.to_canonical())
-            && let Some(v) = tree.get(hostname)
-        {
-            return Some(v.clone());
-        }
-
-        if let Some(v) = self.ip_map.get(&ip.to_canonical()) {
-            return Some(v.clone());
-        }
-
-        self.lookup_hostname(hostname)
+        self.ip_host_trees
+            .get(&ip_key(ip))
+            .and_then(|tree| tree.get(hostname))
+            .or_else(|| self.host_tree.get(hostname))
+            .cloned()
+            .or_else(|| self.lookup_ip(ip))
     }
 }
 
@@ -127,6 +136,22 @@ mod tests {
 
         let not_found = tree.lookup_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)));
         assert!(not_found.is_none());
+    }
+
+    // Requirement: routing treats every loopback address as one, so the
+    // connection settings have to as well.
+    #[test]
+    fn test_loopback_addresses_share_an_entry() {
+        let mut tree = RadixTree::new();
+        tree.insert_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), "loopback");
+        tree.insert_ip_and_hostname("::1".parse().unwrap(), "localhost", "named");
+
+        for ip in ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"] {
+            let ip = ip.parse().unwrap();
+            assert_eq!(tree.lookup_ip(ip), Some("loopback"));
+            assert_eq!(tree.lookup_ip_and_hostname(ip, "localhost"), Some("named"));
+        }
+        assert_eq!(tree.lookup_ip("192.0.2.1".parse().unwrap()), None);
     }
 
     #[test]
@@ -244,8 +269,10 @@ mod tests {
         tree.insert_ip(ip, "ip-only".to_string());
         tree.insert_hostname("example.com", "hostname-only".to_string());
 
-        // The IP entry comes before the hostname entry.
+        // The hostname entry comes before the IP entry, as in routing.
         let found = tree.lookup_ip_and_hostname(ip, "example.com");
+        assert_eq!(found.as_deref(), Some("hostname-only"));
+        let found = tree.lookup_ip_and_hostname(ip, "other.example");
         assert_eq!(found.as_deref(), Some("ip-only"));
 
         // Without an IP entry, the hostname entry applies.

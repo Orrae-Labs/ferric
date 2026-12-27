@@ -180,7 +180,7 @@ A hostname without an explicit port starts two listeners. One listens on port `8
 Ferron resolves configuration in layers, once per request, before the pipeline stages run:
 
 1. Global configuration from `{ ... }` provides startup and runtime settings.
-2. Ferron selects matching host blocks by local IP and hostname.
+2. Ferron selects matching host blocks by local IP and hostname. A block for the hostname takes precedence over a block for the IP address, also for TLS and connection settings.
 3. Ferron merges matching `location` blocks. Matching is prefix only, and the longest match wins.
 4. Ferron merges matching `if` and `if_not` blocks.
 
