@@ -90,14 +90,16 @@ struct ResolvedBlockMatch {
     consumed_input_len: usize,
 }
 
-/// What [`ThreeStageResolver::resolve_block`] collects while it walks the
-/// matched blocks.
-struct BlockWalk<'a> {
-    configuration: &'a mut LayeredConfiguration,
-    matched_scopes: &'a mut Vec<MatchedScope>,
-    /// The longest matched location path so far.
-    best_path_segments: &'a mut Vec<String>,
-    matched_conditionals: &'a mut Vec<ServerConfigurationMatcherExpr>,
+/// A block nested in a host block or an error handler that matches the request.
+struct MatchedBranch {
+    /// The length of the location path that this block has priority over, as
+    /// [`ThreeStageResolver::collect_branches`] defines it.
+    rank: usize,
+    block: Arc<CompiledBlock>,
+    /// The matched location path, with that of the enclosing blocks.
+    path_segments: Vec<String>,
+    remaining_path_segments: Vec<String>,
+    conditionals: Vec<ServerConfigurationMatcherExpr>,
 }
 
 #[derive(Debug)]
@@ -211,13 +213,14 @@ impl ThreeStageResolver {
             for handler in scope.block.error_handlers.get(error_code) {
                 handler.add_layers_to(&mut base.configuration);
                 has_error_config = true;
-                Self::apply_nested_layers(
+                for branch in Self::matched_branches(
                     handler,
                     &remaining_path_keys,
                     &scope.remaining_path_segments,
                     ctx,
-                    &mut base.configuration,
-                );
+                ) {
+                    branch.block.add_layers_to(&mut base.configuration);
+                }
             }
         }
 
@@ -391,19 +394,22 @@ impl ThreeStageResolver {
         if let Some(host_match) = host_matches.last() {
             // Don't add higher-level scopes under hosts that are less specific than the last
             // matched host, as they are overridden by the last match.
-            Self::resolve_block(
+            for branch in Self::matched_branches(
                 &host_match.block,
                 &request_path_keys,
                 &request_path_segments,
                 ctx,
-                &[],
-                &mut BlockWalk {
-                    configuration: &mut configuration,
-                    matched_scopes: &mut matched_scopes,
-                    best_path_segments: &mut matched_path_segments,
-                    matched_conditionals: &mut matched_conditionals,
-                },
-            );
+            ) {
+                branch.block.add_layers_to(&mut configuration);
+                if branch.path_segments.len() >= matched_path_segments.len() {
+                    matched_path_segments = branch.path_segments;
+                }
+                matched_conditionals.extend(branch.conditionals);
+                matched_scopes.push(MatchedScope {
+                    block: branch.block,
+                    remaining_path_segments: branch.remaining_path_segments,
+                });
+            }
         }
 
         let hostname_segments = host_matches
@@ -434,51 +440,77 @@ impl ThreeStageResolver {
         }
     }
 
-    #[inline]
-    fn resolve_block(
+    /// The blocks nested in `block`, at any depth, that match the request, the
+    /// one with the highest priority last.
+    fn matched_branches(
         block: &Arc<CompiledBlock>,
         request_path_keys: &[HostLookupKey],
         request_path_segments: &[String],
         ctx: &HttpContext,
-        matched_path_prefix: &[String],
-        walk: &mut BlockWalk<'_>,
-    ) {
-        let matches = block
-            .branches
-            .get(request_path_keys, ctx)
-            .into_iter()
-            .map(Self::owned_lookup_match)
-            .collect::<Vec<_>>();
+    ) -> Vec<MatchedBranch> {
+        let mut branches = Vec::new();
+        Self::collect_branches(
+            block,
+            (request_path_keys, request_path_segments),
+            ctx,
+            &[],
+            0,
+            &mut branches,
+        );
+        // Stable, so that a nested block stays behind its enclosing block and
+        // conditions stay in configuration order.
+        branches.sort_by_key(|branch| branch.rank);
+        branches
+    }
 
-        for branch_match in matches {
-            branch_match.block.add_layers_to(walk.configuration);
-
-            let mut full_path_segments = matched_path_prefix.to_vec();
-            full_path_segments.extend(Self::matched_location_segments(&branch_match.matched_keys));
-            if full_path_segments.len() >= walk.best_path_segments.len() {
-                walk.best_path_segments.clone_from(&full_path_segments);
-            }
-
-            walk.matched_conditionals
-                .extend(Self::matched_conditionals(&branch_match.matched_keys));
-
+    /// Adds the matching blocks nested in `block` with their ranks, and returns
+    /// the highest rank among them and `block_rank`, the rank of `block`.
+    ///
+    /// A location ranks by its whole matched path, so that it does not matter
+    /// how the path is divided into nested blocks. A condition ranks with the
+    /// longest location next to it, as it applies on top of all of them. No
+    /// block ranks lower than the one it is nested in.
+    fn collect_branches(
+        block: &Arc<CompiledBlock>,
+        (request_path_keys, request_path_segments): (&[HostLookupKey], &[String]),
+        ctx: &HttpContext,
+        path_prefix: &[String],
+        block_rank: usize,
+        branches: &mut Vec<MatchedBranch>,
+    ) -> usize {
+        let mut highest_rank = block_rank;
+        // Locations come before conditions.
+        for branch_match in block.branches.get(request_path_keys, ctx) {
+            let branch_match = Self::owned_lookup_match(branch_match);
+            let mut path_segments = path_prefix.to_vec();
+            path_segments.extend(Self::matched_location_segments(&branch_match.matched_keys));
+            let conditionals = Self::matched_conditionals(&branch_match.matched_keys);
+            let rank = if conditionals.is_empty() {
+                path_segments.len().max(block_rank)
+            } else {
+                highest_rank
+            };
             let (remaining_path_keys, remaining_path_segments) =
                 Self::remaining_after(&branch_match, request_path_keys, request_path_segments);
 
-            walk.matched_scopes.push(MatchedScope {
+            branches.push(MatchedBranch {
+                rank,
                 block: Arc::clone(&branch_match.block),
+                path_segments: path_segments.clone(),
                 remaining_path_segments: remaining_path_segments.to_vec(),
+                conditionals,
             });
-
-            Self::resolve_block(
+            let nested_rank = Self::collect_branches(
                 &branch_match.block,
-                remaining_path_keys,
-                remaining_path_segments,
+                (remaining_path_keys, remaining_path_segments),
                 ctx,
-                &full_path_segments,
-                walk,
+                &path_segments,
+                rank,
+                branches,
             );
+            highest_rank = highest_rank.max(nested_rank);
         }
+        highest_rank
     }
 
     /// The request path keys and segments left after a branch match consumed
@@ -498,37 +530,6 @@ impl ThreeStageResolver {
                 .get(consumed_path_segments..)
                 .unwrap_or_default(),
         )
-    }
-
-    #[inline]
-    fn apply_nested_layers(
-        block: &Arc<CompiledBlock>,
-        request_path_keys: &[HostLookupKey],
-        request_path_segments: &[String],
-        ctx: &HttpContext,
-        configuration: &mut LayeredConfiguration,
-    ) {
-        let matches = block
-            .branches
-            .get(request_path_keys, ctx)
-            .into_iter()
-            .map(Self::owned_lookup_match)
-            .collect::<Vec<_>>();
-
-        for branch_match in matches {
-            branch_match.block.add_layers_to(configuration);
-
-            let (remaining_path_keys, remaining_path_segments) =
-                Self::remaining_after(&branch_match, request_path_keys, request_path_segments);
-
-            Self::apply_nested_layers(
-                &branch_match.block,
-                remaining_path_keys,
-                remaining_path_segments,
-                ctx,
-                configuration,
-            );
-        }
     }
 
     #[inline]

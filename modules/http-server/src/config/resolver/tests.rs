@@ -563,3 +563,78 @@ fn location_in_an_error_handler_is_relative_to_the_enclosing_location() {
         }
     }
 }
+
+// Requirement: the location with the longest whole path wins, however its path
+// is divided into nested blocks. Conditions apply on top of the locations next
+// to them, and nothing outranks a block nested in it.
+#[test]
+fn the_longest_whole_path_wins() {
+    let config = r#"
+example.test {
+    match any {
+        request.method == "GET"
+    }
+    location /a {
+        root /a
+        location /b/c {
+            root /a+b/c
+        }
+        if any {
+            index /a+if
+        }
+    }
+    location /a/b {
+        root /a/b
+        index /a/b
+        location /c/d/e {
+            root /a/b+c/d/e
+        }
+    }
+    location /a/b/c/d {
+        root /a/b/c/d
+    }
+    location /if {
+        root /if
+        location /b/c {
+            root /if+b/c
+        }
+    }
+    if any {
+        location /if/b {
+            root if+/if/b
+        }
+        cgi if
+    }
+    location /if/b/c/d {
+        cgi /if/b/c/d
+    }
+}
+"#;
+    let hosts = crate::config::testing::http_hosts(&crate::config::testing::parse(config));
+    let resolver =
+        ThreeStageResolver::from_prepared(crate::config::prepare_host_config(hosts).unwrap());
+    for (path, directive, value, matched) in [
+        ("/a", "root", "/a", "/a"),
+        ("/a/b", "root", "/a/b", "/a/b"),
+        ("/a/b", "index", "/a/b", "/a/b"),
+        ("/a/x", "index", "/a+if", "/a"),
+        ("/a/b/c", "root", "/a+b/c", "/a/b/c"),
+        ("/a/b/c/x", "root", "/a+b/c", "/a/b/c"),
+        ("/a/b/c/d", "root", "/a/b/c/d", "/a/b/c/d"),
+        ("/a/b/c/d/e", "root", "/a/b+c/d/e", "/a/b/c/d/e"),
+        ("/if/b/c", "root", "if+/if/b", "/if/b/c"),
+        ("/if/b/c/d", "cgi", "if", "/if/b/c/d"),
+    ] {
+        let ctx = make_test_context(empty_request(), "example.test");
+        let resolution = resolver.resolve(None, "example.test", path, &ctx).unwrap();
+        assert_eq!(
+            read_string(&resolution.configuration, directive).as_deref(),
+            Some(value),
+            "{directive} of {path}"
+        );
+        assert_eq!(
+            format!("/{}", resolution.location_path.path_segments.join("/")),
+            matched
+        );
+    }
+}
