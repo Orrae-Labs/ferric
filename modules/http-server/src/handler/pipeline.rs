@@ -89,21 +89,7 @@ fn apply_file_pipeline_error(
             500
         }
         FilePipelineExecutionError::Pipeline(error) => {
-            emit_error_with_trace(
-                run.events,
-                format!("{log_prefix}Pipeline execution error: {error}"),
-                log_trace_context,
-                vec![
-                    (
-                        "error.type",
-                        LogAttributeValue::String("pipeline_error".into()),
-                    ),
-                    (
-                        "error.message",
-                        LogAttributeValue::String(error.to_string()),
-                    ),
-                ],
-            );
+            log_pipeline_error(run, &error, log_trace_context);
             500
         }
     };

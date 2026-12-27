@@ -36,6 +36,13 @@ const SENSITIVE_FIELDS_REDACTED: &[&str] = &[
     "authorization", // HTTP auth headers
 ];
 
+fn is_sensitive_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SENSITIVE_FIELDS_REDACTED
+        .iter()
+        .any(|field| name.contains(field))
+}
+
 /// Per-stage hooks that emit trace spans around each pipeline stage.
 pub(super) struct PerStageSpanHooks<'a> {
     events: &'a CompositeEventSink,
@@ -314,21 +321,13 @@ impl AccessEvent for HttpAccessLog {
             &self.timestamp.format("%d/%b/%Y:%H:%M:%S %z").to_string(),
         );
         for (name, value) in &self.request_headers {
-            if SENSITIVE_FIELDS_REDACTED
-                .iter()
-                .any(|sfr| name.to_ascii_lowercase().contains(sfr))
-            {
-                // Don't add sensitive HTTP headers to protect the clients.
+            if is_sensitive_header(name) {
                 continue;
             }
             visitor.field_string(&ferron_observability::request_header_field(name), value);
         }
         for (name, value) in &self.response_headers {
-            if SENSITIVE_FIELDS_REDACTED
-                .iter()
-                .any(|sfr| name.to_ascii_lowercase().contains(sfr))
-            {
-                // Don't add sensitive HTTP headers to protect the clients.
+            if is_sensitive_header(name) {
                 continue;
             }
             visitor.field_string(&ferron_observability::response_header_field(name), value);
@@ -607,6 +606,18 @@ mod tests {
             &http::Method::from_bytes(b"CUSTOM").unwrap(),
         ));
         assert_eq!(values.len(), 10, "bounded to 9 standard + 1 _other");
+    }
+
+    // Requirement: credentials in headers stay out of the access log, in any
+    // letter case, and other headers are kept.
+    #[test]
+    fn headers_that_carry_credentials_are_sensitive() {
+        for name in ["Authorization", "set-cookie", "X-API-Key", "X-Auth-Token"] {
+            assert!(is_sensitive_header(name), "{name}");
+        }
+        for name in ["host", "Content-Type", "User-Agent"] {
+            assert!(!is_sensitive_header(name), "{name}");
+        }
     }
 
     fn trace_context_request(headers: &[(&str, &str)]) -> HttpRequest {
