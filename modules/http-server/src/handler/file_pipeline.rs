@@ -995,7 +995,7 @@ mod tests {
             .await
             .expect_err("traversal should be rejected");
 
-        assert!(matches!(error, ResolutionError::Forbidden { .. }));
+        std::assert_matches!(error, ResolutionError::Forbidden { .. });
     }
 
     #[cfg(unix)]
@@ -1015,7 +1015,7 @@ mod tests {
             .await
             .expect_err("symlink escape should be rejected");
 
-        assert!(matches!(error, ResolutionError::Forbidden { .. }));
+        std::assert_matches!(error, ResolutionError::Forbidden { .. });
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1029,7 +1029,7 @@ mod tests {
                 .await
                 .expect_err("ADS access should be rejected");
 
-        assert!(matches!(error, ResolutionError::Forbidden { .. }));
+        std::assert_matches!(error, ResolutionError::Forbidden { .. });
     }
 
     // Requirement: the span and the access log report the same outcome, and
