@@ -361,13 +361,13 @@ mod tests {
         let request =
             || DictionaryRequest::new(&dictionaries, "/api/items", &request_headers, true).unwrap();
         let allowed = HeaderValue::from_static("https://app.example");
-        assert!(matches!(
+        std::assert_matches!(
             request().delta(Some(&allowed)),
             DeltaDecision::Delta(Delta {
                 coding: DictionaryCoding::Brotli,
                 ..
             })
-        ));
+        );
         let other = HeaderValue::from_static("https://other.example");
         assert_eq!(
             skip_of(&request().delta(Some(&other))),
@@ -385,7 +385,7 @@ mod tests {
         let request =
             DictionaryRequest::new(&dictionaries, "/articles/1", &HeaderMap::new(), true).unwrap();
         assert_eq!(request.unchecked_offer_hash(), None);
-        assert!(matches!(request.delta(None), DeltaDecision::NoOffer));
+        std::assert_matches!(request.delta(None), DeltaDecision::NoOffer);
     }
 
     #[test]

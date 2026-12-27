@@ -290,11 +290,7 @@ fn the_same_response_with_status_200_is_encoded() {
     );
     // Any of the offered codings satisfies the request (RFC 9110 section
     // 12.5.3); which one is Ferron's preference, not part of this rule.
-    assert!(
-        matches!(content_encoding(&response), Some(b"gzip" | b"br" | b"zstd")),
-        "{:?}",
-        content_encoding(&response)
-    );
+    std::assert_matches!(content_encoding(&response), Some(b"gzip" | b"br" | b"zstd"));
 }
 
 /// The body of `response`, decoded with its `Content-Encoding`.
@@ -382,11 +378,7 @@ fn the_same_response_without_a_content_encoding_is_encoded() {
             HeaderValue::from_static("Accept-Encoding, Available-Dictionary"),
         )],
     );
-    assert!(
-        matches!(content_encoding(&response), Some(b"gzip" | b"br" | b"zstd")),
-        "{:?}",
-        content_encoding(&response)
-    );
+    std::assert_matches!(content_encoding(&response), Some(b"gzip" | b"br" | b"zstd"));
     assert_eq!(decoded(response), PAGE);
 }
 

@@ -554,30 +554,28 @@ mod tests {
                 ServerConfigurationBlock::default(),
             ))
         };
-        assert!(matches!(load(missing, "/*"), Err(LoadError::Read { .. })));
-        assert!(matches!(load(empty, "/*"), Err(LoadError::Empty { .. })));
-        assert!(matches!(
+        std::assert_matches!(load(missing, "/*"), Err(LoadError::Read { .. }));
+        std::assert_matches!(load(empty, "/*"), Err(LoadError::Empty { .. }));
+        std::assert_matches!(
             load(dir.path().to_str().unwrap(), "/*"),
             Err(LoadError::NotAFile { .. })
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             load(good, "/a:b"),
             Err(LoadError::Pattern {
                 source: PatternError::UnsupportedByte { offset: 2 },
                 ..
             })
-        ));
+        );
         // A `Link` URL under `//evil.example/` would point browsers at
         // another host.
         for pattern in ["//evil.example/js/*", "//*"] {
-            assert!(
-                matches!(
-                    load(good, pattern),
-                    Err(LoadError::Pattern {
-                        source: PatternError::NetworkPath,
-                        ..
-                    })
-                ),
+            std::assert_matches!(
+                load(good, pattern),
+                Err(LoadError::Pattern {
+                    source: PatternError::NetworkPath,
+                    ..
+                }),
                 "{pattern}"
             );
         }
@@ -593,13 +591,13 @@ mod tests {
             .unwrap()
             .set_len(MAX_DICTIONARY_LEN + 1)
             .unwrap();
-        assert!(matches!(
+        std::assert_matches!(
             read_dictionary(large.to_str().unwrap()),
             Err(LoadError::TooLarge {
                 len: 16_777_201,
                 ..
             })
-        ));
+        );
     }
 
     #[test]
@@ -607,17 +605,17 @@ mod tests {
         // The file can change between the length check and the read: a
         // reader without end stops one byte past the limit, and nothing
         // read is as empty as an empty file.
-        assert!(matches!(
+        std::assert_matches!(
             read_capped("dict", io::repeat(b'a'), 0),
             Err(LoadError::TooLarge {
                 len: 16_777_201,
                 ..
             })
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             read_capped("dict", io::empty(), 0),
             Err(LoadError::Empty { .. })
-        ));
+        );
         // Control: content within the limits is returned as read.
         assert_eq!(
             read_capped("dict", &b"template"[..], 0).unwrap(),
@@ -633,21 +631,21 @@ mod tests {
         crate::test_support::make_fifo(&fifo);
         let file = fifo.to_str().unwrap().to_owned();
         let result = crate::test_support::without_blocking(move || read_dictionary(&file));
-        assert!(matches!(result, Err(LoadError::NotAFile { .. })));
+        std::assert_matches!(result, Err(LoadError::NotAFile { .. }));
     }
 
     #[test]
     fn the_size_limit_is_the_largest_brotli_window_minus_16() {
         assert_eq!(MAX_DICTIONARY_LEN, 16_777_200);
         assert!(check_len("dict", MAX_DICTIONARY_LEN).is_ok());
-        assert!(matches!(
+        std::assert_matches!(
             check_len("dict", MAX_DICTIONARY_LEN + 1),
             Err(LoadError::TooLarge {
                 len: 16_777_201,
                 ..
             })
-        ));
-        assert!(matches!(check_len("dict", 0), Err(LoadError::Empty { .. })));
+        );
+        std::assert_matches!(check_len("dict", 0), Err(LoadError::Empty { .. }));
     }
 
     #[test]
