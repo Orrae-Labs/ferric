@@ -44,7 +44,6 @@ content_codings! {
 }
 
 impl ContentCoding {
-    /// The `Content-Encoding` token.
     #[inline]
     pub(crate) const fn token(self) -> &'static str {
         match self {
@@ -104,7 +103,6 @@ impl Compression {
     }
 }
 
-/// Hard-coded list of non-compressible file extensions
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

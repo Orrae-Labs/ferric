@@ -68,13 +68,11 @@ impl Body for MultipartByterangeBody {
         }
 
         if had_current_stream {
-            // Current stream is finished, remove it.
             self.current_stream.take();
         }
 
         if let Some(range) = self.ranges_left.pop_front() {
             let (start, end) = (range.start(), range.end());
-            // There are still ranges left, populate the stream and send multipart head
             self.current_stream = Some(self.file.clone_stream(start, Some(end + 1)));
             let mut multipart_head = String::new();
             if had_current_stream {
@@ -99,13 +97,11 @@ impl Body for MultipartByterangeBody {
                 multipart_head,
             )))))
         } else if had_current_stream {
-            // The last part has been read, send the final boundary and close the stream.
             let final_boundary = format!("\r\n--{}--\r\n", self.boundary);
             Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(
                 final_boundary,
             )))))
         } else {
-            // No more multipart data to send
             Poll::Ready(None)
         }
     }

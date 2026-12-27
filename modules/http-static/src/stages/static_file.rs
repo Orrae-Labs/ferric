@@ -329,6 +329,8 @@ fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiate
     } else {
         parse_q_value_header_grouped(accept_enc)
     };
+    // FIXME: a coding with `q=0` is not acceptable, but its group is kept, so
+    // it can still be chosen.
     for group in groups {
         let mut compression_found = false;
         for compression in Compression::in_preference_order() {
@@ -336,6 +338,9 @@ fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiate
                 continue;
             }
             if !compression_found {
+                // FIXME: with `precompressed` on, each later group overwrites
+                // this, so on-the-fly compression uses the lowest-weighted
+                // coding.
                 negotiated.compression = compression;
                 compression_found = true;
             }

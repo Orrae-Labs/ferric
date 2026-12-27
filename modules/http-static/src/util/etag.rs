@@ -7,7 +7,6 @@ use http::header::{self, HeaderValue};
 
 use crate::util::compression::ContentCoding;
 
-/// Build a header map with `ETag` and Vary headers.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -34,7 +33,6 @@ pub(crate) fn build_etag_header_map(
     header_map
 }
 
-/// Build a header map with Last-Modified and Vary headers.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -64,7 +62,6 @@ pub(crate) fn build_last_modified_header_map(
     header_map
 }
 
-/// Split an `ETag` request header into individual `ETags`.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -113,15 +110,12 @@ fn extract_etag_inner(input: &str) -> Option<(&str, Option<ContentCoding>)> {
             .strip_suffix(coding.token())
             .and_then(|base| base.strip_suffix('-'))
         {
-            // Remove optional "-precompress" marker if present
             let base = base.strip_suffix("-precompress").unwrap_or(base);
-            // Trim any leftover '-'
             let base = base.strip_suffix('-').unwrap_or(base);
             return Some((base, Some(coding)));
         }
     }
 
-    // No compression suffix found, return full trimmed value as ETag
     Some((trimmed, None))
 }
 
@@ -154,10 +148,8 @@ pub(crate) fn not_modified_etag(header: &str, etag: &str) -> Option<String> {
         if let Some((extracted, suffix)) = extract_etag_inner(&tag)
             && extracted == etag
         {
-            // RFC 7232 mandates that clients MUST NOT use weak validators
-            // for range requests
-            //
-            // And Ferron's static file serving only emits weak ETags...
+            // FIXME: a 304 has to carry the tag of the matching 200, but this
+            // drops the `-precompress` marker of a precompressed variant.
             return Some(weak_etag(etag, suffix));
         }
     }
