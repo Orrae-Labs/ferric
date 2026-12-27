@@ -17,11 +17,9 @@
 //!   length, duplicate detection, `mode`/`owner`/`group` (octal string), stale-socket
 //!   unlink, parent-dir creation via `socket2` — live in `unix.rs`.
 //!
-//! Both call `BasicHttpModule::build_config_inner(..., is_unix)` so TLS, observability and
-//! connection options are resolved identically. `is_unix` only relaxes the
-//! `port == https_port` gate for explicit TLS and requires `https_port.is_some()` for
-//! implicit (ACME/local) TLS. This keeps TCP port-selection logic out of the Unix path
-//! while reusing the common `TlsResolver`/`observability`/`ThreeStageResolver` machinery.
+//! Both call `build_server_config` with a `Listener`, so TLS, observability and
+//! connection options are resolved identically. The `Listener` variant decides whether
+//! `tls` directives apply and whether hosts without one get implicit (ACME/local) TLS.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -110,12 +108,97 @@ pub(crate) struct HttpServerConfig {
 
 type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
 
+type HostBlock = (ServerConfigurationHostFilters, ServerConfigurationBlock);
+
+/// The TCP port of a listener, and how the configuration chose it.
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum TcpPort {
+    /// A port that a host block names. It is its own HTTPS port, so the
+    /// redirect stage skips it, and only `tls` directives enable TLS on it.
+    Explicit { port: u16 },
+    /// The default HTTP or HTTPS port, for host blocks that name no port.
+    Default {
+        port: u16,
+        /// The default HTTPS port, or `None` when HTTPS is disabled.
+        https_port: Option<u16>,
+    },
+}
+
+impl TcpPort {
+    const fn number(self) -> u16 {
+        match self {
+            Self::Explicit { port } | Self::Default { port, .. } => port,
+        }
+    }
+
+    const fn https_port(self) -> Option<u16> {
+        match self {
+            Self::Explicit { port } => Some(port),
+            Self::Default { https_port, .. } => https_port,
+        }
+    }
+}
+
+/// What a server configuration is built for.
+#[derive(Clone, Copy)]
+enum Listener {
+    Tcp(TcpPort),
+    #[cfg(unix)]
+    Unix {
+        https_port: Option<u16>,
+        /// The port given to TLS providers, as the socket itself has none.
+        tls_port: u16,
+    },
+}
+
+impl Listener {
+    const fn https_port(self) -> Option<u16> {
+        match self {
+            Self::Tcp(port) => port.https_port(),
+            #[cfg(unix)]
+            Self::Unix { https_port, .. } => https_port,
+        }
+    }
+
+    const fn tls_port(self) -> u16 {
+        match self {
+            Self::Tcp(port) => port.number(),
+            #[cfg(unix)]
+            Self::Unix { tls_port, .. } => tls_port,
+        }
+    }
+
+    /// Whether `tls` directives of host blocks apply. The plaintext default
+    /// port ignores them.
+    fn serves_tls(self) -> bool {
+        match self {
+            Self::Tcp(TcpPort::Explicit { .. }) => true,
+            Self::Tcp(TcpPort::Default { port, https_port }) => https_port == Some(port),
+            #[cfg(unix)]
+            Self::Unix { .. } => true,
+        }
+    }
+
+    /// Whether host blocks without a `tls` directive can get TLS.
+    fn allows_implicit_tls(self) -> bool {
+        match self {
+            Self::Tcp(TcpPort::Explicit { .. }) => false,
+            Self::Tcp(TcpPort::Default { port, https_port }) => https_port == Some(port),
+            #[cfg(unix)]
+            Self::Unix { https_port, .. } => https_port.is_some(),
+        }
+    }
+}
+
 #[inline]
 fn get_host_config_iter(
-    port_config: &ferron_core::config::ServerConfigurationPort,
+    hosts: &[HostBlock],
 ) -> impl Iterator<Item = &ferron_core::config::ServerConfigurationBlock> + '_ {
-    port_config
-        .hosts
+    hosts
         .iter()
         .flat_map(|(_, block)| get_blocks_config_iter(block))
 }
@@ -426,27 +509,23 @@ pub(crate) fn resolve_http_protocols(
         return Ok(common::HttpProtocols::default());
     };
 
-    let mut protocols = common::HttpProtocols::empty();
-    for value in &protocols_entry.args {
-        let protocol = value
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("http.protocols values must be strings"))?;
-        match protocol {
-            "h1" => protocols.http1 = true,
-            "h2" => protocols.http2 = true,
-            "h2c" => protocols.http2_cleartext = true,
-            "h3" => protocols.http3 = true,
-            unsupported => anyhow::bail!("Unsupported HTTP protocol '{unsupported}'"),
-        }
-    }
-
-    if !protocols.http1 && !protocols.http2 && !protocols.http2_cleartext && !protocols.http3 {
-        anyhow::bail!("http.protocols must enable at least one supported protocol");
-    } else if protocols.http1 && protocols.http2_cleartext {
-        anyhow::bail!("Plaintext HTTP/1.x and HTTP/2 over cleartext are mutually exclusive")
-    }
-
-    Ok(protocols)
+    let enabled = protocols_entry
+        .args
+        .iter()
+        .map(|value| {
+            let name = value
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("http.protocols values must be strings"))?;
+            match name {
+                "h1" => Ok(common::ProtocolName::H1),
+                "h2" => Ok(common::ProtocolName::H2),
+                "h2c" => Ok(common::ProtocolName::H2c),
+                "h3" => Ok(common::ProtocolName::H3),
+                unsupported => anyhow::bail!("Unsupported HTTP protocol '{unsupported}'"),
+            }
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(common::HttpProtocols::from_enabled(&enabled)?)
 }
 
 fn resolve_http_connection_options(
@@ -576,7 +655,8 @@ impl TlsResolvers {
 struct HostTls<'a> {
     filters: &'a ServerConfigurationHostFilters,
     http_connection_options: &'a common::HttpConnectionOptions,
-    port_config: &'a ferron_core::config::ServerConfigurationPort,
+    /// The port given to the TLS provider.
+    port: u16,
 }
 
 /// Whether a `tls` directive turns TLS off (`tls false`).
@@ -798,7 +878,7 @@ fn register_host_observability(
 fn build_pipelines(
     registry: &ferron_core::registry::Registry,
     global_config: &ServerConfigurationBlock,
-    port_config: &ferron_core::config::ServerConfigurationPort,
+    hosts: &[HostBlock],
 ) -> anyhow::Result<(
     ferron_core::pipeline::Pipeline<HttpContext>,
     ferron_core::pipeline::Pipeline<HttpFileContext>,
@@ -807,7 +887,7 @@ fn build_pipelines(
     // Build a merged config from global + all host blocks so that
     // `is_applicable` includes a stage if any host uses its directive.
     let port_config_merged = ServerConfigurationBlock::merge_from(
-        std::iter::once(global_config).chain(get_host_config_iter(port_config)),
+        std::iter::once(global_config).chain(get_host_config_iter(hosts)),
     );
     let merged_config = Some(&port_config_merged);
     let pipeline = registry
@@ -852,32 +932,11 @@ pub(crate) struct BasicHttpModule {
 }
 
 impl BasicHttpModule {
-    /// Build the HTTP server configuration from the given port and global config.
-    /// This is used by both `new()` and `reload()`.
-    fn build_config(
+    fn build_server_config(
         registry: &Arc<ferron_core::registry::Registry>,
-        port_config: &ferron_core::config::ServerConfigurationPort,
+        hosts: &[HostBlock],
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
-        https_port: Option<u16>,
-        explicit_port: bool,
-    ) -> Result<HttpServerConfig, Box<dyn std::error::Error>> {
-        Self::build_config_inner(
-            registry,
-            port_config,
-            global_config,
-            https_port,
-            explicit_port,
-            false,
-        )
-    }
-
-    pub(crate) fn build_config_inner(
-        registry: &Arc<ferron_core::registry::Registry>,
-        port_config: &ferron_core::config::ServerConfigurationPort,
-        global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
-        https_port: Option<u16>,
-        explicit_port: bool,
-        is_unix: bool,
+        listener: Listener,
     ) -> Result<HttpServerConfig, Box<dyn std::error::Error>> {
         let mut http_connection_options_resolver = RadixTree::new();
         let mut observability_resolver = RadixTree::new();
@@ -906,7 +965,7 @@ impl BasicHttpModule {
             observability_resolver.set_root_data(global_observability_entries);
         }
 
-        for (filters, host_block) in &port_config.hosts {
+        for (filters, host_block) in hosts {
             let http_connection_options = host_connection_options(global_config, host_block)?;
             if filters.host.is_none() && filters.ip.is_none() {
                 proxy_protocol_enabled = http_connection_options.proxy_protocol_enabled;
@@ -926,11 +985,7 @@ impl BasicHttpModule {
             ));
             insert_by_host(&mut trace_settings_resolver, filters, trace_settings);
 
-            // Only process TLS directives on the HTTPS listener.
-            // The plaintext HTTP listener (port != https_port) ignores all `tls` directives,
-            // including explicit configurations and automatic ACME.
-            // Unix listeners (is_unix) always process TLS if present.
-            if is_unix || (https_port.is_some() && port_config.port == https_port) {
+            if listener.serves_tls() {
                 for tls_entry in host_block.directives.get("tls").into_iter().flatten() {
                     if is_tls_disabled(tls_entry) {
                         continue;
@@ -938,7 +993,7 @@ impl BasicHttpModule {
                     let host_tls = HostTls {
                         filters,
                         http_connection_options: &http_connection_options,
-                        port_config,
+                        port: listener.tls_port(),
                     };
                     Self::process_tls_directive(
                         registry,
@@ -958,9 +1013,8 @@ impl BasicHttpModule {
         }
 
         // Another loop pass, for implicit TLS
-        for (filters, host_block) in &port_config.hosts {
-            if https_port.is_some()
-                && (is_unix || (port_config.port == https_port && !explicit_port))
+        for (filters, host_block) in hosts {
+            if listener.allows_implicit_tls()
                 && host_block.directives.get("tls").is_none()
                 && implicit_tls_applicable(&tls_resolvers.tcp, filters)
             {
@@ -968,14 +1022,14 @@ impl BasicHttpModule {
                 let host_tls = HostTls {
                     filters,
                     http_connection_options: &http_connection_options,
-                    port_config,
+                    port: listener.tls_port(),
                 };
                 Self::apply_implicit_tls(registry, global_config, &host_tls, &mut tls_resolvers)?;
             }
         }
 
         let (pipeline, file_pipeline, error_pipeline) =
-            build_pipelines(registry, global_config, port_config)?;
+            build_pipelines(registry, global_config, hosts)?;
 
         Ok(HttpServerConfig {
             pipeline: Arc::new(pipeline),
@@ -983,7 +1037,7 @@ impl BasicHttpModule {
             error_pipeline: Arc::new(error_pipeline),
             global_config: Arc::clone(global_config),
             config_resolver: Arc::new(ThreeStageResolver::from_prepared_with_global(
-                prepare_host_config(port_config.clone())?,
+                prepare_host_config(hosts.to_vec())?,
                 Arc::clone(global_config),
             )),
             tls_resolver: tls_resolvers.enabled.then(|| Arc::new(tls_resolvers.tcp)),
@@ -997,7 +1051,7 @@ impl BasicHttpModule {
             trace_sampling: trace_sampling_config(global_config),
             proxy_protocol_enabled,
             reload_token: CancellationToken::new(),
-            https_port,
+            https_port: listener.https_port(),
         })
     }
 
@@ -1078,7 +1132,7 @@ impl BasicHttpModule {
                 (!alpn_protocols.is_empty()).then_some(alpn_protocols)
             },
             domain: host_tls.filters.clone(),
-            port: host_tls.port_config.port.unwrap_or(443),
+            port: host_tls.port,
             resolver: None,
             registry: Arc::clone(registry),
         };
@@ -1089,7 +1143,7 @@ impl BasicHttpModule {
                 format_location(None, tls1.span.as_ref())
             )
         })?;
-        if host_tls.http_connection_options.protocols.http3 {
+        if host_tls.http_connection_options.protocols.http3() {
             register_quic_resolver(
                 tls_resolvers.quic.get_or_insert_default(),
                 host_tls.filters,
@@ -1111,24 +1165,17 @@ impl BasicHttpModule {
     /// prepared for routing.
     pub(crate) fn new(
         registry: &Arc<ferron_core::registry::Registry>,
-        port_config: &ferron_core::config::ServerConfigurationPort,
+        hosts: &[HostBlock],
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
-        port: u16,
-        https_port: Option<u16>,
-        explicit_port: bool,
+        port: TcpPort,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let config = Self::build_config(
-            registry,
-            port_config,
-            global_config,
-            https_port,
-            explicit_port,
-        )?;
+        let config =
+            Self::build_server_config(registry, hosts, global_config, Listener::Tcp(port))?;
         Ok(Self {
             config: Arc::new(ArcSwap::new(Arc::new(config))),
             listeners: Mutex::new(Vec::new()),
             quic_listeners: Mutex::new(Vec::new()),
-            port,
+            port: port.number(),
         })
     }
 
@@ -1145,18 +1192,12 @@ impl BasicHttpModule {
     pub(crate) fn reload(
         &self,
         registry: &Arc<ferron_core::registry::Registry>,
-        port_config: &ferron_core::config::ServerConfigurationPort,
+        hosts: &[HostBlock],
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
-        https_port: Option<u16>,
-        explicit_port: bool,
+        port: TcpPort,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let new_config = Self::build_config(
-            registry,
-            port_config,
-            global_config,
-            https_port,
-            explicit_port,
-        )?;
+        let new_config =
+            Self::build_server_config(registry, hosts, global_config, Listener::Tcp(port))?;
         let replaced_config = self.config.swap(Arc::new(new_config));
         replaced_config.reload_token.cancel();
         Ok(())
@@ -1229,22 +1270,17 @@ impl UnixHttpModule {
     pub(crate) fn new(
         registry: &Arc<ferron_core::registry::Registry>,
         global_config: &Arc<ServerConfigurationBlock>,
-        all_hosts: Vec<(ServerConfigurationHostFilters, ServerConfigurationBlock)>,
+        all_hosts: &[HostBlock],
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        // Build a synthetic port config that merges all hosts; use port 0 sentinel
-        // and enable TLS processing (is_unix=true) so any host's TLS is registered.
-        let port_config = ferron_core::config::ServerConfigurationPort {
-            port: None,
-            hosts: all_hosts,
+        // FIXME: `reload` uses the default HTTPS port and TLS port 0 instead,
+        // so a host without a `tls` directive gets implicit TLS only after a
+        // reload, and TLS providers see the port change.
+        let listener = Listener::Unix {
+            https_port: None,
+            tls_port: 443,
         };
-        let cfg = BasicHttpModule::build_config_inner(
-            registry,
-            &port_config,
-            global_config,
-            None,
-            false,
-            true,
-        )?;
+        let cfg =
+            BasicHttpModule::build_server_config(registry, all_hosts, global_config, listener)?;
         Ok(Self {
             config: Arc::new(ArcSwap::new(Arc::new(cfg))),
             listeners: Mutex::new(Vec::new()),
@@ -1264,12 +1300,8 @@ impl UnixHttpModule {
         &self,
         registry: &Arc<ferron_core::registry::Registry>,
         global_config: &Arc<ServerConfigurationBlock>,
-        all_hosts: Vec<(ServerConfigurationHostFilters, ServerConfigurationBlock)>,
+        all_hosts: &[HostBlock],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let port_config = ferron_core::config::ServerConfigurationPort {
-            port: Some(0),
-            hosts: all_hosts,
-        };
         let https_port = global_config
             .directives
             .get("default_https_port")
@@ -1281,14 +1313,13 @@ impl UnixHttpModule {
                     |enabled| enabled.then_some(443),
                 )
             });
-        let new_cfg = BasicHttpModule::build_config_inner(
-            registry,
-            &port_config,
-            global_config,
+        // FIXME: port 0 is not a TLS port, and `new` uses 443.
+        let listener = Listener::Unix {
             https_port,
-            false,
-            true,
-        )?;
+            tls_port: 0,
+        };
+        let new_cfg =
+            BasicHttpModule::build_server_config(registry, all_hosts, global_config, listener)?;
         let replaced_config = self.config.swap(Arc::new(new_cfg));
         replaced_config.reload_token.cancel();
         Ok(())
@@ -1394,7 +1425,8 @@ mod tests {
             "host block must inherit `h2_max_concurrent_streams` from the global block"
         );
         assert!(
-            options.protocols.http1 && !options.protocols.http2,
+            options.protocols
+                == common::HttpProtocols::from_enabled(&[common::ProtocolName::H1]).unwrap(),
             "host block must override `protocols`, got {:?}",
             options.protocols
         );
@@ -1418,7 +1450,8 @@ mod tests {
         let options = resolve_http_connection_options(&global, &host).unwrap();
 
         assert!(
-            options.protocols.http2 && !options.protocols.http1,
+            options.protocols
+                == common::HttpProtocols::from_enabled(&[common::ProtocolName::H2]).unwrap(),
             "expected the global `protocols` to apply, got {:?}",
             options.protocols
         );
@@ -1471,6 +1504,104 @@ mod tests {
         let options = resolve_http_connection_options(&host, &host).unwrap();
 
         assert_eq!(options.timeout, Some(std::time::Duration::from_secs(300)));
-        assert!(options.protocols.http1 && options.protocols.http2);
+        assert_eq!(
+            options.protocols,
+            common::HttpProtocols::from_enabled(&[
+                common::ProtocolName::H1,
+                common::ProtocolName::H2,
+                common::ProtocolName::H3,
+            ])
+            .unwrap()
+        );
+    }
+
+    fn protocols(names: &[&str]) -> anyhow::Result<common::HttpProtocols> {
+        let http = block(vec![(
+            "protocols",
+            entry(names.iter().map(|name| str_value(name)).collect(), None),
+        )]);
+        resolve_http_protocols(Some(&http))
+    }
+
+    #[test]
+    fn protocols_choose_one_cleartext_protocol() {
+        use common::CleartextProtocol;
+
+        for (names, cleartext, http1) in [
+            (&["h1"][..], Some(CleartextProtocol::Http1), true),
+            (&["h2c", "h2"], Some(CleartextProtocol::Http2), false),
+            (&["h2", "h3"], None, false),
+        ] {
+            let protocols = protocols(names).unwrap();
+            assert_eq!(protocols.cleartext(), cleartext, "{names:?}");
+            assert_eq!(protocols.http1(), http1, "{names:?}");
+        }
+    }
+
+    #[test]
+    fn invalid_protocol_lists_are_rejected() {
+        use common::{HttpProtocols, HttpProtocolsError, ProtocolName};
+
+        assert_eq!(
+            HttpProtocols::from_enabled(&[]),
+            Err(HttpProtocolsError::NoneEnabled)
+        );
+        assert_eq!(
+            HttpProtocols::from_enabled(&[ProtocolName::H1, ProtocolName::H2c]),
+            Err(HttpProtocolsError::H1WithH2c)
+        );
+        for (names, message) in [
+            (
+                &[][..],
+                "http.protocols must enable at least one supported protocol",
+            ),
+            (
+                &["h1", "h2c"],
+                "Plaintext HTTP/1.x and HTTP/2 over cleartext are mutually exclusive",
+            ),
+            (&["h1", "h2c", "h4"], "Unsupported HTTP protocol 'h4'"),
+        ] {
+            assert_eq!(protocols(names).unwrap_err().to_string(), message);
+        }
+    }
+
+    #[test]
+    fn tcp_listener_tls_depends_on_how_the_port_was_chosen() {
+        // (port, serves `tls` directives, allows implicit TLS, HTTPS port)
+        for (port, serves_tls, implicit, https_port) in [
+            (TcpPort::Explicit { port: 8080 }, true, false, Some(8080)),
+            (
+                TcpPort::Default {
+                    port: 443,
+                    https_port: Some(443),
+                },
+                true,
+                true,
+                Some(443),
+            ),
+            (
+                TcpPort::Default {
+                    port: 80,
+                    https_port: Some(443),
+                },
+                false,
+                false,
+                Some(443),
+            ),
+            (
+                TcpPort::Default {
+                    port: 80,
+                    https_port: None,
+                },
+                false,
+                false,
+                None,
+            ),
+        ] {
+            let listener = Listener::Tcp(port);
+            assert_eq!(listener.serves_tls(), serves_tls);
+            assert_eq!(listener.allows_implicit_tls(), implicit);
+            assert_eq!(listener.https_port(), https_port);
+        }
     }
 }

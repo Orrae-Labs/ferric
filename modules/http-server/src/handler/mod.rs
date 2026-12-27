@@ -290,6 +290,48 @@ impl RequestScope<'_> {
     }
 }
 
+/// How a connection is protected, and what its TLS handshake established.
+#[derive(Clone, Debug)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
+pub enum ConnectionSecurity {
+    Cleartext,
+    Tls {
+        /// The client certificate chain, when the client sent one.
+        peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
+        /// `None` for QUIC, whose handshake parameters are not read.
+        params: Option<ferron_tls::TlsConnectionParams>,
+    },
+}
+
+impl ConnectionSecurity {
+    const fn is_encrypted(&self) -> bool {
+        match self {
+            Self::Cleartext => false,
+            Self::Tls { .. } => true,
+        }
+    }
+
+    const fn peer_identity(&self) -> Option<&Vec<rustls::pki_types::CertificateDer<'static>>> {
+        match self {
+            Self::Cleartext => None,
+            Self::Tls { peer_identity, .. } => peer_identity.as_ref(),
+        }
+    }
+
+    const fn tls_params(&self) -> Option<&ferron_tls::TlsConnectionParams> {
+        match self {
+            Self::Cleartext => None,
+            Self::Tls { params, .. } => params.as_ref(),
+        }
+    }
+}
+
 /// What [`request_handler`] needs to know besides the request itself.
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -307,15 +349,12 @@ pub struct RequestHandlerInput<'a> {
     pub remote_address: Option<SocketAddr>,
     pub unix_socket_path: Option<PathBuf>,
     pub hostname: Option<String>,
-    pub encrypted: bool,
+    pub security: &'a ConnectionSecurity,
     /// Whether responses on encrypted connections advertise HTTP/3.
     pub http3_alt_svc: bool,
     pub https_port: Option<u16>,
     pub events: CompositeEventSink,
     pub timeout_duration: Option<std::time::Duration>,
-    /// The client certificate chain, when the client sent one.
-    pub peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
-    pub tls_params: Option<&'a ferron_tls::TlsConnectionParams>,
     pub host_control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     pub host_control_plane_span_links:
         Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
@@ -343,7 +382,7 @@ pub struct RequestHandlerInput<'a> {
 )]
 pub async fn request_handler(
     mut request: HttpRequest,
-    mut input: RequestHandlerInput<'_>,
+    input: RequestHandlerInput<'_>,
 ) -> Result<Response<ResponseBody>, io::Error> {
     if matches!(
         request.version(),
@@ -352,13 +391,12 @@ pub async fn request_handler(
         normalize_http2_http3_request(&mut request);
     }
 
-    let peer_identity = input.peer_identity.take();
     let events = &input.events;
     let has_traces = events.has_trace_sinks();
     let metadata = (!events.is_empty()).then(|| {
         RequestMetadata::capture(
             &request,
-            input.encrypted,
+            input.security.is_encrypted(),
             input.local_address,
             input.remote_address,
         )
@@ -378,7 +416,10 @@ pub async fn request_handler(
             start_request_span(
                 events,
                 &request,
-                metadata.span_builder_attributes(input.tls_params, input.hostname.as_deref()),
+                metadata.span_builder_attributes(
+                    input.security.tls_params(),
+                    input.hostname.as_deref(),
+                ),
                 external_parent,
                 request_trace_context
                     .as_ref()
@@ -428,7 +469,7 @@ pub async fn request_handler(
         mut response,
         hide_server,
         report,
-    } = request_handler_inner(request, &scope, peer_identity).await;
+    } = request_handler_inner(request, &scope).await;
 
     if let Some(metadata) = metadata {
         // Compute duration and extract response info only when some sink may consume them.
@@ -450,7 +491,7 @@ pub async fn request_handler(
     }
 
     if let Ok(response) = &mut response {
-        let http3_alt_port = if input.http3_alt_svc && input.encrypted {
+        let http3_alt_port = if input.http3_alt_svc && input.security.is_encrypted() {
             input
                 .https_port
                 .or_else(|| input.local_address.map(|la| la.port()))
@@ -778,14 +819,13 @@ fn build_request_context(
     request: HttpRequest,
     scope: &RequestScope<'_>,
     routing_path: &str,
-    peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
 ) -> HttpContext {
     let mut ctx = HttpContext::default();
     ctx.events = scope.input.events.clone();
     ctx.configuration = LayeredConfiguration::default();
     ctx.hostname.clone_from(&scope.input.hostname);
     ctx.routing_uri = routing_path.parse().ok();
-    ctx.encrypted = scope.input.encrypted;
+    ctx.encrypted = scope.input.security.is_encrypted();
     ctx.local_address = scope.input.local_address;
     ctx.remote_address = scope.input.remote_address;
     ctx.https_port = scope.input.https_port;
@@ -797,8 +837,8 @@ fn build_request_context(
     }
 
     // Attach mTLS certificates so stages/modules can access them.
-    if let Some(peer_identity) = peer_identity {
-        ctx.insert::<MtlsCertificates>(MtlsCertificates(peer_identity));
+    if let Some(peer_identity) = scope.input.security.peer_identity() {
+        ctx.insert::<MtlsCertificates>(MtlsCertificates(peer_identity.clone()));
     }
     ctx
 }
@@ -872,18 +912,14 @@ fn options_star_response(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-async fn request_handler_inner(
-    mut request: HttpRequest,
-    scope: &RequestScope<'_>,
-    peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
-) -> InnerOutcome {
+async fn request_handler_inner(mut request: HttpRequest, scope: &RequestScope<'_>) -> InnerOutcome {
     let routing_path = match prepare_routing_path(&mut request, scope).await {
         Ok(routing_path) => routing_path,
         Err(outcome) => return *outcome,
     };
 
     let is_options_star = is_options_star_request(&request);
-    let mut ctx = build_request_context(request, scope, &routing_path, peer_identity);
+    let mut ctx = build_request_context(request, scope, &routing_path);
 
     let resolution = scope.input.config_resolver.resolve(
         scope.input.local_address.map(|la| la.ip()),

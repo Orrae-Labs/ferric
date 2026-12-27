@@ -2,17 +2,17 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use ferron_core::builtin::BuiltinConfigurationValidator;
-use ferron_core::config::{
-    ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
-};
+#[cfg(unix)]
+use ferron_core::config::ServerConfigurationPort;
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationHostFilters};
 use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
 use ferron_http::HttpContext;
 
-use crate::server::BasicHttpModule;
 #[cfg(unix)]
 use crate::server::UnixHttpModule;
+use crate::server::{BasicHttpModule, TcpPort};
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::validator::HttpConfigurationValidator;
 
@@ -289,34 +289,24 @@ impl ModuleLoader for BasicHttpModuleLoader {
             }
 
             for PortListener { port, hosts } in merge_listeners_by_port(listeners) {
-                let port_config = ServerConfigurationPort {
-                    port: Some(port),
-                    hosts,
-                };
-                let is_explicit_port = port_configs.iter().any(|pc| pc.port == Some(port));
-                let https_port = if is_explicit_port {
-                    Some(port) // Same port, redirect stage will skip
+                let tcp_port = if port_configs.iter().any(|pc| pc.port == Some(port)) {
+                    TcpPort::Explicit { port }
                 } else {
-                    default_https
+                    TcpPort::Default {
+                        port,
+                        https_port: default_https,
+                    }
                 };
 
                 if let Some(cached) = self.cache.get(&port) {
-                    cached.reload(
-                        &registry,
-                        &port_config,
-                        &config.global_config,
-                        https_port,
-                        is_explicit_port,
-                    )?;
+                    cached.reload(&registry, &hosts, &config.global_config, tcp_port)?;
                     new_cache.insert(port, cached.clone());
                 } else {
                     let http_module = Arc::new(BasicHttpModule::new(
                         &registry,
-                        &port_config,
+                        &hosts,
                         &config.global_config,
-                        port,
-                        https_port,
-                        is_explicit_port,
+                        tcp_port,
                     )?);
                     modules.push(http_module.clone());
                     new_cache.insert(port, http_module);
@@ -349,14 +339,14 @@ impl BasicHttpModuleLoader {
             .flat_map(|pc| pc.hosts.iter().cloned())
             .collect();
         if let Some(cached) = self.unix_cache.take() {
-            cached.reload(registry, &config.global_config, all_hosts)?;
+            cached.reload(registry, &config.global_config, &all_hosts)?;
             modules.push(cached.clone());
             self.unix_cache = Some(cached);
         } else {
             let unix_module = Arc::new(UnixHttpModule::new(
                 registry,
                 &config.global_config,
-                all_hosts,
+                &all_hosts,
             )?);
             modules.push(unix_module.clone());
             self.unix_cache = Some(unix_module);
@@ -747,7 +737,8 @@ fn register_http_server_trace_directives(registry: &mut DirectiveRegistry) {
 mod tests {
     use super::*;
     use ferron_core::config::{
-        ServerConfiguration, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+        ServerConfiguration, ServerConfigurationDirectiveEntry, ServerConfigurationPort,
+        ServerConfigurationValue,
     };
     use rustc_hash::FxHashMap;
     use std::collections::{BTreeMap, HashMap};

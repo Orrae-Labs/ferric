@@ -15,15 +15,18 @@ use tokio_util::sync::CancellationToken;
 
 use crate::util::proxy_protocol::{ProxyAddresses, read_proxy_header};
 
+use crate::handler::ConnectionSecurity;
+
 use super::common::{
-    ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, HttpServerConfig, NoCertResolver,
-    emit_error, normalize_host_for_lookup, resolve_http_connection_options,
-    resolve_observability_sink, resolve_root_observability_sink,
+    CleartextProtocol, ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions,
+    HttpServerConfig, NoCertResolver, emit_error, normalize_host_for_lookup,
+    resolve_http_connection_options, resolve_observability_sink, resolve_root_observability_sink,
 };
 use super::native_sockets::{
     ConnectionAddr, DEFAULT_SOCKET_BACKLOG, HandshakeFailure, HttpConnection, NegotiatedTls,
-    emit_connection_error_metric, handle_http1_connection, handle_http1_connection_zerocopy,
-    handle_http2_connection, record_handshake_success, report_handshake_failure,
+    Transport, emit_connection_error_metric, handle_http1_connection,
+    handle_http1_connection_zerocopy, handle_http2_connection, record_handshake_success,
+    report_handshake_failure,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,7 +126,7 @@ fn report_listener_error(
         attrs.push(("error.message", LogAttributeValue::String(detail)));
     }
     emit_error(&observability, message, attrs);
-    emit_connection_error_metric(&observability, "tcp", stage);
+    emit_connection_error_metric(&observability, Transport::Tcp, stage);
 }
 
 /// Accepts connections on one primary thread until the listener is cancelled,
@@ -425,11 +428,8 @@ impl AcceptedTcp {
         hinted_hostname: Option<String>,
         connection_options: HttpConnectionOptions,
         connection_observability: CompositeEventSink,
-        tls: Option<NegotiatedTls>,
+        security: ConnectionSecurity,
     ) -> HttpConnection {
-        let encrypted = tls.is_some();
-        let (peer_identity, tls_params) =
-            tls.map_or((None, None), |tls| (tls.peer_identity, Some(tls.params)));
         HttpConnection {
             conn_addr: ConnectionAddr::Tcp {
                 remote_address: self.remote_addr,
@@ -437,13 +437,11 @@ impl AcceptedTcp {
             },
             server_config: self.server_config,
             hinted_hostname,
-            encrypted,
+            security,
             connection_options,
             connection_observability,
             shutdown_token: self.shutdown_token,
             http3_alt_svc: self.http3_alt_svc,
-            peer_identity,
-            tls_params,
         }
     }
 }
@@ -460,26 +458,39 @@ async fn serve_cleartext(socket: zincio::net::PollTcpStream, accepted: AcceptedT
         accepted.local_addr.ip(),
         None,
     );
-    let protocols = connection_options.protocols;
-    if protocols.http2_cleartext {
-        let observability = accepted.ip_observability.clone();
-        let connection = accepted.into_connection(None, connection_options, observability, None);
-        Box::pin(handle_http2_connection(socket, connection)).await;
-    } else if protocols.http1 {
-        let observability = accepted.ip_observability.clone();
-        let connection = accepted.into_connection(None, connection_options, observability, None);
-        Box::pin(handle_http1_connection_zerocopy(socket, connection)).await;
-    } else {
-        report_connection_error(
-            &accepted.ip_observability,
-            format!(
-                "Plain TCP listener requires HTTP/1.x or h2c support ({})",
-                accepted.client_label()
-            ),
-            "tcp_http1_required",
-            None,
-            accepted.addrs(),
-        );
+    match connection_options.protocols.cleartext() {
+        Some(CleartextProtocol::Http2) => {
+            let observability = accepted.ip_observability.clone();
+            let connection = accepted.into_connection(
+                None,
+                connection_options,
+                observability,
+                ConnectionSecurity::Cleartext,
+            );
+            Box::pin(handle_http2_connection(socket, connection)).await;
+        }
+        Some(CleartextProtocol::Http1) => {
+            let observability = accepted.ip_observability.clone();
+            let connection = accepted.into_connection(
+                None,
+                connection_options,
+                observability,
+                ConnectionSecurity::Cleartext,
+            );
+            Box::pin(handle_http1_connection_zerocopy(socket, connection)).await;
+        }
+        None => {
+            report_connection_error(
+                &accepted.ip_observability,
+                format!(
+                    "Plain TCP listener requires HTTP/1.x or h2c support ({})",
+                    accepted.client_label()
+                ),
+                "tcp_http1_required",
+                None,
+                accepted.addrs(),
+            );
+        }
     }
 }
 
@@ -508,7 +519,11 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
                     Some(e.to_string()),
                     accepted.addrs(),
                 );
-                emit_connection_error_metric(&accepted.ip_observability, "tcp", "tls_handshake");
+                emit_connection_error_metric(
+                    &accepted.ip_observability,
+                    Transport::Tcp,
+                    "tls_handshake",
+                );
                 return;
             }
         };
@@ -548,7 +563,7 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
             attrs.extend(tcp_address_attrs(accepted.remote_addr, accepted.local_addr));
             let failure = HandshakeFailure {
                 observability: &tls_observability,
-                transport: "tcp",
+                transport: Transport::Tcp,
                 message: format!(
                     "Failed to start TLS handshake ({}): {e}",
                     accepted.client_label()
@@ -599,15 +614,15 @@ async fn serve_tls_stream(
             hinted_hostname,
             connection_options,
             tls_observability.clone(),
-            Some(negotiated),
+            negotiated.into(),
         );
         Box::pin(handle_http2_connection(tls_stream, connection)).await;
-    } else if connection_options.protocols.http1 {
+    } else if connection_options.protocols.http1() {
         let connection = accepted.into_connection(
             hinted_hostname,
             connection_options,
             tls_observability.clone(),
-            Some(negotiated),
+            negotiated.into(),
         );
         Box::pin(handle_http1_connection(tls_stream, connection)).await;
     } else {

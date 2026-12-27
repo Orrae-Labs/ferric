@@ -6,8 +6,8 @@ use std::sync::Arc;
 use ferron_core::pipeline::Pipeline;
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
 use ferron_http_server::fuzz::{
-    ClientIpFromHeaderStage, HttpTraceSettings, HttpsRedirectStage, RequestHandlerInput,
-    ThreeStageResolver, request_handler,
+    ClientIpFromHeaderStage, ConnectionSecurity, HttpTraceSettings, HttpsRedirectStage,
+    RequestHandlerInput, ThreeStageResolver, request_handler,
 };
 use ferron_observability::CompositeEventSink;
 use libfuzzer_sys::fuzz_target;
@@ -51,13 +51,11 @@ fuzz_target!(|input: &[u8]| {
                 remote_address: Some(remote_address),
                 unix_socket_path: None,
                 hostname: Some("localhost".to_string()),
-                encrypted: false,
+                security: &ConnectionSecurity::Cleartext,
                 http3_alt_svc: false,
                 https_port: None,
                 events,
                 timeout_duration: None,
-                peer_identity: None,
-                tls_params: None,
                 host_control_plane_metadata: None,
                 host_control_plane_span_links: None,
                 trace_settings: Arc::new(HttpTraceSettings::default()),

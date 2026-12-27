@@ -9,6 +9,7 @@ use quinn::Incoming;
 use tokio_util::sync::CancellationToken;
 use zincio_http::{Http3, Http3Options, HttpProtocol};
 
+use crate::handler::ConnectionSecurity;
 use crate::server::common::{
     ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, NoCertResolver,
     build_request_handler, emit_error, normalize_host_for_lookup, resolve_http_connection_options,
@@ -280,7 +281,6 @@ async fn serve_quic_connection(
         ),
     );
 
-    let encrypted = tls_config.is_some();
     let connection = match accept_quic(incoming, tls_config).await {
         Ok(conn) => conn,
         Err(error) => {
@@ -298,7 +298,7 @@ async fn serve_quic_connection(
                     ),
                 ],
             );
-            emit_connection_error_metric(&ip_observability, "quic", "http3_accept");
+            emit_connection_error_metric(&ip_observability, Transport::Quic, "http3_accept");
             return;
         }
     };
@@ -326,19 +326,20 @@ async fn serve_quic_connection(
         hinted_hostname.as_deref(),
     );
     let http_connection = HttpConnection {
-        conn_addr: ConnectionAddr::Tcp {
+        conn_addr: ConnectionAddr::Quic {
             remote_address: connection.remote_address(),
             local_address: local_addr,
         },
         server_config,
         hinted_hostname,
-        encrypted,
+        security: ConnectionSecurity::Tls {
+            peer_identity,
+            params: None,
+        },
         connection_options,
         connection_observability: tls_observability,
         shutdown_token,
         http3_alt_svc: false,
-        peer_identity,
-        tls_params: None,
     };
     handle_http3_connection(connection, http_connection).await;
 }
@@ -403,8 +404,7 @@ fn build_http3_options(connection_options: &HttpConnectionOptions) -> Http3Optio
 )]
 async fn handle_http3_connection(conn: quinn::Connection, connection: HttpConnection) {
     let graceful_shutdown = CancellationToken::new();
-    let (handler_state, mut driver) = connection.into_parts();
-    driver.transport = Transport::Quic;
+    let (handler_state, driver) = connection.into_parts();
     let stream_error_observability = handler_state.connection_observability.clone();
     let stream_error_addr = driver.conn_addr.clone();
     let connection_future = Http3::new(
@@ -415,7 +415,7 @@ async fn handle_http3_connection(conn: quinn::Connection, connection: HttpConnec
     .stream_error_callback(move |error: std::io::Error| {
         report_transport_error(
             &stream_error_observability,
-            (&stream_error_addr, Transport::Quic),
+            &stream_error_addr,
             &error,
             "HTTP/3",
             TransportErrorKind::Stream,

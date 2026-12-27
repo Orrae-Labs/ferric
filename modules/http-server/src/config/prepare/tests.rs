@@ -544,7 +544,7 @@ fn test_prepare_host_config_empty() {
         hosts: vec![],
     };
 
-    let result = prepare_host_config(port).unwrap();
+    let result = prepare_host_config(port.hosts).unwrap();
     assert!(result.is_empty());
 }
 
@@ -588,7 +588,7 @@ fn test_prepare_host_config_multiple_hosts() {
         ],
     };
 
-    let result = prepare_host_config(port).unwrap();
+    let result = prepare_host_config(port.hosts).unwrap();
 
     assert_eq!(result.len(), 1);
     let host_configs = result.get(&None).unwrap();
@@ -618,7 +618,7 @@ fn test_prepare_host_config_with_ip() {
         )],
     };
 
-    let result = prepare_host_config(port).unwrap();
+    let result = prepare_host_config(port.hosts).unwrap();
 
     assert_eq!(result.len(), 1);
     assert!(result.contains_key(&Some(ip)));
@@ -666,7 +666,7 @@ fn test_prepare_host_config_complex() {
         ],
     };
 
-    let result = prepare_host_config(port).unwrap();
+    let result = prepare_host_config(port.hosts).unwrap();
 
     assert_eq!(result.len(), 2);
 

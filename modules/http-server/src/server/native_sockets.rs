@@ -10,7 +10,7 @@ use ferron_tls::TlsConnectionParams;
 use tokio_util::sync::CancellationToken;
 use zincio_http::{Http1, Http1Options, Http2, Http2Options, HttpProtocol};
 
-use crate::handler::{RejectedConnection, Rejection, bad_request_handler};
+use crate::handler::{ConnectionSecurity, RejectedConnection, Rejection, bad_request_handler};
 
 use super::common::{
     HttpConnectionOptions, HttpServerConfig, RequestHandlerFuture, RequestHandlerState,
@@ -41,11 +41,14 @@ pub(super) const DEFAULT_SOCKET_BACKLOG: i32 = -1;
 )))]
 pub(super) const DEFAULT_SOCKET_BACKLOG: i32 = 4096;
 
-/// Distinguishes TCP connections (with peer/listen addresses) from Unix domain
-/// socket connections (with a filesystem path).
+/// The transport a connection arrived on, with its endpoints.
 #[derive(Clone, Debug)]
 pub(super) enum ConnectionAddr {
     Tcp {
+        remote_address: SocketAddr,
+        local_address: SocketAddr,
+    },
+    Quic {
         remote_address: SocketAddr,
         local_address: SocketAddr,
     },
@@ -62,8 +65,18 @@ pub(super) enum ConnectionAddr {
 impl ConnectionAddr {
     const fn local_ip(&self) -> Option<std::net::IpAddr> {
         match self {
-            Self::Tcp { local_address, .. } => Some(local_address.ip()),
+            Self::Tcp { local_address, .. } | Self::Quic { local_address, .. } => {
+                Some(local_address.ip())
+            }
             Self::Unix { .. } => None,
+        }
+    }
+
+    const fn transport(&self) -> Transport {
+        match self {
+            Self::Tcp { .. } => Transport::Tcp,
+            Self::Quic { .. } => Transport::Quic,
+            Self::Unix { .. } => Transport::Unix,
         }
     }
 }
@@ -71,7 +84,7 @@ impl ConnectionAddr {
 #[inline]
 pub(super) fn emit_connection_error_metric(
     observability: &CompositeEventSink,
-    transport: &'static str,
+    transport: Transport,
     stage: &'static str,
 ) {
     observability.emit(Event::Metric(MetricEvent {
@@ -79,7 +92,7 @@ pub(super) fn emit_connection_error_metric(
         attributes: vec![
             (
                 "network.transport",
-                MetricAttributeValue::StaticStr(transport),
+                MetricAttributeValue::StaticStr(transport.as_str()),
             ),
             (
                 "ferron.connection.stage",
@@ -161,8 +174,7 @@ pub(super) struct NegotiatedTls {
 /// A failed TLS handshake, to log and count.
 pub(super) struct HandshakeFailure<'a> {
     pub(super) observability: &'a CompositeEventSink,
-    /// `tcp` or `unix`, for the connection error metric.
-    pub(super) transport: &'static str,
+    pub(super) transport: Transport,
     pub(super) message: String,
     pub(super) attrs: Vec<(&'static str, LogAttributeValue)>,
     /// The SNI hostname, or `_global`.
@@ -248,6 +260,15 @@ impl NegotiatedTls {
     }
 }
 
+impl From<NegotiatedTls> for ConnectionSecurity {
+    fn from(negotiated: NegotiatedTls) -> Self {
+        Self::Tls {
+            peer_identity: negotiated.peer_identity,
+            params: Some(negotiated.params),
+        }
+    }
+}
+
 /// An accepted connection, after any PROXY header and TLS handshake, and
 /// everything it is served with.
 pub(super) struct HttpConnection {
@@ -256,17 +277,14 @@ pub(super) struct HttpConnection {
     pub server_config: Arc<HttpServerConfig>,
     /// Hostname from TLS SNI, normalized for lookups.
     pub hinted_hostname: Option<String>,
-    pub encrypted: bool,
+    pub security: ConnectionSecurity,
     pub connection_options: HttpConnectionOptions,
     pub connection_observability: CompositeEventSink,
     /// Cancelled when the listener shuts down.
     pub shutdown_token: CancellationToken,
     pub http3_alt_svc: bool,
-    pub peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
-    pub tls_params: Option<TlsConnectionParams>,
 }
 
-/// The transport a connection arrived on, for error types in logs.
 #[derive(Clone, Copy)]
 pub(super) enum Transport {
     Tcp,
@@ -275,6 +293,15 @@ pub(super) enum Transport {
 }
 
 impl Transport {
+    /// The `network.transport` metric attribute.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Unix => "unix",
+            Self::Quic => "quic",
+        }
+    }
+
     /// The `error.type` log attribute for a connection or stream (`kind`)
     /// error.
     const fn error_type(self, kind: TransportErrorKind) -> &'static str {
@@ -311,7 +338,6 @@ pub(super) struct ConnectionDriver {
     pub(super) connection_options: HttpConnectionOptions,
     shutdown_token: CancellationToken,
     reload_token: CancellationToken,
-    pub(super) transport: Transport,
 }
 
 impl HttpConnection {
@@ -322,16 +348,18 @@ impl HttpConnection {
             conn_addr,
             server_config,
             hinted_hostname,
-            encrypted,
+            security,
             connection_options,
             connection_observability,
             shutdown_token,
             http3_alt_svc,
-            peer_identity,
-            tls_params,
         } = self;
         let (local_address, remote_address, unix_socket_path) = match &conn_addr {
             ConnectionAddr::Tcp {
+                remote_address,
+                local_address,
+            }
+            | ConnectionAddr::Quic {
                 remote_address,
                 local_address,
             } => (Some(*local_address), Some(*remote_address), None),
@@ -364,21 +392,14 @@ impl HttpConnection {
             remote_address,
             unix_socket_path,
             hinted_hostname,
-            encrypted,
+            security,
             https_port: server_config.https_port,
             http3_alt_svc,
             timeout_duration: connection_options.timeout,
-            peer_identity,
-            tls_params,
             host_control_plane_metadata,
             host_control_plane_span_links,
         });
-        let transport = match &conn_addr {
-            ConnectionAddr::Tcp { .. } => Transport::Tcp,
-            ConnectionAddr::Unix { .. } => Transport::Unix,
-        };
         let driver = ConnectionDriver {
-            transport,
             conn_addr,
             connection_options,
             shutdown_token,
@@ -419,7 +440,7 @@ impl ConnectionDriver {
         if let Err(error) = connection_result {
             report_transport_error(
                 observability,
-                (&self.conn_addr, self.transport),
+                &self.conn_addr,
                 &error,
                 protocol,
                 TransportErrorKind::Connection,
@@ -432,15 +453,16 @@ impl ConnectionDriver {
 /// Unix socket path.
 pub(super) fn report_transport_error(
     observability: &CompositeEventSink,
-    (conn_addr, transport): (&ConnectionAddr, Transport),
+    conn_addr: &ConnectionAddr,
     error: &impl std::fmt::Display,
     protocol: &str,
     kind: TransportErrorKind,
 ) {
-    let error_type = transport.error_type(kind);
+    let error_type = conn_addr.transport().error_type(kind);
     let kind = kind.as_str();
     let error_msg = match conn_addr {
-        ConnectionAddr::Tcp { remote_address, .. } => {
+        ConnectionAddr::Tcp { remote_address, .. }
+        | ConnectionAddr::Quic { remote_address, .. } => {
             let client_ip = remote_address.ip().to_canonical();
             let client_port = remote_address.port();
             format!("{protocol} {kind} error (client: {client_ip}:{client_port}): {error}")
@@ -474,6 +496,10 @@ fn connection_error_attrs(
     ];
     match conn_addr {
         ConnectionAddr::Tcp {
+            remote_address,
+            local_address,
+        }
+        | ConnectionAddr::Quic {
             remote_address,
             local_address,
         } => {
@@ -595,13 +621,12 @@ where
     let (handler_state, driver) = connection.into_parts();
     let stream_error_observability = handler_state.connection_observability.clone();
     let stream_error_addr = driver.conn_addr.clone();
-    let transport = driver.transport;
     let connection_future = Http2::new(socket, build_http2_options(&driver.connection_options))
         .graceful_shutdown_token(graceful_shutdown.clone())
         .stream_error_callback(move |error: std::io::Error| {
             report_transport_error(
                 &stream_error_observability,
-                (&stream_error_addr, transport),
+                &stream_error_addr,
                 &error,
                 "HTTP/2",
                 TransportErrorKind::Stream,

@@ -18,7 +18,7 @@ use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
 
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
-use crate::handler::{RequestHandlerInput, request_handler};
+use crate::handler::{ConnectionSecurity, RequestHandlerInput, request_handler};
 pub(super) use crate::server::HttpServerConfig;
 use crate::server::tls_resolve::RadixTree;
 
@@ -61,13 +61,10 @@ pub(super) struct RequestHandlerState {
     pub unix_socket_path: Option<PathBuf>,
     /// Pre-normalized hostname from TLS SNI (available for per-request Host header overrides).
     pub hinted_hostname: Option<String>,
-    pub encrypted: bool,
+    pub security: ConnectionSecurity,
     pub http3_alt_svc: bool,
     pub https_port: Option<u16>,
     pub timeout_duration: Option<std::time::Duration>,
-    pub peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
-    /// Negotiated TLS parameters from the handshake (protocol version and cipher suite).
-    pub tls_params: Option<ferron_tls::TlsConnectionParams>,
     /// Host-level control plane metadata (used as fallback for pre-resolution events).
     pub host_control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
     /// Host-level control plane span links (used for pre-resolution events).
@@ -85,40 +82,105 @@ type ObservabilityProviderEntry = (
     Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
 );
 
+/// A value of the `protocols` directive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "four independent protocol switches from the `protocols` directive; any combination is valid"
-)]
+pub(super) enum ProtocolName {
+    H1,
+    H2,
+    H2c,
+    H3,
+}
+
+/// The one protocol a listener without TLS speaks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CleartextProtocol {
+    Http1,
+    Http2,
+}
+
+/// The enabled protocols, at least one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct HttpProtocols {
-    pub http1: bool,
-    pub http2: bool,
-    pub http2_cleartext: bool,
-    pub http3: bool,
+    /// HTTP/1.x here is also offered over TLS.
+    cleartext: Option<CleartextProtocol>,
+    http2_over_tls: bool,
+    http3: bool,
 }
 
+/// Why a list of protocols cannot be served.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HttpProtocolsError {
+    NoneEnabled,
+    H1WithH2c,
+}
+
+impl std::fmt::Display for HttpProtocolsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoneEnabled => "http.protocols must enable at least one supported protocol",
+            Self::H1WithH2c => {
+                "Plaintext HTTP/1.x and HTTP/2 over cleartext are mutually exclusive"
+            }
+        })
+    }
+}
+
+impl std::error::Error for HttpProtocolsError {}
+
 impl HttpProtocols {
-    #[must_use]
-    pub(super) const fn empty() -> Self {
-        Self {
-            http1: false,
-            http2: false,
-            http2_cleartext: false,
-            http3: false,
+    /// # Errors
+    ///
+    /// Returns an error when `enabled` is empty or has both `h1` and `h2c`.
+    pub(super) fn from_enabled(enabled: &[ProtocolName]) -> Result<Self, HttpProtocolsError> {
+        if enabled.is_empty() {
+            return Err(HttpProtocolsError::NoneEnabled);
         }
+        let cleartext = match (
+            enabled.contains(&ProtocolName::H1),
+            enabled.contains(&ProtocolName::H2c),
+        ) {
+            (true, true) => return Err(HttpProtocolsError::H1WithH2c),
+            (true, false) => Some(CleartextProtocol::Http1),
+            (false, true) => Some(CleartextProtocol::Http2),
+            (false, false) => None,
+        };
+        Ok(Self {
+            cleartext,
+            http2_over_tls: enabled.contains(&ProtocolName::H2),
+            http3: enabled.contains(&ProtocolName::H3),
+        })
+    }
+
+    #[must_use]
+    pub(super) const fn cleartext(self) -> Option<CleartextProtocol> {
+        self.cleartext
+    }
+
+    /// Whether HTTP/1.x is served, over cleartext and over TLS.
+    #[must_use]
+    pub(super) const fn http1(self) -> bool {
+        match self.cleartext {
+            Some(CleartextProtocol::Http1) => true,
+            Some(CleartextProtocol::Http2) | None => false,
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn http3(self) -> bool {
+        self.http3
     }
 
     #[inline]
     fn alpn_protocols_tcp(self) -> Vec<Vec<u8>> {
         let mut protocols = Vec::new();
-        if self.http2 {
+        if self.http2_over_tls {
             protocols.push(b"h2".to_vec());
         }
-        if self.http1 {
+        if self.http1() {
             protocols.push(b"http/1.1".to_vec());
             protocols.push(b"http/1.0".to_vec());
         }
@@ -130,9 +192,8 @@ impl Default for HttpProtocols {
     #[inline]
     fn default() -> Self {
         Self {
-            http1: true,
-            http2: true,
-            http2_cleartext: false,
+            cleartext: Some(CleartextProtocol::Http1),
+            http2_over_tls: true,
             http3: true,
         }
     }
@@ -427,13 +488,11 @@ pub(super) fn build_request_handler(
                     remote_address: state.remote_address,
                     unix_socket_path: state.unix_socket_path.clone(),
                     hostname,
-                    encrypted: state.encrypted,
+                    security: &state.security,
                     http3_alt_svc: state.http3_alt_svc,
                     https_port: state.https_port,
                     events: request_observability,
                     timeout_duration: state.timeout_duration,
-                    peer_identity: state.peer_identity.clone(),
-                    tls_params: state.tls_params.as_ref(),
                     host_control_plane_metadata: state.host_control_plane_metadata.clone(),
                     host_control_plane_span_links: state.host_control_plane_span_links.clone(),
                     trace_settings,

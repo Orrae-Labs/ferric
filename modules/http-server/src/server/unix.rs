@@ -18,15 +18,18 @@ use tokio_util::sync::CancellationToken;
 
 use crate::server::tls_resolve::RadixTree;
 
+use crate::handler::ConnectionSecurity;
+
 use super::common::{
-    ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, HttpServerConfig, NoCertResolver,
-    emit_error, normalize_host_for_lookup, resolve_observability_sink,
-    resolve_root_observability_sink,
+    CleartextProtocol, ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions,
+    HttpServerConfig, NoCertResolver, emit_error, normalize_host_for_lookup,
+    resolve_observability_sink, resolve_root_observability_sink,
 };
 use super::native_sockets::{
     ConnectionAddr, DEFAULT_SOCKET_BACKLOG, HandshakeFailure, HttpConnection, NegotiatedTls,
-    emit_connection_error_metric, handle_http1_connection, handle_http1_connection_zerocopy,
-    handle_http2_connection, record_handshake_success, report_handshake_failure,
+    Transport, emit_connection_error_metric, handle_http1_connection,
+    handle_http1_connection_zerocopy, handle_http2_connection, record_handshake_success,
+    report_handshake_failure,
 };
 
 #[derive(Clone, Debug)]
@@ -113,7 +116,7 @@ fn report_listener_error(
         Some(&TraceSampler::new(&server_config.trace_sampling)),
     );
     emit_error(&observability, message, attrs);
-    emit_connection_error_metric(&observability, "unix", stage);
+    emit_connection_error_metric(&observability, Transport::Unix, stage);
 }
 
 /// Accepts connections on one primary thread until the listener is
@@ -229,24 +232,19 @@ impl AcceptedUnix {
         hinted_hostname: Option<String>,
         connection_options: HttpConnectionOptions,
         connection_observability: CompositeEventSink,
-        tls: Option<NegotiatedTls>,
+        security: ConnectionSecurity,
     ) -> HttpConnection {
-        let encrypted = tls.is_some();
-        let (peer_identity, tls_params) =
-            tls.map_or((None, None), |tls| (tls.peer_identity, Some(tls.params)));
         HttpConnection {
             conn_addr: ConnectionAddr::Unix {
                 unix_socket_path: self.unix_path,
             },
             server_config: self.server_config,
             hinted_hostname,
-            encrypted,
+            security,
             connection_options,
             connection_observability,
             shutdown_token: self.shutdown_token,
             http3_alt_svc: self.http3_alt_svc,
-            peer_identity,
-            tls_params,
         }
     }
 }
@@ -290,25 +288,38 @@ async fn serve_cleartext(
         None,
         None,
     );
-    let protocols = connection_options.protocols;
-    if protocols.http2_cleartext {
-        let connection = accepted.into_connection(None, connection_options, ip_observability, None);
-        Box::pin(handle_http2_connection(socket, connection)).await;
-    } else if protocols.http1 {
-        let connection = accepted.into_connection(None, connection_options, ip_observability, None);
-        Box::pin(handle_http1_connection_zerocopy(socket, connection)).await;
-    } else {
-        emit_error(
-            &ip_observability,
-            "Unix listener requires HTTP/1.x or h2c support",
-            vec![
-                (
-                    "error.type",
-                    LogAttributeValue::String("unix_http1_required".into()),
-                ),
-                accepted.server_address_attr(),
-            ],
-        );
+    match connection_options.protocols.cleartext() {
+        Some(CleartextProtocol::Http2) => {
+            let connection = accepted.into_connection(
+                None,
+                connection_options,
+                ip_observability,
+                ConnectionSecurity::Cleartext,
+            );
+            Box::pin(handle_http2_connection(socket, connection)).await;
+        }
+        Some(CleartextProtocol::Http1) => {
+            let connection = accepted.into_connection(
+                None,
+                connection_options,
+                ip_observability,
+                ConnectionSecurity::Cleartext,
+            );
+            Box::pin(handle_http1_connection_zerocopy(socket, connection)).await;
+        }
+        None => {
+            emit_error(
+                &ip_observability,
+                "Unix listener requires HTTP/1.x or h2c support",
+                vec![
+                    (
+                        "error.type",
+                        LogAttributeValue::String("unix_http1_required".into()),
+                    ),
+                    accepted.server_address_attr(),
+                ],
+            );
+        }
     }
 }
 
@@ -346,7 +357,7 @@ async fn serve_tls(
                         accepted.server_address_attr(),
                     ],
                 );
-                emit_connection_error_metric(&ip_observability, "unix", "tls_handshake");
+                emit_connection_error_metric(&ip_observability, Transport::Unix, "tls_handshake");
                 return;
             }
         };
@@ -383,7 +394,7 @@ async fn serve_tls(
         Err(e) => {
             let failure = HandshakeFailure {
                 observability: &tls_observability,
-                transport: "unix",
+                transport: Transport::Unix,
                 message: format!("Failed to start TLS handshake: {e}"),
                 attrs: vec![
                     (
@@ -438,15 +449,15 @@ async fn serve_tls_stream(
             hinted_hostname,
             connection_options,
             tls_observability.clone(),
-            Some(negotiated),
+            negotiated.into(),
         );
         Box::pin(handle_http2_connection(tls_stream, connection)).await;
-    } else if connection_options.protocols.http1 {
+    } else if connection_options.protocols.http1() {
         let connection = accepted.into_connection(
             hinted_hostname,
             connection_options,
             tls_observability.clone(),
-            Some(negotiated),
+            negotiated.into(),
         );
         Box::pin(handle_http1_connection(tls_stream, connection)).await;
     } else {

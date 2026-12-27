@@ -157,7 +157,7 @@ pub(crate) struct PreparedHostConfigurationErrorConfig {
     pub config: PreparedHostConfigurationBlock,
 }
 
-/// Prepares every host block of a port, grouped by IP scope and hostname.
+/// Prepares host blocks for routing, grouped by IP scope and hostname.
 ///
 /// # Errors
 ///
@@ -170,10 +170,13 @@ pub(crate) struct PreparedHostConfigurationErrorConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn prepare_host_config(
-    port: ferron_core::config::ServerConfigurationPort,
+    hosts: Vec<(
+        ferron_core::config::ServerConfigurationHostFilters,
+        ServerConfigurationBlock,
+    )>,
 ) -> Result<PreparedConfiguration, PrepareError> {
     let mut result: PreparedConfiguration = PreparedConfiguration::new();
-    for host in port.hosts {
+    for host in hosts {
         let ip = host.0.ip;
         let hostname = host.0.host;
         let config = host.1;
