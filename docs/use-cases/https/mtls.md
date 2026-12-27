@@ -233,6 +233,8 @@ example.com {
 }
 ```
 
+The name must start with `_https.`, because Ferron connects to the backends of every other service name over plain HTTP. The certificate of each backend must be valid for the hostname in the SRV record. DNS chooses that hostname, so set `ca` to your own certificate authority if you do not control the DNS answers.
+
 ### Health checks
 
 Active health checks use the same mTLS credentials as normal requests. A probe reflects reachability with client authentication.

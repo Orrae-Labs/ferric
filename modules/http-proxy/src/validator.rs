@@ -15,6 +15,7 @@ use http::header::HeaderName;
 use crate::config::tls_files::{
     CredentialEntries, TlsFileError, fixed_ca_path, read_ca_bundle, read_credentials,
 };
+use crate::types::srv::srv_scheme;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -357,6 +358,26 @@ fn validate_upstream_block(
     Ok(())
 }
 
+/// Refuses `cert` on an SRV record whose backends Ferron connects to without
+/// TLS.
+fn refuse_unused_srv_client_certificate(
+    entry: &ServerConfigurationDirectiveEntry,
+    block: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    let without_tls = entry
+        .args
+        .first()
+        .and_then(ServerConfigurationValue::as_str)
+        .is_some_and(|name| srv_scheme(name) != "https");
+    if without_tls && block.directives.contains_key("cert") {
+        return Err(ConfigurationValidationError::from(
+            "`cert` has no effect on this `srv` upstream; only names that start with `_https.` use TLS",
+        )
+        .with_span(first_entry_span(block, "cert")));
+    }
+    Ok(())
+}
+
 /// Checks that the client certificate of an `upstream` or `srv` block can be
 /// used.
 fn validate_client_certificate(
@@ -451,6 +472,7 @@ fn validate_srv_directives(
             if let Some(srv_block) = &e.children {
                 validate_srv_block(srv_block, ctx)?;
                 validate_client_certificate(srv_block, ctx)?;
+                refuse_unused_srv_client_certificate(e, srv_block)?;
             }
         }
     }
@@ -813,6 +835,22 @@ mod tests {
                 .to_string();
             assert!(error.contains(reason), "{error}");
         }
+    }
+
+    #[test]
+    fn a_client_certificate_needs_an_https_service() {
+        let validate = |name: &str| {
+            let directives = [("cert", "/absent.crt"), ("key", "/absent.key")];
+            let block = upstream(name, &directives).directives["upstream"].clone();
+            let block = ServerConfigurationBlock {
+                directives: Arc::new(std::iter::once(("srv".to_owned(), block)).collect()),
+                ..ServerConfigurationBlock::default()
+            };
+            validate_proxy_block(&block, &mut context()).map_err(|e| e.to_string())
+        };
+        assert!(validate("_https._tcp.backend.example").is_ok());
+        let error = validate("_http._tcp.backend.example").unwrap_err();
+        assert!(error.contains("`_https.`"), "{error}");
     }
 
     // `ferron validate` also runs where the files do not exist, such as on the

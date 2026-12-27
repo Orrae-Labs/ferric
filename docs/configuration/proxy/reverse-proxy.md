@@ -196,6 +196,8 @@ example.com {
 }
 ```
 
+A name that starts with `_https.`, such as `_https._tcp.example.com`, makes Ferron connect to the resolved backends over TLS and check their certificates against the hostnames in the SRV record. For every other service name, Ferron uses plain HTTP, and `cert` is a configuration error.
+
 | Nested directive     | Arguments           | Description                                                                                                                                                            | Default   |
 | -------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
 | `dns_servers`        | `<string>`          | Comma-separated DNS server IPs. Uses the system resolver if empty.                                                                                                     | system    |

@@ -6,6 +6,20 @@ use std::sync::Arc;
 use super::dns_cache::SrvTarget;
 use super::upstream::{DnsResolutionStatus, ResolvedUpstream, SrvUpstream, UpstreamInner};
 
+/// The scheme of the backends behind `srv_name`, from its service label.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn srv_scheme(srv_name: &str) -> &'static str {
+    let service = srv_name.split('.').next().unwrap_or(srv_name);
+    if service.eq_ignore_ascii_case("_https") {
+        "https"
+    } else {
+        "http"
+    }
+}
+
 /// Returns every backend that the SRV record names.
 ///
 /// The priority of a backend is the one in the record plus the configured
@@ -18,12 +32,13 @@ pub(super) async fn resolve_srv(srv_data: SrvUpstream) -> Vec<Arc<ResolvedUpstre
         health_check_config: _,
         inner,
     } = srv_data;
+    let scheme = srv_scheme(&srv_name);
     resolve_srv_targets(srv_name, dns_servers)
         .await
         .into_iter()
         .map(|target| {
             Arc::new(ResolvedUpstream {
-                proxy_to: format!("http://{}:{}", target.host, target.port),
+                proxy_to: format!("{scheme}://{}:{}", target.host, target.port),
                 connect_to: None,
                 proxy_unix: None,
                 inner: UpstreamInner {
@@ -172,6 +187,20 @@ mod tests {
             assert_eq!(backends[0].proxy_to, "http://backend.example:8443");
             assert_eq!(backends[0].weight, 5 * weight);
             assert_eq!(backends[0].priority, 10 + priority);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_service_label_selects_the_scheme() {
+        for (name, url) in [
+            ("_https._tcp.tls.example", "https://backend.example:8443"),
+            ("_HTTPS._tcp.upper.example", "https://backend.example:8443"),
+            ("_http._tcp.plain.example", "http://backend.example:8443"),
+            ("_app._tcp._https.example", "http://backend.example:8443"),
+        ] {
+            answer(name);
+            let backends = resolve_srv(upstream(name, 1, 0)).await;
+            assert_eq!(backends[0].proxy_to, url, "{name}");
         }
     }
 }
