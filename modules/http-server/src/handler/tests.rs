@@ -263,3 +263,56 @@ async fn spellings_of_one_location_are_merged() {
         }
     }
 }
+
+// Requirement: a dot segment behind an encoded slash cannot take a request
+// past the location that guards the path, neither to a file nor to a backend.
+#[tokio::test(flavor = "current_thread")]
+async fn encoded_dot_segments_do_not_bypass_a_location() {
+    let (_dir, root) = web_root(&["admin/s.txt"]);
+    let server = TestServer::new(&format!(
+        "*:80 {{
+            root {root}
+            location /admin {{
+                test_status 401
+            }}
+        }}"
+    ));
+
+    for path in [
+        "/x/..%2Fadmin/s.txt",
+        "/x%2F..%2Fadmin/s.txt",
+        "/%2e%2e%2fadmin/s.txt",
+    ] {
+        assert_eq!(server.get(path).await, (400, Vec::new()), "{path}");
+    }
+    // These name `/admin/s.txt`, so the guard answers.
+    for path in [
+        "/x/%2e%2e/admin/s.txt",
+        "/x%2Fy/../admin/s.txt",
+        "/%2Fadmin/s.txt",
+    ] {
+        let (status, _) = server.get(path).await;
+        assert_eq!(status, 401, "{path}");
+    }
+}
+
+// Requirement: the path left after stripping the location prefix is the part
+// that was routed below it.
+#[tokio::test(flavor = "current_thread")]
+async fn encoded_dot_segments_do_not_shift_the_stripped_prefix() {
+    let server = TestServer::new(
+        "*:80 {
+            location /a {
+                test_marker
+                location /admin {
+                    test_status 401
+                }
+            }
+        }",
+    );
+
+    assert_eq!(
+        server.get("/a/admin/%2e%2e/../a/x").await,
+        (404, vec!["/x".to_string()])
+    );
+}

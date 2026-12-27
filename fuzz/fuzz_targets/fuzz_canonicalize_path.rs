@@ -105,7 +105,25 @@ fn assert_consistent_star(routing: &str, forwarding: &str) {
     }
 }
 
+/// The forwarded path, decoded as a backend might do it, must have the segments
+/// that were routed: the same number and none that is a dot segment.
+fn assert_same_segments(routing: &str, forwarding: &str) {
+    let count = |path: &str| {
+        path.split('/')
+            .inspect(|segment| assert!(*segment != "." && *segment != "..", "{path}"))
+            .filter(|segment| !segment.is_empty())
+            .count()
+    };
+    let decoded = forwarding
+        .replace("%2F", "/")
+        .replace("%5C", "/")
+        .replace('\\', "/")
+        .replace("%2E", ".");
+    assert_eq!(count(routing), count(&decoded), "{routing} {forwarding}");
+}
+
 fn assert_canonicalized_path_valid(routing: &str, forwarding: &str) {
+    assert_same_segments(routing, forwarding);
     assert_routing_prefix(routing);
     assert_forwarding_prefix(forwarding);
     assert_consistent_star(routing, forwarding);

@@ -188,6 +188,10 @@ Default: `true`.
 
 Ferron applies sanitization early in request processing, before configuration resolution. The directive applies to global scope only.
 
+Ferron treats an encoded slash (`%2F`) as a path separator when it matches `location` blocks and forwards it as written. It resolves dot segments, also when their dots are encoded (`%2e%2e`), before it matches and forwards the path.
+
+With or without `url_sanitize`, Ferron responds with `400 Bad Request` when a `.` or `..` stands next to an encoded slash, an encoded backslash or a backslash, for example `/public/..%2Fadmin`. A backend that decodes such a path would open `/admin`, although the path matches the configuration of `/public`.
+
 > [!note]
 > Disabling sanitization can improve RFC 3986 compliance for URLs with valid but unusual encodings. The file resolution stage still canonicalizes paths and rejects requests that escape the configured webroot.
 

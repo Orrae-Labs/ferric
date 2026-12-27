@@ -77,7 +77,17 @@ async fn test_routing_bypass() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    // A guard on another location is not skipped either.
+    let response = client
+        .get(format!(
+            "http://localhost:{}/public/..%2Fprivate/test.txt",
+            port
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
 
     container.stop().await.unwrap();
 }
