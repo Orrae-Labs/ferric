@@ -10,6 +10,7 @@ mod failover;
 mod grpc;
 mod header;
 mod lb;
+mod mtls;
 mod priority;
 mod retry_interval;
 mod rproxy;
