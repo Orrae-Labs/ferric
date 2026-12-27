@@ -24,7 +24,7 @@ use crate::store::persist::writer::{
     JOURNAL_FILE, PersistManager, RestoreStop, SNAPSHOT_FILE, ZonePersistState, restore_zone,
     sanitize_zone_label,
 };
-use crate::store::types::StoredEntry;
+use crate::store::types::{StoredEntry, VaryRule};
 
 fn wake_pair() -> Arc<Notify> {
     Arc::new(Notify::new())
@@ -443,6 +443,7 @@ fn update_entry_headers_records_admitted_replace() {
             let stored = store.update_entry_headers_by_key(
                 "https://example.com/page\nscope=public",
                 refreshed.clone(),
+                Some(&VaryRule::default()),
                 None,
                 false,
             );

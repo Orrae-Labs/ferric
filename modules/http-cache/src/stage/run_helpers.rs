@@ -868,6 +868,17 @@ fn serve_revalidated(
     }
 
     let ls_control = parse_litespeed_cache_control(response.headers());
+    // A 304 without `X-LiteSpeed-Cache-Control` leaves `no-vary` as it was.
+    let no_vary = !state.config.litespeed_override_cache_control
+        || ls_control.as_ref().is_none_or(|control| control.no_vary);
+    let ignores_ls_vary = !state.config.litespeed_override_cache_control
+        || ls_control.as_ref().is_some_and(|control| control.no_vary);
+    let ls_vary = if ignores_ls_vary {
+        crate::lscache::LiteSpeedVary::default()
+    } else {
+        parse_litespeed_vary(response.headers())
+    };
+    let vary_rule = build_vary_rule(response.headers(), &state.config, &ls_vary, no_vary);
     let mut fresh_headers = response.headers().clone();
     strip_internal_headers(&mut fresh_headers);
     let fresh_headers = state
@@ -875,6 +886,7 @@ fn serve_revalidated(
         .update_entry_headers_by_key(
             cache_key,
             fresh_headers.clone(),
+            vary_rule.as_ref(),
             ls_control.as_ref(),
             state.config.litespeed_override_cache_control,
         )

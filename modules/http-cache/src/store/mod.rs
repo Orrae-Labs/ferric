@@ -603,6 +603,10 @@ impl CacheStore {
     /// Update headers on an existing cache entry without replacing the body,
     /// or drop the entry when the new headers no longer allow storing it.
     ///
+    /// `vary` is the rule of the new headers, `None` when they rule out
+    /// storing. An entry whose own rule does not cover it is dropped too: its
+    /// key could match requests that need another response.
+    ///
     /// Returns the merged headers in both cases: the revalidated response
     /// still answers the request that asked for it.
     #[inline]
@@ -610,6 +614,7 @@ impl CacheStore {
         &self,
         cache_key: &str,
         new_headers: HeaderMap,
+        vary: Option<&VaryRule>,
         ls_control: Option<&LiteSpeedCacheControl>,
         litespeed_override_cache_control: bool,
     ) -> Option<Arc<HeaderMap>> {
@@ -626,16 +631,21 @@ impl CacheStore {
         entry.created_at = Instant::now();
 
         let merged_headers = Arc::clone(&entry.headers);
+        let reuse = vary
+            .filter(|vary| entry.vary.covers(vary))
+            .and_then(|_covered| {
+                reuse_after_revalidation(
+                    entry.scope,
+                    entry.status,
+                    &merged_headers,
+                    ls_control,
+                    litespeed_override_cache_control,
+                )
+            });
         let Some(RevalidatedReuse {
             freshness,
             no_cache_field_names,
-        }) = reuse_after_revalidation(
-            entry.scope,
-            entry.status,
-            &merged_headers,
-            ls_control,
-            litespeed_override_cache_control,
-        )
+        }) = reuse
         else {
             if self.remove(cache_key).is_some() {
                 self.record_delete(cache_key);

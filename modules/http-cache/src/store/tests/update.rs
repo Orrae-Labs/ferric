@@ -54,6 +54,7 @@ fn update_entry_headers_by_key_updates_validators() {
     let result = store.update_entry_headers_by_key(
         "https://example.com/page\nscope=public",
         new_headers,
+        Some(&VaryRule::default()),
         None,
         false,
     );
@@ -114,6 +115,7 @@ fn update_entry_headers_recalculates_ttl_from_304() {
     let _ = store.update_entry_headers_by_key(
         "https://example.com/page\nscope=public",
         new_headers,
+        Some(&VaryRule::default()),
         None,
         false,
     );
@@ -152,6 +154,7 @@ fn update_entry_headers_recalculates_swr_and_must_revalidate() {
     let _ = store.update_entry_headers_by_key(
         "https://example.com/page\nscope=public",
         new_headers,
+        Some(&VaryRule::default()),
         None,
         false,
     );
@@ -199,6 +202,7 @@ fn update_entry_headers_replaces_not_appends_field_values() {
     let result = store.update_entry_headers_by_key(
         "https://example.com/page\nscope=public",
         new_headers,
+        Some(&VaryRule::default()),
         None,
         false,
     );
@@ -806,12 +810,12 @@ fn revalidation_recomputes_the_authorized_permission() {
         CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=60"),
     );
-    store.update_entry_headers_by_key(key, not_modified, None, false);
+    store.update_entry_headers_by_key(key, not_modified, Some(&VaryRule::default()), None, false);
     assert!(serves(&store, base_key, &authorized_request(), None));
 
     // One that drops it again takes it away.
     let mut not_modified = HeaderMap::new();
     not_modified.insert(CACHE_CONTROL, HeaderValue::from_static("max-age=60"));
-    store.update_entry_headers_by_key(key, not_modified, None, false);
+    store.update_entry_headers_by_key(key, not_modified, Some(&VaryRule::default()), None, false);
     assert!(!serves(&store, base_key, &authorized_request(), None));
 }

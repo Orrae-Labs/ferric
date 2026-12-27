@@ -30,6 +30,23 @@ pub struct VaryRule {
     pub no_vary: bool,
 }
 
+impl VaryRule {
+    /// Whether a key built with this rule separates every request that `other`
+    /// separates.
+    pub(super) fn covers(&self, other: &Self) -> bool {
+        other
+            .header_names
+            .iter()
+            .all(|name| self.header_names.contains(name))
+            && other
+                .cookie_names
+                .iter()
+                .all(|name| self.cookie_names.contains(name))
+            && (other.value.is_none() || other.value == self.value)
+            && (other.no_vary || !self.no_vary)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct StoredVariant {
     pub scope: CacheScope,

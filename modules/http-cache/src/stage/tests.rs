@@ -1660,3 +1660,45 @@ fn a_failed_error_handler_does_not_get_the_stale_page() {
         assert_eq!((status.as_u16(), body.as_str()), (200, "page"));
     });
 }
+
+#[test]
+fn a_304_that_varies_on_more_drops_the_entry() {
+    for (stored_vary, updated_vary, stays) in [
+        (None, Some("X-User"), false),
+        (Some("Accept"), Some("Accept, X-User"), false),
+        (None, Some("*"), false),
+        (Some("X-User, Accept"), Some("x-user"), true),
+        (Some("X-User"), None, true),
+    ] {
+        block_on(async move {
+            let headers = |vary: Option<&'static str>| {
+                let mut headers = vec![("cache-control", "public, max-age=600")];
+                headers.extend(vary.map(|names| ("vary", names)));
+                headers
+            };
+            let stage = test_stage();
+            let ok = http::StatusCode::OK;
+            let user = |name| [("x-user", name)];
+            let mut ctx = cached_context("/page", &user("alice"));
+            let upstream = upstream_response(ok, &headers(stored_vary), "alice");
+            exchange(&stage, &mut ctx, upstream).await;
+
+            let revalidation = [("x-user", "alice"), ("cache-control", "no-cache")];
+            let mut ctx = cached_context("/page", &revalidation);
+            let not_modified = http::StatusCode::NOT_MODIFIED;
+            let upstream = upstream_response(not_modified, &headers(updated_vary), "");
+            let answer = exchange(&stage, &mut ctx, upstream).await;
+            assert_eq!(answer, (true, ok, "alice".to_string()));
+
+            let mut ctx = cached_context("/page", &user("bob"));
+            let upstream = upstream_response(ok, &headers(updated_vary), "bob");
+            let answer = exchange(&stage, &mut ctx, upstream).await;
+            assert_eq!(answer, (true, ok, "bob".to_string()), "{updated_vary:?}");
+
+            let mut ctx = cached_context("/page", &user("alice"));
+            let upstream = upstream_response(ok, &headers(updated_vary), "fresh");
+            let (asked_upstream, _, _) = exchange(&stage, &mut ctx, upstream).await;
+            assert_eq!(asked_upstream, !stays, "{updated_vary:?}");
+        });
+    }
+}
