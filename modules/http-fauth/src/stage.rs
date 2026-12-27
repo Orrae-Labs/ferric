@@ -43,18 +43,45 @@ impl ForwardedAuthenticationStage {
         }
     }
 
-    fn append_x_forwarded_for(headers: &mut http::HeaderMap, client_ip_str: &str) {
-        if let Some(existing) = headers.get("x-forwarded-for")
-            && let Ok(existing_str) = existing.to_str()
-        {
-            let new_value = format!("{existing_str}, {client_ip_str}");
-            if let Ok(hv) = http::HeaderValue::from_str(&new_value) {
-                headers.insert("x-forwarded-for", hv);
-                return;
-            }
+    /// Appends `element` to the comma-separated list in the header `name`, which
+    /// can span several lines.
+    fn append_list_element(headers: &mut http::HeaderMap, name: &'static str, element: &str) {
+        let mut list = Vec::new();
+        for line in headers.get_all(name) {
+            list.extend_from_slice(line.as_bytes());
+            list.extend_from_slice(b", ");
         }
-        if let Ok(hv) = http::HeaderValue::from_str(client_ip_str) {
-            headers.insert("x-forwarded-for", hv);
+        list.extend_from_slice(element.as_bytes());
+        if let Ok(value) = http::HeaderValue::from_bytes(&list) {
+            headers.insert(name, value);
+        }
+    }
+
+    fn append_x_forwarded_for(headers: &mut http::HeaderMap, client_ip_str: &str) {
+        Self::append_list_element(headers, "x-forwarded-for", client_ip_str);
+    }
+
+    /// Copies the client's headers that describe the request, not its body, with every line of
+    /// a repeated header, so that the backend decides on the same values as the upstream sees.
+    fn copy_client_headers(client_headers: &http::HeaderMap, headers: &mut http::HeaderMap) {
+        for (name, value) in client_headers {
+            // The auth request has no body.
+            if name.as_str().starts_with("content-") {
+                continue;
+            }
+            headers.append(name.clone(), value.clone());
+        }
+
+        // HTTP/2 can split `Cookie`, but HTTP/1 allows only one line (RFC 9113 section 8.2.3).
+        let cookies: Vec<&[u8]> = headers
+            .get_all(http::header::COOKIE)
+            .iter()
+            .map(http::HeaderValue::as_bytes)
+            .collect();
+        if cookies.len() > 1
+            && let Ok(joined) = http::HeaderValue::from_bytes(&cookies.join(&b"; "[..]))
+        {
+            headers.insert(http::header::COOKIE, joined);
         }
     }
 
@@ -77,18 +104,7 @@ impl ForwardedAuthenticationStage {
         local_ip: IpAddr,
     ) {
         let element = Self::build_forwarded_element(client_ip, proto, local_ip);
-        if let Some(existing) = headers.get("forwarded")
-            && let Ok(existing_str) = existing.to_str()
-        {
-            let new_value = format!("{existing_str}, {element}");
-            if let Ok(hv) = http::HeaderValue::from_str(&new_value) {
-                headers.insert("forwarded", hv);
-                return;
-            }
-        }
-        if let Ok(hv) = http::HeaderValue::from_str(&element) {
-            headers.insert("forwarded", hv);
-        }
+        Self::append_list_element(headers, "forwarded", &element);
     }
 
     fn build_forwarded_element(client_ip: IpAddr, proto: &str, local_ip: IpAddr) -> String {
@@ -123,14 +139,7 @@ impl ForwardedAuthenticationStage {
         let Some(headers) = auth_request.headers_mut() else {
             return Err("Failed to get headers for auth request".into());
         };
-        for (name, value) in original_request.headers() {
-            // Drop Content-* headers, because the auth request body would be empty,
-            // and the headers would intefere with that...
-            if name.as_str().starts_with("content-") {
-                continue;
-            }
-            headers.insert(name.clone(), value.clone());
-        }
+        Self::copy_client_headers(original_request.headers(), headers);
 
         // Apply request_header transformations (add/replace/remove) before
         // Ferron injects its own forwarding headers, so a user-configured
@@ -612,5 +621,38 @@ mod tests {
         }
         let headers = ctx.req.as_ref().unwrap().headers();
         assert_eq!(values(headers, "remote-user"), ["alice"]);
+    }
+
+    fn auth_request_headers(ctx: &HttpContext, config: &ForwardedAuthConfig) -> http::HeaderMap {
+        ForwardedAuthenticationStage::build_auth_request(ctx, config)
+            .unwrap()
+            .headers()
+            .clone()
+    }
+
+    #[test]
+    fn repeated_headers_reach_the_auth_backend() {
+        let ctx = context(&[
+            ("x-role", "admin"),
+            ("x-role", "user"),
+            ("cookie", "a=1"),
+            ("cookie", "session=x"),
+        ]);
+        let headers = auth_request_headers(&ctx, &auth_config(&[]));
+        assert_eq!(values(&headers, "x-role"), ["admin", "user"]);
+        assert_eq!(values(&headers, "cookie"), ["a=1; session=x"]);
+    }
+
+    #[test]
+    fn a_trusted_chain_keeps_every_forwarded_line() {
+        let mut headers = http::HeaderMap::new();
+        for value in ["192.0.2.1", "192.0.2.2"] {
+            headers.append("x-forwarded-for", http::HeaderValue::from_static(value));
+        }
+        ForwardedAuthenticationStage::append_x_forwarded_for(&mut headers, "192.0.2.3");
+        assert_eq!(
+            values(&headers, "x-forwarded-for"),
+            ["192.0.2.1, 192.0.2.2, 192.0.2.3"]
+        );
     }
 }
