@@ -17,7 +17,7 @@ use smallvec::ToSmallVec;
 /// underlying socket. The metadata (source address, ECN, destination IP) must
 /// travel with the bytes, otherwise a datagram routed to a different endpoint
 /// would lose the information quinn needs to answer it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct QuinnMTDatagram {
     data: smallvec::SmallVec<[u8; 1536]>,
     meta: quinn::udp::RecvMeta,
