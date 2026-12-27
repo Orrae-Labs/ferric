@@ -97,6 +97,8 @@ example.com {
 
 Here, `192.168.1.50` is allowed. `192.168.1.100` and `10.0.0.1` are denied.
 
+Clients of a `unix` listener have no IP address, also when a proxy sends `X-Forwarded-For`. An `allow` list denies all of them, and a `block` list denies none. Check IP addresses in the proxy in front of the socket instead.
+
 ## 103 Early Hints
 
 `early_hints` sends a 103 Early Hints response before the final response is ready. The 103 response includes `Link` headers that tell the browser to preload resources such as stylesheets, scripts, and fonts. Default: none.

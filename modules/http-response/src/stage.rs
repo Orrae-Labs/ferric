@@ -98,10 +98,8 @@ impl HttpResponseStage {
     }
 
     fn evaluate_ip_access(ctx: &mut HttpContext) -> ControlFlow<()> {
-        let Some(remote) = ctx.remote_address else {
-            return ControlFlow::Continue(());
-        };
-        if IpAccessConfig::from_config(&ctx.configuration).is_blocked(remote.ip()) {
+        let client_ip = ctx.remote_address.map(|address| address.ip());
+        if IpAccessConfig::from_config(&ctx.configuration).is_blocked(client_ip) {
             ctx.res = Some(HttpResponse::BuiltinError(403, None));
             ctx.events.emit(Event::Metric(MetricEvent {
                 name: "ferron.response.ip_blocked",
@@ -635,6 +633,33 @@ mod tests {
             StageOutcome::Continue
         );
         assert!(allowed_ctx.res.is_none());
+    }
+
+    // Requirement: an allow list lets in only the addresses on it, so not a client without one.
+    #[tokio::test]
+    async fn a_client_without_an_address_is_denied_by_an_allow_list() {
+        let stage = HttpResponseStage::new(Arc::new(ResponseEngine::new()));
+        for (directive, outcome) in [
+            ("allow", StageOutcome::Stop),
+            ("block", StageOutcome::Continue),
+        ] {
+            let mut ctx = make_test_context_with_request("/");
+            ctx.remote_address = None;
+            ctx.configuration = make_config_with_layer(
+                std::iter::once((
+                    directive.to_string(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args: vec![make_value_string("0.0.0.0/0")],
+                        children: None,
+                        span: None,
+                    }],
+                ))
+                .collect(),
+            );
+            assert_eq!(stage.run(&mut ctx).await.unwrap(), outcome, "{directive}");
+            let denied = matches!(ctx.res, Some(HttpResponse::BuiltinError(403, None)));
+            assert_eq!(denied, outcome == StageOutcome::Stop, "{directive}");
+        }
     }
 
     #[tokio::test]

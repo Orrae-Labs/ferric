@@ -76,8 +76,12 @@ impl IpAccessConfig {
         }
     }
 
-    pub(crate) fn is_blocked(&self, ip: IpAddr) -> bool {
-        let ip = ip.to_canonical();
+    /// Whether to deny a client. A client on a Unix socket has no address, so an allow list
+    /// denies it and a block list does not.
+    pub(crate) fn is_blocked(&self, ip: Option<IpAddr>) -> bool {
+        let Some(ip) = ip.map(|ip| ip.to_canonical()) else {
+            return !self.allow_list.is_empty();
+        };
 
         if !self.allow_list.is_empty() && !self.allow_list.iter().any(|cidr| cidr.contains(&ip)) {
             return true;
