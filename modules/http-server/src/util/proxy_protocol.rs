@@ -18,19 +18,12 @@ use ppp::HeaderResult;
 use ppp::v2::{IPv4, IPv6, Unix};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-/// The length of a v1 header in bytes.
 const V1_PREFIX_LEN: usize = 5;
-/// The maximum length of a v1 header in bytes.
 const V1_MAX_LENGTH: usize = 107;
-/// The terminator bytes of a v1 header.
 const V1_TERMINATOR: &[u8] = b"\r\n";
-/// The prefix length of a v2 header in bytes.
 const V2_PREFIX_LEN: usize = 12;
-/// The minimum length of a v2 header in bytes.
 const V2_MINIMUM_LEN: usize = 16;
-/// The index of the start of the big-endian u16 length in the v2 header.
 const V2_LENGTH_INDEX: usize = 14;
-/// The length of the read buffer used to read the PROXY protocol header.
 const READ_BUFFER_LEN: usize = 512;
 
 /// The endpoints of the proxied connection, as the PROXY header states them.
@@ -137,10 +130,8 @@ pub(crate) async fn read_proxy_header<I>(
 where
     I: AsyncRead + Unpin,
 {
-    // Mutable buffer for storing stream data
     let mut buffer = [0; READ_BUFFER_LEN];
 
-    // Read prefix to check for v1, v2, or kill
     stream.read_exact(&mut buffer[..V1_PREFIX_LEN]).await?;
 
     if &buffer[..V1_PREFIX_LEN] == ppp::v1::PROTOCOL_PREFIX.as_bytes() {
@@ -201,7 +192,6 @@ where
     let Some(remaining) = buffer.get_mut(V2_MINIMUM_LEN..full_length) else {
         return Err(ProxyHeaderError::V2TooLong);
     };
-    // Read the remaining header length
     stream.read_exact(remaining).await?;
 
     Ok(())
@@ -214,7 +204,7 @@ async fn read_v1_header<I>(
 where
     I: AsyncRead + Unpin,
 {
-    // Read one byte at a time until terminator found
+    // One byte at a time, so that nothing past the terminator is consumed.
     let mut previous = buffer[V1_PREFIX_LEN - 1];
     for slot in buffer.iter_mut().take(V1_MAX_LENGTH).skip(V1_PREFIX_LEN) {
         let byte = stream.read_u8().await?;

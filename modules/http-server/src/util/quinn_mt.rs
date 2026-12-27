@@ -405,7 +405,6 @@ fn extract_short_conn_id(packet: &[u8], cid_len: usize) -> Option<&[u8]> {
 /// This queue also supports wakers so that it can be used in poll functions of Futures.
 #[derive(Debug)]
 struct QuinnMTDatagramQueue {
-    // Here, Mutex is fine, since QuinnMTRuntime is supposed to be per-thread
     inner: Mutex<VecDeque<QuinnMTDatagram>>,
     wakers: Mutex<smallvec::SmallVec<[Waker; 8]>>,
 }

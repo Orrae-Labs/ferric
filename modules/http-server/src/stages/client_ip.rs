@@ -64,7 +64,6 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
             return Ok(StageOutcome::Continue);
         };
 
-        // Preserve the original remote port; only replace the IP.
         let original_ip = remote.ip();
         let original_port = remote.port();
         ctx.remote_address = Some(SocketAddr::new(ip, original_port));

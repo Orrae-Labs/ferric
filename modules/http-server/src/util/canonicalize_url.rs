@@ -3,7 +3,6 @@ use std::fmt;
 
 use smallvec::SmallVec;
 
-/// Authoritative semantic path for routing, ACLs, cache keys, and scope checks.
 #[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -17,10 +16,11 @@ pub struct CanonicalizedPath<'a> {
     ///
     /// For `"*"` input: exactly `"*"`
     /// For `"/"` paths:
-    /// - Unreserved characters decoded
-    /// - Reserved characters preserved as encoded
-    /// - Dot-segments resolved
-    /// - Root escape rejected
+    /// - Unreserved characters, `%2F` and `%5C` decoded; a `%2F` or `%5C`
+    ///   right after a separator is dropped
+    /// - Every other escape kept, with its hex digits uppercased
+    /// - Dot-segments and duplicate slashes between literal `/`s resolved
+    /// - Root escape by those dot-segments rejected
     /// - Trailing slash preserved
     pub routing: Cow<'a, str>,
 
@@ -28,9 +28,8 @@ pub struct CanonicalizedPath<'a> {
     ///
     /// For `"*"` input: exactly `"*"`
     /// For `"/"` paths:
-    /// - Derived from the same canonical segment structure as `routing`
-    /// - Reserved characters remain encoded
-    /// - Hex digits uppercased for determinism
+    /// - Every escape kept, with its hex digits uppercased for determinism
+    /// - Dot-segments written without escapes, and duplicate slashes, resolved
     /// - Trailing slash preserved
     ///
     /// Do not parse this value for security decisions.
@@ -208,7 +207,7 @@ pub fn canonicalize_path(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canoni
 
     // First scan: reject control bytes and detect whether the resolving
     // paths are needed at all. Static file traffic is dominated by clean
-    // ASCII paths, so this one pass decides between a memcpy fast path
+    // ASCII paths, so this one pass decides between a borrowing fast path
     // and the resolving/decoding paths below. Control rejection comes
     // first so it beats any percent-encoding error later in the path.
     // `needs_resolve` is a conservative proxy: `//` means empty segments,
@@ -235,7 +234,6 @@ pub fn canonicalize_path(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canoni
     }
 
     // Fast path: no encoding, no dot-segments, no duplicate slashes.
-    // Both outputs equal the input, so just copy it.
     if !needs_resolve {
         return Ok(CanonicalizedPath {
             routing: Cow::Borrowed(raw_path),
@@ -282,11 +280,9 @@ fn resolve_unencoded(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canonicali
     })
 }
 
-/// Validates every `%` escape in the whole path. Runs over the whole path
-/// first (rather than per segment) without changing behavior: `/` is never
-/// a hex digit, so triplets and `%25xx` patterns cannot span segments.
-/// Validating up front preserves the original error precedence
-/// (malformed/double encoding beats `RootEscape`).
+/// Validates every `%` escape in the whole path before any segment is
+/// resolved, so a bad escape is reported ahead of a `RootEscape` earlier in
+/// the path.
 ///
 /// # Errors
 ///
@@ -301,11 +297,8 @@ fn validate_escapes(bytes: &[u8]) -> Result<(), CanonicalizationError> {
 }
 
 /// Slow path: percent-encoding present and already validated by
-/// [`validate_escapes`]. Decoding and dot-segment resolution happen in a
-/// single pass over each segment, decoding directly into the two output
-/// buffers (no per-segment `String` allocations, no separate decode/resolve
-/// passes, no double dot resolution). The checks in the decode loop
-/// re-verify defensively.
+/// [`validate_escapes`].
+///
 /// The routing and forwarding views resolve independently: an encoded
 /// dot such as `%2E` is a dot-segment for routing but opaque data for
 /// forwarding.
@@ -371,6 +364,10 @@ fn decode_and_resolve(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canonical
 ///
 /// The errors of [`decode_escape`], and [`CanonicalizationError::RootEscape`]
 /// if the decoded segment is `..` at the root.
+//
+// FIXME: a decoded `%2F` or `%5C` starts no segment of its own, so the dot
+// rules miss what follows it: `/a%2F..%2F..%2Fetc` routes as `/a/../../etc`,
+// and `/x/%2F/y` routes as `/x//y`.
 fn decode_segment(
     segment_bytes: &[u8],
     routing: &mut SmallVec<[u8; 128]>,
@@ -587,7 +584,7 @@ mod tests {
 
     #[test]
     fn test_utf8_encoded() {
-        // wzi%C4%85%C5%9B%C4%87 -> wziąść
+        // Bytes outside ASCII are not unreserved, so their escapes stay.
         let result = canonicalize_path("/wzi%C4%85%C5%9B%C4%87").unwrap();
         assert_eq!(result.routing, "/wzi%C4%85%C5%9B%C4%87");
         assert_eq!(result.forwarding, "/wzi%C4%85%C5%9B%C4%87");

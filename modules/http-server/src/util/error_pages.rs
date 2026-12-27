@@ -1,7 +1,6 @@
 use ferron_http::format_page;
 use ferron_http::util::anti_xss::anti_xss;
 
-/// Generates a default error page
 #[must_use]
 #[expect(
     clippy::redundant_pub_crate,

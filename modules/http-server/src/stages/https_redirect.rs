@@ -32,13 +32,10 @@ impl Default for HttpsRedirectStage {
     }
 }
 
-/// Build a full HTTPS URL from the current request context.
 fn build_https_url(ctx: &HttpContext) -> Option<String> {
     let req = ctx.req.as_ref()?;
     let https_port = ctx.https_port?;
 
-    // Determine the host: use the original Host header, then the ctx hostname,
-    // then fall back to the local address.
     let host_req = req
         .headers()
         .get(http::header::HOST)
@@ -112,7 +109,6 @@ impl Stage<HttpContext> for HttpsRedirectStage {
             return Ok(StageOutcome::Continue);
         }
 
-        // Check per-host configuration: `https_redirect false` disables the redirect
         let redirect_enabled = ctx
             .configuration
             .get_value("https_redirect", false)
