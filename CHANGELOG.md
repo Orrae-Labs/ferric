@@ -93,6 +93,7 @@
 - **A `304` can end the storage of an entry**: when the origin answered a revalidation with `304` and now said `private`, `no-store` or `no-cache`, the cache updated the lifetime but kept serving the public entry to every client. The caching rules are now applied to the updated headers, and an entry they no longer allow is dropped. With `litespeed_override_cache_control`, an `X-LiteSpeed-Cache-Control` header on the `304` now counts, where it was ignored before.
 - **`Cache-Control: only-if-cached` no longer delays other requests**: when such a request found an expired entry, it got its `504` but stayed registered as the request that refreshes the entry. Later requests for the page waited for it, up to `coalesce_timeout` each, or kept getting the stale entry for its whole `stale-while-revalidate` window. The registration now ends with the request.
 - **Revalidation asks only about the cached copy**: when the stored entry had no `ETag` or no `Last-Modified`, the client's own `If-None-Match` or `If-Modified-Since` went to the origin with the revalidation. A `304` about the client's copy then renewed the entry, which could be outdated. Ferron now sends only the validators of the stored entry.
+- **An empty purge `shared_secret` is a configuration error**: with `shared_secret ""` in `purge_propagation`, any client could purge the cache by sending `X-Purge-Source: propagation` and an empty `X-Purge-Secret`. An empty or blank secret now fails configuration validation, and no purge request can match one.
 
 #### HTTP server core
 

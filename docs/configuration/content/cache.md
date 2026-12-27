@@ -135,6 +135,8 @@ example.com {
 }
 ```
 
+`shared_secret` must not be empty. An empty or blank value is a configuration error.
+
 Ferron only sends the outbound webhook and handles inbound `PURGE` broadcasts. The control plane does the broadcasting. See [Cache purge propagation](#cache-purge-propagation) for the protocol and loop prevention.
 
 > [!tip]

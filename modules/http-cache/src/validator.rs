@@ -393,6 +393,22 @@ fn validate_purge_propagation_block(
 
     ferron_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
 
+    if let Some(entries) = block.directives.get("shared_secret") {
+        for entry in entries {
+            if entry
+                .args
+                .first()
+                .and_then(|value| value.as_str())
+                .is_some_and(|secret| secret.trim().is_empty())
+            {
+                return Err(ConfigurationValidationError::from(
+                    "Invalid `shared_secret` - the secret must not be empty",
+                )
+                .with_span(entry_span(entry)));
+            }
+        }
+    }
+
     if let Some(entries) = block.directives.get("control_plane_url") {
         for entry in entries {
             if let Some(url) = entry.args.first().and_then(|v| v.as_str())

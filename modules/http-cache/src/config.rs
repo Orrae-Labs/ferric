@@ -380,6 +380,9 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
         .and_then(|entries| entries.first())
         .and_then(|entry| entry.args.first())
         .and_then(|value| value.as_str())
+        // Validation rejects a blank secret. It must not count as one here
+        // either, since every client can send an empty header.
+        .filter(|secret| !secret.trim().is_empty())
         .map(std::string::ToString::to_string);
 
     let node_id = block
@@ -708,5 +711,50 @@ mod tests {
                 include_private: false,
             })
         );
+    }
+
+    fn propagation_layer(shared_secret: &str) -> ServerConfigurationBlock {
+        let layer = cache_layer(&[("shared_secret", shared_secret)]);
+        let mut propagation = layer.directives["cache"][0].clone();
+        propagation.args.clear();
+        let block = |name: &str, entry| ServerConfigurationBlock {
+            directives: Arc::new(FxHashMap::from_iter([(name.to_owned(), vec![entry])])),
+            matchers: FxHashMap::default(),
+            span: None,
+        };
+        let cache = ServerConfigurationDirectiveEntry {
+            args: Vec::new(),
+            children: Some(block("purge_propagation", propagation)),
+            span: None,
+        };
+        block("cache", cache)
+    }
+
+    #[test]
+    fn an_empty_purge_secret_is_rejected_and_never_used() {
+        use ferron_core::config::validator::{
+            ConfigurationValidator, ConfigurationValidatorContext,
+        };
+
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        for (secret, usable) in [("", false), (" \t", false), ("hunter2", true)] {
+            let layer = propagation_layer(secret);
+            let result = crate::HttpCacheConfigurationValidator.validate_block(&layer, &mut ctx);
+            assert_eq!(result.is_ok(), usable, "{secret:?}: {result:?}");
+            if let Err(error) = result {
+                assert!(error.to_string().contains("shared_secret"), "{error}");
+            }
+
+            let mut configuration = LayeredConfiguration::new();
+            configuration.add_layer(Arc::new(layer));
+            let parsed = parse_purge_propagation(&configuration).shared_secret;
+            assert_eq!(parsed.is_some(), usable, "{secret:?}");
+        }
     }
 }

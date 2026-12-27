@@ -98,9 +98,9 @@ pub(super) fn resolve_zone_id(
 /// Whether a `X-Purge-Source: propagation` purge proves knowledge of the
 /// configured shared secret.
 ///
-/// The secret is required: when none is configured, a propagation claim is
-/// indistinguishable from a replay and is rejected. Comparison is
-/// constant-time.
+/// The secret is required: when none is configured, or an empty one, a
+/// propagation claim is indistinguishable from a replay and is rejected.
+/// Comparison is constant-time.
 #[inline]
 pub(super) fn propagation_secret_verified(
     request_headers: &HeaderMap,
@@ -108,7 +108,7 @@ pub(super) fn propagation_secret_verified(
 ) -> bool {
     use subtle::ConstantTimeEq;
 
-    let Some(configured) = shared_secret else {
+    let Some(configured) = shared_secret.filter(|secret| !secret.is_empty()) else {
         return false;
     };
     let Some(received) = request_headers

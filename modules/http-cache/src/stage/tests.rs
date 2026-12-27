@@ -768,6 +768,13 @@ fn propagation_secret_must_match_configured_secret() {
 
     // A propagation claim with no configured secret is never accepted.
     assert!(!propagation_secret_verified(&headers, None));
+
+    // Nor is one that matches an empty secret.
+    headers.insert(
+        super::purge::PURGE_SECRET_HEADER,
+        HeaderValue::from_static(""),
+    );
+    assert!(!propagation_secret_verified(&headers, Some("")));
 }
 
 #[test]
