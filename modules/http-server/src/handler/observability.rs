@@ -1,10 +1,12 @@
 use std::borrow::Cow;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferron_core::pipeline::{PipelineError, Stage, StageHooks, StageOutcome};
 use ferron_http::access_log::CustomAccessLogField;
 use ferron_http::span::HttpContextSpanExt;
+use ferron_http::variables::canonicalize_ip;
 use ferron_http::{HttpRequest, trace_context};
 use ferron_observability::{
     AccessEvent, AccessVisitor, CompositeEventSink, Event, EventTraceContext, LogAttributeValue,
@@ -46,8 +48,8 @@ fn is_sensitive_header(name: &str) -> bool {
 /// Per-stage hooks that emit trace spans around each pipeline stage.
 pub(super) struct PerStageSpanHooks<'a> {
     events: &'a CompositeEventSink,
-    has_traces: bool,
-    parent_span_key: &'a str,
+    /// The span the stage spans belong to. `None` turns the hooks off.
+    parent_span_key: Option<&'a str>,
     stage_group: &'a str,
     keys: FxHashSet<(String, String)>,
     control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
@@ -57,14 +59,12 @@ impl<'a> PerStageSpanHooks<'a> {
     #[inline]
     pub(super) fn new(
         events: &'a CompositeEventSink,
-        has_traces: bool,
-        parent_span_key: &'a str,
+        parent_span_key: Option<&'a str>,
         stage_group: &'a str,
         control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
     ) -> Self {
         Self {
             events,
-            has_traces,
             parent_span_key,
             stage_group,
             keys: FxHashSet::default(),
@@ -73,17 +73,17 @@ impl<'a> PerStageSpanHooks<'a> {
     }
 
     #[inline]
-    fn stage_key(&self, stage_name: &str, inverse: bool) -> String {
+    fn stage_key(&self, parent_span_key: &str, stage_name: &str, inverse: bool) -> String {
         let suffix = if inverse { ":inverse" } else { "" };
         format!(
-            "{}:{}:{}{}",
-            self.parent_span_key, self.stage_group, stage_name, suffix
+            "{parent_span_key}:{}:{stage_name}{suffix}",
+            self.stage_group
         )
     }
 
     #[inline]
     fn flush(&mut self) {
-        if !self.has_traces {
+        if self.parent_span_key.is_none() {
             return;
         }
         for (event_key, event_name) in self.keys.drain() {
@@ -107,7 +107,7 @@ impl<'a> PerStageSpanHooks<'a> {
     /// selection) staged before the timeout fired instead of ending empty.
     #[inline]
     pub(super) fn flush_with_context<C: HttpContextSpanExt>(&mut self, ctx: &mut C) {
-        if !self.has_traces {
+        if self.parent_span_key.is_none() {
             return;
         }
         let attributes = ctx.remove_span_attributes();
@@ -136,18 +136,18 @@ where
 {
     #[inline]
     async fn before_stage(&mut self, stage: &dyn Stage<C>) {
-        if !self.has_traces {
+        let Some(parent_span_key) = self.parent_span_key else {
             return;
-        }
+        };
         let stage_name = stage.name();
         let stage_name_otel = format!("ferron.stage.{stage_name}");
-        let stage_key = self.stage_key(stage_name, false);
+        let stage_key = self.stage_key(parent_span_key, stage_name, false);
         self.keys
             .insert((stage_key.clone(), stage_name_otel.clone()));
         self.events.emit(Event::Trace(TraceEvent::StartSpan {
             key: Cow::Owned(stage_key),
             name: Cow::Owned(stage_name_otel),
-            parent: Some(Parent::ByKey(self.parent_span_key.to_string())),
+            parent: Some(Parent::ByKey(parent_span_key.to_string())),
             trace_context: None,
             builder_attributes: vec![],
             attributes: vec![(
@@ -166,12 +166,12 @@ where
         result: &Result<StageOutcome, PipelineError>,
         ctx: &mut C,
     ) {
-        if !self.has_traces {
+        let Some(parent_span_key) = self.parent_span_key else {
             return;
-        }
+        };
         let stage_name = stage.name();
         let stage_name_otel = format!("ferron.stage.{stage_name}");
-        let stage_key = self.stage_key(stage_name, false);
+        let stage_key = self.stage_key(parent_span_key, stage_name, false);
         self.keys
             .remove(&(stage_key.clone(), stage_name_otel.clone()));
         self.events.emit(Event::Trace(TraceEvent::EndSpan {
@@ -185,18 +185,18 @@ where
 
     #[inline]
     async fn before_stage_inverse(&mut self, stage: &dyn Stage<C>) {
-        if !self.has_traces {
+        let Some(parent_span_key) = self.parent_span_key else {
             return;
-        }
+        };
         let stage_name = stage.name();
         let stage_name_otel = format!("ferron.stage.{stage_name}.inverse");
-        let stage_key = self.stage_key(stage_name, true);
+        let stage_key = self.stage_key(parent_span_key, stage_name, true);
         self.keys
             .insert((stage_key.clone(), stage_name_otel.clone()));
         self.events.emit(Event::Trace(TraceEvent::StartSpan {
             key: Cow::Owned(stage_key),
             name: Cow::Owned(stage_name_otel),
-            parent: Some(Parent::ByKey(self.parent_span_key.to_string())),
+            parent: Some(Parent::ByKey(parent_span_key.to_string())),
             trace_context: None,
             builder_attributes: vec![],
             attributes: vec![(
@@ -215,12 +215,12 @@ where
         result: &Result<(), PipelineError>,
         ctx: &mut C,
     ) {
-        if !self.has_traces {
+        let Some(parent_span_key) = self.parent_span_key else {
             return;
-        }
+        };
         let stage_name = stage.name();
         let stage_name_otel = format!("ferron.stage.{stage_name}.inverse");
-        let stage_key = self.stage_key(stage_name, true);
+        let stage_key = self.stage_key(parent_span_key, stage_name, true);
         self.keys
             .remove(&(stage_key.clone(), stage_name_otel.clone()));
         self.events.emit(Event::Trace(TraceEvent::EndSpan {
@@ -233,6 +233,24 @@ where
     }
 }
 
+/// One end of a connection, as the access log and the request span report it.
+pub(super) struct Endpoint {
+    pub ip: String,
+    pub port: u16,
+    /// `ip`, with an IPv4-mapped IPv6 address written as IPv4.
+    pub ip_canonical: String,
+}
+
+impl From<SocketAddr> for Endpoint {
+    fn from(address: SocketAddr) -> Self {
+        Self {
+            ip: address.ip().to_string(),
+            port: address.port(),
+            ip_canonical: canonicalize_ip(address.ip()),
+        }
+    }
+}
+
 /// Access log event emitted at request completion.
 pub(super) struct HttpAccessLog {
     pub path: String,
@@ -240,12 +258,8 @@ pub(super) struct HttpAccessLog {
     pub method: String,
     pub version: Cow<'static, str>,
     pub scheme: Cow<'static, str>,
-    pub client_ip: Option<String>,
-    pub client_port: Option<u16>,
-    pub client_ip_canonical: Option<String>,
-    pub server_ip: Option<String>,
-    pub server_port: Option<u16>,
-    pub server_ip_canonical: Option<String>,
+    pub client: Option<Endpoint>,
+    pub server: Option<Endpoint>,
     pub auth_user: Option<String>,
     pub status: u16,
     pub content_length: Option<u64>,
@@ -286,23 +300,15 @@ impl AccessEvent for HttpAccessLog {
         visitor.field_string("method", &self.method);
         visitor.field_string("version", &self.version);
         visitor.field_string("scheme", &self.scheme);
-        if let Some(f) = &self.client_ip {
-            visitor.field_string("client_ip", f);
+        if let Some(client) = &self.client {
+            visitor.field_string("client_ip", &client.ip);
+            visitor.field_u64("client_port", u64::from(client.port));
+            visitor.field_string("client_ip_canonical", &client.ip_canonical);
         }
-        if let Some(f) = &self.client_port {
-            visitor.field_u64("client_port", u64::from(*f));
-        }
-        if let Some(f) = &self.client_ip_canonical {
-            visitor.field_string("client_ip_canonical", f);
-        }
-        if let Some(f) = &self.server_ip {
-            visitor.field_string("server_ip", f);
-        }
-        if let Some(f) = &self.server_port {
-            visitor.field_u64("server_port", u64::from(*f));
-        }
-        if let Some(f) = &self.server_ip_canonical {
-            visitor.field_string("server_ip_canonical", f);
+        if let Some(server) = &self.server {
+            visitor.field_string("server_ip", &server.ip);
+            visitor.field_u64("server_port", u64::from(server.port));
+            visitor.field_string("server_ip_canonical", &server.ip_canonical);
         }
         if let Some(user) = &self.auth_user {
             visitor.field_string("auth_user", user);
@@ -540,8 +546,8 @@ pub(super) fn build_metric_attributes(
 pub(super) fn get_error_log_attributes(
     error_type: &'static str,
     error_message: Option<String>,
-    local_address: Option<std::net::SocketAddr>,
-    remote_address: Option<std::net::SocketAddr>,
+    local_address: Option<SocketAddr>,
+    remote_address: Option<SocketAddr>,
     unix_socket_path: Option<std::path::PathBuf>,
 ) -> Vec<(&'static str, LogAttributeValue)> {
     let mut attrs = Vec::with_capacity(6);
@@ -768,7 +774,7 @@ mod tests {
 
         let recorder = std::sync::Arc::new(RecordingSink::default());
         let events = CompositeEventSink::new(vec![recorder.clone()]);
-        let mut hooks = PerStageSpanHooks::new(&events, true, "parent", "http", None);
+        let mut hooks = PerStageSpanHooks::new(&events, Some("parent"), "http", None);
 
         // Simulate a stage that started but was cancelled by a timeout: its
         // `after_stage` hook never runs.

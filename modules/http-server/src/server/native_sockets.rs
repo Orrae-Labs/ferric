@@ -10,6 +10,8 @@ use ferron_tls::TlsConnectionParams;
 use tokio_util::sync::CancellationToken;
 use zincio_http::{Http1, Http1Options, Http2, Http2Options, HttpProtocol};
 
+use crate::handler::{RejectedConnection, Rejection, bad_request_handler};
+
 use super::common::{
     HttpConnectionOptions, HttpServerConfig, RequestHandlerFuture, RequestHandlerState,
     build_request_handler, emit_error, resolve_host_control_plane_metadata,
@@ -123,11 +125,16 @@ fn build_bad_request_handler(
 ) -> impl Fn(bool) -> RequestHandlerFuture {
     move |is_timeout: bool| {
         let state = std::rc::Rc::clone(&state);
+        let rejection = if is_timeout {
+            Rejection::Timeout
+        } else {
+            Rejection::BadRequest
+        };
         Box::pin(async move {
             let request_observability = state.connection_observability.clone();
-            Ok(crate::handler::bad_request_handler(
-                is_timeout,
-                crate::handler::RejectedConnection {
+            Ok(bad_request_handler(
+                rejection,
+                RejectedConnection {
                     local_address: state.local_address,
                     remote_address: state.remote_address,
                     unix_socket_path: state.unix_socket_path.clone(),

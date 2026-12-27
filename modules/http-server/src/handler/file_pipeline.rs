@@ -464,7 +464,8 @@ async fn apply_resolved_file_to_context(
     );
 
     // Avoid cloning configuration/hostname for placeholder (saves 1 Arc inc + String clone per request)
-    let has_traces = parent_span_key.is_some() && ctx.events.has_trace_sinks();
+    let stage_parent_span_key = parent_span_key.filter(|_| ctx.events.has_trace_sinks());
+    let has_traces = stage_parent_span_key.is_some();
     let mut placeholder = HttpContext::default();
     placeholder.events = ctx.events.clone();
     let http_ctx = std::mem::replace(ctx, placeholder);
@@ -478,8 +479,7 @@ async fn apply_resolved_file_to_context(
 
     let mut stage_hooks = PerStageSpanHooks::new(
         &ctx.events,
-        has_traces,
-        parent_span_key.unwrap_or(""),
+        stage_parent_span_key,
         "file",
         control_plane_metadata,
     );

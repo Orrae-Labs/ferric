@@ -22,6 +22,40 @@ use super::request_utils::{
     execute_error_pipeline,
 };
 
+/// Why a request is rejected before request handling.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Rejection {
+    Timeout,
+    BadRequest,
+}
+
+impl Rejection {
+    const fn status_code(self) -> u16 {
+        match self {
+            Self::Timeout => 408,
+            Self::BadRequest => 400,
+        }
+    }
+
+    const fn error_type(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::BadRequest => "bad_request",
+        }
+    }
+
+    const fn description(self) -> &'static str {
+        match self {
+            Self::Timeout => "request timed out",
+            Self::BadRequest => "bad request",
+        }
+    }
+}
+
 /// The connection whose request is rejected before request handling.
 #[expect(
     clippy::redundant_pub_crate,
@@ -55,7 +89,7 @@ const REQUEST_COUNT_UNIT: &str = "{request}";
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn bad_request_handler(
-    is_timeout: bool,
+    rejection: Rejection,
     connection: RejectedConnection<'_>,
 ) -> Response<ResponseBody> {
     let RejectedConnection {
@@ -67,7 +101,7 @@ pub(crate) async fn bad_request_handler(
         control_plane_metadata,
         control_plane_span_links,
     } = connection;
-    let status_code = if is_timeout { 408 } else { 400 };
+    let status_code = rejection.status_code();
     ferron_core::admin::ADMIN_METRICS
         .requests_total
         .fetch_add(1, Ordering::Relaxed);
@@ -90,20 +124,11 @@ pub(crate) async fn bad_request_handler(
             }));
             emitted.then_some(request_span_key)
         });
-    let error_type = if is_timeout { "timeout" } else { "bad_request" };
     emit_error(
         &events,
-        format!(
-            "{} request error: {}",
-            status_code,
-            if is_timeout {
-                "request timed out"
-            } else {
-                "bad request"
-            }
-        ),
+        format!("{status_code} request error: {}", rejection.description()),
         get_error_log_attributes(
-            error_type,
+            rejection.error_type(),
             None,
             local_address,
             remote_address,

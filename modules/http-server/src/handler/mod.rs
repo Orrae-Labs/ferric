@@ -34,7 +34,7 @@ use crate::config::ThreeStageResolver;
 use crate::util::canonicalize_url::canonicalize_path;
 
 use self::observability::{
-    HttpAccessLog, TraceContextPolicy, build_metric_attributes, get_error_log_attributes,
+    Endpoint, HttpAccessLog, TraceContextPolicy, build_metric_attributes, get_error_log_attributes,
     http_version_access_string, next_span_key, resolve_request_trace_context, route_template,
     to_event_trace_context,
 };
@@ -62,7 +62,7 @@ type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use bad_request::{RejectedConnection, bad_request_handler};
+pub(crate) use bad_request::{RejectedConnection, Rejection, bad_request_handler};
 
 /// Host-level control plane metadata attached to request events.
 type ControlPlaneMetadata = Option<Arc<BTreeMap<String, String>>>;
@@ -77,9 +77,7 @@ struct RequestMetadata {
     path: String,
     path_and_query: String,
     version: &'static str,
-    server_ip: Option<String>,
-    server_port: Option<u16>,
-    server_ip_canonical: Option<String>,
+    server: Option<Endpoint>,
     initial_client_ip_canonical: Option<String>,
 }
 
@@ -97,9 +95,7 @@ impl RequestMetadata {
             path: request.uri().path().to_string(),
             path_and_query: path_and_query_string(request),
             version: http_version_access_string(request.version()),
-            server_ip: local_address.map(|a| a.ip().to_string()),
-            server_port: local_address.map(|a| a.port()),
-            server_ip_canonical: local_address.map(|a| canonicalize_ip(a.ip())),
+            server: local_address.map(Endpoint::from),
             initial_client_ip_canonical: remote_address.map(|a| canonicalize_ip(a.ip())),
         }
     }
@@ -124,20 +120,14 @@ impl RequestMetadata {
                 TraceAttributeValue::StaticStr(self.scheme),
             ),
         ];
-        if let Some(server_ip) = self
-            .server_ip_canonical
-            .clone()
-            .or_else(|| self.server_ip.clone())
-        {
+        if let Some(server) = &self.server {
             builder_attributes.push((
                 Cow::Borrowed("server.address"),
-                TraceAttributeValue::String(server_ip),
+                TraceAttributeValue::String(server.ip_canonical.clone()),
             ));
-        }
-        if let Some(server_port) = self.server_port {
             builder_attributes.push((
                 Cow::Borrowed("server.port"),
-                TraceAttributeValue::I64(i64::from(server_port)),
+                TraceAttributeValue::I64(i64::from(server.port)),
             ));
         }
         if let Some(initial_client_ip_canonical) = &self.initial_client_ip_canonical {
@@ -592,12 +582,8 @@ fn emit_request_completion(
         method: metadata.method.as_str().to_string(),
         version: Cow::Borrowed(metadata.version),
         scheme: Cow::Borrowed(metadata.scheme),
-        client_ip: effective_remote.map(|er| er.ip().to_string()),
-        client_port: effective_remote.map(|er| er.port()),
-        client_ip_canonical: effective_remote.map(|er| canonicalize_ip(er.ip())),
-        server_ip: metadata.server_ip,
-        server_port: metadata.server_port,
-        server_ip_canonical: metadata.server_ip_canonical,
+        client: effective_remote.map(Endpoint::from),
+        server: metadata.server,
         auth_user: report.auth_user,
         status: status_code,
         content_length,

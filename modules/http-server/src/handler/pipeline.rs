@@ -136,8 +136,7 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
 
     let mut stage_hooks = PerStageSpanHooks::new(
         events,
-        has_traces && pipeline_span_key.is_some(),
-        pipeline_span_key.as_deref().unwrap_or(""),
+        pipeline_span_key.as_deref().filter(|_| has_traces),
         "http",
         control_plane_metadata.clone(),
     );
