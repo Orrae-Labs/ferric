@@ -7,19 +7,16 @@
 use std::cell::{Cell, OnceCell};
 use std::net::IpAddr;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock};
 use std::thread::ThreadId;
-use std::time::Duration;
 
-use crossbeam_queue::SegQueue;
 use rustc_hash::FxHashMap;
-use tokio_util::sync::CancellationToken;
 
 mod pool;
 mod stats;
 
-use self::pool::SingleThreadPool;
+use self::pool::{Evicted, PoolItem, SingleThreadPool};
 use crate::send_request::SendRequestWrapper;
 use crate::types::upstream::ResolvedUpstream;
 
@@ -45,6 +42,12 @@ pub(crate) struct PoolKey {
     pub generation: u64,
 }
 
+/// The pool of one thread.
+type Pool = SingleThreadPool<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>;
+
+/// What the pool of a thread hands out.
+type Item = PoolItem<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>;
+
 /// Thread-local pool storage.
 ///
 /// Since we use a thread-per-core runtime, each thread gets its own pool.
@@ -52,10 +55,10 @@ pub(crate) struct PoolKey {
 /// capacity marker use their own interior mutability.
 struct ThreadLocalPools {
     /// TCP connection pool.
-    tcp_pool: Rc<SingleThreadPool<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>>,
+    tcp_pool: Rc<Pool>,
     /// Unix socket pool (unbounded, separate from TCP pools).
     #[cfg(unix)]
-    unix_pool: Rc<SingleThreadPool<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>>,
+    unix_pool: Rc<Pool>,
     /// Last per-thread TCP capacity that was synced into this TLS pool.
     last_global_limit: Cell<usize>,
     /// The configuration load that the idle connections belong to.
@@ -85,7 +88,7 @@ impl ThreadLocalPools {
     /// Applies a changed per-thread TCP capacity, if it changed since the last call.
     fn sync_capacity(&self, per_thread: usize) {
         if self.last_global_limit.get() != per_thread {
-            self.tcp_pool.update_capacity(per_thread);
+            record_evictions(self.thread_id, self.tcp_pool.update_capacity(per_thread));
             self.last_global_limit.set(per_thread);
         }
     }
@@ -96,21 +99,15 @@ impl ThreadLocalPools {
         if self.last_generation.replace(generation) == generation {
             return;
         }
-        let idle = self.tcp_pool.take_idle();
+        record_evictions(self.thread_id, self.tcp_pool.take_idle());
         #[cfg(unix)]
-        let idle = idle.into_iter().chain(self.unix_pool.take_idle());
-        for (key, connections) in idle {
-            POOL_STATS.record_idle_eviction(self.thread_id, &key.upstream, connections.len());
-        }
+        record_evictions(self.thread_id, self.unix_pool.take_idle());
     }
 
     /// The pool for an upstream: the Unix socket pool for `unix:` upstreams,
     /// the TCP pool otherwise.
     #[cfg(unix)]
-    const fn pool_for(
-        &self,
-        upstream: &ResolvedUpstream,
-    ) -> &Rc<SingleThreadPool<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>> {
+    const fn pool_for(&self, upstream: &ResolvedUpstream) -> &Rc<Pool> {
         if upstream.proxy_unix.is_some() {
             &self.unix_pool
         } else {
@@ -120,12 +117,21 @@ impl ThreadLocalPools {
 
     /// The pool for an upstream. Without Unix sockets every upstream uses the TCP pool.
     #[cfg(not(unix))]
-    const fn pool_for(
-        &self,
-        _upstream: &ResolvedUpstream,
-    ) -> &Rc<SingleThreadPool<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>> {
+    const fn pool_for(&self, _upstream: &ResolvedUpstream) -> &Rc<Pool> {
         &self.tcp_pool
     }
+}
+
+/// Closes connections that a pool gave up, and takes them out of the statistics.
+fn record_evictions(thread_id: ThreadId, evicted: Evicted<PoolKey, SendRequestWrapper>) {
+    for (key, _connection) in evicted {
+        POOL_STATS.record_idle_eviction(thread_id, &key.upstream, 1);
+    }
+}
+
+/// Whether a pooled connection is ready, and whether it is worth keeping.
+fn check_ready(key: &PoolKey, connection: &SendRequestWrapper) -> (bool, bool) {
+    connection.check_ready(Some(key.upstream.idle_timeout))
 }
 
 /// Counts the configuration loads. Connections from before the last one are not
@@ -156,30 +162,18 @@ pub(crate) fn retire_pooled_connections() {
     GENERATION.fetch_add(1, Ordering::Release);
 }
 
-/// Waiters for pool capacity, keyed by (local limit upstream, is Unix).
-type PendingPulls = FxHashMap<(Option<Arc<ResolvedUpstream>>, bool), SegQueue<CancellationToken>>;
-
-static PENDING_PULLS: LazyLock<parking_lot::RwLock<PendingPulls>> =
-    LazyLock::new(|| parking_lot::RwLock::new(FxHashMap::default()));
-
-/// Fast-path flag for `PENDING_PULLS`: when zero, no thread is waiting for a
-/// connection and `return_connection_to_pool` can skip the read lock entirely.
-static PENDING_PULL_COUNT: AtomicUsize = AtomicUsize::new(0);
-
 /// Concrete pool item type used throughout the proxy.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct PooledConnection {
-    inner: Option<self::pool::PoolItem<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>>,
+    inner: Option<Item>,
 }
 
 impl PooledConnection {
     /// Creates a pooled connection from pool item
-    const fn new(
-        inner: self::pool::PoolItem<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>,
-    ) -> Self {
+    const fn new(inner: Item) -> Self {
         Self { inner: Some(inner) }
     }
 
@@ -198,7 +192,7 @@ impl PooledConnection {
 }
 
 impl std::ops::Deref for PooledConnection {
-    type Target = self::pool::PoolItem<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>;
+    type Target = Item;
 
     #[inline]
     #[expect(
@@ -235,10 +229,11 @@ impl Drop for PooledConnection {
         {
             *item.inner_mut() = None;
         }
-        if let Some(key) = self.inner.as_ref().and_then(|k| k.key()) {
-            let stored = self.inner.as_ref().is_some_and(|i| i.inner().is_some()); // See what's in `pool.rs`...
-            let thread_id = get_tls_thread_id();
-            POOL_STATS.record_return(thread_id, &key.upstream, stored);
+        if let Some(item) = &mut self.inner
+            && let Some(upstream) = item.key().map(|key| Arc::clone(&key.upstream))
+        {
+            let stored = item.release();
+            POOL_STATS.record_return(get_tls_thread_id(), &upstream, stored);
         }
     }
 }
@@ -310,247 +305,60 @@ impl ConnectionManager {
             .store(per_thread, Ordering::Relaxed);
     }
 
-    #[inline]
-    async fn wait_until_available(
-        &self,
-        upstream: Arc<ResolvedUpstream>,
-        local_limit: Option<usize>,
-        evict: bool,
-    ) {
-        // Try evicting idle connections first for global limit being hit
-        if evict && local_limit.is_none() {
-            let at_global_limit = TLS_POOLS.with(|c| {
-                c.get().is_some_and(|pool| {
-                    let (evicted, at_limit) = if upstream.proxy_unix.is_some() {
-                        #[cfg(unix)]
-                        let evicted = pool.unix_pool.evict_excess_idle();
-                        #[cfg(not(unix))]
-                        let evicted: usize = 0;
-
-                        #[cfg(unix)]
-                        let at_limit = pool.unix_pool.is_at_global_limit();
-                        #[cfg(not(unix))]
-                        let at_limit = false;
-
-                        (evicted, at_limit)
-                    } else {
-                        let evicted = pool.tcp_pool.evict_excess_idle();
-                        let at_limit = pool.tcp_pool.is_at_global_limit();
-
-                        (evicted, at_limit)
-                    };
-
-                    if evicted > 0 {
-                        let thread_id = get_tls_thread_id();
-                        POOL_STATS.record_idle_eviction(thread_id, &upstream, evicted);
-                    }
-
-                    at_limit
-                })
-            });
-
-            if !at_global_limit {
-                // No need to wait after eviction
-                return;
-            }
-        }
-
-        // Check if local limit is exceeded
-        let at_local_limit = local_limit.is_some_and(|ll| {
-            TLS_POOLS.with(|c| {
-                c.get().is_some_and(|p| {
-                    if upstream.proxy_unix.is_some() {
-                        #[cfg(unix)]
-                        let r = p.unix_pool.is_at_local_limit(&upstream, ll);
-                        #[cfg(not(unix))]
-                        let r = false;
-
-                        r
-                    } else {
-                        p.tcp_pool.is_at_local_limit(&upstream, ll)
-                    }
-                })
-            })
-        });
-
-        // Pool likely under capacity, wait for a connection to become available
-        // Had to wrap in `{ ... }` to prevent subtle `PENDING_PULLS` deadlock,
-        // because the lock was held across async boundary.
-        PENDING_PULL_COUNT.fetch_add(1, Ordering::Relaxed);
-        let cancel_token = {
-            // Fast path: concurrent read lock (multiple threads can access simultaneously)
-            let pending_pulls_key = (
-                at_local_limit.then_some(upstream.clone()),
-                upstream.proxy_unix.is_some(),
-            );
-            let cancel_token = CancellationToken::new();
-
-            let pending_pulls_read = PENDING_PULLS.read();
-            let queue_opt = pending_pulls_read.get(&pending_pulls_key);
-            if let Some(queue) = queue_opt {
-                queue.push(cancel_token.clone());
-            } else {
-                drop(pending_pulls_read);
-                // Slow path: upgrade to write lock only if the queue doesn't exist yet
-                PENDING_PULLS
-                    .write()
-                    .entry(pending_pulls_key)
-                    .or_default()
-                    .push(cancel_token.clone());
-            }
-
-            cancel_token
-        };
-
-        // Wait for the connection to be available.
-        cancel_token.cancelled().await;
-    }
-
-    /// Pulls a connection from the pool, waiting if necessary for one to become available.
-    #[inline]
-    pub(crate) async fn pull(&self, key: PoolKey, idle_timeout: Duration) -> PooledConnection {
-        loop {
-            if let Some(conn) = self.try_pull(key.clone(), idle_timeout) {
-                // Pool not under capacity.
-                return conn;
-            }
-
-            self.wait_until_available(key.upstream.clone(), None, true)
-                .await;
-        }
-    }
-
-    /// Pull a connection from the pool with local limit, waiting if necessary for one to become
-    /// available.
-    ///
-    /// Returns `None` if the pool is at capacity (caller should establish a new connection).
-    #[inline]
-    pub(crate) async fn pull_with_local_limit(
-        &self,
-        key: PoolKey,
-        local_limit: Option<usize>,
-        idle_timeout: Duration,
-    ) -> PooledConnection {
-        loop {
-            if let Some(conn) =
-                self.try_pull_with_local_limit(key.clone(), local_limit, idle_timeout)
-            {
-                // Pool not under capacity.
-                return conn;
-            }
-
-            self.wait_until_available(key.upstream.clone(), local_limit, true)
-                .await;
-        }
-    }
-
-    /// Pulls an existing connection from the pool, waiting if necessary for one to become available.
-    #[inline]
-    pub(crate) async fn pull_existing(
-        &self,
-        key: PoolKey,
-        idle_timeout: Duration,
-    ) -> PooledConnection {
-        loop {
-            let mut evict = true;
-
-            if let Some(conn) = self.try_pull(key.clone(), idle_timeout) {
-                evict = false;
-                if conn.inner().is_some() {
-                    return conn;
-                }
-            }
-
-            self.wait_until_available(key.upstream.clone(), None, evict)
-                .await;
-        }
-    }
-
-    /// Pull an existing connection from the pool with local limit, waiting if necessary for
-    /// one to become available.
-    ///
-    /// Returns `None` if the pool is at capacity (caller should establish a new connection).
-    #[inline]
-    pub(crate) async fn pull_existing_with_local_limit(
-        &self,
-        key: PoolKey,
-        local_limit: Option<usize>,
-        idle_timeout: Duration,
-    ) -> PooledConnection {
-        loop {
-            let mut evict = true;
-
-            if let Some(conn) = self
-                .try_pull_with_local_limit(key.clone(), local_limit, idle_timeout)
-                .filter(|c| c.inner().is_some())
-            {
-                evict = false;
-                if conn.inner().is_some() {
-                    return conn;
-                }
-            }
-
-            self.wait_until_available(key.upstream.clone(), local_limit, evict)
-                .await;
-        }
-    }
-
-    /// Pull a connection from the pool, returning immediately.
-    ///
-    /// Returns `None` if the pool is at capacity (caller should establish a new connection).
-    #[inline]
-    fn try_pull(&self, key: PoolKey, idle_timeout: Duration) -> Option<PooledConnection> {
-        let upstream_for_stats = key.upstream.clone();
+    /// The pool of this thread for an upstream, brought up to date with the
+    /// configuration.
+    fn pool(&self, upstream: &ResolvedUpstream) -> Rc<Pool> {
         let per_thread = self.global_limit_per_thread.load(Ordering::Relaxed);
-
-        let result = TLS_POOLS.with(|c| {
+        TLS_POOLS.with(|c| {
             let pools = c.get_or_init(|| ThreadLocalPools::new(per_thread));
             pools.sync_capacity(per_thread);
             pools.close_retired();
-            pools
-                .pool_for(&key.upstream)
-                .pull(key, |c| c.check_ready(Some(idle_timeout)))
-        });
-
-        if let Some((item, evicted)) = &result {
-            let thread_id = get_tls_thread_id();
-            POOL_STATS.record_idle_eviction(thread_id, &upstream_for_stats, *evicted);
-            POOL_STATS.record_pull(thread_id, &upstream_for_stats, item.inner().is_some());
-        }
-
-        result.map(|(item, _)| PooledConnection::new(item))
+            Rc::clone(pools.pool_for(upstream))
+        })
     }
 
-    /// Pull a connection with a local limit applied, returning immediately.
+    /// Pulls a slot from the pool, with an idle connection if there is one.
     ///
-    /// Returns `None` if the local or global limit is reached.
-    #[inline]
-    fn try_pull_with_local_limit(
-        &self,
-        key: PoolKey,
-        local_limit: Option<usize>,
-        idle_timeout: Duration,
-    ) -> Option<PooledConnection> {
-        let upstream_for_stats = key.upstream.clone();
-        let limit = local_limit.map(|limit| (key.upstream.clone(), limit));
-        let per_thread = self.global_limit_per_thread.load(Ordering::Relaxed);
+    /// Waits while other requests use every connection that the global limit or
+    /// `local_limit` allows.
+    #[expect(
+        clippy::future_not_send,
+        reason = "the pools belong to one thread, and so do the requests that use them"
+    )]
+    pub(crate) async fn pull(&self, key: PoolKey, local_limit: Option<usize>) -> PooledConnection {
+        let upstream = Arc::clone(&key.upstream);
+        let local_limit = local_limit.map(|limit| (Arc::clone(&upstream), limit));
+        let (item, evicted) = self
+            .pool(&upstream)
+            .wait_and_pull(key, local_limit, check_ready)
+            .await;
+        record_evictions(get_tls_thread_id(), evicted);
+        Self::record_pull(&upstream, item)
+    }
 
-        let result = TLS_POOLS.with(|c| {
-            let pools = c.get_or_init(|| ThreadLocalPools::new(per_thread));
-            pools.sync_capacity(per_thread);
-            pools.close_retired();
-            pools
-                .pool_for(&key.upstream)
-                .pull_with_local_limit(key, limit, |c| c.check_ready(Some(idle_timeout)))
-        });
-
-        if let Some((item, evicted)) = &result {
-            let thread_id = get_tls_thread_id();
-            POOL_STATS.record_idle_eviction(thread_id, &upstream_for_stats, *evicted);
-            POOL_STATS.record_pull(thread_id, &upstream_for_stats, item.inner().is_some());
+    /// Waits until another request returns a connection with the given key.
+    ///
+    /// The connection may still be busy with the end of its last response, and
+    /// does not count toward the limit of its upstream.
+    #[expect(
+        clippy::future_not_send,
+        reason = "the pools belong to one thread, and so do the requests that use them"
+    )]
+    pub(crate) async fn pull_returned(&self, key: &PoolKey) -> PooledConnection {
+        let pool = self.pool(&key.upstream);
+        loop {
+            let (item, evicted) = pool.pull_returned(key, check_ready);
+            record_evictions(get_tls_thread_id(), evicted);
+            if let Some(item) = item {
+                return Self::record_pull(&key.upstream, item);
+            }
+            pool.returned(key).await;
         }
+    }
 
-        result.map(|(item, _)| PooledConnection::new(item))
+    fn record_pull(upstream: &Arc<ResolvedUpstream>, item: Item) -> PooledConnection {
+        POOL_STATS.record_pull(get_tls_thread_id(), upstream, item.inner().is_some());
+        PooledConnection::new(item)
     }
 }
 
@@ -573,36 +381,8 @@ pub(crate) fn return_connection_to_pool(
         drop(wrapper);
         return discard_connection_to_pool(key, local_limit_key, is_unix);
     }
-    let stored = TLS_POOLS.with(|tls| {
-        let Some(pools) = tls.get() else {
-            return false; // Pool not initialized, discard connection
-        };
-
-        let stored = if is_unix {
-            #[cfg(unix)]
-            let stored = pools.unix_pool.return_connection_with_local_limit(
-                key.clone(),
-                wrapper,
-                local_limit_key,
-            );
-            #[cfg(not(unix))]
-            let stored = false;
-
-            stored
-        } else {
-            pools
-                .tcp_pool
-                .return_connection_with_local_limit(key.clone(), wrapper, local_limit_key)
-        };
-
-        // Freed capacity may unblock a waiter regardless of storing.
-        wake_pending_pull(local_limit_key, is_unix);
-
-        stored
-    });
-
-    let thread_id = get_tls_thread_id();
-    POOL_STATS.record_return(thread_id, &key.upstream, stored);
+    let stored = release_slot(local_limit_key, is_unix, Some((key.clone(), wrapper)));
+    POOL_STATS.record_return(get_tls_thread_id(), &key.upstream, stored);
 }
 
 /// Discard a pulled pool slot without returning a connection.
@@ -621,58 +401,28 @@ pub(crate) fn discard_connection_to_pool(
     local_limit_key: Option<&Arc<ResolvedUpstream>>,
     is_unix: bool,
 ) {
-    TLS_POOLS.with(|tls| {
-        let Some(pools) = tls.get() else {
-            return;
-        };
-
-        if is_unix {
-            #[cfg(unix)]
-            pools
-                .unix_pool
-                .discard_slot_with_local_limit(local_limit_key);
-        } else {
-            pools
-                .tcp_pool
-                .discard_slot_with_local_limit(local_limit_key);
-        }
-
-        wake_pending_pull(local_limit_key, is_unix);
-    });
-
-    let thread_id = get_tls_thread_id();
-    POOL_STATS.record_return(thread_id, &key.upstream, false);
+    release_slot(local_limit_key, is_unix, None);
+    POOL_STATS.record_return(get_tls_thread_id(), &key.upstream, false);
 }
 
-/// Wake one waiter for freed pool capacity, if any.
-///
-/// Shared by the return and discard paths: both release an outstanding slot.
-#[inline]
-fn wake_pending_pull(local_limit_key: Option<&Arc<ResolvedUpstream>>, is_unix: bool) {
-    // Fast path: if no thread is waiting for a connection, skip the
-    // PENDING_PULLS lock entirely. This avoids RwLock contention on the
-    // hot path when the pool is not exhausted.
-    if PENDING_PULL_COUNT.load(Ordering::Relaxed) > 0 {
-        let local_waiter = PENDING_PULLS
-            .read()
-            .get(&(local_limit_key.cloned(), is_unix))
-            .and_then(crossbeam_queue::SegQueue::pop);
-        if let Some(pending_pull) = local_waiter {
-            // Cancel any pending pull for this local limit key, if one exists.
-            PENDING_PULL_COUNT.fetch_sub(1, Ordering::Relaxed);
-            pending_pull.cancel();
-        } else if local_limit_key.is_some() {
-            let global_waiter = PENDING_PULLS
-                .read()
-                .get(&(None, is_unix))
-                .and_then(crossbeam_queue::SegQueue::pop);
-            if let Some(pending_pull) = global_waiter {
-                // Cancel any pending pull for the global key, if one exists.
-                PENDING_PULL_COUNT.fetch_sub(1, Ordering::Relaxed);
-                pending_pull.cancel();
-            }
+/// Gives a slot back to the pool of this thread, with its connection if that
+/// can be used again. Returns whether the connection was stored.
+fn release_slot(
+    local_limit_key: Option<&Arc<ResolvedUpstream>>,
+    is_unix: bool,
+    connection: Option<(PoolKey, SendRequestWrapper)>,
+) -> bool {
+    let pool = TLS_POOLS.with(|tls| {
+        let pools = tls.get()?;
+        #[cfg(unix)]
+        if is_unix {
+            return Some(Rc::clone(&pools.unix_pool));
         }
-    }
+        #[cfg(not(unix))]
+        let _tcp_only = is_unix;
+        Some(Rc::clone(&pools.tcp_pool))
+    });
+    pool.is_some_and(|pool| pool.release(local_limit_key, connection))
 }
 
 /// Get the cached thread ID from thread-local pool storage.
@@ -701,6 +451,16 @@ mod tests {
         }
     }
 
+    /// Pulls from a pool that has a free slot.
+    fn pull_now(cm: &ConnectionManager, key: PoolKey) -> PooledConnection {
+        let pull = std::pin::pin!(cm.pull(key, None));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match pull.poll(&mut cx) {
+            std::task::Poll::Ready(connection) => connection,
+            std::task::Poll::Pending => panic!("the pool has no free slot"),
+        }
+    }
+
     fn obtain_test_connection() -> (PooledConnection, ConnectionManager, Arc<ResolvedUpstream>) {
         let upstream = Arc::new(crate::types::upstream::ResolvedUpstream {
             proxy_to: "http://backend".to_string(),
@@ -720,9 +480,7 @@ mod tests {
         let item = crate::send_request::SendRequestWrapper::empty();
 
         let cm = ConnectionManager::with_global_limit(2);
-        let mut conn = cm
-            .try_pull(key(&upstream), Duration::from_secs(10))
-            .expect("failed to pull connection");
+        let mut conn = pull_now(&cm, key(&upstream));
 
         *conn.inner_mut() = Some(item);
 

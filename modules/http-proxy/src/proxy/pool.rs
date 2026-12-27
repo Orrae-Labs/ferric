@@ -67,18 +67,13 @@ impl PoolTarget<'_> {
 }
 
 /// Pulls a pool item for the target, recording pool wait metrics.
+#[expect(
+    clippy::future_not_send,
+    reason = "the pools belong to one thread, and so do the requests that use them"
+)]
 async fn pull_item(target: &PoolTarget<'_>, metrics: &mut ProxyMetrics) -> PooledConnection {
     let mut pull_start = None;
-    let item_fut = async {
-        if let Some(limit) = target.local_limit {
-            target
-                .cm
-                .pull_with_local_limit(target.key(), Some(limit), target.idle_timeout)
-                .await
-        } else {
-            target.cm.pull(target.key(), target.idle_timeout).await
-        }
-    };
+    let item_fut = target.cm.pull(target.key(), target.local_limit);
     let pull_start_set_fut = async {
         if pull_start.is_none() {
             pull_start = Some(std::time::Instant::now());
@@ -163,8 +158,9 @@ pub(super) async fn try_send_with_pool(
     tokio::select! {
         biased;
 
-        (pooled_item, wrapper) = wait_for_returned(target) => {
+        (mut pooled_item, wrapper) = wait_for_returned(target) => {
             // Use the returned pooled connection
+            pooled_item.take_over_limit(&mut item);
             drop(item);
             metrics.connection_reused = true;
             metrics.pool_hit = true;
@@ -228,21 +224,10 @@ async fn wait_for_ready(pending_item: &mut PooledConnection, idle_timeout: Durat
 )]
 async fn wait_for_returned(target: &PoolTarget<'_>) -> (PooledConnection, SendRequestWrapper) {
     let idle_timeout = target.idle_timeout;
+    let key = target.key();
     loop {
-        // Pull from the pool (waits if at capacity, otherwise returns immediately)
-        let mut next_item = if let Some(limit) = target.local_limit {
-            target
-                .cm
-                .pull_existing_with_local_limit(target.key(), Some(limit), idle_timeout)
-                .await
-        } else {
-            target.cm.pull_existing(target.key(), idle_timeout).await
-        };
-
+        let mut next_item = target.cm.pull_returned(&key).await;
         let Some(wrapper) = next_item.inner_mut() else {
-            // No idle connection available; drop the empty slot
-            // The wait happens in .pull_existing*()
-            drop(next_item);
             continue;
         };
         let (is_ready, should_keep) = wrapper.check_ready(Some(idle_timeout));

@@ -501,6 +501,8 @@ Ferron keeps a keep-alive connection pool for upstream backends:
 
 `proxy_concurrent_conns` sets the global maximum number of concurrent TCP connections in the keep-alive pool across all upstream backends. Unix socket connections are always unbounded.
 
+Ferron divides the limit evenly among the CPU threads and rounds up, so one thread can reach its share before the server reaches the limit. Idle connections count toward the limit, but they don't keep a request waiting: Ferron closes an idle connection to make room, a closed or expired one first, and else the least recently used one. A request waits only while other requests use every connection that the limit allows.
+
 > [!note]
 > Host isolation: a named host does not inherit `proxy_concurrent_conns` from the wildcard `*` host. It inherits from global defaults. Default: `16384`.
 

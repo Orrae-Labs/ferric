@@ -14,6 +14,7 @@ mod support;
 
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 
@@ -427,6 +428,89 @@ fn a_failing_probe_affects_only_the_hosts_that_configure_it() {
         assert_eq!(get(port, "healthy.example", &[]).status, 200);
         assert_eq!(get(port, "unchecked.example", &[]).status, 200);
         std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Starts a cleartext backend that keeps connections open and answers with the
+/// head of the request, including a PROXY protocol header before it.
+fn cleartext_backend() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            std::thread::spawn(move || answer_with_heads(stream.unwrap()));
+        }
+    });
+    port
+}
+
+/// Answers requests on `stream` until the peer closes it.
+fn answer_with_heads(stream: TcpStream) -> std::io::Result<()> {
+    let mut stream = BufReader::new(stream);
+    loop {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read_until(b'\n', &mut head)? == 0 {
+                return Ok(());
+            }
+        }
+        let stream = stream.get_mut();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            head.len()
+        )?;
+        stream.write_all(&head)?;
+    }
+}
+
+/// The value of `proxy_concurrent_conns` that allows each thread `per_thread`
+/// connections.
+fn concurrent_conns(per_thread: usize) -> usize {
+    per_thread * std::thread::available_parallelism().unwrap().get()
+}
+
+#[test]
+fn idle_connections_make_room_for_other_clients() {
+    let lab = Lab::new();
+    let port = free_port();
+    let proxy = format!(
+        "upstream \"http://127.0.0.1:{}\"\nproxy_header v1",
+        cleartext_backend()
+    );
+    let config = edge_config(port, &proxy).replace(
+        "runtime {",
+        &format!("proxy_concurrent_conns {}\nruntime {{", concurrent_conns(4)),
+    );
+    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    for round in 0..2 {
+        for client in 1..=20 {
+            let address = format!("192.0.2.{client}");
+            let response = get(port, "app.example", &[("X-Forwarded-For", &address)]);
+            assert_ok(&response, &format!("PROXY TCP4 {address} "));
+            assert_eq!(response.text.matches("PROXY").count(), 1, "round {round}");
+        }
+    }
+}
+
+#[test]
+fn idle_connections_make_room_for_other_upstreams() {
+    let lab = Lab::new();
+    let port = free_port();
+    let hosts = ["one.example", "two.example", "three.example"].map(|host| {
+        let proxy = format!("upstream \"http://127.0.0.1:{}\"", cleartext_backend());
+        (host, proxy)
+    });
+    let config = hosts_config(port, "first", &hosts).replacen(
+        "runtime {",
+        &format!("proxy_concurrent_conns {}\nruntime {{", concurrent_conns(1)),
+        1,
+    );
+    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    for _ in 0..3 {
+        for (host, _) in &hosts {
+            assert_ok(&get(port, host, &[]), &format!("host: {host}"));
+        }
     }
 }
 
