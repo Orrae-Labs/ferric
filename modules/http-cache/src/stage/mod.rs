@@ -23,7 +23,8 @@ use rustc_hash::FxHashMap;
 use typemap_rev::TypeMapKey;
 
 use crate::config::{
-    CacheConfig, CacheZoneId, parse_cache_config, parse_max_entries, resolve_persist_config,
+    CacheConfig, CacheZoneId, PurgePropagationConfig, parse_cache_config, parse_max_entries,
+    resolve_persist_config,
 };
 use crate::policy::{CacheScope, RequestCachePolicy};
 use crate::store::persist::writer::{
@@ -32,6 +33,7 @@ use crate::store::persist::writer::{
 use crate::store::{CacheStore, LookupEntry, StoreStats};
 
 use self::helpers::active_config_generation;
+use self::purge::{PropagationClient, PurgePropagation};
 
 struct RequestStateKey;
 
@@ -121,6 +123,9 @@ pub struct HttpCacheStage {
     persist: Arc<PersistManager>,
     /// Empty until the module starts.
     secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,
+    /// Empty until the first purge webhook. A failed build leaves it empty, so
+    /// the next purge retries.
+    propagation_client: OnceLock<PropagationClient>,
     /// Serializes zone creation, so a zone is restored from disk once and
     /// no `zones` shard lock is held while the restore awaits.
     zone_init: Arc<tokio::sync::Mutex<()>>,
@@ -139,7 +144,16 @@ impl HttpCacheStage {
             config_generation: Arc::new(AtomicU64::new(0)),
             persist,
             secondary_runtime,
+            propagation_client: OnceLock::new(),
             zone_init: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    fn purge_propagation<'a>(&'a self, config: &'a PurgePropagationConfig) -> PurgePropagation<'a> {
+        PurgePropagation {
+            config,
+            secondary_runtime: &self.secondary_runtime,
+            client: &self.propagation_client,
         }
     }
 

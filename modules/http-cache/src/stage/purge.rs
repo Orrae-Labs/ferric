@@ -17,14 +17,10 @@ pub(super) const PURGE_SECRET_HEADER: HeaderName = HeaderName::from_static("x-pu
 
 const LOG_TARGET: &str = "ferron-http-cache";
 
-type PropagationClient = hyper_util::client::legacy::Client<
+pub(super) type PropagationClient = hyper_util::client::legacy::Client<
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
     http_body_util::Full<bytes::Bytes>,
 >;
-
-/// Outbound HTTPS client for purge propagation webhooks. Only a successfully
-/// built client is cached; a failed build is retried on the next call.
-static PROPAGATION_CLIENT: OnceLock<PropagationClient> = OnceLock::new();
 
 /// Get a value from a `OnceLock`, building it on first use.
 ///
@@ -48,6 +44,7 @@ pub(super) fn get_or_build<T, E>(
 pub(super) struct PurgePropagation<'a> {
     pub(super) config: &'a PurgePropagationConfig,
     pub(super) secondary_runtime: &'a OnceLock<tokio::runtime::Handle>,
+    pub(super) client: &'a OnceLock<PropagationClient>,
 }
 
 /// Result of a purge run against the store.
@@ -169,22 +166,12 @@ pub(super) fn purge(
             trace_context: trace_context::current_event_trace_context(ctx),
         }));
 
-        if let Some(PurgePropagation {
-            config,
-            secondary_runtime,
-        }) = propagation
-            && let Some(url) = &config.control_plane_url
+        if let Some(propagation) = propagation
+            && let Some(url) = &propagation.config.control_plane_url
         {
             let paths = collect_propagation_paths(operations);
             if !paths.is_empty() {
-                spawn_propagation_webhooks(
-                    secondary_runtime,
-                    url.clone(),
-                    config.shared_secret.clone(),
-                    config.node_id.clone(),
-                    paths,
-                    ctx,
-                );
+                spawn_propagation_webhooks(propagation, url.clone(), paths, ctx);
             }
         }
     } else {
@@ -231,14 +218,12 @@ pub(super) fn collect_propagation_paths(operations: &[PurgeOperation]) -> Vec<St
 }
 
 fn spawn_propagation_webhooks(
-    secondary_runtime: &OnceLock<tokio::runtime::Handle>,
+    propagation: PurgePropagation<'_>,
     url: String,
-    shared_secret: Option<String>,
-    node_id: Option<String>,
     paths: Vec<String>,
     ctx: &HttpContext,
 ) {
-    let Some(handle) = secondary_runtime.get() else {
+    let Some(handle) = propagation.secondary_runtime.get() else {
         ctx.events.emit(Event::Log(LogEvent {
             level: LogLevel::Warn,
             target: LOG_TARGET,
@@ -250,8 +235,8 @@ fn spawn_propagation_webhooks(
         return;
     };
 
-    let client = match get_or_build(&PROPAGATION_CLIENT, build_propagation_client) {
-        Ok(client) => client,
+    let client = match get_or_build(propagation.client, build_propagation_client) {
+        Ok(client) => client.clone(),
         Err(error) => {
             ctx.events.emit(Event::Log(LogEvent {
                 level: LogLevel::Warn,
@@ -268,12 +253,14 @@ fn spawn_propagation_webhooks(
         }
     };
 
+    let shared_secret = propagation.config.shared_secret.clone();
+    let node_id = propagation.config.node_id.clone();
     let events = ctx.events.clone();
     let trace_context = trace_context::current_event_trace_context(ctx);
     handle.spawn(async move {
         for path in &paths {
             if let Err(error) = send_propagation_webhook(
-                client,
+                &client,
                 &url,
                 shared_secret.as_deref(),
                 node_id.as_deref(),
