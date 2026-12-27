@@ -98,13 +98,6 @@ const fn is_unreserved(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
 }
 
-/// Uppercases an ASCII hex digit. Only `a`-`f` need conversion because
-/// `0`-`9` and `A`-`F` sort below `a`.
-#[inline]
-const fn up(h: u8) -> u8 {
-    if h >= b'a' { h - 32 } else { h }
-}
-
 /// Pops the last segment from a `/`-joined buffer built by pushing
 /// `'/' + segment` per kept segment. An empty buffer means `..` escapes
 /// above root.
@@ -395,8 +388,8 @@ fn decode_segment(
         let (escape, tail) = decode_escape(after)?;
         let value = escape.value;
         let slash = value == b'/' || value == b'\\'; // Also, "\" for Windows
-        let u1 = up(escape.high);
-        let u2 = up(escape.low);
+        let u1 = escape.high.to_ascii_uppercase();
+        let u2 = escape.low.to_ascii_uppercase();
         if is_unreserved(value) || slash {
             // Decode unreserved characters for routing; forwarding
             // keeps the encoding but uppercased.
@@ -437,6 +430,8 @@ fn decode_segment(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -449,22 +444,22 @@ mod tests {
 
     #[test]
     fn test_double_asterisk_rejected() {
-        assert!(matches!(
+        assert_matches!(
             canonicalize_path("**"),
             Err(CanonicalizationError::MalformedPath)
-        ));
+        );
     }
 
     #[test]
     fn test_asterisk_with_space_rejected() {
-        assert!(matches!(
+        assert_matches!(
             canonicalize_path("* "),
             Err(CanonicalizationError::MalformedPath)
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             canonicalize_path(" *"),
             Err(CanonicalizationError::MalformedPath)
-        ));
+        );
     }
 
     #[test]
@@ -514,50 +509,50 @@ mod tests {
 
     #[test]
     fn test_malformed_percent_incomplete() {
-        assert!(matches!(
+        assert_matches!(
             canonicalize_path("/%2"),
             Err(CanonicalizationError::MalformedPercent)
-        ));
+        );
     }
 
     #[test]
     fn test_malformed_percent_no_hex() {
-        assert!(matches!(
+        assert_matches!(
             canonicalize_path("/%GH"),
             Err(CanonicalizationError::MalformedPercent)
-        ));
+        );
     }
 
     #[test]
     fn test_null_byte_rejected() {
-        assert!(matches!(
+        assert_matches!(
             canonicalize_path("/path\u{0000}to"),
             Err(CanonicalizationError::MalformedPath)
-        ));
+        );
     }
 
     #[test]
     fn test_control_char_rejected() {
-        assert!(matches!(
+        assert_matches!(
             canonicalize_path("/path\u{0001}to"),
             Err(CanonicalizationError::MalformedPath)
-        ));
+        );
     }
 
     #[test]
     fn test_del_rejected() {
-        assert!(matches!(
+        assert_matches!(
             canonicalize_path("/path\u{007F}to"),
             Err(CanonicalizationError::MalformedPath)
-        ));
+        );
     }
 
     #[test]
     fn test_relative_path_rejected() {
-        assert!(matches!(
+        assert_matches!(
             canonicalize_path("relative/path"),
             Err(CanonicalizationError::MalformedPath)
-        ));
+        );
     }
 
     #[test]
