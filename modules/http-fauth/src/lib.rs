@@ -7,6 +7,7 @@ use ferron_http::HttpContext;
 use http_body_util::combinators::UnsyncBoxBody;
 
 use crate::client::ForwardedAuthClient;
+use crate::config::ForwardedAuthConfig;
 use crate::validator::ForwardedAuthenticationConfigurationValidator;
 
 use crate::client::SendRequestWrapper;
@@ -25,6 +26,19 @@ type ProxyBody = UnsyncBoxBody<bytes::Bytes, std::io::Error>;
 struct ConnpoolKey {
     url: String,
     unix_socket: Option<String>,
+    /// Part of the key, so that a backend that needs a verified certificate never
+    /// gets a connection opened without verification.
+    no_verification: bool,
+}
+
+impl ConnpoolKey {
+    fn new(config: &ForwardedAuthConfig) -> Self {
+        Self {
+            url: config.backend_url.clone(),
+            unix_socket: config.unix_socket.clone(),
+            no_verification: config.no_verification,
+        }
+    }
 }
 
 type ConnpoolItem = connpool::Item<ConnpoolKey, ConnpoolItemInner>;

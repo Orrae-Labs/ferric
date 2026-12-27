@@ -297,7 +297,6 @@ impl ForwardedAuthClient {
     async fn establish_connection(
         &self,
         key: &ConnpoolKey,
-        no_verification: bool,
     ) -> Result<ConnpoolItemInner, Box<dyn std::error::Error + Send + Sync>> {
         let url = &key.url;
         let unix_socket = &key.unix_socket;
@@ -323,7 +322,7 @@ impl ForwardedAuthClient {
                         url.host()
                             .ok_or_else(|| anyhow::anyhow!("missing host"))?
                             .to_owned(),
-                        no_verification,
+                        key.no_verification,
                         self.tls_config.clone(),
                     )?
                 } else {
@@ -335,7 +334,7 @@ impl ForwardedAuthClient {
                 })
             }
         } else {
-            establish_connection(url, no_verification, self.tls_config.clone()).await
+            establish_connection(url, key.no_verification, self.tls_config.clone()).await
         }
     }
 
@@ -346,7 +345,6 @@ impl ForwardedAuthClient {
     pub(crate) async fn get_connection(
         &self,
         key: &ConnpoolKey,
-        no_verification: bool,
         local_limit_index: Option<usize>,
     ) -> Result<ConnpoolItem, Box<dyn std::error::Error + Send + Sync>> {
         let mut item = self
@@ -359,7 +357,7 @@ impl ForwardedAuthClient {
             return Ok(item);
         }
 
-        let established = self.establish_connection(key, no_verification).await?;
+        let established = self.establish_connection(key).await?;
 
         *item.inner_mut() = Some(established);
 

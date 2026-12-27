@@ -268,10 +268,7 @@ impl ForwardedAuthenticationStage {
             }
         };
 
-        let pool_key = ConnpoolKey {
-            url: config.backend_url.clone(),
-            unix_socket: config.unix_socket.clone(),
-        };
+        let pool_key = ConnpoolKey::new(config);
 
         if let Some(limit) = config.connection_limit {
             self.client.set_local_limit(&pool_key.url, limit).await;
@@ -280,7 +277,7 @@ impl ForwardedAuthenticationStage {
 
         let mut conn_item = match self
             .client
-            .get_connection(&pool_key, config.no_verification, local_limit_index)
+            .get_connection(&pool_key, local_limit_index)
             .await
         {
             Ok(conn) => conn,
@@ -773,5 +770,16 @@ mod tests {
             let headers = auth_request_headers(&ctx, &auth_config(&[]));
             assert_eq!(values(&headers, "x-forwarded-for"), [chain]);
         }
+    }
+
+    #[test]
+    fn an_unverified_connection_is_not_reused_for_a_verified_backend() {
+        let verified = auth_config(&[]);
+        let unverified = ForwardedAuthConfig {
+            no_verification: true,
+            ..verified.clone()
+        };
+        assert_ne!(ConnpoolKey::new(&verified), ConnpoolKey::new(&unverified));
+        assert_eq!(ConnpoolKey::new(&verified), ConnpoolKey::new(&verified));
     }
 }
