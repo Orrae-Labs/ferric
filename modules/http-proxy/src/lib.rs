@@ -218,6 +218,8 @@ impl ProxyState {
 pub struct ReverseProxyModuleLoader {
     /// Shared proxy state, set during `register_stages` and used in `register_modules`.
     state: Option<Arc<ProxyState>>,
+    /// The certificate files of the configuration that is being loaded.
+    tls_files: self::config::tls_files::TlsFiles,
 }
 
 impl ModuleLoader for ReverseProxyModuleLoader {
@@ -267,15 +269,21 @@ impl ModuleLoader for ReverseProxyModuleLoader {
     }
 
     #[inline]
+    fn prepare_configuration(
+        &mut self,
+        config: &ferron_core::config::ServerConfiguration,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.tls_files = self::config::tls_files::TlsFiles::load(config)?;
+        Ok(())
+    }
+
+    #[inline]
     fn register_modules(
         &mut self,
         registry: Arc<ferron_core::registry::Registry>,
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Before anything changes, so that a refused reload changes nothing.
-        let tls_files = self::config::tls_files::TlsFiles::load(&config)?;
-
         let _ = self.state.as_ref().map(|s| s.get_conn_manager());
 
         if let Some(configured_limit) = config
@@ -300,7 +308,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
             }
         }
 
-        tls_files.install();
+        std::mem::take(&mut self.tls_files).install();
         self::proxy::clear_tls_client_config_cache();
         self::connections::retire_pooled_connections();
 

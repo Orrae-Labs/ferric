@@ -62,6 +62,7 @@
 - **`TicketKeyRotator::new` takes `max_keys`**: the number of keys to keep, current key included.
 - **Post-quantum TLS builders in `ferron_tls::builder`**: `post_quantum_provider()`, `client_config_builder()` and `server_config_builder()` return the aws-lc-rs provider restricted to ML-KEM groups and TLS 1.3. Modules that open TLS connections should start from them. `TlsKxGroup` loses `Secp256r1`, `Secp384r1` and `X25519` and gains `Secp256r1Mlkem768`, `Secp384r1Mlkem1024` and `Mlkem1024`. `TlsCipherSuite` loses its TLS 1.2 variants, and `TlsVersion` loses `Tls12`.
 - **`ModuleLoader` requires `Send`**: the Windows service moves the loader list to its service thread. All loaders in this repository already are `Send`. This removes an unsafe raw-pointer hand-off in the entrypoint.
+- **`ModuleLoader::prepare_configuration`**: a new step for work that can fail, such as reading files. It runs for every module before the first `register_modules`, so that a refused reload changes nothing.
 
 ### Fixed
 
@@ -124,6 +125,7 @@
 - **Silent clients are disconnected**: a client that connected to a TLS or PROXY protocol listener, on TCP or a Unix socket, and then sent nothing stayed connected for as long as it wanted, so a few clients could use up all file descriptors. A client now has 15 seconds to send the PROXY header and finish the TLS handshake, or 60 seconds on a listener where a host has `client_auth`, because the user may have to choose a certificate or enter a PIN. Shutting down a listener also closes connections that are still in this phase.
 - **HTTP/3 endpoints no longer use more memory over time**: each time an HTTP/3 endpoint waited for data it stored another waker, which was removed only when another thread passed it a datagram. The queue of passed datagrams had no limit either, so a client could fill it faster than the endpoint read it. An endpoint now stores one waker and queues at most 1024 datagrams.
 - **Requests with an invalid host get `400 Bad Request`**: Ferron accepted any visible text in `Host`, such as `example.com/admin`. A client could use this to make a request for one path look like a request for another where Ferron or a backend joins the host and the path, and read or replace cached responses of protected pages. The host must now be a name or an IP address with an optional port, on every HTTP version.
+- **A refused reload keeps the whole previous configuration**: when a certificate, key, `ca` or `compression_dictionary` file could not be read, the HTTP server had already switched to the new configuration, or some of its ports had. With a mistyped upstream `cert`, every request then got `502 Bad Gateway`. Ferron now checks everything that can fail before it changes anything, and logs an error when it refuses a reload.
 
 #### Reverse proxy
 

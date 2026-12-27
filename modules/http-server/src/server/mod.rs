@@ -1479,9 +1479,8 @@ impl BasicHttpModule {
         })
     }
 
-    /// Rebuilds the configuration from host blocks and gracefully shuts down
-    /// the connections that use the replaced one. On an error, the running
-    /// configuration stays.
+    /// Rebuilds the configuration from host blocks. The running configuration
+    /// stays until [`PendingReload::apply`].
     ///
     /// # Errors
     ///
@@ -1490,14 +1489,14 @@ impl BasicHttpModule {
     /// provider, no HTTP stage registry, or host blocks that cannot be
     /// prepared for routing.
     pub(crate) fn reload(
-        &self,
+        self: &Arc<Self>,
         registry: &Arc<ferron_core::registry::Registry>,
         hosts: &[HostBlock],
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         port: TcpPort,
         explicit_hosts: &[ServerConfigurationHostFilters],
         https_policies: &Arc<HttpsPolicies>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<PendingReload, Box<dyn std::error::Error>> {
         let new_config = Self::build_server_config(
             registry,
             hosts,
@@ -1506,9 +1505,31 @@ impl BasicHttpModule {
             explicit_hosts,
             https_policies,
         )?;
-        let replaced_config = self.config.swap(Arc::new(new_config));
+        Ok(PendingReload {
+            module: Arc::clone(self),
+            config: Arc::new(new_config),
+        })
+    }
+}
+
+/// The new configuration of one port. A reload builds the ones of all ports
+/// before it applies any, so that one that cannot be used changes none.
+#[must_use]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PendingReload {
+    module: Arc<BasicHttpModule>,
+    config: Arc<HttpServerConfig>,
+}
+
+impl PendingReload {
+    /// Replaces the running configuration and gracefully shuts down the
+    /// connections that use it.
+    pub(crate) fn apply(self) {
+        let replaced_config = self.module.config.swap(self.config);
         replaced_config.reload_token.cancel();
-        Ok(())
     }
 }
 

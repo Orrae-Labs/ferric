@@ -208,6 +208,12 @@ Ferron detects a change to a `.conf` file and reloads the configuration graceful
 ferron run --config-params 'watch=1;file=ferron.conf' --config-adapter ferronconf
 ```
 
+On Unix, a `SIGHUP` signal also reloads it.
+
+If Ferron cannot use the new configuration, for example because a certificate file is missing, it refuses the whole reload and keeps the previous configuration for every host. It logs an error that starts with `The configuration reload was refused`.
+
+`ferron validate` does not report a missing certificate or dictionary file, so that you can check a configuration on another machine. On the server itself, use `ferron doctor`, which reports the files that `cert`, `key` and `ca` of a reverse proxy and `compression_dictionary` name.
+
 ## Configuration drift hints
 
 With hot reload off (the default), Ferron still detects a changed configuration file that has not been loaded. This state is configuration drift: the running configuration may not match the file on disk.

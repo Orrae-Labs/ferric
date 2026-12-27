@@ -636,6 +636,58 @@ fn a_reload_with_an_unusable_credential_keeps_the_old_one() {
 /// A certificate chosen by the request can only be checked per request. When
 /// it is unusable, no other handler of the host answers instead.
 #[test]
+fn a_refused_reload_changes_nothing() {
+    let lab = Lab::new();
+    let identity = lab.ca.client("edge");
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let url = format!("https://localhost:{backend_port}");
+    let port = free_port();
+    let good = upstream(&url, &lab.ca, &identity, "");
+    let absent = lab.path().join("absent");
+    let mistyped = Identity {
+        cert: absent.clone(),
+        key: identity.key.clone(),
+    };
+    let second_port = free_port();
+    let refused = [
+        hosts_config(
+            port,
+            "second",
+            &[("app.example", upstream(&url, &lab.ca, &mistyped, ""))],
+        ),
+        format!(
+            "{}\ndict.example:{port} {{\ncompression_dictionary \"{}\" \"/*\"\n}}\n",
+            hosts_config(port, "second", &[("app.example", good.clone())]),
+            absent.display(),
+        ),
+        format!(
+            "{}\ntls.example:{second_port} {{\ntls {{\nprovider manual\ncert \"{}\"\nkey \"{}\"\n}}\n}}\n",
+            hosts_config(port, "second", &[("app.example", good.clone())]),
+            absent.display(),
+            identity.key.display(),
+        ),
+    ];
+    let first = hosts_config(port, "first", &[("app.example", good.clone())]);
+    let edge = Ferron::start(lab.path(), "edge", port, &first);
+    assert_ok(&get(port, "app.example", &[]), "cn=<edge>");
+
+    for (refusals, config) in (1..).zip(&refused) {
+        edge.reload_with(config);
+        wait_until("the log reports the refused reload", || {
+            edge.log().matches("reload was refused").count() == refusals
+        });
+        assert!(edge.log().contains("absent"), "{config}");
+        assert_ok(&get(port, "load.example", &[]), "first");
+        assert_ok(&get(port, "app.example", &[]), "cn=<edge>");
+    }
+
+    edge.reload_with(&hosts_config(port, "third", &[("app.example", good)]));
+    wait_until("a correct configuration is loaded", || {
+        get(port, "load.example", &[]).text.contains("third")
+    });
+}
+
+#[test]
 fn a_credential_that_fails_for_a_request_does_not_fall_through() {
     let lab = Lab::new();
     let identity = lab.ca.client("edge");

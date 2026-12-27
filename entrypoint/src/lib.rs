@@ -957,6 +957,10 @@ fn load_modules(
             }
             Err(e) => match (runtime.as_mut(), watcher.take()) {
                 (Some(runtime), Some(watcher)) => {
+                    ferron_core::log_error!(
+                        "The configuration reload was refused, so the previous configuration \
+                         stays in use: {e}"
+                    );
                     {
                         let mut reload_metrics =
                             ferron_core::admin::ADMIN_METRICS.reload_metrics.write();
@@ -1067,6 +1071,9 @@ fn load_modules_config(
     validation_result.drop_advisory_diagnostics();
     print_validation_result(validation_result, CleanResult::Silent)?;
 
+    for loader in &mut *loaders {
+        loader.prepare_configuration(&config)?;
+    }
     for loader in loaders {
         loader.register_modules(module_registry.clone(), &mut modules, config.clone())?;
     }

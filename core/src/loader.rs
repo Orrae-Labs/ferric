@@ -19,7 +19,9 @@
 //! 7. [`register_providers`](ModuleLoader::register_providers)
 //! 8. [`register_directives`](ModuleLoader::register_directives)
 //! 9. [`validate_configuration`](ModuleLoader::validate_configuration)
-//! 10. [`register_modules`](ModuleLoader::register_modules)
+//! 10. [`prepare_configuration`](ModuleLoader::prepare_configuration), for
+//!     every loader before the next step
+//! 11. [`register_modules`](ModuleLoader::register_modules)
 //!
 //! # Example
 //!
@@ -219,6 +221,30 @@ pub trait ModuleLoader: Send {
         registry
     }
 
+    /// Do the work of [`register_modules`](Self::register_modules) that can
+    /// fail, such as reading the files that the configuration names.
+    ///
+    /// The server calls this for every loader, on start and on each reload,
+    /// before it calls `register_modules` for any of them. A configuration that
+    /// one module refuses here thus changes nothing in the others. Keep the
+    /// result in the loader, and apply it in `register_modules`. Nothing that
+    /// serves requests may change here, because another loader can still refuse
+    /// the configuration.
+    ///
+    /// `ferron validate` does not call this, since it also runs on machines that
+    /// do not have the files.
+    ///
+    /// # Errors
+    ///
+    /// Return `Err` to refuse the configuration. On a reload, the previous one
+    /// stays in use.
+    fn prepare_configuration(
+        &mut self,
+        _config: &crate::config::ServerConfiguration,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+
     /// Register module implementations and initialize resources.
     ///
     /// This is the final initialization hook. By the time it is called, all
@@ -231,7 +257,10 @@ pub trait ModuleLoader: Send {
     ///
     /// # Errors
     ///
-    /// Return `Err` to abort server startup with an error message.
+    /// Return `Err` to abort server startup with an error message. On a reload,
+    /// loaders that ran before have applied the new configuration already, so
+    /// report what can go wrong in
+    /// [`prepare_configuration`](Self::prepare_configuration) instead.
     fn register_modules(
         &mut self,
         _registry: Arc<crate::registry::Registry>,

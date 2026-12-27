@@ -37,6 +37,8 @@ use validator::DynamicCompressionConfigurationValidator;
 #[derive(Default)]
 pub struct HttpCompressionModuleLoader {
     dictionaries: SharedDictionaries,
+    /// The dictionaries of the configuration that is being loaded.
+    prepared: Arc<DictionaryTable>,
 }
 
 impl ModuleLoader for HttpCompressionModuleLoader {
@@ -98,14 +100,21 @@ impl ModuleLoader for HttpCompressionModuleLoader {
             })
     }
 
+    fn prepare_configuration(
+        &mut self,
+        config: &ferron_core::config::ServerConfiguration,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.prepared = Arc::new(DictionaryTable::load(config)?);
+        Ok(())
+    }
+
     fn register_modules(
         &mut self,
         _registry: Arc<ferron_core::registry::Registry>,
         _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        _config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let table = DictionaryTable::load(&config)?;
-        self.dictionaries.store(Arc::new(table));
+        self.dictionaries.store(Arc::clone(&self.prepared));
         Ok(())
     }
 }

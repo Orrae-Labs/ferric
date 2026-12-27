@@ -503,6 +503,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
 
             let default_port = resolve_default_http_port(&config);
 
+            let mut reloads = Vec::new();
             for listener in
                 merged_listeners(Some(&registry), port_configs, default_port, default_https)
             {
@@ -514,14 +515,14 @@ impl ModuleLoader for BasicHttpModuleLoader {
                 let port = tcp_port.number();
 
                 if let Some(cached) = self.cache.get(&port) {
-                    cached.reload(
+                    reloads.push(cached.reload(
                         &registry,
                         &hosts,
                         &config.global_config,
                         tcp_port,
                         &explicit_hosts,
                         &https_policies,
-                    )?;
+                    )?);
                     new_cache.insert(port, cached.clone());
                 } else {
                     let http_module = Arc::new(BasicHttpModule::new(
@@ -535,6 +536,9 @@ impl ModuleLoader for BasicHttpModuleLoader {
                     modules.push(http_module.clone());
                     new_cache.insert(port, http_module);
                 }
+            }
+            for reload in reloads {
+                reload.apply();
             }
         }
         self.cache = new_cache;

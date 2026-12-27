@@ -19,6 +19,7 @@ Typical overrides:
 - `register_*_validators`: push validators or insert scoped validators.
 - `validate_configuration`: check rules that span several blocks, such as two hosts on one listener. Return `Err` to refuse the configuration on load, on reload, and in `ferron validate`, or return `SecurityWarning` diagnostics to report a configuration that can be used.
 - `register_configuration_adapters`: insert `Box<dyn ConfigurationAdapter>`.
+- `prepare_configuration`: do the part of `register_modules` that can fail, such as reading certificate files, and keep the result in the loader. Ferron calls it for every module before the first `register_modules`, so a refused reload changes nothing. Do not change anything here that requests use.
 - `register_modules`: read `ServerConfiguration`, create `Arc<dyn Module>`, and push it into `modules`. Return `Err` to abort start-up.
 
 ## `Stage<C>`
