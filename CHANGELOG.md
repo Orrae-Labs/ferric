@@ -303,6 +303,10 @@
 
 - **`header` and `cors` in an inner block win over outer ones**: a global or host `header` ran after the one of a `location`, and an outer `cors` replaced the inner one. A broad `origins "*"` policy therefore also applied to locations with a stricter policy. The most specific `cors` block now applies, and inner `header` directives run last.
 
+#### Variable mapping
+
+- **The innermost `map` wins**: when `map` blocks at several levels had the same destination variable, the outermost one set it. The value now comes from the innermost block, as documented.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

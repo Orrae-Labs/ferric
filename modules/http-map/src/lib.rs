@@ -99,8 +99,6 @@ impl Stage<HttpContext> for MapStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        // FIXME: `get_entries` yields the innermost layer first, so a later, outer map for the
-        // same destination overwrites it here; the docs say the innermost scope wins.
         let mappings = evaluate_map_directives(&ctx.configuration, ctx);
         let edited = !mappings.is_empty();
         for (name, value) in mappings {
@@ -266,6 +264,24 @@ mod tests {
         let result = stage.run(&mut ctx).await.unwrap();
         assert_eq!(result, StageOutcome::Continue);
         assert_eq!(ctx.variables.get("category"), Some(&"api".to_string()));
+    }
+
+    // Requirement (map.md): the innermost scope wins for one destination.
+    #[tokio::test]
+    async fn innermost_map_of_a_destination_wins() {
+        let mut config = LayeredConfiguration::new();
+        for scope in ["global", "host", "location"] {
+            config.add_layer(make_map_layer(
+                make_value_string("request.uri.path"),
+                "category",
+                Some(make_value_string(scope)),
+                vec![],
+                vec![],
+            ));
+        }
+        let mut ctx = make_test_context("/", Some(config));
+        MapStage.run(&mut ctx).await.unwrap();
+        assert_eq!(ctx.variables.get("category"), Some(&"location".to_string()));
     }
 
     #[tokio::test]

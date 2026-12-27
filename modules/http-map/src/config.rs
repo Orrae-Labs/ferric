@@ -219,7 +219,7 @@ fn parse_map_config<'a>(
     ctx: &impl Variables,
 ) -> Vec<MapRule<'a>> {
     let mut rules = Vec::new();
-    let entries = config.get_entries("map", true);
+    let entries = config.get_entries_in_application_order("map", true);
 
     for entry in entries {
         if let Some(rule) = parse_map_entry(entry, ctx) {
