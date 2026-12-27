@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use ferron_http::entity_tag::{EntityTagCondition, InvalidEntityTagList};
 use http::header::{self, HeaderValue};
 
-use crate::util::compression::COMP_SUFFIXES;
+use crate::util::compression::ContentCoding;
 
 /// Build a header map with `ETag` and Vary headers.
 #[expect(
@@ -119,7 +119,7 @@ fn extract_etag_inner(input: &str, weak: bool) -> Option<(String, Option<String>
     }
 
     // Detect compression suffix at the end (e.g. "abc-precompress-br" -> base="abc", suffix="br")
-    for &sfx in COMP_SUFFIXES {
+    for sfx in ContentCoding::ALL.iter().map(|coding| coding.token()) {
         let combined = format!("-{sfx}");
         if trimmed.ends_with(&combined) {
             let mut base = trimmed[..trimmed.len() - combined.len()].to_string();
@@ -270,6 +270,17 @@ mod tests {
         );
         assert_eq!(not_modified_etag("*", "abc").as_deref(), Some("W/\"abc\""));
         assert_eq!(not_modified_etag("W/\"abd\"", "abc"), None);
+    }
+
+    // Requirement: a tag from a response compressed on the fly matches the
+    // file's tag, whichever coding it had, and the 304 repeats that tag.
+    #[test]
+    fn not_modified_etag_knows_every_coding() {
+        for coding in ["gzip", "br", "deflate", "zstd"] {
+            let tag = format!("W/\"abc-{coding}\"");
+            assert_eq!(not_modified_etag(&tag, "abc"), Some(tag));
+        }
+        assert_eq!(not_modified_etag("W/\"abc-snappy\"", "abc"), None);
     }
 
     #[test]

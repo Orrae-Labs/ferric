@@ -22,9 +22,8 @@ use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
 
 use crate::util::compression::{
-    Compression, ContentCoding, NON_COMPRESSIBLE_FILE_EXTENSIONS, PREFERRED_CONTENT_ENCODING,
-    compress_streaming_brotli, compress_streaming_deflate, compress_streaming_gzip,
-    compress_streaming_zstd,
+    Compression, ContentCoding, NON_COMPRESSIBLE_FILE_EXTENSIONS, compress_streaming_brotli,
+    compress_streaming_deflate, compress_streaming_gzip, compress_streaming_zstd,
 };
 mod dictionary;
 
@@ -323,9 +322,8 @@ fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiate
 
     let groups: Vec<BTreeSet<String>> = if accept_enc == "*" {
         vec![
-            PREFERRED_CONTENT_ENCODING
-                .iter()
-                .map(|s| (*s).to_owned())
+            Compression::in_preference_order()
+                .map(|compression| compression.accept_token().to_owned())
                 .collect(),
         ]
     } else {
@@ -333,13 +331,10 @@ fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiate
     };
     for group in groups {
         let mut compression_found = false;
-        for preferred in PREFERRED_CONTENT_ENCODING {
-            if !group.contains(*preferred) {
+        for compression in Compression::in_preference_order() {
+            if !group.contains(compression.accept_token()) {
                 continue;
             }
-            let Some(compression) = Compression::from_header_value(preferred) else {
-                continue;
-            };
             if !compression_found {
                 negotiated.compression = compression;
                 compression_found = true;
@@ -817,7 +812,7 @@ fn full_response_builder(
             // representation does not get a 304 for this body.
             Variant::Delta(delta) => construct_etag(&delta_etag_opaque(etag, delta), None, true),
             Variant::Original(compression) => {
-                construct_etag(etag, compression.header_value(), true)
+                construct_etag(etag, compression.coding().map(ContentCoding::token), true)
             }
             Variant::Precompressed { coding, .. } => {
                 construct_etag(&format!("{etag}-precompress"), Some(coding.token()), true)
@@ -849,11 +844,12 @@ fn full_response_builder(
             header::CONTENT_ENCODING,
             HeaderValue::from_static(delta.coding.token()),
         ),
-        Variant::Original(compression) => match compression.header_value() {
+        Variant::Original(compression) => match compression.coding() {
             // Compressed on the fly: the length is not known in advance.
-            Some(coding) => {
-                builder.header(header::CONTENT_ENCODING, HeaderValue::from_static(coding))
-            }
+            Some(coding) => builder.header(
+                header::CONTENT_ENCODING,
+                HeaderValue::from_static(coding.token()),
+            ),
             None => builder.header(header::CONTENT_LENGTH, rep.length),
         },
         Variant::Precompressed { length, coding, .. } => {
@@ -885,13 +881,19 @@ async fn full_body_reply(
 ) -> Result<Reply, PipelineError> {
     let (body, send_fd): (ResponseBody, Option<ZerocopyFd>) = match variant {
         Variant::Original(compression) => match compression {
-            Compression::Brotli => (compress_streaming_brotli(file, Some(original_length)), None),
-            Compression::Zstd => (compress_streaming_zstd(file, Some(original_length)), None),
-            Compression::Deflate => (
+            Compression::Coded(ContentCoding::Brotli) => {
+                (compress_streaming_brotli(file, Some(original_length)), None)
+            }
+            Compression::Coded(ContentCoding::Zstd) => {
+                (compress_streaming_zstd(file, Some(original_length)), None)
+            }
+            Compression::Coded(ContentCoding::Deflate) => (
                 compress_streaming_deflate(file, Some(original_length)),
                 None,
             ),
-            Compression::Gzip => (compress_streaming_gzip(file, Some(original_length)), None),
+            Compression::Coded(ContentCoding::Gzip) => {
+                (compress_streaming_gzip(file, Some(original_length)), None)
+            }
             Compression::Identity => {
                 let send_fd = zerocopy_fd(&file);
                 (file_body(file, original_length), send_fd)
@@ -983,9 +985,10 @@ fn log_dictionary_skip(ctx: &mut HttpFileContext, reason: SkipReason) {
 #[cfg(test)]
 mod tests {
     use super::{
-        RangePlan, Representation, if_range_matches, plan_range, user_agent_breaks_compression,
-        vary_value,
+        CompressionOptions, RangePlan, Representation, if_range_matches, negotiate_compression,
+        plan_range, user_agent_breaks_compression, vary_value,
     };
+    use crate::util::compression::{Compression, ContentCoding};
     use crate::util::range::InFileRange;
     use http::HeaderMap;
     use http::header::{self, HeaderValue};
@@ -1021,6 +1024,59 @@ mod tests {
             let mut headers = HeaderMap::new();
             headers.insert(header::RANGE, HeaderValue::from_static(range));
             assert_eq!(plan_range(&headers, &rep), Some(expected), "{range}");
+        }
+    }
+
+    // Requirement: among codings the client weighs equally, zstd is
+    // preferred, then br, gzip, deflate and identity; `*` accepts them all; a
+    // coding with a higher weight comes first.
+    #[test]
+    fn codings_are_negotiated_in_preference_order() {
+        let zstd = Compression::Coded(ContentCoding::Zstd);
+        let brotli = Compression::Coded(ContentCoding::Brotli);
+        let gzip = Compression::Coded(ContentCoding::Gzip);
+        let deflate = Compression::Coded(ContentCoding::Deflate);
+        let all = [zstd, brotli, gzip, deflate, Compression::Identity];
+        for (accept_encoding, expected) in [
+            ("identity, deflate, gzip, br, zstd", &all[..]),
+            ("*", &all[..]),
+            ("br;q=0.5, deflate", &[deflate, brotli][..]),
+            ("snappy", &[][..]),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static(accept_encoding),
+            );
+            let mut rep = Representation {
+                content_type: None,
+                cache_control: None,
+                etag: None,
+                vary: HeaderValue::from_static(""),
+                modified: None,
+                length: 10,
+                compression: Some(CompressionOptions {
+                    precompressed: true,
+                    dictionaries: false,
+                }),
+            };
+            let negotiated = negotiate_compression(&headers, &rep);
+            assert_eq!(
+                negotiated.precompressed_candidates, expected,
+                "{accept_encoding}"
+            );
+
+            rep.compression = Some(CompressionOptions {
+                precompressed: false,
+                dictionaries: false,
+            });
+            let negotiated = negotiate_compression(&headers, &rep);
+            assert_eq!(
+                negotiated.compression,
+                expected.first().copied().unwrap_or(Compression::Identity),
+                "{accept_encoding}"
+            );
+            assert_eq!(negotiated.precompressed_candidates, [], "{accept_encoding}");
         }
     }
 

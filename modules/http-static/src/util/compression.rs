@@ -14,83 +14,33 @@ use super::file_stream::FileStream;
 
 const COMPRESSED_STREAM_READER_BUFFER_SIZE: usize = 16384;
 
-/// Known HTTP compression `ETag` suffixes (without leading dash)
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) const COMP_SUFFIXES: &[&str] = &["gzip", "br", "deflate", "zstd"];
+/// Declares the enum and its `ALL` list from one variant list, so a variant
+/// cannot be missing from `ALL`.
+macro_rules! content_codings {
+    ($(#[$attr:meta])* $($variant:ident),+ $(,)?) => {
+        $(#[$attr])*
+        pub(crate) enum ContentCoding {
+            $($variant,)+
+        }
 
-/// Preferred content encoding order.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) static PREFERRED_CONTENT_ENCODING: &[&str] =
-    &["zstd", "br", "gzip", "deflate", "identity"];
-
-/// Compression algorithm
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) enum Compression {
-    Gzip,
-    Brotli,
-    Deflate,
-    Zstd,
-    Identity,
+        impl ContentCoding {
+            pub(crate) const ALL: &[Self] = &[$(Self::$variant,)+];
+        }
+    };
 }
 
-impl Compression {
-    /// The coding applied to the body, or `None` for identity.
-    #[inline]
-    pub(crate) const fn coding(self) -> Option<ContentCoding> {
-        match self {
-            Self::Gzip => Some(ContentCoding::Gzip),
-            Self::Brotli => Some(ContentCoding::Brotli),
-            Self::Deflate => Some(ContentCoding::Deflate),
-            Self::Zstd => Some(ContentCoding::Zstd),
-            Self::Identity => None,
-        }
-    }
-
-    /// Returns the HTTP `Content-Encoding` header value for this compression.
-    #[inline]
-    pub(crate) const fn header_value(self) -> Option<&'static str> {
-        match self.coding() {
-            Some(coding) => Some(coding.token()),
-            None => None,
-        }
-    }
-
-    /// Returns the compression from a `Content-Encoding` header value.
-    #[inline]
-    pub(crate) fn from_header_value(value: &str) -> Option<Self> {
-        match value {
-            "gzip" => Some(Self::Gzip),
-            "br" => Some(Self::Brotli),
-            "deflate" => Some(Self::Deflate),
-            "zstd" => Some(Self::Zstd),
-            // "identity" is for explicitly no compression
-            "identity" => Some(Self::Identity),
-            _ => None,
-        }
-    }
-}
-
-/// A content coding other than identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) enum ContentCoding {
-    Gzip,
-    Brotli,
-    Deflate,
+content_codings! {
+    /// A content coding other than identity. The variants are in the server's
+    /// preference order.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[expect(
+        clippy::redundant_pub_crate,
+        reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+    )]
     Zstd,
+    Brotli,
+    Gzip,
+    Deflate,
 }
 
 impl ContentCoding {
@@ -113,6 +63,43 @@ impl ContentCoding {
             Self::Brotli => "br",
             Self::Deflate => "deflate",
             Self::Zstd => "zst",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Compression {
+    Coded(ContentCoding),
+    Identity,
+}
+
+impl Compression {
+    pub(crate) fn in_preference_order() -> impl Iterator<Item = Self> {
+        ContentCoding::ALL
+            .iter()
+            .copied()
+            .map(Self::Coded)
+            .chain(std::iter::once(Self::Identity))
+    }
+
+    /// The coding applied to the body, or `None` for identity.
+    #[inline]
+    pub(crate) const fn coding(self) -> Option<ContentCoding> {
+        match self {
+            Self::Coded(coding) => Some(coding),
+            Self::Identity => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn accept_token(self) -> &'static str {
+        match self {
+            Self::Coded(coding) => coding.token(),
+            Self::Identity => "identity",
         }
     }
 }
