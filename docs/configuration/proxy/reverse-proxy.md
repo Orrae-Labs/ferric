@@ -521,6 +521,8 @@ example.com {
 
 `ca` replaces the default roots. With it, Ferron trusts only the certificate authorities in the bundle, so a certificate from a public CA is no longer accepted. The bundle also applies to active health checks. Ferron checks the hostname or the IP address in the upstream URL against the names in the certificate. A bundle that Ferron cannot read, or that has no valid certificate, is a configuration error: startup fails, and a reload keeps the old configuration.
 
+Without `ca`, Ferron reads the system certificates once per configuration load. It logs a warning for those that it cannot load, and uses the others. Reload the configuration after you change them.
+
 HTTPS upstreams must support TLS 1.3 with ML-KEM key exchange, for example `x25519mlkem768`. Ferron offers only post-quantum key exchange groups, so a backend without them fails the handshake and the request gets a `502 Bad Gateway`. See [Post-quantum key exchange](/docs/configuration/security/tls#post-quantum-key-exchange).
 
 ### Client certificate authentication (mTLS)

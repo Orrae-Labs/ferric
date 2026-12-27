@@ -148,7 +148,19 @@ pub struct Ferron {
 impl Ferron {
     /// Starts Ferron with `config` and waits for it to listen on `port`.
     pub fn start(dir: &Path, name: &str, port: u16, config: &str) -> Self {
-        let mut ferron = Self::spawn(dir, name, config);
+        Self::start_with_roots(dir, name, port, config, None)
+    }
+
+    /// Like [`Self::start`], with the certificates in `roots` as the ones of
+    /// the operating system.
+    pub fn start_with_roots(
+        dir: &Path,
+        name: &str,
+        port: u16,
+        config: &str,
+        roots: Option<&Path>,
+    ) -> Self {
+        let mut ferron = Self::spawn(dir, name, config, roots);
         wait_until(&format!("{name} listens on {port}"), || {
             if let Some(status) = ferron.child.try_wait().unwrap() {
                 panic!("{name} ended with {status}:\n{}", ferron.log());
@@ -160,7 +172,7 @@ impl Ferron {
 
     /// Starts Ferron with a `config` it must refuse, and returns its log.
     pub fn refused(dir: &Path, name: &str, config: &str) -> String {
-        let mut ferron = Self::spawn(dir, name, config);
+        let mut ferron = Self::spawn(dir, name, config, None);
         wait_until(&format!("{name} refuses its configuration"), || {
             ferron
                 .child
@@ -171,12 +183,18 @@ impl Ferron {
         ferron.log()
     }
 
-    fn spawn(dir: &Path, name: &str, config: &str) -> Self {
+    fn spawn(dir: &Path, name: &str, config: &str, roots: Option<&Path>) -> Self {
         let config_path = dir.join(format!("{name}.conf"));
         std::fs::write(&config_path, config).unwrap();
         let log = dir.join(format!("{name}.log"));
         let log_file = std::fs::File::create(&log).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_ferron"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ferron"));
+        if let Some(roots) = roots {
+            command
+                .env_remove("SSL_CERT_FILE")
+                .env("SSL_CERT_DIR", roots);
+        }
+        let child = command
             .args(["run", "--config"])
             .arg(&config_path)
             .stdin(Stdio::null())

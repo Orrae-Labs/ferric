@@ -1,18 +1,48 @@
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 
+use crate::types::error::with_causes;
 use crate::types::upstream::{CaBundle, MtlsCredentials};
 
 /// Cached client configs keyed by `(http2, http2_only, no_verification)`.
 type TlsClientConfigMap = HashMap<(bool, bool, bool), Arc<ClientConfig>>;
 
-static TLS_CLIENT_CONFIG_CACHE: LazyLock<
-    arc_swap::ArcSwap<parking_lot::RwLock<TlsClientConfigMap>>,
-> = LazyLock::new(|| arc_swap::ArcSwap::from_pointee(parking_lot::RwLock::new(HashMap::new())));
+/// What upstream connections share until the next configuration load.
+#[derive(Default)]
+struct TlsClientCache {
+    configs: parking_lot::RwLock<TlsClientConfigMap>,
+    default_roots: OnceLock<Arc<RootCertStore>>,
+}
+
+static TLS_CLIENT_CACHE: LazyLock<arc_swap::ArcSwap<TlsClientCache>> =
+    LazyLock::new(arc_swap::ArcSwap::default);
+
+/// The certificate authorities of the operating system and of Mozilla, for
+/// upstreams without `ca`.
+///
+/// System certificates that cannot be used are left out and logged.
+fn default_roots() -> RootCertStore {
+    let mut roots = RootCertStore::empty();
+    let native = rustls_native_certs::load_native_certs();
+    for error in &native.errors {
+        ferron_core::log_warn!(
+            "Reverse proxy: skipped system CA certificates that could not be loaded: {}",
+            with_causes(error)
+        );
+    }
+    let (_, unsupported) = roots.add_parsable_certificates(native.certs);
+    if unsupported > 0 {
+        ferron_core::log_warn!(
+            "Reverse proxy: skipped {unsupported} system CA certificates with an unsupported encoding"
+        );
+    }
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    roots
+}
 
 #[inline]
 #[expect(
@@ -25,6 +55,7 @@ fn build_tls_config(
     no_verification: bool,
     mtls_credentials: Option<Arc<MtlsCredentials>>,
     ca_bundle: Option<Arc<CaBundle>>,
+    cache: &TlsClientCache,
 ) -> ClientConfig {
     let builder = ferron_tls::builder::client_config_builder()
         .expect("failed to initialize Rustls client builder");
@@ -35,22 +66,10 @@ fn build_tls_config(
     } else if let Some(bundle) = ca_bundle {
         builder.with_root_certificates(bundle.roots())
     } else {
-        let mut root_store = rustls::RootCertStore::empty();
-
-        match rustls_native_certs::load_native_certs() {
-            cert_result if !cert_result.errors.is_empty() => (),
-            cert_result if cert_result.certs.is_empty() => (),
-            cert_result => {
-                for cert in cert_result.certs {
-                    // An unparsable native certificate is skipped.
-                    let _skipped_if_invalid = root_store.add(cert);
-                }
-            }
-        }
-
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-        builder.with_root_certificates(root_store)
+        let roots = cache
+            .default_roots
+            .get_or_init(|| Arc::new(default_roots()));
+        builder.with_root_certificates(Arc::clone(roots))
     };
     let mut tls_client_config = if let Some(client_auth) = mtls_credentials {
         builder.with_client_cert_resolver(client_auth.resolver())
@@ -82,20 +101,17 @@ pub(crate) fn cached_tls_config(
     mtls_credentials: Option<Arc<MtlsCredentials>>,
     ca_bundle: Option<Arc<CaBundle>>,
 ) -> Arc<ClientConfig> {
-    let tls_client_config_cache =
-        (mtls_credentials.is_none() && ca_bundle.is_none()).then(|| TLS_CLIENT_CONFIG_CACHE.load());
-    let cache_key = if let Some(tls_client_config_cache) = &tls_client_config_cache {
-        let cache_key = (http2, http2_only, no_verification);
-        {
-            let cache_read = tls_client_config_cache.read();
-            if let Some(config) = cache_read.get(&cache_key).cloned() {
-                return config;
-            }
-        }
-        Some(cache_key)
-    } else {
-        None
-    };
+    let cache = TLS_CLIENT_CACHE.load();
+    let cache_key = (mtls_credentials.is_none() && ca_bundle.is_none()).then_some((
+        http2,
+        http2_only,
+        no_verification,
+    ));
+    if let Some(cache_key) = cache_key
+        && let Some(config) = cache.configs.read().get(&cache_key)
+    {
+        return Arc::clone(config);
+    }
 
     let config = Arc::new(build_tls_config(
         http2,
@@ -103,13 +119,14 @@ pub(crate) fn cached_tls_config(
         no_verification,
         mtls_credentials,
         ca_bundle,
+        &cache,
     ));
-    if let (Some(tls_client_config_cache), Some(cache_key)) = (&tls_client_config_cache, cache_key)
-    {
-        let mut cache_write = tls_client_config_cache.write();
-        Arc::clone(cache_write.entry(cache_key).or_insert(config))
-    } else {
-        config
+    match cache_key {
+        Some(cache_key) => {
+            let mut configs = cache.configs.write();
+            Arc::clone(configs.entry(cache_key).or_insert(config))
+        }
+        None => config,
     }
 }
 
@@ -119,7 +136,7 @@ pub(crate) fn cached_tls_config(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn clear_tls_client_config_cache() {
-    TLS_CLIENT_CONFIG_CACHE.swap(Arc::new(parking_lot::RwLock::new(HashMap::new())));
+    TLS_CLIENT_CACHE.store(Arc::default());
 }
 
 #[derive(Debug)]

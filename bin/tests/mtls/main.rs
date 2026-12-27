@@ -265,6 +265,39 @@ fn a_server_certificate_is_checked_against_the_configured_ca_and_name() {
 }
 
 #[test]
+fn a_broken_system_certificate_does_not_drop_the_others() {
+    let lab = Lab::new();
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let identity = lab.ca.client("edge");
+    let roots = lab.path().join("roots");
+    std::fs::create_dir(&roots).unwrap();
+    std::fs::copy(&lab.ca.cert, roots.join("backend-ca.crt")).unwrap();
+    std::fs::write(
+        roots.join("broken.crt"),
+        "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    let port = free_port();
+    let config = edge_config(
+        port,
+        &format!(
+            "upstream \"https://localhost:{backend_port}\" {{\ncert \"{}\"\nkey \"{}\"\n}}",
+            identity.cert.display(),
+            identity.key.display(),
+        ),
+    );
+    let edge = Ferron::start_with_roots(lab.path(), "edge", port, &config, Some(&roots));
+    for _ in 0..3 {
+        assert_ok(&get(port, "app.example", &[]), "cn=<edge>");
+    }
+    let log = edge.log();
+    let warnings = log
+        .lines()
+        .filter(|line| line.contains("Reverse proxy: skipped"));
+    assert_eq!(warnings.count(), 1, "{log}");
+}
+
+#[test]
 fn connections_are_not_shared_between_different_tls_settings() {
     let lab = Lab::new();
     let other_ca = Ca::new(lab.path(), "other-ca");
