@@ -84,8 +84,7 @@ impl DictionaryRequest {
         }
     }
 
-    /// The offered hash, when the offer was well formed.
-    pub(super) fn offered_hash(&self) -> Option<String> {
+    pub(super) fn unchecked_offer_hash(&self) -> Option<String> {
         match &self.offer {
             Some(Ok(unchecked)) => Some(unchecked.hash().to_string()),
             Some(Err(_)) | None => None,
@@ -102,8 +101,6 @@ struct MatchingDictionaries {
 }
 
 impl MatchingDictionaries {
-    /// The dictionaries among `configured` whose pattern matches `path`,
-    /// or `None` when none does.
     fn select(configured: &[Arc<ConfiguredDictionary>], path: &str) -> Option<Self> {
         let mut matching = configured
             .iter()
@@ -125,7 +122,6 @@ impl MatchingDictionaries {
     }
 }
 
-/// A response to compress against `dictionary` with `coding`.
 #[derive(Debug)]
 pub(super) struct Delta {
     pub(super) dictionary: Arc<ConfiguredDictionary>,
@@ -192,7 +188,6 @@ pub(super) fn request_path<'a, B>(ctx: &'a HttpContext, request: &'a http::Reque
         .map_or_else(|| request.uri().path(), http::Uri::path)
 }
 
-/// The dictionary among `configured` that is served at `path`.
 pub(super) fn find_by_url<'configured>(
     configured: &'configured [Arc<ConfiguredDictionary>],
     path: &str,
@@ -267,7 +262,6 @@ mod tests {
         map
     }
 
-    /// The skip reason, when the decision is a skip.
     fn skip_of(decision: &DeltaDecision) -> Option<DeltaSkip> {
         match decision {
             DeltaDecision::Skip(skip) => Some(*skip),
@@ -275,8 +269,7 @@ mod tests {
         }
     }
 
-    /// The `Available-Dictionary` value for `content`.
-    fn offer_for(content: &[u8]) -> String {
+    fn available_dictionary_value(content: &[u8]) -> String {
         use base64::Engine as _;
         let hash = DictionaryHash::of_content(content);
         format!(
@@ -319,13 +312,13 @@ mod tests {
     fn a_held_dictionary_gives_dcz_on_an_equal_weight_tie() {
         let dictionaries = [configured("/articles/*", CONTENT)];
         let request_headers = headers(&[
-            ("available-dictionary", &offer_for(CONTENT)),
+            ("available-dictionary", &available_dictionary_value(CONTENT)),
             ("accept-encoding", "gzip, br, zstd, dcb, dcz"),
         ]);
         let request =
             DictionaryRequest::new(&dictionaries, "/articles/1", &request_headers, true).unwrap();
         assert_eq!(
-            request.offered_hash(),
+            request.unchecked_offer_hash(),
             Some(DictionaryHash::of_content(CONTENT).to_string())
         );
         let DeltaDecision::Delta(delta) = request.delta(None) else {
@@ -339,7 +332,10 @@ mod tests {
     fn a_different_dictionary_is_unknown() {
         let dictionaries = [configured("/articles/*", CONTENT)];
         let request_headers = headers(&[
-            ("available-dictionary", &offer_for(b"another dictionary")),
+            (
+                "available-dictionary",
+                &available_dictionary_value(b"another dictionary"),
+            ),
             ("accept-encoding", "dcz"),
         ]);
         let request =
@@ -356,7 +352,7 @@ mod tests {
         // stage can see.
         let dictionaries = [configured("/api/*", CONTENT)];
         let request_headers = headers(&[
-            ("available-dictionary", &offer_for(CONTENT)),
+            ("available-dictionary", &available_dictionary_value(CONTENT)),
             ("accept-encoding", "dcb"),
             ("sec-fetch-site", "cross-site"),
             ("sec-fetch-mode", "cors"),
@@ -388,7 +384,7 @@ mod tests {
         let dictionaries = [configured("/articles/*", CONTENT)];
         let request =
             DictionaryRequest::new(&dictionaries, "/articles/1", &HeaderMap::new(), true).unwrap();
-        assert_eq!(request.offered_hash(), None);
+        assert_eq!(request.unchecked_offer_hash(), None);
         assert!(matches!(request.delta(None), DeltaDecision::NoOffer));
     }
 

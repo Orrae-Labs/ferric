@@ -20,7 +20,6 @@ use http_body_util::{BodyExt as _, StreamBody};
 use super::{BROTLI_QUALITY, ZSTD_LEVEL};
 use crate::dictionary::LoadedDictionary;
 
-/// Size of the buffer each Brotli step writes into.
 const BROTLI_OUTPUT_LEN: usize = 16384;
 
 /// Compresses `body` against `dictionary` with `coding`.
@@ -132,7 +131,6 @@ impl<'dictionary> DeltaEncoder<'dictionary> {
         }
     }
 
-    /// The output produced so far and not yet taken.
     fn take_output(&mut self) -> Vec<u8> {
         match self {
             Self::Zstandard(encoder) => std::mem::take(encoder.get_mut()),
@@ -140,7 +138,6 @@ impl<'dictionary> DeltaEncoder<'dictionary> {
         }
     }
 
-    /// Ends the stream and returns the rest of the output.
     fn finish(self) -> io::Result<Vec<u8>> {
         match self {
             Self::Zstandard(encoder) => encoder.finish(),

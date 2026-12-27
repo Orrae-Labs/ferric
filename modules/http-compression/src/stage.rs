@@ -409,7 +409,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             for link in dictionaries.links() {
                 parts.headers.append(header::LINK, link.clone());
             }
-            if let Some(hash) = dictionaries.offered_hash() {
+            if let Some(hash) = dictionaries.unchecked_offer_hash() {
                 log_field(ctx, "ferron.compression.dictionary_hash", hash);
             }
             match dictionaries.delta(parts.headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN)) {
