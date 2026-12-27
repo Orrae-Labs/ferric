@@ -8,6 +8,8 @@ use ferron_core::config::{
 };
 use rustc_hash::FxHashMap;
 
+use super::resolver::{InvalidPattern, check_patterns};
+
 /// A directive whose child block becomes a configuration of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
@@ -32,15 +34,26 @@ impl BlockDirective {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum PrepareError {
-    MissingBlock { directive: BlockDirective },
-    UndefinedMatcher { name: String },
-    InvalidErrorCode { code: i64 },
+    MissingBlock {
+        directive: BlockDirective,
+    },
+    UndefinedMatcher {
+        name: String,
+    },
+    InvalidMatcher {
+        name: String,
+        directive: BlockDirective,
+        source: InvalidPattern,
+    },
+    InvalidErrorCode {
+        code: i64,
+    },
 }
 
 impl fmt::Display for PrepareError {
@@ -56,6 +69,15 @@ impl fmt::Display for PrepareError {
                 write!(f, "{label} directive must have a block")
             }
             Self::UndefinedMatcher { name } => write!(f, "Undefined matcher '{name}'"),
+            Self::InvalidMatcher {
+                name,
+                directive,
+                source,
+            } => write!(
+                f,
+                "Invalid matcher '{name}' for `{}` block: {source}",
+                directive.name()
+            ),
             Self::InvalidErrorCode { code } => {
                 write!(f, "Invalid error code {code} in `handle_error` directive")
             }
@@ -63,7 +85,17 @@ impl fmt::Display for PrepareError {
     }
 }
 
-impl std::error::Error for PrepareError {}
+impl std::error::Error for PrepareError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            // `Display` already prints the pattern error.
+            Self::InvalidMatcher { source, .. } => source.source(),
+            Self::MissingBlock { .. }
+            | Self::UndefinedMatcher { .. }
+            | Self::InvalidErrorCode { .. } => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 #[expect(
@@ -162,8 +194,8 @@ pub(crate) struct PreparedHostConfigurationErrorConfig {
 /// # Errors
 ///
 /// Returns an error if a `location`, `if`, `if_not` or `handle_error`
-/// directive has no block, an `if`/`if_not` names an undefined matcher, or a
-/// `handle_error` code is outside `0..=65535`.
+/// directive has no block, an `if`/`if_not` names an undefined matcher or one
+/// with an invalid regex, or a `handle_error` code is outside `0..=65535`.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
@@ -303,6 +335,11 @@ fn prepare_host_block(
                     })?
                     .exprs
                     .clone();
+                check_patterns(&exprs).map_err(|source| PrepareError::InvalidMatcher {
+                    name: matcher_name.clone(),
+                    directive,
+                    source,
+                })?;
                 let matcher = make_matcher(exprs);
                 let config = Arc::new(prepare_child_block(entry, directive)?);
                 push_or_merge_match(

@@ -58,6 +58,11 @@ Operators available inside `match` blocks:
 > [!note]
 > All expressions inside one `match` block must pass (AND semantics).
 
+> [!note]
+> Ferron compiles regex patterns when it loads the configuration. If the matcher of an `if` or `if_not` block contains a pattern that does not compile, validation, startup and reload fail with an error that names the matcher.
+>
+> A pattern taken from a variable compiles during the request. If it does not compile, it matches nothing.
+
 ## Built-in variables
 
 The HTTP resolver exposes these variables in `match` blocks and interpolation (`{{...}}`):

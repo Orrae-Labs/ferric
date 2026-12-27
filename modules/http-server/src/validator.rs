@@ -10,6 +10,8 @@ use ferron_core::config::{
 };
 use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
 
+use crate::config::check_patterns;
+
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -352,54 +354,51 @@ fn validate_client_ip_from_header(
     Ok(())
 }
 
+/// Validates that `if` or `if_not` directives have blocks and name defined
+/// matchers whose regex patterns compile.
+fn validate_conditional_blocks(
+    config: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+    directive: &str,
+) -> Result<(), ConfigurationValidationError> {
+    let Some(entries) = config.directives.get(directive) else {
+        return Ok(());
+    };
+    ctx.used_directives.insert(directive.to_string());
+    for entry in entries {
+        if entry.children.is_none() {
+            return Err(ConfigurationValidationError::from(format!(
+                "`{directive}` directive must have a block"
+            ))
+            .with_span(entry_span(entry)));
+        }
+        let Some(name) = entry.get_value().and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(matcher) = config.matchers.get(name) else {
+            return Err(ConfigurationValidationError::from(format!(
+                "Undefined matcher '{name}' for `{directive}` block"
+            ))
+            .with_span(entry_span(entry)));
+        };
+        if let Err(error) = check_patterns(&matcher.exprs) {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid matcher '{name}' for `{directive}` block: {error}"
+            ))
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
+}
+
 /// Validates that `if`, `if_not`, `location` and `handle_error` directives
-/// have blocks and that conditionals name defined matchers.
+/// have blocks and that conditionals name usable matchers.
 fn validate_subblocks(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
 ) -> Result<(), ConfigurationValidationError> {
-    if config.has_directive("if") {
-        ctx.used_directives.insert("if".to_string());
-        for if_block in config.directives.get("if").iter().flat_map(|v| v.iter()) {
-            if if_block.children.is_none() {
-                return Err(
-                    ConfigurationValidationError::from("`if` directive must have a block")
-                        .with_span(entry_span(if_block)),
-                );
-            }
-            if let Some(matcher) = if_block.get_value().and_then(|v| v.as_str())
-                && !config.matchers.contains_key(matcher)
-            {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Undefined matcher '{matcher}' for `if` block"
-                ))
-                .with_span(entry_span(if_block)));
-            }
-        }
-    }
-    if config.has_directive("if_not") {
-        ctx.used_directives.insert("if_not".to_string());
-        for if_not_block in config
-            .directives
-            .get("if_not")
-            .iter()
-            .flat_map(|v| v.iter())
-        {
-            if if_not_block.children.is_none() {
-                return Err(ConfigurationValidationError::from(
-                    "`if_not` directive must have a block",
-                )
-                .with_span(entry_span(if_not_block)));
-            }
-            if let Some(matcher) = if_not_block.get_value().and_then(|v| v.as_str())
-                && !config.matchers.contains_key(matcher)
-            {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Undefined matcher '{matcher}' for `if_not` block"
-                ))
-                .with_span(entry_span(if_not_block)));
-            }
-        }
+    for directive in ["if", "if_not"] {
+        validate_conditional_blocks(config, ctx, directive)?;
     }
     if config.has_directive("location") {
         ctx.used_directives.insert("location".to_string());
@@ -549,4 +548,55 @@ fn is_localhost_hostname(hostname: &str) -> bool {
         || lower == "[::1]"
         || lower.starts_with("127.")
         || lower.ends_with(".localhost")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::config::testing::{http_hosts, parse};
+
+    /// Validates the subblocks of every host block of `config`.
+    fn validate(config: &str) -> Result<(), String> {
+        for (_, block) in http_hosts(&parse(config)) {
+            let mut ctx = ConfigurationValidatorContext {
+                used_directives: HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::new(HashMap::new()),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            validate_subblocks(&block, &mut ctx).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    // Requirement: `ferron validate` refuses a matcher whose regex does not
+    // compile, as loading it does.
+    #[test]
+    fn invalid_regex_in_a_used_matcher_is_refused() {
+        for directive in ["if", "if_not"] {
+            let error = validate(&format!(
+                r#"
+match admin {{
+    request.uri.path ~ "^/admin("
+}}
+
+example.com:80 {{
+    {directive} admin {{
+        status 403
+    }}
+}}
+"#
+            ))
+            .unwrap_err();
+            assert!(
+                error.starts_with(&format!(
+                    "Invalid matcher 'admin' for `{directive}` block: Invalid regex pattern"
+                )),
+                "{error}"
+            );
+        }
+    }
 }

@@ -10,8 +10,12 @@ use ferron_http::variables::resolve_variable;
 use regex::Regex;
 
 /// A static regex pattern that does not compile.
-#[derive(Debug)]
-pub(super) struct InvalidPattern {
+#[derive(Debug, PartialEq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct InvalidPattern {
     pattern: String,
     source: regex::Error,
 }
@@ -116,6 +120,24 @@ impl CompiledMatcherExpr {
             test,
         })
     }
+}
+
+/// Checks that the static regex patterns of a matcher compile.
+///
+/// # Errors
+///
+/// Returns an error naming the first pattern that does not compile.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn check_patterns(
+    exprs: &[ServerConfigurationMatcherExpr],
+) -> Result<(), InvalidPattern> {
+    exprs
+        .iter()
+        .cloned()
+        .try_for_each(|expr| CompiledMatcherExpr::new(expr).map(drop))
 }
 
 #[inline]

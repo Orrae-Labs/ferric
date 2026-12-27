@@ -109,7 +109,8 @@ impl ConditionalMatcher {
             .map(CompiledMatcherExpr::new)
             .collect();
 
-        // FIXME: an invalid regex drops the whole `if` or `if_not` block without an error or a log.
+        // `prepare_host_config` has refused configurations with an invalid
+        // regex, so no block is dropped here.
         compiled_exprs.ok().map(|compiled_exprs| Self {
             compiled_exprs,
             negated: key.negated,

@@ -1,13 +1,10 @@
 //! Requests through the whole handler: routing, prefix stripping, pipelines
 //! and the error-scoped rerun, for configurations written as an operator would.
 
-use std::collections::HashMap;
-use std::io::Write;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ferron_core::config::{ServerConfiguration, ServerConfigurationValue};
-use ferron_core::loader::ModuleLoader;
+use ferron_core::config::ServerConfigurationValue;
 use ferron_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpResponse};
 use ferron_observability::CompositeEventSink;
@@ -16,20 +13,8 @@ use http_body_util::{BodyExt, Empty, Full};
 use parking_lot::Mutex;
 
 use super::{ConnectionSecurity, RequestHandlerInput, request_handler};
+use crate::config::testing::{http_hosts, parse};
 use crate::config::{HttpTraceSettings, ThreeStageResolver, prepare_host_config};
-
-/// Parses `config` with the `ferronconf` adapter.
-fn parse(config: &str) -> ServerConfiguration {
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(config.as_bytes()).unwrap();
-
-    let mut adapters = HashMap::new();
-    ferron_config_ferronconf::FerronConfConfigurationAdapterModuleLoader
-        .register_configuration_adapters(&mut adapters);
-    let params = HashMap::from([("file".to_string(), file.path().display().to_string())]);
-    let (configuration, _, _) = adapters["ferronconf"].adapt(&params).unwrap();
-    configuration
-}
 
 /// Records the request path that every pipeline run sees, as a backend would
 /// receive it.
@@ -124,10 +109,6 @@ struct TestServer {
 impl TestServer {
     fn new(config: &str) -> Self {
         let configuration = parse(config);
-        let hosts = configuration.ports["http"]
-            .iter()
-            .flat_map(|port| port.hosts.clone())
-            .collect();
         let seen_paths = Arc::new(Mutex::new(Vec::new()));
         Self {
             pipeline: Pipeline::new()
@@ -137,7 +118,7 @@ impl TestServer {
             file_pipeline: Pipeline::new().add_stage(Arc::new(ServeFile)),
             error_pipeline: Pipeline::new(),
             resolver: ThreeStageResolver::from_prepared_with_global(
-                prepare_host_config(hosts).unwrap(),
+                prepare_host_config(http_hosts(&configuration)).unwrap(),
                 configuration.global_config,
             ),
             seen_paths,

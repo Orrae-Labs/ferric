@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::testing::{http_hosts, parse};
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
     ServerConfigurationMatcher, ServerConfigurationMatcherExpr, ServerConfigurationMatcherOperand,
@@ -791,6 +792,41 @@ fn handle_error_code_outside_u16_is_refused() {
         assert_eq!(
             error.to_string(),
             format!("Invalid error code {code} in `handle_error` directive")
+        );
+    }
+}
+
+fn prepare_text(config: &str) -> Result<PreparedConfiguration, PrepareError> {
+    prepare_host_config(http_hosts(&parse(config)))
+}
+
+// Requirement: a matcher whose regex does not compile is an error. Its block
+// may be what protects the host, so it must not disappear.
+#[test]
+fn invalid_regex_in_a_used_matcher_is_refused() {
+    for (operator, directive) in [("~", "if"), ("!~", "if"), ("~", "if_not"), ("!~", "if_not")] {
+        let error = prepare_text(&format!(
+            r#"
+match admin {{
+    request.uri.path {operator} "^/admin("
+}}
+
+example.com:80 {{
+    location /a {{
+        {directive} admin {{
+            status 403
+        }}
+    }}
+}}
+"#
+        ))
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.starts_with(&format!(
+                "Invalid matcher 'admin' for `{directive}` block: Invalid regex pattern '^/admin('"
+            )),
+            "{message}"
         );
     }
 }
