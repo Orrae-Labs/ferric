@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::time::Duration;
 
-use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationHostFilters};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -13,7 +13,7 @@ pub(crate) struct TlsHttpConfig {
     pub mode: Mode,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -34,7 +34,7 @@ pub(crate) enum Mode {
 }
 
 /// The approval endpoint asked before an on-demand certificate is fetched.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -46,7 +46,7 @@ pub(crate) struct AskEndpoint {
 }
 
 /// Whether the HTTPS client checks the server certificate of an endpoint.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -105,7 +105,7 @@ impl TlsHttpConfig {
     }
 }
 
-#[derive(Clone)]
+#[derive(PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -113,6 +113,8 @@ impl TlsHttpConfig {
 pub(crate) struct TlsHttpOnDemandConfigData {
     pub endpoint: CertEndpoint,
     pub ask: Option<AskEndpoint>,
+    /// The host block that the settings belong to.
+    pub filters: ServerConfigurationHostFilters,
     pub port: u16,
 }
 

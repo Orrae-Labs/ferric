@@ -72,6 +72,8 @@ When a handshake arrives for a hostname without a cached certificate:
 4. The module fetches `url` with `?domain=<encoded>` appended.
 5. The module caches the certificate per SNI hostname in memory and starts a per-SNI refresh task.
 
+The hostname uses the `url` and `on_demand_ask` of the host block that matches the handshake, and the certificate serves only that host block. A reload keeps the certificates of host blocks whose settings for on-demand mode did not change. For a changed host block, Ferron asks and fetches again.
+
 ### Approval endpoint
 
 An approval endpoint prevents certificate fetching for arbitrary hostnames. Ferron sends an HTTP GET request to the endpoint with `?domain=<sni>`. A `200` response authorizes the fetch.
@@ -161,7 +163,6 @@ If a fetch fails, Ferron logs a warning and retries at the next interval. The lo
 | `WARN`  | `Can't build TLS client configuration for 'tls-http'`                           | Invalid TLS config                                 |
 | `ERROR` | `Certificate issuance denied`                                                   | Ask endpoint denied the request                    |
 | `ERROR` | `Ask endpoint error`                                                            | Ask endpoint request failed                        |
-| `ERROR` | `On-demand config not found`                                                    | No matching on-demand config for request           |
 
 ### Structured logs
 
@@ -184,7 +185,6 @@ In OTLP `log_style modern`, the `summary` field becomes the log body. The `attri
 | On-demand certificate fetched           | INFO  | `tls.sni` (string), `tls.port` (int)                              |
 | Certificate issuance denied             | ERROR | `tls.sni` (string): hostname blocked by ask endpoint              |
 | Ask endpoint error                      | ERROR | `tls.sni` (string), `error.message` (string)                      |
-| On-demand config not found              | ERROR | `tls.sni` (string), `tls.port` (int)                              |
 
 ### Metrics
 

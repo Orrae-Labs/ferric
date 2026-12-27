@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use ferron_core::config_validator_scoped_key;
 use ferron_core::loader::ModuleLoader;
@@ -13,17 +13,18 @@ use ferron_tls::config::TlsServerConfig;
 use ferron_tls::{TlsContext, TlsResolver};
 use rustls::server::{ProducesTickets, ResolvesServerCert, WantsServerCert};
 use rustls::{ConfigBuilder, ServerConfig};
-use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{CertEndpoint, Mode, TlsHttpConfig, TlsHttpOnDemandConfigData};
 use crate::fetch::{
-    CertifiedKeyLock, ErrorMessageLock, OnDemandRequest, SniCertLock, fetch_tls_cert_loop,
-    run_tls_http_background_task,
+    CertifiedKeyLock, ErrorMessageLock, EventSinkLock, OnDemandHost, OnDemandRequest,
+    fetch_tls_cert_loop, run_tls_http_background_task,
 };
 
 mod config;
 mod fetch;
+#[cfg(test)]
+mod tests;
 mod validator;
 
 /// A certificate endpoint to poll for `host`, until `cancel` fires.
@@ -36,23 +37,45 @@ struct PollJob {
 }
 
 /// On-demand mode state, shared by every on-demand config block and the
-/// background listener.
+/// background listener, across reloads.
 struct OnDemandState {
-    on_demand_configs: Arc<RwLock<Vec<TlsHttpOnDemandConfigData>>>,
+    /// Hosts of the configurations in use, and of the one being loaded.
+    hosts: parking_lot::Mutex<Vec<Weak<OnDemandHost>>>,
     on_demand_tx: async_channel::Sender<OnDemandRequest>,
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
-    sni_cert_lock: SniCertLock,
+    event_sink: EventSinkLock,
+    is_listening: AtomicBool,
 }
 
 impl OnDemandState {
     fn new() -> Self {
         let (tx, rx) = async_channel::bounded(ferron_tls::on_demand::REQUEST_QUEUE_LEN);
         Self {
-            on_demand_configs: Arc::new(RwLock::new(Vec::new())),
+            hosts: parking_lot::Mutex::new(Vec::new()),
             on_demand_tx: tx,
             on_demand_rx: rx,
-            sni_cert_lock: Arc::new(RwLock::new(HashMap::new())),
+            event_sink: Arc::new(parking_lot::RwLock::new(Arc::new(CompositeEventSink::new(
+                Vec::new(),
+            )))),
+            is_listening: AtomicBool::new(false),
         }
+    }
+
+    /// The state for `config`: that of a host still in use with the same
+    /// settings, or a new one.
+    fn host(&self, config: TlsHttpOnDemandConfigData) -> Arc<OnDemandHost> {
+        let mut hosts = self.hosts.lock();
+        hosts.retain(|host| host.strong_count() > 0);
+        if let Some(host) = hosts
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|host| *host.config() == config)
+        {
+            return host;
+        }
+        let host = Arc::new(OnDemandHost::new(config));
+        hosts.push(Arc::downgrade(&host));
+        host
     }
 }
 
@@ -132,24 +155,15 @@ impl Provider<TlsContext> for TlsHttpProvider {
             Mode::OnDemand { ask } => {
                 let task_state = &self.on_demand;
 
-                let port = ctx.port;
-
-                let on_demand_data = TlsHttpOnDemandConfigData {
+                let host = task_state.host(TlsHttpOnDemandConfigData {
                     endpoint: http_config.endpoint,
                     ask,
-                    port,
-                };
+                    filters: ctx.domain.clone(),
+                    port: ctx.port,
+                });
 
-                task_state
-                    .on_demand_configs
-                    .blocking_write()
-                    .push(on_demand_data);
-
-                let on_demand_resolver = crate::fetch::OnDemandCertResolver::new(
-                    task_state.sni_cert_lock.clone(),
-                    task_state.on_demand_tx.clone(),
-                    port,
-                );
+                let on_demand_resolver =
+                    crate::fetch::OnDemandCertResolver::new(host, task_state.on_demand_tx.clone());
 
                 ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
                     config_builder,
@@ -226,22 +240,15 @@ impl ferron_core::Module for TlsHttpModule {
             }
         });
 
+        // One listener serves every configuration, because each request names
+        // the host it is for.
         let task_state = &self.on_demand;
-        if !task_state.on_demand_configs.blocking_read().is_empty() {
-            let on_demand_rx = task_state.on_demand_rx.clone();
-            let on_demand_configs = task_state.on_demand_configs.clone();
-            let sni_cert_lock = task_state.sni_cert_lock.clone();
-            let event_sink = self.event_sink.clone();
-
-            runtime.spawn_secondary_task(async move {
-                run_tls_http_background_task(
-                    on_demand_rx,
-                    on_demand_configs,
-                    sni_cert_lock,
-                    event_sink,
-                )
-                .await;
-            });
+        *task_state.event_sink.write() = self.event_sink.clone();
+        if !task_state.is_listening.swap(true, Ordering::Relaxed) {
+            runtime.spawn_secondary_task(run_tls_http_background_task(
+                task_state.on_demand_rx.clone(),
+                task_state.event_sink.clone(),
+            ));
         }
 
         Ok(())

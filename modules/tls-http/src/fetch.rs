@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use ferron_observability::{
@@ -31,11 +31,14 @@ pub(crate) type CertifiedKeyLock = Arc<RwLock<Option<Arc<rustls::sign::Certified
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) type ErrorMessageLock = Arc<RwLock<Option<String>>>;
+type SniCertLock = Arc<TokioRwLock<HashMap<String, Arc<rustls::sign::CertifiedKey>>>>;
+
+/// The sink of the current configuration, replaced on reload.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) type SniCertLock = Arc<TokioRwLock<HashMap<String, Arc<rustls::sign::CertifiedKey>>>>;
+pub(crate) type EventSinkLock = Arc<RwLock<Arc<ferron_observability::CompositeEventSink>>>;
 
 fn emit_log_and_record_error(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
@@ -370,44 +373,72 @@ fn append_domain_to_url(
     Ok(hyper::Uri::from_parts(url_parts)?)
 }
 
-/// A TLS handshake for `sni` on `port` that found no certificate.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The on-demand state of one host block. A reload shares it with the new
+/// configuration when the settings are the same, and otherwise starts empty,
+/// so certificates never outlive the endpoints that approved them.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct OnDemandHost {
+    config: TlsHttpOnDemandConfigData,
+    certificates: SniCertLock,
+    requests: RequestLog<String>,
+}
+
+impl OnDemandHost {
+    pub(crate) fn new(config: TlsHttpOnDemandConfigData) -> Self {
+        Self {
+            config,
+            certificates: SniCertLock::default(),
+            requests: RequestLog::new([]),
+        }
+    }
+
+    pub(crate) const fn config(&self) -> &TlsHttpOnDemandConfigData {
+        &self.config
+    }
+}
+
+// Leaves out the settings, which hold the credential for the approval endpoint.
+impl std::fmt::Debug for OnDemandHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnDemandHost").finish_non_exhaustive()
+    }
+}
+
+/// A TLS handshake for `sni` that found no certificate. The request is dropped
+/// when no configuration uses its host any more.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct OnDemandRequest {
     sni: String,
-    port: u16,
+    host: Weak<OnDemandHost>,
 }
 
 /// SNI-aware resolver for on-demand mode.
 ///
-/// Resolves certificates from an SNI-indexed map. If no certificate is found
-/// for the requested hostname, sends an on-demand request through the channel
-/// to trigger a background fetch.
+/// Resolves certificates from the SNI-indexed map of its host. If no
+/// certificate is found for the requested hostname, sends an on-demand request
+/// through the channel to trigger a background fetch.
 #[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct OnDemandCertResolver {
-    sni_cert_lock: SniCertLock,
+    host: Arc<OnDemandHost>,
     on_demand_tx: async_channel::Sender<OnDemandRequest>,
-    port: u16,
 }
 
 impl OnDemandCertResolver {
     pub(crate) const fn new(
-        sni_cert_lock: SniCertLock,
+        host: Arc<OnDemandHost>,
         on_demand_tx: async_channel::Sender<OnDemandRequest>,
-        port: u16,
     ) -> Self {
-        Self {
-            sni_cert_lock,
-            on_demand_tx,
-            port,
-        }
+        Self { host, on_demand_tx }
     }
 }
 
@@ -418,7 +449,7 @@ impl ResolvesServerCert for OnDemandCertResolver {
     ) -> Option<Arc<rustls::sign::CertifiedKey>> {
         let sni = client_hello.server_name()?;
 
-        if let Ok(map) = self.sni_cert_lock.try_read()
+        if let Ok(map) = self.host.certificates.try_read()
             && let Some(cert) = map.get(sni)
         {
             return Some(cert.clone());
@@ -428,7 +459,7 @@ impl ResolvesServerCert for OnDemandCertResolver {
         // asks again, or when the background task has stopped.
         let _request_not_queued = self.on_demand_tx.try_send(OnDemandRequest {
             sni: sni.to_string(),
-            port: self.port,
+            host: Arc::downgrade(&self.host),
         });
 
         None
@@ -437,41 +468,38 @@ impl ResolvesServerCert for OnDemandCertResolver {
 
 /// Background listener for on-demand certificate requests.
 ///
-/// Receives requests from the resolver, checks the
-/// approval endpoint (if configured), fetches the certificate, stores it in
-/// the SNI map, and spawns a per-SNI refresh task. Requests are handled at the
-/// same time, up to [`MAX_CONCURRENT_REQUESTS`].
+/// Receives requests from the resolvers, checks the approval endpoint of the
+/// host (if configured), fetches the certificate, stores it for the host, and
+/// spawns a per-SNI refresh task. Requests are handled at the same time, up to
+/// [`MAX_CONCURRENT_REQUESTS`].
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn run_tls_http_background_task(
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
-    on_demand_configs: Arc<TokioRwLock<Vec<TlsHttpOnDemandConfigData>>>,
-    sni_cert_lock: SniCertLock,
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: EventSinkLock,
 ) {
-    let requests = Arc::new(RequestLog::new([]));
     let mut in_progress = tokio::task::JoinSet::new();
 
-    while let Ok(request) = on_demand_rx.recv().await {
+    while let Ok(OnDemandRequest { sni, host }) = on_demand_rx.recv().await {
         while in_progress.try_join_next().is_some() {}
-        if !requests.begin(&request) {
+        let Some(host) = host.upgrade() else {
+            continue;
+        };
+        if !host.requests.begin(&sni) {
             continue;
         }
         if in_progress.len() >= MAX_CONCURRENT_REQUESTS {
             let _finished_request = in_progress.join_next().await;
         }
-        let requests = requests.clone();
-        let on_demand_configs = on_demand_configs.clone();
-        let sni_cert_lock = sni_cert_lock.clone();
         let event_sink = event_sink.clone();
         in_progress.spawn(async move {
-            let outcome =
-                handle_on_demand_request(&request, &on_demand_configs, &sni_cert_lock, &event_sink)
-                    .await;
-            if outcome.is_none() {
-                requests.refuse(&request);
+            if handle_on_demand_request(&sni, &host, &event_sink)
+                .await
+                .is_none()
+            {
+                host.requests.refuse(&sni);
             }
         });
     }
@@ -480,19 +508,20 @@ pub(crate) async fn run_tls_http_background_task(
 /// Fetches and stores the certificate for one request. Returns `None` when no
 /// certificate was stored; the reason is logged.
 async fn handle_on_demand_request(
-    requested: &OnDemandRequest,
-    on_demand_configs: &TokioRwLock<Vec<TlsHttpOnDemandConfigData>>,
-    sni_cert_lock: &SniCertLock,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    sni_hostname: &str,
+    host: &Arc<OnDemandHost>,
+    event_sink_lock: &EventSinkLock,
 ) -> Option<()> {
-    let OnDemandRequest {
-        sni: sni_hostname,
-        port,
-    } = requested;
+    let config = &host.config;
+    let port = config.port;
+    let event_sink = &event_sink_lock.read().clone();
     let request_attributes = || {
         vec![
-            ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
-            ("tls.port", LogAttributeValue::I64(i64::from(*port))),
+            (
+                "tls.sni",
+                LogAttributeValue::String(sni_hostname.to_string()),
+            ),
+            ("tls.port", LogAttributeValue::I64(i64::from(port))),
         ]
     };
 
@@ -514,25 +543,7 @@ async fn handle_on_demand_request(
         vec![],
     );
 
-    let configs_guard = on_demand_configs.read().await;
-    let config = configs_guard.iter().find(|c| c.port == *port).cloned();
-    drop(configs_guard);
-
-    let Some(config) = config else {
-        emit_log(
-            event_sink,
-            LogLevel::Error,
-            "On-demand config not found",
-            &format!(
-                "No on-demand configuration found for port {port}, request for {sni_hostname} ignored"
-            ),
-            "ferron-tls-http",
-            request_attributes(),
-        );
-        return None;
-    };
-
-    if !is_issuance_allowed(sni_hostname, &config, event_sink).await {
+    if !is_issuance_allowed(sni_hostname, config, event_sink).await {
         return None;
     }
 
@@ -549,10 +560,10 @@ async fn handle_on_demand_request(
         observability::emit_certificate_not_after(event_sink, "http", sni_hostname, first_cert);
     }
 
-    sni_cert_lock
+    host.certificates
         .write()
         .await
-        .insert(sni_hostname.clone(), certified_key);
+        .insert(sni_hostname.to_string(), certified_key);
 
     emit_log(
         event_sink,
@@ -564,10 +575,10 @@ async fn handle_on_demand_request(
     );
 
     tokio::spawn(refresh_on_demand_cert_loop(
-        sni_hostname.clone(),
-        config,
-        sni_cert_lock.clone(),
-        event_sink.clone(),
+        sni_hostname.to_string(),
+        config.endpoint.refresh_interval,
+        Arc::downgrade(host),
+        event_sink_lock.clone(),
     ));
     Some(())
 }
@@ -620,26 +631,28 @@ async fn is_issuance_allowed(
 }
 
 /// Periodically re-fetch an on-demand certificate and replace the stored one
-/// when its leaf certificate changed. Runs until the task is dropped.
+/// when its leaf certificate changed. Runs until no configuration uses the host
+/// any more.
 async fn refresh_on_demand_cert_loop(
     sni: String,
-    refresh_config: TlsHttpOnDemandConfigData,
-    sni_cert_lock: SniCertLock,
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    refresh_interval: std::time::Duration,
+    host: Weak<OnDemandHost>,
+    event_sink: EventSinkLock,
 ) {
     loop {
-        tokio::time::sleep(refresh_config.endpoint.refresh_interval).await;
+        tokio::time::sleep(refresh_interval).await;
+        let Some(host) = host.upgrade() else {
+            return;
+        };
+        let endpoint = &host.config.endpoint;
+        let sni_cert_lock = &host.certificates;
+        let event_sink = event_sink.read().clone();
 
         // FIXME: `fetch_cert_for_domain` logs request and response failures,
         // but drops client configuration and URL errors without logging them,
         // so those failures leave no trace here.
-        if let Ok(new_cert) = fetch_cert_for_domain(
-            &refresh_config.endpoint.url,
-            &sni,
-            refresh_config.endpoint.verification,
-            &event_sink,
-        )
-        .await
+        if let Ok(new_cert) =
+            fetch_cert_for_domain(&endpoint.url, &sni, endpoint.verification, &event_sink).await
         {
             let key_changed = {
                 let map = sni_cert_lock.read().await;
@@ -671,7 +684,7 @@ async fn refresh_on_demand_cert_loop(
             }
         }
 
-        emit_next_refresh_metric(&event_sink, refresh_config.endpoint.refresh_interval);
+        emit_next_refresh_metric(&event_sink, refresh_interval);
     }
 }
 
@@ -1037,22 +1050,24 @@ mod tests {
                 auth: None,
                 verification: Verification::Enabled,
             }),
+            filters: ferron_core::config::ServerConfigurationHostFilters::default(),
             port: 443,
         };
-        let certificates = SniCertLock::default();
+        let host = Arc::new(OnDemandHost::new(config));
+        let certificates = &host.certificates;
         let (tx, rx) = async_channel::bounded(8);
         for sni in ["slow.example", "refused.example", "good.example"] {
             tx.try_send(OnDemandRequest {
                 sni: sni.to_string(),
-                port: 443,
+                host: Arc::downgrade(&host),
             })
             .unwrap();
         }
         let task = tokio::spawn(run_tls_http_background_task(
             rx,
-            Arc::new(TokioRwLock::new(vec![config])),
-            certificates.clone(),
-            Arc::new(ferron_observability::CompositeEventSink::new(vec![])),
+            Arc::new(RwLock::new(Arc::new(
+                ferron_observability::CompositeEventSink::new(vec![]),
+            ))),
         ));
 
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
