@@ -16,7 +16,8 @@ pub struct CanonicalizedPath<'a> {
     ///
     /// For `"*"` input: exactly `"*"`
     /// For `"/"` paths:
-    /// - Unreserved characters decoded
+    /// - Characters that may stand in a path as they are, such as `a`, `+` or
+    ///   `@`, decoded
     /// - `%2F`, `%5C` and `\` written as `/`
     /// - Every other escape kept, with its hex digits uppercased
     /// - Dot-segments and duplicate slashes resolved
@@ -98,10 +99,31 @@ const fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// True if the byte is an unreserved character per RFC 3986.
+/// True if the byte may stand unescaped in a path segment: `pchar` without
+/// the escapes, per RFC 3986. An escape of such a byte means the byte itself,
+/// both for a file name and for nearly every backend.
 #[inline]
-const fn is_unreserved(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
+const fn is_path_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'-' | b'.'
+                | b'_'
+                | b'~'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b':'
+                | b'@'
+        )
 }
 
 /// Pops the last segment from a `/`-joined buffer built by pushing
@@ -409,8 +431,8 @@ fn decode_segment(
         ];
         match escape.value {
             b'/' | b'\\' => decoded.push(b'/'),
-            value if is_unreserved(value) => decoded.push(value),
-            // Reserved characters stay encoded in both views.
+            value if is_path_char(value) => decoded.push(value),
+            // Everything else stays encoded, so that routing is a valid path.
             _ => decoded.extend_from_slice(&written),
         }
         encoded.extend_from_slice(&written);
@@ -519,6 +541,18 @@ mod tests {
         let result = canonicalize_path("/%41pi").unwrap();
         assert_eq!(result.routing, "/Api");
         assert_eq!(result.forwarding, "/%41pi");
+    }
+
+    // Requirement: routing sees one spelling of a character that needs no
+    // escape. The backend still gets what the client wrote.
+    #[test]
+    fn escapes_of_path_characters_are_decoded_for_routing() {
+        let result = canonicalize_path("/a%2Bb%40%3a%3B%3D").unwrap();
+        assert_eq!(result.routing, "/a+b@:;=");
+        assert_eq!(result.forwarding, "/a%2Bb%40%3A%3B%3D");
+        // These would change the meaning of the path or make it invalid.
+        let result = canonicalize_path("/a%20%3F%23%25%22").unwrap();
+        assert_eq!(result.routing, "/a%20%3F%23%25%22");
     }
 
     #[test]

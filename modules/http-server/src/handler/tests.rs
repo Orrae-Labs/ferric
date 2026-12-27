@@ -360,3 +360,38 @@ async fn encoded_slash_after_the_location_does_not_shift_the_path() {
     let (status, _) = server.get("/admin/../a/x/s.txt").await;
     assert_eq!(status, 404);
 }
+
+// Requirement: a location guards its path in every spelling, whichever the
+// configuration uses.
+#[tokio::test(flavor = "current_thread")]
+async fn encoded_characters_do_not_bypass_a_location() {
+    let (_dir, root) = web_root(&["a+b/s.txt", "a b/s.txt", "\u{17c}@/s.txt", "100%/s.txt"]);
+    for (locations, requests) in [
+        (
+            vec!["/a+b", "/a%2Bb", "/%61+b"],
+            vec!["/a+b", "/a%2Bb", "/a%2bb", "/%61%2Bb"],
+        ),
+        (vec!["/a b", "/a%20b"], vec!["/a%20b", "/%61%20b"]),
+        (
+            vec!["/\u{17c}@", "/%C5%BC@", "/%c5%bc%40"],
+            vec!["/%C5%BC@", "/%c5%bc%40"],
+        ),
+        (vec!["/100%", "/100%25"], vec!["/100%25", "/10%30%25"]),
+    ] {
+        for location in locations {
+            let server = TestServer::new(&format!(
+                "*:80 {{
+                    root {root}
+                    location \"{location}\" {{
+                        test_status 401
+                    }}
+                }}"
+            ));
+            for request in &requests {
+                let (status, seen) = server.get(&format!("{request}/s.txt")).await;
+                assert_eq!(status, 401, "{location} {request}");
+                assert_eq!(seen, ["/s.txt"], "{location} {request}");
+            }
+        }
+    }
+}
