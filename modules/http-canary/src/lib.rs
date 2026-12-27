@@ -341,21 +341,17 @@ impl Stage<HttpContext> for CanaryStage {
             return Ok(());
         };
 
-        if ctx.res.is_none() {
-            ctx.res = Some(HttpResponse::BuiltinError(404, None));
-        }
-
-        match &mut ctx.res {
-            Some(HttpResponse::Custom(resp)) => {
+        match ctx.res.get_or_insert(HttpResponse::BuiltinError(404, None)) {
+            HttpResponse::Custom(resp) => {
                 resp.headers_mut()
                     .insert(http::header::SET_COOKIE, header_value);
             }
-            Some(HttpResponse::BuiltinError(_, headers)) => {
+            HttpResponse::BuiltinError(_, headers) => {
                 headers
                     .get_or_insert(http::HeaderMap::default())
                     .insert(http::header::SET_COOKIE, header_value);
             }
-            _ => {}
+            HttpResponse::Abort => {}
         }
 
         Ok(())
