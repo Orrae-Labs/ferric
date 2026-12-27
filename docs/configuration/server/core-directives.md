@@ -166,6 +166,8 @@ Default: none.
 }
 ```
 
+`owner` and `group` take a name or a numeric ID. If Ferron can't apply `mode`, `owner` or `group`, for example because a user doesn't exist or Ferron may not change the owner, it doesn't start. `ferron validate` reports values that are invalid and names that don't exist.
+
 > [!note]
 > With at least one `unix` directive, Ferron disables all TCP and QUIC (HTTP/3) listeners and serves HTTP only over Unix sockets. Host blocks then use the Unix sockets regardless of their port assignments, except for IP blocks because Unix sockets have no IP address. The `Host` header and TLS SNI still select the virtual host.
 >

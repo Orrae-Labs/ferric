@@ -1226,6 +1226,17 @@ pub(crate) struct UnixHttpModule {
 
 #[cfg(unix)]
 impl UnixHttpModule {
+    /// Checks the `unix` directives before anything is started.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error that names the directive that cannot be applied.
+    pub(crate) fn validate_listeners(
+        global_config: &ServerConfigurationBlock,
+    ) -> anyhow::Result<()> {
+        unix::resolve_unix_listener_options(global_config).map(drop)
+    }
+
     /// Builds the Unix socket module from the hosts of every `http` port.
     ///
     /// # Errors

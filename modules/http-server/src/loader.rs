@@ -387,6 +387,7 @@ impl BasicHttpModuleLoader {
         config: &ferron_core::config::ServerConfiguration,
         port_configs: &[ServerConfigurationPort],
     ) -> Result<(), Box<dyn std::error::Error>> {
+        UnixHttpModule::validate_listeners(&config.global_config)?;
         let mut all_hosts = Vec::new();
         for port_config in port_configs {
             merge_hosts(&mut all_hosts, port_config.hosts.clone());

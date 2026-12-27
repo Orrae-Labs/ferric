@@ -29,6 +29,9 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
         let is_global = ctx.is_global;
         if is_global {
             validate_default_ports(config, ctx)?;
+            #[cfg(unix)]
+            crate::server::UnixHttpModule::validate_listeners(config)
+                .map_err(|e| ConfigurationValidationError::from(e.to_string()))?;
         }
 
         validate_directive!(config, ctx.used_directives, tls, optional

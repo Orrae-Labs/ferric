@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ferron_core::config::{ServerConfigurationInterpolatedStringPart, ServerConfigurationValue};
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ferron_core::runtime::Runtime;
-use ferron_core::{log_error, log_info, log_warn};
+use ferron_core::{log_error, log_info};
 use ferron_observability::sampler::TraceSampler;
 use ferron_observability::{CompositeEventSink, LogAttributeValue};
 use ferron_tls::observability::emit_connections_active;
@@ -36,8 +36,8 @@ pub(in crate::server) struct UnixListenerOptions {
     pub path: PathBuf,
     pub backlog: Option<i32>,
     pub mode: Option<u32>,
-    pub owner: Option<String>,
-    pub group: Option<String>,
+    pub owner: Option<nix::unistd::Uid>,
+    pub group: Option<nix::unistd::Gid>,
 }
 
 pub(super) struct UnixListenerHandle {
@@ -52,8 +52,8 @@ impl UnixListenerHandle {
     /// # Errors
     ///
     /// Returns an error when the path exists and is not a socket, or when
-    /// creating, binding, listening on or setting the mode of the socket
-    /// fails.
+    /// creating, binding, setting the permissions of or listening on the
+    /// socket fails.
     pub(super) fn new(
         options: &UnixListenerOptions,
         http3_alt_svc: bool,
@@ -533,9 +533,10 @@ async fn reject_without_certificate(
 ///
 /// Returns an error when a `unix` directive has no string path, an empty
 /// path, a path with a NUL byte or one of 108 bytes or more, an invalid
-/// `mode`, or a path used by another `unix` directive.
+/// `mode`, an `owner` or `group` that does not exist, or a path used by another
+/// `unix` directive.
 pub(super) fn resolve_unix_listener_options(
-    global_config: &ferron_core::config::ServerConfigurationBlock,
+    global_config: &ServerConfigurationBlock,
 ) -> anyhow::Result<Vec<UnixListenerOptions>> {
     let Some(entries) = global_config.directives.get("unix") else {
         return Ok(Vec::new());
@@ -573,28 +574,25 @@ pub(super) fn resolve_unix_listener_options(
             .and_then(|c| c.get_value("backlog"))
             .and_then(ferron_core::config::ServerConfigurationValue::as_number)
             .map(|n| i32::try_from(n).unwrap_or(-1));
-        let mode = children
-            .and_then(|c| c.get_value("mode"))
+        let mode = permission_value(children, "mode")?
             .map(parse_mode_value)
             .transpose()
-            .map_err(|e| anyhow::anyhow!("unix mode: {e}"))?;
-        let owner = children
-            .and_then(|c| c.get_value("owner"))
-            .and_then(|v| v.as_string_with_interpolations(&HashMap::<String, String>::new()));
-        let group = children
-            .and_then(|c| c.get_value("group"))
-            .and_then(|v| v.as_string_with_interpolations(&HashMap::<String, String>::new()));
+            .map_err(|e| anyhow::anyhow!("unix `mode`: {e}"))?;
+        let owner = permission_value(children, "owner")?
+            .map(resolve_uid)
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("unix `owner`: {e}"))?;
+        let group = permission_value(children, "group")?
+            .map(resolve_gid)
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("unix `group`: {e}"))?;
 
         out.push(UnixListenerOptions {
             path,
             backlog,
             mode,
-            owner: owner
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            group: group
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
+            owner,
+            group,
         });
     }
     let mut seen = std::collections::HashSet::new();
@@ -606,29 +604,37 @@ pub(super) fn resolve_unix_listener_options(
     Ok(out)
 }
 
+/// The value of a directive that limits who can use a socket. Such a directive
+/// is never ignored, so one without a value is an error.
+fn permission_value<'a>(
+    children: Option<&'a ServerConfigurationBlock>,
+    name: &str,
+) -> anyhow::Result<Option<&'a ServerConfigurationValue>> {
+    let Some(entry) = children
+        .and_then(|c| c.directives.get(name))
+        .and_then(|entries| entries.first())
+    else {
+        return Ok(None);
+    };
+    match entry.args.first() {
+        Some(value) => Ok(Some(value)),
+        None => anyhow::bail!("unix `{name}` requires a value"),
+    }
+}
+
+/// The text of a string value, with environment variables filled in.
+fn resolved_string(value: &ServerConfigurationValue) -> Option<String> {
+    value.as_string_with_interpolations(&HashMap::<String, String>::new())
+}
+
 fn parse_mode_value(value: &ServerConfigurationValue) -> anyhow::Result<u32> {
     match value {
         ServerConfigurationValue::Number(n, _) => match u32::try_from(*n) {
             Ok(mode) if mode <= 0o777 => Ok(mode),
             _ => anyhow::bail!("mode number must be 0..0o777 (0..511), got {n}"),
         },
-        ServerConfigurationValue::String(s, _) => parse_mode_str(s),
-        ServerConfigurationValue::InterpolatedString(parts, _) => {
-            // For interpolated, we cannot resolve at this point without variables; treat as string and try parse its literal parts
-            // Reconstruct as string of literal parts only
-            let mut s = String::new();
-            for p in parts {
-                match p {
-                    ServerConfigurationInterpolatedStringPart::String(lit) => {
-                        s.push_str(lit);
-                    }
-                    ServerConfigurationInterpolatedStringPart::Variable(_v) => {
-                        // Cannot validate variable mode at config build time; skip check
-                        return Ok(0o666);
-                    }
-                }
-            }
-            parse_mode_str(&s)
+        ServerConfigurationValue::String(..) | ServerConfigurationValue::InterpolatedString(..) => {
+            parse_mode_str(&resolved_string(value).unwrap_or_default())
         }
         ServerConfigurationValue::Float(..) | ServerConfigurationValue::Boolean(..) => {
             anyhow::bail!("mode must be a string like \"0660\" or number")
@@ -686,52 +692,167 @@ fn build_unix_listener(
     let addr = socket2::SockAddr::unix(path)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     socket.bind(&addr)?;
+    // Clients cannot connect before `listen`, so none gets in with the wrong
+    // permissions.
+    if let Err(error) = apply_permissions(options) {
+        // The permission error is the one to report.
+        let _removed = std::fs::remove_file(path);
+        return Err(error);
+    }
     let backlog = options.backlog.unwrap_or(DEFAULT_SOCKET_BACKLOG);
     socket.listen(backlog)?;
-    let std_listener: std::os::unix::net::UnixListener = socket.into();
-
-    if let Some(mode) = options.mode {
-        let mut perms = std::fs::metadata(path)?.permissions();
-        perms.set_mode(mode);
-        std::fs::set_permissions(path, perms)?;
-    }
-    if (options.owner.is_some() || options.group.is_some())
-        && let Err(e) = apply_ownership(path, options.owner.as_deref(), options.group.as_deref())
-    {
-        log_warn!("Failed to chown {}: {}", path.display(), e);
-    }
-    Ok(std_listener)
+    Ok(socket.into())
 }
 
-fn apply_ownership(path: &Path, owner: Option<&str>, group: Option<&str>) -> io::Result<()> {
-    let uid = owner.map(resolve_uid).transpose()?;
-    let gid = group.map(resolve_gid).transpose()?;
-    if uid.is_none() && gid.is_none() {
-        return Ok(());
+/// Sets the mode, the owner and the group of the socket file.
+fn apply_permissions(options: &UnixListenerOptions) -> io::Result<()> {
+    let path = &options.path;
+    if let Some(mode) = options.mode {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot set `mode` {mode:04o}: {e}")))?;
     }
-    nix::unistd::chown(path, uid, gid).map_err(io::Error::from)
+    if options.owner.is_some() || options.group.is_some() {
+        nix::unistd::chown(path, options.owner, options.group).map_err(|e| {
+            io::Error::new(
+                io::Error::from(e).kind(),
+                format!("cannot set `owner` or `group`: {e}"),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// A numeric user or group ID. `chown` leaves the owner alone for the highest
+/// one, so that one is not an ID.
+fn parse_id(s: &str) -> Option<u32> {
+    s.parse::<u32>().ok().filter(|id| *id != u32::MAX)
+}
+
+/// The user or group in `value`, as text.
+fn name_or_id(value: &ServerConfigurationValue) -> anyhow::Result<String> {
+    let name = match value {
+        ServerConfigurationValue::Number(id, _) => id.to_string(),
+        ServerConfigurationValue::String(..) | ServerConfigurationValue::InterpolatedString(..) => {
+            resolved_string(value)
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        }
+        ServerConfigurationValue::Float(..) | ServerConfigurationValue::Boolean(..) => {
+            anyhow::bail!("must be a name or a numeric ID")
+        }
+    };
+    if name.is_empty() || name.contains('\0') {
+        anyhow::bail!("must be a name or a numeric ID");
+    }
+    Ok(name)
 }
 
 /// Resolves a user name or numeric ID. The lookup uses `getpwnam_r`, which
 /// is safe to call while other threads look up users.
-fn resolve_uid(s: &str) -> io::Result<nix::unistd::Uid> {
-    if let Ok(num) = s.parse::<u32>() {
-        return Ok(nix::unistd::Uid::from_raw(num));
+fn resolve_uid(value: &ServerConfigurationValue) -> anyhow::Result<nix::unistd::Uid> {
+    let name = name_or_id(value)?;
+    if let Some(id) = parse_id(&name) {
+        return Ok(nix::unistd::Uid::from_raw(id));
     }
-    nix::unistd::User::from_name(s)
-        .map_err(io::Error::from)?
+    nix::unistd::User::from_name(&name)?
         .map(|user| user.uid)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("user '{s}' not found")))
+        .ok_or_else(|| anyhow::anyhow!("user '{name}' not found"))
 }
 
 /// Resolves a group name or numeric ID. The lookup uses `getgrnam_r`, which
 /// is safe to call while other threads look up groups.
-fn resolve_gid(s: &str) -> io::Result<nix::unistd::Gid> {
-    if let Ok(num) = s.parse::<u32>() {
-        return Ok(nix::unistd::Gid::from_raw(num));
+fn resolve_gid(value: &ServerConfigurationValue) -> anyhow::Result<nix::unistd::Gid> {
+    let name = name_or_id(value)?;
+    if let Some(id) = parse_id(&name) {
+        return Ok(nix::unistd::Gid::from_raw(id));
     }
-    nix::unistd::Group::from_name(s)
-        .map_err(io::Error::from)?
+    nix::unistd::Group::from_name(&name)?
         .map(|group| group.gid)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("group '{s}' not found")))
+        .ok_or_else(|| anyhow::anyhow!("group '{name}' not found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::MetadataExt as _;
+
+    use super::*;
+
+    fn options(directives: &str) -> anyhow::Result<Vec<UnixListenerOptions>> {
+        let configuration = crate::config::testing::parse(&format!(
+            "{{\n unix /run/test.sock {{\n {directives}\n }}\n}}\n"
+        ));
+        resolve_unix_listener_options(&configuration.global_config)
+    }
+
+    // Requirement: a directive that limits who can use a socket is applied or
+    // is an error that names it.
+    #[test]
+    fn permissions_that_cannot_be_applied_are_errors() {
+        for (directives, error) in [
+            ("mode", "unix `mode` requires a value"),
+            (
+                "mode \"{{env.FERRON_TEST_NO_SUCH_VARIABLE}}\"",
+                "unix `mode`: ",
+            ),
+            ("mode \"{{mode}}\"", "unix `mode`: "),
+            ("owner", "unix `owner` requires a value"),
+            ("owner \"\"", "unix `owner`: must be a name"),
+            ("owner -1", "unix `owner`: user '-1' not found"),
+            (
+                "owner 4294967295",
+                "unix `owner`: user '4294967295' not found",
+            ),
+            (
+                "owner no-such-user",
+                "unix `owner`: user 'no-such-user' not found",
+            ),
+            ("group", "unix `group` requires a value"),
+            ("group true", "unix `group`: must be a name"),
+            (
+                "group no-such-group",
+                "unix `group`: group 'no-such-group' not found",
+            ),
+        ] {
+            let message = options(directives).unwrap_err().to_string();
+            assert!(message.starts_with(error), "{directives}: {message}");
+        }
+    }
+
+    #[test]
+    fn owner_and_group_can_be_a_name_or_an_id() {
+        for id in ["1234", "\"1234\""] {
+            let options = options(&format!("owner {id}\n group {id}")).unwrap();
+            assert_eq!(options[0].owner, Some(nix::unistd::Uid::from_raw(1234)));
+            assert_eq!(options[0].group, Some(nix::unistd::Gid::from_raw(1234)));
+        }
+        let options = options("owner root").unwrap();
+        assert_eq!(options[0].owner, Some(nix::unistd::Uid::from_raw(0)));
+    }
+
+    #[test]
+    fn a_socket_gets_its_permissions() {
+        let directory = tempfile::tempdir().unwrap();
+        let options = UnixListenerOptions {
+            path: directory.path().join("test.sock"),
+            backlog: None,
+            mode: Some(0o600),
+            owner: Some(nix::unistd::getuid()),
+            group: Some(nix::unistd::getgid()),
+        };
+        // There is no file yet, so its owner cannot be set.
+        for (mode, owner) in [(options.mode, None), (None, options.owner)] {
+            let options = UnixListenerOptions {
+                mode,
+                owner,
+                ..options.clone()
+            };
+            assert!(apply_permissions(&options).is_err());
+        }
+
+        let _listener = build_unix_listener(&options).unwrap();
+        let metadata = std::fs::metadata(&options.path).unwrap();
+        assert_eq!(metadata.mode() & 0o777, 0o600);
+        assert_eq!(metadata.uid(), nix::unistd::getuid().as_raw());
+    }
 }
