@@ -9,8 +9,8 @@ mod served;
 mod tests;
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use ahash::AHashMap;
 use async_trait::async_trait;
@@ -110,6 +110,8 @@ pub struct HttpCacheStage {
     config_generation: Arc<AtomicU64>,
     /// Process-wide persistence manager (journal writer thread).
     persist: Arc<PersistManager>,
+    /// Empty until the module starts.
+    secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,
     /// Serializes zone creation, so a zone is restored from disk once and
     /// no `zones` shard lock is held while the restore awaits.
     zone_init: Arc<tokio::sync::Mutex<()>>,
@@ -117,13 +119,17 @@ pub struct HttpCacheStage {
 
 impl HttpCacheStage {
     #[inline]
-    pub fn new(persist: Arc<PersistManager>) -> Self {
+    pub fn new(
+        persist: Arc<PersistManager>,
+        secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,
+    ) -> Self {
         Self {
             zones: Arc::new(DashMap::new()),
             zone_generations: Arc::new(DashMap::new()),
             configs: Arc::new(DashMap::new()),
             config_generation: Arc::new(AtomicU64::new(0)),
             persist,
+            secondary_runtime,
             zone_init: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -170,7 +176,7 @@ impl HttpCacheStage {
             None => self.create_zone(zone_id, configuration).await,
         };
         if !store.is_cleanup_active() {
-            store.ensure_cleanup_task();
+            self.ensure_cleanup_task(&store);
         }
 
         let current_gen = active_config_generation();
@@ -236,8 +242,14 @@ impl HttpCacheStage {
             store.attach_persistence(persist);
         }
         self.zones.insert(zone_id.clone(), Arc::clone(&store));
-        store.ensure_cleanup_task();
+        self.ensure_cleanup_task(&store);
         store
+    }
+
+    fn ensure_cleanup_task(&self, store: &Arc<CacheStore>) {
+        if let Some(secondary_runtime) = self.secondary_runtime.get() {
+            store.ensure_cleanup_task(secondary_runtime);
+        }
     }
 
     /// Replay a zone's snapshot and journal into a freshly created store.
@@ -318,13 +330,6 @@ impl HttpCacheStage {
                 );
             }
         }
-    }
-}
-
-impl Default for HttpCacheStage {
-    #[inline]
-    fn default() -> Self {
-        Self::new(PersistManager::new())
     }
 }
 

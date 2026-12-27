@@ -32,11 +32,11 @@ pub use validator::HttpCacheConfigurationValidator;
 
 use crate::store::persist::writer::PersistManager;
 
-pub static SECONDARY_RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
-
 pub struct HttpCacheModuleLoader {
     cache: Option<Arc<HttpCacheModule>>,
     persist: Arc<PersistManager>,
+    /// Empty until the module starts.
+    secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,
 }
 
 impl Default for HttpCacheModuleLoader {
@@ -44,6 +44,7 @@ impl Default for HttpCacheModuleLoader {
         Self {
             cache: None,
             persist: PersistManager::new(),
+            secondary_runtime: Arc::new(OnceLock::new()),
         }
     }
 }
@@ -80,7 +81,10 @@ impl ModuleLoader for HttpCacheModuleLoader {
 
     #[inline]
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        let stage = Arc::new(HttpCacheStage::new(self.persist.clone()));
+        let stage = Arc::new(HttpCacheStage::new(
+            self.persist.clone(),
+            self.secondary_runtime.clone(),
+        ));
         registry.with_stage::<HttpContext, _>(move || stage.clone())
     }
 
@@ -99,6 +103,7 @@ impl ModuleLoader for HttpCacheModuleLoader {
         if self.cache.is_none() {
             let module = Arc::new(HttpCacheModule {
                 persist: self.persist.clone(),
+                secondary_runtime: self.secondary_runtime.clone(),
             });
             modules.push(module.clone());
             self.cache = Some(module);
@@ -338,6 +343,7 @@ fn register_cache_purge_directives(registry: &mut ferron_core::directives::Direc
 
 pub struct HttpCacheModule {
     persist: Arc<PersistManager>,
+    secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,
 }
 
 impl ferron_core::Module for HttpCacheModule {
@@ -353,12 +359,36 @@ impl ferron_core::Module for HttpCacheModule {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let persist = self.persist.clone();
         // A second start keeps the handle from the first one.
-        let _runtime_already_set = SECONDARY_RUNTIME.set(runtime.block_on(async move {
+        let _runtime_already_set = self.secondary_runtime.set(runtime.block_on(async move {
             // `start` grabs the current tokio handle, which is the secondary
             // runtime while running inside `block_on`.
             persist.start();
             tokio::runtime::Handle::current()
         }));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ferron_core::Module;
+    use ferron_core::runtime::{Runtime, RuntimeSettings};
+
+    use super::*;
+
+    #[test]
+    fn starting_the_module_fills_the_runtime_handle_it_shares() {
+        let secondary_runtime = Arc::new(OnceLock::new());
+        let module = HttpCacheModule {
+            persist: PersistManager::new(),
+            secondary_runtime: secondary_runtime.clone(),
+        };
+        let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
+        assert!(secondary_runtime.get().is_none());
+
+        module.start(&mut runtime).unwrap();
+        assert!(secondary_runtime.get().is_some());
+
+        module.start(&mut runtime).unwrap();
     }
 }

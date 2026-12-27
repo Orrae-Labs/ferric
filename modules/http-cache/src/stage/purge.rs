@@ -6,7 +6,6 @@ use ferron_http::trace_context;
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel};
 use http::header::HeaderName;
 
-use crate::SECONDARY_RUNTIME;
 use crate::config::{CacheZoneId, PurgePropagationConfig};
 use crate::lscache::{PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
@@ -43,6 +42,12 @@ pub(super) fn get_or_build<T, E>(
     // A concurrent first call may have stored a value meanwhile; that one
     // is kept and `value` is dropped.
     Ok(cell.get_or_init(|| value))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PurgePropagation<'a> {
+    pub(super) config: &'a PurgePropagationConfig,
+    pub(super) secondary_runtime: &'a OnceLock<tokio::runtime::Handle>,
 }
 
 /// Result of a purge run against the store.
@@ -111,7 +116,7 @@ pub(super) fn purge(
     operations: &[PurgeOperation],
     private_key: Option<&str>,
     requesting_host: Option<&str>,
-    propagation: Option<&PurgePropagationConfig>,
+    propagation: Option<PurgePropagation<'_>>,
 ) -> PurgeStats {
     let mut total_purged = 0;
     let mut total_stale = 0;
@@ -164,15 +169,19 @@ pub(super) fn purge(
             trace_context: trace_context::current_event_trace_context(ctx),
         }));
 
-        if let Some(propagation) = propagation
-            && let Some(url) = &propagation.control_plane_url
+        if let Some(PurgePropagation {
+            config,
+            secondary_runtime,
+        }) = propagation
+            && let Some(url) = &config.control_plane_url
         {
             let paths = collect_propagation_paths(operations);
             if !paths.is_empty() {
                 spawn_propagation_webhooks(
+                    secondary_runtime,
                     url.clone(),
-                    propagation.shared_secret.clone(),
-                    propagation.node_id.clone(),
+                    config.shared_secret.clone(),
+                    config.node_id.clone(),
                     paths,
                     ctx,
                 );
@@ -222,13 +231,14 @@ pub(super) fn collect_propagation_paths(operations: &[PurgeOperation]) -> Vec<St
 }
 
 fn spawn_propagation_webhooks(
+    secondary_runtime: &OnceLock<tokio::runtime::Handle>,
     url: String,
     shared_secret: Option<String>,
     node_id: Option<String>,
     paths: Vec<String>,
     ctx: &HttpContext,
 ) {
-    let Some(handle) = SECONDARY_RUNTIME.get() else {
+    let Some(handle) = secondary_runtime.get() else {
         ctx.events.emit(Event::Log(LogEvent {
             level: LogLevel::Warn,
             target: LOG_TARGET,

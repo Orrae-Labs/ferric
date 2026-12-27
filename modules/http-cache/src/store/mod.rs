@@ -19,7 +19,6 @@ use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tokio::sync::Notify;
 
-use crate::SECONDARY_RUNTIME;
 use crate::lscache::PurgeOperation;
 use crate::policy::{CacheScope, recalculate_freshness};
 use crate::store::persist::writer::ZonePersistState;
@@ -751,17 +750,16 @@ impl CacheStore {
 
     /// Ensures the cleanup background task is spawned on secondary runtime.
     #[inline]
-    pub(crate) fn ensure_cleanup_task(self: &Arc<Self>) {
-        let Some(secondary_handle) = SECONDARY_RUNTIME.get() else {
-            // Tokio not yet initialized
-            return;
-        };
+    pub(crate) fn ensure_cleanup_task(
+        self: &Arc<Self>,
+        secondary_runtime: &tokio::runtime::Handle,
+    ) {
         if self.cleanup_task_active.swap(true, Ordering::Relaxed) {
             // Task already spawned, don't spawn duplicates
             return;
         }
         let store = self.clone();
-        secondary_handle.spawn(async move {
+        secondary_runtime.spawn(async move {
             let mut interval =
                 tokio::time::interval(std::time::Duration::from_secs(CLEANUP_INTERVAL_SECS));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

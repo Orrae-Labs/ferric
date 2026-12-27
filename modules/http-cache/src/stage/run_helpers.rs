@@ -5,7 +5,7 @@ use http::{HeaderMap, HeaderValue, Method, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full};
 use rustc_hash::FxHashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ahash::AHashMap;
 use ferron_core::pipeline::{PipelineError, StageOutcome};
@@ -35,7 +35,7 @@ use super::outcome::{
     CacheOutcome, emit_eviction_metrics, emit_request_metric, emit_singleflight_metrics,
     emit_store_metric, report,
 };
-use super::purge::{PURGE_SOURCE_HEADER, purge};
+use super::purge::{PURGE_SOURCE_HEADER, PurgePropagation, purge};
 use super::response_helpers::{
     CACHE_STATUS_HEADER, CacheHeaderState, CollectBodyOutcome, annotate_response_headers,
     append_lsc_cookies_as_set_cookie, collect_body_with_limit, response_from_parts,
@@ -178,7 +178,7 @@ pub(super) async fn run_forward(
     // With PURGE disabled the request falls through to a 405 from the
     // downstream stages.
     if request.method == "PURGE" && config.purge_method {
-        handle_purge_request(ctx, fwd)?;
+        handle_purge_request(&stage.secondary_runtime, ctx, fwd)?;
         return Ok(StageOutcome::Stop);
     }
 
@@ -249,7 +249,11 @@ pub(super) async fn run_forward(
 
 /// Answers a `PURGE` request (purging is enabled): rejects it with 403 or
 /// purges the request path and answers 200.
-fn handle_purge_request(ctx: &mut HttpContext, fwd: Forward<'_>) -> Result<(), PipelineError> {
+fn handle_purge_request(
+    secondary_runtime: &OnceLock<tokio::runtime::Handle>,
+    ctx: &mut HttpContext,
+    fwd: Forward<'_>,
+) -> Result<(), PipelineError> {
     let request = fwd.request;
     let purge_url = request.purge_url.as_str();
     let is_propagated = request
@@ -305,7 +309,10 @@ fn handle_purge_request(ctx: &mut HttpContext, fwd: Forward<'_>) -> Result<(), P
             .request_headers
             .get(header::HOST)
             .and_then(|host| host.to_str().ok()),
-        (!is_propagated).then_some(&fwd.config.purge_propagation),
+        (!is_propagated).then_some(PurgePropagation {
+            config: &fwd.config.purge_propagation,
+            secondary_runtime,
+        }),
     );
 
     let response = Response::builder()
@@ -654,7 +661,7 @@ fn report_forward_outcome(ctx: &mut HttpContext, fwd: Forward<'_>, lookup_result
 /// Inverse pass of the cache pipeline stage.
 #[inline]
 pub(super) async fn run_inverse_handler(
-    _stage: &HttpCacheStage,
+    cache_stage: &HttpCacheStage,
     ctx: &mut HttpContext,
 ) -> Result<(), PipelineError> {
     let Some(state) = ctx.extensions.remove::<RequestStateKey>() else {
@@ -688,8 +695,13 @@ pub(super) async fn run_inverse_handler(
         .get(header::HOST)
         .and_then(|host| host.to_str().ok())
         .map(std::borrow::ToOwned::to_owned);
-    let purge_scope =
-        apply_litespeed_purge(ctx, &state, response.headers(), requesting_host.as_deref());
+    let purge_scope = apply_litespeed_purge(
+        &cache_stage.secondary_runtime,
+        ctx,
+        &state,
+        response.headers(),
+        requesting_host.as_deref(),
+    );
 
     let ls_control = parse_litespeed_cache_control(response.headers());
     // `no-vary` suppresses both the `X-LiteSpeed-Vary` cookies and the
@@ -938,6 +950,7 @@ fn serve_stale_if_error(
 /// Runs the purges an `X-LiteSpeed-Purge` response header asks for, and
 /// returns the scope of the last one.
 fn apply_litespeed_purge(
+    secondary_runtime: &OnceLock<tokio::runtime::Handle>,
     ctx: &HttpContext,
     state: &RequestState,
     headers: &HeaderMap,
@@ -968,7 +981,10 @@ fn apply_litespeed_purge(
         &purge_ops,
         state.private_key.as_deref(),
         requesting_host,
-        Some(&state.config.purge_propagation),
+        Some(PurgePropagation {
+            config: &state.config.purge_propagation,
+            secondary_runtime,
+        }),
     );
     purge_ops.last().map(|operation| operation.scope)
 }
