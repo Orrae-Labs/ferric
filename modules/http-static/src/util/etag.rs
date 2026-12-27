@@ -100,7 +100,7 @@ pub(crate) fn split_etag_request(etag: &str) -> Vec<String> {
 }
 
 /// Splits an entity tag into the file's opaque tag and the compression suffix.
-fn extract_etag_inner(input: &str) -> Option<(String, Option<ContentCoding>)> {
+fn extract_etag_inner(input: &str) -> Option<(&str, Option<ContentCoding>)> {
     let trimmed_raw = input.strip_prefix("W/").unwrap_or(input);
     let trimmed = trimmed_raw.trim_matches('"').trim();
     if trimmed.is_empty() {
@@ -109,23 +109,20 @@ fn extract_etag_inner(input: &str) -> Option<(String, Option<ContentCoding>)> {
 
     // Detect compression suffix at the end (e.g. "abc-precompress-br" -> base="abc", suffix="br")
     for &coding in ContentCoding::ALL {
-        let combined = format!("-{}", coding.token());
-        if trimmed.ends_with(&combined) {
-            let mut base = trimmed[..trimmed.len() - combined.len()].to_string();
+        if let Some(base) = trimmed
+            .strip_suffix(coding.token())
+            .and_then(|base| base.strip_suffix('-'))
+        {
             // Remove optional "-precompress" marker if present
-            if base.ends_with("-precompress") {
-                base.truncate(base.len() - "-precompress".len());
-            }
+            let base = base.strip_suffix("-precompress").unwrap_or(base);
             // Trim any leftover '-'
-            if base.ends_with('-') {
-                base.pop();
-            }
+            let base = base.strip_suffix('-').unwrap_or(base);
             return Some((base, Some(coding)));
         }
     }
 
     // No compression suffix found, return full trimmed value as ETag
-    Some((trimmed.to_string(), None))
+    Some((trimmed, None))
 }
 
 #[expect(
@@ -303,44 +300,38 @@ mod tests {
     #[test]
     fn extract_etag_strong() {
         let result = extract_etag_inner("\"abc123\"");
-        assert_eq!(result, Some(("abc123".to_string(), None)));
+        assert_eq!(result, Some(("abc123", None)));
     }
 
     #[test]
     fn extract_etag_weak() {
         let result = extract_etag_inner("W/\"abc123\"");
-        assert_eq!(result, Some(("abc123".to_string(), None)));
+        assert_eq!(result, Some(("abc123", None)));
     }
 
     #[test]
     fn extract_etag_with_compression_suffix() {
         let result = extract_etag_inner("\"abc123-br\"");
-        assert_eq!(
-            result,
-            Some(("abc123".to_string(), Some(ContentCoding::Brotli)))
-        );
+        assert_eq!(result, Some(("abc123", Some(ContentCoding::Brotli))));
     }
 
     #[test]
     fn extract_etag_with_precompress_and_suffix() {
         let result = extract_etag_inner("\"abc-precompress-br\"");
-        assert_eq!(
-            result,
-            Some(("abc".to_string(), Some(ContentCoding::Brotli)))
-        );
+        assert_eq!(result, Some(("abc", Some(ContentCoding::Brotli))));
     }
 
     #[test]
     fn extract_etag_no_weak_prefix() {
         let result = extract_etag_inner("\"abc\"");
-        assert_eq!(result, Some(("abc".to_string(), None)));
+        assert_eq!(result, Some(("abc", None)));
     }
 
     #[test]
     fn roundtrip_split_etag() {
         let original = "W/\"abc123-deflate\"";
         if let Some((etag, suffix)) = extract_etag_inner(original) {
-            let reconstructed = weak_etag(&etag, suffix);
+            let reconstructed = weak_etag(etag, suffix);
             assert_eq!(reconstructed, original);
         } else {
             panic!("extract_etag_inner returned None");

@@ -49,12 +49,15 @@ pub(crate) fn parse_range_header(
     range_str: &str,
     default_end: u64,
 ) -> Result<Vec<(u64, u64)>, RangeParseError> {
-    let s = range_str.trim();
-    let prefix = s.get(0..6).ok_or(RangeParseError::InvalidSyntax)?;
-    if !prefix.eq_ignore_ascii_case("bytes=") {
+    const UNIT: &str = "bytes=";
+    let (unit, after) = range_str
+        .trim()
+        .split_at_checked(UNIT.len())
+        .ok_or(RangeParseError::InvalidSyntax)?;
+    if !unit.eq_ignore_ascii_case(UNIT) {
         return Err(RangeParseError::InvalidSyntax);
     }
-    let after = s[6..].trim();
+    let after = after.trim();
 
     if after.is_empty() {
         return Err(RangeParseError::InvalidSyntax);
