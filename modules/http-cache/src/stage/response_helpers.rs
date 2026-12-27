@@ -65,9 +65,10 @@ pub(super) fn annotate_response_headers(
             if emit_ls_cache {
                 headers.insert(&LS_CACHE, HeaderValue::from_static("hit"));
             }
-            if let Ok(value) = HeaderValue::from_str("FerronCache; fwd=hit; detail=revalidated") {
-                headers.insert(CACHE_STATUS_HEADER, value);
-            }
+            headers.insert(
+                CACHE_STATUS_HEADER,
+                HeaderValue::from_static("FerronCache; fwd=hit; detail=revalidated"),
+            );
         }
         CacheHeaderState::Miss { stored, detail } => {
             if emit_ls_cache {
@@ -114,9 +115,7 @@ fn annotate_hit(
         };
         headers.insert(&LS_CACHE, HeaderValue::from_static(ls_value));
     }
-    if let Ok(age_value) = HeaderValue::from_str(&age.as_secs().to_string()) {
-        headers.insert(header::AGE, age_value);
-    }
+    headers.insert(header::AGE, HeaderValue::from(age.as_secs()));
     let mut value = String::with_capacity(48 + detail_prefix.len() + scope.as_str().len());
     value.push_str("FerronCache; hit; detail=");
     value.push_str(detail_prefix);

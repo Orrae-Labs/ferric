@@ -182,7 +182,7 @@ pub(super) async fn run_forward(
         return Ok(StageOutcome::Stop);
     }
 
-    let Some(lookup_result) = look_up(ctx, fwd).await? else {
+    let Some(lookup_result) = look_up(ctx, fwd).await else {
         return Ok(StageOutcome::Stop);
     };
 
@@ -356,20 +356,13 @@ fn local_purge_permitted(ctx: &HttpContext, config: &CacheConfig) -> bool {
 ///
 /// Returns `None` when a coalesced follower was answered from the entry its
 /// leader stored, so the response is already set.
-///
-/// # Errors
-///
-/// Returns an error when a cached entry cannot be turned into a response.
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-async fn look_up(
-    ctx: &mut HttpContext,
-    fwd: Forward<'_>,
-) -> Result<Option<LookupResult>, PipelineError> {
+async fn look_up(ctx: &mut HttpContext, fwd: Forward<'_>) -> Option<LookupResult> {
     if !fwd.request.is_lookup_eligible() {
-        return Ok(Some(LookupResult::Bypass));
+        return Some(LookupResult::Bypass);
     }
     let LookupOutcome {
         entry,
@@ -378,15 +371,15 @@ async fn look_up(
         had_expired,
     } = fwd.lookup(&ctx.variables);
     if let Some(found) = entry {
-        return found_entry(ctx, fwd, found, stats, items).map(Some);
+        return Some(found_entry(ctx, fwd, found, stats, items));
     }
     if had_expired {
         return coalesce_expired(ctx, fwd, stats).await;
     }
-    Ok(Some(LookupResult::Miss {
+    Some(LookupResult::Miss {
         stats,
         inflight_key: None,
-    }))
+    })
 }
 
 /// Decides what to do with an entry the lookup found, and serves it when it
@@ -397,34 +390,34 @@ fn found_entry(
     (entry, cache_key, hit_kind): (LookupEntry, String, LookupHit),
     stats: StoreStats,
     items: usize,
-) -> Result<LookupResult, PipelineError> {
+) -> LookupResult {
     let policy = &fwd.request.request_policy;
     if policy.reason.requires_revalidation()
         || !satisfies_freshness_constraints(policy, entry.age, entry.ttl)
     {
-        return Ok(LookupResult::Revalidate {
+        return LookupResult::Revalidate {
             entry: Box::new(entry),
             cache_key,
             stats,
-        });
+        };
     }
     match hit_kind {
         LookupHit::StaleWhileRevalidate if fwd.config.enable_stale_while_revalidate => {
             let (is_leader, _notify) = fwd.store.begin_fetch(&cache_key);
             let scope = entry.scope;
-            Ok(LookupResult::StaleWhileRevalidate {
+            LookupResult::StaleWhileRevalidate {
                 entry: Box::new(entry),
                 stats,
                 inflight_key: is_leader.then_some(cache_key),
                 scope: Some(scope),
                 items,
-            })
+            }
         }
-        LookupHit::StaleWhileRevalidate => Ok(LookupResult::Revalidate {
+        LookupHit::StaleWhileRevalidate => LookupResult::Revalidate {
             entry: Box::new(entry),
             cache_key,
             stats,
-        }),
+        },
         LookupHit::Fresh => serve_fresh_hit(ctx, fwd, entry, stats, items),
     }
 }
@@ -437,7 +430,7 @@ fn serve_fresh_hit(
     entry: LookupEntry,
     stats: StoreStats,
     items: usize,
-) -> Result<LookupResult, PipelineError> {
+) -> LookupResult {
     let client_conditionals_match = client_conditionals_indicate_not_modified(
         &fwd.request.method,
         &fwd.request.request_headers,
@@ -464,9 +457,9 @@ fn serve_fresh_hit(
             ServedState::Hit,
             fwd.request.head_only,
             fwd.config.emit_litespeed_headers,
-        )?
+        )
     });
-    Ok(LookupResult::Hit)
+    LookupResult::Hit
 }
 
 /// Builds the response for a cached entry: the builtin error page for an
@@ -476,14 +469,11 @@ fn hit_response(
     served: ServedState,
     head_only: bool,
     emit_ls_headers: bool,
-) -> Result<HttpResponse, PipelineError> {
+) -> HttpResponse {
     if entry.body.is_none() {
-        Ok(HttpResponse::BuiltinError(
-            entry.status.as_u16(),
-            Some((*entry.headers).clone()),
-        ))
+        HttpResponse::BuiltinError(entry.status.as_u16(), Some((*entry.headers).clone()))
     } else {
-        serve(entry, served, head_only, emit_ls_headers).map(HttpResponse::Custom)
+        HttpResponse::Custom(serve(entry, served, head_only, emit_ls_headers))
     }
 }
 
@@ -500,7 +490,7 @@ async fn coalesce_expired(
     ctx: &mut HttpContext,
     fwd: Forward<'_>,
     stats: StoreStats,
-) -> Result<Option<LookupResult>, PipelineError> {
+) -> Option<LookupResult> {
     let coalesce_start = std::time::Instant::now();
     let coalesce_key = fwd
         .store
@@ -515,10 +505,10 @@ async fn coalesce_expired(
     let (is_leader, notify) = fwd.store.begin_fetch(&coalesce_key);
 
     if is_leader {
-        return Ok(Some(LookupResult::Miss {
+        return Some(LookupResult::Miss {
             stats,
             inflight_key: Some(coalesce_key),
-        }));
+        });
     }
 
     let coalesced = zincio::time::timeout(fwd.config.coalesce_timeout, notify.notified())
@@ -545,10 +535,10 @@ async fn coalesce_expired(
         }
     };
     let Some((entry, _cache_key, _hit_kind)) = retry_lookup else {
-        return Ok(Some(LookupResult::Miss {
+        return Some(LookupResult::Miss {
             stats: retry_stats,
             inflight_key: None,
-        }));
+        });
     };
     report(
         ctx,
@@ -565,8 +555,8 @@ async fn coalesce_expired(
         ServedState::Hit,
         fwd.request.head_only,
         fwd.config.emit_litespeed_headers,
-    )?);
-    Ok(None)
+    ));
+    None
 }
 
 /// Answers an `only-if-cached` request that the cache cannot serve with 504.
@@ -668,7 +658,7 @@ pub(super) async fn run_inverse_handler(
         return Ok(());
     };
 
-    if answered_in_forward_pass(ctx, &state)? {
+    if answered_in_forward_pass(ctx, &state) {
         return Ok(());
     }
 
@@ -676,13 +666,13 @@ pub(super) async fn run_inverse_handler(
         return Ok(());
     };
 
-    if serve_revalidated(ctx, &state, &response)? {
+    if serve_revalidated(ctx, &state, &response) {
         return Ok(());
     }
 
     if response.status().is_server_error()
         && state.config.enable_stale_if_error
-        && serve_stale_if_error(ctx, &state)?
+        && serve_stale_if_error(ctx, &state)
     {
         return Ok(());
     }
@@ -771,12 +761,9 @@ pub(super) async fn run_inverse_handler(
 /// Finishes requests the forward pass already answered: hits, and
 /// stale-while-revalidate followers, which serve the stale entry now.
 /// Emits the eviction metrics for the requests that go on.
-fn answered_in_forward_pass(
-    ctx: &mut HttpContext,
-    state: &RequestState,
-) -> Result<bool, PipelineError> {
+fn answered_in_forward_pass(ctx: &mut HttpContext, state: &RequestState) -> bool {
     match &state.lookup_result {
-        LookupResult::Hit => Ok(true),
+        LookupResult::Hit => true,
         // The leader revalidates with the upstream; the store path
         // emits the canonical eviction/store/request metrics
         // once. The follower serves the stale entry immediately.
@@ -784,7 +771,7 @@ fn answered_in_forward_pass(
             inflight_key: Some(_),
             ..
         }
-        | LookupResult::Bypass => Ok(false),
+        | LookupResult::Bypass => false,
         LookupResult::StaleWhileRevalidate {
             stats,
             inflight_key: None,
@@ -798,7 +785,7 @@ fn answered_in_forward_pass(
                 ServedState::StaleWhileRevalidate,
                 state.head_only,
                 state.config.emit_litespeed_headers,
-            )?);
+            ));
             report(
                 ctx,
                 &CacheOutcome {
@@ -808,11 +795,11 @@ fn answered_in_forward_pass(
                     ..CacheOutcome::new("stale", &state.zone_id, &state.base_key)
                 },
             );
-            Ok(true)
+            true
         }
         LookupResult::Revalidate { stats, .. } | LookupResult::Miss { stats, .. } => {
             emit_eviction_metrics(ctx, &state.zone_id, *stats);
-            Ok(false)
+            false
         }
     }
 }
@@ -849,17 +836,17 @@ fn serve_revalidated(
     ctx: &mut HttpContext,
     state: &RequestState,
     response: &UpstreamResponse,
-) -> Result<bool, PipelineError> {
+) -> bool {
     let LookupResult::Revalidate {
         entry: cached_entry,
         cache_key,
         ..
     } = &state.lookup_result
     else {
-        return Ok(false);
+        return false;
     };
     if response.status() != StatusCode::NOT_MODIFIED {
-        return Ok(false);
+        return false;
     }
 
     let mut fresh_headers = response.headers().clone();
@@ -884,7 +871,7 @@ fn serve_revalidated(
         ServedState::Revalidated,
         state.head_only,
         state.config.emit_litespeed_headers,
-    )?;
+    );
 
     emit_request_metric(
         ctx,
@@ -896,15 +883,12 @@ fn serve_revalidated(
     );
 
     ctx.res = Some(HttpResponse::Custom(response_200));
-    Ok(true)
+    true
 }
 
 /// Serves a stored entry within its `stale-if-error` window in place of an
 /// upstream server error. Returns whether it did.
-fn serve_stale_if_error(
-    ctx: &mut HttpContext,
-    state: &RequestState,
-) -> Result<bool, PipelineError> {
+fn serve_stale_if_error(ctx: &mut HttpContext, state: &RequestState) -> bool {
     let LookupOutcome {
         entry: Some((stale_entry, _cache_key, _hit_kind)),
         ..
@@ -916,13 +900,13 @@ fn serve_stale_if_error(
         &state.request_variables,
     )
     else {
-        return Ok(false);
+        return false;
     };
     let Some(sie_duration) = stale_entry.stale_if_error else {
-        return Ok(false);
+        return false;
     };
     if stale_entry.must_revalidate || stale_entry.age > stale_entry.ttl + sie_duration {
-        return Ok(false);
+        return false;
     }
 
     let scope = stale_entry.scope;
@@ -931,7 +915,7 @@ fn serve_stale_if_error(
         ServedState::StaleIfError,
         state.head_only,
         state.config.emit_litespeed_headers,
-    )?;
+    );
 
     report(
         ctx,
@@ -944,7 +928,7 @@ fn serve_stale_if_error(
     );
 
     ctx.res = Some(HttpResponse::Custom(stale_response));
-    Ok(true)
+    true
 }
 
 /// Runs the purges an `X-LiteSpeed-Purge` response header asks for, and

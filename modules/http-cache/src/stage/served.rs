@@ -1,7 +1,6 @@
 use std::io;
 
 use bytes::Bytes;
-use ferron_core::pipeline::PipelineError;
 use http::header::{self, HeaderValue};
 use http::{Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -36,7 +35,7 @@ pub(super) fn serve(
     state: ServedState,
     head_only: bool,
     emit_ls_headers: bool,
-) -> Result<Response<UnsyncBoxBody<Bytes, io::Error>>, PipelineError> {
+) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
     let body_len = entry.body.as_ref().map(bytes::Bytes::len);
     let mut response = Response::new(if head_only {
         Empty::<Bytes>::new()
@@ -86,13 +85,11 @@ pub(super) fn serve(
         && !headers.contains_key(header::CONTENT_LENGTH)
         && let Some(body_len) = body_len
     {
-        let value = HeaderValue::from_str(&body_len.to_string())
-            .map_err(|error| PipelineError::custom(error.to_string()))?;
-        headers.insert(header::CONTENT_LENGTH, value);
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body_len));
     }
 
     *response.headers_mut() = headers;
-    Ok(response)
+    response
 }
 
 /// Assemble a local `304 Not Modified` response for a fresh cached entry when
@@ -154,14 +151,14 @@ mod tests {
 
     #[tokio::test]
     async fn hit_response_uses_empty_body_for_head() {
-        let response = serve(test_entry(), ServedState::Hit, true, false).unwrap();
+        let response = serve(test_entry(), ServedState::Hit, true, false);
         let collected = response.into_body().collect().await.unwrap().to_bytes();
         assert!(collected.is_empty());
     }
 
     #[tokio::test]
     async fn hit_response_annotates_cache_status() {
-        let response = serve(test_entry(), ServedState::Hit, false, false).unwrap();
+        let response = serve(test_entry(), ServedState::Hit, false, false);
         assert_eq!(response.status(), StatusCode::OK);
         let status = response
             .headers()
@@ -181,8 +178,7 @@ mod tests {
             ServedState::StaleWhileRevalidate,
             false,
             false,
-        )
-        .unwrap();
+        );
         let status = response
             .headers()
             .get(CACHE_STATUS_HEADER)
@@ -194,7 +190,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_if_error_response_annotates_stale() {
-        let response = serve(test_entry(), ServedState::StaleIfError, false, false).unwrap();
+        let response = serve(test_entry(), ServedState::StaleIfError, false, false);
         let status = response
             .headers()
             .get(CACHE_STATUS_HEADER)
@@ -207,7 +203,7 @@ mod tests {
 
     #[tokio::test]
     async fn revalidated_response_annotates_revalidated() {
-        let response = serve(test_entry(), ServedState::Revalidated, false, false).unwrap();
+        let response = serve(test_entry(), ServedState::Revalidated, false, false);
         let status = response
             .headers()
             .get(CACHE_STATUS_HEADER)
@@ -219,7 +215,7 @@ mod tests {
 
     #[test]
     fn head_response_gets_content_length_from_stored_body() {
-        let response = serve(test_entry(), ServedState::Hit, true, false).unwrap();
+        let response = serve(test_entry(), ServedState::Hit, true, false);
         assert_eq!(response.headers().get(header::CONTENT_LENGTH).unwrap(), "5");
     }
 
@@ -234,7 +230,7 @@ mod tests {
             CACHE_STATUS_HEADER,
             HeaderValue::from_static("FerronCache; hit"),
         );
-        let response = serve(entry, ServedState::Hit, false, false).unwrap();
+        let response = serve(entry, ServedState::Hit, false, false);
         assert!(response.headers().get(&LS_CACHE).is_none());
         assert_eq!(response.headers().get(header::AGE).unwrap(), "5");
         assert_eq!(
@@ -258,7 +254,7 @@ mod tests {
         );
         std::sync::Arc::make_mut(&mut entry.headers)
             .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-        let response = serve(entry, ServedState::Hit, false, false).unwrap();
+        let response = serve(entry, ServedState::Hit, false, false);
         assert!(response.headers().get(header::CONNECTION).is_none());
         assert!(response.headers().get("X-Custom").is_none());
         assert!(response.headers().get(header::TRANSFER_ENCODING).is_none());
@@ -274,7 +270,7 @@ mod tests {
         );
         entry.lsc_cookies =
             std::sync::Arc::new(vec![HeaderValue::from_static("ferron_session=abc")]);
-        let response = serve(entry, ServedState::Hit, false, false).unwrap();
+        let response = serve(entry, ServedState::Hit, false, false);
         let set_cookies: Vec<_> = response
             .headers()
             .get_all(header::SET_COOKIE)
@@ -286,7 +282,7 @@ mod tests {
 
     #[test]
     fn litespeed_header_emission_on_hit() {
-        let response = serve(test_entry(), ServedState::Hit, false, true).unwrap();
+        let response = serve(test_entry(), ServedState::Hit, false, true);
         assert_eq!(response.headers().get(&LS_CACHE).unwrap(), "hit");
     }
 }
