@@ -1,6 +1,7 @@
 use std::time::{Duration, SystemTime};
 
 use ferron_http::cache_control;
+use http::header::HeaderName;
 use http::{HeaderMap, StatusCode, header};
 
 use crate::lscache::LiteSpeedCacheControl;
@@ -68,7 +69,7 @@ pub(crate) struct ResponseCacheDecision {
     pub must_revalidate: bool,
     /// Field names listed in a `no-cache="field-names"` directive. The response
     /// may be stored, but the stored entry must not include these fields.
-    pub no_cache_field_names: Vec<String>,
+    pub no_cache_field_names: Vec<HeaderName>,
     pub reason: &'static str,
 }
 
@@ -146,7 +147,7 @@ struct StandardCacheControl {
     stale_if_error: Option<Duration>,
     must_revalidate: MustRevalidate,
     proxy_revalidate: bool,
-    no_cache_field_names: Vec<String>,
+    no_cache_field_names: Vec<HeaderName>,
 }
 
 impl StandardCacheControl {
@@ -396,7 +397,7 @@ fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
 
 /// Whether the response has an unqualified `no-cache`, and the field names
 /// its qualified `no-cache` directives list.
-fn parse_no_cache(directives: &[cache_control::Directive<'_>]) -> (bool, Vec<String>) {
+fn parse_no_cache(directives: &[cache_control::Directive<'_>]) -> (bool, Vec<HeaderName>) {
     let mut unqualified = false;
     let mut field_names = Vec::new();
     // RFC 9111 section 5.2.2.4: `no-cache` with a list of field names lets
@@ -424,10 +425,12 @@ fn parse_no_cache(directives: &[cache_control::Directive<'_>]) -> (bool, Vec<Str
         {
             unqualified = true;
         } else {
+            // `HeaderName` refuses a token only for being too long, and no
+            // header of the response can have such a name.
             field_names.extend(
                 names
                     .into_iter()
-                    .map(|name| String::from_utf8_lossy(name).to_ascii_lowercase()),
+                    .filter_map(|name| HeaderName::from_bytes(name).ok()),
             );
         }
     }
@@ -626,11 +629,9 @@ pub(crate) fn recalculate_freshness(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn strip_no_cache_fields(headers: &mut HeaderMap, field_names: &[String]) {
+pub(crate) fn strip_no_cache_fields(headers: &mut HeaderMap, field_names: &[HeaderName]) {
     for field_name in field_names {
-        if let Ok(name) = http::header::HeaderName::from_bytes(field_name.as_bytes()) {
-            headers.remove(name);
-        }
+        headers.remove(field_name);
     }
 }
 

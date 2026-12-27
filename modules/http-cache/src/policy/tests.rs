@@ -610,7 +610,7 @@ fn no_cache_with_field_names_is_storable() {
     assert_eq!(decision.ttl, Some(Duration::from_secs(120)));
     assert_eq!(
         decision.no_cache_field_names,
-        vec!["set-cookie".to_string(), "x-origin-data".to_string()]
+        ["set-cookie", "x-origin-data"]
     );
 }
 
@@ -661,13 +661,13 @@ fn strip_no_cache_fields_removes_named_headers() {
     let mut headers = HeaderMap::new();
     headers.insert(header::SET_COOKIE, HeaderValue::from_static("a=1"));
     headers.insert(
-        http::header::HeaderName::from_static("x-origin-data"),
+        HeaderName::from_static("x-origin-data"),
         HeaderValue::from_static("secret"),
     );
     headers.insert(header::ETAG, HeaderValue::from_static("\"v1\""));
     strip_no_cache_fields(
         &mut headers,
-        &["set-cookie".to_string(), "x-origin-data".to_string()],
+        &[header::SET_COOKIE, HeaderName::from_static("x-origin-data")],
     );
     assert!(!headers.contains_key(header::SET_COOKIE));
     assert!(!headers.contains_key("x-origin-data"));
