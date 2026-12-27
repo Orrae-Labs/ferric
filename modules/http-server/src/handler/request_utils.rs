@@ -109,23 +109,13 @@ pub(super) fn normalize_host_header(request: &mut HttpRequest) -> Result<(), Hos
             .to_str()
             .map_err(HostHeaderError::NotVisibleAscii)?
             .trim();
+        let without_dot = host_header.strip_suffix('.');
         // Fast path: avoid allocation when header is already lowercase and has no trailing dot
         // (common for wrk / static file benchmarks).
-        let needs_lower = host_header.bytes().any(|b| b.is_ascii_uppercase());
-        let has_trailing_dot = host_header.as_bytes().last() == Some(&b'.');
-        if !needs_lower && !has_trailing_dot {
+        if without_dot.is_none() && !host_header.bytes().any(|b| b.is_ascii_uppercase()) {
             return Ok(());
         }
-        let normalized: String = if needs_lower {
-            let mut lower = host_header.to_ascii_lowercase();
-            if has_trailing_dot {
-                lower.pop();
-            }
-            lower
-        } else {
-            // Already lowercase but has trailing dot
-            host_header[..host_header.len() - 1].to_owned()
-        };
+        let normalized = without_dot.unwrap_or(host_header).to_ascii_lowercase();
         let host_header_value =
             HeaderValue::from_str(&normalized).map_err(HostHeaderError::InvalidNormalized)?;
         request
@@ -578,6 +568,23 @@ mod tests {
         assert_eq!(not_text.to_string(), "failed to convert header to a str");
 
         assert!(normalize_host_header(&mut request_with_hosts(&[b"a.test"])).is_ok());
+    }
+
+    // Requirement: host names compare without letter case, and the
+    // trailing dot of a fully qualified name is dropped.
+    #[test]
+    fn normalize_host_header_lowercases_and_drops_the_trailing_dot() {
+        for (host, normalized) in [
+            ("example.com", "example.com"),
+            ("Example.COM", "example.com"),
+            ("example.com.", "example.com"),
+            ("Example.com.", "example.com"),
+            ("Example.com:8080", "example.com:8080"),
+        ] {
+            let mut request = request_with_hosts(&[host.as_bytes()]);
+            normalize_host_header(&mut request).expect("a text host should be accepted");
+            assert_eq!(request.headers()[http::header::HOST], normalized, "{host}");
+        }
     }
 
     #[test]

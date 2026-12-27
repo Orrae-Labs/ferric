@@ -665,15 +665,10 @@ async fn resolve_http_file_target(
     }
 
     let request_segments = request_path_segments(request_path)?;
-    let mut candidate_depth = request_segments.len();
+    let mut candidate_segments = request_segments.as_slice();
     let trailing_slash = request_path.ends_with('/') && request_path != "/";
 
     loop {
-        // `candidate_depth` only decreases from the segment count, so the
-        // split always succeeds.
-        let (candidate_segments, path_info_segments) = request_segments
-            .split_at_checked(candidate_depth)
-            .unwrap_or((&request_segments, &[]));
         let candidate_path =
             build_candidate_path(root_path, candidate_segments).ok_or_else(|| {
                 ResolutionError::Forbidden {
@@ -704,8 +699,11 @@ async fn resolve_http_file_target(
                 .and_then(|file| file.metadata().map(|metadata| (file, metadata)));
         let (reused_file, metadata) = match opened {
             Ok(opened) => opened,
-            Err(error) if is_not_directory_like(&error) && candidate_depth > 0 => {
-                candidate_depth -= 1;
+            Err(error)
+                if is_not_directory_like(&error)
+                    && let Some((_, parent_segments)) = candidate_segments.split_last() =>
+            {
+                candidate_segments = parent_segments;
                 continue;
             }
             Err(error) => return candidate_error(error, request_path, &candidate_path),
@@ -730,7 +728,10 @@ async fn resolve_http_file_target(
         let mut resolved = ResolvedHttpFile {
             metadata,
             file_path: candidate_path,
-            path_info: build_path_info(path_info_segments, trailing_slash),
+            path_info: build_path_info(
+                request_segments.iter().skip(candidate_segments.len()),
+                trailing_slash,
+            ),
             etag: String::new(),
             file: reused_file,
             is_index_file: false,
@@ -854,15 +855,17 @@ fn build_candidate_path(root_path: &Path, request_segments: &[String]) -> Option
 }
 
 #[inline]
-fn build_path_info(request_segments: &[String], trailing_slash: bool) -> Option<String> {
-    if request_segments.is_empty() {
-        return None;
-    }
-
+fn build_path_info<'a>(
+    segments: impl Iterator<Item = &'a String>,
+    trailing_slash: bool,
+) -> Option<String> {
     let mut path_info = String::new();
-    for segment in request_segments {
+    for segment in segments {
         path_info.push('/');
         path_info.push_str(segment);
+    }
+    if path_info.is_empty() {
+        return None;
     }
     if trailing_slash {
         path_info.push('/');
@@ -965,6 +968,25 @@ mod tests {
                 .expect("failed to canonicalize file"),
         );
         assert_eq!(resolved.path_info.as_deref(), Some("/test"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn path_info_keeps_every_segment_below_the_file_and_the_trailing_slash() {
+        let root = TestDir::new("path-info-segments");
+        std::fs::write(root.path.join("app.php"), b"hello").expect("failed to write file");
+
+        for (request_path, path_info) in [
+            ("/app.php", None),
+            ("/app.php/a/b", Some("/a/b")),
+            ("/app.php/a/b/", Some("/a/b/")),
+        ] {
+            let resolved =
+                resolve_http_file_target(&root.path, request_path, None, SymlinkMode::Off)
+                    .await
+                    .expect("resolution should succeed")
+                    .expect("file should resolve");
+            assert_eq!(resolved.path_info.as_deref(), path_info, "{request_path}");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
