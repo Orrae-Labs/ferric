@@ -489,7 +489,7 @@ fn cache_key_fingerprint_does_not_leak_query_string() {
     assert!(!fingerprint.contains("secret"));
 
     // A different query value on the same base must produce a different tag,
-    // so two distinct misses no longer collapse into an identical
+    // so two distinct misses do not collapse into an identical
     // fingerprint.
     let other_key = "https://example.com/search?token=another-secret";
     let other_fingerprint = cache_key_fingerprint(other_key);
@@ -525,7 +525,7 @@ fn cache_key_fingerprint_does_not_leak_query_string() {
     );
 
     // Two long URLs sharing the same 48-char prefix but diverging after it
-    // must no longer collapse into the same fingerprint text.
+    // must not collapse into the same fingerprint text.
     let long_a = format!("https://example.com/{}/a", "x".repeat(80));
     let long_b = format!("https://example.com/{}/b", "x".repeat(80));
     assert_eq!(&long_a[..48], &long_b[..48]);

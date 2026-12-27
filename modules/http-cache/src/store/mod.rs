@@ -670,16 +670,16 @@ impl CacheStore {
         entry.created_at = Instant::now();
 
         let ls_control = crate::lscache::parse_litespeed_cache_control(&entry.headers);
-        let (ttl, stale_while_revalidate, stale_if_error, must_revalidate) = recalculate_freshness(
+        let freshness = recalculate_freshness(
             entry.scope,
             &entry.headers,
             ls_control.as_ref(),
             litespeed_override_cache_control,
         );
-        entry.ttl = ttl;
-        entry.stale_while_revalidate = stale_while_revalidate;
-        entry.stale_if_error = stale_if_error;
-        entry.must_revalidate = must_revalidate;
+        entry.ttl = freshness.ttl;
+        entry.stale_while_revalidate = freshness.stale_while_revalidate;
+        entry.stale_if_error = freshness.stale_if_error;
+        entry.must_revalidate = freshness.must_revalidate;
         entry.answers_authorized = crate::policy::permits_authorized_reuse(
             &entry.headers,
             ls_control.as_ref(),

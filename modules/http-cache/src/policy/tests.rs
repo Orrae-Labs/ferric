@@ -448,13 +448,15 @@ fn recalculate_freshness_updates_ttl_and_directives() {
         HeaderValue::from_static("public, max-age=120, stale-while-revalidate=30"),
     );
 
-    let (ttl, swr, sire, must_revalidate) =
-        recalculate_freshness(CacheScope::Public, &headers, None, false);
-    assert_eq!(ttl, Duration::from_secs(120));
-    assert_eq!(swr, Some(Duration::from_secs(30)));
-    assert!(!must_revalidate);
+    let freshness = recalculate_freshness(CacheScope::Public, &headers, None, false);
+    assert_eq!(freshness.ttl, Duration::from_secs(120));
+    assert_eq!(
+        freshness.stale_while_revalidate,
+        Some(Duration::from_secs(30))
+    );
+    assert!(!freshness.must_revalidate);
     // stale_if_error is not set in this header
-    assert!(sire.is_none());
+    assert_eq!(freshness.stale_if_error, None);
 }
 
 #[test]
@@ -465,10 +467,9 @@ fn recalculate_freshness_with_s_maxage_sets_must_revalidate() {
         HeaderValue::from_static("public, s-maxage=60"),
     );
 
-    let (ttl, _swr, _sire, must_revalidate) =
-        recalculate_freshness(CacheScope::Public, &headers, None, false);
-    assert_eq!(ttl, Duration::from_secs(60));
-    assert!(must_revalidate); // s-maxage implies must-revalidate
+    let freshness = recalculate_freshness(CacheScope::Public, &headers, None, false);
+    assert_eq!(freshness.ttl, Duration::from_secs(60));
+    assert!(freshness.must_revalidate); // s-maxage implies must-revalidate
 }
 
 #[test]
@@ -484,10 +485,9 @@ fn recalculate_freshness_litespeed_override() {
         ..LiteSpeedCacheControl::default()
     };
 
-    let (ttl, _swr, _sire, _must_revalidate) =
-        recalculate_freshness(CacheScope::Public, &headers, Some(&ls_control), true);
+    let freshness = recalculate_freshness(CacheScope::Public, &headers, Some(&ls_control), true);
     // LiteSpeed override: LS max_age (300) takes precedence
-    assert_eq!(ttl, Duration::from_secs(300));
+    assert_eq!(freshness.ttl, Duration::from_secs(300));
 }
 
 #[test]
@@ -778,10 +778,9 @@ fn recalculate_freshness_must_revalidate_without_lifetime_keeps_zero_ttl() {
         HeaderValue::from_static("public, must-revalidate"),
     );
 
-    let (ttl, _swr, _sire, must_revalidate) =
-        recalculate_freshness(CacheScope::Public, &headers, None, false);
-    assert_eq!(ttl, Duration::ZERO);
-    assert!(must_revalidate);
+    let freshness = recalculate_freshness(CacheScope::Public, &headers, None, false);
+    assert_eq!(freshness.ttl, Duration::ZERO);
+    assert!(freshness.must_revalidate);
 }
 
 #[test]
@@ -1125,9 +1124,8 @@ fn an_invalid_s_maxage_does_not_make_a_response_public() {
 
 #[test]
 fn an_unclosed_quote_hiding_the_rest_of_the_line_prevents_storing() {
-    // The comma split read `private` or `no-store` here. The RFC 9111
-    // parser reads the rest as part of the unclosed string, so the response
-    // must not be stored at all.
+    // An unclosed quoted string may hide `private` or `no-store`, so the
+    // response must not be stored at all.
     for value in [
         &br#"max-age=600, ext="x, private"#[..],
         br#"public, max-age=600, ext="x, no-store"#,

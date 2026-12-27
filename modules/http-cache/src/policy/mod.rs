@@ -41,7 +41,6 @@ pub(crate) struct RequestCachePolicy {
 }
 
 impl ResponseCacheDecision {
-    /// A decision not to store the response, for `reason`.
     pub(crate) const fn reject(reason: &'static str) -> Self {
         Self {
             store: false,
@@ -126,11 +125,11 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
     // stored responses. `max-stale` is not supported; without it, stale
     // responses are not served to the request, which RFC 9111 allows.
 
-    // `Pragma: no-cache` asks for revalidation, as Ferron has always
-    // honored it, even next to `Cache-Control`: revalidating is always
-    // allowed. RFC 9111 section 5.4 deprecates Pragma and no longer gives it
-    // a grammar or any rule; `no-cache` has the form of a cache directive,
-    // so the `Cache-Control` parser reads it, on every line.
+    // `Pragma: no-cache` asks for revalidation, even next to
+    // `Cache-Control`: revalidating is always allowed. RFC 9111 section 5.4
+    // deprecates Pragma and no longer gives it a grammar or any rule;
+    // `no-cache` has the form of a cache directive, so the `Cache-Control`
+    // parser reads it, on every line.
     let pragma = cache_control::CacheControl::parse_lines(headers.get_all(header::PRAGMA));
     let pragma_no_cache = has_directive(pragma.directives(), "no-cache");
 
@@ -182,9 +181,6 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
     }
 }
 
-/// Whether a stored response with the given age and TTL satisfies the request's
-/// `max-age` and `min-fresh` directives.
-///
 /// RFC 9111 sections 5.2.1.3 and 5.2.1.7: the cache must not use the stored
 /// response unless its age is at most `max-age` and at least `min-fresh`
 /// seconds of freshness remain.
@@ -483,12 +479,6 @@ fn choose_ttl(
     }
 }
 
-/// Recalculate freshness parameters from updated headers during 304 revalidation.
-///
-/// Per RFC 9111 section 4.3.4, the stored response's freshness must be updated
-/// from the 304 response's headers. This function re-parses Cache-Control (and
-/// optionally `LiteSpeed` Cache-Control) from the merged headers and returns
-/// the new TTL, stale-while-revalidate, stale-if-error, and must-revalidate.
 /// Whether a stored response may answer a request with `Authorization`
 /// (RFC 9111 section 3.5). A shared cache must not use a stored response
 /// for such a request unless the response has `must-revalidate`, `public`
@@ -528,6 +518,20 @@ fn shared_cache_authorized(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct Freshness {
+    pub ttl: Duration,
+    pub stale_while_revalidate: Option<Duration>,
+    pub stale_if_error: Option<Duration>,
+    pub must_revalidate: bool,
+}
+
+/// RFC 9111 section 4.3.4: the stored response's freshness must be updated
+/// from the 304 response's headers, so `headers` is the merged set.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -537,7 +541,7 @@ pub(crate) fn recalculate_freshness(
     headers: &HeaderMap,
     ls_control: Option<&LiteSpeedCacheControl>,
     litespeed_override_cache_control: bool,
-) -> (Duration, Option<Duration>, Option<Duration>, bool) {
+) -> Freshness {
     let standard = parse_standard_cache_control(headers);
     let litespeed_overrides = litespeed_override_cache_control
         && ls_control.is_some_and(LiteSpeedCacheControl::decides_policy);
@@ -551,16 +555,14 @@ pub(crate) fn recalculate_freshness(
     let must_revalidate =
         standard.must_revalidate || standard.proxy_revalidate || standard.s_maxage.is_some();
 
-    (
+    Freshness {
         ttl,
-        standard.stale_while_revalidate,
-        standard.stale_if_error,
+        stale_while_revalidate: standard.stale_while_revalidate,
+        stale_if_error: standard.stale_if_error,
         must_revalidate,
-    )
+    }
 }
 
-/// Remove the fields listed in a `no-cache="field-names"` directive from the
-/// stored entry's headers.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -590,8 +592,6 @@ fn last_modified_delta(headers: &HeaderMap) -> Option<Duration> {
     // RFC 9111 permits caches to use heuristic freshness to estimate how long the content
     // is valid. This is typically calculated as 10% of the time since the resource was
     // last modified (if a `Last-Modified` date is present).
-    //
-    // So let's do that here as well.
     let last_modified = headers.get(header::LAST_MODIFIED)?.to_str().ok()?;
     let date = headers
         .get(header::DATE)
