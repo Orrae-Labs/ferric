@@ -235,6 +235,32 @@ example.com {
 
 The name must start with `_https.`, because Ferron connects to the backends of every other service name over plain HTTP. The certificate of each backend must be valid for the hostname in the SRV record. DNS chooses that hostname, so set `ca` to your own certificate authority if you do not control the DNS answers.
 
+### Ferron as the backend
+
+If the backend is also Ferron, it needs a host block that matches two names. The TLS handshake uses the hostname of the `upstream` URL, and the request keeps the public hostname in `Host`. If only one of the two has `client_auth`, or their settings differ, the backend answers `421 Misdirected Request`. The load balancer passes that answer on and does not retry, because a new connection would use the same names.
+
+On a backend that only the load balancer uses, a block for all hosts covers both names:
+
+```ferron
+*:443 {
+    tls {
+        provider manual
+        cert /etc/ferron/backend.crt
+        key /etc/ferron/backend.key
+        client_auth
+        client_auth_ca /etc/ssl/load-balancer-ca.pem
+    }
+    client_ip_from_header x-forwarded-for {
+        trusted_proxy "10.0.0.5"
+    }
+    root /var/www/app
+}
+```
+
+Set `trusted_proxy` to the address of the load balancer. The backend then uses the address of the client in logs and access rules.
+
+If visitors also present certificates, the backend sees only the certificate of the load balancer. Pass the identity of the visitor in a header, for example `request_header X-Client-CN "{{mtls.cn}}"`. Ferron replaces a header of that name that the visitor sent. Use a separate certificate authority for each hop, so that a visitor certificate does not open the backend.
+
 ### Rotate the certificate
 
 Replace the `cert` and `key` files, then reload Ferron. Replace both files before the reload: if they do not belong together, Ferron refuses the reload and keeps the old certificate. After the reload, new requests use the new certificate, and Ferron does not reuse connections that it opened with the old one.
