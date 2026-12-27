@@ -182,6 +182,7 @@
 - **Prometheus blocks on one listener must share the token**: when two blocks had the same `endpoint_listen` but only one had an `endpoint_auth_token`, or the tokens differed, the block that was used first decided for both, so the metrics could be served without a token. This is now a configuration error.
 - **Invalid timestamp formats no longer crash the server**: an invalid strftime format in `timestamp_format` or in `%{format}t` of `access_pattern` passed validation and stopped the server when it logged the first request. It is now a configuration error.
 - **OTLP blocks keep their own credentials**: two `otlp` blocks that differed only in the top-level `authorization` or in `baggage` shared one connection, so the telemetry of one block was sent with the credentials of the other. Each block now uses its own settings.
+- **Clients cannot add fields to DogStatsD datagrams**: a `|` in a tag value, such as a promoted `baggage` value from a request, was sent unchanged and could start a new datagram field. It is now replaced with `?`, like the other reserved characters.
 
 #### CGI, FastCGI and SCGI
 

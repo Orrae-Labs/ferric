@@ -104,14 +104,14 @@ fn format_value(value: MetricValue, signed_delta: bool) -> Option<String> {
 
 /// Sanitize a tag value for the `DogStatsD` tag syntax.
 ///
-/// Control characters and the `DogStatsD` reserved characters (`,`, `#`, `:`)
+/// Control characters and the `DogStatsD` reserved characters (`,`, `#`, `:`, `|`)
 /// are replaced with `?`.
 fn sanitize_tag_value(s: &str) -> String {
     let s = s.trim();
     let cleaned: String = s
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, ',' | '#' | ':') {
+            if c.is_control() || matches!(c, ',' | '#' | ':' | '|') {
                 '?'
             } else {
                 c
@@ -914,7 +914,7 @@ mod tests {
             None,
             vec![(
                 "ferron.host",
-                MetricAttributeValue::String("a,b#c:d".to_string()),
+                MetricAttributeValue::String("a,b#c:d|e".to_string()),
             )],
         );
         let datagram = format_metric_datagram(
@@ -924,7 +924,7 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "ferron.test.counter:1|c|#ferron.host:a?b?c?d");
+        assert_eq!(datagram, "ferron.test.counter:1|c|#ferron.host:a?b?c?d?e");
     }
 
     #[test]

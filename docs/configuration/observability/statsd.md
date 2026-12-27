@@ -64,7 +64,7 @@ With `datadog true`, histograms use the DogStatsD histogram type `h` instead of 
 - Metric tags. The module renders metric attributes as DogStatsD tags, for example `|#ferron.host:localhost,http.response.status_code:200`. Control plane metadata keys use the `ferron_control_plane_` prefix.
 - Histogram metric type. Histograms use the DogStatsD type `h`.
 
-Tag values are sanitized for DogStatsD syntax. The reserved characters `,`, `#`, and `:` become `?`, which prevents tag injection.
+Tag values are sanitized for DogStatsD syntax. The reserved characters `,`, `#`, `:`, and `|` become `?`, which prevents a client from adding tags or other datagram fields.
 
 Without `datadog`, the module adds no tags and sends all histograms as `ms` timers.
 
