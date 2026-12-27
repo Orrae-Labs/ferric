@@ -344,6 +344,17 @@ async fn connect_unix(path: &str) -> Result<zincio::net::PollUnixStream, ProxyEr
         .map_err(|e| classify_connect_error(e.kind(), "Unix", &e.to_string()))
 }
 
+/// The name or address that the certificate of a backend must be valid for,
+/// from the host of its URL. IPv6 addresses are in brackets there.
+fn server_name(host: &str) -> Result<ServerName<'static>, ProxyError> {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|ipv6| ipv6.strip_suffix(']'))
+        .unwrap_or(host);
+    ServerName::try_from(host.to_owned())
+        .map_err(|e| ProxyError::TlsHandshakeFailed(format!("invalid server name {host:?}: {e}")))
+}
+
 /// Shared PROXY-header / TLS / HTTP dispatch sequence for both TCP and Unix
 /// upstream connections. The stream and drop-guard types are erased into the
 /// generic parameters `S` and `G`.
@@ -394,8 +405,7 @@ where
         ));
         // Always use the original hostname for TLS SNI, not a pre-resolved IP.
         let host = target.proxy_url.host().ok_or("upstream URL has no host")?;
-        let domain = ServerName::try_from(host.to_string())
-            .map_err(|e| format!("Invalid server name: {e}"))?;
+        let domain = server_name(host)?;
         let tls_start = std::time::Instant::now();
         let tls_stream = match connector.connect(domain, stream).await {
             Ok(s) => {
@@ -842,4 +852,24 @@ fn handle_upgrade(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn certificates_are_checked_for_names_and_addresses() {
+        for host in ["192.0.2.1", "[2001:db8::1]"] {
+            assert!(
+                matches!(server_name(host).unwrap(), ServerName::IpAddress(_)),
+                "{host}"
+            );
+        }
+        assert!(matches!(
+            server_name("backend.example").unwrap(),
+            ServerName::DnsName(_)
+        ));
+        assert!(server_name("[backend]:1").is_err());
+    }
 }

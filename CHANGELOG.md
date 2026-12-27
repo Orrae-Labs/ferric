@@ -142,6 +142,7 @@
 - **`no_verification` and `ca` no longer affect other hosts**: when two `proxy` blocks used the same upstream URL and only one set `no_verification` or trusted another `ca`, the other could reuse a pooled connection whose certificate it would have refused. The same applied to `http2` and `http2_only`. Such connections are now kept apart.
 - **Upstreams with the same hostname keep their own settings**: when several `upstream` or `srv` entries used the same hostname, port and DNS servers, the first one to resolve it also set the scheme, path, client certificate, weight, limits and timeouts of the others, until the DNS record expired. A backend could get the client certificate of another block or a plain `http://` request, and a replaced certificate was not used after a reload. Ferron now caches only the DNS answer.
 - **`srv _https._tcp...` uses TLS**: Ferron connected to the backends of every SRV record over plain HTTP, also for the `_https` service and when `cert` and `key` were set, as in the mTLS documentation. Names that start with `_https.` now use TLS with certificate checks. `cert` on any other SRV name is a configuration error. If your `_https` backends speak plain HTTP, rename the record before you upgrade.
+- **Upstreams with an IPv6 address work**: a URL such as `http://[2001:db8::1]:8080` was taken for a hostname that needs a DNS lookup, and every request failed. With `https://`, the TLS handshake also failed because of the brackets. The certificate is now checked for the address.
 
 #### Forward proxy
 

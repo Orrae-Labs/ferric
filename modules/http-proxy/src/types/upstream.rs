@@ -209,8 +209,11 @@ pub(crate) fn is_ip_literal_or_localhost(url: &str) -> bool {
         .or_else(|| url.strip_prefix("https://"))
         .unwrap_or(url);
     let host = host.split('/').next().unwrap_or(host);
-    let host = host.split(':').next().unwrap_or(host);
-    let host = host.trim_start_matches('[').trim_end_matches(']');
+    // An IPv6 address has colons of its own, inside brackets.
+    let host = host
+        .strip_prefix('[')
+        .map_or_else(|| host.split(':').next(), |ipv6| ipv6.split(']').next())
+        .unwrap_or(host);
     let host = host.to_lowercase();
     host.parse::<std::net::IpAddr>().is_ok()
         || host == "localhost"
@@ -326,3 +329,25 @@ macro_rules! deref_upstreaminner {
 }
 
 deref_upstreaminner!(StaticUpstream, SrvUpstream, ResolvedUpstream);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_need_no_dns_lookup() {
+        for url in [
+            "http://192.0.2.1",
+            "https://192.0.2.1:8443/app",
+            "http://[2001:db8::1]",
+            "https://[::1]:8443/app",
+            "http://localhost:3000",
+            "http://APP.localhost",
+        ] {
+            assert!(is_ip_literal_or_localhost(url), "{url}");
+        }
+        for url in ["http://backend", "https://backend.example:8443/[::1]"] {
+            assert!(!is_ip_literal_or_localhost(url), "{url}");
+        }
+    }
+}
