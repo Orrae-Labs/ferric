@@ -10,7 +10,9 @@ use ferron_core::config::{
 };
 use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
 
-use crate::config::check_patterns;
+use crate::config::{
+    BlockDirective, PrepareError, block_argument, check_patterns, handle_error_codes,
+};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -354,13 +356,22 @@ fn validate_client_ip_from_header(
     Ok(())
 }
 
+/// Reports what makes loading refuse `entry`, at its position.
+fn prepare_error(
+    error: &PrepareError,
+    entry: &ServerConfigurationDirectiveEntry,
+) -> ConfigurationValidationError {
+    ConfigurationValidationError::from(error.to_string()).with_span(entry_span(entry))
+}
+
 /// Validates that `if` or `if_not` directives have blocks and name defined
 /// matchers whose regex patterns compile.
 fn validate_conditional_blocks(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
-    directive: &str,
+    block_directive: BlockDirective,
 ) -> Result<(), ConfigurationValidationError> {
+    let directive = block_directive.name();
     let Some(entries) = config.directives.get(directive) else {
         return Ok(());
     };
@@ -372,9 +383,7 @@ fn validate_conditional_blocks(
             ))
             .with_span(entry_span(entry)));
         }
-        let Some(name) = entry.get_value().and_then(|v| v.as_str()) else {
-            continue;
-        };
+        let name = block_argument(entry, block_directive).map_err(|e| prepare_error(&e, entry))?;
         let Some(matcher) = config.matchers.get(name) else {
             return Err(ConfigurationValidationError::from(format!(
                 "Undefined matcher '{name}' for `{directive}` block"
@@ -392,12 +401,12 @@ fn validate_conditional_blocks(
 }
 
 /// Validates that `if`, `if_not`, `location` and `handle_error` directives
-/// have blocks and that conditionals name usable matchers.
+/// have blocks and arguments they can use.
 fn validate_subblocks(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
 ) -> Result<(), ConfigurationValidationError> {
-    for directive in ["if", "if_not"] {
+    for directive in [BlockDirective::If, BlockDirective::IfNot] {
         validate_conditional_blocks(config, ctx, directive)?;
     }
     if config.has_directive("location") {
@@ -414,6 +423,8 @@ fn validate_subblocks(
                 )
                 .with_span(entry_span(location_block)));
             }
+            block_argument(location_block, BlockDirective::Location)
+                .map_err(|e| prepare_error(&e, location_block))?;
         }
     }
     if config.has_directive("handle_error") {
@@ -430,6 +441,8 @@ fn validate_subblocks(
                 )
                 .with_span(entry_span(handle_error_block)));
             }
+            handle_error_codes(handle_error_block)
+                .map_err(|e| prepare_error(&e, handle_error_block))?;
         }
     }
     Ok(())
@@ -555,7 +568,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::config::testing::{http_hosts, parse};
+    use crate::config::testing::{REFUSED_BLOCK_ARGUMENTS, http_hosts, parse};
 
     /// Validates the subblocks of every host block of `config`.
     fn validate(config: &str) -> Result<(), String> {
@@ -570,6 +583,18 @@ mod tests {
             validate_subblocks(&block, &mut ctx).map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    // Requirement: `ferron validate` refuses the block arguments that loading
+    // refuses.
+    #[test]
+    fn unusable_block_arguments_are_refused() {
+        for (directive, message) in REFUSED_BLOCK_ARGUMENTS {
+            let config = format!(
+                "match any {{ request.method == GET }}\nexample.com:80 {{\n{directive} {{\nstatus 403\n}}\n}}"
+            );
+            assert_eq!(validate(&config).unwrap_err(), *message, "{directive}");
+        }
     }
 
     // Requirement: `ferron validate` refuses a matcher whose regex does not

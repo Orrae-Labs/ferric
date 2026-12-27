@@ -20,6 +20,7 @@ example.com {
 }
 ```
 
+- The path is one plain string. Quote it if it looks like a number: `location "123"`. Interpolation is not supported.
 - Matching is prefix-based and the most specific location wins.
 - Matching a location also strips its prefix from the URL.
 - Ferron supports prefixes only. There is no regex form such as `location ~`. Use a `match` block with `if` or `if_not` for pattern routing. See [Conditionals and variables](/docs/configuration/fundamentals/conditionals).
@@ -88,12 +89,16 @@ example.com {
 
 ## Error handling
 
-`handle_error [status: integer]` associates a nested block with an error code. With no code, it associates the block with the default error case. Default: not configured.
+`handle_error [status: integer]...` associates a nested block with one or more error codes. With no code, it associates the block with the default error case. Default: not configured.
 
 ```ferron
 example.com {
     handle_error 404 {
         # Custom handling for 404 errors
+    }
+
+    handle_error 502 503 504 {
+        # Shared handling for backend errors
     }
 }
 ```

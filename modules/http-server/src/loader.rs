@@ -503,7 +503,7 @@ fn register_http_server_conditional_directives(registry: &mut DirectiveRegistry)
     reg(
         registry,
         "handle_error",
-        "handle_error <codes>... { ... }",
+        "handle_error [<code>...] { ... }",
         "This directive defines custom error page handling for specific HTTP status codes.",
         false,
         Some(d),

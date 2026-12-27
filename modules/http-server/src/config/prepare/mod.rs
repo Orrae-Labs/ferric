@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationMatcherExpr,
+    ServerConfigurationValue,
 };
 use rustc_hash::FxHashMap;
 
@@ -24,7 +25,7 @@ pub(crate) enum BlockDirective {
 }
 
 impl BlockDirective {
-    const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Location => "location",
             Self::If => "if",
@@ -50,6 +51,9 @@ pub(crate) enum PrepareError {
         name: String,
         directive: BlockDirective,
         source: InvalidPattern,
+    },
+    InvalidArgument {
+        directive: BlockDirective,
     },
     InvalidErrorCode {
         code: i64,
@@ -78,6 +82,16 @@ impl fmt::Display for PrepareError {
                 "Invalid matcher '{name}' for `{}` block: {source}",
                 directive.name()
             ),
+            Self::InvalidArgument { directive } => {
+                let expected = match directive {
+                    BlockDirective::Location => "must have one argument, a path string",
+                    BlockDirective::If | BlockDirective::IfNot => {
+                        "must have one argument, a matcher name"
+                    }
+                    BlockDirective::HandleError => "arguments must be integer status codes",
+                };
+                write!(f, "`{}` directive {expected}", directive.name())
+            }
             Self::InvalidErrorCode { code } => {
                 write!(f, "Invalid error code {code} in `handle_error` directive")
             }
@@ -92,6 +106,7 @@ impl std::error::Error for PrepareError {
             Self::InvalidMatcher { source, .. } => source.source(),
             Self::MissingBlock { .. }
             | Self::UndefinedMatcher { .. }
+            | Self::InvalidArgument { .. }
             | Self::InvalidErrorCode { .. } => None,
         }
     }
@@ -194,8 +209,8 @@ pub(crate) struct PreparedHostConfigurationErrorConfig {
 /// # Errors
 ///
 /// Returns an error if a `location`, `if`, `if_not` or `handle_error`
-/// directive has no block, an `if`/`if_not` names an undefined matcher or one
-/// with an invalid regex, or a `handle_error` code is outside `0..=65535`.
+/// directive has no block or an argument it cannot use, or an `if`/`if_not`
+/// names an undefined matcher or one with an invalid regex.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
@@ -271,21 +286,55 @@ fn prepare_child_block(
     )
 }
 
-/// The error code a `handle_error` entry applies to, or `None` for all codes.
+/// The path or matcher name that is the only argument of a `location`, `if` or
+/// `if_not` entry.
 ///
 /// # Errors
 ///
-/// Returns an error if the code is outside `0..=65535`.
-fn handle_error_code(
+/// Returns an error naming `directive` if there is not exactly one argument or
+/// it is not a plain string.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn block_argument(
     entry: &ServerConfigurationDirectiveEntry,
-) -> Result<Option<u16>, PrepareError> {
-    let Some(ferron_core::config::ServerConfigurationValue::Number(code, _)) = entry.args.first()
-    else {
-        return Ok(None);
-    };
-    u16::try_from(*code)
-        .map(Some)
-        .map_err(|_| PrepareError::InvalidErrorCode { code: *code })
+    directive: BlockDirective,
+) -> Result<&str, PrepareError> {
+    match entry.args.as_slice() {
+        [ServerConfigurationValue::String(argument, _)] => Ok(argument),
+        _ => Err(PrepareError::InvalidArgument { directive }),
+    }
+}
+
+/// The error codes a `handle_error` entry applies to; a single `None` stands
+/// for all codes.
+///
+/// # Errors
+///
+/// Returns an error if an argument is not an integer in `0..=65535`.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn handle_error_codes(
+    entry: &ServerConfigurationDirectiveEntry,
+) -> Result<Vec<Option<u16>>, PrepareError> {
+    if entry.args.is_empty() {
+        return Ok(vec![None]);
+    }
+    entry
+        .args
+        .iter()
+        .map(|arg| {
+            let code = arg.as_number().ok_or(PrepareError::InvalidArgument {
+                directive: BlockDirective::HandleError,
+            })?;
+            u16::try_from(code)
+                .map(Some)
+                .map_err(|_| PrepareError::InvalidErrorCode { code })
+        })
+        .collect()
 }
 
 #[inline]
@@ -300,16 +349,13 @@ fn prepare_host_block(
         .remove(BlockDirective::Location.name())
         .unwrap_or_default()
     {
-        if let Some(ferron_core::config::ServerConfigurationValue::String(location, _)) =
-            entry.args.first()
-        {
-            let matcher = PreparedHostConfigurationMatcher::Location(location.clone());
-            let config = Arc::new(prepare_child_block(entry, BlockDirective::Location)?);
-            push_or_merge_match(
-                &mut match_blocks,
-                PreparedHostConfigurationMatch { matcher, config },
-            );
-        }
+        let location = block_argument(&entry, BlockDirective::Location)?;
+        let matcher = PreparedHostConfigurationMatcher::Location(location.to_string());
+        let config = Arc::new(prepare_child_block(entry, BlockDirective::Location)?);
+        push_or_merge_match(
+            &mut match_blocks,
+            PreparedHostConfigurationMatch { matcher, config },
+        );
     }
 
     let conditionals: [(BlockDirective, MakeConditionalMatcher); 2] = [
@@ -324,29 +370,26 @@ fn prepare_host_block(
     ];
     for (directive, make_matcher) in conditionals {
         for entry in directives.remove(directive.name()).unwrap_or_default() {
-            if let Some(ferron_core::config::ServerConfigurationValue::String(matcher_name, _)) =
-                entry.args.first()
-            {
-                let exprs = config
-                    .matchers
-                    .get(matcher_name)
-                    .ok_or_else(|| PrepareError::UndefinedMatcher {
-                        name: matcher_name.clone(),
-                    })?
-                    .exprs
-                    .clone();
-                check_patterns(&exprs).map_err(|source| PrepareError::InvalidMatcher {
-                    name: matcher_name.clone(),
-                    directive,
-                    source,
-                })?;
-                let matcher = make_matcher(exprs);
-                let config = Arc::new(prepare_child_block(entry, directive)?);
-                push_or_merge_match(
-                    &mut match_blocks,
-                    PreparedHostConfigurationMatch { matcher, config },
-                );
-            }
+            let matcher_name = block_argument(&entry, directive)?;
+            let exprs = config
+                .matchers
+                .get(matcher_name)
+                .ok_or_else(|| PrepareError::UndefinedMatcher {
+                    name: matcher_name.to_string(),
+                })?
+                .exprs
+                .clone();
+            check_patterns(&exprs).map_err(|source| PrepareError::InvalidMatcher {
+                name: matcher_name.to_string(),
+                directive,
+                source,
+            })?;
+            let matcher = make_matcher(exprs);
+            let config = Arc::new(prepare_child_block(entry, directive)?);
+            push_or_merge_match(
+                &mut match_blocks,
+                PreparedHostConfigurationMatch { matcher, config },
+            );
         }
     }
 
@@ -354,18 +397,20 @@ fn prepare_host_block(
         .remove(BlockDirective::HandleError.name())
         .unwrap_or_default()
     {
-        let error_code = handle_error_code(&entry)?;
-        let error_config = PreparedHostConfigurationErrorConfig {
-            error_code,
-            config: prepare_child_block(entry, BlockDirective::HandleError)?,
-        };
-        if let Some(existing) = error_configs
-            .iter_mut()
-            .find(|e| e.error_code == error_code)
-        {
-            merge_block_into(&mut existing.config, error_config.config);
-        } else {
-            error_configs.push(error_config);
+        let error_codes = handle_error_codes(&entry)?;
+        let config = prepare_child_block(entry, BlockDirective::HandleError)?;
+        for error_code in error_codes {
+            if let Some(existing) = error_configs
+                .iter_mut()
+                .find(|e| e.error_code == error_code)
+            {
+                merge_block_into(&mut existing.config, config.clone());
+            } else {
+                error_configs.push(PreparedHostConfigurationErrorConfig {
+                    error_code,
+                    config: config.clone(),
+                });
+            }
         }
     }
 

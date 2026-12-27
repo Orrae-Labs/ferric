@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::testing::{http_hosts, parse};
+use crate::config::testing::{REFUSED_BLOCK_ARGUMENTS, http_hosts, parse};
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
     ServerConfigurationMatcher, ServerConfigurationMatcherExpr, ServerConfigurationMatcherOperand,
@@ -829,4 +829,52 @@ example.com:80 {{
             "{message}"
         );
     }
+}
+
+// Requirement: a block whose argument cannot be used is an error. Dropping the
+// block would also drop the protection in it.
+#[test]
+fn unusable_block_arguments_are_refused() {
+    for (directive, message) in REFUSED_BLOCK_ARGUMENTS {
+        let error = prepare_text(&format!(
+            "match any {{ request.method == GET }}\nexample.com:80 {{\n{directive} {{\nstatus 403\n}}\n}}"
+        ))
+        .map(drop)
+        .unwrap_err();
+        assert_eq!(error.to_string(), *message, "{directive}");
+    }
+}
+
+// Requirement: `handle_error` applies to each code it lists.
+#[test]
+fn handle_error_applies_to_every_listed_code() {
+    let prepared = prepare_text(
+        "example.com:80 {
+            handle_error 403 404 {
+                status 200
+            }
+            handle_error 404 {
+                root /srv
+            }
+        }",
+    )
+    .unwrap();
+    let host = &prepared[&None].named_hosts["example.com"];
+    let handlers: Vec<_> = host
+        .error_config
+        .iter()
+        .map(|handler| {
+            let mut directives: Vec<_> = handler.config.directives.keys().collect();
+            directives.sort();
+            (handler.error_code, directives)
+        })
+        .collect();
+    let (status, root) = ("status".to_string(), "root".to_string());
+    assert_eq!(
+        handlers,
+        [
+            (Some(403), vec![&status]),
+            (Some(404), vec![&root, &status]),
+        ]
+    );
 }
