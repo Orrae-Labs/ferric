@@ -171,8 +171,14 @@ mod tests {
         tree.insert_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), "ip-127".to_string());
         tree.insert_hostname("localhost", "localhost".to_string());
 
-        assert!(tree.lookup_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)).is_some());
-        assert!(tree.lookup_hostname("localhost").is_some());
+        assert_eq!(
+            tree.lookup_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)).as_deref(),
+            Some("ip-127")
+        );
+        assert_eq!(
+            tree.lookup_hostname("localhost").as_deref(),
+            Some("localhost")
+        );
     }
 
     #[test]
@@ -183,9 +189,9 @@ mod tests {
         tree.insert_hostname("a.com", "a-resolver".to_string());
         tree.insert_hostname("m.com", "m-resolver".to_string());
 
-        assert!(tree.lookup_hostname("z.com").is_some());
-        assert!(tree.lookup_hostname("a.com").is_some());
-        assert!(tree.lookup_hostname("m.com").is_some());
+        assert_eq!(tree.lookup_hostname("z.com").as_deref(), Some("z-resolver"));
+        assert_eq!(tree.lookup_hostname("a.com").as_deref(), Some("a-resolver"));
+        assert_eq!(tree.lookup_hostname("m.com").as_deref(), Some("m-resolver"));
     }
 
     #[test]
@@ -238,8 +244,14 @@ mod tests {
         tree.insert_ip(ip, "ip-only".to_string());
         tree.insert_hostname("example.com", "hostname-only".to_string());
 
+        // The IP entry comes before the hostname entry.
         let found = tree.lookup_ip_and_hostname(ip, "example.com");
-        assert!(found.is_some());
+        assert_eq!(found.as_deref(), Some("ip-only"));
+
+        // Without an IP entry, the hostname entry applies.
+        let other_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
+        let found = tree.lookup_ip_and_hostname(other_ip, "example.com");
+        assert_eq!(found.as_deref(), Some("hostname-only"));
     }
 
     #[test]
