@@ -79,10 +79,8 @@ pub struct ZonePersistState {
     entry_source: Mutex<Option<EntrySource>>,
     dropped: AtomicU64,
     drop_warned: AtomicBool,
-    active: AtomicBool,
-    /// Only the first flush failure is surfaced to avoid log spam.
-    warned: AtomicBool,
-    last_error: Mutex<Option<String>>,
+    /// The flush error that disabled the zone; empty while it is active.
+    disable_reason: OnceLock<String>,
     journal: Mutex<Option<File>>,
     /// Wakes the writer task when a record is queued or a zone is registered.
     wake: Arc<Notify>,
@@ -129,9 +127,7 @@ impl ZonePersistState {
             entry_source: Mutex::new(None),
             dropped: AtomicU64::new(0),
             drop_warned: AtomicBool::new(false),
-            active: AtomicBool::new(true),
-            warned: AtomicBool::new(false),
-            last_error: Mutex::new(None),
+            disable_reason: OnceLock::new(),
             journal: Mutex::new(None),
             wake,
             manager,
@@ -160,22 +156,21 @@ impl ZonePersistState {
 
     /// Whether the zone still accepts records for persistence.
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Relaxed)
+        self.disable_reason.get().is_none()
     }
 
     pub fn records_dropped_on_overflow(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// First flush error, if any.
-    pub fn last_error(&self) -> Option<String> {
-        self.last_error.lock().clone()
+    pub fn disable_reason(&self) -> Option<&str> {
+        self.disable_reason.get().map(String::as_str)
     }
 
     /// Queue a `Put` record. Private entries are skipped unless
     /// `include_private` was set at zone creation.
     pub fn record_put(&self, key: &str, entry: &StoredEntry) {
-        if !self.active.load(Ordering::Relaxed) {
+        if !self.is_active() {
             return;
         }
         if entry.scope == CacheScope::Private && !self.include_private {
@@ -197,7 +192,7 @@ impl ZonePersistState {
     /// Queue a `Delete` tombstone for a cache key. Never filtered: a purge or
     /// eviction must survive restart even for entries that were never written.
     pub fn record_delete(&self, key: &str) {
-        if !self.active.load(Ordering::Relaxed) {
+        if !self.is_active() {
             return;
         }
         // A key too long to encode was never written, so there is nothing
@@ -281,14 +276,13 @@ impl ZonePersistState {
 
     /// Whether the interval since the last flush has elapsed.
     pub fn flush_due(&self) -> bool {
-        self.active.load(Ordering::Relaxed)
-            && self.last_flush.lock().elapsed() >= self.persist_interval
+        self.is_active() && self.last_flush.lock().elapsed() >= self.persist_interval
     }
 
     /// Drain the queue and append the batch to the journal. Returns early
     /// when nothing is queued or the zone is inactive. Writer task only.
     pub(crate) fn flush(&self) -> io::Result<()> {
-        if !self.active.load(Ordering::Relaxed) {
+        if !self.is_active() {
             return Ok(());
         }
         let records: Vec<Vec<u8>> = self.queue.lock().drain(..).collect();
@@ -341,8 +335,7 @@ impl ZonePersistState {
 
     /// Whether the interval since the last compaction has elapsed.
     pub fn compact_due(&self) -> bool {
-        self.active.load(Ordering::Relaxed)
-            && self.last_compact.lock().elapsed() >= self.compact_interval
+        self.is_active() && self.last_compact.lock().elapsed() >= self.compact_interval
     }
 
     /// Compact when due: flush the queue, dump a fresh snapshot of the live
@@ -422,7 +415,7 @@ impl ZonePersistState {
     }
 
     fn on_flush_error(&self, error: &io::Error) {
-        self.active.store(false, Ordering::Relaxed);
+        let was_active = self.disable_reason.set(error.to_string()).is_ok();
         self.emit_metric(
             "ferron.cache.persistence_errors",
             MetricType::Counter,
@@ -437,8 +430,8 @@ impl ZonePersistState {
             None,
             "Whether the zone's on-disk persistence is currently active (1) or disabled after a flush failure (0).",
         );
-        if !self.warned.swap(true, Ordering::Relaxed) {
-            *self.last_error.lock() = Some(format!("{error}"));
+        // Only the first failure is logged, to avoid log spam.
+        if was_active {
             self.emit_log(
                 LogLevel::Warn,
                 format!(

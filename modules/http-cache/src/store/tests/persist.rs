@@ -704,14 +704,15 @@ fn io_failure_disables_zone() {
     zone.record_put("k1", &public_entry());
     manager.flush_all();
     assert!(!zone.is_active());
-    assert!(zone.last_error().is_some());
+    let first_reason = zone.disable_reason().map(str::to_owned);
+    assert!(first_reason.is_some());
 
     // Subsequent records are dropped and further flushes are no-ops.
     zone.record_put("k2", &public_entry());
     manager.flush_all();
     assert!(!zone.is_active());
     // The first (and only) reported error is unchanged.
-    assert!(zone.last_error().is_some());
+    assert_eq!(zone.disable_reason(), first_reason.as_deref());
 }
 
 #[test]
