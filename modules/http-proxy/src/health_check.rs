@@ -1,10 +1,12 @@
 //! Active health check task for probing upstream backends.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::ops::Deref;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
+use tokio::io::AsyncWriteExt as _;
 use tokio::time::sleep;
 
 use ferron_core::cast::usize_to_f64;
@@ -15,9 +17,14 @@ use crate::types::health::{
     ExpectedStatusCodes, HealthCheckMethod, HealthCheckState, HealthCheckStateMap,
     UpstreamHealthCheckConfig,
 };
-use crate::types::upstream::{CaBundle, MtlsCredentials, ResolvedUpstream, Upstream};
+use crate::types::upstream::{
+    ConnectionSetup, MtlsCredentials, ProxyHeader, ResolvedUpstream, Upstream,
+};
 
-use hyper_rustls::HttpsConnectorBuilder;
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::rt::TokioIo;
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Resolver that sends every connection to one address when it is pinned.
 ///
@@ -118,6 +125,103 @@ impl tower_service::Service<http::Uri> for UnixConnector {
     }
 }
 
+/// A connection to a backend whose ends can be named in a PROXY header.
+trait ProbeStream: tokio::io::AsyncWrite + Unpin + Send + 'static {
+    /// The addresses of this end and of the backend.
+    fn addresses(&self) -> std::io::Result<(SocketAddr, SocketAddr)>;
+}
+
+impl ProbeStream for tokio::net::TcpStream {
+    #[inline]
+    fn addresses(&self) -> std::io::Result<(SocketAddr, SocketAddr)> {
+        Ok((self.local_addr()?, self.peer_addr()?))
+    }
+}
+
+#[cfg(unix)]
+impl ProbeStream for tokio::net::UnixStream {
+    #[inline]
+    fn addresses(&self) -> std::io::Result<(SocketAddr, SocketAddr)> {
+        // A socket file has no IP address, but is always on this machine.
+        let local = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        Ok((local, local))
+    }
+}
+
+/// Sends a PROXY protocol header first on every connection, if the backend
+/// expects one. It names the probe itself as the client.
+#[derive(Clone, Debug)]
+struct ProxyHeaderConnector<C> {
+    inner: C,
+    version: Option<ProxyHeader>,
+}
+
+impl<C, S> tower_service::Service<http::Uri> for ProxyHeaderConnector<C>
+where
+    C: tower_service::Service<http::Uri, Response = TokioIo<S>>,
+    C::Error: Into<BoxError>,
+    C::Future: Send + 'static,
+    S: ProbeStream,
+{
+    type Response = TokioIo<S>;
+    type Error = BoxError;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    #[inline]
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx).map_err(Into::into)
+    }
+
+    #[inline]
+    fn call(&mut self, uri: http::Uri) -> Self::Future {
+        let connection = self.inner.call(uri);
+        let version = self.version;
+        Box::pin(async move {
+            let mut stream = connection.await.map_err(Into::into)?;
+            if let Some(version) = version {
+                let (local, backend) = stream.inner().addresses()?;
+                let header = crate::proxy::build_proxy_protocol_header(
+                    version,
+                    local.ip(),
+                    backend.ip(),
+                    local.port(),
+                    backend.port(),
+                )?;
+                stream.inner_mut().write_all(&header).await?;
+            }
+            Ok(stream)
+        })
+    }
+}
+
+/// Adds the PROXY header and TLS to the connections of `inner`, with the same
+/// protocols as for requests.
+fn probe_connector<C>(
+    inner: C,
+    tls_config: rustls::ClientConfig,
+    connection: &ConnectionSetup,
+) -> HttpsConnector<ProxyHeaderConnector<C>> {
+    let inner = ProxyHeaderConnector {
+        inner,
+        version: connection.proxy_header,
+    };
+    let builder = HttpsConnectorBuilder::new()
+        .with_tls_config(tls_config)
+        .https_or_http();
+    if connection.http2_only {
+        builder.enable_http2().wrap_connector(inner)
+    } else if connection.http2 {
+        builder.enable_http1().enable_http2().wrap_connector(inner)
+    } else {
+        builder.enable_http1().wrap_connector(inner)
+    }
+}
+
 /// Health check probe result.
 #[derive(Clone, Debug)]
 struct ProbeResult {
@@ -155,7 +259,7 @@ async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
             mtls: upstream.mtls.clone(),
             pinned: upstream.connect_to,
             unix_socket: upstream.proxy_unix.as_deref(),
-            ca_bundle: upstream.settings.connection.ca_bundle.clone(),
+            connection: &upstream.settings.connection,
         },
     )
     .await;
@@ -190,8 +294,8 @@ struct ProbeClientOptions<'a> {
     pinned: Option<std::net::SocketAddr>,
     /// Unix socket to connect to instead of an address.
     unix_socket: Option<&'a str>,
-    /// Custom CA bundle replacing the default roots.
-    ca_bundle: Option<Arc<CaBundle>>,
+    /// How requests connect to the backend.
+    connection: &'a ConnectionSetup,
 }
 
 /// Execute an HTTP probe request using hyper-util + hyper-rustls.
@@ -267,7 +371,7 @@ type ProbeRequest = hyper::Request<http_body_util::Full<bytes::Bytes>>;
 async fn send_probe(
     options: ProbeClientOptions<'_>,
     request: ProbeRequest,
-) -> Result<hyper::Response<hyper::body::Incoming>, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<hyper::Response<hyper::body::Incoming>, BoxError> {
     use hyper_util::client::legacy::Client;
     use hyper_util::rt::TokioExecutor;
 
@@ -276,25 +380,33 @@ async fn send_probe(
         mtls,
         pinned,
         unix_socket,
-        ca_bundle,
+        connection,
     } = options;
-    let mut tls_config =
-        crate::proxy::cached_tls_config(true, false, no_verification, mtls, ca_bundle)
-            .deref()
-            .to_owned();
+    let mut tls_config = crate::proxy::cached_tls_config(
+        connection.http2,
+        connection.http2_only,
+        no_verification,
+        mtls,
+        connection.ca_bundle.clone(),
+    )
+    .deref()
+    .to_owned();
     // The connector builder sets ALPN itself and panics on a config that has it.
     tls_config.alpn_protocols.clear();
-    let connector = HttpsConnectorBuilder::new()
-        .with_tls_config(tls_config)
-        .https_or_http()
-        .enable_http1()
-        .enable_http2();
-    let client = Client::builder(TokioExecutor::new());
+    let mut client = Client::builder(TokioExecutor::new());
+    // Without TLS nothing negotiates the protocol, so `http2` alone means that
+    // the backend speaks HTTP/2.
+    let is_https = request.uri().scheme() == Some(&http::uri::Scheme::HTTPS);
+    client.http2_only(connection.http2_only || (connection.http2 && !is_https));
 
     if let Some(path) = unix_socket {
         #[cfg(unix)]
         return Ok(client
-            .build(connector.wrap_connector(UnixConnector { path: path.into() }))
+            .build(probe_connector(
+                UnixConnector { path: path.into() },
+                tls_config,
+                connection,
+            ))
             .request(request)
             .await?);
         #[cfg(not(unix))]
@@ -307,7 +419,7 @@ async fn send_probe(
     // Without this, the connector refuses `https` URLs.
     http.enforce_http(false);
     Ok(client
-        .build(connector.wrap_connector(http))
+        .build(probe_connector(http, tls_config, connection))
         .request(request)
         .await?)
 }

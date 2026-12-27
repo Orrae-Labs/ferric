@@ -697,6 +697,8 @@ example.com {
 > [!tip]
 > The `no_verification` setting of the `proxy` block does not apply to probes. If the certificate of a backend cannot be checked, set it in `active_check` too, or better, set `ca`, which applies to both.
 >
+> Probes connect the way requests do. They use the `unix` socket, the client certificate, `ca`, `http2` and `http2_only` of the upstream. With `proxy_header`, they send a PROXY protocol header that names Ferron itself as the client.
+>
 > Make sure the probe endpoint is reachable on all backends and keep probes lightweight. Use HEAD requests when you do not need the response body. If Ferron marks upstreams unhealthy incorrectly, check the logs and verify `expect_status`.
 
 ## Retry budgets

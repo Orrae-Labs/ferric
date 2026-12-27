@@ -13,7 +13,7 @@
 mod support;
 
 use std::fmt::Write as _;
-use std::io::{BufRead as _, BufReader, Write};
+use std::io::{BufRead as _, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
@@ -516,6 +516,107 @@ fn idle_connections_make_room_for_other_upstreams() {
     }
 }
 
+/// Sends the first line of each of the `connections` to `lines`, and never
+/// answers. Returns the connections, which stay open until then.
+fn report_first_lines<S: Read + Send + 'static>(
+    connections: impl Iterator<Item = std::io::Result<S>>,
+    lines: &mpsc::Sender<String>,
+) -> Vec<BufReader<S>> {
+    let mut open = Vec::new();
+    for stream in connections {
+        let mut stream = BufReader::new(stream.unwrap());
+        let mut line = String::new();
+        stream.read_line(&mut line).unwrap();
+        open.push(stream);
+        if lines.send(line).is_err() {
+            break;
+        }
+    }
+    open
+}
+
+#[test]
+fn active_health_checks_connect_like_requests() {
+    let lab = Lab::new();
+    let http2 = "PRI * HTTP/2.0\r\n";
+    let proxy = "PROXY TCP4 127.0.0.1 127.0.0.1 ";
+    for (index, (setting, expected)) in [
+        ("http2 false", "GET /"),
+        ("proxy_header v1", proxy),
+        ("http2", http2),
+        ("http2_only", http2),
+        ("proxy_header v1\nhttp2", proxy),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = tcp.local_addr().unwrap();
+        let socket = lab.path().join(format!("{index}.sock"));
+        let unix = UnixListener::bind(&socket).unwrap();
+        let (tcp_lines, tcp_received) = mpsc::channel();
+        let (unix_lines, unix_received) = mpsc::channel();
+        std::thread::spawn(move || report_first_lines(tcp.incoming(), &tcp_lines));
+        std::thread::spawn(move || report_first_lines(unix.incoming(), &unix_lines));
+
+        for (upstream, received) in [
+            (String::new(), tcp_received),
+            (format!("unix \"{}\"", socket.display()), unix_received),
+        ] {
+            let (port, _edge) = lab.edge(&format!(
+                "upstream \"http://{address}\" {{\n{upstream}\n\
+                 active_check {{\ninterval \"0.2s\"\n}}\n}}\n{setting}"
+            ));
+            let next_line = || {
+                received
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap_or_else(|e| panic!("{setting} {upstream}: {e}"))
+            };
+            // Requests start the probes, but the first one can be too early for
+            // that. Neither request ends, so the third connection comes from a
+            // probe at the latest.
+            let _first = SlowPost::start(port, "app.example");
+            let line = next_line();
+            let _second = SlowPost::start(port, "app.example");
+            for line in [line, next_line(), next_line()] {
+                assert!(
+                    line.starts_with(expected) || line.starts_with("POST /"),
+                    "{setting} {upstream}: {line}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn active_health_checks_accept_what_answers_requests() {
+    let lab = Lab::new();
+    let http2 = free_port();
+    let config = format!(
+        "{GLOBAL}\n*:{http2} {{\nhttp {{\nprotocols h2c\n}}\n\
+         status 200 {{\nbody \"version=<{{{{request.version}}}}>\"\n}}\n}}"
+    );
+    let _backend = Ferron::start(lab.path(), "backend", http2, &config);
+    for (port, setting, probed, expected) in [
+        (
+            cleartext_backend(),
+            "proxy_header v1",
+            "PROXY TCP4",
+            "GET /",
+        ),
+        (http2, "http2", "version=<HTTP/2", "version=<HTTP/2"),
+    ] {
+        let (port, _edge) = lab.edge(&format!(
+            "upstream \"http://127.0.0.1:{port}\" {{\nactive_check {{\ninterval \"0.1s\"\n\
+             consecutive_fails 1\nbody_match \"{probed}\"\n}}\n}}\n{setting}"
+        ));
+        for _ in 0..5 {
+            assert_ok(&get(port, "app.example", &[]), expected);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 /// Starts a cleartext backend that answers each request after `finish` got a
 /// message.
 fn slow_backend() -> (u16, mpsc::Receiver<()>, mpsc::Sender<()>) {
@@ -560,7 +661,9 @@ fn a_request_waits_only_briefly_for_a_connection() {
     let start = Instant::now();
     assert_eq!(get(port, "busy.example", &[]).status, 503);
     assert!(start.elapsed() >= Duration::from_millis(300));
-    assert!(edge.log().contains("no free connection"), "{}", edge.log());
+    wait_until("the reason is in the log", || {
+        edge.log().contains("no free connection")
+    });
     // Another backend takes over.
     assert_ok(&get(port, "spare.example", &[]), "host: spare.example");
 

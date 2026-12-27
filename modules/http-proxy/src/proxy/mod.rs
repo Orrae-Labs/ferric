@@ -38,6 +38,11 @@ use self::affinity::maybe_set_affinity_cookie;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
+pub(crate) use self::connect::build_proxy_protocol_header;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) use self::tls::cached_tls_config;
 #[expect(
     clippy::redundant_pub_crate,
