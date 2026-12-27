@@ -1026,14 +1026,11 @@ async fn run_request_pipelines(
     )
     .await;
 
-    let Some(HttpResponse::BuiltinError(status, _)) = ctx
-        .res
-        .as_ref()
-        .or(Some(&HttpResponse::BuiltinError(404, None)))
-    else {
-        return;
+    let status = match ctx.res {
+        None => 404,
+        Some(HttpResponse::BuiltinError(status, _)) => status,
+        Some(HttpResponse::Custom(_) | HttpResponse::Abort) => return,
     };
-    let status = *status;
     if status < 400 {
         return;
     }
