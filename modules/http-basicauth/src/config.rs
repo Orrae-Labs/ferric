@@ -84,11 +84,11 @@ fn parse_basicauth_block(
         }
     }
 
-    if let Some(bfp_entries) = block.directives.get("brute_force_protection") {
-        for bfp_entry in bfp_entries {
-            config.brute_force.enabled = bfp_entry.get_flag();
-            if let Some(ref bfp_block) = bfp_entry.children {
-                parse_brute_force_block(bfp_block, &mut config.brute_force);
+    if let Some(protection_entries) = block.directives.get("brute_force_protection") {
+        for protection_entry in protection_entries {
+            config.brute_force.enabled = protection_entry.get_flag();
+            if let Some(ref protection_block) = protection_entry.children {
+                parse_brute_force_block(protection_block, &mut config.brute_force);
             }
         }
     }
@@ -112,12 +112,12 @@ fn parse_users_block(
     }
 }
 
-fn parse_brute_force_block(block: &ServerConfigurationBlock, bfc: &mut BruteForceConfig) {
+fn parse_brute_force_block(block: &ServerConfigurationBlock, brute_force: &mut BruteForceConfig) {
     if let Some(max_attempts_val) = block.get_value("max_attempts")
-        && let Some(n) = max_attempts_val.as_number()
-        && n > 0
+        && let Some(max_attempts) = max_attempts_val.as_number()
+        && max_attempts > 0
     {
-        bfc.max_attempts = usize::try_from(n).unwrap_or(usize::MAX);
+        brute_force.max_attempts = usize::try_from(max_attempts).unwrap_or(usize::MAX);
     }
 
     if let Some(secs) = block
@@ -126,7 +126,7 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, bfc: &mut BruteForc
         .map(|d| d.as_secs())
         && secs > 0
     {
-        bfc.lockout_duration_secs = secs;
+        brute_force.lockout_duration_secs = secs;
     }
 
     if let Some(secs) = block
@@ -135,6 +135,6 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, bfc: &mut BruteForc
         .map(|d| d.as_secs())
         && secs > 0
     {
-        bfc.window_secs = secs;
+        brute_force.window_secs = secs;
     }
 }

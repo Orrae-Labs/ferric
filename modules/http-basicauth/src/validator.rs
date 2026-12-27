@@ -72,7 +72,7 @@ impl BasicAuthValidator {
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        let mut sub = std::collections::HashSet::new();
+        let mut used_subdirectives = std::collections::HashSet::new();
 
         for directive_name in block.directives.keys() {
             if !BASICAUTH_DIRECTIVES.contains(&directive_name.as_str()) {
@@ -85,7 +85,7 @@ impl BasicAuthValidator {
         }
 
         if let Some(entries) = block.directives.get("realm") {
-            sub.insert("realm".to_string());
+            used_subdirectives.insert("realm".to_string());
             for entry in entries {
                 Self::validate_single_string_entry(entry, "realm")?;
             }
@@ -109,28 +109,28 @@ impl BasicAuthValidator {
                 .with_span(entry_span(users_entry)));
             }
         }
-        sub.insert("users".to_string());
+        used_subdirectives.insert("users".to_string());
 
-        if let Some(bfp_entries) = block.directives.get("brute_force_protection") {
-            sub.insert("brute_force_protection".to_string());
-            for bfp_entry in bfp_entries {
-                let enabled = bfp_entry.get_flag();
+        if let Some(protection_entries) = block.directives.get("brute_force_protection") {
+            used_subdirectives.insert("brute_force_protection".to_string());
+            for protection_entry in protection_entries {
+                let enabled = protection_entry.get_flag();
                 if !enabled {
                     ctx.add_best_practice_violation(
                         "`brute_force_protection false` disables credential-guessing protection; \
                         only disable it when equivalent protection exists at another layer",
-                        entry_span(bfp_entry),
+                        entry_span(protection_entry),
                     );
                 }
-                if let Some(ref bfp_block) = bfp_entry.children {
-                    Self::validate_brute_force_block(bfp_block, ctx)?;
+                if let Some(ref protection_block) = protection_entry.children {
+                    Self::validate_brute_force_block(protection_block, ctx)?;
                 }
             }
         }
 
         ferron_core::check_unused_subdirectives!(
             block,
-            sub,
+            used_subdirectives,
             &mut ctx.diagnostics,
             ctx.scope.clone()
         );
@@ -225,7 +225,7 @@ impl BasicAuthValidator {
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        let mut sub = std::collections::HashSet::new();
+        let mut used_subdirectives = std::collections::HashSet::new();
 
         for directive_name in block.directives.keys() {
             if !BRUTE_FORCE_DIRECTIVES.contains(&directive_name.as_str()) {
@@ -238,21 +238,21 @@ impl BasicAuthValidator {
         }
 
         if let Some(entries) = block.directives.get("max_attempts") {
-            sub.insert("max_attempts".to_string());
+            used_subdirectives.insert("max_attempts".to_string());
             for entry in entries {
                 Self::validate_positive_number_entry(entry, "max_attempts")?;
             }
         }
 
         if let Some(entries) = block.directives.get("lockout_duration") {
-            sub.insert("lockout_duration".to_string());
+            used_subdirectives.insert("lockout_duration".to_string());
             for entry in entries {
                 Self::validate_duration_entry(entry, "lockout_duration")?;
             }
         }
 
         if let Some(entries) = block.directives.get("window") {
-            sub.insert("window".to_string());
+            used_subdirectives.insert("window".to_string());
             for entry in entries {
                 Self::validate_duration_entry(entry, "window")?;
             }
@@ -260,7 +260,7 @@ impl BasicAuthValidator {
 
         ferron_core::check_unused_subdirectives!(
             block,
-            sub,
+            used_subdirectives,
             &mut ctx.diagnostics,
             ctx.scope.clone()
         );
@@ -309,14 +309,14 @@ impl BasicAuthValidator {
             .with_span(entry_span(entry))
         })?;
 
-        let n = value.as_number().ok_or_else(|| {
+        let number = value.as_number().ok_or_else(|| {
             ConfigurationValidationError::from(format!(
                 "Invalid `basic_auth` — {name} must be an integer value"
             ))
             .with_span(entry_span(entry))
         })?;
 
-        if n <= 0 {
+        if number <= 0 {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `basic_auth` — {name} must be a positive integer"
             ))
