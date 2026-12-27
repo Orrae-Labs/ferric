@@ -195,4 +195,20 @@ mod tests {
             assert!(!is_enabled(&config));
         }
     }
+
+    // Requirement: a token in another block than the first is not ignored.
+    #[test]
+    fn a_second_admin_block_is_refused() {
+        let text = |value: &str| ServerConfigurationValue::String(value.to_string(), None);
+        let mut config = admin(vec![], &[("listen", text("0.0.0.0:8081"))]);
+        let with_token = admin(vec![], &[("auth_token", text("s3cret"))]);
+        std::sync::Arc::make_mut(&mut config.directives)
+            .get_mut("admin")
+            .unwrap()
+            .extend(with_token.directives["admin"].iter().cloned());
+
+        let error = validate(&config).unwrap_err();
+        assert!(error.contains("only one `admin` block"), "{error}");
+        assert_eq!(validate(&with_token), Ok(()));
+    }
 }

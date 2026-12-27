@@ -202,7 +202,7 @@ Default: `16384`.
 
 ## Admin API
 
-The `admin` block configures the built-in administration endpoints. Without an `admin` block, or with `admin false`, Ferron disables the admin API. A bare `admin` or `admin true` enables it with the defaults below.
+The `admin` block configures the built-in administration endpoints. Use only one `admin` block, because a second one is a configuration error. Without an `admin` block, or with `admin false`, Ferron disables the admin API. A bare `admin` or `admin true` enables it with the defaults below.
 
 | Directive     | Arguments            | Default            | Description                                                             |
 | ------------- | -------------------- | ------------------ | ----------------------------------------------------------------------- |

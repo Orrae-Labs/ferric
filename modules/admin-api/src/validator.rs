@@ -21,6 +21,7 @@ impl ConfigurationValidator for AdminConfigurationValidator {
         let used_directives = &mut ctx.used_directives;
 
         if is_global {
+            validate_single_admin_block(config)?;
             ferron_core::validate_directive!(config, used_directives, admin, optional
                 args(1) => [ServerConfigurationValue::Boolean(_, _)], {
 
@@ -45,6 +46,23 @@ impl ConfigurationValidator for AdminConfigurationValidator {
 
         Ok(())
     }
+}
+
+/// Ferron reads one `admin` block, so an `auth_token` in another one would not
+/// protect anything.
+fn validate_single_admin_block(
+    config: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    let second = config
+        .directives
+        .get("admin")
+        .and_then(|entries| entries.get(1));
+    second.map_or(Ok(()), |entry| {
+        Err(ConfigurationValidationError::from(
+            "Invalid directive 'admin': only one `admin` block is allowed; put all settings in it",
+        )
+        .with_span(entry_span(entry)))
+    })
 }
 
 fn validate_auth_token(
