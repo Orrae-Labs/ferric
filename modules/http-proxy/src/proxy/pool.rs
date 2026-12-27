@@ -433,9 +433,7 @@ where
                         trace_context: current_event_trace_context(ctx),
                     },
                 ));
-                return Err(ProxyError::TlsHandshakeFailed(format!(
-                    "TLS handshake failed: {e}"
-                )));
+                return Err(ProxyError::TlsHandshakeFailed(e.to_string()));
             }
         };
 
@@ -693,7 +691,7 @@ async fn send_via_wrapper(
                         .replace(http::Request::from_parts(parts, inner_body));
                 }
             }
-            return Err(ProxyError::SendRequestError(format!("Bad gateway: {e}")));
+            return Err(e);
         }
     };
 

@@ -207,6 +207,43 @@ fn a_backend_accepts_every_common_key_type() {
 }
 
 #[test]
+fn a_refused_client_certificate_is_a_502_that_names_the_alert() {
+    let lab = Lab::new();
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let url = format!("https://localhost:{backend_port}");
+    let other_ca = Ca::new(lab.path(), "other-ca");
+    let expired = lab
+        .ca
+        .issue("expired", &PKCS_ECDSA_P256_SHA256, Validity::Expired);
+    for (proxy, alert) in [
+        (
+            format!("ca \"{}\"\nupstream \"{url}\"", lab.ca.cert.display()),
+            "CertificateRequired",
+        ),
+        (
+            upstream(&url, &lab.ca, &other_ca.client("edge"), ""),
+            "UnknownCA",
+        ),
+        (upstream(&url, &lab.ca, &expired, ""), "CertificateExpired"),
+    ] {
+        for http2 in ["", "http2 true\n"] {
+            let (port, edge) = lab.edge(&format!("{http2}circuit_breaker false\n{proxy}"));
+            // Now and then the backend resets the connection before the edge
+            // has read the alert, so one request may not be enough.
+            wait_until(&format!("the log names {alert}"), || {
+                let response = get(port, "app.example", &[]);
+                assert_eq!(response.status, 502, "{response:?}");
+                assert!(!response.text.contains("host=<"), "{response:?}");
+                edge.log().contains(alert)
+            });
+            let log = edge.log();
+            assert!(log.contains(&url), "no {url} in:\n{log}");
+            assert!(!log.contains("PRIVATE KEY"), "{log}");
+        }
+    }
+}
+
+#[test]
 fn a_server_certificate_is_checked_against_the_configured_ca_and_name() {
     let lab = Lab::new();
     let other_ca = Ca::new(lab.path(), "other-ca");

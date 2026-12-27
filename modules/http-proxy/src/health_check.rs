@@ -9,6 +9,7 @@ use tokio::time::sleep;
 
 use ferron_core::cast::usize_to_f64;
 
+use crate::types::error::with_causes;
 use crate::types::health::{
     ExpectedStatusCodes, HealthCheckMethod, HealthCheckState, HealthCheckStateMap,
     UpstreamHealthCheckConfig,
@@ -207,7 +208,7 @@ async fn execute_probe_request(
 
     let resp = match resp {
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => return Err(format!("Request error: {e}")),
+        Ok(Err(e)) => return Err(format!("Request error: {}", with_causes(&e))),
         Err(_) => return Err("Request timeout".to_string()),
     };
 

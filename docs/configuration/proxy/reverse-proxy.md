@@ -542,6 +542,8 @@ Ferron requires both `cert` and `key`. Both files must be PEM-encoded. A credent
 
 `ferron validate` checks files that exist, and `ferron doctor` also reports missing ones. If a path contains a request variable such as `{{request.host}}`, Ferron checks the files when a request needs them. A request whose files cannot be used gets a `502 Bad Gateway`.
 
+If the backend refuses the certificate, the client gets a `502 Bad Gateway`. The error log names the upstream and the TLS alert, such as `CertificateRequired`, `UnknownCA`, or `CertificateExpired`. In TLS 1.3 the refusal arrives after the handshake, so the log can show a closed connection instead if the backend resets it first.
+
 Credentials are scoped per upstream, so different backends can use different client certificates. Active health checks also use the configured mTLS credentials. Ferron caches the credentials in memory until a configuration reload or server shutdown.
 
 ### PROXY protocol

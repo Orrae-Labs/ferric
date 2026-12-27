@@ -1,6 +1,6 @@
 //! Hyper `SendRequest` wrapper for connection pooling.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use zincio_hyper::ZincioIo;
 
 use crate::connections::{PoolKey, PooledConnection};
-use crate::types::error::ProxyError;
+use crate::types::error::{ProxyError, with_causes};
 use crate::types::upstream::ResolvedUpstream;
 
 /// Body type used for proxied requests.
@@ -104,6 +104,14 @@ impl SendRequestInner {
     }
 }
 
+/// Why a connection ended, written by the task that drives it.
+///
+/// A backend that refuses the client certificate does so after the TLS
+/// handshake has ended for the client. The task that drives the connection can
+/// read the alert first, and the request then only learns that it was
+/// canceled.
+type ConnectionFailure = Arc<OnceLock<String>>;
+
 /// A pooled HTTP send request.
 #[expect(
     clippy::redundant_pub_crate,
@@ -111,21 +119,30 @@ impl SendRequestInner {
 )]
 pub(crate) struct SendRequestWrapper {
     inner: Option<SendRequestInner>,
+    failure: ConnectionFailure,
     last_used: std::time::Instant,
 }
 
 impl SendRequestWrapper {
     #[inline]
-    fn http1(inner: hyper::client::conn::http1::SendRequest<ProxyBody>) -> Self {
+    fn http1(
+        inner: hyper::client::conn::http1::SendRequest<ProxyBody>,
+        failure: ConnectionFailure,
+    ) -> Self {
         Self {
+            failure,
             inner: Some(SendRequestInner::Http1(inner)),
             last_used: std::time::Instant::now(),
         }
     }
 
     #[inline]
-    fn http2(inner: hyper::client::conn::http2::SendRequest<ProxyBody>) -> Self {
+    fn http2(
+        inner: hyper::client::conn::http2::SendRequest<ProxyBody>,
+        failure: ConnectionFailure,
+    ) -> Self {
         Self {
+            failure,
             inner: Some(SendRequestInner::Http2(inner)),
             last_used: std::time::Instant::now(),
         }
@@ -136,6 +153,7 @@ impl SendRequestWrapper {
     pub(crate) fn empty() -> Self {
         Self {
             inner: None,
+            failure: ConnectionFailure::default(),
             last_used: std::time::Instant::now(),
         }
     }
@@ -208,7 +226,7 @@ impl SendRequestWrapper {
     /// # Errors
     ///
     /// Returns [`ProxyError::SendRequestError`] if the wrapper no longer holds a
-    /// connection, or the hyper error converted to [`ProxyError`] if sending fails.
+    /// connection or if sending fails, with the reason for the failure.
     /// On a send error the connection is dropped and the wrapper is left empty.
     pub(crate) async fn send_request(
         &mut self,
@@ -216,13 +234,19 @@ impl SendRequestWrapper {
     ) -> Result<Response<Incoming>, ProxyError> {
         match self.inner.take() {
             Some(SendRequestInner::Http1(mut inner)) => {
-                let resp = inner.send_request(req).await?;
+                let resp = inner
+                    .send_request(req)
+                    .await
+                    .map_err(|e| self.send_error(&e))?;
                 self.inner = Some(SendRequestInner::Http1(inner));
                 self.last_used = std::time::Instant::now();
                 Ok(resp)
             }
             Some(SendRequestInner::Http2(mut inner)) => {
-                let resp = inner.send_request(req).await?;
+                let resp = inner
+                    .send_request(req)
+                    .await
+                    .map_err(|e| self.send_error(&e))?;
                 self.inner = Some(SendRequestInner::Http2(inner));
                 self.last_used = std::time::Instant::now();
                 Ok(resp)
@@ -231,6 +255,15 @@ impl SendRequestWrapper {
                 "send_request wrapper empty".into(),
             )),
         }
+    }
+
+    fn send_error(&self, error: &hyper::Error) -> ProxyError {
+        let reason = self
+            .failure
+            .get()
+            .cloned()
+            .unwrap_or_else(|| with_causes(error));
+        ProxyError::SendRequestError(reason)
     }
 
     /// Check if the connection is multiplexable (HTTP/2).
@@ -272,12 +305,16 @@ where
     let io = ZincioIo::new(io);
     let (sender, conn) = hyper::client::conn::http1::handshake(io).await?;
     let conn_with_upgrades = conn.with_upgrades();
+    let failure = ConnectionFailure::default();
+    let task_failure = Arc::clone(&failure);
     zincio::spawn_detached(async move {
-        // A connection error ends the connection; nobody waits on it, so it is dropped.
-        let _connection_result = conn_with_upgrades.await;
+        if let Err(e) = conn_with_upgrades.await {
+            // Only this task sets the reason, and only here.
+            let _first = task_failure.set(with_causes(&e));
+        }
         drop(drop_guard);
     });
-    Ok(SendRequestWrapper::http1(sender))
+    Ok(SendRequestWrapper::http1(sender, failure))
 }
 
 /// HTTP/2 handshake using zincio executor.
@@ -304,12 +341,16 @@ where
     let io = ZincioIo::new(io);
     let executor = zincio_hyper::ZincioExecutor;
     let (sender, conn) = hyper::client::conn::http2::handshake(executor, io).await?;
+    let failure = ConnectionFailure::default();
+    let task_failure = Arc::clone(&failure);
     zincio::spawn_detached(async move {
-        // A connection error ends the connection; nobody waits on it, so it is dropped.
-        let _connection_result = conn.await;
+        if let Err(e) = conn.await {
+            // Only this task sets the reason, and only here.
+            let _first = task_failure.set(with_causes(&e));
+        }
         drop(drop_guard);
     });
-    Ok(SendRequestWrapper::http2(sender))
+    Ok(SendRequestWrapper::http2(sender, failure))
 }
 
 /// Information needed to return a connection back to the thread-local pool.
