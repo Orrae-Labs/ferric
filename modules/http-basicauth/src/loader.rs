@@ -6,11 +6,13 @@ use std::sync::Arc;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
 
-use crate::stage::{BasicAuthStage, GLOBAL_CONCURRENCY_SEMAPHORE};
+use crate::stage::{BasicAuthStage, VerificationLimiter};
 use crate::validator::BasicAuthValidator;
 
 #[derive(Default)]
-pub struct HttpBasicAuthModuleLoader;
+pub struct HttpBasicAuthModuleLoader {
+    verification_limiter: Arc<VerificationLimiter>,
+}
 
 impl ModuleLoader for HttpBasicAuthModuleLoader {
     fn register_global_configuration_validators(
@@ -94,7 +96,10 @@ impl ModuleLoader for HttpBasicAuthModuleLoader {
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        registry.with_stage::<ferron_http::HttpContext, _>(move || Arc::new(BasicAuthStage::new()))
+        let verification_limiter = Arc::clone(&self.verification_limiter);
+        registry.with_stage::<ferron_http::HttpContext, _>(move || {
+            Arc::new(BasicAuthStage::new(Arc::clone(&verification_limiter)))
+        })
     }
 
     fn register_modules(
@@ -103,6 +108,8 @@ impl ModuleLoader for HttpBasicAuthModuleLoader {
         _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // FIXME: without the directive there is no limit, but the documented default
+        // is 128.
         let basic_auth_concurrency = config
             .global_config
             .get_value("basic_auth_concurrency")
@@ -114,11 +121,62 @@ impl ModuleLoader for HttpBasicAuthModuleLoader {
                 }
             });
 
-        *GLOBAL_CONCURRENCY_SEMAPHORE.blocking_write() =
+        *self.verification_limiter.blocking_write() =
             basic_auth_concurrency.map(|basic_auth_concurrency| {
                 Arc::new(tokio::sync::Semaphore::new(basic_auth_concurrency))
             });
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferron_core::config::{
+        ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+        ServerConfigurationValue,
+    };
+
+    fn config_with_concurrency(value: ServerConfigurationValue) -> Arc<ServerConfiguration> {
+        let entry = ServerConfigurationDirectiveEntry {
+            args: vec![value],
+            children: None,
+            span: None,
+        };
+        Arc::new(ServerConfiguration {
+            global_config: Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(
+                    std::iter::once(("basic_auth_concurrency".to_string(), vec![entry])).collect(),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn each_configuration_load_replaces_the_verification_limit() {
+        let mut loader = HttpBasicAuthModuleLoader::default();
+        let registry = RegistryBuilder::new().build();
+        // The slot a stage created before the first load holds.
+        let limiter = Arc::clone(&loader.verification_limiter);
+        let mut load = |value| {
+            loader
+                .register_modules(
+                    Arc::clone(&registry),
+                    &mut Vec::new(),
+                    config_with_concurrency(value),
+                )
+                .unwrap();
+            limiter
+                .blocking_read()
+                .as_ref()
+                .map(|semaphore| semaphore.available_permits())
+        };
+
+        assert_eq!(load(ServerConfigurationValue::Number(3, None)), Some(3));
+        assert_eq!(load(ServerConfigurationValue::Number(0, None)), Some(1));
+        assert_eq!(load(ServerConfigurationValue::Boolean(false, None)), None);
     }
 }

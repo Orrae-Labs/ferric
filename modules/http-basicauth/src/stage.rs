@@ -4,7 +4,7 @@
 //! configured users. Returns 401 for regular requests and 407 for CONNECT
 //! requests when authentication fails.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 use dashmap::DashMap;
@@ -31,13 +31,13 @@ use crate::config::parse_basicauth_config;
 pub(crate) const FAKE_HASH: &str = "$pbkdf2-sha256$600000$\
     qeYaak0VoUEgPTiMip6vZw$n5YRg40xhu3Pl3FQ2lZ1GfhG9YSPVZM0b7iODMzWtM0";
 
+/// Bounds concurrent password verifications. `None` means no limit. The slot is replaced
+/// when the configuration is loaded, so it is shared between the loader and its stages.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) static GLOBAL_CONCURRENCY_SEMAPHORE: LazyLock<
-    tokio::sync::RwLock<Option<Arc<Semaphore>>>,
-> = LazyLock::new(|| tokio::sync::RwLock::new(None));
+pub(crate) type VerificationLimiter = tokio::sync::RwLock<Option<Arc<Semaphore>>>;
 
 /// Pipeline stage that enforces HTTP Basic Authentication.
 #[expect(
@@ -47,12 +47,14 @@ pub(crate) static GLOBAL_CONCURRENCY_SEMAPHORE: LazyLock<
 pub(crate) struct BasicAuthStage {
     /// Requests with equal brute-force limits share an engine.
     engines: DashMap<BruteForceLimits, Arc<BruteForceEngine>, FxBuildHasher>,
+    verification_limiter: Arc<VerificationLimiter>,
 }
 
 impl BasicAuthStage {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(verification_limiter: Arc<VerificationLimiter>) -> Self {
         Self {
             engines: DashMap::with_hasher(FxBuildHasher),
+            verification_limiter,
         }
     }
 
@@ -94,10 +96,10 @@ impl BasicAuthStage {
         clippy::future_not_send,
         reason = "zincio tasks belong to one thread-per-core runtime and never move between threads"
     )]
-    async fn verify_password(plain: &str, hash: &str) -> bool {
+    async fn verify_password(&self, plain: &str, hash: &str) -> bool {
         let plain = plain.to_string();
         let hash = hash.to_string();
-        let sem = GLOBAL_CONCURRENCY_SEMAPHORE.read().await.clone();
+        let sem = self.verification_limiter.read().await.clone();
         // Held until verification ends, to bound concurrent hash computations.
         let permit = if let Some(sem) = sem {
             sem.acquire_owned().await.ok()
@@ -278,7 +280,7 @@ impl Stage<HttpContext> for BasicAuthStage {
         }
 
         let Some(stored_hash) = config.users.get(&username) else {
-            let _fake_hash_matched = Self::verify_password("test", FAKE_HASH).await;
+            let _fake_hash_matched = self.verify_password("test", FAKE_HASH).await;
 
             if let Some(ip) = ip {
                 if let Some(engine) = &engine {
@@ -303,7 +305,7 @@ impl Stage<HttpContext> for BasicAuthStage {
             return Ok(StageOutcome::Stop);
         };
 
-        if Self::verify_password(&password, stored_hash).await {
+        if self.verify_password(&password, stored_hash).await {
             ctx.events.emit(Event::Log(LogEvent {
                 level: LogLevel::Debug,
                 message: format!("basicauth: user '{username}' authenticated successfully"),
@@ -367,12 +369,6 @@ fn record_brute_force_abuse(ctx: &HttpContext, ip: std::net::IpAddr, description
     if let Some(recorder) = get_global_abuse_recorder() {
         let abuse_event = AbuseEvent::new(AbuseEventType::BruteForceFailure, ip, description, 60);
         recorder.record_event(&abuse_event, ctx);
-    }
-}
-
-impl Default for BasicAuthStage {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -478,7 +474,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_missing_auth_header() {
-        let stage = BasicAuthStage::new();
+        let stage = BasicAuthStage::new(Arc::default());
         let config = make_basicauth_config(vec![("alice", "$argon2id$v=19$m=19456,t=2,p=1$abc")]);
 
         let mut ctx = make_test_context_with_auth_header(None, Some(config));
@@ -498,7 +494,7 @@ mod tests {
             .build()
             .expect("failed to build runtime");
         rt.block_on(async move {
-            let stage = BasicAuthStage::new();
+            let stage = BasicAuthStage::new(Arc::default());
             let config =
                 make_basicauth_config(vec![("alice", "$argon2id$v=19$m=19456,t=2,p=1$abc")]);
 
@@ -522,7 +518,7 @@ mod tests {
             .build()
             .expect("failed to build runtime");
         rt.block_on(async move {
-            let stage = BasicAuthStage::new();
+            let stage = BasicAuthStage::new(Arc::default());
             let config = make_basicauth_config_with(
                 vec![("alice", "$pbkdf2-sha256$1$c2FsdA$aGFzaA")],
                 directives,
