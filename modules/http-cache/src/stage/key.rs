@@ -11,10 +11,10 @@ use crate::store::{VaryRule, key_text};
 pub(super) const PRIVATE_COOKIE_NAMES: &[&str] =
     &["frontend", "phpsessid", "xf_session", "lsc_private"];
 
-/// Maximum number of cookie components admitted into a private cache key.
-const MAX_PRIVATE_KEY_COOKIE_COMPONENTS: usize = 8;
+/// Maximum number of session cookies in a private cache key.
+const MAX_PRIVATE_KEY_COOKIES: usize = 8;
 
-/// Maximum length of a cookie value admitted into a private cache key.
+/// Maximum length of a session cookie value in a private cache key.
 const MAX_PRIVATE_KEY_COOKIE_VALUE_LEN: usize = 256;
 
 pub(super) fn build_base_key(
@@ -68,38 +68,39 @@ pub(super) fn parse_cookies(headers: &HeaderMap) -> AHashMap<String, String> {
 /// there is none, the caller must not store in private scope
 /// (`private-no-identity`). A vary cookie is not an identity: many users can
 /// have the same `logged_in=1` or `_lscache_vary` value, just as they can
-/// share an IP address behind CGNAT.
+/// share an IP address behind CGNAT. A request over the limits for the key has
+/// no identity either: a shortened key could match the one of another user.
 pub(super) fn build_private_cache_key(
     cookies: &AHashMap<String, String>,
     auth_user: Option<&str>,
 ) -> Option<String> {
-    let mut components: Vec<_> = cookies
+    let session_cookies: Vec<_> = cookies
         .iter()
         .filter(|(name, value)| is_private_cookie_name(name) && value.len() >= 16)
+        .collect();
+    if session_cookies.len() > MAX_PRIVATE_KEY_COOKIES
+        || session_cookies
+            .iter()
+            .any(|(_, value)| value.len() > MAX_PRIVATE_KEY_COOKIE_VALUE_LEN)
+    {
+        return None;
+    }
+
+    let mut components: Vec<_> = session_cookies
+        .into_iter()
         .map(|(name, value)| {
             let value = crate::store::normalize_key_value(value);
-            format!("cookie:{name}={}", truncate_cookie_value(&value))
+            format!("cookie:{name}={value}")
         })
         .collect();
     if let Some(auth_user) = auth_user {
         components.push(format!("auth={auth_user}"));
     }
-
     if components.is_empty() {
         return None;
     }
-
     components.sort_unstable();
-    components.truncate(MAX_PRIVATE_KEY_COOKIE_COMPONENTS);
     Some(components.join("\0"))
-}
-
-fn truncate_cookie_value(value: &str) -> &str {
-    if value.len() <= MAX_PRIVATE_KEY_COOKIE_VALUE_LEN {
-        value
-    } else {
-        &value[..value.floor_char_boundary(MAX_PRIVATE_KEY_COOKIE_VALUE_LEN)]
-    }
 }
 
 pub(super) fn build_vary_rule(

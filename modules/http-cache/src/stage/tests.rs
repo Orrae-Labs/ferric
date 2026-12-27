@@ -463,25 +463,25 @@ fn private_key_requires_a_user_or_a_session_cookie() {
     );
 }
 
+// A shortened key could be the key of another user, so there is none past the limits.
 #[test]
-fn private_key_caps_cookie_components_and_value_length() {
-    let mut cookies = ahash::AHashMap::default();
-    for index in 0..20 {
-        cookies.insert(
-            format!("wp_woocommerce_session_{index}"),
-            format!("cookie_value_for_user_{index}_abcdefgh"),
-        );
+fn private_key_is_never_built_from_a_part_of_the_cookies() {
+    let key = |count: usize, value_length: usize, user: Option<&str>| {
+        let cookies: ahash::AHashMap<_, _> = (0..count)
+            .map(|index| {
+                (
+                    format!("wp_woocommerce_session_{index}"),
+                    "x".repeat(value_length),
+                )
+            })
+            .collect();
+        build_private_cache_key(&cookies, user)
+    };
+    assert_eq!(key(8, 256, None).unwrap().matches("cookie:").count(), 8);
+    for user in [None, Some("alice")] {
+        assert_eq!(key(9, 16, user), None);
+        assert_eq!(key(1, 257, user), None);
     }
-    let key = build_private_cache_key(&cookies, None).unwrap();
-    assert_eq!(key.matches("cookie:").count(), 8);
-
-    // Individual cookie values longer than the cap are truncated.
-    let mut long = ahash::AHashMap::default();
-    let long_value = "x".repeat(1000);
-    long.insert("lsc_private".to_string(), long_value);
-    let key = build_private_cache_key(&long, None).unwrap();
-    assert!(key.contains("cookie:lsc_private="));
-    assert!(key.split('=').next_back().unwrap().len() <= 256);
 }
 
 #[test]
