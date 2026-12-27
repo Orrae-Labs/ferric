@@ -8,6 +8,7 @@ mod served;
 #[cfg(test)]
 mod tests;
 
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -15,6 +16,8 @@ use std::sync::{Arc, OnceLock};
 use ahash::AHashMap;
 use async_trait::async_trait;
 use dashmap::DashMap;
+use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpContext;
@@ -104,6 +107,46 @@ impl Drop for InflightGuard {
     }
 }
 
+/// The configuration layers that define `cache`, compared by identity.
+///
+/// It owns the layers, so the address of one cannot be reused by another
+/// configuration while it is a key.
+struct CacheLayers(Vec<Arc<ServerConfigurationBlock>>);
+
+impl CacheLayers {
+    fn of(configuration: &LayeredConfiguration) -> Self {
+        Self(
+            configuration
+                .layers
+                .iter()
+                .filter(|layer| layer.has_directive("cache"))
+                .map(Arc::clone)
+                .collect(),
+        )
+    }
+}
+
+impl PartialEq for CacheLayers {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|(left, right)| Arc::ptr_eq(left, right))
+    }
+}
+
+impl Eq for CacheLayers {}
+
+impl Hash for CacheLayers {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for layer in &self.0 {
+            Arc::as_ptr(layer).hash(state);
+        }
+    }
+}
+
 /// Tracks the config generation at which a zone's `max_entries` was last applied.
 struct ZoneGeneration {
     generation: AtomicU64,
@@ -114,8 +157,8 @@ pub struct HttpCacheStage {
     zones: Arc<DashMap<CacheZoneId, Arc<CacheStore>>>,
     /// Config generation at which each zone's `max_entries` was last applied.
     zone_generations: Arc<DashMap<CacheZoneId, ZoneGeneration>>,
-    /// Parsed cache configs keyed by hostname, cleared on config reload.
-    configs: Arc<DashMap<String, Arc<CacheConfig>>>,
+    /// Parsed cache configs, cleared on config reload.
+    configs: Arc<DashMap<CacheLayers, Arc<CacheConfig>>>,
     /// Config generation at which `configs` was last filled.
     config_generation: Arc<AtomicU64>,
     /// Process-wide persistence manager (journal writer task).
@@ -156,10 +199,9 @@ impl HttpCacheStage {
         }
     }
 
-    /// Get the cache config for the request's hostname, parsing it once per
-    /// hostname per configuration generation. The configuration can differ
-    /// per host within a generation, so the cache is keyed by hostname
-    /// rather than by generation alone.
+    /// Get the cache config for the request, parsing it once per set of layers
+    /// that define `cache`. A `location` or `if` block can change the settings
+    /// within one host, so the hostname does not identify them.
     #[inline]
     fn get_config(&self, ctx: &HttpContext) -> Arc<CacheConfig> {
         let current_gen = active_config_generation();
@@ -167,16 +209,13 @@ impl HttpCacheStage {
             self.configs.clear();
             self.config_generation.store(current_gen, Ordering::Relaxed);
         }
-        let hostname = ctx
-            .hostname
-            .clone()
-            .unwrap_or_else(|| "_default".to_string());
-        if let Some(config) = self.configs.get(&hostname) {
+        let layers = CacheLayers::of(&ctx.configuration);
+        if let Some(config) = self.configs.get(&layers) {
             // Fast path (read lock instead of write lock)
             return config.clone();
         }
         self.configs
-            .entry(hostname)
+            .entry(layers)
             .or_insert_with(|| Arc::new(parse_cache_config(&ctx.configuration)))
             .clone()
     }

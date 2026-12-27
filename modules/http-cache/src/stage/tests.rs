@@ -948,7 +948,7 @@ fn follower_fetches_upstream_when_the_leader_hangs() {
 }
 
 #[test]
-fn config_cache_is_keyed_per_host_and_cleared_on_reload() {
+fn config_cache_is_keyed_per_configuration_and_cleared_on_reload() {
     use ferron_core::config::layer::LayeredConfiguration;
     use ferron_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -1205,4 +1205,38 @@ fn vary_on_a_copied_identity_header_separates_users() {
         assert!(!asked_upstream);
         assert_eq!(body, "alice");
     });
+}
+
+#[test]
+fn location_cache_settings_apply_whichever_request_comes_first() {
+    use ferron_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
+
+    let mut host = test_context("/");
+    let host_configuration = config_with_coalesce_timeout(None);
+    let mut location_configuration = host_configuration.clone();
+    location_configuration.add_layer(Arc::new(ServerConfigurationBlock {
+        directives: Arc::new(FxHashMap::from_iter([(
+            "cache".to_string(),
+            vec![ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::Boolean(false, None)],
+                children: None,
+                span: None,
+            }],
+        )])),
+        matchers: FxHashMap::default(),
+        span: None,
+    }));
+    host.configuration = host_configuration;
+    let mut location = test_context("/admin");
+    location.configuration = location_configuration;
+
+    let stage = test_stage();
+    assert!(stage.get_config(&host).enabled);
+    assert!(!stage.get_config(&location).enabled);
+
+    let stage = test_stage();
+    assert!(!stage.get_config(&location).enabled);
+    assert!(stage.get_config(&host).enabled);
 }
