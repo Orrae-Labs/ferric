@@ -719,7 +719,15 @@ public.test {
         let status = http_1_status(https_port, "public.test", host);
         assert_eq!(status.await.unwrap(), 421, "{host}");
     }
+    // A host that needs no certificate is served on both kinds of connections.
     let status = http_1_status(https_port, "public.test", "public.test");
+    assert_eq!(status.await.unwrap(), 200);
+    let status = http_1_status_with(
+        load_balancer,
+        https_port,
+        "backend.internal",
+        "public.test",
+    );
     assert_eq!(status.await.unwrap(), 200);
 
     let response = reqwest::Client::new()

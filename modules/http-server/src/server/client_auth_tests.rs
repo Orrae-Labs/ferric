@@ -8,6 +8,7 @@ use ferron_core::loader::ModuleLoader;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::{Registry, RegistryBuilder, StageConstraint};
 use ferron_http::mtls::MtlsCertificates;
+use ferron_http::variables::resolve_variable;
 use ferron_http::{HttpRequest, HttpResponse};
 use ferron_observability::CompositeEventSink;
 use http_body_util::{BodyExt, Empty, Full};
@@ -73,6 +74,7 @@ impl Stage<HttpContext> for Content {
         let identity = if ctx.get::<MtlsCertificates>().is_some() {
             "known"
         } else {
+            assert_eq!(resolve_variable("mtls.cn", ctx).as_deref(), Some(""));
             "unknown"
         };
         let mut response =
@@ -354,6 +356,7 @@ fn assert_protected(
                         }
                     );
                     let context = format!("{:?} {client:?} {security:?}\n{config}", listener.0);
+                    let local_ip = address.local_ip();
                     let answers = answers(&listener.1, address, security, client, hosts);
                     for (host, answer) in hosts.iter().zip(answers) {
                         if answer.content == "protected" {
@@ -365,17 +368,21 @@ fn assert_protected(
                             );
                             assert_eq!(answer.identity == "known", certificate, "{context}");
                         }
+                        let resolver = &listener.1.config_resolver;
+                        let is_private = resolver
+                            .client_auth(local_ip, host)
+                            .is_some_and(|policy| policy.is_enabled());
                         // Nothing is known about a client whose handshake did
-                        // not verify a certificate, whatever it sends.
+                        // not verify a certificate for the host, whatever it
+                        // sends.
                         let identified = answer.identity == "known";
-                        let verified = has_certificate && answer.status == 200;
+                        let verified = has_certificate && is_private && answer.status == 200;
                         assert_eq!(identified, verified, "{host} on {context}");
                         if answer.status == 200 {
                             assert_ne!(answer.configuration_id.as_deref(), Some("None"));
                             assert_eq!(answer.listener_port, Some(format!("{:?}", listener.0)));
                             // A socket has no port to advertise.
-                            let public = listener.0.is_some()
-                                && asked.as_ref().is_some_and(|policy| !policy.is_enabled());
+                            let public = listener.0.is_some() && asked.is_some() && !is_private;
                             assert_eq!(answer.alt_svc.is_some(), public, "{host} on {context}");
                             reached.insert((listener.0, format!("{host} {}", answer.content)));
                         }
@@ -668,38 +675,133 @@ fn a_load_balancer_reaches_all_hosts_with_its_policy() {
     }
 }
 
-// Requirement: a public host next to hosts with `client_auth` works without a
-// certificate, and a connection for one of them does not reach the other.
+/// The status of each of `hosts` over one connection to port 443, or nothing if
+/// the handshake fails. A `+` marks those that know the client certificate.
+fn statuses(
+    listeners: &Listeners,
+    quic: bool,
+    server_name: &str,
+    certificate: bool,
+    hosts: &[&str],
+) -> String {
+    let client = Client {
+        certificate,
+        forwarded_https: false,
+    };
+    let listener = listeners
+        .iter()
+        .find(|(port, _)| *port == Some(443))
+        .unwrap();
+    let connection = connections(listener, &[server_name], client)
+        .into_iter()
+        .find(|(address, security)| {
+            let is_quic = matches!(address, ConnectionAddr::Quic { .. });
+            let has_name = matches!(
+                security,
+                ConnectionSecurity::Tls { server_name: Some(name), .. } if name == server_name
+            );
+            is_quic == quic && has_name
+        });
+    let answers = connection.map_or_else(Vec::new, |(address, security)| {
+        answers(&listener.1, address, security, client, hosts)
+    });
+    let actual: Vec<_> = answers
+        .iter()
+        .map(|answer| {
+            let mark = if answer.identity == "known" { "+" } else { "" };
+            format!("{}{mark}", answer.status)
+        })
+        .collect();
+    actual.join(" ")
+}
+
+// Requirement: a host without `client_auth` is served on every connection, so
+// that a load balancer can reuse the one that it authenticated for another host.
+// It does not see the certificate, which it did not ask for. A host with
+// `client_auth` is served only on a connection with the same policy, and a host
+// without a block on none that asked for a certificate.
 #[test]
-fn public_hosts_work_next_to_hosts_with_client_auth() {
+fn a_connection_serves_the_hosts_whose_policy_it_satisfies() {
+    let other_ca = |client_auth: &str| tls(&client_auth.replace("/ca.pem", "/other-ca.pem"));
     let config = format!(
-        "* {{\n {}\n root default\n}}
-         mtls.test {{\n {}\n root mtls\n}}
-         public.test {{\n {}\n root public\n}}
-         *.public.test {{\n {}\n root subdomain\n}}
+        "mtls.test {{\n {}\n}}
+         same.test {{\n {}\n}}
+         optional.test {{\n {}\n}}
+         other.test {{\n {}\n}}
+         other-optional.test {{\n {}\n}}
+         public.test {{\n {}\n}}
+         *.public.test {{\n {}\n}}
          plain.test:80 {{\n tls false\n root plain\n}}",
         tls(REQUIRED),
         tls(REQUIRED),
+        tls(OPTIONAL),
+        other_ca(REQUIRED),
+        other_ca(OPTIONAL),
         tls(""),
         tls("")
     );
-    let listeners = listeners(&registry(true), &config);
-    let hosts = ["public.test", "a.public.test", "mtls.test"];
-    let answer = |status, content: &str| (status, content.to_owned());
-    for name in ["public.test", "a.public.test"] {
-        let answers = answers_to(&listeners, 443, Some(name), false, &hosts);
+    let listeners = listeners(&registry(false), &config);
+    let hosts = [
+        "public.test",
+        "a.public.test",
+        "mtls.test",
+        "same.test",
+        "optional.test",
+        "other.test",
+        "other-optional.test",
+        "unknown.test",
+    ];
+    let no_certificate = "200 200 421 421 421 421 421 404";
+    for (transport, server_name, certificate, expected) in [
+        ("tcp", "public.test", false, no_certificate),
+        ("tcp", "public.test", true, no_certificate),
+        ("tcp", "a.public.test", true, no_certificate),
+        (
+            "tcp",
+            "mtls.test",
+            true,
+            "200 200 200+ 200+ 421 421 421 421",
+        ),
+        ("tcp", "mtls.test", false, ""),
+        (
+            "tcp",
+            "optional.test",
+            true,
+            "200 200 421 421 200+ 421 421 421",
+        ),
+        (
+            "tcp",
+            "optional.test",
+            false,
+            "200 200 421 421 200 421 421 421",
+        ),
+        (
+            "tcp",
+            "other.test",
+            true,
+            "200 200 421 421 421 200+ 421 421",
+        ),
+        (
+            "tcp",
+            "other-optional.test",
+            true,
+            "200 200 421 421 421 421 200+ 421",
+        ),
+        // HTTP/3 never asks for a certificate, whatever the server name is.
+        ("quic", "public.test", true, no_certificate),
+        ("quic", "mtls.test", true, no_certificate),
+        ("quic", "optional.test", true, no_certificate),
+    ] {
+        let quic = transport == "quic";
         assert_eq!(
-            answers[..2],
-            [answer(200, "public"), answer(200, "subdomain")]
+            statuses(&listeners, quic, server_name, certificate, &hosts),
+            expected,
+            "{transport} {server_name} {certificate}"
         );
-        assert_eq!(answers[2].0, 421);
     }
-    let answers = answers_to(&listeners, 443, Some("mtls.test"), true, &hosts);
-    assert_eq!([answers[0].0, answers[1].0], [421, 421]);
-    assert_eq!(answers[2], answer(200, "mtls"));
     assert_eq!(
         answers_to(&listeners, 80, None, false, &["plain.test"]),
-        [answer(200, "plain")]
+        [(200, "plain".to_owned())]
     );
 }
 
@@ -742,7 +844,10 @@ fn cleartext_listeners_know_the_hosts_with_client_auth() {
             "unknown.test",
         ]
         .into_iter()
-        .filter(|host| http.config_resolver.client_auth(None, host).is_enabled())
+        .filter(|host| {
+            let policy = http.config_resolver.client_auth(None, host);
+            policy.is_some_and(|policy| policy.is_enabled())
+        })
         .collect::<Vec<_>>()
     };
 

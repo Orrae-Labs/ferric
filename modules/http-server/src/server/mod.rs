@@ -2149,7 +2149,7 @@ no-tls-block.wild.example:443 {
             ("no-tls-block.wild.example", false, true),
         ] {
             for ip in [ip, None] {
-                let policy = config.config_resolver.client_auth(ip, hostname);
+                let policy = config.config_resolver.client_auth(ip, hostname).unwrap();
                 assert_eq!(policy, handshake(ip, Some(hostname)), "{hostname}");
                 assert_eq!(policy == public, same_as_public, "{hostname}");
                 assert_eq!(policy == admin, same_as_admin, "{hostname}");
@@ -2263,7 +2263,8 @@ no-tls-block.wild.example:443 {
                     .unwrap();
                 let policy = config
                     .config_resolver
-                    .client_auth(ip, hostname.as_deref().unwrap_or_default());
+                    .client_auth(ip, hostname.as_deref().unwrap_or_default())
+                    .unwrap();
                 assert!(
                     format!("{policy:?}").contains(&format!("{served_by:?}")),
                     "{host} on {ip:?} is served by {served_by}, but uses {policy:?}"
@@ -2339,6 +2340,7 @@ no-tls-block.wild.example:443 {
                 config
                     .config_resolver
                     .client_auth(None, "example.test")
+                    .unwrap()
                     .is_enabled(),
                 second_wins
             );

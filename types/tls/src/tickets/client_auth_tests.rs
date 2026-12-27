@@ -184,6 +184,15 @@ fn a_ticket_does_not_replace_a_client_certificate_check() {
     connect(&required, &authenticated).unwrap();
     assert!(connect(&other, &authenticated).is_err());
 
+    // A server for hosts without client certificates does not take over the
+    // identity in the ticket of another one either.
+    let authenticated = client(Some(&trusted));
+    connect(&required, &authenticated).unwrap();
+    assert_eq!(
+        connect(&public, &authenticated).unwrap(),
+        (HandshakeKind::Full, false)
+    );
+
     // Equal settings, such as those of another server in a cluster or those
     // after a reload, still resume.
     for (first, second, has_certificate) in [
@@ -191,6 +200,11 @@ fn a_ticket_does_not_replace_a_client_certificate_check() {
         (
             &required,
             server(&localhost, &keys, Some((&ca, true))),
+            true,
+        ),
+        (
+            &optional,
+            server(&localhost, &keys, Some((&ca, false))),
             true,
         ),
     ] {

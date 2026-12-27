@@ -1,8 +1,8 @@
 //! Which client certificate each host asks for, and whether a connection
 //! presented it.
 //!
-//! The content of a host is served only on a connection whose TLS handshake
-//! did the client authentication of that host. [`HostPolicies`] tells what a
+//! The content of a host with `client_auth` is served only on a connection whose
+//! TLS handshake did the client authentication of that host. [`HostPolicies`] tells what a
 //! host asks for. It is part of the configuration resolver, so a listener
 //! cannot route requests without it. `ConnectionSecurity` records what the
 //! handshake did, and the request handler compares the two for every request.
@@ -229,20 +229,22 @@ impl HostPolicies {
     }
 
     /// The policy of the host blocks that routing finds for `ip` and
-    /// `hostname`. Without such a block there is no content to protect.
+    /// `hostname`, or `None` if there is no such block.
     pub(crate) fn lookup(
         &self,
         ip: Option<IpAddr>,
         hostname: Option<&str>,
-    ) -> Arc<ClientAuthPolicy> {
+    ) -> Option<Arc<ClientAuthPolicy>> {
         let https = std::cell::OnceCell::new();
         let https = || {
             https
                 .get_or_init(|| self.https.0.lookup(ip, hostname))
                 .clone()
         };
+        let mut has_block = false;
         let mut policy: Option<Arc<ClientAuthPolicy>> = None;
         self.sources.for_each_match(ip, hostname, |source| {
+            has_block = true;
             let less_specific = policy.take();
             policy = match source {
                 PolicySource::Stated(policy) => Some(Arc::clone(policy)),
@@ -253,6 +255,6 @@ impl HostPolicies {
                     .or(less_specific),
             };
         });
-        policy.unwrap_or_default()
+        has_block.then(|| policy.unwrap_or_default())
     }
 }

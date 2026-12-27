@@ -137,11 +137,12 @@ api.example.com {
 
 - **Server name**: the load balancer can connect with an internal name, with the public name, or by IP address without a name. Ferron routes each request by its `Host` header.
 - **Pooled connections**: requests for all hosts with the same `client_auth` settings can share one connection, with HTTP/1.1 and HTTP/2. Host blocks with a `tls` directive of their own can take part if they set the same `client_auth` and `client_auth_required` and trust the same CA certificates. The files can be different copies.
-- **Hosts with other settings**: requests for a host with different `client_auth` settings, or none, get `421 Misdirected Request` on such a connection. The error log names the host, the block with the setting, and what the connection did. Use the same settings for all hosts that the load balancer reaches, or have it connect to that host with the host's own name as the server name.
+- **Hosts without `client_auth`**: they are served on the same connections. For them, `mtls.cn` is empty, because they didn't ask for the certificate.
+- **Hosts with other `client_auth` settings**: requests for a host that trusts another CA, or has another `client_auth_required`, get `421 Misdirected Request` on such a connection. The error log names the host, the block with the setting, and what the connection did. Use the same settings for all hosts with `client_auth` that the load balancer reaches, or have it connect to that host with the host's own name as the server name.
 - **Client address**: `trusted_proxy` lets `X-Forwarded-For` through. Neither this header nor `X-Forwarded-Proto` replaces the certificate.
 - **Health checks**: a check by IP address, without a useful `Host` header, gets the `*:443` block. It must use HTTPS and present the certificate as well. Give the block content that answers it, for example `status 200`.
 
-`mtls.cn` is then the name of the load balancer, not that of the visitor. The certificate shows that the request comes from the load balancer. Let the load balancer pass the visitor's identity in a header, and make sure that it replaces a header that the visitor sent.
+For hosts with `client_auth`, `mtls.cn` is then the name of the load balancer, not that of the visitor. The certificate shows that the request comes from the load balancer. Let the load balancer pass the visitor's identity in a header, and make sure that it replaces a header that the visitor sent.
 
 ## Mutual TLS end to end
 

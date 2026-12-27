@@ -533,7 +533,7 @@ async fn misdirected_requests_reach_no_stage() {
     let certificate = vec![rustls::pki_types::CertificateDer::from(vec![1])];
     let matching = |peer_identity| ConnectionSecurity::Tls {
         server_name: None,
-        client_auth: server.resolver.client_auth(None, "localhost"),
+        client_auth: server.resolver.client_auth(None, "localhost").unwrap(),
         peer_identity,
         params: None,
     };

@@ -232,7 +232,11 @@ impl ThreeStageResolver {
     /// The client authentication that a connection must have done for the host
     /// blocks that [`resolve`](Self::resolve) finds for the same address and
     /// hostname.
-    pub(crate) fn client_auth(&self, ip: Option<IpAddr>, hostname: &str) -> Arc<ClientAuthPolicy> {
+    pub(crate) fn client_auth(
+        &self,
+        ip: Option<IpAddr>,
+        hostname: &str,
+    ) -> Option<Arc<ClientAuthPolicy>> {
         self.client_auth.lookup(ip, Some(hostname))
     }
 
