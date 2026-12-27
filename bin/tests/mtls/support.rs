@@ -295,6 +295,8 @@ pub fn get_tls(
 pub struct Seen {
     /// Whether the request came on a connection of its own.
     pub connection: usize,
+    /// The request line and the header fields, in lowercase.
+    pub head: String,
     /// The first certificate of the client.
     pub client_cert: Option<CertificateDer<'static>>,
 }
@@ -380,6 +382,7 @@ fn serve(
         }
         log.lock().push(Seen {
             connection,
+            head: String::from_utf8_lossy(&head).to_lowercase(),
             client_cert: stream
                 .conn
                 .peer_certificates()

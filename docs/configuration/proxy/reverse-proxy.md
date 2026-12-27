@@ -571,6 +571,8 @@ example.com {
 | `request_header -Name`         | Remove all instances of the header.                       |
 | `request_header Name "value"`  | Replace the header. Removes existing values and sets one. |
 
+Many backends, such as CGI and WSGI applications, cannot tell `X-User` from `X_User`. If you replace or remove a header, Ferron also drops client headers whose name differs only in hyphens and underscores. The same applies to `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Real-IP`. Ferron forwards other headers with underscores.
+
 ```ferron
 example.com {
     proxy http://localhost:8080 {

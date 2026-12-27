@@ -543,7 +543,7 @@ fn mtls_on_both_hops_keeps_the_identities_apart() {
     // cannot claim another one, whatever the spelling of the header.
     for _ in 0..3 {
         for (visitor, cn) in [(&alice, "alice"), (&bob, "bob")] {
-            for forged in ["X-Client-CN", "x-client-cn"] {
+            for forged in ["X-Client-CN", "x-client-cn", "X_Client_CN", "X-Client_CN"] {
                 let response =
                     visit(Some(visitor), &[(forged, "root"), (forged, "admin")]).unwrap();
                 assert_ok(&response, &format!("user=<{cn}>"));
@@ -561,4 +561,45 @@ fn mtls_on_both_hops_keeps_the_identities_apart() {
     }
     let (port, _edge) = lab.edge(&upstream(&url, &lab.ca, &alice, ""));
     assert_eq!(get(port, "app.example", &[]).status, 502);
+}
+
+/// CGI, WSGI and similar backends read `X_Client_CN` and `X-Client-CN` as the
+/// same variable, so the edge must not pass on either spelling.
+#[test]
+fn a_visitor_cannot_send_another_spelling_of_a_header_the_edge_controls() {
+    let lab = Lab::new();
+    let backend = RawBackend::start(
+        "127.0.0.1:0",
+        &lab.ca,
+        &lab.server,
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    );
+    let (port, _edge) = lab.edge(&format!(
+        "request_header X-Client-CN \"verified\"\nrequest_header -X-Internal-Role\n{}",
+        upstream(
+            &format!("https://{}", backend.address),
+            &lab.ca,
+            &lab.ca.client("edge"),
+            "",
+        )
+    ));
+    let response = get(
+        port,
+        "app.example",
+        &[
+            ("X_Client_CN", "forged"),
+            ("X-Client_CN", "forged"),
+            ("X_Internal-Role", "forged"),
+            ("X_Forwarded_For", "forged"),
+            ("X_Forwarded_Proto", "forged"),
+            ("X_Real_IP", "forged"),
+            ("X_App_Setting", "kept"),
+        ],
+    );
+    assert_ok(&response, "ok");
+    let seen = backend.take_seen();
+    let head = &seen[0].head;
+    assert!(!head.contains("forged"), "{head}");
+    assert!(head.contains("x-client-cn: verified"), "{head}");
+    assert!(head.contains("x_app_setting: kept"), "{head}");
 }

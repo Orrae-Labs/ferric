@@ -45,6 +45,40 @@ fn build_request_uri(
     }
 }
 
+/// Headers that Ferron sets on every request to a backend.
+const CLIENT_INFO_HEADERS: [HeaderName; 3] = [
+    HeaderName::from_static("x-forwarded-for"),
+    HeaderName::from_static("x-forwarded-proto"),
+    HeaderName::from_static("x-real-ip"),
+];
+
+/// Whether two different header names become the same CGI variable, such as
+/// `x-user` and `x_user`.
+fn is_alias(a: &HeaderName, b: &HeaderName) -> bool {
+    let (a, b) = (a.as_str().as_bytes(), b.as_str().as_bytes());
+    let byte = |b: u8| if b == b'_' { b'-' } else { b };
+    a.len() == b.len() && a != b && a.iter().zip(b).all(|(&a, &b)| byte(a) == byte(b))
+}
+
+/// Removes client headers that a backend could take for one that Ferron sets
+/// or removes. CGI, WSGI and similar interfaces read `X_User` as `X-User`.
+fn strip_aliases(headers: &mut http::HeaderMap, config: &ProxyConfig) {
+    let aliases: Vec<HeaderName> = headers
+        .keys()
+        .filter(|&name| {
+            CLIENT_INFO_HEADERS
+                .iter()
+                .chain(config.headers_to_replace.iter().map(|(name, _)| name))
+                .chain(&config.headers_to_remove)
+                .any(|controlled| is_alias(name, controlled))
+        })
+        .cloned()
+        .collect();
+    for name in aliases {
+        headers.remove(name);
+    }
+}
+
 /// Strip hop-by-hop headers per RFC 7230 section 6.1; a proxy must not forward them.
 fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, extended_connect: bool) {
     if let Some(c) = headers.remove(http::header::CONNECTION) {
@@ -106,6 +140,9 @@ pub(super) fn construct_proxy_request(
 
     let final_uri_buf = bytes::Bytes::from_owner(final_uri);
     parts.uri = Uri::from_maybe_shared(final_uri_buf)?;
+
+    // Before Ferron sets its own, which can have either spelling.
+    strip_aliases(&mut parts.headers, config);
 
     for name in &config.headers_to_remove {
         parts.headers.remove(name);
