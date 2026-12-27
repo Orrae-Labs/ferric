@@ -54,6 +54,9 @@ use parking_lot::{RwLock, RwLockReadGuard};
 
 use ferron_core::config::ServerConfigurationBlock;
 
+mod client_auth;
+pub(crate) use client_auth::ClientAuthTicketer;
+
 /// Configuration for automatic ticket key rotation.
 #[derive(Debug, Clone)]
 pub struct TicketKeyRotationConfig {
@@ -948,5 +951,7 @@ impl fmt::Debug for TicketKeyRotator {
     }
 }
 
+#[cfg(test)]
+mod client_auth_tests;
 #[cfg(test)]
 mod tests;

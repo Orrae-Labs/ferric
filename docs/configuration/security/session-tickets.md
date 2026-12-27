@@ -133,6 +133,8 @@ A ticket encrypted with key A at 0 hours remains valid until 24 hours, when Ferr
 - Do not expose the key file. Anyone with a key can decrypt TLS sessions. Do not log keys, make the file world-readable, or commit it to version control.
 - Do not use predictable key values.
 
+A client that resumes a session is not asked for a client certificate again. On a host with `client_auth`, Ferron therefore accepts only tickets from servers with the same `client_auth_required` value and the same CA certificates in `client_auth_ca`, even when other servers share the key file. Any other ticket leads to a full handshake, which asks for the certificate. With `client_auth_ca system`, servers with different OS trust stores do not resume each other's sessions.
+
 ## See also
 
 - [Security and TLS](/docs/configuration/security/tls): cipher suites, ECDH curves, mTLS

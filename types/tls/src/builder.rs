@@ -15,8 +15,8 @@ use crate::config::{
 };
 
 use crate::tickets::{
-    TicketKey, TicketKeyRotationConfig, TicketKeyRotator, generate_initial_ticket_keys,
-    load_ticket_keys, validate_ticket_keys_file,
+    ClientAuthTicketer, TicketKey, TicketKeyRotationConfig, TicketKeyRotator,
+    generate_initial_ticket_keys, load_ticket_keys, validate_ticket_keys_file,
 };
 
 use rustls::crypto::aws_lc_rs::cipher_suite::{
@@ -199,8 +199,34 @@ pub fn resolve_protocol_versions(
 ///
 /// If a `ticket_keys` block is found, attempts to set up a `TicketKeyRotator`.
 /// Falls back to the default rustls ticketer if no block is found or if setup fails.
+///
+/// With `client_auth`, the tickets are bound to its settings, so that a ticket
+/// from a server with other settings causes a full handshake. Returns `None`
+/// when the client CA cannot be loaded, as such a server cannot be built either.
 #[must_use]
 pub fn build_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn ProducesTickets>> {
+    let ticketer = build_unbound_ticketer(config)?;
+    let client_auth = TlsClientAuthConfig::from_config(config);
+    if !client_auth.enabled {
+        return Some(ticketer);
+    }
+    match build_root_cert_store(&client_auth.ca_source) {
+        Ok(roots) => Some(Arc::new(ClientAuthTicketer::new(
+            ticketer,
+            client_auth.required,
+            &roots,
+        ))),
+        Err(e) => {
+            ferron_core::log_warn!(
+                "TLS session tickets will not be used, because the client CA cannot be loaded: {e}"
+            );
+            None
+        }
+    }
+}
+
+/// Builds the ticketer of the `ticket_keys` block, or one with random keys.
+fn build_unbound_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn ProducesTickets>> {
     let Some(rot_config) = TicketKeyRotationConfig::from_config(config) else {
         return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
     };

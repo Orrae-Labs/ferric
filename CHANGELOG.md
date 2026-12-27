@@ -227,6 +227,7 @@
 
 - **Session ticket key rotation stopped after the first rotation**: the server didn't record the key file it had just written, so at the next interval it took its own key for one written by another server and rotated the same key into place instead of generating a new one. Rotation now generates a new key every interval.
 - **Session ticket `max_keys` is honoured**: rotation always kept 3 keys in the file, the key file loader read at most 3, and only the current and one previous key decrypted tickets, while tickets were issued with a lifetime of 2 rotation intervals. Ferron now keeps `max_keys` keys in memory and in the file, decrypts with all of them, reads up to 5 keys, and issues tickets with a lifetime of `max_keys - 1` rotation intervals.
+- **A session ticket can't replace a client certificate**: with `ticket_keys`, a client could connect without a certificate to a server that didn't ask for one, and use its session ticket on a server with `client_auth` for the same hostname, which then didn't ask for a certificate either. This was possible when both used the same key file: for example, two ports or nodes with different `client_auth` settings, or one server before and after `client_auth` was turned on or its CA was changed. Tickets are now valid only between servers with the same client authentication settings. After the upgrade, clients of hosts with `client_auth` do one full handshake.
 
 #### Admin API and Prometheus endpoint
 
