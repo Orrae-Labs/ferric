@@ -770,13 +770,11 @@ fn has_broken_compression(user_agent: &str, content_type: Option<&str>) -> bool 
         if user_agent.contains(" MSIE ") {
             return false;
         }
-        let first_char = stripped.chars().next();
-        if matches!(first_char, Some('0')) {
-            let second_char = stripped.chars().nth(1);
-            let is_broken = matches!(second_char, Some('6' | '7' | '8'));
-            if is_broken {
-                return true;
-            }
+        if ["06", "07", "08"]
+            .iter()
+            .any(|version| stripped.starts_with(version))
+        {
+            return true;
         }
         // HTML compression is broken for all Netscape 4.x
         if content_type == Some("text/html") {
@@ -1028,6 +1026,34 @@ mod tests {
     #[test]
     fn test_has_broken_compression_netscape4_html() {
         assert!(has_broken_compression("Mozilla/4.08", Some("text/html")));
+    }
+
+    #[test]
+    fn netscape_4_06_to_4_08_break_compression_of_every_content_type() {
+        for user_agent in [
+            "Mozilla/4.06",
+            "Mozilla/4.07 [en]",
+            "Mozilla/4.08 [en] (X11; I; Linux)",
+        ] {
+            for content_type in [Some("text/css"), None] {
+                assert!(
+                    has_broken_compression(user_agent, content_type),
+                    "{user_agent} {content_type:?}"
+                );
+            }
+        }
+        for user_agent in [
+            "Mozilla/4.",
+            "Mozilla/4.0",
+            "Mozilla/4.05",
+            "Mozilla/4.09",
+            "Mozilla/4.6",
+        ] {
+            assert!(
+                !has_broken_compression(user_agent, Some("text/css")),
+                "{user_agent}"
+            );
+        }
     }
 
     #[test]
