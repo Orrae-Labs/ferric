@@ -1073,3 +1073,43 @@ fn restore_counts_skipped_entries() {
             assert_eq!(stats.stopped, None);
         });
 }
+
+#[cfg(unix)]
+#[test]
+fn persisted_files_are_readable_by_the_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let zone_dir = dir.path().join("persist/zone");
+    let (store, persist) = attached_store(16, zone_dir.clone());
+    let store_page = || {
+        store.insert_with_request(
+            stored_entry(
+                "https://example.com/page",
+                CacheScope::Public,
+                "body",
+                VaryRule::default(),
+            ),
+            None,
+            &HeaderMap::new(),
+            &AHashMap::default(),
+            &FxHashMap::default(),
+        );
+    };
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    store_page();
+    persist.compact().unwrap();
+    assert_eq!(mode(&zone_dir), 0o700);
+    assert_eq!(mode(zone_dir.parent().unwrap()), 0o700);
+    assert_eq!(mode(&zone_dir.join(SNAPSHOT_FILE)), 0o600);
+    assert_eq!(mode(&zone_dir.join(JOURNAL_FILE)), 0o600);
+
+    // A temporary file that a crashed earlier release left behind.
+    let stale = zone_dir.join("snapshot.tmp");
+    std::fs::write(&stale, "stale").unwrap();
+    std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+    persist.compact().unwrap();
+    assert_eq!(mode(&zone_dir.join(SNAPSHOT_FILE)), 0o600);
+}

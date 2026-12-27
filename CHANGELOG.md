@@ -95,6 +95,7 @@
 - **Revalidation asks only about the cached copy**: when the stored entry had no `ETag` or no `Last-Modified`, the client's own `If-None-Match` or `If-Modified-Since` went to the origin with the revalidation. A `304` about the client's copy then renewed the entry, which could be outdated. Ferron now sends only the validators of the stored entry.
 - **An empty purge `shared_secret` is a configuration error**: with `shared_secret ""` in `purge_propagation`, any client could purge the cache by sending `X-Purge-Source: propagation` and an empty `X-Purge-Secret`. An empty or blank secret now fails configuration validation, and no purge request can match one.
 - **The global `cache` block no longer enables caching**: a global block with `zone`, `persist` or any directive other than `max_entries` turned the cache on for every host, including hosts without `cache`. It now only sets up zones and persistence, as documented, and each host needs its own `cache`. A host block with only `max_entries`, which did not enable caching before, now does. Check that hosts you want cached have a `cache` directive.
+- **Persisted cache files are private to the server's user**: the snapshot file and the persistence directory were created with the default permissions, usually readable by every local user, although they can hold private responses. On Unix, new snapshot files now have mode `0600` and new directories mode `0700`. Existing directories keep their permissions, so consider `chmod 700` on the directory in `persist`.
 
 #### HTTP server core
 

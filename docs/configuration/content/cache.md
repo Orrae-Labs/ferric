@@ -279,6 +279,8 @@ Settings apply per zone in this order:
 2. The named `zone` block, for a named zone.
 3. The global `cache` block, for the global zone.
 
+On Unix, Ferron creates the files with mode `0600` and missing directories with mode `0700`, so that other local users can't read cached responses. It leaves the permissions of an existing directory unchanged. A snapshot that an earlier release wrote can be readable by everyone until the next compaction replaces it.
+
 By default Ferron persists public entries only. Set `persist_private` to persist private entries too. `ferron doctor` warns when you enable it, because private responses can contain personal data. Deletions such as `PURGE` persist regardless of `persist_private`, so a deleted private entry stays deleted after a restart.
 
 > [!important]

@@ -311,7 +311,7 @@ impl ZonePersistState {
         let file = if let Some(file) = slot.as_mut() {
             file
         } else {
-            fs::create_dir_all(&self.dir)?;
+            create_private_dir(&self.dir)?;
             let file = open_append(&self.journal_path())?;
             slot.insert(file)
         };
@@ -384,11 +384,11 @@ impl ZonePersistState {
     }
 
     fn compact_with(&self, source: &EntrySource) -> io::Result<CompactionStats> {
-        fs::create_dir_all(&self.dir)?;
+        create_private_dir(&self.dir)?;
         let tmp_path = self.dir.join("snapshot.tmp");
         let mut entries = 0u64;
         {
-            let mut file = File::create(&tmp_path)?;
+            let mut file = create_private_file(&tmp_path)?;
             let mut result = Ok(());
             source(&mut |key, entry| {
                 // An entry that cannot be encoded is left out of the
@@ -666,6 +666,37 @@ fn open_append(path: &Path) -> io::Result<File> {
 fn open_truncate(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Create a directory and its missing parents, owner-only on Unix. An existing
+/// directory keeps the permissions its operator gave it.
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+/// Create a new file with owner-only permissions on Unix. A leftover file is
+/// removed first, because opening it would keep its own permissions.
+fn create_private_file(path: &Path) -> io::Result<File> {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
