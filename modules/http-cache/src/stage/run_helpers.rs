@@ -600,20 +600,21 @@ fn inflight_guard(lookup_result: &LookupResult, store: &Arc<CacheStore>) -> Opti
     })
 }
 
-/// Adds the cached validators to the request so the upstream can answer 304.
+/// Replaces the client's `If-None-Match` and `If-Modified-Since` with the
+/// validators of the cached entry, so an upstream 304 is always about the
+/// entry and never about the copy the client holds.
 fn add_revalidation_conditionals(ctx: &mut HttpContext, entry: &LookupEntry) {
     let Some(request) = ctx.req.as_mut() else {
         return;
     };
+    let headers = request.headers_mut();
+    headers.remove(header::IF_NONE_MATCH);
+    headers.remove(header::IF_MODIFIED_SINCE);
     if let Some(etag) = &entry.etag {
-        request
-            .headers_mut()
-            .insert(header::IF_NONE_MATCH, etag.clone());
+        headers.insert(header::IF_NONE_MATCH, etag.clone());
     }
     if let Some(last_modified) = &entry.last_modified {
-        request
-            .headers_mut()
-            .insert(header::IF_MODIFIED_SINCE, last_modified.clone());
+        headers.insert(header::IF_MODIFIED_SINCE, last_modified.clone());
     }
 }
 

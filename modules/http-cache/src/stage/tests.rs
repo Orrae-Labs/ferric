@@ -1405,3 +1405,37 @@ fn an_only_if_cached_504_does_not_keep_the_fetch_lead() {
         });
     }
 }
+
+#[test]
+fn revalidation_sends_only_the_validators_of_the_entry() {
+    let client_conditionals = [
+        ("cache-control", "no-cache"),
+        ("if-none-match", "*"),
+        ("if-modified-since", "Wed, 21 Oct 2015 07:28:00 GMT"),
+        ("if-match", "\"client\""),
+    ];
+    for (validator, expected_etag) in [
+        (("x-none", "1"), None),
+        (("etag", "\"v1\""), Some("\"v1\"")),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let mut ctx = cached_context("/page", &[]);
+            let stored = [("cache-control", "public, max-age=600"), validator];
+            let upstream = upstream_response(http::StatusCode::OK, &stored, "stored");
+            exchange(&stage, &mut ctx, upstream).await;
+
+            let mut ctx = cached_context("/page", &client_conditionals);
+            stage.run(&mut ctx).await.unwrap();
+            let sent = ctx.req.as_ref().unwrap().headers();
+            let field = |name: header::HeaderName| {
+                sent.get(name)
+                    .map(|value| value.to_str().unwrap().to_string())
+            };
+            assert_eq!(field(header::IF_NONE_MATCH).as_deref(), expected_etag);
+            assert_eq!(field(header::IF_MODIFIED_SINCE), None);
+            // Not about a cached copy: the origin must still check it.
+            assert_eq!(field(header::IF_MATCH).as_deref(), Some("\"client\""));
+        });
+    }
+}
