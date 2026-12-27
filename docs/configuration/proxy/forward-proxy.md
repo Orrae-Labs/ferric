@@ -89,9 +89,10 @@ When a client sends an HTTP request with an absolute URI, Ferron:
 
 1. Validates the destination against the ACLs.
 2. Connects to the target host.
-3. Rewrites the request URI to path-only form.
-4. Forwards the request over HTTP/1.1.
-5. Returns the upstream response to the client.
+3. Rewrites the request URI to path-only form, and sets the `Host` header to the host and port of that URI. The client's own `Host` header is not used, because the ACLs check the URI.
+4. Removes hop-by-hop headers, including every header that a `Connection` header names, and the `Proxy-Authorization` header.
+5. Forwards the request over HTTP/1.1.
+6. Returns the upstream response to the client.
 
 Ferron supports only the `http` scheme. It rejects `https` requests with 400.
 

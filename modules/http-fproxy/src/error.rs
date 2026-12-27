@@ -3,7 +3,6 @@
 use std::fmt;
 
 use http::header::InvalidHeaderValue;
-use http::uri::InvalidUri;
 
 #[derive(Debug)]
 #[expect(
@@ -210,8 +209,8 @@ impl ForwardProxyError {
     }
 }
 
-impl From<InvalidUri> for ForwardProxyError {
-    fn from(e: InvalidUri) -> Self {
+impl From<http::Error> for ForwardProxyError {
+    fn from(e: http::Error) -> Self {
         Self::ForwardError {
             address: String::new(),
             kind: ForwardErrorKind::Handshake {

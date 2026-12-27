@@ -9,7 +9,7 @@ use ferron_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue,
     MetricEvent, MetricType, MetricValue,
 };
-use http::{Request, Response, StatusCode, Uri, header};
+use http::{HeaderName, HeaderValue, Request, Response, StatusCode, Uri, header};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -511,52 +511,54 @@ async fn connect_backend(
     }
 }
 
-/// Rewrites an absolute-form request into origin form for the backend and strips hop-by-hop
-/// headers.
+/// Rewrites an absolute-form request into origin form for the backend, sets `Host` to the host
+/// that the ACLs allowed (RFC 9112 section 3.2.2) and strips hop-by-hop headers.
 ///
 /// # Errors
 ///
-/// Returns an error when the path and query do not form a valid URI.
+/// Returns an error when the path and query do not form a valid URI, or the host is not a valid
+/// header value.
 fn rewrite_for_backend(
     parts: &mut http::request::Parts,
     config: &ForwardProxyConfig,
-) -> Result<(), http::uri::InvalidUri> {
+) -> Result<(), http::Error> {
+    let host = match (parts.uri.host(), parts.uri.port()) {
+        (Some(host), Some(port)) => HeaderValue::try_from(format!("{host}:{port}"))?,
+        (Some(host), None) => HeaderValue::try_from(host)?,
+        (None, _) => HeaderValue::from_static(""),
+    };
     let request_path = parts.uri.path();
     let query = parts.uri.query().map_or_default(|q| format!("?{q}"));
 
     parts.version = config.http_version.into();
     parts.uri = Uri::from_str(&format!("{request_path}{query}"))?;
 
-    // Strip hop-by-hop headers per RFC 7230 section 6.1
-    // These must not be forwarded by a proxy.
-    if let Some(c) = parts.headers.remove(http::header::CONNECTION) {
-        // If the connection header contains "upgrade",
-        // preserve it to avoid breaking the upgrade connection.
-        if str::from_utf8(c.as_bytes()).is_ok_and(|s| {
-            s.split(',')
-                .map(str::trim)
-                .any(|s| s.eq_ignore_ascii_case("upgrade"))
-        }) {
-            parts.headers.insert(
-                http::header::CONNECTION,
-                http::HeaderValue::from_static("upgrade"),
-            );
-        }
+    // RFC 9110 section 7.6.1. Upgrades are not forwarded, because clients use CONNECT for them.
+    let connection_options: Vec<HeaderName> =
+        ferron_http::field_list::token_list_of_lines(parts.headers.get_all(header::CONNECTION))
+            .into_iter()
+            .filter_map(|option| HeaderName::from_bytes(option).ok())
+            .collect();
+    for name in connection_options {
+        parts.headers.remove(name);
     }
-    parts
-        .headers
-        .remove(http::HeaderName::from_static("keep-alive"));
-    parts.headers.remove(http::header::TRANSFER_ENCODING);
-    parts.headers.remove(http::header::TE);
-    parts.headers.remove(http::header::TRAILER);
-    parts.headers.remove("proxy-authorization");
-    parts.headers.remove("proxy-authenticate");
+    for name in [
+        HeaderName::from_static("keep-alive"),
+        HeaderName::from_static("proxy-connection"),
+        header::TRANSFER_ENCODING,
+        header::TE,
+        header::TRAILER,
+        header::UPGRADE,
+        header::PROXY_AUTHORIZATION,
+        header::PROXY_AUTHENTICATE,
+    ] {
+        parts.headers.remove(name);
+    }
 
-    // FIXME: this replaces the `Connection: upgrade` kept above, so an upgrade request is always
-    // forwarded with `Connection: close`.
     parts
         .headers
-        .insert(header::CONNECTION, http::HeaderValue::from_static("close"));
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    parts.headers.insert(header::HOST, host);
     Ok(())
 }
 
@@ -1067,12 +1069,43 @@ mod tests {
             ("trailer", "x-checksum"),
             ("proxy-authorization", "Basic dXNlcjpwYXNz"),
             ("proxy-authenticate", "Basic"),
+            ("proxy-connection", "keep-alive"),
+            ("upgrade", "websocket"),
+            ("connection", "x-first , X-Second"),
+            ("x-first", "1"),
+            ("x-second", "2"),
             ("accept", "text/html"),
         ]);
         rewrite_for_backend(&mut parts, &ForwardProxyConfig::default()).unwrap();
         assert_eq!(parts.version, http::Version::HTTP_11);
-        let names: Vec<&str> = parts.headers.keys().map(http::HeaderName::as_str).collect();
-        assert_eq!(names, ["accept", "connection"]);
+        let mut names: Vec<&str> = parts.headers.keys().map(HeaderName::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["accept", "connection", "host"]);
         assert_eq!(parts.headers[header::CONNECTION], "close");
+    }
+
+    #[test]
+    fn the_backend_gets_the_host_that_the_acls_allowed() {
+        // Requirement: RFC 9112 section 3.2.2, a proxy replaces the received `Host` with the host
+        // of the request target, without user information.
+        for (uri, host) in [
+            ("http://allowed.example/", "allowed.example"),
+            ("http://allowed.example:8080/", "allowed.example:8080"),
+            ("http://user:password@allowed.example/", "allowed.example"),
+            ("http://[2001:db8::1]:80/", "[2001:db8::1]:80"),
+        ] {
+            let mut parts = Request::builder()
+                .uri(uri)
+                .header("host", "denied.example")
+                .header("host", "denied-too.example")
+                .header("connection", "host")
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0;
+            rewrite_for_backend(&mut parts, &ForwardProxyConfig::default()).unwrap();
+            let hosts: Vec<_> = parts.headers.get_all(header::HOST).iter().collect();
+            assert_eq!(hosts, [host], "{uri}");
+        }
     }
 }
