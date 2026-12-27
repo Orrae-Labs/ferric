@@ -22,7 +22,6 @@ const DEFAULT_PERSIST_INTERVAL: Duration = Duration::from_secs(30);
 )]
 pub(crate) const MIN_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Identifies which cache store a request belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -41,7 +40,6 @@ pub(crate) enum CacheZoneId {
 }
 
 impl CacheZoneId {
-    /// Return a stable string label for use in metric attributes.
     #[must_use]
     pub(crate) const fn label(&self) -> &str {
         match self {
@@ -65,9 +63,7 @@ pub(crate) struct PurgePropagationConfig {
     /// Shared secret included as `X-Purge-Secret` header when pushing purge
     /// events to the control-plane.
     pub shared_secret: Option<String>,
-    /// Identifier for this edge instance, sent as `origin` JSON field
-    /// in outbound webhook requests. Defaults to the machine hostname
-    /// if not set.
+    /// Sent as the `origin` JSON field of purge webhooks.
     pub node_id: Option<String>,
 }
 
@@ -477,7 +473,6 @@ pub(crate) fn has_global_zone(configuration: &LayeredConfiguration) -> bool {
     false
 }
 
-/// To-disk persistence settings for a cache zone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -578,7 +573,6 @@ pub(crate) fn resolve_persist_config(
     }
 }
 
-/// The `cache` blocks declared by a single configuration layer.
 fn cache_block_children(
     layer: &ServerConfigurationBlock,
 ) -> impl Iterator<Item = &ServerConfigurationBlock> + '_ {
@@ -590,7 +584,6 @@ fn cache_block_children(
         .filter_map(|entry| entry.children.as_ref())
 }
 
-/// The `zone "name" { ... }` block inside the global `cache` block, if any.
 fn named_zone_block<'a>(
     configuration: &'a LayeredConfiguration,
     zone_name: &str,

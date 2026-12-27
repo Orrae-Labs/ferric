@@ -34,7 +34,6 @@ use crate::store::persist::writer::PersistManager;
 
 pub static SECONDARY_RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 
-/// Module loader for the HTTP cache module.
 pub struct HttpCacheModuleLoader {
     cache: Option<Arc<HttpCacheModule>>,
     persist: Arc<PersistManager>,

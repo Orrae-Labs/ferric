@@ -164,10 +164,9 @@ fn validate_cache_block(
     validate_size_and_policy_directives(block, ctx)?;
     validate_purge_access_directives(block, ctx, parent_has_basic_auth)?;
     validate_header_list_directives(block)?;
-    validate_propagation_and_zone_directives(block, ctx, is_global)
+    validate_propagation_zone_and_persist_directives(block, ctx, is_global)
 }
 
-/// Validates the size limits and the cache policy switches.
 fn validate_size_and_policy_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
@@ -223,8 +222,6 @@ fn validate_size_and_policy_directives(
     Ok(())
 }
 
-/// Validates `purge_method` and `purge_allowed_ips`, warning about purges
-/// open to everyone.
 fn validate_purge_access_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
@@ -265,7 +262,6 @@ fn validate_purge_access_directives(
     Ok(())
 }
 
-/// Validates the `vary` and `ignore` header name lists.
 fn validate_header_list_directives(
     block: &ServerConfigurationBlock,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
@@ -280,8 +276,7 @@ fn validate_header_list_directives(
     Ok(())
 }
 
-/// Validates `purge_propagation`, `zone`, and the persistence directives.
-fn validate_propagation_and_zone_directives(
+fn validate_propagation_zone_and_persist_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     is_global: bool,
@@ -579,7 +574,6 @@ fn validate_global_zone_block(
     entry: &ServerConfigurationDirectiveEntry,
     ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-    // zone must have exactly one string argument (the zone name)
     if entry.args.len() != 1 {
         return Err(ConfigurationValidationError::from(
             "Invalid `zone` - expected exactly one string argument (the zone name)",
@@ -593,7 +587,6 @@ fn validate_global_zone_block(
         );
     }
 
-    // zone must be a block
     let Some(children) = &entry.children else {
         return Err(ConfigurationValidationError::from(
             "Invalid `zone` - expected a block with nested directives",
