@@ -7,6 +7,7 @@ use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpContext;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferron_http::cgi::reads_as;
 use ferron_http::client_ip::ClientIpFromHeaderConfig;
 use ferron_http::field_list::append_list_element;
 use ferron_http::span::HttpContextSpanExt;
@@ -103,6 +104,19 @@ impl ForwardedAuthenticationStage {
         }
     }
 
+    /// Removes the headers in `names`, and headers such as `X_Forwarded_Uri` that the auth
+    /// backend can read as one of them.
+    fn remove_client_headers(headers: &mut http::HeaderMap, names: &[&str]) {
+        let from_client: Vec<http::HeaderName> = headers
+            .keys()
+            .filter(|name| names.iter().any(|other| reads_as(name, other)))
+            .cloned()
+            .collect();
+        for name in from_client {
+            headers.remove(name);
+        }
+    }
+
     fn set_forwarded(
         headers: &mut http::HeaderMap,
         client_ip: IpAddr,
@@ -168,13 +182,9 @@ impl ForwardedAuthenticationStage {
         let from_trusted_proxy = Self::client_ip_from_header_enabled(ctx);
         // The backend trusts these headers, and Ferron has no value of its own
         // for some of them on every listener (a Unix socket has no addresses).
-        for name in ORIGINAL_REQUEST_HEADERS {
-            headers.remove(*name);
-        }
+        Self::remove_client_headers(headers, ORIGINAL_REQUEST_HEADERS);
         if !from_trusted_proxy {
-            for name in CLIENT_ADDRESS_HEADERS {
-                headers.remove(*name);
-            }
+            Self::remove_client_headers(headers, CLIENT_ADDRESS_HEADERS);
         }
         if let Some(host) = original_request.headers().get(http::header::HOST) {
             headers.insert("x-forwarded-host", host.clone());
@@ -422,7 +432,8 @@ fn on_auth_success<B>(
     Ok(())
 }
 
-/// Removes the client's values of the headers in `copy_headers` that no auth backend has set.
+/// Removes the client's values of the headers in `copy_headers` that no auth backend has set,
+/// and of headers such as `X_Auth_User` that an upstream can read as one of them.
 ///
 /// The same upstream often serves places without authentication, and trusts these headers there
 /// as well. This runs after the backends, which may need the client's values.
@@ -431,10 +442,18 @@ fn remove_uncopied_headers(
     copy_headers: &[http::HeaderName],
     copied: &[http::HeaderName],
 ) {
-    for name in copy_headers {
-        if !copied.contains(name) {
-            headers.remove(name);
-        }
+    let from_client: Vec<http::HeaderName> = headers
+        .keys()
+        .filter(|name| {
+            let is_copied_name = copy_headers
+                .iter()
+                .any(|copy| reads_as(name, copy.as_str()));
+            is_copied_name && !copied.contains(name)
+        })
+        .cloned()
+        .collect();
+    for name in from_client {
+        headers.remove(name);
     }
 }
 
@@ -738,12 +757,20 @@ mod tests {
 
     #[test]
     fn only_headers_from_a_backend_stay() {
-        let mut ctx = context(&[("remote-user", "alice"), ("remote-groups", "admins")]);
+        let mut ctx = context(&[
+            ("remote-user", "alice"),
+            ("remote-groups", "admins"),
+            // WSGI and similar servers read these as the headers above.
+            ("remote_user", "admin"),
+            ("remote.groups", "admins"),
+            ("remote-users", "kept"),
+        ]);
         let headers = ctx.req.as_mut().unwrap().headers_mut();
         let [user, groups] = ["remote-user", "remote-groups"].map(http::HeaderName::from_static);
         remove_uncopied_headers(headers, &[user.clone(), groups], &[user]);
         assert_eq!(values(headers, "remote-user"), ["alice"]);
-        assert!(!headers.contains_key("remote-groups"));
+        assert_eq!(values(headers, "remote-users"), ["kept"]);
+        assert_eq!(headers.len(), 2);
     }
 
     fn auth_request_headers(ctx: &HttpContext, config: &ForwardedAuthConfig) -> http::HeaderMap {
@@ -812,6 +839,8 @@ mod tests {
             ("x-original-uri", "/public"),
             ("x-original-method", "GET"),
             ("x-rewrite-url", "/public"),
+            ("x_forwarded_uri", "/public"),
+            ("x_real_ip", "10.0.0.1"),
             ("x-other", "kept"),
         ]);
         let headers = auth_request_headers(&ctx, &auth_config(&[]));
@@ -825,6 +854,8 @@ mod tests {
             "x-original-uri",
             "x-original-method",
             "x-rewrite-url",
+            "x_forwarded_uri",
+            "x_real_ip",
         ] {
             assert_eq!(values(&headers, name), Vec::<String>::new(), "{name}");
         }

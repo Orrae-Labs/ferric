@@ -30,6 +30,23 @@ pub fn remove_ambiguous_headers(headers: &mut HeaderMap) {
     }
 }
 
+/// Whether a program that reads headers as CGI variables takes `name` for the header `other`,
+/// such as `X_Auth_User` for `x-auth-user`.
+///
+/// Application servers behind an HTTP proxy often use these names too (WSGI, Rack, PHP).
+#[must_use]
+pub fn reads_as(name: &HeaderName, other: &str) -> bool {
+    let normalize = |byte: u8| {
+        if byte.is_ascii_alphanumeric() {
+            byte.to_ascii_lowercase()
+        } else {
+            b'_'
+        }
+    };
+    let name = name.as_str().bytes().map(normalize);
+    name.eq(other.bytes().map(normalize))
+}
+
 /// `SERVER_NAME` (RFC 3875 section 4.1.14): the host that the client asked for, without the
 /// port, or the address it connected to when the request has no usable `Host` header.
 ///
@@ -78,6 +95,21 @@ mod tests {
         names.sort_unstable();
         assert_eq!(names, ["proxy-authorization", "remote-user", "x-2"]);
         assert_eq!(headers.get_all("remote-user").iter().count(), 2);
+    }
+
+    #[test]
+    fn only_names_with_the_same_letters_and_digits_read_alike() {
+        for (name, is_same) in [
+            ("x-auth-user", true),
+            ("x_auth.user", true),
+            ("x~auth-user", true),
+            ("xauth-user", false),
+            ("x-auth-user-", false),
+            ("x-auth-users", false),
+        ] {
+            let name = HeaderName::from_static(name);
+            assert_eq!(reads_as(&name, "X-Auth-User"), is_same, "{name}");
+        }
     }
 
     #[test]

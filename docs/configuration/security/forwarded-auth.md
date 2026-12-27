@@ -107,7 +107,7 @@ example.com {
 
 Ferron matches headers by name. If the auth response contains a specified header, Ferron sets it on the original request and preserves multiple values.
 
-Ferron always removes the client's own value of every header that `copy` lists, also when the auth response doesn't contain that header, so a client can't set these headers itself. This also applies where that `auth_to` doesn't run: in a `location` or `handle_error` block with `auth_to false`, and after an inner `last` that ends the chain earlier. The auth backend still receives the client's value. This also applies to headers such as `Authorization`: if you list one in `copy` and the backend doesn't return it, the upstream doesn't get it. In a chain of backends, a header that an earlier backend set stays unless a later one sends its own value.
+Ferron always removes the client's own value of every header that `copy` lists, also when the auth response doesn't contain that header, so a client can't set these headers itself. This also applies where that `auth_to` doesn't run: in a `location` or `handle_error` block with `auth_to false`, and after an inner `last` that ends the chain earlier. The auth backend still receives the client's value. Many application servers read `X_Auth_User` as `X-Auth-User`, so Ferron removes the client's headers whose names differ from a listed one only in characters other than letters and digits. This also applies to headers such as `Authorization`: if you list one in `copy` and the backend doesn't return it, the upstream doesn't get it. In a chain of backends, a header that an earlier backend set stays unless a later one sends its own value.
 
 An invalid header name in `copy` is a configuration error.
 
@@ -138,7 +138,7 @@ The cache reads the request after `copy` has set the headers, so each value of `
 
 ### Forwarding headers
 
-The auth backend can trust the forwarding headers, because Ferron removes the client's own values of these headers from the auth request:
+The auth backend can trust the forwarding headers, because Ferron removes the client's own values of these headers, and of names such as `X_Forwarded_Uri` that a backend can read as one of them, from the auth request:
 
 - `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Uri` and `X-Forwarded-Method`. Ferron sets them from the request it received. `X-Forwarded-Uri` is the path and query string before a `location` strips its prefix and before rewrites. `X-Forwarded-Host` is the value of the `Host` header, or the HTTP/2 and HTTP/3 authority.
 - `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`, unless the request comes from a trusted proxy of `client_ip_from_header`. Ferron sets the first three when it knows the client address.
