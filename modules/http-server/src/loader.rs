@@ -110,6 +110,22 @@ fn expand_default_ports(
     }
 }
 
+/// The host blocks with their hostnames as requests are looked up: in lowercase
+/// and without a trailing dot.
+fn with_normalized_hostnames(
+    port_configs: &[ServerConfigurationPort],
+) -> Vec<ServerConfigurationPort> {
+    let mut port_configs = port_configs.to_vec();
+    for port_config in &mut port_configs {
+        for (filters, _) in &mut port_config.hosts {
+            if let Some(host) = &mut filters.host {
+                *host = host.trim_end_matches('.').to_ascii_lowercase();
+            }
+        }
+    }
+    port_configs
+}
+
 /// The listeners of every host block. One port can have several.
 fn port_listeners(
     registry: &ferron_core::registry::Registry,
@@ -304,6 +320,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut new_cache = HashMap::new();
         if let Some(port_configs) = config.ports.get("http") {
+            let port_configs = &with_normalized_hostnames(port_configs);
             #[cfg(unix)]
             {
                 let has_unix = config
@@ -891,6 +908,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    // Requirement: a hostname matches whatever its case, and two spellings of one
+    // name are one host.
+    #[cfg(unix)]
+    #[test]
+    fn hostnames_are_case_insensitive() {
+        let configuration = crate::config::testing::parse(
+            "Example.TEST:80 {\n root /upper\n}\nexample.test {\n root /lower\n}\n",
+        );
+        let hosts = hosts_of_all_ports(&with_normalized_hostnames(&configuration.ports["http"]));
+        assert_eq!(values_at(&hosts, "root", "/"), ["/lower", "/upper"]);
     }
 
     // Requirement: on a socket, which has no port, every block of a host

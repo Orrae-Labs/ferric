@@ -158,7 +158,7 @@ Host blocks appear only at the top level. These selectors are supported:
 
 The protocol defaults to `http`. An HTTP host block without a port uses port `80`.
 
-A hostname without an explicit port starts two listeners. One listens on port `80` for HTTP. The other listens on port `443` for HTTPS with automatic ACME TLS.
+Hostnames are case-insensitive. A hostname without an explicit port starts two listeners. One listens on port `80` for HTTP. The other listens on port `443` for HTTPS with automatic ACME TLS.
 
 ## Includes and snippets
 
