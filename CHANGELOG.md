@@ -241,6 +241,10 @@
 - **`admin false` disables the admin API**: Ferron ignored the value, so `admin false` started an unauthenticated admin listener on `127.0.0.1:8081`.
 - **An admin token from an unset variable is a configuration error**: with `auth_token "{{env.ADMIN_TOKEN}}"` and the variable unset, the text `{{env.ADMIN_TOKEN}}` itself was the token, which anyone could guess. Such a token, or a blank one, now fails configuration validation.
 
+#### Password utility
+
+- **`ferron-passwd --stdin` refuses unreadable and blank passwords**: a line that was not valid UTF-8 printed a valid hash of an empty password, so anyone could log in as that user without a password. Such a line, or a blank one, now ends the command with an error and exit code 1.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

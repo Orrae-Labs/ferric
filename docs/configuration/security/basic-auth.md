@@ -86,7 +86,7 @@ Ferron supports these hash formats:
 | `$2x$`            | bcrypt (broken PHP)    |
 | `$2y$`            | bcrypt (PHP default)   |
 
-- Use `ferron-passwd`, which ships with Ferron, to create password hashes.
+- Use `ferron-passwd`, which ships with Ferron, to create password hashes. `ferron-passwd --stdin` reads one password per line and stops with an error at a line that is blank or not valid UTF-8.
 - Ferron embeds `realm` in the authentication challenge header, so it must not contain control bytes or line breaks. `ferron validate` reports an unusable value.
 - Configuration validation fails if any password value is not a recognized hash format.
 - Base64 salt and hash fields accept padded and unpadded encodings.

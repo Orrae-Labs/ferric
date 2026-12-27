@@ -32,7 +32,18 @@ fn main() {
     let args = Args::parse();
     if args.stdin {
         for password in std::io::stdin().lines() {
-            match hash_password(password.unwrap_or_default()) {
+            let password = match password {
+                Ok(password) => password,
+                Err(e) => {
+                    eprintln!("Error reading password: {e}");
+                    process::exit(1);
+                }
+            };
+            if password.trim().is_empty() {
+                eprintln!("Error reading password: the password is blank");
+                process::exit(1);
+            }
+            match hash_password(password) {
                 Ok(hash) => println!("{hash}"),
                 Err(e) => {
                     eprintln!("Error hashing password: {e}");
