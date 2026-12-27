@@ -13,6 +13,10 @@ use parking_lot::Mutex;
 use rand::Rng;
 use smallvec::ToSmallVec;
 
+/// Length of the connection IDs the endpoints issue. The router needs it too,
+/// because short-header packets carry no length field.
+const SERVER_CID_LEN: usize = 8;
+
 /// A QUIC datagram together with the receive metadata produced by the
 /// underlying socket. The metadata (source address, ECN, destination IP) must
 /// travel with the bytes, otherwise a datagram routed to a different endpoint
@@ -40,61 +44,64 @@ struct QuinnMTDatagram {
 )]
 pub(crate) struct QuinnMTRuntime<Rt> {
     inner: Rt,
-    channels: Arc<QuinnMTChannels>,
-    /// Stable index of this endpoint in the shared channel table.
-    id: usize,
+    endpoint: Arc<QuinnMTEndpoint>,
 }
 
 /// Shared routing table. One slot per endpoint, indexed by its `id`. Each
 /// endpoint registers its sender here when its socket is created.
 #[derive(Debug)]
+struct QuinnMTChannels {
+    inner: Mutex<Vec<Option<Arc<QuinnMTDatagramQueue>>>>,
+}
+
+/// One endpoint's place in the routing table it shares with the others. Only
+/// [`quinn_mt_endpoints`] issues places, so `id` always has a slot.
+///
+/// Not `Clone`, so that a place cannot go to two runtimes. The runtime shares
+/// its place with the socket and the connection ID generator it creates.
+#[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct QuinnMTChannels {
-    inner: Mutex<Vec<Option<Arc<QuinnMTDatagramQueue>>>>,
-    /// Length of the server connection IDs used for routing. It must match the
-    /// connection ID length the endpoints issue, because short-header packets
-    /// carry no length field and the router has to know where the ID ends.
-    cid_len: usize,
+pub(crate) struct QuinnMTEndpoint {
+    channels: Arc<QuinnMTChannels>,
+    id: usize,
 }
 
-impl QuinnMTChannels {
-    /// `endpoint_count` is the number of endpoints sharing the socket; `cid_len`
-    /// is the server connection ID length they will issue (8 by default).
-    #[inline]
-    #[must_use]
-    pub(crate) fn new(endpoint_count: usize, cid_len: usize) -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(vec![None; endpoint_count]),
-            cid_len: if cid_len == 0 { 8 } else { cid_len },
-        })
-    }
+/// Issues the places of `endpoint_count` endpoints that share one socket.
+#[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn quinn_mt_endpoints(endpoint_count: usize) -> impl Iterator<Item = QuinnMTEndpoint> {
+    let channels = Arc::new(QuinnMTChannels {
+        inner: Mutex::new(vec![None; endpoint_count]),
+    });
+    (0..endpoint_count).map(move |id| QuinnMTEndpoint {
+        channels: channels.clone(),
+        id,
+    })
+}
 
+impl QuinnMTEndpoint {
     #[inline]
-    fn register(&self, id: usize, queue: Arc<QuinnMTDatagramQueue>) {
-        // `id` is always below the endpoint count the table was built with.
-        // An out-of-range id leaves the table as is, so datagrams for that
-        // endpoint stay on whichever endpoint received them.
-        if let Some(slot) = self.inner.lock().get_mut(id) {
+    fn register(&self, queue: Arc<QuinnMTDatagramQueue>) {
+        if let Some(slot) = self.channels.inner.lock().get_mut(self.id) {
             *slot = Some(queue);
         }
     }
 
     /// Map a hashable key to the endpoint that should handle it.
     ///
-    /// Returns `None` when the datagram belongs to the endpoint calling this
-    /// method (`inner_id`), or `Some(sender)` for the owning endpoint.
+    /// Returns `None` when the datagram belongs to this endpoint, or when the
+    /// owning endpoint has no socket yet; otherwise the owner's queue.
     #[inline]
-    fn select(&self, hashable: impl Hash, inner_id: usize) -> Option<Arc<QuinnMTDatagramQueue>> {
-        let guard = self.inner.lock();
-        let len = guard.len();
-        if len == 0 {
-            return None;
-        }
-        let selected = endpoint_index(hashable, len);
-        if selected == inner_id {
+    fn select(&self, hashable: impl Hash) -> Option<Arc<QuinnMTDatagramQueue>> {
+        let guard = self.channels.inner.lock();
+        let selected = endpoint_index(hashable, guard.len());
+        if selected == self.id {
             None
         } else {
             guard.get(selected).cloned().flatten()
@@ -103,7 +110,7 @@ impl QuinnMTChannels {
 }
 
 /// Hashes `key` and maps it to an endpoint index in `0..endpoint_count`.
-/// [`QuinnMTChannels::select`] and [`QuinnMTConnectionIdGenerator`] must use
+/// [`QuinnMTEndpoint::select`] and [`QuinnMTConnectionIdGenerator`] must use
 /// this same function, or connection IDs stop routing back to their endpoint.
 #[inline]
 fn endpoint_index(key: impl Hash, endpoint_count: usize) -> usize {
@@ -126,15 +133,11 @@ fn copy_prefix(dst: &mut [u8], src: &[u8]) -> usize {
 }
 
 impl<Rt: quinn::Runtime> QuinnMTRuntime<Rt> {
-    /// Build a runtime sharing `channels` with other endpoints. `id` is this
-    /// endpoint's stable index (`0..endpoint_count`); pass the same `channels`
-    /// `Arc` to every endpoint.
     #[inline]
-    pub(crate) const fn new(inner: Rt, channels: Arc<QuinnMTChannels>, id: usize) -> Self {
+    pub(crate) fn new(inner: Rt, endpoint: QuinnMTEndpoint) -> Self {
         Self {
             inner,
-            channels,
-            id,
+            endpoint: Arc::new(endpoint),
         }
     }
 
@@ -142,7 +145,9 @@ impl<Rt: quinn::Runtime> QuinnMTRuntime<Rt> {
     /// `EndpointConfig`, so the CIDs it issues route back to this endpoint.
     #[inline]
     pub(crate) fn cid_generator(&self) -> QuinnMTConnectionIdGenerator {
-        QuinnMTConnectionIdGenerator::new(self.id, self.channels.clone())
+        QuinnMTConnectionIdGenerator {
+            endpoint: self.endpoint.clone(),
+        }
     }
 }
 
@@ -169,12 +174,11 @@ impl<Rt: quinn::Runtime + std::fmt::Debug> quinn::Runtime for QuinnMTRuntime<Rt>
     ) -> io::Result<Arc<dyn quinn::AsyncUdpSocket>> {
         let inner = self.inner.wrap_udp_socket(t)?;
         let queue = Arc::new(QuinnMTDatagramQueue::new());
-        self.channels.register(self.id, queue.clone());
+        self.endpoint.register(queue.clone());
         Ok(Arc::new(QuinnMTUdpSocket {
             inner,
-            channels: self.channels.clone(),
+            endpoint: self.endpoint.clone(),
             queue,
-            id: self.id,
         }))
     }
 }
@@ -182,10 +186,8 @@ impl<Rt: quinn::Runtime + std::fmt::Debug> quinn::Runtime for QuinnMTRuntime<Rt>
 #[derive(Debug)]
 struct QuinnMTUdpSocket {
     inner: Arc<dyn quinn::AsyncUdpSocket>,
-    channels: Arc<QuinnMTChannels>,
+    endpoint: Arc<QuinnMTEndpoint>,
     queue: Arc<QuinnMTDatagramQueue>,
-    /// Index of this endpoint in the shared channel table.
-    id: usize,
 }
 
 /// Copy a datagram that another endpoint forwarded to us into the caller's
@@ -270,7 +272,6 @@ impl quinn::AsyncUdpSocket for QuinnMTUdpSocket {
             // Walk every segment in the batch. Segments for other endpoints are
             // forwarded; segments for this endpoint are compacted to the front of
             // the buffer so we can return them all in one `poll_recv` call.
-            let cid_len = self.channels.cid_len;
             let mut keep = 0;
             for src in 0..n {
                 // The inner socket fills `n` entries of both slices, each with
@@ -285,9 +286,9 @@ impl quinn::AsyncUdpSocket for QuinnMTUdpSocket {
                 };
                 // `None` means the packet is unparseable or it's connection establishment:
                 // IP-hash it rather than drop it, so this endpoint can reject it itself.
-                let routed = extract_short_conn_id(packet, cid_len).map_or_else(
-                    || self.channels.select(src_meta.addr, self.id),
-                    |cid| self.channels.select(cid, self.id),
+                let routed = extract_short_conn_id(packet).map_or_else(
+                    || self.endpoint.select(src_meta.addr),
+                    |cid| self.endpoint.select(cid),
                 );
                 match routed {
                     // Belongs to this endpoint (or is unparseable): keep it.
@@ -335,7 +336,7 @@ impl quinn::AsyncUdpSocket for QuinnMTUdpSocket {
 /// quinn generates a fresh local connection ID per connection and uses it as the
 /// destination connection ID on every packet the client sends afterwards. This
 /// generator only returns IDs whose hash (using the same function and modulus
-/// as `QuinnMTChannels::select`) equals `id`, so all of a connection's
+/// as `QuinnMTEndpoint::select`) equals the endpoint's `id`, so all of a connection's
 /// packets route back to this endpoint regardless of the random connection ID
 /// the client chose for its first Initial.
 #[expect(
@@ -343,29 +344,17 @@ impl quinn::AsyncUdpSocket for QuinnMTUdpSocket {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct QuinnMTConnectionIdGenerator {
-    id: usize,
-    channels: Arc<QuinnMTChannels>,
-}
-
-impl QuinnMTConnectionIdGenerator {
-    #[inline]
-    const fn new(id: usize, channels: Arc<QuinnMTChannels>) -> Self {
-        Self { id, channels }
-    }
+    endpoint: Arc<QuinnMTEndpoint>,
 }
 
 impl quinn::ConnectionIdGenerator for QuinnMTConnectionIdGenerator {
     #[inline]
     fn generate_cid(&mut self) -> quinn::ConnectionId {
-        let len = {
-            let guard = self.channels.inner.lock();
-            guard.len().max(1)
-        };
-        let cid_len = self.channels.cid_len;
-        let mut bytes: smallvec::SmallVec<[u8; 8]> = smallvec::smallvec![0u8; cid_len];
+        let endpoint_count = self.endpoint.channels.inner.lock().len();
+        let mut bytes = [0u8; SERVER_CID_LEN];
         loop {
             rand::rng().fill_bytes(&mut bytes);
-            if endpoint_index(&bytes, len) == self.id {
+            if endpoint_index(bytes, endpoint_count) == self.endpoint.id {
                 return quinn::ConnectionId::new(&bytes);
             }
         }
@@ -373,7 +362,7 @@ impl quinn::ConnectionIdGenerator for QuinnMTConnectionIdGenerator {
 
     #[inline]
     fn cid_len(&self) -> usize {
-        self.channels.cid_len
+        SERVER_CID_LEN
     }
 
     #[inline]
@@ -389,11 +378,10 @@ impl quinn::ConnectionIdGenerator for QuinnMTConnectionIdGenerator {
 /// the stable key that maps an incoming packet to the endpoint that owns the
 /// connection.
 #[inline]
-fn extract_short_conn_id(packet: &[u8], cid_len: usize) -> Option<&[u8]> {
-    let &first = packet.first()?;
+fn extract_short_conn_id(packet: &[u8]) -> Option<&[u8; SERVER_CID_LEN]> {
+    let (first, after_flags) = packet.split_first()?;
     if first & 0x80 == 0 {
-        // Short header: flag (1) + DCID (cid_len) ...
-        packet.get(1..=cid_len)
+        after_flags.first_chunk()
     } else {
         None
     }
@@ -453,5 +441,54 @@ impl Default for QuinnMTDatagramQueue {
             inner: parking_lot::Mutex::new(VecDeque::with_capacity(64)),
             wakers: parking_lot::Mutex::new(smallvec::SmallVec::new()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use quinn::ConnectionIdGenerator;
+
+    use super::*;
+
+    #[test]
+    fn packets_with_an_issued_id_route_to_the_issuing_endpoint() {
+        let endpoints: Vec<_> = quinn_mt_endpoints(4)
+            .map(|endpoint| {
+                let queue = Arc::new(QuinnMTDatagramQueue::new());
+                endpoint.register(queue.clone());
+                (Arc::new(endpoint), queue)
+            })
+            .collect();
+        assert_eq!(endpoints.len(), 4);
+
+        for (issuer, issuer_queue) in &endpoints {
+            let cid = QuinnMTConnectionIdGenerator {
+                endpoint: issuer.clone(),
+            }
+            .generate_cid();
+            let packet = [&[0x40], &cid[..], b"payload"].concat();
+            let routed_cid = extract_short_conn_id(&packet).unwrap();
+            assert_eq!(routed_cid.as_slice(), &cid[..]);
+
+            for (receiver, _) in &endpoints {
+                let target = receiver.select(routed_cid);
+                if receiver.id == issuer.id {
+                    assert!(target.is_none());
+                } else {
+                    assert!(Arc::ptr_eq(&target.unwrap(), issuer_queue));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_short_header_with_a_whole_id_gives_an_id() {
+        assert_eq!(
+            extract_short_conn_id(&[0x40, 1, 2, 3, 4, 5, 6, 7, 8]),
+            Some(&[1, 2, 3, 4, 5, 6, 7, 8])
+        );
+        assert_eq!(extract_short_conn_id(&[0x40, 1, 2, 3, 4, 5, 6, 7]), None);
+        assert_eq!(extract_short_conn_id(&[0xC0, 1, 2, 3, 4, 5, 6, 7, 8]), None);
+        assert_eq!(extract_short_conn_id(&[]), None);
     }
 }

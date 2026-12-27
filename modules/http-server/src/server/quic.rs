@@ -19,11 +19,7 @@ use crate::server::native_sockets::{
     report_transport_error,
 };
 use crate::server::sni::CustomSniResolver;
-use crate::util::quinn_mt::{QuinnMTChannels, QuinnMTRuntime};
-
-/// Server connection ID length; must match what the CID generator issues
-/// and what the router expects when parsing short-header packets.
-const SERVER_CID_LEN: usize = 8;
+use crate::util::quinn_mt::{QuinnMTRuntime, quinn_mt_endpoints};
 
 #[derive(Default)]
 pub(super) struct QuicTlsSniResolvers {
@@ -119,13 +115,12 @@ impl QuicListenerHandle {
             // the server connection IDs it issues route back to the same endpoint.
             // One endpoint is pinned to each primary thread, so the number of
             // endpoints must match the thread count.
-            let endpoint_count = runtime.primary_thread_count();
-            let channels = QuinnMTChannels::new(endpoint_count, SERVER_CID_LEN);
+            let endpoints = quinn_mt_endpoints(runtime.primary_thread_count());
 
             let (listen_error_tx, mut listen_error_rx) =
                 tokio::sync::mpsc::unbounded_channel::<Option<io::Error>>();
 
-            for primary_thread in runtime.primary_threads() {
+            for (primary_thread, endpoint) in runtime.primary_threads().zip(endpoints) {
                 let id = primary_thread.index();
                 let udp_socket = match udp_socket.try_clone() {
                     Ok(udp_socket) => udp_socket,
@@ -138,11 +133,8 @@ impl QuicListenerHandle {
                         continue;
                     }
                 };
-                let quinn_runtime = Arc::new(QuinnMTRuntime::new(
-                    zincio_quinn::ZincioRuntime,
-                    channels.clone(),
-                    id,
-                ));
+                let quinn_runtime =
+                    Arc::new(QuinnMTRuntime::new(zincio_quinn::ZincioRuntime, endpoint));
                 let config = config.clone();
                 let cancel_token = cancel_token.clone();
                 let listen_error_tx = listen_error_tx.clone();
