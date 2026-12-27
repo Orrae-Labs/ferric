@@ -486,6 +486,42 @@ pub(crate) enum RestoreStop {
     JournalTruncated,
 }
 
+#[derive(Clone, Copy)]
+enum ReplayedFile {
+    Snapshot,
+    Journal,
+}
+
+impl ReplayedFile {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Snapshot => SNAPSHOT_FILE,
+            Self::Journal => JOURNAL_FILE,
+        }
+    }
+
+    const fn unreadable(self) -> RestoreStop {
+        match self {
+            Self::Snapshot => RestoreStop::SnapshotIo,
+            Self::Journal => RestoreStop::JournalIo,
+        }
+    }
+
+    const fn corrupt(self) -> RestoreStop {
+        match self {
+            Self::Snapshot => RestoreStop::SnapshotCorrupt,
+            Self::Journal => RestoreStop::JournalCorrupt,
+        }
+    }
+
+    const fn truncated(self) -> RestoreStop {
+        match self {
+            Self::Snapshot => RestoreStop::SnapshotTruncated,
+            Self::Journal => RestoreStop::JournalTruncated,
+        }
+    }
+}
+
 /// Outcome of a zone restore.
 #[derive(Debug, Default, Clone, Copy)]
 #[expect(
@@ -513,60 +549,55 @@ pub(crate) struct RestoreStats {
     reason = "the future is `Send` exactly when the callbacks are; `restore_zone` awaits it in place and leaves that choice to its caller"
 )]
 async fn replay_file(
-    path: &Path,
+    dir: &Path,
+    file: ReplayedFile,
     on_put: &mut impl FnMut(String, StoredEntry) -> bool,
     on_delete: &mut impl FnMut(String),
-    trunc_stop: RestoreStop,
-    corrupt_stop: RestoreStop,
-) -> Result<(u64, u64, u64, u64, Option<RestoreStop>), io::Error> {
-    let data = match zincio::fs::read(path).await {
+    stats: &mut RestoreStats,
+) {
+    let path = dir.join(file.name());
+    let data = match zincio::fs::read(&path).await {
         Ok(data) => data,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0, 0, 0, None)),
-        Err(error) => return Err(error),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(_) => {
+            stats.stopped = Some(file.unreadable());
+            return;
+        }
     };
-    let mut records = 0u64;
-    let mut puts = 0u64;
-    let mut deletes = 0u64;
-    let mut legacy = 0u64;
-    let mut stop = None;
     let mut pos = 0;
     loop {
-        match decode_next(&data, pos) {
-            Ok(Some((record, next))) => {
-                match record {
-                    DecodedRecord::Put { key, entry } => {
-                        records += 1;
-                        if on_put(key, *entry) {
-                            puts += 1;
-                        }
-                    }
-                    DecodedRecord::Delete { key } => {
-                        records += 1;
-                        deletes += 1;
-                        on_delete(key);
-                    }
-                    DecodedRecord::LegacyPut { key } => {
-                        // The newest record for `key` can't be trusted,
-                        // so nothing earlier for it may survive either.
-                        records += 1;
-                        legacy += 1;
-                        on_delete(key);
-                    }
-                }
-                pos = next;
-            }
-            Ok(None) => break,
+        let (record, next) = match decode_next(&data, pos) {
+            Ok(Some(decoded)) => decoded,
+            Ok(None) => return,
             Err(DecodeError::Eof) => {
-                stop = Some(trunc_stop);
-                break;
+                stats.stopped = Some(file.truncated());
+                return;
             }
-            Err(_) => {
-                stop = Some(corrupt_stop);
-                break;
+            Err(DecodeError::BadLength | DecodeError::Crc | DecodeError::Payload) => {
+                stats.stopped = Some(file.corrupt());
+                return;
+            }
+        };
+        stats.records += 1;
+        match record {
+            DecodedRecord::Put { key, entry } => {
+                if on_put(key, *entry) {
+                    stats.puts += 1;
+                }
+            }
+            DecodedRecord::Delete { key } => {
+                stats.deletes += 1;
+                on_delete(key);
+            }
+            DecodedRecord::LegacyPut { key } => {
+                // The newest record for `key` can't be trusted,
+                // so nothing earlier for it may survive either.
+                stats.legacy += 1;
+                on_delete(key);
             }
         }
+        pos = next;
     }
-    Ok((records, puts, deletes, legacy, stop))
 }
 
 /// Replay a zone's snapshot and then its journal into the store.
@@ -589,45 +620,10 @@ pub(crate) async fn restore_zone(
     mut on_delete: impl FnMut(String),
 ) -> RestoreStats {
     let mut stats = RestoreStats::default();
-    match replay_file(
-        &dir.join(SNAPSHOT_FILE),
-        &mut on_put,
-        &mut on_delete,
-        RestoreStop::SnapshotTruncated,
-        RestoreStop::SnapshotCorrupt,
-    )
-    .await
-    {
-        Ok((records, puts, deletes, legacy, stop)) => {
-            stats.records += records;
-            stats.puts += puts;
-            stats.deletes += deletes;
-            stats.legacy += legacy;
-            stats.stopped = stop;
-        }
-        Err(_) => stats.stopped = Some(RestoreStop::SnapshotIo),
-    }
-    match replay_file(
-        &dir.join(JOURNAL_FILE),
-        &mut on_put,
-        &mut on_delete,
-        RestoreStop::JournalTruncated,
-        RestoreStop::JournalCorrupt,
-    )
-    .await
-    {
-        Ok((records, puts, deletes, legacy, stop)) => {
-            stats.records += records;
-            stats.puts += puts;
-            stats.deletes += deletes;
-            stats.legacy += legacy;
-            // Journal replay runs after the snapshot; a snapshot stop is
-            // superseded by whatever the journal reported.
-            if stop.is_some() {
-                stats.stopped = stop;
-            }
-        }
-        Err(_) => stats.stopped = Some(RestoreStop::JournalIo),
+    // The journal is newer than the snapshot, so it is replayed second, and a
+    // stop in it supersedes one in the snapshot.
+    for file in [ReplayedFile::Snapshot, ReplayedFile::Journal] {
+        replay_file(dir, file, &mut on_put, &mut on_delete, &mut stats).await;
     }
     stats.skipped = stats.records - stats.puts - stats.deletes;
     stats
