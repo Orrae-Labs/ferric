@@ -29,7 +29,7 @@ proxy.example.com {
 | ---------------- | ---------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
 | `allow_domains`  | `<string>...`    | Allowed destination domains. Supports `*` wildcards. An empty list denies all domains.     | none (deny all)                                            |
 | `allow_ports`    | `<int>...`       | Allowed destination ports.                                                                 | `80`, `443`                                                |
-| `deny_ips`       | `<CIDR>...`      | Denied destination IP ranges, checked after DNS resolution.                                | Loopback, RFC 1918, link-local, and metadata ranges (below) |
+| `deny_ips`       | `<CIDR>...`      | Denied destination IP ranges, checked after DNS resolution.                                | Addresses that are not public (below) |
 | `connect_method` | `<bool>` or bare | Enable HTTP CONNECT tunneling. When disabled, Ferron rejects CONNECT requests with 403.    | `true`                                                     |
 | `http_version`   | `1.0` or `1.1`   | HTTP version for upstream connections.                                                     | `1.1`                                                      |
 
@@ -46,11 +46,21 @@ When `deny_ips` is absent, Ferron denies these ranges:
 | `10.0.0.0/8`                                        | RFC 1918 private network        |
 | `172.16.0.0/12`                                     | RFC 1918 private network        |
 | `192.168.0.0/16`                                    | RFC 1918 private network        |
-| `169.254.0.0/16`                                    | Link-local                      |
+| `169.254.0.0/16`, `fe80::/10`                       | Link-local                      |
+| `fec0::/10`                                         | IPv6 site-local (deprecated)    |
 | `100.64.0.0/10`                                     | Shared address space (RFC 6598) |
+| `192.0.0.0/24`                                      | IETF protocol assignments       |
 | `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` | Documentation ranges (RFC 5737) |
-| `fd00::/8`                                          | IPv6 unique local addresses     |
+| `2001:db8::/32`                                     | IPv6 documentation range        |
+| `198.18.0.0/15`                                     | Benchmarking (RFC 2544)         |
+| `224.0.0.0/4`, `ff00::/8`                           | Multicast                       |
+| `240.0.0.0/4`                                       | Reserved, and limited broadcast |
+| `fc00::/7`                                          | IPv6 unique local addresses     |
+| `64:ff9b:1::/48`                                    | Local-use NAT64 (RFC 8215)      |
+| `100::/64`                                          | IPv6 discard prefix (RFC 6666)  |
 | `169.254.169.254/32`                                | Cloud metadata endpoint         |
+
+The deny list, built-in or your own, also applies to the IPv4 address inside an IPv4-mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address. For example, `64:ff9b::a00:1` is denied as `10.0.0.1`.
 
 ### Security model
 

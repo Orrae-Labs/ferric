@@ -117,6 +117,10 @@
 - **PROXY protocol with mixed address families**: when the client and local addresses were one IPv4 and one IPv6, a `v2` header failed and the upstream connection was not made, and a `v1` header sent `TCP6` with an IPv4 address. Both versions now send the IPv4 address as an IPv4-mapped IPv6 address, and IPv4-mapped addresses on both sides are sent as IPv4.
 - **`ferron.proxy.pool.outstanding` no longer drifts up**: each idle connection found dead or not ready on reuse was dropped without being counted as returned, so the gauge grew by one each time. It now goes back down.
 
+#### Forward proxy
+
+- **More addresses are denied by default**: without `deny_ips`, clients could reach IPv6 link-local (`fe80::/10`) and `fc00::/8` addresses, multicast, broadcast and other addresses that are not public. The built-in list now covers them, as listed in the forward proxy documentation. A deny list also applies to the IPv4 address inside a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address, which could reach a denied IPv4 address, and an IPv4-mapped range such as `::ffff:10.0.0.0/104` now works. If your clients need one of these ranges, set your own `deny_ips`.
+
 #### Forwarded authentication
 
 - **Forwarded auth `Content-*` header fix**: when the original requests specifies a content header (for example, `Content-Length`), it got passed through to the authentication backend, interfering with the request. This has been fix to strip away `Content-*` headers by default. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1029))

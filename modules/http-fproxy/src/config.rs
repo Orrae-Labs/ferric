@@ -7,9 +7,9 @@ use std::str::FromStr;
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ipnet::IpNet;
 
-/// Default denied IP ranges: current network, loopback, RFC 1918, link-local, shared,
-/// documentation, IPv6 ULA, and cloud metadata.
-const DEFAULT_DENIED_IPS: [IpNet; 14] = [
+/// Default denied IP ranges: addresses that are not public destinations. The list is documented
+/// in `docs/configuration/proxy/forward-proxy.md`.
+const DEFAULT_DENIED_IPS: [IpNet; 24] = [
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8),
     IpNet::new_assert(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 128),
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 0)), 8),
@@ -18,11 +18,27 @@ const DEFAULT_DENIED_IPS: [IpNet; 14] = [
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(172, 16, 0, 0)), 12),
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0)), 16),
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(169, 254, 0, 0)), 16),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0)), 10),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0)), 10),
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 0)), 10),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(192, 0, 0, 0)), 24),
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 0)), 24),
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 0)), 24),
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 0)), 24),
-    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0)), 8),
+    IpNet::new_assert(
+        IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0)),
+        32,
+    ),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 0)), 15),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 0)), 4),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0)), 8),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(240, 0, 0, 0)), 4),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)), 7),
+    IpNet::new_assert(
+        IpAddr::V6(Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0)),
+        48,
+    ),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0)), 64),
     IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)), 32),
 ];
 
@@ -280,7 +296,27 @@ pub(crate) fn port_allowed(allow_ports: &[u16], port: u16) -> bool {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn ip_denied(deny_ips: &[IpNet], ip: IpAddr) -> bool {
-    deny_ips.iter().any(|net| net.contains(&ip.to_canonical()))
+    let ip = ip.to_canonical();
+    let (v4, v6) = match ip {
+        IpAddr::V4(v4) => (Some(v4), v4.to_ipv6_mapped()),
+        IpAddr::V6(v6) => (embedded_ipv4(v6), v6),
+    };
+    deny_ips.iter().any(|net| {
+        net.contains(&IpAddr::V6(v6)) || v4.is_some_and(|v4| net.contains(&IpAddr::V4(v4)))
+    })
+}
+
+/// The IPv4 address that a NAT64 gateway (`64:ff9b::/96`, RFC 6052) or a 6to4 relay
+/// (`2002::/16`, RFC 3056) sends the traffic for `ip` to.
+fn embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let from_segments =
+        |high: u16, low: u16| Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));
+    match ip.segments() {
+        [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x2002, high, low, ..] => {
+            Some(from_segments(high, low))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -328,11 +364,21 @@ mod tests {
             "172.16.0.0/12",
             "192.168.0.0/16",
             "169.254.0.0/16",
+            "fe80::/10",
+            "fec0::/10",
             "100.64.0.0/10",
+            "192.0.0.0/24",
             "192.0.2.0/24",
             "198.51.100.0/24",
             "203.0.113.0/24",
-            "fd00::/8",
+            "2001:db8::/32",
+            "198.18.0.0/15",
+            "224.0.0.0/4",
+            "ff00::/8",
+            "240.0.0.0/4",
+            "fc00::/7",
+            "64:ff9b:1::/48",
+            "100::/64",
             "169.254.169.254/32",
         ]
         .iter()
@@ -354,6 +400,45 @@ mod tests {
         assert!(ip_denied(&denied, metadata));
         let public: IpAddr = "8.8.8.8".parse().unwrap();
         assert!(!ip_denied(&denied, public));
+    }
+
+    #[test]
+    fn addresses_that_are_not_public_are_denied_by_default() {
+        for ip in [
+            "fe80::1",
+            "fc00::1",
+            "fd00::1",
+            "ff02::1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "198.18.0.1",
+            "192.0.0.192",
+            "64:ff9b:1::a00:1",
+            // NAT64 and 6to4 forms of 10.0.0.1 and 169.254.169.254.
+            "64:ff9b::a00:1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:a00:1::",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(ip_denied(&DEFAULT_DENIED_IPS, ip.parse().unwrap()), "{ip}");
+        }
+        // The same forms of 8.8.8.8 stay allowed: an IPv6-only network with DNS64 needs them.
+        for ip in [
+            "8.8.8.8",
+            "2001:4860:4860::8888",
+            "64:ff9b::808:808",
+            "2002:808:808::",
+        ] {
+            assert!(!ip_denied(&DEFAULT_DENIED_IPS, ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn an_ipv4_mapped_range_denies_ipv4_addresses() {
+        let denied = ["::ffff:10.0.0.0/104".parse().unwrap()];
+        assert!(ip_denied(&denied, "10.1.2.3".parse().unwrap()));
+        assert!(ip_denied(&denied, "::ffff:10.1.2.3".parse().unwrap()));
+        assert!(!ip_denied(&denied, "11.1.2.3".parse().unwrap()));
     }
 
     fn string(value: &str) -> ServerConfigurationValue {
