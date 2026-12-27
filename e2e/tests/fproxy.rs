@@ -186,3 +186,50 @@ async fn test_forward_proxy_http_forwarding() {
         status, response
     );
 }
+
+// The origin gets the host that the ACLs checked, and not the credentials for the proxy.
+#[tokio::test]
+async fn test_forward_proxy_host_and_credentials() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let config = format!(
+        r#"
+*:80 {{
+    basic_auth {{
+        users {{
+            test "{}"
+        }}
+    }}
+    forward_proxy {{
+        allow_domains "backend"
+        allow_ports 3000
+        deny_ips "255.255.255.255"
+    }}
+}}
+"#,
+        password_auth::generate_hash("test")
+    );
+
+    let ctx = ForwardProxyTestContext::new("http-creds", config.as_bytes()).await;
+
+    for (header, received) in [("host", "backend:3000"), ("authorization", "")] {
+        // The credentials are `test:test`.
+        let request = format!(
+            "GET http://backend:3000/echo-header?name={header} HTTP/1.1\r\n\
+             Host: denied.example\r\n\
+             Authorization: Basic dGVzdDp0ZXN0\r\n\
+             Connection: close\r\n\r\n"
+        );
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", ctx.ferron_port))
+            .await
+            .unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let response = String::from_utf8(response).unwrap();
+
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let body = response.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(body, received, "{header}: {response}");
+    }
+}

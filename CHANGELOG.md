@@ -121,6 +121,7 @@
 
 - **More addresses are denied by default**: without `deny_ips`, clients could reach IPv6 link-local (`fe80::/10`) and `fc00::/8` addresses, multicast, broadcast and other addresses that are not public. The built-in list now covers them, as listed in the forward proxy documentation. A deny list also applies to the IPv4 address inside a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address, which could reach a denied IPv4 address, and an IPv4-mapped range such as `::ffff:10.0.0.0/104` now works. If your clients need one of these ranges, set your own `deny_ips`.
 - **The origin gets the `Host` that was checked**: for `GET http://allowed.example/` with `Host: denied.example`, Ferron checked `allowed.example` but sent the client's `Host`, so a client could reach another virtual host on the same address, one that `allow_domains` doesn't list. `Host` is now always taken from the request URI. Headers named in a `Connection` header, as well as `Proxy-Connection` and `Upgrade`, are no longer forwarded.
+- **Proxy credentials no longer reach the origin**: with `basic_auth` on a forward proxy, the client's `Authorization` header, which holds the username and password for the proxy, was sent on to the origin of every plain HTTP request. Ferron now removes it. Consider changing passwords that were used through such a proxy.
 
 #### Forwarded authentication
 

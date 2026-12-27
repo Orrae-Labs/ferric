@@ -90,11 +90,17 @@ When a client sends an HTTP request with an absolute URI, Ferron:
 1. Validates the destination against the ACLs.
 2. Connects to the target host.
 3. Rewrites the request URI to path-only form, and sets the `Host` header to the host and port of that URI. The client's own `Host` header is not used, because the ACLs check the URI.
-4. Removes hop-by-hop headers, including every header that a `Connection` header names, and the `Proxy-Authorization` header.
+4. Removes hop-by-hop headers, including every header that a `Connection` header names. Removes the credentials for the proxy (see [Authentication](#authentication)).
 5. Forwards the request over HTTP/1.1.
 6. Returns the upstream response to the client.
 
 Ferron supports only the `http` scheme. It rejects `https` requests with 400.
+
+### Authentication
+
+`basic_auth` protects the proxy like any other host. It reads the credentials from the `Authorization` header, so Ferron removes that header before it forwards an HTTP request that `basic_auth` accepted. Such a request can't carry other `Authorization` credentials for the origin; use a CONNECT tunnel when the origin needs its own. Ferron always removes `Proxy-Authorization`.
+
+With `auth_to`, Ferron can't tell which header held the credentials and forwards `Authorization`. Have the authentication backend use `Proxy-Authorization` instead.
 
 ## Examples
 

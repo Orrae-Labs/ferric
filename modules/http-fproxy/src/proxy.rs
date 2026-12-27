@@ -549,7 +549,6 @@ fn rewrite_for_backend(
         header::TE,
         header::TRAILER,
         header::UPGRADE,
-        header::PROXY_AUTHORIZATION,
         header::PROXY_AUTHENTICATE,
     ] {
         parts.headers.remove(name);
@@ -560,6 +559,16 @@ fn rewrite_for_backend(
         .insert(header::CONNECTION, HeaderValue::from_static("close"));
     parts.headers.insert(header::HOST, host);
     Ok(())
+}
+
+/// Removes the credentials that the client sent for this proxy.
+///
+/// `basic_auth` reads them from `Authorization`, which is otherwise meant for the origin.
+fn strip_proxy_credentials(headers: &mut http::HeaderMap, auth_user: Option<&str>) {
+    headers.remove(header::PROXY_AUTHORIZATION);
+    if auth_user.is_some() {
+        headers.remove(header::AUTHORIZATION);
+    }
 }
 
 /// Handle an HTTP forwarding request (absolute URI in HTTP/1.x).
@@ -622,6 +631,8 @@ async fn handle_http_forward(
         );
         return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     }
+
+    strip_proxy_credentials(&mut parts.headers, ctx.auth_user.as_deref());
 
     let proxy_request = Request::from_parts(parts, body);
 
@@ -1059,15 +1070,13 @@ mod tests {
 
     #[test]
     fn backend_request_drops_hop_by_hop_headers() {
-        // Requirement: RFC 7230 section 6.1 hop-by-hop headers and the proxy credentials are not
-        // forwarded, and the backend connection is closed after one request.
+        // Requirement: RFC 7230 section 6.1 hop-by-hop headers are not forwarded, and the backend connection is closed after one request.
         let mut parts = absolute_form_parts(&[
             ("connection", "keep-alive"),
             ("keep-alive", "timeout=5"),
             ("transfer-encoding", "chunked"),
             ("te", "trailers"),
             ("trailer", "x-checksum"),
-            ("proxy-authorization", "Basic dXNlcjpwYXNz"),
             ("proxy-authenticate", "Basic"),
             ("proxy-connection", "keep-alive"),
             ("upgrade", "websocket"),
@@ -1107,5 +1116,24 @@ mod tests {
             let hosts: Vec<_> = parts.headers.get_all(header::HOST).iter().collect();
             assert_eq!(hosts, [host], "{uri}");
         }
+    }
+
+    // Requirement: the origin never gets the credentials for the proxy, but gets its own.
+    #[test]
+    fn credentials_for_the_proxy_do_not_reach_the_origin() {
+        let forwarded = |auth_user: Option<&str>| {
+            let mut headers = absolute_form_parts(&[
+                ("authorization", "Basic dXNlcjpwYXNz"),
+                ("proxy-authorization", "Basic dXNlcjpwYXNz"),
+            ])
+            .headers;
+            strip_proxy_credentials(&mut headers, auth_user);
+            headers
+                .keys()
+                .map(|name| name.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(forwarded(Some("user")), Vec::<String>::new());
+        assert_eq!(forwarded(None), ["authorization"]);
     }
 }
