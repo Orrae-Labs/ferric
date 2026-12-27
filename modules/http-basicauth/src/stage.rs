@@ -231,7 +231,9 @@ impl Stage<HttpContext> for BasicAuthStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        let Some(config) = parse_basicauth_config(&ctx.configuration, ctx) else {
+        // `config` borrows from this handle, so that `ctx` stays free to be changed.
+        let configuration = ctx.configuration.clone();
+        let Some(config) = parse_basicauth_config(&configuration, ctx) else {
             return Ok(StageOutcome::Continue);
         };
 
@@ -247,13 +249,13 @@ impl Stage<HttpContext> for BasicAuthStage {
             .and_then(|v| v.to_str().ok());
 
         let Some(auth_header) = auth_header else {
-            ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
+            ctx.res = Some(Self::make_auth_challenge_response(ctx, config.realm));
             record_auth_result(ctx, AuthResult::Skip);
             return Ok(StageOutcome::Stop);
         };
 
         let Some((username, password)) = Self::parse_basic_auth_header(auth_header) else {
-            ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
+            ctx.res = Some(Self::make_auth_challenge_response(ctx, config.realm));
             record_auth_result(ctx, AuthResult::Failure);
             return Ok(StageOutcome::Stop);
         };
@@ -279,7 +281,7 @@ impl Stage<HttpContext> for BasicAuthStage {
             return Ok(StageOutcome::Stop);
         }
 
-        let Some(stored_hash) = config.users.get(&username) else {
+        let Some(stored_hash) = config.password_hash(&username, ctx) else {
             let _fake_hash_matched = self.verify_password("test", FAKE_HASH).await;
 
             if let Some(ip) = ip {
@@ -300,12 +302,12 @@ impl Stage<HttpContext> for BasicAuthStage {
                 attributes: vec![("user.name", LogAttributeValue::String(username.clone()))],
                 trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
             }));
-            ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
+            ctx.res = Some(Self::make_auth_challenge_response(ctx, config.realm));
             record_auth_result(ctx, AuthResult::Failure);
             return Ok(StageOutcome::Stop);
         };
 
-        if self.verify_password(&password, stored_hash).await {
+        if self.verify_password(&password, &stored_hash).await {
             ctx.events.emit(Event::Log(LogEvent {
                 level: LogLevel::Debug,
                 message: format!("basicauth: user '{username}' authenticated successfully"),
@@ -320,7 +322,7 @@ impl Stage<HttpContext> for BasicAuthStage {
                 .insert("user.name", TraceAttributeValue::String(username));
             Ok(StageOutcome::Continue)
         } else {
-            Self::reject_wrong_password(ctx, engine.as_deref(), ip, &username, &config.realm);
+            Self::reject_wrong_password(ctx, engine.as_deref(), ip, &username, config.realm);
             Ok(StageOutcome::Stop)
         }
     }

@@ -3,8 +3,6 @@
 //! Parses `basic_auth { ... }` directive entries from the layered configuration
 //! into typed `BasicAuthConfig` structures. Only hashed passwords are supported.
 
-use std::collections::HashMap;
-
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry, Variables};
 
@@ -16,86 +14,98 @@ use crate::brute_force::BruteForceLimits;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct BasicAuthConfig {
-    pub realm: String,
-    /// Map of username -> hashed password (Argon2, PBKDF2, scrypt or bcrypt).
-    pub users: HashMap<String, String>,
+pub(crate) struct BasicAuthConfig<'a> {
+    pub realm: &'a str,
+    /// Later blocks override a user of the same name.
+    blocks: Vec<&'a ServerConfigurationBlock>,
     /// `None` if brute-force protection is disabled.
     pub brute_force: Option<BruteForceLimits>,
 }
 
-impl BasicAuthConfig {
-    const DEFAULT_REALM: &str = "Restricted Access";
+impl BasicAuthConfig<'_> {
+    const DEFAULT_REALM: &'static str = "Restricted Access";
+
+    /// The hashed password (Argon2, PBKDF2, scrypt or bcrypt) of `username`, with
+    /// variables resolved.
+    pub(crate) fn password_hash(&self, username: &str, vars: &impl Variables) -> Option<String> {
+        self.users_blocks()
+            .rev()
+            .filter_map(|users_block| users_block.directives.get(username))
+            .flat_map(|entries| entries.iter().rev())
+            .find_map(|entry| resolve_password_hash(entry, vars))
+    }
+
+    fn has_users(&self, vars: &impl Variables) -> bool {
+        self.users_blocks()
+            .flat_map(|users_block| users_block.directives.values())
+            .flatten()
+            .any(|entry| resolve_password_hash(entry, vars).is_some())
+    }
+
+    fn users_blocks(&self) -> impl DoubleEndedIterator<Item = &ServerConfigurationBlock> {
+        self.blocks
+            .iter()
+            .filter_map(|block| block.directives.get("users"))
+            .flatten()
+            .filter_map(|users_entry| users_entry.children.as_ref())
+    }
+}
+
+/// Resolves a user entry such as `alice "$argon2id$..."`. `None` if its argument is not
+/// a string.
+fn resolve_password_hash(
+    user_entry: &ServerConfigurationDirectiveEntry,
+    vars: &impl Variables,
+) -> Option<String> {
+    user_entry.args.first()?.as_string_with_interpolations(vars)
 }
 
 /// Merges all `basic_auth` blocks of the layered configuration.
 ///
 /// Returns `None` if no block configures a user.
 // FIXME: `get_entries` yields the highest-priority layer first and each later
-// block overwrites the `realm`, the brute-force settings and a user of the same
+// block overrides the `realm`, the brute-force settings and a user of the same
 // name, so a global `basic_auth` block overrides that of a host or location.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn parse_basicauth_config(
-    config: &LayeredConfiguration,
+pub(crate) fn parse_basicauth_config<'a>(
+    config: &'a LayeredConfiguration,
     vars: &impl Variables,
-) -> Option<BasicAuthConfig> {
-    let entries = config.get_entries("basic_auth", false);
-    if entries.is_empty() {
-        return None;
-    }
+) -> Option<BasicAuthConfig<'a>> {
+    let blocks: Vec<&ServerConfigurationBlock> = config
+        .get_entries("basic_auth", false)
+        .into_iter()
+        .filter_map(|entry| entry.children.as_ref())
+        .collect();
 
-    let mut merged_config = BasicAuthConfig {
-        realm: BasicAuthConfig::DEFAULT_REALM.to_string(),
-        users: HashMap::new(),
-        brute_force: parse_brute_force_limits(&entries),
+    // FIXME: the validator accepts an interpolated `realm`, but `as_str` skips it,
+    // so the default realm is sent instead.
+    let realm = blocks
+        .iter()
+        .rev()
+        .find_map(|block| block.get_value("realm")?.as_str())
+        .unwrap_or(BasicAuthConfig::DEFAULT_REALM);
+    let brute_force = parse_brute_force_limits(&blocks);
+
+    let merged_config = BasicAuthConfig {
+        realm,
+        blocks,
+        brute_force,
     };
-
-    for entry in entries {
-        if let Some(children) = &entry.children {
-            parse_basicauth_block(children, &mut merged_config, vars);
-        }
-    }
-
-    if merged_config.users.is_empty() {
-        None
-    } else {
-        Some(merged_config)
-    }
-}
-
-fn parse_basicauth_block(
-    block: &ServerConfigurationBlock,
-    config: &mut BasicAuthConfig,
-    vars: &impl Variables,
-) {
-    if let Some(realm_val) = block.get_value("realm")
-        && let Some(realm_str) = realm_val.as_str()
-    {
-        config.realm = realm_str.to_string();
-    }
-
-    if let Some(users_entries) = block.directives.get("users") {
-        for users_entry in users_entries {
-            if let Some(ref users_block) = users_entry.children {
-                parse_users_block(users_block, &mut config.users, vars);
-            }
-        }
-    }
+    merged_config.has_users(vars).then_some(merged_config)
 }
 
 /// The last `brute_force_protection` directive decides whether protection is on. The
 /// limits accumulate over all of them, those that disable protection included.
 fn parse_brute_force_limits(
-    basic_auth_entries: &[&ServerConfigurationDirectiveEntry],
+    basic_auth_blocks: &[&ServerConfigurationBlock],
 ) -> Option<BruteForceLimits> {
     let mut is_enabled = true;
     let mut limits = BruteForceLimits::default();
-    for protection_entry in basic_auth_entries
+    for protection_entry in basic_auth_blocks
         .iter()
-        .filter_map(|entry| entry.children.as_ref())
         .filter_map(|block| block.directives.get("brute_force_protection"))
         .flatten()
     {
@@ -105,24 +115,6 @@ fn parse_brute_force_limits(
         }
     }
     is_enabled.then_some(limits)
-}
-
-fn parse_users_block(
-    block: &ServerConfigurationBlock,
-    users: &mut HashMap<String, String>,
-    vars: &impl Variables,
-) {
-    // Each directive inside `users { ... }` is a username with the hash as its argument.
-    // e.g.: `alice "$argon2id$..."`
-    for (username, entries) in block.directives.iter() {
-        for entry in entries {
-            if let Some(hash_val) = entry.args.first()
-                && let Some(hash_str) = hash_val.as_string_with_interpolations(vars)
-            {
-                users.insert(username.clone(), hash_str);
-            }
-        }
-    }
 }
 
 fn parse_brute_force_block(block: &ServerConfigurationBlock, limits: &mut BruteForceLimits) {
@@ -155,8 +147,11 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, limits: &mut BruteF
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::ServerConfigurationValue;
+    use ferron_core::config::{
+        ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
+    };
     use rustc_hash::FxHashMap;
+    use std::collections::HashMap;
     use std::sync::Arc;
 
     fn block(
@@ -204,14 +199,11 @@ mod tests {
     fn brute_force_limits(
         protection_entries: Vec<ServerConfigurationDirectiveEntry>,
     ) -> Option<BruteForceLimits> {
-        let basic_auth = entry(
-            vec![],
-            Some(block(
-                protection_entries
-                    .into_iter()
-                    .map(|entry| ("brute_force_protection", entry))
-                    .collect(),
-            )),
+        let basic_auth = block(
+            protection_entries
+                .into_iter()
+                .map(|entry| ("brute_force_protection", entry))
+                .collect(),
         );
         parse_brute_force_limits(&[&basic_auth])
     }
@@ -242,5 +234,108 @@ mod tests {
     #[test]
     fn brute_force_protection_false_disables_it() {
         assert_eq!(brute_force_limits(vec![protection(Some(false), 3)]), None);
+    }
+
+    fn string(value: &str) -> ServerConfigurationDirectiveEntry {
+        entry(
+            vec![ServerConfigurationValue::String(value.to_string(), None)],
+            None,
+        )
+    }
+
+    /// One layer whose `basic_auth` blocks hold the given directives.
+    fn layered(
+        basic_auth_blocks: Vec<Vec<(&str, ServerConfigurationDirectiveEntry)>>,
+    ) -> LayeredConfiguration {
+        let mut config = LayeredConfiguration::new();
+        config.add_layer(Arc::new(block(
+            basic_auth_blocks
+                .into_iter()
+                .map(|directives| ("basic_auth", entry(vec![], Some(block(directives)))))
+                .collect(),
+        )));
+        config
+    }
+
+    fn users(
+        users: Vec<(&str, ServerConfigurationDirectiveEntry)>,
+    ) -> (&'static str, ServerConfigurationDirectiveEntry) {
+        ("users", entry(vec![], Some(block(users))))
+    }
+
+    // Requirement: Ferron merges the users from all `basic_auth` blocks.
+    #[test]
+    fn users_of_all_blocks_are_merged() {
+        let config = layered(vec![
+            vec![users(vec![("alice", string("hash-a"))])],
+            vec![
+                users(vec![("bob", string("hash-b"))]),
+                users(vec![("carol", string("hash-c"))]),
+            ],
+        ]);
+        let vars = HashMap::new();
+        let config = parse_basicauth_config(&config, &vars).unwrap();
+
+        let hash = |username| config.password_hash(username, &vars);
+        assert_eq!(hash("alice").as_deref(), Some("hash-a"));
+        assert_eq!(hash("bob").as_deref(), Some("hash-b"));
+        assert_eq!(hash("carol").as_deref(), Some("hash-c"));
+        assert_eq!(hash("dave"), None);
+    }
+
+    #[test]
+    fn last_entry_of_a_user_in_a_layer_wins() {
+        let config = layered(vec![
+            vec![users(vec![("alice", string("first"))])],
+            vec![users(vec![
+                ("alice", string("second")),
+                ("alice", string("third")),
+            ])],
+        ]);
+        let vars = HashMap::new();
+        let config = parse_basicauth_config(&config, &vars).unwrap();
+
+        assert_eq!(
+            config.password_hash("alice", &vars).as_deref(),
+            Some("third")
+        );
+    }
+
+    #[test]
+    fn password_hash_variables_are_resolved() {
+        let hash = ServerConfigurationValue::InterpolatedString(
+            vec![ServerConfigurationInterpolatedStringPart::Variable(
+                "alice_hash".to_string(),
+            )],
+            None,
+        );
+        let config = layered(vec![vec![users(vec![("alice", entry(vec![hash], None))])]]);
+        let vars = HashMap::from([("alice_hash".to_string(), "resolved".to_string())]);
+        let config = parse_basicauth_config(&config, &vars).unwrap();
+
+        assert_eq!(
+            config.password_hash("alice", &vars).as_deref(),
+            Some("resolved")
+        );
+    }
+
+    #[test]
+    fn realm_defaults_when_it_is_not_configured() {
+        let alice = || users(vec![("alice", string("hash"))]);
+        let vars = HashMap::new();
+
+        let config = layered(vec![vec![alice()]]);
+        let config = parse_basicauth_config(&config, &vars).unwrap();
+        assert_eq!(config.realm, "Restricted Access");
+
+        let config = layered(vec![vec![alice(), ("realm", string("Staff"))]]);
+        let config = parse_basicauth_config(&config, &vars).unwrap();
+        assert_eq!(config.realm, "Staff");
+    }
+
+    #[test]
+    fn no_users_is_no_configuration() {
+        let config = layered(vec![vec![("realm", string("Staff"))]]);
+        assert!(parse_basicauth_config(&config, &HashMap::new()).is_none());
     }
 }
