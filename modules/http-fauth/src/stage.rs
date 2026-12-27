@@ -38,12 +38,17 @@ const CLIENT_ADDRESS_HEADERS: &[&str] = &[
     "fastly-client-ip",
 ];
 
-/// Headers that describe the original request. Ferron sets them itself.
+/// Headers that describe the original request. Ferron sets the first four itself. Some auth
+/// backends prefer the others, which `request_header` can set.
 const ORIGINAL_REQUEST_HEADERS: &[&str] = &[
     "x-forwarded-host",
     "x-forwarded-proto",
     "x-forwarded-uri",
     "x-forwarded-method",
+    "x-original-url",
+    "x-original-uri",
+    "x-original-method",
+    "x-rewrite-url",
 ];
 
 impl ForwardedAuthenticationStage {
@@ -713,6 +718,10 @@ mod tests {
             ("x-real-ip", "10.0.0.1"),
             ("forwarded", "for=10.0.0.1"),
             ("true-client-ip", "10.0.0.1"),
+            ("x-original-url", "https://shop.example.com/public"),
+            ("x-original-uri", "/public"),
+            ("x-original-method", "GET"),
+            ("x-rewrite-url", "/public"),
             ("x-other", "kept"),
         ]);
         let headers = auth_request_headers(&ctx, &auth_config(&[]));
@@ -722,6 +731,10 @@ mod tests {
             "x-real-ip",
             "forwarded",
             "true-client-ip",
+            "x-original-url",
+            "x-original-uri",
+            "x-original-method",
+            "x-rewrite-url",
         ] {
             assert_eq!(values(&headers, name), Vec::<String>::new(), "{name}");
         }
@@ -742,6 +755,7 @@ mod tests {
         for (name, value) in [
             ("x-forwarded-host", "b.example.com"),
             ("x-real-ip", "192.0.2.7"),
+            ("x-original-uri", "/page"),
         ] {
             config
                 .headers_to_replace
@@ -750,6 +764,7 @@ mod tests {
         let headers = auth_request_headers(&ctx, &config);
         assert_eq!(values(&headers, "x-forwarded-host"), ["b.example.com"]);
         assert_eq!(values(&headers, "x-real-ip"), ["192.0.2.7"]);
+        assert_eq!(values(&headers, "x-original-uri"), ["/page"]);
     }
 
     #[test]

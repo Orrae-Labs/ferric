@@ -142,12 +142,13 @@ The auth backend can trust the forwarding headers, because Ferron removes the cl
 
 - `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Uri` and `X-Forwarded-Method`. Ferron sets them from the request it received. `X-Forwarded-Uri` is the path and query string before a `location` strips its prefix and before rewrites. `X-Forwarded-Host` is the value of the `Host` header, or the HTTP/2 and HTTP/3 authority.
 - `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`, unless the request comes from a trusted proxy of `client_ip_from_header`. Ferron sets the first three when it knows the client address.
+- `X-Original-URL`, `X-Original-URI`, `X-Original-Method` and `X-Rewrite-URL`. Ferron doesn't set these. If your auth backend needs one, set it with `request_header`, for example `request_header X-Original-URI "{{request.uri}}"`.
 
 If a proxy in front of Ferron changes the host, set the original one with `request_header X-Forwarded-Host "..."`.
 
 ### Transform request headers
 
-`request_header` changes the request that Ferron sends to the auth backend. It can override `X-Forwarded-Host`. Ferron sets the other forwarding headers afterwards, so `request_header` can't change those, except the client address headers on a listener without client addresses, such as a Unix socket.
+`request_header` changes the request that Ferron sends to the auth backend. It can set `X-Forwarded-Host` and the `X-Original-*` and `X-Rewrite-URL` headers. Ferron sets the other forwarding headers afterwards, so `request_header` can't change those, except the client address headers on a listener without client addresses, such as a Unix socket.
 
 ```ferron
 example.com {
