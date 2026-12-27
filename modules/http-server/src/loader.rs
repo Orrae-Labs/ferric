@@ -1,5 +1,3 @@
-//! Module loader implementation
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -16,14 +14,10 @@ use crate::server::UnixHttpModule;
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::validator::HttpConfigurationValidator;
 
-/// Default HTTP port when not explicitly configured.
 const DEFAULT_HTTP_PORT: u16 = 80;
-/// Default HTTPS port when not explicitly configured.
 const DEFAULT_HTTPS_PORT: u16 = 443;
 
-/// Resolve a default port directive (`default_http_port` or
-/// `default_https_port`) from global configuration. Returns `None` if the
-/// directive is `false` or not a valid port.
+/// Returns `None` if the directive is `false` or not a valid port.
 fn resolve_default_port(
     config: &ferron_core::config::ServerConfiguration,
     directive: &str,
@@ -36,7 +30,6 @@ fn resolve_default_port(
         .and_then(|entries| entries.first())
         .and_then(|entry| entry.args.first())
         .map_or(Some(default), |v| {
-            // `false` means disabled, `true` would be odd but use default
             v.as_boolean().map_or_else(
                 || v.as_number().and_then(|n| u16::try_from(n).ok()),
                 |enabled| enabled.then_some(default),
@@ -44,22 +37,17 @@ fn resolve_default_port(
         })
 }
 
-/// Resolve the default HTTP port from global configuration.
-/// Returns `None` if `default_http_port false` is set.
 fn resolve_default_http_port(config: &ferron_core::config::ServerConfiguration) -> Option<u16> {
     resolve_default_port(config, "default_http_port", DEFAULT_HTTP_PORT)
 }
 
-/// Resolve the default HTTPS port from global configuration.
-/// Returns `None` if `default_https_port false` is set.
 fn resolve_default_https_port(config: &ferron_core::config::ServerConfiguration) -> Option<u16> {
     resolve_default_port(config, "default_https_port", DEFAULT_HTTPS_PORT)
 }
 
-/// Splits a port block without an explicit port into an HTTP listener with
-/// all hosts and an HTTPS listener with the hosts that get TLS (an explicit
-/// `tls` directive or an automatic provider). Localhost-like hostnames get no
-/// automatic provider, so they stay off the HTTPS listener.
+/// Splits a port block without an explicit port into an HTTP and an HTTPS
+/// listener. A host joins the HTTPS listener when it has a `tls` directive or
+/// an automatic provider.
 fn expand_default_ports(
     registry: &ferron_core::registry::Registry,
     port_config: &ServerConfigurationPort,
@@ -84,7 +72,6 @@ fn expand_default_ports(
         }
     }
 
-    // HTTP listener gets all hosts (including localhost), only if default HTTP port is enabled
     if let Some(http_port) = default_port
         && !plain_hosts.is_empty()
     {
@@ -94,7 +81,6 @@ fn expand_default_ports(
         expanded.push(http_config);
     }
 
-    // HTTPS listener only gets non-localhost hosts, only if default HTTPS port is enabled
     if let Some(https_port) = default_https
         && !tls_hosts.is_empty()
     {
@@ -104,7 +90,6 @@ fn expand_default_ports(
         expanded.push(https_config);
     }
 
-    // Warn if neither default is enabled and no explicit port was set
     if default_port.is_none() && default_https.is_none() {
         ferron_core::log_warn!(
             "Host block without explicit port will be skipped because both default_http_port and default_https_port are disabled"
@@ -165,10 +150,10 @@ impl ModuleLoader for BasicHttpModuleLoader {
         let mut pending_blocks = VecDeque::new();
         if let Some(ports) = config.ports.get("http") {
             for port in ports {
-                // Skip host blocks that won't create any listeners
                 let effective_port = port.port.or(default_port);
                 let Some(effective_port) = effective_port else {
-                    // Both defaults disabled and no explicit port, skip
+                    // FIXME: with `default_http_port false` and the default HTTPS port
+                    // enabled, these hosts can get an HTTPS listener but are not validated.
                     continue;
                 };
 
@@ -276,7 +261,6 @@ impl ModuleLoader for BasicHttpModuleLoader {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut new_cache = HashMap::new();
         if let Some(port_configs) = config.ports.get("http") {
-            // Handle global Unix socket listeners (Unix only)
             #[cfg(unix)]
             {
                 let has_unix = config
@@ -295,15 +279,11 @@ impl ModuleLoader for BasicHttpModuleLoader {
             let default_port = resolve_default_http_port(&config);
             let default_https = resolve_default_https_port(&config);
 
-            // Expand port configs: when no port is specified, create both HTTP and HTTPS
-            // entries. Localhost-like hostnames are excluded from the HTTPS listener.
             let mut expanded: Vec<ServerConfigurationPort> = Vec::new();
             for port_config in port_configs {
                 if port_config.port.is_some() {
-                    // Explicit port, use as-is (no automatic TLS expansion)
                     expanded.push(port_config.clone());
                 } else {
-                    // No explicit port, expand based on default port settings
                     expand_default_ports(
                         &registry,
                         port_config,
@@ -323,11 +303,10 @@ impl ModuleLoader for BasicHttpModuleLoader {
                 let https_port = if is_explicit_port {
                     Some(port) // Same port, redirect stage will skip
                 } else {
-                    default_https // May be None if default_https_port false
+                    default_https
                 };
 
                 if let Some(cached) = self.cache.get(&port) {
-                    // Configuration reload: update the cached module with new configuration
                     cached.reload(
                         &registry,
                         &port_config,
@@ -353,7 +332,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
         self.cache = new_cache;
         #[cfg(unix)]
         {
-            self.unix_cache = None; // Handled in a separate `#[cfg(unix)]` branch
+            self.unix_cache = None;
         }
 
         Ok(())
@@ -371,7 +350,6 @@ impl BasicHttpModuleLoader {
         config: &ferron_core::config::ServerConfiguration,
         port_configs: &[ServerConfigurationPort],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Merge all hosts from all http ports for Unix resolver
         let all_hosts: Vec<_> = port_configs
             .iter()
             .flat_map(|pc| pc.hosts.iter().cloned())

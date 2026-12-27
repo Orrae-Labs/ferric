@@ -6,22 +6,17 @@ use ferron_core::config::{
 };
 use ferron_tls::TlsContext;
 
-/// Result of automatic TLS provider selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum TlsAutoSelection {
-    /// Use the "local" provider.
     Local,
-    /// Use the "acme" provider.
     Acme,
-    /// No automatic selection possible.
     None,
 }
 
-/// Select the appropriate automatic TLS provider for a host.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -55,7 +50,6 @@ pub(crate) fn select_auto_tls_provider(
     }
 }
 
-/// Create a synthetic `tls` directive entry for a specific provider.
 #[must_use]
 #[expect(
     clippy::redundant_pub_crate,

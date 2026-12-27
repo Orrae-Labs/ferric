@@ -23,12 +23,10 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
-        // Global-only directives (default port configuration)
         if is_global {
             validate_default_ports(config, ctx)?;
         }
 
-        // TLS settings
         validate_directive!(config, ctx.used_directives, tls, optional
             args(1) => [ServerConfigurationValue::Boolean(_, _)]
             | args(2) => [
@@ -39,10 +37,8 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
               validate_scoped_block(tls, ctx, "provider", "tls", Some("manual"))?;
         });
 
-        // HTTP settings
         validate_http_block(config, ctx)?;
 
-        // Webroot
         validate_directive!(config, ctx.used_directives, root, args(1) => [
             ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)
         ], {});
@@ -52,31 +48,24 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
             ServerConfigurationValue::Boolean(_, _)
         ], {});
 
-        // Server administrator's email address
         validate_directive!(config, ctx.used_directives, admin_email, args(1) => [
             ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)
         ], {});
 
-        // Index file names
         validate_directive!(config, ctx.used_directives, index, optional args(?), {});
 
-        // Trailing slash redirect for directories
         validate_directive!(config, ctx.used_directives, trailing_slash_redirect, optional args(1) => [
             ServerConfigurationValue::Boolean(_, _)
         ], {});
 
-        // HTTPS redirect toggle
         validate_directive!(config, ctx.used_directives, https_redirect, optional args(1) => [
             ServerConfigurationValue::Boolean(_, _)
         ], {});
 
-        // Client IP from forwarded header
         validate_client_ip_from_header(config, ctx)?;
 
-        // Conditional directives
         validate_subblocks(config, ctx)?;
 
-        // HTTP-only deployment check (per-host only)
         if !is_global {
             add_http_only_best_practice_diagnostics(config, ctx);
             add_location_best_practice_diagnostics(config, ctx);
@@ -86,8 +75,6 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
     }
 }
 
-/// Validates the global `default_http_port` and `default_https_port`
-/// directives.
 fn validate_default_ports(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
@@ -152,7 +139,6 @@ fn validate_default_ports(
     Ok(())
 }
 
-/// Validates the `http` block of a global or host block.
 fn validate_http_block(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
@@ -171,7 +157,6 @@ fn validate_http_block(
             );
         }
 
-        // OPTIONS * allowed methods
         validate_nested!(http, used(sub), options_allowed_methods, args(1) => [
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
@@ -189,7 +174,6 @@ fn validate_http_block(
                     ).with_span(span.clone()));
         }
 
-        // Timeout
         validate_nested!(http, used(sub), timeout, args(1) => [
             ServerConfigurationValue::Number(_, _)
                 | ServerConfigurationValue::Boolean(false, _)
@@ -197,19 +181,15 @@ fn validate_http_block(
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ]);
 
-        // URL sanitization
         if is_global {
             validate_nested!(http, used(sub), url_sanitize, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
             validate_nested!(http, used(sub), url_reject_backslash, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
         }
 
-        // HTTP/1.x settings
         validate_nested!(http, used(sub), h1_enable_early_hints, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
 
-        // 103 Early Hints
         validate_nested!(http, used(sub), early_hints, optional);
 
-        // HTTP/2 settings
         validate_nested!(http, used(sub), h2_initial_window_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
         validate_nested!(http, used(sub), h2_max_frame_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
         validate_nested!(http, used(sub), h2_max_concurrent_streams, args(1) => [ServerConfigurationValue::Number(_, _)]);
@@ -222,13 +202,11 @@ fn validate_http_block(
             );
         }
 
-        // HTTP/3 settings
         validate_nested!(http, used(sub), h3_qpack_max_table_capacity, args(1) => [ServerConfigurationValue::Number(_, _)]);
         validate_nested!(http, used(sub), h3_qpack_blocked_streams, args(1) => [ServerConfigurationValue::Number(_, _)]);
         validate_nested!(http, used(sub), h3_max_field_section_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
         validate_nested!(http, used(sub), h3_enable_connect_protocol, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
 
-        // W3C Trace Context
         validate_nested!(http, used(sub), trace, {
             let mut trace_sub = std::collections::HashSet::new();
             validate_nested!(trace, used(trace_sub), generate, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
@@ -236,7 +214,6 @@ fn validate_http_block(
             check_unused_subdirectives!(trace, trace_sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 
-        // Trace sampling
         validate_nested!(http, used(sub), trace_sampling, {
             if let Some(entries) = http.directives.get("trace_sampling") {
                 for entry in entries {
@@ -266,8 +243,6 @@ fn validate_http_block(
     Ok(())
 }
 
-/// Validates `client_ip_from_header` directives and their `trusted_proxy`
-/// ranges.
 fn validate_client_ip_from_header(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
@@ -519,13 +494,11 @@ fn add_location_best_practice_diagnostics(
     http: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
 ) {
-    // Detect "location" block duplicates
     let mut unique_pathnames = std::collections::HashSet::new();
 
     for entry in http.directives.get("location").unwrap_or(&vec![]) {
         if let Some(pathname) = entry.args.first().and_then(|value| value.as_str()) {
             if unique_pathnames.contains(pathname) {
-                // Duplicate pathname!
                 ctx.add_best_practice_violation(
                     format!("`location` block with duplicate pathname: {pathname}"),
                     entry_span(entry),
@@ -559,7 +532,8 @@ fn add_http_only_best_practice_diagnostics(
     }
 }
 
-/// Extract hostname from a scope string like "http port 80 host example.com".
+// FIXME: for a scope like `http port 80 host example.com`, `nth(1)` is the
+// port number, so this returns `None` and the HTTP-only diagnostic never fires.
 fn extract_hostname_from_scope(scope: &str) -> Option<String> {
     let rest = scope.strip_prefix("http ")?;
     let after_port = rest.split_whitespace().nth(1)?;
@@ -567,7 +541,6 @@ fn extract_hostname_from_scope(scope: &str) -> Option<String> {
     Some(hostname.split_whitespace().next()?.to_string())
 }
 
-/// Check if a hostname refers to a loopback or otherwise local address.
 fn is_localhost_hostname(hostname: &str) -> bool {
     let lower = hostname.to_ascii_lowercase();
     lower == "localhost"
