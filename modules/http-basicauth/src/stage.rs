@@ -17,7 +17,7 @@ use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
 use http::{HeaderMap, HeaderValue, Method};
 use rustc_hash::FxBuildHasher;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::brute_force::{BruteForceEngine, BruteForceLimits};
 use crate::config::parse_basicauth_config;
@@ -37,7 +37,47 @@ pub(crate) const FAKE_HASH: &str = "$pbkdf2-sha256$600000$\
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) type VerificationLimiter = tokio::sync::RwLock<Option<Arc<Semaphore>>>;
+pub(crate) type VerificationLimiter = tokio::sync::RwLock<Option<Arc<VerificationSlots>>>;
+
+/// How many requests can wait for a password verification. Without a limit, a flood of logins
+/// keeps every request in memory and makes all users wait until it is worked off.
+const MAX_WAITING_VERIFICATIONS: usize = 1024;
+
+/// When a client may try again after too many requests wait.
+const OVERLOAD_RETRY_AFTER_SECS: u64 = 5;
+
+/// The password verifications that can run, and those that can wait for that.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct VerificationSlots {
+    pub(crate) running: Arc<Semaphore>,
+    waiting: Semaphore,
+}
+
+impl VerificationSlots {
+    pub(crate) fn new(concurrency: usize) -> Self {
+        Self::with_waiting(concurrency, MAX_WAITING_VERIFICATIONS)
+    }
+
+    fn with_waiting(concurrency: usize, waiting: usize) -> Self {
+        Self {
+            running: Arc::new(Semaphore::new(concurrency)),
+            waiting: Semaphore::new(waiting),
+        }
+    }
+
+    /// Waits for a slot. Returns `None` at once when too many requests already wait.
+    async fn acquire(&self) -> Option<OwnedSemaphorePermit> {
+        // Freed slots go to waiting requests first, so this does not overtake them.
+        if let Ok(permit) = Arc::clone(&self.running).try_acquire_owned() {
+            return Some(permit);
+        }
+        let _place = self.waiting.try_acquire().ok()?;
+        Arc::clone(&self.running).acquire_owned().await.ok()
+    }
+}
 
 /// Pipeline stage that enforces HTTP Basic Authentication.
 #[expect(
@@ -104,10 +144,13 @@ impl BasicAuthStage {
     ) -> Verification {
         let plain = plain.to_string();
         let hash = hash.to_string();
-        let sem = self.verification_limiter.read().await.clone();
+        let slots = self.verification_limiter.read().await.clone();
         // Held until verification ends, to bound concurrent hash computations.
-        let permit = if let Some(sem) = sem {
-            sem.acquire_owned().await.ok()
+        let permit = if let Some(slots) = slots {
+            let Some(permit) = slots.acquire().await else {
+                return Verification::Overloaded;
+            };
+            Some(permit)
         } else {
             None
         };
@@ -171,6 +214,25 @@ impl BasicAuthStage {
         }
 
         HttpResponse::BuiltinError(429, Some(header_map))
+    }
+
+    /// Answers a request whose password was not checked with a 503. Not logged as a warning,
+    /// because a flood of logins would then also flood the log.
+    fn reject_overload(ctx: &mut HttpContext) {
+        ctx.events.emit(Event::Log(LogEvent {
+            level: LogLevel::Debug,
+            message: "basicauth: too many requests wait for a password check".to_string(),
+            summary: "Basic auth overloaded".into(),
+            target: "ferron-http-basicauth",
+            attributes: Vec::new(),
+            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        }));
+        let headers = HeaderMap::from_iter([(
+            http::header::RETRY_AFTER,
+            HeaderValue::from(OVERLOAD_RETRY_AFTER_SECS),
+        )]);
+        ctx.res = Some(HttpResponse::BuiltinError(503, Some(headers)));
+        record_auth_result(ctx, AuthResult::Overloaded);
     }
 
     /// Logs a request of a locked out client and answers it with a 429.
@@ -310,6 +372,10 @@ impl Stage<HttpContext> for BasicAuthStage {
                     Self::reject_locked_client(ctx, engine.as_deref(), ip);
                     return Ok(StageOutcome::Stop);
                 }
+                Verification::Overloaded => {
+                    Self::reject_overload(ctx);
+                    return Ok(StageOutcome::Stop);
+                }
                 Verification::Match | Verification::Mismatch => {}
             }
 
@@ -363,6 +429,10 @@ impl Stage<HttpContext> for BasicAuthStage {
                 Self::reject_locked_client(ctx, engine.as_deref(), ip);
                 Ok(StageOutcome::Stop)
             }
+            Verification::Overloaded => {
+                Self::reject_overload(ctx);
+                Ok(StageOutcome::Stop)
+            }
         }
     }
 }
@@ -373,6 +443,8 @@ enum Verification {
     Mismatch,
     /// The client is locked out, so the password says nothing.
     LockedOut,
+    /// Too many requests wait, so the password was not checked.
+    Overloaded,
 }
 
 /// Outcome of a basic authentication check, as recorded in traces and access logs.
@@ -382,6 +454,8 @@ enum AuthResult {
     Skip,
     /// Credentials were malformed or wrong, or the client is locked out.
     Failure,
+    /// Too many requests waited, so the credentials were not checked.
+    Overloaded,
     /// Credentials matched a configured user.
     Success,
 }
@@ -391,6 +465,7 @@ impl AuthResult {
         match self {
             Self::Skip => "skip",
             Self::Failure => "failure",
+            Self::Overloaded => "overloaded",
             Self::Success => "success",
         }
     }
@@ -628,14 +703,17 @@ mod tests {
 
     /// Runs one request per password at the same time and returns the response statuses, with
     /// `None` for an accepted request.
-    fn parallel_statuses(concurrency: usize, passwords: Vec<&'static str>) -> Vec<Option<u16>> {
+    fn parallel_statuses(
+        slots: VerificationSlots,
+        passwords: Vec<&'static str>,
+    ) -> Vec<Option<u16>> {
         let rt = zincio::RuntimeBuilder::new()
             .driver(zincio::DriverKind::Mock)
             .default_blocking_pool(64)
             .build()
             .expect("failed to build runtime");
         rt.block_on(async move {
-            let limiter = VerificationLimiter::new(Some(Arc::new(Semaphore::new(concurrency))));
+            let limiter = VerificationLimiter::new(Some(Arc::new(slots)));
             let stage = Arc::new(BasicAuthStage::new(Arc::new(limiter)));
             // The hash of the password `right`.
             let hash = "$pbkdf2-sha256$1$c2FsdHNhbHQ$VOXPETF6Rd9XkFFDfSCLc5Dvz8sP5fAnraBdWuFL7Vk";
@@ -665,6 +743,40 @@ mod tests {
         })
     }
 
+    // Requirement: only a limited number of requests wait. The others are told to come back, and
+    // that is not a failed login.
+    #[test]
+    fn requests_over_the_queue_limit_get_503() {
+        let statuses = parallel_statuses(VerificationSlots::with_waiting(1, 3), vec!["right"; 20]);
+        let count = |status| statuses.iter().filter(|it| **it == status).count();
+        assert_eq!((count(None), count(Some(503))), (4, 16));
+
+        let rt = zincio::RuntimeBuilder::new()
+            .driver(zincio::DriverKind::Mock)
+            .build()
+            .expect("failed to build runtime");
+        rt.block_on(async {
+            let limiter =
+                VerificationLimiter::new(Some(Arc::new(VerificationSlots::with_waiting(0, 0))));
+            let stage = BasicAuthStage::new(Arc::new(limiter));
+            // An unknown user gets the same answer.
+            for user in ["alice", "mallory"] {
+                let mut ctx = make_test_context_with_auth_header(
+                    Some(&make_basic_auth_header(user, "guess")),
+                    Some(make_basicauth_config(vec![(
+                        "alice",
+                        "$pbkdf2-sha256$1$c2FsdA$aGFzaA",
+                    )])),
+                );
+                stage.run(&mut ctx).await.unwrap();
+                let Some(HttpResponse::BuiltinError(503, Some(headers))) = ctx.res else {
+                    panic!("expected a 503");
+                };
+                assert_eq!(headers[http::header::RETRY_AFTER], "5");
+            }
+        });
+    }
+
     // Requirement: requests that wait for a verification cannot test more passwords than
     // `max_attempts`, and their responses do not tell a right password from a wrong one.
     #[test]
@@ -673,13 +785,19 @@ mod tests {
         passwords[10] = "right";
         let mut expected = vec![Some(401); 5];
         expected.resize(20, Some(429));
-        assert_eq!(parallel_statuses(1, passwords), expected);
+        assert_eq!(
+            parallel_statuses(VerificationSlots::new(1), passwords),
+            expected
+        );
 
-        let statuses = parallel_statuses(64, vec!["wrong"; 60]);
+        let statuses = parallel_statuses(VerificationSlots::new(64), vec!["wrong"; 60]);
         let count = |status| statuses.iter().filter(|it| **it == Some(status)).count();
         assert_eq!((count(401), count(429)), (5, 55));
 
-        assert_eq!(parallel_statuses(64, vec!["right"; 20]), vec![None; 20]);
+        assert_eq!(
+            parallel_statuses(VerificationSlots::new(64), vec!["right"; 20]),
+            vec![None; 20]
+        );
     }
 
     #[test]

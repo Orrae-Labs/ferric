@@ -7,7 +7,7 @@ use ferron_core::config::ServerConfigurationValue;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
 
-use crate::stage::{BasicAuthStage, VerificationLimiter};
+use crate::stage::{BasicAuthStage, VerificationLimiter, VerificationSlots};
 use crate::validator::BasicAuthValidator;
 
 /// Concurrent password verifications without a `basic_auth_concurrency`
@@ -130,10 +130,8 @@ impl ModuleLoader for HttpBasicAuthModuleLoader {
                 )
             };
 
-        *self.verification_limiter.blocking_write() =
-            basic_auth_concurrency.map(|basic_auth_concurrency| {
-                Arc::new(tokio::sync::Semaphore::new(basic_auth_concurrency))
-            });
+        *self.verification_limiter.blocking_write() = basic_auth_concurrency
+            .map(|basic_auth_concurrency| Arc::new(VerificationSlots::new(basic_auth_concurrency)));
 
         Ok(())
     }
@@ -175,7 +173,7 @@ mod tests {
             limiter
                 .blocking_read()
                 .as_ref()
-                .map(|semaphore| semaphore.available_permits())
+                .map(|slots| slots.running.available_permits())
         };
 
         assert_eq!(load(Arc::new(ServerConfiguration::default())), Some(128));
@@ -205,7 +203,7 @@ mod tests {
             limiter
                 .blocking_read()
                 .as_ref()
-                .map(|semaphore| semaphore.available_permits())
+                .map(|slots| slots.running.available_permits())
         };
 
         assert_eq!(load(ServerConfigurationValue::Number(3, None)), Some(3));
