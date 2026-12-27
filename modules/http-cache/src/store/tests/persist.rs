@@ -246,7 +246,7 @@ fn purge_persists_tombstone() {
                 &[PurgeOperation {
                     scope: CacheScope::Public,
                     selectors: vec![PurgeSelector::Url("https://example.com/page".to_string())],
-                    stale: false,
+                    mode: PurgeMode::Delete,
                 }],
                 None,
                 None,

@@ -402,12 +402,12 @@ fn purge_respects_scope_selectors_and_private_key() {
         PurgeOperation {
             scope: CacheScope::Public,
             selectors: vec![PurgeSelector::Url("/listing".to_string())],
-            stale: false,
+            mode: PurgeMode::Delete,
         },
         PurgeOperation {
             scope: CacheScope::Private,
             selectors: vec![PurgeSelector::Tag("account".to_string())],
-            stale: false,
+            mode: PurgeMode::Delete,
         },
     ];
 

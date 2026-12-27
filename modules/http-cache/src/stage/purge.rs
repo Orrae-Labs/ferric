@@ -124,11 +124,9 @@ pub(super) fn purge(
         if scope_operations.is_empty() {
             continue;
         }
-        // Operations carrying the `stale` marker expire entries in place so
-        // they can still serve stale; the rest are deleted immediately.
         let (stale_operations, hard_operations): (Vec<_>, Vec<_>) = scope_operations
             .into_iter()
-            .partition(|operation| operation.stale);
+            .partition(|operation| operation.mode.keeps_entry());
         if !hard_operations.is_empty() {
             let (stats, remaining) = store.purge(&hard_operations, private_key, requesting_host);
             emit_purge_metric(ctx, zone_id, scope, stats.purged, remaining);

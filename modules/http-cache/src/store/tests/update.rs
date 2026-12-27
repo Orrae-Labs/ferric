@@ -248,7 +248,7 @@ fn purge_all_scoped_to_requesting_host() {
     let operations = vec![PurgeOperation {
         scope: CacheScope::Public,
         selectors: vec![PurgeSelector::All],
-        stale: false,
+        mode: PurgeMode::Delete,
     }];
 
     let (stats, len) = store.purge(&operations, None, Some("b.example.com"));
@@ -320,7 +320,7 @@ fn tag_purge_scoped_to_requesting_host() {
     let operations = vec![PurgeOperation {
         scope: CacheScope::Public,
         selectors: vec![PurgeSelector::Tag("v1".to_string())],
-        stale: false,
+        mode: PurgeMode::Delete,
     }];
 
     let (stats, len) = store.purge(&operations, None, Some("a.example.com"));
@@ -375,7 +375,7 @@ fn variants_by_base_cleaned_up_after_purge_removes_all_entries() {
     let operations = vec![PurgeOperation {
         scope: CacheScope::Public,
         selectors: vec![PurgeSelector::All],
-        stale: false,
+        mode: PurgeMode::Delete,
     }];
     store.purge(&operations, None, None);
 
@@ -563,7 +563,7 @@ fn purge_stale_expires_entry_for_stale_serving() {
     let operations = vec![PurgeOperation {
         scope: CacheScope::Public,
         selectors: vec![PurgeSelector::Tag("stale-tag".to_string())],
-        stale: true,
+        mode: PurgeMode::Expire,
     }];
     let (stats, len) = store.purge_stale(&operations, None, None);
     assert_eq!(stats.purged, 1);
@@ -605,7 +605,7 @@ fn purge_stale_without_window_behaves_like_miss() {
     let operations = vec![PurgeOperation {
         scope: CacheScope::Public,
         selectors: vec![PurgeSelector::All],
-        stale: true,
+        mode: PurgeMode::Expire,
     }];
     let (stats, len) = store.purge_stale(&operations, None, None);
     assert_eq!(stats.purged, 1);

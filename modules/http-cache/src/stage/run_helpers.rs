@@ -13,9 +13,9 @@ use ferron_http::{HttpContext, HttpResponse};
 
 use crate::config::{CacheConfig, CacheZoneId};
 use crate::lscache::{
-    LiteSpeedCacheControl, PurgeOperation, PurgeSelector, ScopedTag, collect_lsc_cookies,
-    parse_litespeed_cache_control, parse_litespeed_purge, parse_litespeed_tags,
-    parse_litespeed_vary,
+    LiteSpeedCacheControl, PurgeMode, PurgeOperation, PurgeSelector, ScopedTag,
+    collect_lsc_cookies, parse_litespeed_cache_control, parse_litespeed_purge,
+    parse_litespeed_tags, parse_litespeed_vary,
 };
 use crate::policy::{
     CacheScope, RejectReason, RequestCachePolicy, RequestReason, ResponseCacheDecision, STORABLE,
@@ -292,7 +292,7 @@ fn handle_purge_request(ctx: &mut HttpContext, fwd: Forward<'_>) -> Result<(), P
         .map(|scope| PurgeOperation {
             scope: *scope,
             selectors: vec![PurgeSelector::UrlPath(request.path.clone())],
-            stale: false,
+            mode: PurgeMode::Delete,
         })
         .collect();
     purge(
@@ -944,7 +944,7 @@ fn apply_litespeed_purge(
     requesting_host: Option<&str>,
 ) -> Option<CacheScope> {
     let purge_ops = parse_litespeed_purge(headers);
-    let stale_purge_ops = purge_ops.iter().filter(|op| op.stale).count();
+    let stale_purge_ops = purge_ops.iter().filter(|op| op.mode.keeps_entry()).count();
     if stale_purge_ops > 0 {
         ctx.events.emit(Event::Log(LogEvent {
             level: LogLevel::Debug,

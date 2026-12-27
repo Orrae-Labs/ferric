@@ -136,6 +136,31 @@ pub enum PurgeSelector {
     UrlPath(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
+pub enum PurgeMode {
+    Delete,
+    /// The entry stays stored with no freshness left, so its stale windows
+    /// still apply.
+    Expire,
+}
+
+impl PurgeMode {
+    #[must_use]
+    pub(crate) const fn keeps_entry(self) -> bool {
+        match self {
+            Self::Delete => false,
+            Self::Expire => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -147,7 +172,7 @@ pub enum PurgeSelector {
 pub struct PurgeOperation {
     pub scope: CacheScope,
     pub selectors: Vec<PurgeSelector>,
-    pub stale: bool,
+    pub mode: PurgeMode,
 }
 
 /// The elements of a `LiteSpeed` header line: `separator`-separated, with
@@ -341,13 +366,13 @@ pub fn parse_litespeed_purge(headers: &HeaderMap) -> Vec<PurgeOperation> {
             let mut scope = CacheScope::Public;
             let mut selectors = Vec::new();
             let mut stale_selectors = Vec::new();
-            let mut stale = false;
+            let mut mode = PurgeMode::Delete;
 
             for token in litespeed_text_elements(segment, b',') {
                 match token {
                     "public" => scope = CacheScope::Public,
                     "private" => scope = CacheScope::Private,
-                    "stale" => stale = true,
+                    "stale" => mode = PurgeMode::Expire,
                     "*" => selectors.push(PurgeSelector::All),
                     _ => {
                         let (token, stale_postfix) = token
@@ -375,14 +400,14 @@ pub fn parse_litespeed_purge(headers: &HeaderMap) -> Vec<PurgeOperation> {
                 operations.push(PurgeOperation {
                     scope,
                     selectors,
-                    stale,
+                    mode,
                 });
             }
             if !stale_selectors.is_empty() {
                 operations.push(PurgeOperation {
                     scope,
                     selectors: stale_selectors,
-                    stale: true,
+                    mode: PurgeMode::Expire,
                 });
             }
         }
@@ -681,7 +706,7 @@ mod tests {
         );
         let purge = parse_litespeed_purge(&headers);
         assert_eq!(purge.len(), 1);
-        assert!(purge[0].stale);
+        assert_eq!(purge[0].mode, PurgeMode::Expire);
         assert_eq!(purge[0].scope, CacheScope::Public);
     }
 

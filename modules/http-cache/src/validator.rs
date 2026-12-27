@@ -10,8 +10,7 @@ use http::header::HeaderName;
 
 use crate::config::MIN_PERSIST_INTERVAL;
 
-const GLOBAL_CACHE_DIRECTIVES: &[&str] = &["max_entries", "zone"];
-const HOST_CACHE_DIRECTIVES: &[&str] = &[
+const CACHE_DIRECTIVES: &[&str] = &[
     "max_response_size",
     "litespeed_override_cache_control",
     "emit_litespeed_headers",
@@ -31,6 +30,28 @@ const HOST_CACHE_DIRECTIVES: &[&str] = &[
     "persist_interval",
     "persist_private",
 ];
+
+#[derive(Clone, Copy)]
+enum CacheBlockScope {
+    Global,
+    Host { has_basic_auth: bool },
+}
+
+impl CacheBlockScope {
+    const fn has_basic_auth(self) -> bool {
+        match self {
+            Self::Global => false,
+            Self::Host { has_basic_auth } => has_basic_auth,
+        }
+    }
+
+    const fn defines_zones(self) -> bool {
+        match self {
+            Self::Global => true,
+            Self::Host { has_basic_auth: _ } => false,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct HttpCacheConfigurationValidator;
@@ -62,13 +83,7 @@ impl ConfigurationValidator for HttpCacheConfigurationValidator {
                         .with_span(entry_span(entry)));
                     };
 
-                    validate_cache_block(
-                        children,
-                        ctx,
-                        &[HOST_CACHE_DIRECTIVES, GLOBAL_CACHE_DIRECTIVES].concat(),
-                        false,
-                        true,
-                    )?;
+                    validate_cache_block(children, ctx, CacheBlockScope::Global)?;
                     if !children.directives.contains_key("max_entries") {
                         return Err(ConfigurationValidationError::from(
                             "Invalid `cache` - global cache configuration requires `max_entries`",
@@ -106,9 +121,9 @@ impl ConfigurationValidator for HttpCacheConfigurationValidator {
                     validate_cache_block(
                         children,
                         ctx,
-                        HOST_CACHE_DIRECTIVES,
-                        config.directives.contains_key("basic_auth"),
-                        false,
+                        CacheBlockScope::Host {
+                            has_basic_auth: config.directives.contains_key("basic_auth"),
+                        },
                     )?;
                 } else {
                     if entry.args.len() > 1 {
@@ -136,13 +151,11 @@ impl ConfigurationValidator for HttpCacheConfigurationValidator {
 fn validate_cache_block(
     block: &ServerConfigurationBlock,
     ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    allowed_directives: &[&str],
-    parent_has_basic_auth: bool,
-    is_global: bool,
+    scope: CacheBlockScope,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     let mut sub = std::collections::HashSet::new();
 
-    for allowed in allowed_directives {
+    for allowed in CACHE_DIRECTIVES {
         if let Some(entries) = block.directives.get(*allowed) {
             sub.insert(allowed.to_string());
             if *allowed == "purge_propagation" || *allowed == "zone" {
@@ -162,9 +175,9 @@ fn validate_cache_block(
     ferron_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
 
     validate_size_and_policy_directives(block, ctx)?;
-    validate_purge_access_directives(block, ctx, parent_has_basic_auth)?;
+    validate_purge_access_directives(block, ctx, scope)?;
     validate_header_list_directives(block)?;
-    validate_propagation_zone_and_persist_directives(block, ctx, is_global)
+    validate_propagation_zone_and_persist_directives(block, ctx, scope)
 }
 
 fn validate_size_and_policy_directives(
@@ -225,13 +238,13 @@ fn validate_size_and_policy_directives(
 fn validate_purge_access_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    parent_has_basic_auth: bool,
+    scope: CacheBlockScope,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("purge_method") {
         for entry in entries {
             validate_boolean_entry(entry, "purge_method")?;
             if entry.get_flag()
-                && !parent_has_basic_auth
+                && !scope.has_basic_auth()
                 && !block.directives.contains_key("purge_allowed_ips")
             {
                 ctx.add_best_practice_violation(
@@ -279,7 +292,7 @@ fn validate_header_list_directives(
 fn validate_propagation_zone_and_persist_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    is_global: bool,
+    scope: CacheBlockScope,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("purge_propagation") {
         for entry in entries {
@@ -296,7 +309,7 @@ fn validate_propagation_zone_and_persist_directives(
 
     if let Some(entries) = block.directives.get("zone") {
         for entry in entries {
-            if !is_global && entry.children.is_some() {
+            if !scope.defines_zones() && entry.children.is_some() {
                 return Err(ConfigurationValidationError::from(
                     "Invalid `zone` - expected a string argument, not a block",
                 )

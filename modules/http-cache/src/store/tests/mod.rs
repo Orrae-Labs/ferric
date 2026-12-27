@@ -11,7 +11,7 @@ use http::header::{
 };
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
-use crate::lscache::{PurgeSelector, ScopedTag};
+use crate::lscache::{PurgeMode, PurgeSelector, ScopedTag};
 
 mod basic;
 mod coalesce;

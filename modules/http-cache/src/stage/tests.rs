@@ -545,7 +545,7 @@ fn cache_key_fingerprint_does_not_leak_query_string() {
 
 #[test]
 fn propagation_paths_map_selectors_and_deduplicate() {
-    use crate::lscache::{PurgeOperation, PurgeSelector};
+    use crate::lscache::{PurgeMode, PurgeOperation, PurgeSelector};
     use crate::policy::CacheScope;
 
     let operations = vec![PurgeOperation {
@@ -557,7 +557,7 @@ fn propagation_paths_map_selectors_and_deduplicate() {
             PurgeSelector::Url("/b?x=1".to_string()),
             PurgeSelector::UrlPath("/a".to_string()),
         ],
-        stale: false,
+        mode: PurgeMode::Delete,
     }];
     assert_eq!(
         super::purge::collect_propagation_paths(&operations),
@@ -572,7 +572,7 @@ fn purge_reports_purged_and_remaining_entry_counts() {
     use bytes::Bytes;
     use http::StatusCode;
 
-    use crate::lscache::{PurgeOperation, PurgeSelector};
+    use crate::lscache::{PurgeMode, PurgeOperation, PurgeSelector};
     use crate::policy::CacheScope;
     use crate::store::{CacheStore, StoredEntry};
 
@@ -630,7 +630,7 @@ fn purge_reports_purged_and_remaining_entry_counts() {
     let operations = vec![PurgeOperation {
         scope: CacheScope::Public,
         selectors: vec![PurgeSelector::UrlPath("/purge/me".to_string())],
-        stale: false,
+        mode: PurgeMode::Delete,
     }];
     let stats = super::purge::purge(
         &ctx,

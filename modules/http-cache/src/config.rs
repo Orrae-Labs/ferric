@@ -479,26 +479,17 @@ pub(crate) fn has_global_zone(configuration: &LayeredConfiguration) -> bool {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct PersistConfig {
-    /// Directory the zone's snapshot and journal live in. `None` disables
-    /// to-disk persistence for the zone.
-    pub dir: Option<PathBuf>,
+    /// Parent of the zone's own directory, which holds its snapshot and
+    /// journal.
+    pub dir: PathBuf,
     /// How often queued mutations are flushed to the journal.
     pub interval: Duration,
     /// Whether private-scoped entries are written to disk.
     pub include_private: bool,
 }
 
-impl Default for PersistConfig {
-    fn default() -> Self {
-        Self {
-            dir: None,
-            interval: DEFAULT_PERSIST_INTERVAL,
-            include_private: false,
-        }
-    }
-}
-
-/// Resolve persistence settings for `zone` from the layered configuration.
+/// Resolve persistence settings for `zone` from the layered configuration, or
+/// `None` when no block sets `persist` and the zone stays in memory only.
 ///
 /// Each directive is taken from the first block, in precedence order, that
 /// defines it:
@@ -517,7 +508,7 @@ impl Default for PersistConfig {
 pub(crate) fn resolve_persist_config(
     zone: &CacheZoneId,
     configuration: &LayeredConfiguration,
-) -> PersistConfig {
+) -> Option<PersistConfig> {
     // The global layer is always added first (see the http-server resolver);
     // any later layers are host/path scopes.
     let layers = &configuration.layers;
@@ -549,8 +540,8 @@ pub(crate) fn resolve_persist_config(
         }
     }
 
-    PersistConfig {
-        dir: blocks.iter().find_map(|block| block_persist_dir(block)),
+    Some(PersistConfig {
+        dir: blocks.iter().find_map(|block| block_persist_dir(block))?,
         interval: blocks
             .iter()
             .find_map(|block| block_persist_interval(block))
@@ -560,7 +551,7 @@ pub(crate) fn resolve_persist_config(
             .iter()
             .find_map(|block| block_persist_private(block))
             .unwrap_or(false),
-    }
+    })
 }
 
 fn cache_block_children(
@@ -630,4 +621,92 @@ fn block_persist_private(block: &ServerConfigurationBlock) -> Option<bool> {
         .first()
         .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
         .or(Some(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use rustc_hash::FxHashMap;
+
+    use super::*;
+
+    fn cache_layer(directives: &[(&str, &str)]) -> Arc<ServerConfigurationBlock> {
+        let block = |directives| ServerConfigurationBlock {
+            directives: Arc::new(directives),
+            matchers: FxHashMap::default(),
+            span: None,
+        };
+        let cache_directives: FxHashMap<_, _> = directives
+            .iter()
+            .map(|(name, value)| {
+                let entry = ServerConfigurationDirectiveEntry {
+                    args: vec![ServerConfigurationValue::String((*value).to_owned(), None)],
+                    children: None,
+                    span: None,
+                };
+                ((*name).to_owned(), vec![entry])
+            })
+            .collect();
+        let cache = ServerConfigurationDirectiveEntry {
+            args: Vec::new(),
+            children: Some(block(cache_directives)),
+            span: None,
+        };
+        Arc::new(block(FxHashMap::from_iter([(
+            "cache".to_owned(),
+            vec![cache],
+        )])))
+    }
+
+    fn layered(global: &[(&str, &str)], host: &[(&str, &str)]) -> LayeredConfiguration {
+        let mut configuration = LayeredConfiguration::new();
+        configuration.add_layer(cache_layer(global));
+        configuration.add_layer(cache_layer(host));
+        configuration
+    }
+
+    #[test]
+    fn a_zone_without_a_persist_directory_is_not_persisted() {
+        let configuration = layered(&[("persist_interval", "5s")], &[]);
+        let zone = CacheZoneId::Host("example.com".to_owned());
+        assert_eq!(resolve_persist_config(&zone, &configuration), None);
+    }
+
+    #[test]
+    fn each_persist_directive_comes_from_the_first_block_that_sets_it() {
+        let configuration = layered(
+            &[("persist", "/global"), ("persist_interval", "5s")],
+            &[("persist", "/host")],
+        );
+        let zone = CacheZoneId::Host("example.com".to_owned());
+        assert_eq!(
+            resolve_persist_config(&zone, &configuration),
+            Some(PersistConfig {
+                dir: PathBuf::from("/host"),
+                interval: Duration::from_secs(5),
+                include_private: false,
+            })
+        );
+    }
+
+    #[test]
+    fn the_global_zone_ignores_the_host_block() {
+        let configuration = layered(&[], &[("persist", "/host")]);
+        assert_eq!(
+            resolve_persist_config(&CacheZoneId::Global, &configuration),
+            None
+        );
+
+        let configuration = layered(&[("persist", "/global")], &[("persist", "/host")]);
+        assert_eq!(
+            resolve_persist_config(&CacheZoneId::Global, &configuration),
+            Some(PersistConfig {
+                dir: PathBuf::from("/global"),
+                interval: DEFAULT_PERSIST_INTERVAL,
+                include_private: false,
+            })
+        );
+    }
 }

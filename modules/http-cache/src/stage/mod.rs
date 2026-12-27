@@ -219,11 +219,10 @@ impl HttpCacheStage {
         if let Some(existing) = self.zones.get(zone_id) {
             return Arc::clone(&existing);
         }
-        let persist_config = resolve_persist_config(zone_id, configuration);
         let store = Arc::new(CacheStore::new(crate::config::DEFAULT_MAX_CACHE_ENTRIES));
-        if let Some(dir) = persist_config.dir {
+        if let Some(persist_config) = resolve_persist_config(zone_id, configuration) {
             let label = zone_id.label().to_string();
-            let zone_dir = dir.join(sanitize_zone_label(&label));
+            let zone_dir = persist_config.dir.join(sanitize_zone_label(&label));
             // Replay the on-disk state before registering the zone with the
             // writer: once registered, the writer can compact (and truncate)
             // the journal at any time.
