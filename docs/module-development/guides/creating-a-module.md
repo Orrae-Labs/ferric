@@ -75,7 +75,8 @@ Ferron calls `ModuleLoader` methods in this order:
 6. `register_stages`
 7. `register_providers`
 8. `register_directives`
-9. `register_modules`, which creates `Module` instances and can read the finalized configuration
+9. `validate_configuration`, which can refuse a configuration whose blocks do not fit together
+10. `register_modules`, which creates `Module` instances and can read the finalized configuration
 
 Every method has a default no-op implementation. Override only the methods you need.
 

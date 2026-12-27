@@ -1,9 +1,12 @@
-use ferron_core::config::ServerConfigurationValue;
+use std::collections::HashMap;
+
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
-    entry_span,
+    entry_span, first_entry_span,
 };
+use ferron_core::config::{ServerConfiguration, ServerConfigurationValue};
 use ferron_core::{validate_directive, validate_nested};
+use ferron_observability::ObservabilityConfigExtractor;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -58,6 +61,53 @@ impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
 
         Ok(())
     }
+}
+
+/// Refuses blocks that ask for different tokens on one listener. The first
+/// block to emit a metric starts the listener, so its token, or the lack of
+/// one, would apply to the metrics of every block.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn validate_shared_listeners(
+    config: &ServerConfiguration,
+) -> Result<(), ConfigurationValidationError> {
+    let hosts = config
+        .ports
+        .values()
+        .flatten()
+        .flat_map(|port| port.hosts.iter().map(|(_, block)| block));
+    let mut tokens = HashMap::new();
+    for block in std::iter::once(&*config.global_config).chain(hosts) {
+        for observability in ObservabilityConfigExtractor::new(block)
+            .extract_observability_blocks()?
+            .iter()
+            .filter(|block| {
+                block.get_value("provider").and_then(|v| v.as_str()) == Some("prometheus")
+            })
+        {
+            let endpoint = crate::parse_prometheus_config(observability).map_err(|error| {
+                ConfigurationValidationError::from(format!(
+                    "Invalid `endpoint_auth_token` - {error}"
+                ))
+            })?;
+            let token = tokens
+                .entry(endpoint.listen)
+                .or_insert_with(|| endpoint.auth_token.clone());
+            if *token != endpoint.auth_token {
+                return Err(ConfigurationValidationError::from(format!(
+                    "Invalid `endpoint_auth_token` - Prometheus blocks with the same `endpoint_listen` ({}) must all use the same token",
+                    endpoint.listen
+                ))
+                .with_span(
+                    first_entry_span(observability, "endpoint_auth_token")
+                        .or_else(|| first_entry_span(observability, "provider")),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_baggage_block(
@@ -149,7 +199,8 @@ mod tests {
     use ferron_core::config::validator::ConfigurationValidatorContext;
     use ferron_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
-        ServerConfigurationInterpolatedStringPart,
+        ServerConfigurationHostFilters, ServerConfigurationInterpolatedStringPart,
+        ServerConfigurationPort,
     };
 
     fn block(directive: &str, args: Vec<ServerConfigurationValue>) -> ServerConfigurationBlock {
@@ -162,7 +213,7 @@ mod tests {
             directives: std::sync::Arc::new(
                 std::iter::once((directive.to_string(), vec![entry])).collect(),
             ),
-            matchers: std::collections::HashMap::default(),
+            matchers: HashMap::default(),
             span: None,
         }
     }
@@ -211,6 +262,55 @@ mod tests {
             let error = validate(&config).unwrap_err();
             assert!(error.contains("`endpoint_auth_token`"), "{error}");
             assert!(crate::parse_prometheus_config(&config).is_err());
+        }
+    }
+
+    #[test]
+    fn blocks_on_one_listener_must_share_the_token() {
+        let text = |value: &str| ServerConfigurationValue::String(value.to_string(), None);
+        let host = |listen: &str, token: Option<&str>| {
+            let directives = [
+                ("provider", Some("prometheus")),
+                ("endpoint_listen", Some(listen)),
+                ("endpoint_auth_token", token),
+            ];
+            let children = ServerConfigurationBlock {
+                directives: std::sync::Arc::new(
+                    directives
+                        .into_iter()
+                        .filter_map(|(name, value)| Some((name, value?)))
+                        .flat_map(|(name, value)| {
+                            block(name, vec![text(value)]).directives.as_ref().clone()
+                        })
+                        .collect(),
+                ),
+                matchers: HashMap::default(),
+                span: None,
+            };
+            let mut host = block("observability", vec![]);
+            let directives = std::sync::Arc::make_mut(&mut host.directives);
+            directives.get_mut("observability").unwrap()[0].children = Some(children);
+            (ServerConfigurationHostFilters::default(), host)
+        };
+        let validate = |hosts| {
+            let port = ServerConfigurationPort { port: None, hosts };
+            validate_shared_listeners(&ServerConfiguration {
+                global_config: std::sync::Arc::default(),
+                ports: [("http".to_string(), vec![port])].into(),
+            })
+            .map_err(|error| error.to_string())
+        };
+
+        let (a, b) = ("127.0.0.1:8889", "127.0.0.1:8890");
+        assert_eq!(
+            validate(vec![host(a, Some("x")), host(a, Some("x"))]),
+            Ok(())
+        );
+        assert_eq!(validate(vec![host(a, Some("x")), host(b, None)]), Ok(()));
+        for other in [None, Some("secret-y")] {
+            let error = validate(vec![host(a, Some("secret-x")), host(a, other)]).unwrap_err();
+            assert!(error.contains("`endpoint_auth_token`"), "{error}");
+            assert!(!error.contains("secret-"), "{error}");
         }
     }
 }

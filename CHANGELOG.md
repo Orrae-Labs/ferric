@@ -179,6 +179,7 @@
 - **Prometheus histogram buckets without native histograms**: when `endpoint_native_histograms` was off, every histogram used the default bucket boundaries instead of the ones its metric defines, so `http_server_request_duration_seconds` lacked its 0.075, 0.75 and 7.5 buckets. The metric's own boundaries are now used in both modes.
 - **A Prometheus token from a variable is enforced**: with `endpoint_auth_token "{{env.METRICS_TOKEN}}"`, Ferron ignored the token and served metrics to everyone. The variable is now resolved. A token that is missing, blank or names an unset variable is a configuration error.
 - **Request data can no longer move a log file**: in a path such as `/var/log/ferron/{{accesslog.header_host}}/access.log`, a value with `../` or `/` made Ferron create and append to files outside the configured directory, and each new value kept another file open. Each value now stays inside one part of the path, and at most 128 log files stay open. `{{accesslog.path}}` therefore no longer creates nested directories.
+- **Prometheus blocks on one listener must share the token**: when two blocks had the same `endpoint_listen` but only one had an `endpoint_auth_token`, or the tokens differed, the block that was used first decided for both, so the metrics could be served without a token. This is now a configuration error.
 
 #### CGI, FastCGI and SCGI
 

@@ -28,6 +28,8 @@ example.com {
 
 `endpoint_auth_token` accepts `{{env.NAME}}`, for example `endpoint_auth_token "{{env.METRICS_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error, so the endpoint never starts without the authentication you asked for. Set the variable for `ferron validate` and `ferron doctor` too.
 
+Several `observability` blocks can use the same `endpoint_listen`, for example one block per host. They share one listener, so all of them must have the same `endpoint_auth_token`, or all must have none. Anything else is a configuration error.
+
 ### Socket address format
 
 `endpoint_listen` accepts standard Rust socket address syntax:

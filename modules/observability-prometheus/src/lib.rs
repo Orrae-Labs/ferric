@@ -813,6 +813,13 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
             );
     }
 
+    fn validate_configuration(
+        &self,
+        config: &ferron_core::config::ServerConfiguration,
+    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        validator::validate_shared_listeners(config)
+    }
+
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut HashMap<

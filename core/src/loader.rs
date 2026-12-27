@@ -18,7 +18,8 @@
 //! 6. [`register_stages`](ModuleLoader::register_stages)
 //! 7. [`register_providers`](ModuleLoader::register_providers)
 //! 8. [`register_directives`](ModuleLoader::register_directives)
-//! 9. [`register_modules`](ModuleLoader::register_modules)
+//! 9. [`validate_configuration`](ModuleLoader::validate_configuration)
+//! 10. [`register_modules`](ModuleLoader::register_modules)
 //!
 //! # Example
 //!
@@ -128,6 +129,24 @@ pub trait ModuleLoader: Send {
             Vec<Box<dyn crate::config::validator::ConfigurationValidator>>,
         >,
     ) {
+    }
+
+    /// Validate the configuration as a whole.
+    ///
+    /// Runs after all validators have accepted their blocks, on load, on
+    /// reload, and in `ferron validate` and `ferron doctor`. Use this for a
+    /// rule that needs more than one block, such as two hosts that share a
+    /// listener. Use a validator for everything else.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the blocks do not fit together. The configuration
+    /// is then refused.
+    fn validate_configuration(
+        &self,
+        _config: &crate::config::ServerConfiguration,
+    ) -> Result<(), crate::config::validator::ConfigurationValidationError> {
+        Ok(())
     }
 
     /// Register scoped configuration validators for nested blocks.

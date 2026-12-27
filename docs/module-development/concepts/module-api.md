@@ -17,6 +17,7 @@ Typical overrides:
 - `register_providers`: call `registry.with_provider::<C, _>(|| Arc::new(MyProvider))`.
 - `register_directives`: call `registry.register(Directive { ... }, subblock)`.
 - `register_*_validators`: push validators or insert scoped validators.
+- `validate_configuration`: check rules that span several blocks, such as two hosts on one listener. Return `Err` to refuse the configuration on load, on reload, and in `ferron validate`.
 - `register_configuration_adapters`: insert `Box<dyn ConfigurationAdapter>`.
 - `register_modules`: read `ServerConfiguration`, create `Arc<dyn Module>`, and push it into `modules`. Return `Err` to abort start-up.
 

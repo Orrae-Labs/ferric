@@ -577,7 +577,7 @@ fn run_configuration_validators(
     all_diagnostics.append(&mut validator_ctx.diagnostics);
 
     let mut config_blocks_registry = HashMap::new();
-    for loader in loaders {
+    for loader in &mut *loaders {
         loader.register_per_protocol_configuration_blocks(config, &mut config_blocks_registry);
     }
     for (protocol, blocks) in &config_blocks_registry {
@@ -607,6 +607,21 @@ fn run_configuration_validators(
                 push_unused_directive_diagnostics(&mut validator_ctx, block.1);
                 all_diagnostics.append(&mut validator_ctx.diagnostics);
             }
+        }
+    }
+
+    for loader in loaders {
+        if let Err(err) = loader.validate_configuration(config) {
+            all_diagnostics.push(ConfigurationValidatorDiagnostic {
+                kind: ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
+                message: err.to_string(),
+                span: err.span,
+                scope: None,
+            });
+            return ConfigurationValidationResult {
+                valid: false,
+                diagnostics: all_diagnostics,
+            };
         }
     }
 
@@ -1210,5 +1225,46 @@ mod tests {
         };
         std::assert_matches!(error, EntrypointError::AdapterNotFound);
         assert_eq!(error.to_string(), "Configuration adapter not found");
+    }
+
+    struct RefusesConfiguration;
+
+    impl ModuleLoader for RefusesConfiguration {
+        fn validate_configuration(
+            &self,
+            _config: &ferron_core::config::ServerConfiguration,
+        ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+            Err("blocks do not fit together".into())
+        }
+    }
+
+    struct AcceptsConfiguration;
+
+    impl ModuleLoader for AcceptsConfiguration {}
+
+    // Requirement: one module that refuses the whole configuration makes it
+    // invalid, with the module's message.
+    #[test]
+    fn a_module_can_refuse_the_whole_configuration() {
+        let mut config = ferron_core::config::ServerConfiguration::default();
+        config.ports.insert("http".to_string(), Vec::new());
+        let run = |loaders: &mut [Box<dyn ModuleLoader>]| {
+            run_configuration_validators(
+                loaders,
+                &config,
+                &[],
+                &HashMap::new(),
+                &std::rc::Rc::default(),
+            )
+        };
+
+        assert!(run(&mut [Box::new(AcceptsConfiguration)]).valid);
+        let result = run(&mut [
+            Box::new(AcceptsConfiguration),
+            Box::new(RefusesConfiguration),
+        ]);
+        assert!(!result.valid);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].message, "blocks do not fit together");
     }
 }
