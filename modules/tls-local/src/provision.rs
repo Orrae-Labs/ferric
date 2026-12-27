@@ -89,6 +89,7 @@ pub fn provision_local_cert(
         cache.get_leaf_cert(&san_hash),
         cache.get_leaf_key(&san_hash),
     ) && let Ok(certified_key) = parse_certified_key(&cert_pem, &key_pem)
+        && certified_key.keys_match().is_ok()
         && certified_key.cert.first().is_some_and(|c| {
             is_ml_dsa_leaf(c) && is_outside_renewal_window(c, chrono::Utc::now()).unwrap_or(false)
         })

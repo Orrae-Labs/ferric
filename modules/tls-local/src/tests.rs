@@ -1,5 +1,5 @@
 use crate::cache::LocalTlsCache;
-use crate::provision::provision_local_cert;
+use crate::provision::{compute_san_hash, normalize_san_set, provision_local_cert};
 use ferron_core::config::ServerConfigurationHostFilters;
 use tempfile::tempdir;
 
@@ -285,6 +285,48 @@ fn test_unreadable_ca_is_not_replaced() {
         assert!(error.to_string().contains(name), "{error}");
         assert_eq!(read_files(), before);
     }
+}
+
+// Requirement: a certificate whose key could not be saved does not stay in the
+// cache, where it would be served with the old key.
+#[test]
+fn test_failed_key_write_removes_the_certificate() {
+    let temp_dir = tempdir().unwrap();
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    for name in ["ca", "leaf"] {
+        // A key file cannot replace a directory.
+        std::fs::create_dir_all(temp_dir.path().join(format!("{name}.key/full"))).unwrap();
+    }
+
+    assert!(cache.save_ca("certificate", "key").is_err());
+    assert!(cache.save_leaf("leaf", "certificate", "key").is_err());
+
+    assert!(!temp_dir.path().join("ca.crt").exists());
+    assert!(!temp_dir.path().join("leaf.crt").exists());
+}
+
+// Requirement: a cached certificate that does not belong to the cached key is
+// replaced.
+#[test]
+fn test_mismatched_leaf_pair_is_replaced() {
+    let temp_dir = tempdir().unwrap();
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let other_dir = tempdir().unwrap();
+    let other_cache = LocalTlsCache::new(other_dir.path().to_path_buf());
+    let filters = localhost_filters();
+    provision_local_cert(&cache, &filters, None).unwrap();
+    provision_local_cert(&other_cache, &filters, None).unwrap();
+    let san_hash = compute_san_hash(&normalize_san_set(&filters));
+    let key_name = format!("{san_hash}.key");
+    std::fs::copy(
+        other_dir.path().join(&key_name),
+        temp_dir.path().join(&key_name),
+    )
+    .unwrap();
+
+    let certified_key = provision_local_cert(&cache, &filters, None).unwrap();
+
+    assert!(certified_key.keys_match().is_ok());
 }
 
 // Requirement: only the owner can read a saved key, also when a file with

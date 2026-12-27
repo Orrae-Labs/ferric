@@ -37,9 +37,7 @@ impl LocalTlsCache {
     ///
     /// Returns an error when either file cannot be written.
     pub fn save_ca(&self, cert: &str, key: &str) -> std::io::Result<()> {
-        fs::write(self.path.join("ca.crt"), cert)?;
-
-        write_private_key(&self.path, "ca.key", key)
+        self.save_pair("ca", cert, key)
     }
 
     #[must_use]
@@ -56,9 +54,17 @@ impl LocalTlsCache {
     ///
     /// Returns an error when either file cannot be written.
     pub fn save_leaf(&self, san_hash: &str, cert: &str, key: &str) -> std::io::Result<()> {
-        fs::write(self.path.join(format!("{san_hash}.crt")), cert)?;
+        self.save_pair(san_hash, cert, key)
+    }
 
-        write_private_key(&self.path, &format!("{san_hash}.key"), key)
+    fn save_pair(&self, name: &str, cert: &str, key: &str) -> std::io::Result<()> {
+        let cert_path = self.path.join(format!("{name}.crt"));
+        fs::write(&cert_path, cert)?;
+        write_private_key(&self.path, &format!("{name}.key"), key).inspect_err(|_| {
+            // The new certificate does not belong to a key that is still there.
+            // The key error is the one to report.
+            let _removal_error_dropped = fs::remove_file(&cert_path);
+        })
     }
 
     #[must_use]
