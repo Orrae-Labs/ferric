@@ -606,10 +606,6 @@ fn inflight_guard(lookup_result: &LookupResult, store: &Arc<CacheStore>) -> Opti
 
 /// Adds the cached validators to the request so the upstream can answer 304.
 fn add_revalidation_conditionals(ctx: &mut HttpContext, entry: &LookupEntry) {
-    // Don't add caching headers if status is 304, otherwise browsers won't load a page!
-    if entry.status == StatusCode::NOT_MODIFIED {
-        return;
-    }
     let Some(request) = ctx.req.as_mut() else {
         return;
     };

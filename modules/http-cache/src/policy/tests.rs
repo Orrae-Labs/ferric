@@ -815,27 +815,31 @@ fn strip_no_cache_fields_removes_named_headers() {
 }
 
 #[test]
-fn partial_content_is_cacheable_by_default() {
+fn responses_to_conditional_and_range_requests_are_never_storable() {
     let mut headers = HeaderMap::new();
-    // Insert Date and Last-Modified headers to simulate a cached response
-    // Since without these headers, the response won't be cacheable (default TTL heurisitcs)...
     headers.insert(
-        header::DATE,
-        HeaderValue::from_static("Fri, 03 Jun 2022 09:00:00 GMT"),
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, s-maxage=600"),
     );
-    headers.insert(
-        header::LAST_MODIFIED,
-        HeaderValue::from_static("Wed, 01 Jun 2022 08:00:00 GMT"),
-    );
-    let terms = store_terms(evaluate_response_policy(
+    let ls_control = LiteSpeedCacheControl {
+        public: true,
+        max_age: Some(Duration::from_secs(300)),
+        ..LiteSpeedCacheControl::default()
+    };
+    for status in [
         StatusCode::PARTIAL_CONTENT,
-        &headers,
-        false,
-        false,
-        None,
-        false,
-    ));
-    assert_eq!(terms.scope, CacheScope::Public);
+        StatusCode::NOT_MODIFIED,
+        StatusCode::PRECONDITION_FAILED,
+        StatusCode::RANGE_NOT_SATISFIABLE,
+    ] {
+        for (ls_control, is_override) in [(None, false), (Some(&ls_control), true)] {
+            assert_eq!(
+                evaluate_response_policy(status, &headers, false, false, ls_control, is_override),
+                ResponseCacheDecision::Reject(RejectReason::NotCacheable),
+                "{status}"
+            );
+        }
+    }
 }
 
 #[test]

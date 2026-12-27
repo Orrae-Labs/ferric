@@ -1297,3 +1297,23 @@ fn a_non_ascii_host_is_part_of_the_base_key() {
     assert_ne!(base_key(b"\xe9.test"), base_key(b"\xe8.test"));
     assert_eq!(base_key(b"Example.COM"), "http://example.com/");
 }
+
+#[test]
+fn a_304_to_a_client_conditional_is_not_stored() {
+    block_on(async {
+        let stage = test_stage();
+        let headers = [("cache-control", "public, max-age=600"), ("etag", "\"v1\"")];
+        let mut ctx = cached_context("/page", &[("if-none-match", "\"v1\"")]);
+        let not_modified = upstream_response(http::StatusCode::NOT_MODIFIED, &headers, "");
+        let answer = exchange(&stage, &mut ctx, not_modified).await;
+        assert_eq!(
+            answer,
+            (true, http::StatusCode::NOT_MODIFIED, String::new())
+        );
+
+        let mut ctx = cached_context("/page", &[]);
+        let full = upstream_response(http::StatusCode::OK, &headers, "page");
+        let answer = exchange(&stage, &mut ctx, full).await;
+        assert_eq!(answer, (true, http::StatusCode::OK, "page".to_string()));
+    });
+}

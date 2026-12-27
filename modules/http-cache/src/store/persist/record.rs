@@ -14,8 +14,9 @@
 //! [`DecodedRecord::LegacyPut`] and restore drops them:
 //!
 //! - `0x04`: written before an absent, an empty and a non-ASCII `Vary` value
-//!   had different keys. Its key can match a request that the entry doesn't
-//!   answer.
+//!   had different keys, so its key can match a request that the entry
+//!   doesn't answer. Its policy also stored `206`, `304`, `412` and `416`
+//!   responses.
 //! - `0x03`: the same, without the byte that says whether the entry may
 //!   answer a request with `Authorization` (RFC 9111 section 3.5).
 //! - `0x01`: also from a policy that let `proxy-revalidate` authorize storing

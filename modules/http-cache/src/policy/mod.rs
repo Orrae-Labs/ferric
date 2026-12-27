@@ -371,6 +371,9 @@ pub(crate) fn evaluate_response_policy(
     ls_control: Option<&LiteSpeedCacheControl>,
     litespeed_override_cache_control: bool,
 ) -> ResponseCacheDecision {
+    if answers_only_its_request(status) {
+        return ResponseCacheDecision::Reject(RejectReason::NotCacheable);
+    }
     let standard = parse_standard_cache_control(headers);
     let overriding = overriding_control(ls_control, litespeed_override_cache_control);
 
@@ -725,11 +728,19 @@ fn last_modified_delta(headers: &HeaderMap) -> Option<Duration> {
     )
 }
 
+/// Whether the response is about the request's own precondition or range, so
+/// it answers no other request: `206`, `304`, `412` and `416`. No directive
+/// makes them storable here. The cache does not combine partial responses, and
+/// a `304` only updates a stored response (RFC 9111 sections 3.3 and 4.3.4).
+const fn answers_only_its_request(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 206 | 304 | 412 | 416)
+}
+
 #[inline]
 const fn cacheable_by_default(status: StatusCode) -> bool {
     matches!(
         status.as_u16(),
-        200 | 203 | 204 | 206 | 300 | 301 | 308 | 404 | 405 | 410 | 414 | 501
+        200 | 203 | 204 | 300 | 301 | 308 | 404 | 405 | 410 | 414 | 501
     )
 }
 
