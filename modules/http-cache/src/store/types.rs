@@ -47,7 +47,6 @@ pub struct StoredEntry {
     pub lsc_cookies: Arc<Vec<HeaderValue>>,
     pub created_at: Instant,
     pub ttl: Duration,
-    pub access_at: u64,
     pub private_key: Option<String>,
     pub tags: Vec<ScopedTag>,
     pub purge_url: String,
@@ -62,7 +61,7 @@ pub struct StoredEntry {
     pub answers_authorized: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -110,16 +109,25 @@ pub(crate) struct StoreStats {
     pub purged: usize,
 }
 
-/// Result of a store lookup: the matched entry, stats, current store size,
-/// and whether variants exist for the base key without anything servable.
-#[derive(Clone)]
+/// Why a lookup found no entry to serve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum LookupMiss {
+    /// No variant is stored for the base key.
+    UnknownBaseKey,
+    /// Variants are stored for the base key, but none can answer the request.
+    NothingServable,
+}
+
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct LookupOutcome {
-    pub entry: Option<(LookupEntry, String, LookupHit)>,
+    pub entry: Result<(LookupEntry, String, LookupHit), LookupMiss>,
     pub stats: StoreStats,
     pub items: usize,
-    pub had_expired: bool,
 }

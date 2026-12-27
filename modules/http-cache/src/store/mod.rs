@@ -40,7 +40,7 @@ use self::types::StoredVariant;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use self::types::{
-    LookupEntry, LookupHit, LookupOutcome, StoreStats, StoredEntry, VaryRule,
+    LookupEntry, LookupHit, LookupMiss, LookupOutcome, StoreStats, StoredEntry, VaryRule,
 };
 
 /// Maximum number of variants tracked per base key. Bounds the variant map so
@@ -342,20 +342,18 @@ impl CacheStore {
         variables: &FxHashMap<String, String>,
     ) -> LookupOutcome {
         let stats = StoreStats {
-            expired_evictions: self.get_cleanup_expired(),
+            expired_evictions: self.take_expired_count(),
             ..Default::default()
         };
 
         let Some(variants) = self.variants_by_base.get(base_key) else {
             return LookupOutcome {
-                entry: None,
+                entry: Err(LookupMiss::UnknownBaseKey),
                 stats,
                 items: self.cached_len.load(Ordering::Relaxed),
-                had_expired: false,
             };
         };
         let variants = Arc::clone(variants.value());
-        let has_variants = true;
 
         let candidate_keys = build_candidate_keys(
             base_key,
@@ -382,10 +380,9 @@ impl CacheStore {
             let age = now.saturating_duration_since(entry.created_at);
             if age <= entry.ttl {
                 return LookupOutcome {
-                    entry: Some((LookupEntry::from_stored(entry, age), key, LookupHit::Fresh)),
+                    entry: Ok((LookupEntry::from_stored(entry, age), key, LookupHit::Fresh)),
                     stats,
                     items: self.cached_len.load(Ordering::Relaxed),
-                    had_expired: false,
                 };
             }
             let swr_window = entry.stale_while_revalidate.unwrap_or_default();
@@ -398,20 +395,10 @@ impl CacheStore {
             }
         }
 
-        if let Some(entry) = first_stale {
-            return LookupOutcome {
-                entry: Some(entry),
-                stats,
-                items: self.cached_len.load(Ordering::Relaxed),
-                had_expired: false,
-            };
-        }
-
         LookupOutcome {
-            entry: None,
+            entry: first_stale.ok_or(LookupMiss::NothingServable),
             stats,
             items: self.cached_len.load(Ordering::Relaxed),
-            had_expired: has_variants,
         }
     }
 
@@ -452,7 +439,7 @@ impl CacheStore {
         variables: &FxHashMap<String, String>,
     ) -> (StoreStats, usize) {
         let mut stats = StoreStats {
-            expired_evictions: self.get_cleanup_expired(),
+            expired_evictions: self.take_expired_count(),
             ..Default::default()
         };
 
@@ -471,7 +458,6 @@ impl CacheStore {
             variables,
         );
 
-        entry.access_at = 0;
         if entry.scope == CacheScope::Private {
             entry.private_key = private_key.map(str::to_string);
         }
@@ -664,7 +650,7 @@ impl CacheStore {
     /// Replay a restored `Put` record into the store. Returns `false` when
     /// the entry was skipped (persistence disabled by `max_entries 0`, or
     /// the entry is already expired beyond its stale window).
-    pub(crate) fn restore_entry(&self, key: String, mut entry: StoredEntry) -> bool {
+    pub(crate) fn restore_entry(&self, key: String, entry: StoredEntry) -> bool {
         if self.max_entries.load(Ordering::Relaxed) == 0 {
             return false;
         }
@@ -676,7 +662,6 @@ impl CacheStore {
 
         self.remember_variant(&entry);
 
-        entry.access_at = 0;
         self.insert(key, entry);
         true
     }
@@ -730,7 +715,7 @@ impl CacheStore {
     }
 
     #[inline]
-    fn get_cleanup_expired(&self) -> usize {
+    fn take_expired_count(&self) -> usize {
         self.expired_count.swap(0, Ordering::Relaxed)
     }
 

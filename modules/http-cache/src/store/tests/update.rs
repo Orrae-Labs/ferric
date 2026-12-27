@@ -154,7 +154,7 @@ fn update_entry_headers_recalculates_swr_and_must_revalidate() {
     );
 
     let LookupOutcome {
-        entry: Some((lookup, _, hit)),
+        entry: Ok((lookup, _, hit)),
         ..
     } = store.lookup(
         "https://example.com/page",
@@ -264,7 +264,7 @@ fn purge_all_scoped_to_requesting_host() {
                 &FxHashMap::default()
             )
             .entry
-            .is_none()
+            .is_err()
     );
     assert!(
         store
@@ -276,7 +276,7 @@ fn purge_all_scoped_to_requesting_host() {
                 &FxHashMap::default()
             )
             .entry
-            .is_some()
+            .is_ok()
     );
 
     // A host-ambiguous purge (no requesting host) is zone-wide.
@@ -336,7 +336,7 @@ fn tag_purge_scoped_to_requesting_host() {
                 &FxHashMap::default()
             )
             .entry
-            .is_none()
+            .is_err()
     );
     assert!(
         store
@@ -348,7 +348,7 @@ fn tag_purge_scoped_to_requesting_host() {
                 &FxHashMap::default()
             )
             .entry
-            .is_some()
+            .is_ok()
     );
 }
 
@@ -465,7 +465,7 @@ fn variants_by_base_kept_when_other_variant_survives_eviction() {
                 &FxHashMap::default()
             )
             .entry
-            .is_some()
+            .is_ok()
     );
     assert!(
         store
@@ -477,7 +477,7 @@ fn variants_by_base_kept_when_other_variant_survives_eviction() {
                 &FxHashMap::default()
             )
             .entry
-            .is_none()
+            .is_err()
     );
 }
 
@@ -530,7 +530,7 @@ fn expired_entry_not_served_before_cleanup() {
         &FxHashMap::default(),
     );
     assert_eq!(outcome.stats.expired_evictions, 0);
-    assert!(outcome.entry.is_none());
+    assert!(outcome.entry.is_err());
     assert!(
         store
             .entries
@@ -617,8 +617,7 @@ fn purge_stale_without_window_behaves_like_miss() {
         None,
         &no_vars,
     );
-    assert!(outcome.entry.is_none());
-    assert!(outcome.had_expired);
+    assert_eq!(outcome.entry.map(|_| ()), Err(LookupMiss::NothingServable));
 }
 
 #[test]
@@ -659,7 +658,7 @@ fn vary_value_partitions_stored_variants() {
                 &desktop_vars
             )
             .entry
-            .is_none()
+            .is_err()
     );
 
     store.insert_with_request(
@@ -729,7 +728,7 @@ fn serves(
             &FxHashMap::default(),
         )
         .entry
-        .is_some()
+        .is_ok()
 }
 
 #[test]

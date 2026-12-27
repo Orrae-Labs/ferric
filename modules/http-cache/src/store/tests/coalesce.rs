@@ -197,7 +197,7 @@ async fn follower_gets_cached_response_after_leader_stores() {
             None,
             &FxHashMap::default(),
         );
-        lookup.and_then(|(entry, _, _)| entry.body)
+        lookup.ok().and_then(|(entry, _, _)| entry.body)
     });
 
     // Give follower time to start waiting
@@ -269,7 +269,7 @@ async fn leader_non_cacheable_wakes_followers_without_cached_entry() {
             None,
             &FxHashMap::default(),
         );
-        lookup.is_none() // Should be None since leader didn't store
+        lookup.is_err()
     });
 
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;

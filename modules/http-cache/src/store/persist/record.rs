@@ -58,6 +58,10 @@ const RECORD_PUT_WITHOUT_AUTHORIZED: u8 = 0x03;
 pub(in crate::store) const RECORD_PUT_LEGACY: u8 = 0x01;
 const RECORD_DELETE: u8 = 0x02;
 
+/// Fills an eight-byte field that carries no information. Dropping it from
+/// the payload would need a new `Put` kind.
+const RESERVED: u64 = 0;
+
 /// Hard sanity cap for a single record's total length. Legitimate records
 /// are bounded by the configured `max_response_size` (default 2 MiB); this
 /// cap only guards against corrupted length fields.
@@ -300,7 +304,7 @@ fn encode_entry_payload(
     put_opt_duration(out, entry.stale_while_revalidate);
     put_opt_duration(out, entry.stale_if_error);
     out.push(u8::from(entry.must_revalidate));
-    put_u64(out, entry.access_at);
+    put_u64(out, RESERVED);
     put_opt_str(out, entry.private_key.as_deref())?;
     put_u16(out, len_u16(entry.tags.len())?);
     for tag in &entry.tags {
@@ -352,7 +356,7 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
         |created_at| (created_at, ttl, stale_while_revalidate, stale_if_error),
     );
     let must_revalidate = dec.u8()? != 0;
-    let access_at = dec.u64()?;
+    let _reserved = dec.u64()?;
     let private_key = take_opt_str(dec)?;
 
     let tag_count = dec.u16()?;
@@ -387,7 +391,6 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
         lsc_cookies: Arc::new(Vec::new()),
         created_at,
         ttl,
-        access_at,
         private_key,
         tags,
         purge_url,
@@ -680,7 +683,6 @@ mod tests {
                 .checked_sub(Duration::from_secs(42))
                 .unwrap(),
             ttl: Duration::from_secs(3600),
-            access_at: 7,
             private_key: Some("user=alice".to_string()),
             tags: vec![
                 ScopedTag {
@@ -756,7 +758,6 @@ mod tests {
         // lsc_cookies are session-scoped and never serialized.
         assert!(decoded.lsc_cookies.is_empty());
         assert_eq!(decoded.ttl, entry.ttl);
-        assert_eq!(decoded.access_at, entry.access_at);
         assert_eq!(decoded.private_key, entry.private_key);
         assert_eq!(decoded.tags, entry.tags);
         assert_eq!(decoded.purge_url, entry.purge_url);

@@ -210,7 +210,7 @@ fn entries_from_an_older_cache_policy_are_not_restored() {
                 store
                     .lookup(key, &headers, &cookies, None, &FxHashMap::default())
                     .entry
-                    .is_some()
+                    .is_ok()
             };
             assert!(hit("https://example.com/kept"));
             assert!(!hit("https://example.com/old"));
@@ -266,7 +266,7 @@ fn purge_persists_tombstone() {
                 &FxHashMap::default(),
             );
             assert!(
-                lookup.is_none(),
+                lookup.is_err(),
                 "tombstone must suppress the restored entry"
             );
         });
@@ -313,7 +313,7 @@ fn evicted_entry_is_not_restored_at_the_same_capacity() {
                 None,
                 &FxHashMap::default(),
             );
-            assert!(a.is_none(), "evicted entry must not be restored");
+            assert!(a.is_err(), "evicted entry must not be restored");
             let LookupOutcome { entry: b, .. } = fresh.lookup(
                 "https://example.com/b",
                 &headers,
@@ -321,7 +321,7 @@ fn evicted_entry_is_not_restored_at_the_same_capacity() {
                 None,
                 &FxHashMap::default(),
             );
-            assert!(b.is_some(), "live entry must be restored");
+            assert!(b.is_ok(), "live entry must be restored");
         });
 }
 
@@ -349,7 +349,7 @@ fn restore_entry_drops_expired() {
         None,
         &FxHashMap::default(),
     );
-    assert!(lookup.is_none());
+    assert!(lookup.is_err());
 }
 
 #[test]
@@ -508,7 +508,6 @@ fn public_entry() -> StoredEntry {
         lsc_cookies: std::sync::Arc::new(Vec::new()),
         created_at: std::time::Instant::now(),
         ttl: Duration::from_secs(60),
-        access_at: 0,
         private_key: None,
         tags: Vec::new(),
         purge_url: "/page".to_string(),

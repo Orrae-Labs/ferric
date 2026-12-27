@@ -51,12 +51,10 @@ fn lookup_returns_matching_public_entry() {
         entry: lookup,
         stats,
         items: len,
-        had_expired,
     } = store.lookup(base_key, &headers, &cookies, None, &FxHashMap::default());
     let (lookup, _key, _hit) = lookup.expect("expected cache hit");
     assert_eq!(stats.expired_evictions, 0);
     assert_eq!(len, 1);
-    assert!(!had_expired);
     assert_eq!(lookup.scope, CacheScope::Public);
     assert_eq!(lookup.status, StatusCode::OK);
     assert_eq!(lookup.body, Some(Bytes::from_static(b"cached-body")));
@@ -143,7 +141,7 @@ fn insert_evicts_least_recently_used_entry_at_capacity() {
         None,
         &FxHashMap::default(),
     );
-    assert!(lookup.is_some(), "expected a to become most recently used");
+    assert!(lookup.is_ok(), "expected a to become most recently used");
 
     let (stats, len) = store.insert_with_request(
         stored_entry(
@@ -170,7 +168,7 @@ fn insert_evicts_least_recently_used_entry_at_capacity() {
                 &FxHashMap::default()
             )
             .entry
-            .is_none()
+            .is_err()
     );
     assert!(
         store
@@ -182,7 +180,7 @@ fn insert_evicts_least_recently_used_entry_at_capacity() {
                 &FxHashMap::default()
             )
             .entry
-            .is_some()
+            .is_ok()
     );
     assert!(
         store
@@ -194,7 +192,7 @@ fn insert_evicts_least_recently_used_entry_at_capacity() {
                 &FxHashMap::default()
             )
             .entry
-            .is_some()
+            .is_ok()
     );
 }
 
@@ -300,7 +298,7 @@ fn set_max_entries_trims_entries_to_capacity() {
                 &FxHashMap::default(),
             )
             .entry
-            .is_some(),
+            .is_ok(),
         store
             .lookup(
                 "https://example.com/b",
@@ -310,7 +308,7 @@ fn set_max_entries_trims_entries_to_capacity() {
                 &FxHashMap::default(),
             )
             .entry
-            .is_some(),
+            .is_ok(),
         store
             .lookup(
                 "https://example.com/c",
@@ -320,7 +318,7 @@ fn set_max_entries_trims_entries_to_capacity() {
                 &FxHashMap::default(),
             )
             .entry
-            .is_some(),
+            .is_ok(),
     ];
     assert_eq!(
         survivors.into_iter().filter(|survived| *survived).count(),
@@ -364,6 +362,7 @@ fn lookup_body(store: &CacheStore, url: &str, private_key: Option<&str>) -> Opti
             &FxHashMap::default(),
         )
         .entry
+        .ok()
         .and_then(|entry| entry.0.body)
 }
 
@@ -547,7 +546,7 @@ fn stored_entry_keeps_lsc_cookies_but_drops_origin_set_cookie() {
 }
 
 #[test]
-fn had_expired_when_variants_exist_but_no_request_matches() {
+fn nothing_servable_when_variants_exist_but_no_request_matches() {
     let store = CacheStore::new(4);
     let vary = VaryRule {
         header_names: vec![HeaderName::from_static("accept-language")],
@@ -567,16 +566,25 @@ fn had_expired_when_variants_exist_but_no_request_matches() {
         &FxHashMap::default(),
     );
 
-    // A request whose headers match no stored variant still reports the base
-    // as expired-so-fetch, because variants exist for it.
-    let LookupOutcome { had_expired, .. } = store.lookup(
+    // A request whose headers match no stored variant is told apart from one
+    // for an unknown base key, because variants exist for it.
+    let LookupOutcome { entry: lookup, .. } = store.lookup(
         "https://example.com/vary",
         &fr_headers,
         &cookies,
         None,
         &FxHashMap::default(),
     );
-    assert!(had_expired);
+    assert_eq!(lookup.map(|_| ()), Err(LookupMiss::NothingServable));
+
+    let LookupOutcome { entry: lookup, .. } = store.lookup(
+        "https://example.com/other",
+        &fr_headers,
+        &cookies,
+        None,
+        &FxHashMap::default(),
+    );
+    assert_eq!(lookup.map(|_| ()), Err(LookupMiss::UnknownBaseKey));
 }
 
 const ACCEPT_ENCODING_WITH_DICTIONARY: &str = "gzip, br, zstd, dcb, dcz";
@@ -617,6 +625,7 @@ fn cached_body(store: &CacheStore, base_key: &str, headers: &HeaderMap) -> Optio
             &FxHashMap::default(),
         )
         .entry
+        .ok()
         .and_then(|(entry, _key, _hit)| entry.body)
 }
 
@@ -731,7 +740,7 @@ fn stale_dictionary_delta_is_served_only_for_the_same_available_dictionary() {
         &variables,
     );
     assert!(
-        other.entry.is_none(),
+        other.entry.is_err(),
         "a stale delta against one dictionary must not be served for another"
     );
 }
@@ -786,7 +795,7 @@ fn assert_delta_served_only_for_same_dictionary(scope: CacheScope, private_key: 
         &variables,
     );
     assert!(
-        second.entry.is_none(),
+        second.entry.is_err(),
         "a delta against one dictionary must not be served for another"
     );
 
@@ -798,7 +807,7 @@ fn assert_delta_served_only_for_same_dictionary(scope: CacheScope, private_key: 
         &variables,
     );
     assert!(
-        none.entry.is_none(),
+        none.entry.is_err(),
         "a delta must not be served to a client that offered no dictionary"
     );
 }

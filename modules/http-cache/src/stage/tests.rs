@@ -639,7 +639,6 @@ fn purge_reports_purged_and_remaining_entry_counts() {
         lsc_cookies: std::sync::Arc::new(Vec::new()),
         created_at: std::time::Instant::now(),
         ttl: Duration::from_secs(60),
-        access_at: 0,
         private_key: None,
         tags: Vec::new(),
         purge_url: "/keep".to_string(),

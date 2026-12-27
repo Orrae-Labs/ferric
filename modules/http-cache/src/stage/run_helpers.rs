@@ -22,8 +22,8 @@ use crate::policy::{
     StoreTerms, evaluate_response_policy, parse_request_policy, satisfies_freshness_constraints,
 };
 use crate::store::{
-    CacheStore, LookupEntry, LookupHit, LookupOutcome, StoreStats, StoredEntry, VaryRule,
-    merge_revalidation_headers,
+    CacheStore, LookupEntry, LookupHit, LookupMiss, LookupOutcome, StoreStats, StoredEntry,
+    VaryRule, merge_revalidation_headers,
 };
 
 use super::helpers::{
@@ -376,18 +376,15 @@ async fn look_up(ctx: &mut HttpContext, fwd: Forward<'_>) -> Option<LookupResult
         entry,
         stats,
         items,
-        had_expired,
     } = fwd.lookup(&ctx.variables);
-    if let Some(found) = entry {
-        return Some(found_entry(ctx, fwd, found, stats, items));
+    match entry {
+        Ok(found) => Some(found_entry(ctx, fwd, found, stats, items)),
+        Err(LookupMiss::NothingServable) => coalesce_expired(ctx, fwd, stats).await,
+        Err(LookupMiss::UnknownBaseKey) => Some(LookupResult::Miss {
+            stats,
+            inflight_key: None,
+        }),
     }
-    if had_expired {
-        return coalesce_expired(ctx, fwd, stats).await;
-    }
-    Some(LookupResult::Miss {
-        stats,
-        inflight_key: None,
-    })
 }
 
 /// Decides what to do with an entry the lookup found, and serves it when it
@@ -531,24 +528,20 @@ async fn coalesce_expired(
     let wait_ms = coalesce_start.elapsed().as_secs_f64() * 1000.0;
     emit_singleflight_metrics(ctx, fwd.store);
 
+    if !coalesced {
+        // Leader never completed. Stop coalescing and treat
+        // this as a normal miss that fetches from upstream.
+        return Some(LookupResult::Miss {
+            stats,
+            inflight_key: None,
+        });
+    }
     let LookupOutcome {
         entry: retry_lookup,
         stats: retry_stats,
         items: retry_items,
-        ..
-    } = if coalesced {
-        fwd.lookup(&ctx.variables)
-    } else {
-        // Leader never completed. Stop coalescing and treat
-        // this as a normal miss that fetches from upstream.
-        LookupOutcome {
-            entry: None,
-            stats,
-            items: 0,
-            had_expired: false,
-        }
-    };
-    let Some((entry, _cache_key, _hit_kind)) = retry_lookup else {
+    } = fwd.lookup(&ctx.variables);
+    let Ok((entry, _cache_key, _hit_kind)) = retry_lookup else {
         return Some(LookupResult::Miss {
             stats: retry_stats,
             inflight_key: None,
@@ -906,7 +899,7 @@ fn serve_revalidated(
 /// upstream server error. Returns whether it did.
 fn serve_stale_if_error(ctx: &mut HttpContext, state: &RequestState) -> bool {
     let LookupOutcome {
-        entry: Some((stale_entry, _cache_key, _hit_kind)),
+        entry: Ok((stale_entry, _cache_key, _hit_kind)),
         ..
     } = state.store.lookup(
         &state.base_key,
@@ -1126,7 +1119,6 @@ fn store_complete(
         lsc_cookies: Arc::new(lsc_cookies),
         created_at: std::time::Instant::now(),
         ttl: terms.freshness.ttl,
-        access_at: 0,
         private_key: None,
         tags,
         purge_url: state.purge_url,

@@ -50,7 +50,6 @@ fn stored_entry(base_key: &str, scope: CacheScope, body: &str, vary: VaryRule) -
         lsc_cookies: Arc::new(Vec::new()),
         created_at: Instant::now(),
         ttl: Duration::from_secs(60),
-        access_at: 0,
         private_key: None,
         tags: Vec::new(),
         purge_url: base_key.to_string(),
