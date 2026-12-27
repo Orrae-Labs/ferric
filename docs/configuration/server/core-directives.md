@@ -87,6 +87,7 @@ include "sites/*.ferron"
 > - Where only one value counts, as for `root`, `proxy`, `tls` or `basic_auth { realm }`, the block with the port wins. A `location` or `if` block still wins over directives directly in either host block.
 > - The settings in `http { ... }` are taken one by one, so a setting that only the block without a port has still applies.
 > - Directives that add up, such as `header` and the `users` of `basic_auth`, come from both blocks.
+> - If both blocks have a `tls` directive, their [`client_auth`](/docs/configuration/security/tls#which-client_auth-applies-to-a-host) settings must be the same. Otherwise Ferron refuses the configuration.
 >
 > With `unix` listeners, all blocks for a hostname merge this way, whatever their ports. A higher port wins over a lower one.
 

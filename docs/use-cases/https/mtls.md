@@ -51,7 +51,7 @@ admin.example.com:443 {
 > For internal mTLS, use a private CA and set `client_auth_ca` to the CA bundle file. Protect the CA material and rotate client certificates regularly.
 
 > [!important]
-> TLS must end at Ferron. Behind a proxy that ends TLS and connects to Ferron over plain HTTP, a host with `client_auth` gets a redirect to HTTPS or `421 Misdirected Request`, even when a trusted proxy sends `X-Forwarded-Proto: https`.
+> TLS must end at Ferron, or start again: a load balancer can [connect with a certificate of its own](#behind-a-load-balancer). Behind a proxy that ends TLS and connects to Ferron over plain HTTP, a host with `client_auth` gets a redirect to HTTPS or `421 Misdirected Request`, even when a trusted proxy sends `X-Forwarded-Proto: https`.
 
 ## TLS 1.3 only
 
@@ -102,7 +102,53 @@ admin.example.com:443 {
 }
 ```
 
-A client that connects to `example.com` and then requests `admin.example.com` on that connection gets `421 Misdirected Request`, because its handshake did not ask for a certificate. `admin.example.com` is not served over HTTP/3. For details, see [Client certificate authentication](/docs/configuration/security/tls#client-certificate-authentication-mtls).
+A client that connects to `example.com` and then requests `admin.example.com` on that connection gets `421 Misdirected Request`, because its handshake did not ask for a certificate. `admin.example.com` is not served over HTTP/3. A host block without `tls` next to a `*` or `*:443` block with `client_auth` needs a client certificate too. For details, see [Client certificate authentication](/docs/configuration/security/tls#client-certificate-authentication-mtls).
+
+## Behind a load balancer
+
+A load balancer that ends the visitor's TLS connection can open a new one to Ferron and present its own client certificate. Set `client_auth` once, for the HTTPS port. It then applies to all hosts without a `tls` directive:
+
+```ferron
+{
+    client_ip_from_header x-forwarded-for {
+        trusted_proxy "10.0.0.0/8"
+    }
+}
+
+*:443 {
+    tls {
+        provider manual
+        cert /etc/ssl/certs/backend.internal.crt
+        key /etc/ssl/private/backend.internal.key
+
+        client_auth
+        client_auth_ca /etc/ssl/load-balancer-ca.pem
+    }
+}
+
+app.example.com {
+    root /var/www/app
+}
+
+api.example.com {
+    proxy http://127.0.0.1:9000
+}
+```
+
+- **Server name**: the load balancer can connect with an internal name, with the public name, or by IP address without a name. Ferron routes each request by its `Host` header.
+- **Pooled connections**: requests for all hosts with the same `client_auth` settings can share one connection, with HTTP/1.1 and HTTP/2. Host blocks with a `tls` directive of their own can take part if they set the same `client_auth` and `client_auth_required` and trust the same CA certificates. The files can be different copies.
+- **Hosts with other settings**: requests for a host with different `client_auth` settings, or none, get `421 Misdirected Request` on such a connection. The error log names the host, the block with the setting, and what the connection did. Use the same settings for all hosts that the load balancer reaches, or have it connect to that host with the host's own name as the server name.
+- **Client address**: `trusted_proxy` lets `X-Forwarded-For` through. Neither this header nor `X-Forwarded-Proto` replaces the certificate.
+- **Health checks**: a check by IP address, without a useful `Host` header, gets the `*:443` block. It must use HTTPS and present the certificate as well. Give the block content that answers it, for example `status 200`.
+
+`mtls.cn` is then the name of the load balancer, not that of the visitor. The certificate shows that the request comes from the load balancer. Let the load balancer pass the visitor's identity in a header, and make sure that it replaces a header that the visitor sent.
+
+## Mutual TLS end to end
+
+There are two ways to authenticate visitors by certificate behind another server:
+
+- **The load balancer passes TLS through** (layer 4). The handshake is between the visitor and Ferron, so Ferron checks the visitor's certificate, and `mtls.cn` is the visitor's name. Configure Ferron as if there were no load balancer. The load balancer must choose the server by the TLS server name. If it sends a PROXY header before the handshake, enable [`protocol_proxy`](/docs/configuration/server/host#protocol_proxy) to get the visitor's address. The header changes only the addresses. A host needs the same certificate with it, and a host block for an IP address matches the destination address in the header.
+- **Ferron ends TLS at the edge** and connects to the backend with [its own certificate](#present-a-client-certificate-to-a-backend). Ferron checks the visitor's certificate for every request, including WebSocket upgrades and requests on a connection that is already open. The backend sees Ferron's certificate. It can't check the visitor's certificate itself, and learns only what Ferron [sends in a header](#pass-the-clients-identity-to-a-backend). Ferron shares its connections to a backend between visitors, so the backend must read the identity from each request and not once for the connection.
 
 ## Pass the client's identity to a backend
 
