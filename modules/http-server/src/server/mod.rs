@@ -64,11 +64,7 @@ type ObservabilityProviderEntry = (
 
 /// Configuration that can be atomically swapped during reload.
 /// Contains all reloadable state for the HTTP server module.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct HttpServerConfig {
+struct HttpServerConfig {
     pub pipeline: Arc<Pipeline<HttpContext>>,
     pub file_pipeline: Arc<Pipeline<HttpFileContext>>,
     pub error_pipeline: Arc<Pipeline<HttpErrorContext>>,

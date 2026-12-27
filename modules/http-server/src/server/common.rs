@@ -485,11 +485,7 @@ pub(super) fn build_request_handler(
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct Http2Settings {
+pub(super) struct Http2Settings {
     pub initial_window_size: Option<u32>,
     pub max_frame_size: Option<u32>,
     pub max_concurrent_streams: Option<u32>,
@@ -498,11 +494,7 @@ pub(crate) struct Http2Settings {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct Http3Settings {
+pub(super) struct Http3Settings {
     pub qpack_max_table_capacity: Option<u64>,
     pub qpack_blocked_streams: Option<u64>,
     pub max_field_section_size: Option<u64>,
@@ -510,11 +502,7 @@ pub(crate) struct Http3Settings {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct HttpConnectionOptions {
+pub(super) struct HttpConnectionOptions {
     pub timeout: Option<std::time::Duration>,
     pub protocols: HttpProtocols,
     pub h1_enable_early_hints: bool,

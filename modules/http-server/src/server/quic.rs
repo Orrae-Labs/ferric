@@ -29,11 +29,7 @@ pub(super) struct QuicTlsSniResolvers {
 }
 
 #[derive(Default)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct QuicTlsResolver {
+pub(super) struct QuicTlsResolver {
     host: HashMap<IpAddr, Arc<quinn::ServerConfig>>,
     fallback: Option<Arc<quinn::ServerConfig>>,
 }

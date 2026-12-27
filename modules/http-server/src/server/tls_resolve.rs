@@ -13,11 +13,7 @@ use crate::server::sni::HostnameRadixTree;
 /// wildcard), and will not be returned for subdomains unless a wildcard was
 /// installed.
 #[derive(Debug)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct RadixTree<T> {
+pub(super) struct RadixTree<T> {
     root_data: Option<T>,
     ip_map: BTreeMap<IpAddr, T>,
     host_tree: HostnameRadixTree<T>,
