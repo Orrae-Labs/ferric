@@ -233,7 +233,7 @@ impl Stage<HttpContext> for BasicAuthStage {
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         // `config` borrows from this handle, so that `ctx` stays free to be changed.
         let configuration = ctx.configuration.clone();
-        let Some(config) = parse_basicauth_config(&configuration, ctx) else {
+        let Some(config) = parse_basicauth_config(&configuration) else {
             return Ok(StageOutcome::Continue);
         };
 
@@ -494,6 +494,35 @@ mod tests {
 
         assert_eq!(result, StageOutcome::Stop, "should stop pipeline");
         assert_auth_challenge(&ctx);
+    }
+
+    // `ferron validate` rejects these; a request must not get through either.
+    #[tokio::test]
+    async fn basic_auth_without_a_usable_user_rejects_requests() {
+        let bare = ServerConfigurationDirectiveEntry {
+            args: vec![],
+            children: None,
+            span: None,
+        };
+        let without_users = ServerConfigurationDirectiveEntry {
+            children: Some(ServerConfigurationBlock::default()),
+            ..bare.clone()
+        };
+        for basic_auth in [bare, without_users] {
+            let mut config = LayeredConfiguration::new();
+            config.add_layer(Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(FxHashMap::from_iter([(
+                    "basic_auth".to_string(),
+                    vec![basic_auth],
+                )])),
+                matchers: FxHashMap::default(),
+                span: None,
+            }));
+            let stage = BasicAuthStage::new(Arc::default());
+            let mut ctx = make_test_context_with_auth_header(None, Some(config));
+            assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
+            assert_auth_challenge(&ctx);
+        }
     }
 
     #[test]

@@ -106,7 +106,11 @@ example.com {
     }
 
     location /dashboard {
-        basic_auth
+        basic_auth {
+            users {
+                alice "$argon2id$v=19$m=19456,t=2,p=1$..."
+            }
+        }
     }
 }
 ```

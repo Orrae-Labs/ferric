@@ -48,9 +48,13 @@ impl ConfigurationValidator for BasicAuthValidator {
         if let Some(entries) = config.directives.get("basic_auth") {
             ctx.used_directives.insert("basic_auth".to_string());
             for entry in entries {
-                if let Some(ref children) = entry.children {
-                    Self::validate_basic_auth_block(children, ctx)?;
-                }
+                let Some(ref children) = entry.children else {
+                    return Err(ConfigurationValidationError::from(
+                        "Invalid `basic_auth` - expected a block with a `users` block",
+                    )
+                    .with_span(entry_span(entry)));
+                };
+                Self::validate_basic_auth_block(children, ctx)?;
             }
         }
 
@@ -345,5 +349,51 @@ impl BasicAuthValidator {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ferron_core::config::validator::ConfigurationValidatorContext;
+
+    use super::*;
+
+    fn directive(
+        name: &str,
+        args: Vec<ServerConfigurationValue>,
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationBlock {
+        let entry = ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        };
+        ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once((name.to_string(), vec![entry])).collect()),
+            ..Default::default()
+        }
+    }
+
+    fn validate(config: &ServerConfigurationBlock) -> Result<(), String> {
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        BasicAuthValidator
+            .validate_block(config, &mut ctx)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn basic_auth_needs_a_block() {
+        for args in [vec![], vec![ServerConfigurationValue::Boolean(true, None)]] {
+            let error = validate(&directive("basic_auth", args, None)).unwrap_err();
+            assert!(error.contains("`basic_auth`"), "{error}");
+        }
     }
 }

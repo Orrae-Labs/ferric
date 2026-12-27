@@ -144,6 +144,7 @@
 #### HTTP basic authentication
 
 - **No map lock held while checking a password**: `basic_auth` kept a lock on its shared brute-force engine map while it verified the password. A slow password hash could then block another request on the same thread that needed the same part of the map.
+- **`basic_auth` without a block no longer leaves the host open**: `basic_auth` or `basic_auth true` with no block passed validation, and requests were let through without authentication. It is now a configuration error that names the directive. `basic_auth false`, which had no effect, is an error too. If no user can be used at run time, every request is rejected instead of allowed.
 
 #### Observability
 

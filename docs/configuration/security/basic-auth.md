@@ -45,6 +45,8 @@ example.com {
 }
 ```
 
+`basic_auth` needs a block with at least one user. Without one, configuration validation fails.
+
 You can define multiple `basic_auth` blocks. Ferron merges the users from all blocks.
 
 > [!note]
