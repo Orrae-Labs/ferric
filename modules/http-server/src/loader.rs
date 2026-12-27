@@ -2,7 +2,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use ferron_core::builtin::BuiltinConfigurationValidator;
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationPort};
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
+};
 use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
@@ -45,20 +47,27 @@ fn resolve_default_https_port(config: &ferron_core::config::ServerConfiguration)
     resolve_default_port(config, "default_https_port", DEFAULT_HTTPS_PORT)
 }
 
-/// Splits a port block without an explicit port into an HTTP and an HTTPS
-/// listener. A host joins the HTTPS listener when it has a `tls` directive or
+type HostBlock = (ServerConfigurationHostFilters, ServerConfigurationBlock);
+
+struct PortListener {
+    port: u16,
+    hosts: Vec<HostBlock>,
+}
+
+/// Splits the hosts of a port block without an explicit port into an HTTP and
+/// an HTTPS listener. A host joins the HTTPS listener when it has a `tls` directive or
 /// an automatic provider.
 fn expand_default_ports(
     registry: &ferron_core::registry::Registry,
-    port_config: &ServerConfigurationPort,
+    hosts: &[HostBlock],
     default_port: Option<u16>,
     default_https: Option<u16>,
-    expanded: &mut Vec<ServerConfigurationPort>,
+    listeners: &mut Vec<PortListener>,
 ) {
     let mut plain_hosts = Vec::new();
     let mut tls_hosts = Vec::new();
 
-    for (filters, block) in &port_config.hosts {
+    for (filters, block) in hosts {
         let hostname = filters.host.as_deref();
         let ip = filters.ip.map(|s| s.to_string());
         let auto_selection =
@@ -75,19 +84,19 @@ fn expand_default_ports(
     if let Some(http_port) = default_port
         && !plain_hosts.is_empty()
     {
-        let mut http_config = port_config.clone();
-        http_config.port = Some(http_port);
-        http_config.hosts = plain_hosts;
-        expanded.push(http_config);
+        listeners.push(PortListener {
+            port: http_port,
+            hosts: plain_hosts,
+        });
     }
 
     if let Some(https_port) = default_https
         && !tls_hosts.is_empty()
     {
-        let mut https_config = port_config.clone();
-        https_config.port = Some(https_port);
-        https_config.hosts = tls_hosts;
-        expanded.push(https_config);
+        listeners.push(PortListener {
+            port: https_port,
+            hosts: tls_hosts,
+        });
     }
 
     if default_port.is_none() && default_https.is_none() {
@@ -97,22 +106,16 @@ fn expand_default_ports(
     }
 }
 
-/// Merges port configurations with the same port number. Every
-/// configuration passed in has a port.
-fn merge_port_configs(expanded: Vec<ServerConfigurationPort>) -> Vec<ServerConfigurationPort> {
-    let mut port_configs_new: Vec<ServerConfigurationPort> = Vec::new();
-    for port_config in expanded {
-        // Expansion sets a port on every configuration.
-        let Some(port) = port_config.port else {
-            continue;
-        };
-        let Some(existing) = port_configs_new.iter_mut().find(|c| c.port == Some(port)) else {
-            port_configs_new.push(port_config);
+fn merge_listeners_by_port(listeners: Vec<PortListener>) -> Vec<PortListener> {
+    let mut merged: Vec<PortListener> = Vec::new();
+    for listener in listeners {
+        let Some(existing) = merged.iter_mut().find(|l| l.port == listener.port) else {
+            merged.push(listener);
             continue;
         };
         // Merge hosts: a host already on this port gets the new block's
         // directives (the later block wins on a conflict); other hosts are added.
-        for (filters, new_block) in port_config.hosts {
+        for (filters, new_block) in listener.hosts {
             if let Some((_, existing_block)) = existing
                 .hosts
                 .iter_mut()
@@ -126,7 +129,7 @@ fn merge_port_configs(expanded: Vec<ServerConfigurationPort>) -> Vec<ServerConfi
             }
         }
     }
-    port_configs_new
+    merged
 }
 
 fn queue_nested_blocks<'a>(
@@ -267,25 +270,28 @@ impl ModuleLoader for BasicHttpModuleLoader {
             let default_port = resolve_default_http_port(&config);
             let default_https = resolve_default_https_port(&config);
 
-            let mut expanded: Vec<ServerConfigurationPort> = Vec::new();
+            let mut listeners = Vec::new();
             for port_config in port_configs {
-                if port_config.port.is_some() {
-                    expanded.push(port_config.clone());
+                if let Some(port) = port_config.port {
+                    listeners.push(PortListener {
+                        port,
+                        hosts: port_config.hosts.clone(),
+                    });
                 } else {
                     expand_default_ports(
                         &registry,
-                        port_config,
+                        &port_config.hosts,
                         default_port,
                         default_https,
-                        &mut expanded,
+                        &mut listeners,
                     );
                 }
             }
 
-            for port_config in merge_port_configs(expanded) {
-                // Merging keeps only configurations with a port.
-                let Some(port) = port_config.port else {
-                    continue;
+            for PortListener { port, hosts } in merge_listeners_by_port(listeners) {
+                let port_config = ServerConfigurationPort {
+                    port: Some(port),
+                    hosts,
                 };
                 let is_explicit_port = port_configs.iter().any(|pc| pc.port == Some(port));
                 let https_port = if is_explicit_port {
@@ -741,8 +747,7 @@ fn register_http_server_trace_directives(registry: &mut DirectiveRegistry) {
 mod tests {
     use super::*;
     use ferron_core::config::{
-        ServerConfiguration, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
-        ServerConfigurationValue,
+        ServerConfiguration, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
     use rustc_hash::FxHashMap;
     use std::collections::{BTreeMap, HashMap};
@@ -789,8 +794,8 @@ mod tests {
         .collect()
     }
 
-    fn root_of(port_config: &ServerConfigurationPort, host: Option<&str>) -> Option<String> {
-        port_config
+    fn root_of(listener: &PortListener, host: Option<&str>) -> Option<String> {
+        listener
             .hosts
             .iter()
             .find(|(filters, _)| filters.host.as_deref() == host)
@@ -800,14 +805,14 @@ mod tests {
     }
 
     #[test]
-    fn merge_port_configs_keeps_the_hosts_of_both_configs() {
-        let merged = merge_port_configs(vec![
-            ServerConfigurationPort {
-                port: Some(80),
+    fn merge_listeners_by_port_keeps_the_hosts_of_both_listeners() {
+        let merged = merge_listeners_by_port(vec![
+            PortListener {
+                port: 80,
                 hosts: vec![make_host_block(None, root("/a"))],
             },
-            ServerConfigurationPort {
-                port: Some(80),
+            PortListener {
+                port: 80,
                 hosts: vec![
                     make_host_block(Some("example.test"), root("/b")),
                     make_host_block(None, root("/c")),
@@ -821,8 +826,48 @@ mod tests {
             root_of(port_80, Some("example.test")).as_deref(),
             Some("/b")
         );
-        // The same host on both configs is merged, and the later block wins.
+        // The same host on both listeners is merged, and the later block wins.
         assert_eq!(root_of(port_80, None).as_deref(), Some("/c"));
+    }
+
+    #[test]
+    fn only_hosts_with_tls_join_the_default_https_listener() {
+        let tls = std::iter::once((
+            "tls".to_owned(),
+            vec![ServerConfigurationDirectiveEntry::default()],
+        ))
+        .collect();
+        let mut listeners = Vec::new();
+        // The registry has no TLS provider, so none is selected automatically.
+        expand_default_ports(
+            &ferron_core::registry::Registry::new(),
+            &[
+                make_host_block(Some("localhost"), tls),
+                make_host_block(Some("plain.test"), FxHashMap::default()),
+            ],
+            Some(8080),
+            Some(8443),
+            &mut listeners,
+        );
+
+        let hosts_by_port: Vec<_> = listeners
+            .iter()
+            .map(|listener| {
+                let hosts: Vec<_> = listener
+                    .hosts
+                    .iter()
+                    .map(|(filters, _)| filters.host.as_deref())
+                    .collect();
+                (listener.port, hosts)
+            })
+            .collect();
+        assert_eq!(
+            hosts_by_port,
+            [
+                (8080, vec![Some("localhost"), Some("plain.test")]),
+                (8443, vec![Some("localhost")]),
+            ]
+        );
     }
 
     #[test]
