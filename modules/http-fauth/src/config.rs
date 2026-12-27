@@ -167,7 +167,8 @@ pub(crate) fn parse_forwarded_auth_from_context(
             Some(url @ ServerConfigurationValue::InterpolatedString(_, _)) => {
                 url.as_string_with_interpolations(ctx)
             }
-            Some(ServerConfigurationValue::Boolean(false, _)) => return Ok(vec![]), // Disabled
+            // Entries come innermost scope first, so those read so far still apply.
+            Some(ServerConfigurationValue::Boolean(false, _)) => break,
             Some(ServerConfigurationValue::Boolean(true, _)) | None => None,
             Some(ServerConfigurationValue::Number(..) | ServerConfigurationValue::Float(..)) => {
                 return Err("auth_to backend URL must be a string".into());
@@ -340,5 +341,41 @@ mod tests {
             message.starts_with("Invalid header name 'bad name': "),
             "{message}"
         );
+    }
+
+    /// The backend URLs that apply to a location with the `auth_to` value
+    /// `inner`, in a host with the value `outer`.
+    fn backends(outer: ServerConfigurationValue, inner: ServerConfigurationValue) -> Vec<String> {
+        let mut ctx = ferron_http::HttpContext::default();
+        for (value, is_host) in [(outer, true), (inner, false)] {
+            let entry = ferron_core::config::ServerConfigurationDirectiveEntry {
+                args: vec![value],
+                children: None,
+                span: None,
+            };
+            ctx.configuration
+                .add_layer(std::sync::Arc::new(ServerConfigurationBlock {
+                    directives: std::sync::Arc::new(
+                        std::iter::once(("auth_to".to_string(), vec![entry])).collect(),
+                    ),
+                    ..Default::default()
+                }));
+            if is_host {
+                ctx.configuration.mark_current_skip_noinherit();
+            }
+        }
+        parse_forwarded_auth_from_context(&ctx)
+            .unwrap()
+            .into_iter()
+            .map(|config| config.backend_url)
+            .collect()
+    }
+
+    #[test]
+    fn an_outer_false_does_not_disable_an_inner_backend() {
+        let url = || ServerConfigurationValue::String("http://auth/".to_string(), None);
+        let disabled = || ServerConfigurationValue::Boolean(false, None);
+        assert_eq!(backends(disabled(), url()), ["http://auth/"]);
+        assert_eq!(backends(url(), disabled()), Vec::<String>::new());
     }
 }

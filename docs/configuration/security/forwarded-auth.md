@@ -39,6 +39,8 @@ When you enable `client_ip_from_header`, Ferron appends `X-Forwarded-For` to the
 
 You can chain multiple backends. Set `last` to `true` on the final backend to terminate the chain.
 
+A host or `location` also uses the `auth_to` backends of its outer scopes, after its own. `auth_to false` stops this: it turns off the backends of the outer scopes, but not those of an inner scope.
+
 ### Backend URL
 
 Pass the backend URL as an argument or in a nested `url` directive:
