@@ -44,7 +44,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{
     HttpTraceSettings, ThreeStageResolver, prepare_host_config, resolve_trace_settings,
 };
-use crate::server::quic::{QuicTlsResolver, QuicTlsSniResolvers};
+use crate::server::quic::{QuicCertResolvers, QuicTlsResolver};
 use crate::server::tls_resolve::{HostTlsSettings, RadixTree, TlsResolverRadixTree};
 
 mod common;
@@ -619,7 +619,8 @@ fn implicit_tls_applicable(
 /// TLS resolvers collected from the `tls` directives of a port's hosts.
 struct TlsResolvers {
     tcp: TlsResolverRadixTree,
-    quic: Option<QuicTlsSniResolvers>,
+    /// Certificate resolvers of the hosts that serve HTTP/3.
+    quic: Option<QuicCertResolvers>,
     /// Whether any `tls` directive applied, so the listener serves TLS.
     enabled: bool,
 }
@@ -712,24 +713,6 @@ fn tls_children_with_shorthand(
     }
     children.directives = Arc::new(directives);
     children
-}
-
-/// Registers a host's certificate resolver for HTTP/3: by local IP and SNI
-/// hostname, with the resolver of a host block without a hostname as the
-/// fallback.
-fn register_quic_resolver(
-    quic_tls_resolver: &mut QuicTlsSniResolvers,
-    filters: &ServerConfigurationHostFilters,
-    cert_resolver: Arc<dyn rustls::server::ResolvesServerCert>,
-) {
-    let sni_resolver = match filters.ip {
-        Some(ip) => quic_tls_resolver.host.entry(ip).or_default(),
-        None => quic_tls_resolver.fallback.get_or_insert_default(),
-    };
-    match &filters.host {
-        Some(host) => sni_resolver.load_host_resolver(host, cert_resolver),
-        None => sni_resolver.load_fallback_resolver(cert_resolver),
-    }
 }
 
 /// Builds the provider entry of an observability block, or `None` when the
@@ -1023,7 +1006,7 @@ impl BasicHttpModule {
             )),
             tls_resolver: tls_resolvers.enabled.then(|| Arc::new(tls_resolvers.tcp)),
             quic_tls_resolver: match tls_resolvers.quic {
-                Some(quic_resolver) => Some(Arc::new(quic_resolver.try_into()?)),
+                Some(quic_resolver) => Some(Arc::new(QuicTlsResolver::new(quic_resolver)?)),
                 None => None,
             },
             http_connection_options_resolver: Arc::new(http_connection_options_resolver),
@@ -1121,7 +1104,7 @@ impl BasicHttpModule {
             )
         })?;
         if host_tls.http_connection_options.protocols.http3() {
-            register_quic_resolver(
+            insert_by_host(
                 tls_resolvers.quic.get_or_insert_default(),
                 host_tls.filters,
                 tls_resolver_sub.get_tls_config().cert_resolver.clone(),

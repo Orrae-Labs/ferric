@@ -6,6 +6,8 @@ use std::sync::Arc;
 use ferron_observability::sampler::TraceSampler;
 use ferron_observability::{CompositeEventSink, LogAttributeValue};
 use quinn::Incoming;
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
 use tokio_util::sync::CancellationToken;
 use zincio_http::{Http3, Http3Options, HttpProtocol};
 
@@ -19,13 +21,26 @@ use crate::server::native_sockets::{
     ConnectionAddr, HttpConnection, Transport, TransportErrorKind, emit_connection_error_metric,
     report_transport_error,
 };
-use crate::server::sni::CustomSniResolver;
+use crate::server::tls_resolve::{RadixTree, ip_key};
 use crate::util::quinn_mt::{QuinnMTRuntime, quinn_mt_endpoints};
 
-#[derive(Default)]
-pub(super) struct QuicTlsSniResolvers {
-    pub host: HashMap<IpAddr, CustomSniResolver>,
-    pub fallback: Option<CustomSniResolver>,
+/// The certificate resolvers of the hosts that serve HTTP/3.
+pub(super) type QuicCertResolvers = RadixTree<Arc<dyn ResolvesServerCert>>;
+
+/// Picks the certificate resolver by SNI hostname for connections to one
+/// local address, or to any address without entries of its own.
+#[derive(Debug)]
+struct QuicCertResolver {
+    resolvers: Arc<QuicCertResolvers>,
+    ip: Option<IpAddr>,
+}
+
+impl ResolvesServerCert for QuicCertResolver {
+    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.resolvers
+            .lookup(self.ip, client_hello.server_name())?
+            .resolve(client_hello)
+    }
 }
 
 #[derive(Default)]
@@ -35,54 +50,52 @@ pub(super) struct QuicTlsResolver {
 }
 
 impl QuicTlsResolver {
+    /// Builds one QUIC configuration for each address that has entries, as
+    /// quinn needs the configuration before the SNI hostname is known.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the TLS configuration cannot be built.
+    pub(super) fn new(resolvers: QuicCertResolvers) -> Result<Self, Box<dyn std::error::Error>> {
+        let resolvers = Arc::new(resolvers);
+        let config = |ip| {
+            let cert_resolver = QuicCertResolver {
+                resolvers: Arc::clone(&resolvers),
+                ip,
+            };
+            quic_server_config(Arc::new(cert_resolver)).map(Arc::new)
+        };
+        Ok(Self {
+            host: resolvers
+                .ips()
+                .map(|ip| Ok((ip, config(Some(ip))?)))
+                .collect::<Result<_, Box<dyn std::error::Error>>>()?,
+            fallback: Some(config(None)?),
+        })
+    }
+
     #[inline]
-    fn resolve(&self, ip: &IpAddr) -> Option<Arc<quinn::ServerConfig>> {
-        self.host.get(ip).cloned().or_else(|| self.fallback.clone())
+    fn resolve(&self, local_ip: IpAddr) -> Option<Arc<quinn::ServerConfig>> {
+        self.host
+            .get(&ip_key(local_ip))
+            .or(self.fallback.as_ref())
+            .cloned()
     }
 }
 
-impl TryFrom<QuicTlsSniResolvers> for QuicTlsResolver {
-    type Error = Box<dyn std::error::Error>;
+fn quic_server_config(
+    cert_resolver: Arc<dyn ResolvesServerCert>,
+) -> Result<quinn::ServerConfig, Box<dyn std::error::Error>> {
+    let mut rustls_config = ferron_tls::builder::server_config_builder()?
+        .with_no_client_auth()
+        .with_cert_resolver(cert_resolver);
+    rustls_config.max_early_data_size = u32::MAX;
+    rustls_config.alpn_protocols = vec![b"h3".to_vec(), b"h3-29".to_vec()];
 
-    #[inline]
-    fn try_from(value: QuicTlsSniResolvers) -> Result<Self, Self::Error> {
-        let host = value
-            .host
-            .into_iter()
-            .map(|(ip, resolver)| {
-                let mut rustls_config = ferron_tls::builder::server_config_builder()?
-                    .with_no_client_auth()
-                    .with_cert_resolver(Arc::new(resolver));
-                rustls_config.max_early_data_size = u32::MAX;
-                rustls_config.alpn_protocols.insert(0, b"h3-29".to_vec());
-                rustls_config.alpn_protocols.insert(0, b"h3".to_vec());
-
-                let quinn_crypto_config: quinn::crypto::rustls::QuicServerConfig =
-                    rustls_config.try_into()?;
-                let server_config = quinn::ServerConfig::with_crypto(Arc::new(quinn_crypto_config));
-                Ok((ip, Arc::new(server_config)))
-            })
-            .collect::<Result<HashMap<_, _>, Self::Error>>()?;
-
-        let fallback = if let Some(resolver) = value.fallback {
-            let mut rustls_config = ferron_tls::builder::server_config_builder()?
-                .with_no_client_auth()
-                .with_cert_resolver(Arc::new(resolver));
-            rustls_config.max_early_data_size = u32::MAX;
-            rustls_config.alpn_protocols.insert(0, b"h3-29".to_vec());
-            rustls_config.alpn_protocols.insert(0, b"h3".to_vec());
-
-            let quinn_crypto_config: quinn::crypto::rustls::QuicServerConfig =
-                rustls_config.try_into()?;
-            Some(Arc::new(quinn::ServerConfig::with_crypto(Arc::new(
-                quinn_crypto_config,
-            ))))
-        } else {
-            None
-        };
-
-        Ok(Self { host, fallback })
-    }
+    let quinn_crypto_config: quinn::crypto::rustls::QuicServerConfig = rustls_config.try_into()?;
+    Ok(quinn::ServerConfig::with_crypto(Arc::new(
+        quinn_crypto_config,
+    )))
 }
 
 pub(super) struct QuicListenerHandle {
@@ -266,7 +279,7 @@ async fn serve_quic_connection(
     let local_addr = SocketAddr::new(local_ip, address.port());
 
     let quic_resolver = server_config.quic_tls_resolver.clone().unwrap_or_default();
-    let tls_config = quic_resolver.resolve(&address.ip());
+    let tls_config = quic_resolver.resolve(local_ip);
     let ip_observability = resolve_observability_sink(
         &server_config.observability_resolver,
         Some(local_addr.ip()),
@@ -425,4 +438,70 @@ async fn handle_http3_connection(conn: quinn::Connection, connection: HttpConnec
         "HTTP/3",
     ))
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parking_lot::Mutex;
+
+    /// Records that it was asked for a certificate, and has none.
+    #[derive(Debug)]
+    struct Recorder(&'static str, Arc<Mutex<Option<&'static str>>>);
+
+    impl ResolvesServerCert for Recorder {
+        fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+            *self.1.lock() = Some(self.0);
+            None
+        }
+    }
+
+    // Requirement: HTTP/3 uses the certificate of the host block that serves
+    // the request, like TLS over TCP. An address with a block of its own still
+    // serves the hostnames that are not tied to an address.
+    #[tokio::test]
+    async fn certificate_is_chosen_by_local_ip_and_sni() {
+        let used = Arc::new(Mutex::new(None));
+        let resolver =
+            |name| -> Arc<dyn ResolvesServerCert> { Arc::new(Recorder(name, Arc::clone(&used))) };
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
+        let mut resolvers = QuicCertResolvers::new();
+        resolvers.insert_ip(ip, resolver("ip"));
+        resolvers.insert_ip_and_hostname(ip, "both.test", resolver("ip and hostname"));
+        resolvers.insert_hostname("host.test", resolver("hostname"));
+        resolvers.set_root_data(resolver("root"));
+        let quic_resolver = QuicTlsResolver::new(resolvers).unwrap();
+
+        let server = quinn::Endpoint::server(
+            quic_server_config(Arc::new(NoCertResolver)).unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+        let mut client_tls = ferron_tls::builder::client_config_builder()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        client_tls.alpn_protocols = vec![b"h3".to_vec()];
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(client_tls).unwrap(),
+        )));
+
+        for (local_ip, sni, expected) in [
+            ("192.0.2.1", "other.test", "ip"),
+            ("::ffff:192.0.2.1", "other.test", "ip"),
+            ("192.0.2.1", "both.test", "ip and hostname"),
+            ("192.0.2.1", "host.test", "hostname"),
+            ("192.0.2.2", "host.test", "hostname"),
+            ("192.0.2.2", "both.test", "root"),
+        ] {
+            let connecting = client.connect(server.local_addr().unwrap(), sni).unwrap();
+            let (client_result, server_result) = tokio::join!(connecting, async {
+                let incoming = server.accept().await.unwrap();
+                accept_quic(incoming, quic_resolver.resolve(local_ip.parse().unwrap())).await
+            });
+            assert!(client_result.is_err() && server_result.is_err());
+            assert_eq!(used.lock().take(), Some(expected), "{local_ip} {sni}");
+        }
+    }
 }

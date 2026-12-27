@@ -8,7 +8,7 @@ use crate::server::sni::HostnameRadixTree;
 
 /// The address that entries for `ip` are stored under. The configuration
 /// resolver treats every loopback address as one, so this does too.
-const fn ip_key(ip: IpAddr) -> IpAddr {
+pub(super) const fn ip_key(ip: IpAddr) -> IpAddr {
     let ip = ip.to_canonical();
     if ip.is_loopback() {
         IpAddr::V4(Ipv4Addr::LOCALHOST)
@@ -67,6 +67,11 @@ impl<T: Clone> RadixTree<T> {
     pub(super) fn insert_ip_and_hostname(&mut self, ip: IpAddr, hostname: &str, data: T) {
         let tree = self.ip_host_trees.entry(ip_key(ip)).or_default();
         tree.insert(hostname, data);
+    }
+
+    /// The addresses that have entries, as `ip_key` gives them.
+    pub(super) fn ips(&self) -> impl Iterator<Item = IpAddr> {
+        self.ip_map.keys().chain(self.ip_host_trees.keys()).copied()
     }
 
     /// Looks up data for an address and a hostname, of which either can be
