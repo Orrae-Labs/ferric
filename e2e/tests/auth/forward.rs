@@ -251,6 +251,36 @@ async fn test_fauth_header_copy() {
 }
 
 #[tokio::test]
+async fn test_fauth_copy_drops_client_values() {
+    let ctx = FAuthTestContext::new(
+        "copy-drops-client-values",
+        r#"
+*:80 {
+    auth_to http://auth-backend:9090/auth/ok {
+        copy X-Auth-User X-Auth-Groups
+    }
+
+    proxy http://auth-backend:9090
+}
+"#,
+    )
+    .await;
+
+    let response = ctx
+        .client
+        .get(format!("{}/echo-headers", ctx.base_url))
+        .header("X-Auth-User", "admin")
+        .header("X-Auth-Groups", "admins")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body = response.text().await.unwrap();
+    assert!(body.contains(r#""x-auth-user":"dorian""#), "{body}");
+    assert!(!body.contains("x-auth-groups"), "{body}");
+}
+
+#[tokio::test]
 async fn test_fauth_request_header_add() {
     let ctx = FAuthTestContext::new(
         "request-header-add",

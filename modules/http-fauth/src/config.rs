@@ -48,24 +48,24 @@ pub(crate) enum RequestHeaderSpec<'spec> {
     Remove(&'spec str),
 }
 
-/// A `request_header` name that is not a valid HTTP header name.
+/// A `request_header` or `copy` name that is not a valid HTTP header name.
 #[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct InvalidRequestHeaderName {
+pub(crate) struct InvalidHeaderName {
     name: String,
     source: http::header::InvalidHeaderName,
 }
 
-impl std::fmt::Display for InvalidRequestHeaderName {
+impl std::fmt::Display for InvalidHeaderName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Invalid header name '{}': {}", self.name, self.source)
     }
 }
 
-impl std::error::Error for InvalidRequestHeaderName {
+impl std::error::Error for InvalidHeaderName {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.source)
     }
@@ -95,14 +95,24 @@ impl<'spec> RequestHeaderSpec<'spec> {
 
     /// # Errors
     ///
-    /// Returns [`InvalidRequestHeaderName`] when the name is not a valid header name.
-    pub(crate) fn header_name(self) -> Result<HeaderName, InvalidRequestHeaderName> {
-        let name = self.name();
-        HeaderName::from_str(name).map_err(|source| InvalidRequestHeaderName {
-            name: name.to_owned(),
-            source,
-        })
+    /// Returns [`InvalidHeaderName`] when the name is not a valid header name.
+    pub(crate) fn header_name(self) -> Result<HeaderName, InvalidHeaderName> {
+        parse_header_name(self.name())
     }
+}
+
+/// # Errors
+///
+/// Returns [`InvalidHeaderName`] when the name is not a valid header name.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_header_name(name: &str) -> Result<HeaderName, InvalidHeaderName> {
+    HeaderName::from_str(name).map_err(|source| InvalidHeaderName {
+        name: name.to_owned(),
+        source,
+    })
 }
 
 fn parse_request_header_entry(
@@ -201,7 +211,7 @@ fn first_string_arg(
 ///
 /// # Errors
 ///
-/// Returns an error when a `request_header` entry is invalid, or when neither the directive nor
+/// Returns an error when a `copy` or `request_header` entry is invalid, or when neither the directive nor
 /// the block gives a backend URL.
 fn parse_auth_to_block(
     directive_url: Option<String>,
@@ -236,14 +246,14 @@ fn parse_auth_to_block(
         for arg in &entry.args {
             match arg {
                 ServerConfigurationValue::String(header_name, _) => {
-                    if let Ok(header) = HeaderName::from_str(header_name) {
-                        copy_headers.push(header);
-                    }
+                    copy_headers.push(parse_header_name(header_name)?);
                 }
                 ServerConfigurationValue::Number(..)
                 | ServerConfigurationValue::Float(..)
                 | ServerConfigurationValue::Boolean(..)
-                | ServerConfigurationValue::InterpolatedString(..) => {}
+                | ServerConfigurationValue::InterpolatedString(..) => {
+                    return Err("copy header names must be strings".into());
+                }
             }
         }
     }

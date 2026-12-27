@@ -8,7 +8,7 @@ use ferron_core::config::{
 use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
 use std::collections::HashMap;
 
-use crate::config::RequestHeaderSpec;
+use crate::config::{RequestHeaderSpec, parse_header_name};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -73,6 +73,7 @@ impl ConfigurationValidator for ForwardedAuthenticationConfigurationValidator {
                     no_verification_warn = first_entry_span(auth_to, "no_verification");
                 }
                 validate_nested!(auth_to, used(sub), copy, args(*) => [ServerConfigurationValue::String(_, _)]);
+                validate_copy(auth_to)?;
                 if auth_to.directives.contains_key("request_header") {
                     sub.insert("request_header".to_string());
                 }
@@ -110,6 +111,23 @@ fn block_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool>
         .map(ServerConfigurationDirectiveEntry::get_flag)
 }
 
+/// An ignored `copy` name would let the client's own header through.
+fn validate_copy(block: &ServerConfigurationBlock) -> Result<(), ConfigurationValidationError> {
+    for entry in block.directives.get("copy").into_iter().flatten() {
+        for name in entry
+            .args
+            .iter()
+            .filter_map(ServerConfigurationValue::as_str)
+        {
+            parse_header_name(name).map_err(|error| {
+                ConfigurationValidationError::from(format!("Invalid `copy` - {error}"))
+                    .with_span(entry_span(entry))
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_request_header(
     block: &ServerConfigurationBlock,
 ) -> Result<(), ConfigurationValidationError> {
@@ -144,4 +162,55 @@ fn validate_request_header(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn directive(
+        name: &str,
+        args: &[&str],
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationBlock {
+        let entry = ServerConfigurationDirectiveEntry {
+            args: args
+                .iter()
+                .map(|arg| ServerConfigurationValue::String((*arg).to_string(), None))
+                .collect(),
+            children,
+            span: None,
+        };
+        ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once((name.to_string(), vec![entry])).collect()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn copy_needs_valid_header_names() {
+        let validate = |names: &[&str]| {
+            let config = directive(
+                "auth_to",
+                &["http://localhost/"],
+                Some(directive("copy", names, None)),
+            );
+            let mut ctx = ferron_core::config::validator::ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            ForwardedAuthenticationConfigurationValidator
+                .validate_block(&config, &mut ctx)
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(validate(&["Remote-User", "Remote-Groups"]), Ok(()));
+        let error = validate(&["Remote-User", "Remote User"]).unwrap_err();
+        assert!(error.contains("copy"), "{error}");
+        assert!(error.contains("Remote User"), "{error}");
+    }
 }

@@ -211,6 +211,7 @@ impl ForwardedAuthenticationStage {
         &self,
         ctx: &mut HttpContext,
         config: &ForwardedAuthConfig,
+        copied: &mut Vec<http::HeaderName>,
     ) -> Result<StageOutcome, PipelineError> {
         let auth_request = match Self::build_auth_request(ctx, config) {
             Ok(req) => req,
@@ -264,7 +265,7 @@ impl ForwardedAuthenticationStage {
 
         match send_result {
             Ok(auth_response) if auth_response.status().is_success() => {
-                on_auth_success(ctx, config, &auth_response)?;
+                on_auth_success(ctx, config, &auth_response, copied)?;
                 Ok(StageOutcome::Continue)
             }
             Ok(auth_response) => {
@@ -311,6 +312,7 @@ fn respond_internal_error(
 }
 
 /// Copies the configured headers from the auth response into the request and records success.
+/// `copied` lists the headers that the backends of this chain have set so far.
 ///
 /// # Errors
 ///
@@ -319,6 +321,7 @@ fn on_auth_success<B>(
     ctx: &mut HttpContext,
     config: &ForwardedAuthConfig,
     auth_response: &http::Response<B>,
+    copied: &mut Vec<http::HeaderName>,
 ) -> Result<(), PipelineError> {
     if !config.copy_headers.is_empty() {
         let original_request = ctx
@@ -329,11 +332,19 @@ fn on_auth_success<B>(
         let request_headers = original_request.headers_mut();
 
         for header_name in &config.copy_headers {
-            if auth_headers.contains_key(header_name) {
+            let from_auth = auth_headers.get_all(header_name);
+            let has_value = from_auth.iter().next().is_some();
+            // The upstream trusts a copied header, so the client's own value must
+            // go even when this backend sends none. A value that an earlier
+            // backend of the chain sent stays.
+            if has_value || !copied.contains(header_name) {
                 request_headers.remove(header_name);
-                for header_value in auth_headers.get_all(header_name) {
+            }
+            if has_value {
+                for header_value in from_auth {
                     request_headers.append(header_name.clone(), header_value.clone());
                 }
+                copied.push(header_name.clone());
             }
         }
     }
@@ -453,8 +464,9 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
             }
         };
 
+        let mut copied = Vec::new();
         for config in &configs {
-            match self.send_auth_request(ctx, config).await? {
+            match self.send_auth_request(ctx, config, &mut copied).await? {
                 StageOutcome::Continue => {}
                 StageOutcome::Stop => return Ok(StageOutcome::Stop),
             }
@@ -514,5 +526,91 @@ mod tests {
             ForwardedAuthenticationStage::build_forwarded_element(v6, "http", v4),
             "for=\"[2001:db8::1]\";proto=http;by=192.0.2.1"
         );
+    }
+
+    fn context(headers: &[(&'static str, &'static str)]) -> HttpContext {
+        let mut request = Request::builder().uri("/page?q=1");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut ctx = HttpContext::default();
+        ctx.req = Some(
+            request
+                .body(
+                    Empty::<bytes::Bytes>::new()
+                        .map_err(|e| match e {})
+                        .boxed_unsync(),
+                )
+                .unwrap(),
+        );
+        ctx
+    }
+
+    fn values(headers: &http::HeaderMap, name: &str) -> Vec<String> {
+        headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn auth_config(copy: &[&'static str]) -> ForwardedAuthConfig {
+        ForwardedAuthConfig {
+            backend_url: "http://auth.example.com/check".to_string(),
+            unix_socket: None,
+            connection_limit: None,
+            no_verification: false,
+            copy_headers: copy
+                .iter()
+                .map(|name| http::HeaderName::from_static(name))
+                .collect(),
+            intercept_errors: false,
+            headers_to_add: Vec::new(),
+            headers_to_replace: Vec::new(),
+            headers_to_remove: Vec::new(),
+            append_uri: false,
+            method: http::Method::GET,
+        }
+    }
+
+    fn auth_response(headers: &[(&'static str, &'static str)]) -> http::Response<()> {
+        let mut response = http::Response::builder();
+        for (name, value) in headers {
+            response = response.header(*name, *value);
+        }
+        response.body(()).unwrap()
+    }
+
+    #[test]
+    fn a_client_cannot_set_a_copied_header() {
+        let mut ctx = context(&[("remote-user", "admin"), ("remote-groups", "admins")]);
+        let config = auth_config(&["remote-user", "remote-groups"]);
+        let mut copied = Vec::new();
+        on_auth_success(
+            &mut ctx,
+            &config,
+            &auth_response(&[("remote-user", "alice")]),
+            &mut copied,
+        )
+        .unwrap();
+
+        let headers = ctx.req.as_ref().unwrap().headers();
+        assert_eq!(values(headers, "remote-user"), ["alice"]);
+        assert!(!headers.contains_key("remote-groups"));
+    }
+
+    #[test]
+    fn a_later_backend_keeps_the_header_of_an_earlier_one() {
+        let mut ctx = context(&[("remote-user", "admin")]);
+        let config = auth_config(&["remote-user"]);
+        let mut copied = Vec::new();
+        for response in [
+            auth_response(&[("remote-user", "alice")]),
+            auth_response(&[]),
+        ] {
+            on_auth_success(&mut ctx, &config, &response, &mut copied).unwrap();
+        }
+        let headers = ctx.req.as_ref().unwrap().headers();
+        assert_eq!(values(headers, "remote-user"), ["alice"]);
     }
 }

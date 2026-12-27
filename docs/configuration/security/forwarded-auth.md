@@ -103,7 +103,11 @@ example.com {
 }
 ```
 
-Ferron matches headers by name. If the auth response contains a specified header, Ferron adds it to the original request and preserves multiple values.
+Ferron matches headers by name. If the auth response contains a specified header, Ferron sets it on the original request and preserves multiple values.
+
+Ferron always removes the client's own value of every header that `copy` lists, also when the auth response doesn't contain that header, so a client can't set these headers itself. The auth backend still receives the client's value. This also applies to headers such as `Authorization`: if you list one in `copy` and the backend doesn't return it, the upstream doesn't get it. In a chain of backends, a header that an earlier backend set stays unless a later one sends its own value.
+
+An invalid header name in `copy` is a configuration error.
 
 ### Use with the HTTP cache
 
@@ -190,7 +194,7 @@ example.com {
 3. It applies the configured `request_header` transformations.
 4. It adds the forwarding headers: `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Uri`, `X-Forwarded-Method`, `X-Real-IP`, and `Forwarded`.
 5. It sends the request to the backend through the connection pool.
-6. On a `2xx` response, it copies the configured headers to the original request and continues the pipeline.
+6. On a `2xx` response, it removes the client's values of the `copy` headers, copies the backend's values to the original request, and continues the pipeline.
 7. On a `4xx` or `5xx` response, it returns the backend response to the client. With `intercept_errors`, it returns a custom error response instead. The pipeline stops.
 
 ## Examples
