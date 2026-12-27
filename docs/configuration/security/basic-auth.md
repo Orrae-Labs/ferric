@@ -108,7 +108,7 @@ When brute-force protection is active:
 
 - The stage records each failed authentication attempt per IP with a timestamp.
 - If `max_attempts` failures occur within `window`, Ferron locks the IP.
-- During lockout, the stage rejects all authentication attempts for that IP and returns `429 Too Many Requests` with a `Retry-After` header.
+- During lockout, the stage rejects all authentication attempts for that IP and returns `429 Too Many Requests` with a `Retry-After` header. This includes requests whose password check was waiting or running when the lockout began, also when the password is right.
 - After `lockout_duration`, the lockout expires and the stage resets the attempt history.
 
 ### Forward proxy (CONNECT) support

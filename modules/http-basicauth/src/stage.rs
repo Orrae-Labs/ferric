@@ -96,7 +96,12 @@ impl BasicAuthStage {
         clippy::future_not_send,
         reason = "zincio tasks belong to one thread-per-core runtime and never move between threads"
     )]
-    async fn verify_password(&self, plain: &str, hash: &str) -> bool {
+    async fn verify_password(
+        &self,
+        plain: &str,
+        hash: &str,
+        is_locked: impl Fn() -> bool,
+    ) -> Verification {
         let plain = plain.to_string();
         let hash = hash.to_string();
         let sem = self.verification_limiter.read().await.clone();
@@ -106,12 +111,24 @@ impl BasicAuthStage {
         } else {
             None
         };
-        let result =
+        // Requests that came at the same time may have locked the client while this one waited.
+        if is_locked() {
+            return Verification::LockedOut;
+        }
+        let is_match =
             zincio::spawn_blocking(move || crate::password_hash::verify_password(&plain, &hash))
                 .await
                 .unwrap_or(false);
         drop(permit);
-        result
+        // Checked for a mismatch too: a 401 instead of a 429 would tell the client that the
+        // password was wrong.
+        if is_locked() {
+            Verification::LockedOut
+        } else if is_match {
+            Verification::Match
+        } else {
+            Verification::Mismatch
+        }
     }
 
     /// Build an authentication challenge response.
@@ -144,14 +161,7 @@ impl BasicAuthStage {
         HttpResponse::BuiltinError(status, Some(headers))
     }
 
-    fn make_lockout_response(
-        ctx: &HttpContext,
-        engine: &BruteForceEngine,
-        now: Instant,
-    ) -> HttpResponse {
-        let retry_after = ctx
-            .remote_address
-            .and_then(|a| engine.retry_after(a.ip(), now));
+    fn make_lockout_response(retry_after: Option<std::time::Duration>) -> HttpResponse {
         let mut header_map = HeaderMap::new();
         if let Some(duration) = retry_after {
             header_map.insert(
@@ -161,6 +171,28 @@ impl BasicAuthStage {
         }
 
         HttpResponse::BuiltinError(429, Some(header_map))
+    }
+
+    /// Logs a request of a locked out client and answers it with a 429.
+    fn reject_locked_client(
+        ctx: &mut HttpContext,
+        engine: Option<&BruteForceEngine>,
+        ip: Option<std::net::IpAddr>,
+    ) {
+        let client_ip_str = ip.map_or_default(|ip| ip.to_string());
+        ctx.events.emit(Event::Log(LogEvent {
+            level: LogLevel::Warn,
+            message: format!("basicauth: IP '{client_ip_str}' locked (brute-force protection)"),
+            summary: "Basic auth client locked".into(),
+            target: "ferron-http-basicauth",
+            attributes: vec![("client.address", LogAttributeValue::String(client_ip_str))],
+            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        }));
+        let retry_after = ip
+            .zip(engine)
+            .and_then(|(ip, engine)| engine.retry_after(ip, Instant::now()));
+        ctx.res = Some(Self::make_lockout_response(retry_after));
+        record_auth_result(ctx, AuthResult::Failure);
     }
 
     /// Handles a known user whose password did not match: records the failure for brute-force
@@ -263,26 +295,23 @@ impl Stage<HttpContext> for BasicAuthStage {
 
         // Only apply IP-based brute-force protection when a client IP is known
         // (e.g. not for Unix socket listeners, which have no remote address).
-        let now = Instant::now();
-        if let Some(ip) = ip
-            && let Some(engine) = &engine
-            && engine.is_locked(ip, now)
-        {
-            ctx.events.emit(Event::Log(LogEvent {
-                level: LogLevel::Warn,
-                message: format!("basicauth: IP '{ip}' locked (brute-force protection)"),
-                summary: "Basic auth client locked".into(),
-                target: "ferron-http-basicauth",
-                attributes: vec![("client.address", LogAttributeValue::String(ip.to_string()))],
-                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-            }));
-            ctx.res = Some(Self::make_lockout_response(ctx, engine, now));
-            record_auth_result(ctx, AuthResult::Failure);
+        let is_locked = || {
+            ip.zip(engine.as_deref())
+                .is_some_and(|(ip, engine)| engine.is_locked(ip, Instant::now()))
+        };
+        if is_locked() {
+            Self::reject_locked_client(ctx, engine.as_deref(), ip);
             return Ok(StageOutcome::Stop);
         }
 
         let Some(stored_hash) = config.password_hash(&username, ctx) else {
-            let _fake_hash_matched = self.verify_password("test", FAKE_HASH).await;
+            match self.verify_password("test", FAKE_HASH, is_locked).await {
+                Verification::LockedOut => {
+                    Self::reject_locked_client(ctx, engine.as_deref(), ip);
+                    return Ok(StageOutcome::Stop);
+                }
+                Verification::Match | Verification::Mismatch => {}
+            }
 
             if let Some(ip) = ip {
                 if let Some(engine) = &engine {
@@ -307,25 +336,43 @@ impl Stage<HttpContext> for BasicAuthStage {
             return Ok(StageOutcome::Stop);
         };
 
-        if self.verify_password(&password, &stored_hash).await {
-            ctx.events.emit(Event::Log(LogEvent {
-                level: LogLevel::Debug,
-                message: format!("basicauth: user '{username}' authenticated successfully"),
-                summary: "Basic auth succeeded".into(),
-                target: "ferron-http-basicauth",
-                attributes: vec![("user.name", LogAttributeValue::String(username.clone()))],
-                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-            }));
-            ctx.auth_user = Some(username.clone());
-            record_auth_result(ctx, AuthResult::Success);
-            ctx.get_span_attributes()
-                .insert("user.name", TraceAttributeValue::String(username));
-            Ok(StageOutcome::Continue)
-        } else {
-            Self::reject_wrong_password(ctx, engine.as_deref(), ip, &username, config.realm);
-            Ok(StageOutcome::Stop)
+        match self
+            .verify_password(&password, &stored_hash, is_locked)
+            .await
+        {
+            Verification::Match => {
+                ctx.events.emit(Event::Log(LogEvent {
+                    level: LogLevel::Debug,
+                    message: format!("basicauth: user '{username}' authenticated successfully"),
+                    summary: "Basic auth succeeded".into(),
+                    target: "ferron-http-basicauth",
+                    attributes: vec![("user.name", LogAttributeValue::String(username.clone()))],
+                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                }));
+                ctx.auth_user = Some(username.clone());
+                record_auth_result(ctx, AuthResult::Success);
+                ctx.get_span_attributes()
+                    .insert("user.name", TraceAttributeValue::String(username));
+                Ok(StageOutcome::Continue)
+            }
+            Verification::Mismatch => {
+                Self::reject_wrong_password(ctx, engine.as_deref(), ip, &username, config.realm);
+                Ok(StageOutcome::Stop)
+            }
+            Verification::LockedOut => {
+                Self::reject_locked_client(ctx, engine.as_deref(), ip);
+                Ok(StageOutcome::Stop)
+            }
         }
     }
+}
+
+/// What a password check found.
+enum Verification {
+    Match,
+    Mismatch,
+    /// The client is locked out, so the password says nothing.
+    LockedOut,
 }
 
 /// Outcome of a basic authentication check, as recorded in traces and access logs.
@@ -577,6 +624,62 @@ mod tests {
             }
             statuses
         })
+    }
+
+    /// Runs one request per password at the same time and returns the response statuses, with
+    /// `None` for an accepted request.
+    fn parallel_statuses(concurrency: usize, passwords: Vec<&'static str>) -> Vec<Option<u16>> {
+        let rt = zincio::RuntimeBuilder::new()
+            .driver(zincio::DriverKind::Mock)
+            .default_blocking_pool(64)
+            .build()
+            .expect("failed to build runtime");
+        rt.block_on(async move {
+            let limiter = VerificationLimiter::new(Some(Arc::new(Semaphore::new(concurrency))));
+            let stage = Arc::new(BasicAuthStage::new(Arc::new(limiter)));
+            // The hash of the password `right`.
+            let hash = "$pbkdf2-sha256$1$c2FsdHNhbHQ$VOXPETF6Rd9XkFFDfSCLc5Dvz8sP5fAnraBdWuFL7Vk";
+            let config = make_basicauth_config(vec![("alice", hash)]);
+            let requests: Vec<_> = passwords
+                .into_iter()
+                .map(|password| {
+                    let auth_header = make_basic_auth_header("alice", password);
+                    let config = config.clone();
+                    let stage = Arc::clone(&stage);
+                    zincio::spawn(async move {
+                        let mut ctx =
+                            make_test_context_with_auth_header(Some(&auth_header), Some(config));
+                        stage.run(&mut ctx).await.unwrap();
+                        ctx.res.and_then(|response| match response {
+                            HttpResponse::BuiltinError(status, _) => Some(status),
+                            HttpResponse::Custom(_) | HttpResponse::Abort => None,
+                        })
+                    })
+                })
+                .collect();
+            let mut statuses = Vec::new();
+            for request in requests {
+                statuses.push(request.await);
+            }
+            statuses
+        })
+    }
+
+    // Requirement: requests that wait for a verification cannot test more passwords than
+    // `max_attempts`, and their responses do not tell a right password from a wrong one.
+    #[test]
+    fn parallel_guesses_do_not_get_past_the_lockout() {
+        let mut passwords = vec!["wrong"; 20];
+        passwords[10] = "right";
+        let mut expected = vec![Some(401); 5];
+        expected.resize(20, Some(429));
+        assert_eq!(parallel_statuses(1, passwords), expected);
+
+        let statuses = parallel_statuses(64, vec!["wrong"; 60]);
+        let count = |status| statuses.iter().filter(|it| **it == Some(status)).count();
+        assert_eq!((count(401), count(429)), (5, 55));
+
+        assert_eq!(parallel_statuses(64, vec!["right"; 20]), vec![None; 20]);
     }
 
     #[test]
