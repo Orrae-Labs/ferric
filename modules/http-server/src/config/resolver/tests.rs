@@ -641,6 +641,30 @@ example.test {
     }
 }
 
+// Requirement: the identity tells apart host blocks for different local
+// addresses, and nothing else about the address.
+#[test]
+fn the_configuration_id_depends_on_the_address_only_through_blocks() {
+    let config = "*:80 { root /a }\n192.0.2.1:80 { root /a }\n[::1]:80 { root /a }\n";
+    let hosts = http_hosts(&parse(config));
+    let resolver = ThreeStageResolver::from_prepared(prepare_host_config(hosts).unwrap());
+    let id = |ip: Option<&str>| {
+        let ip = ip.map(|ip| ip.parse().unwrap());
+        let ctx = make_test_context(empty_request(), "a.test");
+        let resolution = resolver.resolve(ip, "a.test", "/", &ctx);
+        resolution.unwrap().configuration_id
+    };
+    let [any, named, loopback] = [None, Some("192.0.2.1"), Some("::1")].map(id);
+    assert!(any != named && any != loopback && named != loopback);
+    for (ip, expected) in [
+        ("192.0.2.2", any),
+        ("::ffff:192.0.2.1", named),
+        ("127.0.0.5", loopback),
+    ] {
+        assert_eq!(id(Some(ip)), expected, "{ip}");
+    }
+}
+
 /// The host, the path, the headers and the error code of a request.
 type Request = (
     &'static str,

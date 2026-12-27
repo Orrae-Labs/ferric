@@ -5,7 +5,7 @@
 //! ```text
 //! u32 total_len      length in bytes of everything after this field
 //! u32 crc32          CRC32 of `kind` + `payload`
-//! u8  kind           0x06 = Put (full entry), 0x02 = Delete (key)
+//! u8  kind           0x08 = Put (full entry), 0x02 = Delete (key)
 //! payload            record-specific body
 //! ```
 //!
@@ -13,7 +13,12 @@
 //! and for the format of the entry key. The older kinds decode as
 //! [`DecodedRecord::LegacyPut`] and restore drops them:
 //!
-//! - `0x05`: written when the key had only the last value of a repeated
+//! - `0x07`: written when the key held neither the listener, the matched
+//!   configuration nor an absolute target, so an entry could answer a request
+//!   that has other rules.
+//! - `0x06`: also written when nothing separated the host and the path in the
+//!   key.
+//! - `0x05`: also written when the key had only the last value of a repeated
 //!   cookie, although the application may have answered for the first one.
 //! - `0x04`: also written before an absent, an empty and a non-ASCII `Vary` value
 //!   had different keys, so its key can match a request that the entry
@@ -53,8 +58,8 @@ use crate::store::types::{StoredEntry, VaryRule};
 
 /// `Put` with the current entry key format and cache policy.
 const RECORD_PUT: u8 = 0x08;
-/// `Put` with neither the listener nor an absolute target in the entry key.
-/// Decoded, never written.
+/// `Put` with neither the listener, the configuration nor an absolute target in
+/// the entry key. Decoded, never written.
 const RECORD_PUT_WITHOUT_LISTENER: u8 = 0x07;
 /// `Put` with nothing between the host and the path in the entry key. Decoded,
 /// never written.

@@ -30,7 +30,6 @@ use ferron_http::HttpContext;
 pub use stage::HttpCacheStage;
 pub use validator::HttpCacheConfigurationValidator;
 
-use crate::stage::IpScopes;
 use crate::store::persist::writer::PersistManager;
 
 pub struct HttpCacheModuleLoader {
@@ -38,7 +37,6 @@ pub struct HttpCacheModuleLoader {
     persist: Arc<PersistManager>,
     /// Empty until the module starts.
     secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,
-    ip_scopes: Arc<IpScopes>,
 }
 
 impl Default for HttpCacheModuleLoader {
@@ -47,7 +45,6 @@ impl Default for HttpCacheModuleLoader {
             cache: None,
             persist: PersistManager::new(),
             secondary_runtime: Arc::new(OnceLock::new()),
-            ip_scopes: Arc::default(),
         }
     }
 }
@@ -87,7 +84,6 @@ impl ModuleLoader for HttpCacheModuleLoader {
         let stage = Arc::new(HttpCacheStage::new(
             self.persist.clone(),
             self.secondary_runtime.clone(),
-            Arc::clone(&self.ip_scopes),
         ));
         registry.with_stage::<HttpContext, _>(move || stage.clone())
     }
@@ -99,7 +95,6 @@ impl ModuleLoader for HttpCacheModuleLoader {
         modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.ip_scopes.load(&config);
         // Rebuild the event sink handle on every load so persistence log
         // events follow the latest observability configuration.
         let events =

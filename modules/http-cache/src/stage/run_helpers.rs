@@ -76,9 +76,14 @@ struct ForwardRequest {
 }
 
 impl ForwardRequest {
-    /// Reads the request from `ctx`, or `None` when there is no request.
-    fn read(stage: &HttpCacheStage, ctx: &HttpContext, config: &CacheConfig) -> Option<Self> {
+    /// Reads the request from `ctx`.
+    ///
+    /// Returns `None` when there is no request, or when it is not known which
+    /// configuration it matched: the key could then not tell it from a request
+    /// that has other rules.
+    fn read(ctx: &HttpContext, config: &CacheConfig) -> Option<Self> {
         let request = ctx.req.as_ref()?;
+        let configuration = ctx.configuration_id?;
         let request_headers = request.headers().clone();
         let request_cookies = parse_cookies(&request_headers);
         let host = RequestHost::of(
@@ -125,11 +130,11 @@ impl ForwardRequest {
             || request.uri().path().to_owned(),
             |value| value.as_str().to_owned(),
         );
-        let listener = stage.listener_name(ctx);
         let base_key = build_base_key(
             KeyContext {
                 encrypted: ctx.encrypted,
-                listener: &listener,
+                listener_port: ctx.listener_port,
+                configuration,
                 version: request.version(),
                 forward_proxy: !ctx
                     .configuration
@@ -219,7 +224,7 @@ pub(super) async fn run_forward(
     let zone_id = resolve_zone_id(ctx.hostname.as_deref(), &config, &ctx.configuration);
     let store = stage.get_or_create_zone(&zone_id, &ctx.configuration).await;
 
-    let Some(request) = ForwardRequest::read(stage, ctx, &config) else {
+    let Some(request) = ForwardRequest::read(ctx, &config) else {
         return Ok(StageOutcome::Continue);
     };
     let fwd = Forward {

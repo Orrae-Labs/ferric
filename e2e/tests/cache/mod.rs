@@ -760,6 +760,86 @@ async fn test_cache_is_separate_per_listener() {
     container.stop().await.unwrap();
 }
 
+/// An `if` block can change the response to a URL, so clients that match
+/// different blocks must not get each other's response. A purge reaches both.
+#[tokio::test]
+async fn test_cache_is_separate_per_if_branch() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let webroot_dir = common::create_temp_dir();
+    for name in ["desktop", "mobile"] {
+        let root = webroot_dir.path().join(name);
+        std::fs::create_dir(&root).unwrap();
+        self::common::write_file(root.join("page.txt"), name.as_bytes()).unwrap();
+    }
+    let mut config_file = common::create_temp_file();
+    config_file
+        .as_file_mut()
+        .write_all(
+            br#"
+      match mobile {
+        request.header.x_device == "mobile"
+      }
+
+      a.test:80 {
+        root "/var/www/ferron/desktop"
+        file_cache_control "public, max-age=60"
+        cache {
+          purge_method
+          purge_allowed_ips "0.0.0.0/0"
+        }
+
+        if mobile {
+          root "/var/www/ferron/mobile"
+        }
+      }
+  "#,
+        )
+        .unwrap();
+
+    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+        .await
+        .unwrap();
+    let port = container
+        .get_host_port_ipv4(ContainerPort::Tcp(80))
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let request = |method: &str, device: &str| {
+        client
+            .request(
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+                format!("http://localhost:{port}/page.txt"),
+            )
+            .header("Host", "a.test")
+            .header("X-Device", device)
+            .send()
+    };
+    // The body, and whether it came from the cache.
+    let get = async |device: &str| {
+        let response = request("GET", device).await.unwrap();
+        let cache_status = response.headers()["Cache-Status"].to_str().unwrap();
+        let is_hit = cache_status.contains("hit");
+        (response.text().await.unwrap(), is_hit)
+    };
+
+    for is_hit in [false, true] {
+        for (device, body) in [("mobile", "mobile"), ("desktop", "desktop")] {
+            assert_eq!(get(device).await, (body.to_owned(), is_hit));
+        }
+    }
+    // Another client that matches the same blocks shares the response.
+    assert_eq!(get("tablet").await, ("desktop".to_owned(), true));
+
+    let response = request("PURGE", "desktop").await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    for device in ["mobile", "desktop"] {
+        assert_eq!(get(device).await, (device.to_owned(), false));
+    }
+
+    container.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn test_cache_propagation_purge_requires_shared_secret() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();

@@ -3,6 +3,7 @@ use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 
 use ahash::{AHashMap, AHashSet};
+use ferron_http::configuration_id::ConfigurationId;
 use http::header::{HeaderMap, HeaderName};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -95,22 +96,28 @@ fn host_name_and_port(host: &str) -> Option<(String, Option<&str>)> {
 
 /// What a request adds to a base key besides its headers and its target.
 #[derive(Clone, Copy)]
-pub(super) struct KeyContext<'a> {
+pub(super) struct KeyContext {
     pub(super) encrypted: bool,
-    /// See [`super::listener::IpScopes::listener_name`].
-    pub(super) listener: &'a str,
+    /// The port that accepted the connection. All Unix sockets have none, and
+    /// share one set of host blocks.
+    pub(super) listener_port: Option<u16>,
+    /// The host blocks, for a hostname or a local IP address, and the `if` and
+    /// `if_not` branches that matched. It is made once per request, before any
+    /// stage runs, so a stage that changes what a condition tests does not
+    /// change the key between lookup and store.
+    pub(super) configuration: ConfigurationId,
     pub(super) version: http::Version,
     /// Whether a forward proxy can answer requests with an absolute target.
     pub(super) forward_proxy: bool,
 }
 
 /// Builds the part of the key that all variants of a response share: scheme,
-/// `Host`, listener, absolute target, and path with query.
+/// `Host`, listener, configuration, absolute target, and path with query.
 ///
 /// It needs no method, because only `GET` and `HEAD` use the cache and only
 /// responses to `GET` are stored.
 pub(super) fn build_base_key(
-    context: KeyContext<'_>,
+    context: KeyContext,
     headers: &HeaderMap,
     original_uri: Option<&http::Uri>,
     fallback_uri: &http::Uri,
@@ -125,19 +132,20 @@ pub(super) fn build_base_key(
         .path_and_query()
         .map_or("/", http::uri::PathAndQuery::as_str);
     let target = absolute_target(context, scheme, uri);
-    let mut key = String::with_capacity(
-        scheme.len()
-            + host.len()
-            + context.listener.len()
-            + target.len()
-            + path_and_query.len()
-            + 6,
-    );
+    let mut key =
+        String::with_capacity(scheme.len() + host.len() + target.len() + path_and_query.len() + 45);
     key.push_str(scheme);
     key.push_str("://");
     key.push_str(&host);
     key.push(PART_END);
-    key.push_str(context.listener);
+    // Writing to a `String` cannot fail.
+    let _infallible = match context.listener_port {
+        Some(port) => write!(key, "{port}"),
+        None => write!(key, "unix"),
+    };
+    key.push(PART_END);
+    let configuration = u128::from_be_bytes(*context.configuration.as_bytes());
+    let _infallible = write!(key, "{configuration:032x}");
     key.push(PART_END);
     key.push_str(&target);
     key.push(PART_END);
@@ -152,7 +160,7 @@ pub(super) fn build_base_key(
 /// answer a path itself. In HTTP/2 and HTTP/3 every target is absolute, so
 /// without a forward proxy it counts as a path there. That lets HTTP/1.1, HTTP/2
 /// and HTTP/3 share entries.
-fn absolute_target(context: KeyContext<'_>, scheme: &str, uri: &http::Uri) -> String {
+fn absolute_target(context: KeyContext, scheme: &str, uri: &http::Uri) -> String {
     let Some(authority) = uri.authority() else {
         return String::new();
     };
@@ -353,15 +361,19 @@ fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
 /// the raw values, a short non-cryptographic xxh3 tag of the stripped query
 /// string and, when truncated, of the untruncated base are appended: two
 /// requests that would otherwise share a fingerprint differ in their
-/// `q=`/`h=` tag. The listener is appended as `l=`, and the target of a request
-/// with an absolute one as `t=`.
+/// `q=`/`h=` tag. The listener is appended as `l=`, the start of the
+/// configuration identity as `c=`, and the target of a request with an absolute
+/// one as `t=`.
 pub(super) fn cache_key_fingerprint(key: &str) -> String {
     const MAX_LEN: usize = 48;
-    let mut parts = key.splitn(4, PART_END);
-    let (host, rest, listener_tags) = match (parts.next(), parts.next(), parts.next(), parts.next())
-    {
-        (Some(host), Some(listener), Some(target), Some(rest)) => {
-            let mut tags = format!(" l={listener}");
+    const CONFIGURATION_LEN: usize = 16;
+    let parts: Vec<_> = key.splitn(5, PART_END).collect();
+    let (host, rest, listener_tags) = match *parts {
+        [host, listener, configuration, target, rest] => {
+            let configuration = configuration
+                .get(..CONFIGURATION_LEN)
+                .unwrap_or(configuration);
+            let mut tags = format!(" l={listener} c={configuration}");
             if !target.is_empty() {
                 // Writing to a `String` cannot fail.
                 let _infallible = write!(tags, " t={target}");

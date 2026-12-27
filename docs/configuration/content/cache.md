@@ -253,15 +253,19 @@ Cache keys include the full URL, so `https://example.com/page` and `https://www.
 
 - The scheme, `http` or `https`.
 - The lowercased `Host` header with its port. A `Host` header that differs in case or has a trailing dot doesn't fragment the cache.
-- The port of the listener that got the request, or that it was a Unix socket. HTTP/1.1, HTTP/2 and HTTP/3 on one port share entries.
-- The local IP address, if a host block names it. Otherwise all local addresses share entries.
-- With [`protocol_proxy`](/docs/configuration/server/host#protocol_proxy), a hash of the configuration that applies to the request, because the load balancer states the local address and port. After you change that configuration, its stored responses are fetched again.
+- The port of the listener that got the request, or that it was a Unix socket. HTTP/1.1, HTTP/2 and HTTP/3 on one port share entries. With [`protocol_proxy`](/docs/configuration/server/host#protocol_proxy), this is the port that Ferron listens on, not the one in the PROXY header.
+- Which host blocks, `location` blocks, and `if` and `if_not` blocks matched. Local IP addresses share entries unless a host block names one of them.
 - The absolute URL of a request to a forward proxy.
 - The path with the query string.
 
 A `Host` header therefore can't reach the entries of another host, path or port. A request doesn't use the cache when it has no usable `Host` header, or when `Host` differs from the host in an absolute request target.
 
-The key doesn't hold which `if` or `if_not` blocks matched. If they change the response to one URL, name the headers or cookies they test in `vary` or `vary_cookies`, or turn the cache off there.
+Clients that match different `if` or `if_not` blocks therefore never get each other's responses, and clients that match the same blocks share them. This also applies to blocks that don't change the response, so each such block on a cached URL can double the number of stored responses and lower the hit rate.
+
+The key holds which blocks matched, but not these:
+
+- **Values in the directives**: if a directive uses a variable that differs between clients, such as `{{request.header.x_tenant}}` in `root` or `{{remote.ip}}` in `proxy`, and this changes the response, name the header or cookie in `vary` or `vary_cookies`, or turn the cache off there.
+- **The directives themselves**: when you change the directives in a block and reload, responses that are already stored stay in use until they expire. Purge them if the change must take effect at once. After a change to the condition of an `if` block, its responses are fetched again.
 
 > [!important]
 > In a named zone, set `max_entries` in the global `zone` block. Setting `max_entries` in a host block that also uses `zone` triggers a validation warning.
@@ -329,7 +333,7 @@ With `purge_method`, Ferron accepts `PURGE` for cache invalidation. A `PURGE` re
 
 Use the URL that clients request. The entries for it are also removed when a `location` or `rewrite` changed the path before the response was stored. `X-LiteSpeed-Purge: url=...` works in the same way.
 
-PURGE is scoped to the requesting host. In a shared zone, a `PURGE` from one host only removes that host's entries. Scheme and port don't count: a `PURGE` for `example.com` through the HTTP listener also removes the entries that the HTTPS listener and other ports stored for `example.com` in the same zone. When the request carries no host, Ferron uses the name of the matched host block, or purges the path for every host in the zone if that block has no name. When `Host` differs from the host in an absolute request target, Ferron returns `400 Bad Request` and purges nothing.
+PURGE is scoped to the requesting host. In a shared zone, a `PURGE` from one host only removes that host's entries. Scheme and port don't count: a `PURGE` for `example.com` through the HTTP listener also removes the entries that the HTTPS listener and other ports stored for `example.com` in the same zone. It doesn't matter which `if` blocks the `PURGE` request matches. When the request carries no host, Ferron uses the name of the matched host block, or purges the path for every host in the zone if that block has no name. When `Host` differs from the host in an absolute request target, Ferron returns `400 Bad Request` and purges nothing.
 
 A PURGE request must authenticate in one of two ways:
 
@@ -565,7 +569,7 @@ Persistence runs on a background task, so its metrics follow the writer schedule
 | ---------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------- |
 | `ferron.cache.result`                    | string | Lookup outcome: `hit`, `miss`, `bypass`, `stale`, `revalidate`, `purge`, or `purge_rejected`.                                 |
 | `ferron.cache.zone`                      | string | Cache zone that served the request.                                                                                          |
-| `ferron.cache.key_fingerprint`           | string | Truncated cache key, up to 48 characters, without the query string. Helps diagnose misses. May include `q=<16 hex chars>`, and `h=<16 hex chars>` when the base key was truncated. Ends with the listener as `l=<port>`, and `t=<origin>` for an absolute request target. |
+| `ferron.cache.key_fingerprint`           | string | Truncated cache key, up to 48 characters, without the query string. Helps diagnose misses. May include `q=<16 hex chars>`, and `h=<16 hex chars>` when the base key was truncated. Ends with the listener as `l=<port>`, the matched blocks as `c=<16 hex chars>`, and `t=<origin>` for an absolute request target. |
 | `ferron.cache.detail`                    | string | Why the response was not served from or stored in the cache. Present on `miss` and `bypass`.                                  |
 | `ferron.cache.bypass_reason`             | string | Request-side reason the lookup was bypassed, such as `error-handling` or `ambiguous-host`.                                                      |
 | `ferron.cache.coalesced`                 | bool   | Whether this request was a follower held behind a singleflight lock for the same key.                                        |

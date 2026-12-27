@@ -7,6 +7,7 @@ use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
+use ferron_http::configuration_id::ConfigurationId;
 use ferron_observability::CompositeEventSink;
 use http::Request;
 use http::header;
@@ -15,9 +16,13 @@ use std::net::SocketAddr;
 
 use super::key::{KeyContext, RequestHost, build_base_key, build_private_cache_key};
 
-const HTTPS: KeyContext<'static> = KeyContext {
+/// The identity of the only host block of most tests.
+const SITE: ConfigurationId = ConfigurationId::from_bytes([0x5e; 16]);
+
+const HTTPS: KeyContext = KeyContext {
     encrypted: true,
-    listener: "443",
+    listener_port: Some(443),
+    configuration: SITE,
     version: http::Version::HTTP_11,
     forward_proxy: false,
 };
@@ -38,9 +43,11 @@ fn test_context(path: &str) -> HttpContext {
     ctx.req = Some(request);
     ctx.events = CompositeEventSink::new(Vec::new());
     ctx.configuration = LayeredConfiguration::default();
+    ctx.configuration_id = Some(SITE);
     ctx.hostname = Some("example.com".to_string());
     ctx.encrypted = true;
     ctx.local_address = Some("127.0.0.1:443".parse::<SocketAddr>().unwrap());
+    ctx.listener_port = Some(443);
     ctx.remote_address = Some("127.0.0.2:12345".parse::<SocketAddr>().unwrap());
     ctx.https_port = Some(443);
     ctx
@@ -496,7 +503,10 @@ fn base_key_uses_scheme_host_and_path() {
     let ctx = test_context("/test?q=1");
     let request = ctx.req.as_ref().unwrap();
     let key = build_base_key(HTTPS, request.headers(), None, request.uri());
-    assert_eq!(key, "https://example.com\x00443\0\0/test?q=1");
+    assert_eq!(
+        key,
+        "https://example.com\x00443\x005e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\0\0/test?q=1"
+    );
 }
 
 #[test]
@@ -510,7 +520,10 @@ fn base_key_prefers_original_uri() {
         ctx.original_uri.as_ref(),
         request.uri(),
     );
-    assert_eq!(key, "https://example.com\x00443\0\0/canonical/path");
+    assert_eq!(
+        key,
+        "https://example.com\x00443\x005e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\0\0/canonical/path"
+    );
 }
 
 #[test]
@@ -904,7 +917,6 @@ fn follower_fetches_upstream_when_the_leader_hangs() {
             let stage = HttpCacheStage::new(
                 crate::store::persist::writer::PersistManager::new(),
                 Arc::new(OnceLock::new()),
-                Arc::default(),
             );
             let mut leader = request();
             let store = stage
@@ -918,10 +930,7 @@ fn follower_fetches_upstream_when_the_leader_hangs() {
                 StoredEntry {
                     scope: CacheScope::Public,
                     base_key: build_base_key(
-                        KeyContext {
-                            listener: &stage.listener_name(&leader),
-                            ..HTTPS
-                        },
+                        HTTPS,
                         leader_request.headers(),
                         None,
                         leader_request.uri(),
@@ -1015,7 +1024,6 @@ fn config_cache_is_keyed_per_configuration_and_cleared_on_reload() {
     let stage = HttpCacheStage::new(
         crate::store::persist::writer::PersistManager::new(),
         Arc::new(std::sync::OnceLock::new()),
-        Arc::default(),
     );
     let mut ctx_a = test_context("/a");
     ctx_a.hostname = Some("a.example.com".to_string());
@@ -1129,7 +1137,6 @@ fn test_stage() -> HttpCacheStage {
     HttpCacheStage::new(
         crate::store::persist::writer::PersistManager::new(),
         Arc::new(OnceLock::new()),
-        Arc::default(),
     )
 }
 
@@ -1306,7 +1313,10 @@ fn a_non_ascii_host_is_part_of_the_base_key() {
         build_base_key(HTTPS, &headers, None, &http::Uri::from_static("/"))
     };
     assert_ne!(base_key(b"\xe9.test"), base_key(b"\xe8.test"));
-    assert_eq!(base_key(b"Example.COM"), "https://example.com\x00443\0\0/");
+    assert_eq!(
+        base_key(b"Example.COM"),
+        "https://example.com\x00443\x005e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\0\0/"
+    );
 }
 
 #[test]
@@ -1756,8 +1766,7 @@ fn a_cookie_that_php_reads_as_a_vary_cookie_prevents_storing() {
     }
 }
 
-/// A configuration with an empty global block, and one host block for each
-/// address, that enables the cache and has the given flags.
+/// A configuration that enables the cache and has the given flags.
 fn listener_configuration(flags: &[&str]) -> LayeredConfiguration {
     let mut configuration = cache_configuration([
         (
@@ -1797,6 +1806,7 @@ fn listener_request(
     ctx.hostname = None;
     ctx.encrypted = false;
     ctx.local_address = local_address.map(|address| address.parse().unwrap());
+    ctx.listener_port = ctx.local_address.map(|address| address.port());
     ctx.configuration = configuration.clone();
     let request = ctx.req.as_mut().unwrap();
     *request.method_mut() = http::Method::from_bytes(method.as_bytes()).unwrap();
@@ -1823,13 +1833,6 @@ fn public_page(body: &str) -> ferron_http::HttpResponse {
 )]
 async fn is_shared(first: HttpContext, second: HttpContext) -> bool {
     let stage = test_stage();
-    for ctx in [&first, &second] {
-        let config = ferron_core::config::ServerConfiguration {
-            global_config: Arc::clone(&ctx.configuration.layers[0]),
-            ..Default::default()
-        };
-        stage.ip_scopes.load(&config);
-    }
     let (mut first, mut second) = (first, second);
     exchange(&stage, &mut first, public_page("first")).await;
     let (asked_upstream, _, body) = exchange(&stage, &mut second, public_page("second")).await;
@@ -1919,110 +1922,98 @@ fn http_versions_share_entries() {
     });
 }
 
-// Requirement: where a host block depends on the local IP address, so does the
-// entry. Without such blocks, all addresses share it.
+fn configuration_id(byte: u8) -> ConfigurationId {
+    ConfigurationId::from_bytes([byte; 16])
+}
+
+// Requirement: clients that match different `if` branches or host blocks never
+// share an entry, and clients that match the same ones do. A request without a
+// known configuration shares with none.
 #[test]
-fn ip_specific_host_blocks_do_not_share_entries() {
-    use ferron_core::config::{
-        ServerConfiguration, ServerConfigurationHostFilters, ServerConfigurationPort,
-    };
-
+fn requests_share_entries_only_within_one_configuration() {
     block_on(async {
-        let host = Some("a.test");
         let configuration = listener_configuration(&[]);
-        let get = |address| listener_request("GET", "/s", host, Some(address), &configuration);
-        let load = |stage: &HttpCacheStage, ips: &[&str]| {
-            let hosts = ips
-                .iter()
-                .map(|ip| {
-                    let filters = ServerConfigurationHostFilters {
-                        ip: Some(ip.parse().unwrap()),
-                        host: None,
-                    };
-                    (filters, ServerConfigurationBlock::default())
-                })
-                .collect();
-            let ports = vec![ServerConfigurationPort { port: None, hosts }];
-            stage.ip_scopes.load(&ServerConfiguration {
-                global_config: Arc::clone(&configuration.layers[0]),
-                ports: std::iter::once(("http".to_string(), ports)).collect(),
-            });
+        let get = |id| {
+            let address = Some("192.0.2.1:80");
+            let mut ctx = listener_request("GET", "/s", Some("a.test"), address, &configuration);
+            ctx.configuration_id = id;
+            ctx
         };
-
-        let stage = test_stage();
-        load(&stage, &["192.0.2.1", "::1"]);
-        // A configuration that failed to load later does not hide the blocks
-        // that still serve requests.
-        stage.ip_scopes.load(&ServerConfiguration::default());
-        exchange(&stage, &mut get("192.0.2.1:80"), public_page("scoped")).await;
-        exchange(&stage, &mut get("127.0.0.1:80"), public_page("loopback")).await;
-        exchange(&stage, &mut get("192.0.2.2:80"), public_page("other")).await;
-        for (address, expected) in [
-            ("[::ffff:192.0.2.1]:80", "scoped"),
-            ("127.0.0.5:80", "loopback"),
-            ("[::1]:80", "loopback"),
-            ("192.0.2.3:80", "other"),
-        ] {
-            let answer = exchange(&stage, &mut get(address), public_page("new")).await;
-            assert_eq!(
-                (answer.0, answer.2.as_str()),
-                (false, expected),
-                "{address}"
-            );
+        let ids = [
+            Some(configuration_id(0)),
+            Some(configuration_id(1)),
+            Some(configuration_id(0xff)),
+            None,
+        ];
+        for first in ids {
+            for second in ids {
+                assert_eq!(
+                    is_shared(get(first), get(second)).await,
+                    first == second && first.is_some(),
+                    "{first:?} {second:?}"
+                );
+            }
         }
 
-        // The blocks of an unknown configuration may depend on the address.
+        // Each variant keeps its own response in one store, also while another
+        // one is stored.
         let stage = test_stage();
-        exchange(&stage, &mut get("192.0.2.1:80"), public_page("one")).await;
-        let answer = exchange(&stage, &mut get("192.0.2.2:80"), public_page("two")).await;
-        assert!(answer.0);
+        let answer = async |id, body| exchange(&stage, &mut get(id), public_page(body)).await;
+        let [mobile, desktop, ..] = ids;
+        assert_eq!(answer(mobile, "mobile").await.2, "mobile");
+        assert_eq!(answer(desktop, "desktop").await.2, "desktop");
+        for (id, body) in [(mobile, "mobile"), (desktop, "desktop")] {
+            let (asked_upstream, _, actual) = answer(id, "new").await;
+            assert_eq!((asked_upstream, actual.as_str()), (false, body));
+        }
     });
 }
 
-// Requirement: behind the PROXY protocol the peer states the local address, so
-// that alone does not give access to the entries of another listener.
+// Requirement: a response is stored for the configuration that made it, even if
+// a later stage changes what a condition tests.
+#[test]
+fn a_later_stage_does_not_change_the_configuration_of_an_entry() {
+    block_on(async {
+        let stage = test_stage();
+        let mut first = cached_context("/s", &[]);
+        stage.run(&mut first).await.unwrap();
+        first.configuration_id = Some(configuration_id(1));
+        first.variables.insert("tier".into(), "gold".into());
+        first.res = Some(public_page("first"));
+        stage.run_inverse(&mut first).await.unwrap();
+
+        let mut other = cached_context("/s", &[]);
+        other.configuration_id = Some(configuration_id(1));
+        assert!(exchange(&stage, &mut other, public_page("other")).await.0);
+        let mut same = cached_context("/s", &[]);
+        let answer = exchange(&stage, &mut same, public_page("new")).await;
+        assert_eq!((answer.0, answer.2.as_str()), (false, "first"));
+    });
+}
+
+// Requirement: behind the PROXY protocol the peer states the local address. It
+// does not give access to the entries of another listener, and it does not
+// matter where it selects the same host blocks.
 #[test]
 fn a_stated_local_address_does_not_open_another_listener() {
     block_on(async {
-        let http = || ServerConfigurationDirectiveEntry {
-            children: Some(ServerConfigurationBlock {
-                directives: Arc::new(
-                    std::iter::once((
-                        "protocol_proxy".to_string(),
-                        vec![ServerConfigurationDirectiveEntry::default()],
-                    ))
-                    .collect(),
-                ),
-                ..Default::default()
-            }),
-            ..Default::default()
+        let configuration = listener_configuration(&[]);
+        let get = |listener_port, stated| {
+            let host = Some("a.test");
+            let mut ctx = listener_request("GET", "/s", host, Some(stated), &configuration);
+            ctx.listener_port = listener_port;
+            ctx
         };
-        let behind_proxy = |flags: &[&str]| {
-            let mut configuration = LayeredConfiguration::new();
-            configuration.add_layer(Arc::new(ServerConfigurationBlock {
-                directives: Arc::new(std::iter::once(("http".to_string(), vec![http()])).collect()),
-                ..Default::default()
-            }));
-            for layer in listener_configuration(flags).layers.iter() {
-                configuration.add_layer(Arc::clone(layer));
-            }
-            configuration
-        };
-        let get = |configuration: &LayeredConfiguration| {
-            let address = Some("192.0.2.1:18303");
-            listener_request("GET", "/s", Some("a.test"), address, configuration)
-        };
-        let protected = behind_proxy(&["basic_auth", "proxy"]);
-        assert!(!is_shared(get(&protected), get(&behind_proxy(&["proxy"]))).await);
-        assert!(!is_shared(get(&protected), get(&listener_configuration(&["proxy"]))).await);
-        // The same content after a reload.
-        assert!(
-            is_shared(
-                get(&protected),
-                get(&behind_proxy(&["proxy", "basic_auth"]))
-            )
-            .await
-        );
+        let stated = "192.0.2.1:18303";
+        for (other_port, other_stated, shared) in [
+            (Some(18303), "192.0.2.9:443", true),
+            (Some(18302), stated, false),
+            (None, stated, false),
+        ] {
+            let first = get(Some(18303), stated);
+            let second = get(other_port, other_stated);
+            assert_eq!(is_shared(first, second).await, shared, "{other_port:?}");
+        }
     });
 }
 
@@ -2051,6 +2042,7 @@ fn a_purge_reaches_the_entries_of_every_listener() {
             ctx.encrypted = address.is_some_and(|address: &str| address.ends_with("443"));
             ctx
         };
+        // Each entry also has a configuration of its own, such as an `if` branch.
         let entries = [
             ("/s?q=1", "a.test", Some("192.0.2.1:80")),
             ("/s", "a.test", Some("192.0.2.1:443")),
@@ -2071,16 +2063,18 @@ fn a_purge_reaches_the_entries_of_every_listener() {
             ("http://b.test/s", a, http, 400, 7),
         ] {
             let stage = test_stage();
-            for (target, host, address) in entries {
+            for (id, (target, host, address)) in (0..).zip(entries) {
                 let mut ctx = request("GET", target, Some(host), address);
+                ctx.configuration_id = Some(configuration_id(id));
                 assert!(exchange(&stage, &mut ctx, public_page("page")).await.0);
             }
             let mut purge = request("PURGE", target, host, address);
             let answer = exchange(&stage, &mut purge, public_page("unused")).await;
             assert_eq!((answer.0, answer.1.as_u16()), (false, status));
             let mut hits = 0;
-            for (target, host, address) in entries {
+            for (id, (target, host, address)) in (0..).zip(entries) {
                 let mut ctx = request("GET", target, Some(host), address);
+                ctx.configuration_id = Some(configuration_id(id));
                 hits += usize::from(!exchange(&stage, &mut ctx, public_page("new")).await.0);
             }
             assert_eq!(hits, kept, "{target} {host:?}");
@@ -2154,6 +2148,7 @@ fn a_litespeed_purge_stays_within_the_site() {
             exchange(&stage, &mut page("a.test"), public_page("page")).await;
             let address = Some("192.0.2.1:80");
             let mut ctx = listener_request("POST", target, Some(host), address, &configuration);
+            ctx.configuration_id = Some(configuration_id(1));
             let purge = [("x-litespeed-purge", "*")];
             let answer = upstream_response(http::StatusCode::OK, &purge, "bye");
             exchange(&stage, &mut ctx, answer).await;
@@ -2189,15 +2184,18 @@ fn request_host_compares_the_header_with_the_target() {
 // Requirement: the parts of the key that the URL does not show are in the logs,
 // so that two misses for one URL can be told apart.
 #[test]
-fn cache_key_fingerprint_shows_the_listener() {
+fn cache_key_fingerprint_shows_listener_and_configuration() {
     use super::key::cache_key_fingerprint;
 
+    let configuration = "0123456789abcdef0123456789abcdef";
     assert_eq!(
-        cache_key_fingerprint("http://a.test\080\0\0/s"),
-        "http://a.test/s l=80"
+        cache_key_fingerprint(&format!("http://a.test\080\0{configuration}\0\0/s")),
+        "http://a.test/s l=80 c=0123456789abcdef"
     );
     assert_eq!(
-        cache_key_fingerprint("http://a.test\080@192.0.2.1\0https://a.test\0/s"),
-        "http://a.test/s l=80@192.0.2.1 t=https://a.test"
+        cache_key_fingerprint(&format!(
+            "http://a.test\0unix\0{configuration}\0https://a.test\0/s"
+        )),
+        "http://a.test/s l=unix c=0123456789abcdef t=https://a.test"
     );
 }
