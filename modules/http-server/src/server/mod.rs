@@ -96,6 +96,10 @@ struct HttpServerConfig {
     /// the global `http` block or from the host block without a hostname for
     /// this port. A named host block cannot enable it.
     pub proxy_protocol_enabled: bool,
+    /// How long a client has for everything before HTTP. The host is not known
+    /// until the client names it, so one host with `client_auth` counts for
+    /// the whole listener.
+    pub connection_setup_timeout: std::time::Duration,
     /// Cancelled when a reload replaces this configuration, to shut down its
     /// connections gracefully.
     pub reload_token: CancellationToken,
@@ -688,6 +692,8 @@ struct TlsResolvers {
     quic: Option<QuicCertResolvers>,
     /// Whether any `tls` directive applied, so the listener serves TLS.
     enabled: bool,
+    /// Whether any host asks for a client certificate.
+    client_auth: bool,
 }
 
 impl TlsResolvers {
@@ -696,6 +702,7 @@ impl TlsResolvers {
             tcp: TlsResolverRadixTree::new(),
             quic: None,
             enabled: false,
+            client_auth: false,
         }
     }
 }
@@ -1145,23 +1152,14 @@ impl BasicHttpModule {
             )?;
         }
 
-        // Implicit TLS depends on the resolvers of every explicit `tls` directive,
-        // so it needs a second pass.
-        for (filters, host_block) in hosts {
-            let listener = listener.for_host(filters, explicit_hosts);
-            if listener.allows_implicit_tls()
-                && host_block.directives.get("tls").is_none()
-                && implicit_tls_applicable(&tls_resolvers.tcp, filters)
-            {
-                let http_connection_options = host_connection_options(global_config, host_block)?;
-                let host_tls = HostTls {
-                    filters,
-                    http_connection_options: &http_connection_options,
-                    port: listener.tls_port(),
-                };
-                Self::apply_implicit_tls(registry, global_config, &host_tls, &mut tls_resolvers)?;
-            }
-        }
+        Self::apply_implicit_tls_to_hosts(
+            registry,
+            hosts,
+            global_config,
+            listener,
+            explicit_hosts,
+            &mut tls_resolvers,
+        )?;
 
         let (pipeline, file_pipeline, error_pipeline) =
             build_pipelines(registry, global_config, hosts)?;
@@ -1189,9 +1187,38 @@ impl BasicHttpModule {
             trace_settings_resolver: Arc::new(trace_settings_resolver),
             trace_sampling: trace_sampling_config(global_config),
             proxy_protocol_enabled,
+            connection_setup_timeout: common::connection_setup_timeout(tls_resolvers.client_auth),
             reload_token: CancellationToken::new(),
             https_ports: Arc::new(https_ports),
         })
+    }
+
+    /// Applies TLS to the hosts that no `tls` directive covers. It depends on
+    /// the resolvers of every `tls` directive, so those have to be set first.
+    fn apply_implicit_tls_to_hosts(
+        registry: &Arc<ferron_core::registry::Registry>,
+        hosts: &[HostBlock],
+        global_config: &ServerConfigurationBlock,
+        listener: Listener,
+        explicit_hosts: &[ServerConfigurationHostFilters],
+        tls_resolvers: &mut TlsResolvers,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (filters, host_block) in hosts {
+            let listener = listener.for_host(filters, explicit_hosts);
+            if listener.allows_implicit_tls()
+                && host_block.directives.get("tls").is_none()
+                && implicit_tls_applicable(&tls_resolvers.tcp, filters)
+            {
+                let http_connection_options = host_connection_options(global_config, host_block)?;
+                let host_tls = HostTls {
+                    filters,
+                    http_connection_options: &http_connection_options,
+                    port: listener.tls_port(),
+                };
+                Self::apply_implicit_tls(registry, global_config, &host_tls, tls_resolvers)?;
+            }
+        }
+        Ok(())
     }
 
     /// Applies TLS to a host that has no `tls` directive of its own: the
@@ -1285,12 +1312,14 @@ impl BasicHttpModule {
                 tls_resolver_sub.get_tls_config().cert_resolver.clone(),
             );
         }
+        let client_auth = TlsClientAuthConfig::from_config(&children);
+        tls_resolvers.client_auth |= client_auth.enabled;
         insert_by_host(
             &mut tls_resolvers.tcp,
             host_tls.filters,
             Arc::new(HostTlsSettings {
                 resolver: tls_resolver_sub,
-                client_auth: Arc::new(TlsClientAuthConfig::from_config(&children).into()),
+                client_auth: Arc::new(client_auth.into()),
             }),
         );
 
@@ -2265,6 +2294,35 @@ no-tls-block.wild.example:443 {
         Arc::new(config)
     }
 
+    // Requirement: a user has time to choose a certificate or to enter the PIN
+    // of a smart card, which browsers ask for during the handshake.
+    #[test]
+    fn a_listener_with_client_auth_gives_more_time() {
+        let registry = ferron_core::registry::RegistryBuilder::new()
+            .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
+            .build();
+        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
+        for (client_auth, seconds) in [("", 15), ("client_auth false", 15), ("client_auth", 60)] {
+            let configuration = crate::config::testing::parse(&format!(
+                "public.test {{\n tls {{\n provider test\n }}\n}}
+                 mtls.test {{\n tls {{\n provider test\n {client_auth}\n }}\n}}"
+            ));
+            let config = BasicHttpModule::build_server_config(
+                &registry,
+                &crate::config::testing::http_hosts(&configuration),
+                &configuration.global_config,
+                Listener::Tcp(TcpPort::Explicit { port: 443 }),
+                &[],
+            )
+            .unwrap();
+            assert_eq!(
+                config.connection_setup_timeout,
+                std::time::Duration::from_secs(seconds),
+                "{client_auth:?}"
+            );
+        }
+    }
+
     /// Runs `connection` and checks that it ends without the client doing
     /// anything more.
     fn assert_ends(connection: impl Future<Output = ()> + 'static) {
@@ -2311,7 +2369,7 @@ no-tls-block.wild.example:443 {
                         socket.into_poll().unwrap(),
                         config,
                         token.clone(),
-                        common::ConnectionSetup::with_timeout(token, timeout),
+                        common::ConnectionSetup::start(token, timeout),
                         false,
                     )
                     .await;
@@ -2334,10 +2392,7 @@ no-tls-block.wild.example:443 {
                 server_config: config,
                 unix_path: "/run/test.sock".into(),
                 shutdown_token: token.clone(),
-                setup: common::ConnectionSetup::with_timeout(
-                    token,
-                    std::time::Duration::from_millis(50),
-                ),
+                setup: common::ConnectionSetup::start(token, std::time::Duration::from_millis(50)),
                 http3_alt_svc: false,
             };
             unix::serve_unix_connection(socket.into_poll().unwrap(), accepted).await;

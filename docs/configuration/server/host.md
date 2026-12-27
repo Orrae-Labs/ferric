@@ -179,7 +179,7 @@ At least one protocol must stay enabled.
 
 Default: `timeout "5m"`.
 
-This timeout doesn't cover the time before a request. A client has 15 seconds in total to send the PROXY header, if enabled, and to finish the TLS handshake. After that, Ferron closes the connection. This limit can't be changed.
+This timeout doesn't cover the time before a request. A client has 15 seconds in total to send the PROXY header, if enabled, and to finish the TLS handshake. After that, Ferron closes the connection. On a listener where a host has [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), the limit is 60 seconds, so that a user can choose a certificate or enter a PIN. These limits can't be changed.
 
 ### `options_allowed_methods`
 

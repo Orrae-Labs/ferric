@@ -234,11 +234,12 @@ async fn accept_loop(
         zincio::spawn_detached(async move {
             let _conn_guard = ConnectionCountGuard::new();
             let shutdown_token = (*connection_cancel_token).clone();
+            let setup_timeout = server_config.connection_setup_timeout;
             serve_tcp_connection(
                 socket,
                 server_config,
                 shutdown_token.clone(),
-                ConnectionSetup::start(shutdown_token),
+                ConnectionSetup::start(shutdown_token, setup_timeout),
                 http3_alt_svc,
             )
             .await;

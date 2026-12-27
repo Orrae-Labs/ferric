@@ -197,11 +197,15 @@ async fn accept_loop(
             continue;
         };
 
+        let server_config = config.load_full();
         let accepted = AcceptedUnix {
-            server_config: config.load_full(),
+            setup: ConnectionSetup::start(
+                (*cancel_token).clone(),
+                server_config.connection_setup_timeout,
+            ),
+            server_config,
             unix_path: unix_path.clone(),
             shutdown_token: (*cancel_token).clone(),
-            setup: ConnectionSetup::start((*cancel_token).clone()),
             http3_alt_svc,
         };
         zincio::spawn_detached(async move {

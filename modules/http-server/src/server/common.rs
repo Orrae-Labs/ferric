@@ -573,8 +573,18 @@ impl HttpConnectionOptions {
 }
 
 /// How long a client has to send the PROXY header and to finish the TLS
-/// handshake. This leaves room for a few lost packets on a slow connection.
-const CONNECTION_SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// handshake.
+pub(super) const fn connection_setup_timeout(
+    asks_for_client_certificate: bool,
+) -> std::time::Duration {
+    if asks_for_client_certificate {
+        // The user may have to choose a certificate or enter a PIN first.
+        std::time::Duration::from_secs(60)
+    } else {
+        // This leaves room for a few lost packets on a slow connection.
+        std::time::Duration::from_secs(15)
+    }
+}
 
 /// Ends the setup of a connection, which is everything before HTTP, when the
 /// client is too slow or the listener is shut down.
@@ -585,14 +595,7 @@ pub(super) struct ConnectionSetup {
 
 impl ConnectionSetup {
     /// Starts the setup time of a connection that was just accepted.
-    pub(super) fn start(shutdown_token: CancellationToken) -> Self {
-        Self::with_timeout(shutdown_token, CONNECTION_SETUP_TIMEOUT)
-    }
-
-    pub(super) fn with_timeout(
-        shutdown_token: CancellationToken,
-        timeout: std::time::Duration,
-    ) -> Self {
+    pub(super) fn start(shutdown_token: CancellationToken, timeout: std::time::Duration) -> Self {
         Self {
             deadline: std::time::Instant::now() + timeout,
             shutdown_token,
