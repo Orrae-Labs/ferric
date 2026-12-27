@@ -72,10 +72,68 @@ pub(crate) struct ResponseCacheDecision {
     pub reason: &'static str,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
+enum MustRevalidate {
+    Absent,
+    /// Present only with an argument, which the directive does not take.
+    Malformed,
+    WellFormed,
+}
+
+impl MustRevalidate {
+    fn parse(directives: &[cache_control::Directive<'_>]) -> Self {
+        if has_bare_directive(directives, "must-revalidate") {
+            Self::WellFormed
+        } else if has_directive(directives, "must-revalidate") {
+            Self::Malformed
+        } else {
+            Self::Absent
+        }
+    }
+}
+
+/// The first `s-maxage` directive (RFC 9111 section 4.2.1).
+#[derive(Clone, Copy, Debug)]
+enum SMaxAge {
+    Absent,
+    /// The argument is missing or is not `delta-seconds`. The response is
+    /// stale, but the directive does not make it public.
+    Invalid,
+    Valid(Duration),
+}
+
+impl SMaxAge {
+    fn parse(directives: &[cache_control::Directive<'_>]) -> Self {
+        directives
+            .iter()
+            .find(|directive| directive.is("s-maxage"))
+            .map_or(Self::Absent, |directive| {
+                directive.delta_seconds().map_or(Self::Invalid, |seconds| {
+                    Self::Valid(Duration::from_secs(seconds))
+                })
+            })
+    }
+
+    const fn lifetime(self) -> Option<Duration> {
+        match self {
+            Self::Absent => None,
+            Self::Invalid => Some(Duration::ZERO),
+            Self::Valid(lifetime) => Some(lifetime),
+        }
+    }
+
+    const fn is_valid(self) -> bool {
+        match self {
+            Self::Absent | Self::Invalid => false,
+            Self::Valid(_) => true,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "each bool records whether one Cache-Control directive was present; directives combine freely, so there is no state to model as an enum"
+    reason = "each bool is one permission or restriction the response states; they combine freely, so there is no state to model as an enum"
 )]
 struct StandardCacheControl {
     public: bool,
@@ -83,32 +141,39 @@ struct StandardCacheControl {
     no_cache: bool,
     no_store: bool,
     max_age: Option<Duration>,
-    s_maxage: Option<Duration>,
+    s_maxage: SMaxAge,
     stale_while_revalidate: Option<Duration>,
     stale_if_error: Option<Duration>,
-    must_revalidate: bool,
+    must_revalidate: MustRevalidate,
     proxy_revalidate: bool,
     no_cache_field_names: Vec<String>,
-    /// Whether the response explicitly allows a shared cache to store it
-    /// for a request with `Authorization` and reuse it for later requests
-    /// (RFC 9111 section 3.5):
-    /// a well-formed `must-revalidate`, `public` or `s-maxage`, the only
-    /// directives that section lists. `proxy-revalidate` is not one: it
-    /// only restricts reuse once the response is stale (section 5.2.2.8).
-    /// Malformed forms still restrict caching through the fields above, but
-    /// never grant this permission.
-    shared_cache_permitted: bool,
-    /// Whether the first `s-maxage` is valid `delta-seconds`. An invalid
-    /// one still sets `s_maxage` to zero (stale), but does not make the
-    /// response public.
-    s_maxage_valid: bool,
 }
 
 impl StandardCacheControl {
     /// `s-maxage` counts because it implies `proxy-revalidate` (RFC 9111
     /// section 5.2.2.10).
     const fn requires_revalidation(&self) -> bool {
-        self.must_revalidate || self.proxy_revalidate || self.s_maxage.is_some()
+        match self.must_revalidate {
+            MustRevalidate::Malformed | MustRevalidate::WellFormed => true,
+            MustRevalidate::Absent => self.proxy_revalidate || self.s_maxage.lifetime().is_some(),
+        }
+    }
+
+    /// Whether the response explicitly allows a shared cache to store it
+    /// for a request with `Authorization` and reuse it for later requests
+    /// (RFC 9111 section 3.5):
+    /// a well-formed `must-revalidate`, `public` or `s-maxage`, the only
+    /// directives that section lists. `proxy-revalidate` is not one: it
+    /// only restricts reuse once the response is stale (section 5.2.2.8).
+    /// Malformed forms still restrict caching, but never grant this
+    /// permission.
+    const fn permits_shared_authorized_use(&self) -> bool {
+        match self.must_revalidate {
+            MustRevalidate::WellFormed => true,
+            MustRevalidate::Absent | MustRevalidate::Malformed => {
+                self.public || self.s_maxage.is_valid()
+            }
+        }
     }
 }
 
@@ -241,8 +306,13 @@ pub(crate) fn evaluate_response_policy(
     // LiteSpeed headers drive the scope only when they override the policy.
     // Without the override flag, they may still reject storage (no-store /
     // no-cache), but they must not decide scope or TTL.
-    let (explicit_private, explicit_public) = overriding.map_or(
-        (standard.private, standard.public || standard.s_maxage_valid),
+    let (explicit_private, explicit_public) = overriding.map_or_else(
+        || {
+            (
+                standard.private,
+                standard.public || standard.s_maxage.is_valid(),
+            )
+        },
         |control| (control.private, control.public || control.shared),
     );
 
@@ -300,7 +370,8 @@ pub(crate) fn evaluate_response_policy(
 fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
     let field = cache_control::CacheControl::parse_lines(headers.get_all(header::CACHE_CONTROL));
     let directives = field.directives();
-    let mut parsed = StandardCacheControl {
+    let (no_cache, no_cache_field_names) = parse_no_cache(directives);
+    StandardCacheControl {
         public: has_bare_directive(directives, "public"),
         // RFC 9111 section 5.2.2.7: the qualified form, `private="field"`,
         // lets a shared cache store the rest of the response. Ferron treats
@@ -312,21 +383,22 @@ fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
         // `private` response (RFC 9111 section 5.2.2.7), so the response is
         // not stored at all.
         no_store: has_directive(directives, "no-store") || field.has_unread_rest(),
-        must_revalidate: has_directive(directives, "must-revalidate"),
+        must_revalidate: MustRevalidate::parse(directives),
         proxy_revalidate: has_directive(directives, "proxy-revalidate"),
         max_age: first_lifetime(directives, "max-age"),
-        s_maxage: first_lifetime(directives, "s-maxage"),
+        s_maxage: SMaxAge::parse(directives),
         stale_while_revalidate: first_delta_seconds(directives, "stale-while-revalidate"),
         stale_if_error: first_delta_seconds(directives, "stale-if-error"),
-        ..StandardCacheControl::default()
-    };
-    parsed.s_maxage_valid = directives
-        .iter()
-        .find(|directive| directive.is("s-maxage"))
-        .is_some_and(|directive| directive.delta_seconds().is_some());
-    // RFC 9111 section 3.5 names exactly these three.
-    parsed.shared_cache_permitted =
-        parsed.public || has_bare_directive(directives, "must-revalidate") || parsed.s_maxage_valid;
+        no_cache,
+        no_cache_field_names,
+    }
+}
+
+/// Whether the response has an unqualified `no-cache`, and the field names
+/// its qualified `no-cache` directives list.
+fn parse_no_cache(directives: &[cache_control::Directive<'_>]) -> (bool, Vec<String>) {
+    let mut unqualified = false;
+    let mut field_names = Vec::new();
     // RFC 9111 section 5.2.2.4: `no-cache` with a list of field names lets
     // the response be stored without those fields. The argument is usually a
     // quoted string, but the token form is valid for one name. An argument
@@ -350,16 +422,16 @@ fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
                     .any(|field| name.eq_ignore_ascii_case(field.as_bytes()))
             })
         {
-            parsed.no_cache = true;
+            unqualified = true;
         } else {
-            parsed.no_cache_field_names.extend(
+            field_names.extend(
                 names
                     .into_iter()
                     .map(|name| String::from_utf8_lossy(name).to_ascii_lowercase()),
             );
         }
     }
-    parsed
+    (unqualified, field_names)
 }
 
 /// Fields that `no-cache="..."` can't remove from a stored response
@@ -380,8 +452,8 @@ fn has_bare_directive(directives: &[cache_control::Directive<'_>], name: &str) -
         .any(|directive| directive.is(name) && directive.argument().is_none())
 }
 
-/// A freshness lifetime directive (`max-age`, `s-maxage`): the value of
-/// its first occurrence (RFC 9111 section 4.2.1). A first occurrence with a
+/// The value of the first `name` directive, a freshness lifetime such as
+/// `max-age` (RFC 9111 section 4.2.1). A first occurrence with a
 /// missing or invalid argument, such as `max-age=1.5`, gives zero, so the
 /// response is stale, as that section encourages; it does not fall back to
 /// a later occurrence, `Expires` or the heuristic.
@@ -432,7 +504,7 @@ fn choose_ttl(
     // Standard Cache-Control is the authority. LiteSpeed headers act only as
     // a fallback when they override the policy; otherwise they never drive TTL.
     if scope == CacheScope::Public
-        && let Some(ttl) = standard.s_maxage
+        && let Some(ttl) = standard.s_maxage.lifetime()
     {
         return Some(ttl);
     }
@@ -494,9 +566,10 @@ fn shared_cache_authorized(
     standard: &StandardCacheControl,
     overriding: Option<&LiteSpeedCacheControl>,
 ) -> bool {
-    overriding.map_or(standard.shared_cache_permitted, |control| {
-        control.public || control.shared
-    })
+    overriding.map_or_else(
+        || standard.permits_shared_authorized_use(),
+        |control| control.public || control.shared,
+    )
 }
 
 /// The `X-LiteSpeed-Cache-Control` field that replaces the standard rules,
