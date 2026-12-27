@@ -105,6 +105,33 @@ example.com {
 
 Ferron matches headers by name. If the auth response contains a specified header, Ferron adds it to the original request and preserves multiple values.
 
+### Use with the HTTP cache
+
+Forwarded authentication runs before the [HTTP cache](/docs/configuration/content/cache), so a request that the backend rejects never gets a stored response. A cache hit still sends one request to the authentication backend. A `PURGE` request must pass `auth_to` too, in addition to the `PURGE` access rules, including one that a purge control plane sends.
+
+The cache doesn't know which user the backend authenticated. A public response is shared by every user who passes authentication. When a response depends on the user, use one of these:
+
+- Have the application send `Cache-Control: private` or `Cache-Control: no-store`. Ferron stores a `private` response only for a client it can identify, which `auth_to` alone does not do. See [Public and private cache behavior](/docs/configuration/content/cache#public-and-private-cache-behavior).
+- Copy the identity header with `copy`, and vary on it. Either the application sends `Vary: X-Auth-User`, or `cache` lists the header in `vary`:
+
+```ferron
+example.com {
+    auth_to http://auth.example.com/auth {
+        copy X-Auth-User
+    }
+
+    cache {
+        vary X-Auth-User
+    }
+
+    proxy http://backend:8080
+}
+```
+
+The cache reads the request after `copy` has set the headers, so each value of `X-Auth-User` gets its own stored response. List every copied header that the response depends on.
+
+When `vary_cookies` names a cookie whose value several users share, such as a language, a `private` response is shared between them unless the cache also varies on the identity header.
+
 ### Transform request headers
 
 `request_header` changes the request that Ferron sends to the auth backend. Ferron applies it before it injects its own forwarding headers.

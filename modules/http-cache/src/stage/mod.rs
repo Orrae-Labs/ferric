@@ -371,6 +371,7 @@ impl Stage<HttpContext> for HttpCacheStage {
             StageConstraint::After("http_response".to_string()),
             StageConstraint::After("abuse_protection".to_string()),
             StageConstraint::After("basicauth".to_string()),
+            StageConstraint::After("forwarded_auth".to_string()),
             // `set_var` variables feed `X-LiteSpeed-Vary: value=<name>`, so the
             // variables stage must run before cache lookups capture them.
             StageConstraint::After("variables".to_string()),

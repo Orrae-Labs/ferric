@@ -107,6 +107,7 @@
 #### Forwarded authentication
 
 - **Forwarded auth `Content-*` header fix**: when the original requests specifies a content header (for example, `Content-Length`), it got passed through to the authentication backend, interfering with the request. This has been fix to strip away `Content-*` headers by default. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1029))
+- **Forwarded authentication runs before the cache**: on a host with both `auth_to` and `cache`, the cache answered first, so a client without credentials got any stored public response that an authenticated client had requested before. `auth_to` now runs first, as documented, and headers set by `copy` take part in `Vary`. A cache hit now costs one request to the authentication backend, and a `PURGE` request must pass `auth_to` as well. A public response is still shared by all authenticated users: the forwarded authentication documentation says what to set for responses that depend on the user.
 
 #### Daemon mode
 

@@ -353,6 +353,8 @@ Host: example.com
 - Ferron stores a public response to a request with an `Authorization` header only when the response has `must-revalidate`, `public` or `s-maxage`, the directives RFC 9111 section 3.5 lists. A bare `max-age` does not allow it, and neither does `proxy-revalidate`, which only restricts reuse once the response is stale.
 - The same rule applies when reading the cache. A request with `Authorization` gets a stored public response only when that response has `must-revalidate`, `public` or `s-maxage`, even when a request without `Authorization` stored it. Otherwise the request goes to the origin and the stored response stays for other requests. A `304 Not Modified` that revalidates an entry can grant or remove this permission.
 
+With forwarded authentication (`auth_to`), the authentication backend checks each request before the cache lookup, but the user it authenticated is not a client identity for the cache. See [Use with the HTTP cache](/docs/configuration/security/forwarded-auth#use-with-the-http-cache) for responses that depend on the user.
+
 ### Stale-while-revalidate
 
 When an upstream response has the `stale-while-revalidate` directive in `Cache-Control`, Ferron keeps serving the cached entry after `max-age` expires. Concurrent requests behave differently:

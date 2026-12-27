@@ -1097,3 +1097,112 @@ fn if_modified_since_needs_one_valid_date() {
         Some(&last_modified)
     ));
 }
+
+fn block_on(future: impl Future<Output = ()> + 'static) {
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(future);
+}
+
+fn test_stage() -> HttpCacheStage {
+    HttpCacheStage::new(
+        crate::store::persist::writer::PersistManager::new(),
+        Arc::new(OnceLock::new()),
+    )
+}
+
+fn cached_context(path: &str, headers: &[(&'static str, &str)]) -> HttpContext {
+    let mut ctx = test_context(path);
+    ctx.configuration = config_with_coalesce_timeout(Some(0));
+    let request_headers = ctx.req.as_mut().unwrap().headers_mut();
+    for (name, value) in headers {
+        request_headers.append(*name, http::HeaderValue::from_str(value).unwrap());
+    }
+    ctx
+}
+
+fn upstream_response(
+    status: http::StatusCode,
+    headers: &[(&'static str, &str)],
+    body: &str,
+) -> ferron_http::HttpResponse {
+    let mut response = http::Response::builder().status(status);
+    for (name, value) in headers {
+        response = response.header(*name, *value);
+    }
+    ferron_http::HttpResponse::Custom(
+        response
+            .body(
+                http_body_util::Full::new(bytes::Bytes::copy_from_slice(body.as_bytes()))
+                    .map_err(|error: std::convert::Infallible| match error {})
+                    .boxed_unsync(),
+            )
+            .unwrap(),
+    )
+}
+
+/// Runs a request through the stage, with `upstream` as the answer of the
+/// later stages. Returns whether the upstream was asked, the status and the
+/// body.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; the test runs on one thread"
+)]
+async fn exchange(
+    stage: &HttpCacheStage,
+    ctx: &mut HttpContext,
+    upstream: ferron_http::HttpResponse,
+) -> (bool, http::StatusCode, String) {
+    let asked_upstream = match stage.run(ctx).await.unwrap() {
+        StageOutcome::Continue => {
+            ctx.res = Some(upstream);
+            true
+        }
+        StageOutcome::Stop => false,
+    };
+    stage.run_inverse(ctx).await.unwrap();
+    match ctx.res.take() {
+        Some(ferron_http::HttpResponse::Custom(response)) => {
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (
+                asked_upstream,
+                status,
+                String::from_utf8(body.to_vec()).unwrap(),
+            )
+        }
+        Some(ferron_http::HttpResponse::BuiltinError(status, _)) => (
+            asked_upstream,
+            http::StatusCode::from_u16(status).unwrap(),
+            String::new(),
+        ),
+        Some(ferron_http::HttpResponse::Abort) | None => panic!("no response"),
+    }
+}
+
+// `auth_to { copy X-Auth-User }` sets the identity header before the cache
+// reads the request, so `Vary` on it separates users.
+#[test]
+fn vary_on_a_copied_identity_header_separates_users() {
+    block_on(async {
+        let stage = test_stage();
+        let vary = [
+            ("cache-control", "public, max-age=60"),
+            ("vary", "X-Auth-User"),
+        ];
+        for user in ["alice", "bob"] {
+            let mut ctx = cached_context("/account", &[("x-auth-user", user)]);
+            let upstream = upstream_response(http::StatusCode::OK, &vary, user);
+            let (asked_upstream, _, body) = exchange(&stage, &mut ctx, upstream).await;
+            assert!(asked_upstream, "{user}");
+            assert_eq!(body, user);
+        }
+        let mut ctx = cached_context("/account", &[("x-auth-user", "alice")]);
+        let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+        let (asked_upstream, _, body) = exchange(&stage, &mut ctx, unused).await;
+        assert!(!asked_upstream);
+        assert_eq!(body, "alice");
+    });
+}

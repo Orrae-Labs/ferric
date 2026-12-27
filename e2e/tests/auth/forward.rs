@@ -415,3 +415,48 @@ async fn test_fauth_malformed_response() {
         reqwest::StatusCode::INTERNAL_SERVER_ERROR
     );
 }
+
+#[tokio::test]
+async fn test_fauth_runs_before_cache() {
+    let ctx = FAuthTestContext::new(
+        "before-cache",
+        r#"
+*:80 {
+    auth_to http://auth-backend:9090/auth/check-header-added
+
+    cache
+    file_cache_control "public, max-age=60"
+    root "/var/www/ferron"
+}
+"#,
+    )
+    .await;
+
+    let response = ctx.client.get(&ctx.base_url).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    for cache_status in ["miss", "hit"] {
+        let response = ctx
+            .client
+            .get(&ctx.base_url)
+            .header("X-Custom-Header", "added-value")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert!(
+            response
+                .headers()
+                .get("Cache-Status")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.contains(cache_status)),
+            "{cache_status}: {:?}",
+            response.headers()
+        );
+        assert_eq!(response.text().await.unwrap(), "Authenticated!");
+    }
+
+    // The stored response must not answer a request that fails authentication.
+    let response = ctx.client.get(&ctx.base_url).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+}

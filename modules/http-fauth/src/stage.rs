@@ -424,7 +424,9 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
         vec![
             StageConstraint::Before("reverse_proxy".to_string()),
             StageConstraint::Before("forward_proxy".to_string()),
-            StageConstraint::After("cache".to_string()),
+            // A cache hit ends the pipeline, so a cache in front would answer
+            // requests that were never authenticated.
+            StageConstraint::Before("cache".to_string()),
             StageConstraint::After("basicauth".to_string()),
         ]
     }
@@ -465,7 +467,40 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
 mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
+    use ferron_core::registry::StageRegistry;
+
     use super::*;
+
+    struct NamedStage(&'static str);
+
+    #[async_trait::async_trait(?Send)]
+    impl Stage<HttpContext> for NamedStage {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        async fn run(&self, _ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+            Ok(StageOutcome::Continue)
+        }
+    }
+
+    #[test]
+    fn authentication_runs_before_the_cache() {
+        let registry = StageRegistry::<HttpContext>::new();
+        registry.register(|| Arc::new(NamedStage("cache")));
+        registry.register(|| {
+            Arc::new(ForwardedAuthenticationStage::new(Arc::new(
+                ForwardedAuthClient::new(1),
+            )))
+        });
+        let order: Vec<String> = registry
+            .get_ordered_factories()
+            .iter()
+            .map(|factory| factory().name().to_string())
+            .collect();
+        let position = |name: &str| order.iter().position(|stage| stage == name);
+        assert!(position("forwarded_auth") < position("cache"), "{order:?}");
+    }
 
     #[test]
     fn forwarded_element_quotes_and_brackets_ipv6_nodes_only() {
