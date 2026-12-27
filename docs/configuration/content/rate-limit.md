@@ -41,6 +41,8 @@ You can define several `rate_limit` blocks to apply several rules at once, for e
 | `throttle`       | `<bool>`   | Delay requests instead of rejecting them when the bucket is empty. | `false`          |
 | `log_rejections` | `[bool]`   | Per-request rejection debug logs.                                 | `false`          |
 
+A `rate_limit` without a block is a configuration error.
+
 Without `log_rejections`, Ferron logs only the first rejection for a key, then at most one per minute.
 
 ## Key types

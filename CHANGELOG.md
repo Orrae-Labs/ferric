@@ -255,6 +255,10 @@
 - **`abuse_protection` without a block enables the defaults**: `abuse_protection` or `abuse_protection true` passed validation but banned no one, although the documentation says it uses the default thresholds.
 - **Thresholds without a block are configuration errors**: `rate_limit_threshold`, `brute_force_threshold`, `custom_threshold` and `error_rate_threshold` without a block were accepted and counted nothing.
 
+#### Rate limiting
+
+- **`rate_limit` without a block is a configuration error**: `rate_limit` or `rate_limit 100` was accepted and limited nothing.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

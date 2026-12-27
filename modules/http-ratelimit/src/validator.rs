@@ -53,12 +53,16 @@ impl ConfigurationValidator for RateLimitValidator {
         if let Some(entries) = config.directives.get("rate_limit") {
             ctx.used_directives.insert("rate_limit".to_string());
             for entry in entries {
-                if let Some(ref children) = entry.children {
-                    if is_global {
-                        Self::validate_global_rate_limit_block(children, ctx)?;
-                    } else {
-                        Self::validate_host_rate_limit_block(children, ctx)?;
-                    }
+                let Some(ref children) = entry.children else {
+                    return Err(ConfigurationValidationError::from(
+                        "Invalid `rate_limit` - requires a block with at least `rate`",
+                    )
+                    .with_span(entry_span(entry)));
+                };
+                if is_global {
+                    Self::validate_global_rate_limit_block(children, ctx)?;
+                } else {
+                    Self::validate_host_rate_limit_block(children, ctx)?;
                 }
             }
         }
@@ -528,5 +532,57 @@ impl RateLimitValidator {
             .with_span(entry_span(entry)));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferron_core::config::ServerConfigurationValue;
+    use ferron_core::config::validator::ConfigurationValidatorContext;
+
+    fn block(
+        name: &str,
+        args: Vec<ServerConfigurationValue>,
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationBlock {
+        let entry = ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        };
+        ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                std::iter::once((name.to_string(), vec![entry])).collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    fn validate(config: &ServerConfigurationBlock, is_global: bool) -> Result<(), String> {
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        RateLimitValidator
+            .validate_block(config, &mut ctx)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn rate_limit_needs_a_block() {
+        let number = ServerConfigurationValue::Number(100, None);
+        for is_global in [false, true] {
+            for args in [vec![], vec![number.clone()]] {
+                let error = validate(&block("rate_limit", args, None), is_global).unwrap_err();
+                assert!(error.contains("`rate_limit`"), "{error}");
+            }
+            let rate = block("rate", vec![number.clone()], None);
+            let config = block("rate_limit", vec![], Some(rate));
+            assert_eq!(validate(&config, is_global), Ok(()));
+        }
     }
 }
