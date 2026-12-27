@@ -32,8 +32,8 @@ use super::helpers::{
 };
 use super::key::{build_base_key, build_private_cache_key, build_vary_rule, parse_cookies};
 use super::outcome::{
-    CacheOutcome, emit_eviction_metrics, emit_request_metric, emit_singleflight_metrics,
-    emit_store_metric, report,
+    CacheOutcome, CacheResult, emit_eviction_metrics, emit_request_metric,
+    emit_singleflight_metrics, emit_store_metric, report,
 };
 use super::purge::{PURGE_SOURCE_HEADER, PurgePropagation, purge};
 use super::response_helpers::{
@@ -141,7 +141,7 @@ impl<'a> Forward<'a> {
         )
     }
 
-    fn outcome(self, result: &'static str) -> CacheOutcome<'a> {
+    fn outcome(self, result: CacheResult) -> CacheOutcome<'a> {
         CacheOutcome::new(result, self.zone_id, &self.request.base_key)
     }
 }
@@ -276,7 +276,7 @@ fn handle_purge_request(
             ctx,
             &CacheOutcome {
                 detail: Some("propagation-secret-mismatch"),
-                ..CacheOutcome::new("purge_rejected", fwd.zone_id, purge_url)
+                ..CacheOutcome::new(CacheResult::PurgeRejected, fwd.zone_id, purge_url)
             },
         );
         return Ok(());
@@ -286,7 +286,7 @@ fn handle_purge_request(
         ctx.res = Some(HttpResponse::BuiltinError(403, None));
         report(
             ctx,
-            &CacheOutcome::new("purge_rejected", fwd.zone_id, purge_url),
+            &CacheOutcome::new(CacheResult::PurgeRejected, fwd.zone_id, purge_url),
         );
         return Ok(());
     }
@@ -325,7 +325,10 @@ fn handle_purge_request(
         )
         .map_err(|error| PipelineError::custom(error.to_string()))?;
     ctx.res = Some(HttpResponse::Custom(response));
-    report(ctx, &CacheOutcome::new("purge", fwd.zone_id, purge_url));
+    report(
+        ctx,
+        &CacheOutcome::new(CacheResult::Purge, fwd.zone_id, purge_url),
+    );
     Ok(())
 }
 
@@ -443,7 +446,7 @@ fn serve_fresh_hit(
             scope: Some(entry.scope),
             items: Some(items),
             evictions: Some(stats),
-            ..fwd.outcome("hit")
+            ..fwd.outcome(CacheResult::Hit)
         },
     );
     ctx.res = Some(if client_conditionals_match {
@@ -547,7 +550,7 @@ async fn coalesce_expired(
             items: Some(retry_items),
             evictions: Some(retry_stats),
             coalesced_wait_ms: Some(wait_ms),
-            ..fwd.outcome("hit")
+            ..fwd.outcome(CacheResult::Hit)
         },
     );
     ctx.res = Some(hit_response(
@@ -567,7 +570,7 @@ fn reject_only_if_cached(ctx: &mut HttpContext, fwd: Forward<'_>) {
             detail: Some("only-if-cached"),
             bypass_reason: Some("request-only-if-cached"),
             mark_uncoalesced: true,
-            ..fwd.outcome("bypass")
+            ..fwd.outcome(CacheResult::Bypass)
         },
     );
     let mut headers = HeaderMap::new();
@@ -619,15 +622,15 @@ fn add_revalidation_conditionals(ctx: &mut HttpContext, entry: &LookupEntry) {
 
 /// Reports the outcome of a request the forward pass hands on downstream.
 fn report_forward_outcome(ctx: &mut HttpContext, fwd: Forward<'_>, lookup_result: &LookupResult) {
-    let result_label = match lookup_result {
+    let result = match lookup_result {
         LookupResult::StaleWhileRevalidate {
             inflight_key: Some(_),
             ..
-        } => "stale",
-        LookupResult::Hit | LookupResult::StaleWhileRevalidate { .. } => "hit",
-        LookupResult::Revalidate { .. } => "revalidate",
-        LookupResult::Miss { .. } => "miss",
-        LookupResult::Bypass => "bypass",
+        } => CacheResult::Stale,
+        LookupResult::Hit | LookupResult::StaleWhileRevalidate { .. } => CacheResult::Hit,
+        LookupResult::Revalidate { .. } => CacheResult::Revalidate,
+        LookupResult::Miss { .. } => CacheResult::Miss,
+        LookupResult::Bypass => CacheResult::Bypass,
     };
     let req_method = ctx
         .req
@@ -643,7 +646,7 @@ fn report_forward_outcome(ctx: &mut HttpContext, fwd: Forward<'_>, lookup_result
             key_method: req_method.as_deref(),
             bypass_reason,
             mark_uncoalesced: true,
-            ..fwd.outcome(result_label)
+            ..fwd.outcome(result)
         },
     );
 }
@@ -791,8 +794,7 @@ fn answered_in_forward_pass(ctx: &mut HttpContext, state: &RequestState) -> bool
                 &CacheOutcome {
                     scope: *scope,
                     items: Some(*items),
-                    metric_result: Some("hit"),
-                    ..CacheOutcome::new("stale", &state.zone_id, &state.base_key)
+                    ..CacheOutcome::new(CacheResult::Stale, &state.zone_id, &state.base_key)
                 },
             );
             true
@@ -876,7 +878,7 @@ fn serve_revalidated(
     emit_request_metric(
         ctx,
         &state.zone_id,
-        "revalidated",
+        CacheResult::Revalidated,
         Some(cached_entry.scope),
         state.store.len(),
         None,
@@ -922,8 +924,7 @@ fn serve_stale_if_error(ctx: &mut HttpContext, state: &RequestState) -> bool {
         &CacheOutcome {
             scope: Some(scope),
             items: Some(state.store.len()),
-            metric_result: Some("hit"),
-            ..CacheOutcome::new("stale", &state.zone_id, &state.base_key)
+            ..CacheOutcome::new(CacheResult::Stale, &state.zone_id, &state.base_key)
         },
     );
 
@@ -1146,7 +1147,7 @@ fn store_complete(
         emit_request_metric(
             ctx,
             &state.zone_id,
-            "revalidated",
+            CacheResult::Revalidated,
             *stale_scope,
             *stale_items,
             None,
@@ -1162,7 +1163,7 @@ fn store_complete(
             stored: Some((scope, status.as_u16())),
             evictions: Some(evictions),
             evaluated_cookies: evaluated_cookies.as_deref(),
-            ..CacheOutcome::new("miss", &state.zone_id, &state.base_key)
+            ..CacheOutcome::new(CacheResult::Miss, &state.zone_id, &state.base_key)
         },
     );
     ctx.res = Some(outgoing_response);
@@ -1200,7 +1201,7 @@ fn serve_overflow(
         &CacheOutcome {
             items: Some(state.store.len()),
             detail: Some("response-too-large"),
-            ..CacheOutcome::new("miss", &state.zone_id, &state.base_key)
+            ..CacheOutcome::new(CacheResult::Miss, &state.zone_id, &state.base_key)
         },
     );
     ctx.res = Some(HttpResponse::Custom(response));
@@ -1242,7 +1243,11 @@ fn pass_through(
             // the ephemeral Cache-Status response header.
             detail: Some(detail),
             ..CacheOutcome::new(
-                if is_bypass { "bypass" } else { "miss" },
+                if is_bypass {
+                    CacheResult::Bypass
+                } else {
+                    CacheResult::Miss
+                },
                 &state.zone_id,
                 &state.base_key,
             )

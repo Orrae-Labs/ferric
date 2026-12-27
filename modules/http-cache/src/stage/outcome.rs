@@ -15,12 +15,67 @@ use super::key::cache_key_fingerprint;
 
 const LOG_TARGET: &str = "ferron-http-cache";
 
+#[derive(Clone, Copy)]
+pub(super) enum CacheResult {
+    Hit,
+    Stale,
+    Miss,
+    Bypass,
+    /// A stored entry was found, but the upstream has to confirm it first.
+    Revalidate,
+    /// The upstream confirmed the entry with a 304, or the leader of a
+    /// stale-while-revalidate fetch stored a fresh response.
+    Revalidated,
+    Purge,
+    PurgeRejected,
+}
+
+impl CacheResult {
+    /// The label in the request span and the access log.
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Stale => "stale",
+            Self::Miss => "miss",
+            Self::Bypass => "bypass",
+            Self::Revalidate => "revalidate",
+            Self::Revalidated => "revalidated",
+            Self::Purge => "purge",
+            Self::PurgeRejected => "purge_rejected",
+        }
+    }
+
+    /// The label in the request metric, which counts a stale serve as a hit.
+    const fn metric_label(self) -> &'static str {
+        match self {
+            Self::Stale => Self::Hit.label(),
+            Self::Hit
+            | Self::Miss
+            | Self::Bypass
+            | Self::Revalidate
+            | Self::Revalidated
+            | Self::Purge
+            | Self::PurgeRejected => self.label(),
+        }
+    }
+
+    const fn has_metric_reason(self) -> bool {
+        match self {
+            Self::Miss | Self::Bypass => true,
+            Self::Hit
+            | Self::Stale
+            | Self::Revalidate
+            | Self::Revalidated
+            | Self::Purge
+            | Self::PurgeRejected => false,
+        }
+    }
+}
+
 /// Everything one cache outcome needs to report: request/store/eviction
 /// metrics, span attributes, and access-log fields.
 pub(super) struct CacheOutcome<'a> {
-    /// Result label for the span attribute and access-log field
-    /// (`hit`, `stale`, `miss`, `bypass`, `revalidate`, `purge`, ...).
-    pub(super) result: &'static str,
+    pub(super) result: CacheResult,
     pub(super) zone_id: &'a CacheZoneId,
     /// Cache key the access-log fingerprint is derived from.
     pub(super) key: &'a str,
@@ -41,14 +96,12 @@ pub(super) struct CacheOutcome<'a> {
     pub(super) coalesced_wait_ms: Option<f64>,
     /// Emits the `coalesced=false` marker for upstream-bound requests.
     pub(super) mark_uncoalesced: bool,
-    /// Metric label when it differs from the span/log label.
-    pub(super) metric_result: Option<&'static str>,
 }
 
 impl<'a> CacheOutcome<'a> {
     /// An outcome with only its result, zone, and key; every other field is
     /// unset.
-    pub(super) const fn new(result: &'static str, zone_id: &'a CacheZoneId, key: &'a str) -> Self {
+    pub(super) const fn new(result: CacheResult, zone_id: &'a CacheZoneId, key: &'a str) -> Self {
         Self {
             result,
             zone_id,
@@ -64,7 +117,6 @@ impl<'a> CacheOutcome<'a> {
             evaluated_cookies: None,
             coalesced_wait_ms: None,
             mark_uncoalesced: false,
-            metric_result: None,
         }
     }
 }
@@ -89,11 +141,8 @@ fn emit_outcome_metrics(ctx: &HttpContext, outcome: &CacheOutcome<'_>) {
         evictions,
         detail,
         bypass_reason,
-        metric_result,
         ..
     } = *outcome;
-
-    let metric_result = metric_result.unwrap_or(result);
 
     if let Some(stats) = evictions {
         emit_eviction_metrics(ctx, zone_id, stats);
@@ -109,12 +158,12 @@ fn emit_outcome_metrics(ctx: &HttpContext, outcome: &CacheOutcome<'_>) {
         // so this stays safe for high-cardinality metric backends while
         // finally letting a dashboard answer "why did misses spike" without
         // grepping individual access log lines.
-        let metric_reason = if metric_result == "miss" || metric_result == "bypass" {
+        let metric_reason = if result.has_metric_reason() {
             detail.or(bypass_reason)
         } else {
             None
         };
-        emit_request_metric(ctx, zone_id, metric_result, scope, items, metric_reason);
+        emit_request_metric(ctx, zone_id, result, scope, items, metric_reason);
     }
 }
 
@@ -135,7 +184,7 @@ fn record_outcome_span_attributes(ctx: &mut HttpContext, outcome: &CacheOutcome<
     let sa = ctx.get_span_attributes();
     sa.insert(
         "ferron.cache.result",
-        TraceAttributeValue::String(result.to_string()),
+        TraceAttributeValue::String(result.label().to_string()),
     );
     sa.insert(
         "ferron.cache.zone",
@@ -195,7 +244,7 @@ fn record_outcome_access_log_fields(ctx: &mut HttpContext, outcome: &CacheOutcom
     let log_fields = custom_access_log_fields(ctx);
     log_fields.insert(
         "ferron.cache.result".into(),
-        CustomAccessLogField::String(result.into()),
+        CustomAccessLogField::String(result.label().into()),
     );
     log_fields.insert(
         "ferron.cache.zone".into(),
@@ -245,7 +294,7 @@ fn record_outcome_access_log_fields(ctx: &mut HttpContext, outcome: &CacheOutcom
 pub(super) fn emit_request_metric(
     ctx: &HttpContext,
     zone_id: &CacheZoneId,
-    result: &'static str,
+    result: CacheResult,
     scope: Option<CacheScope>,
     items: usize,
     reason: Option<&str>,
@@ -257,7 +306,7 @@ pub(super) fn emit_request_metric(
         ),
         (
             "ferron.cache.result",
-            MetricAttributeValue::StaticStr(result),
+            MetricAttributeValue::StaticStr(result.metric_label()),
         ),
     ];
     if let Some(scope) = scope {

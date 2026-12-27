@@ -1,7 +1,7 @@
 use super::helpers::{
     client_conditionals_indicate_not_modified, propagation_secret_verified, purge_allowed,
 };
-use super::outcome::{CacheOutcome, report};
+use super::outcome::{CacheOutcome, CacheResult, report};
 use super::*;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_observability::CompositeEventSink;
@@ -222,7 +222,14 @@ fn report_emits_exactly_one_request_metric_per_outcome() {
 
     let zone = CacheZoneId::Host("example.com".to_string());
 
-    for result in ["hit", "stale", "miss", "revalidated"] {
+    // The request metric counts a stale serve as a hit.
+    for (result, metric_label) in [
+        (CacheResult::Hit, "hit"),
+        (CacheResult::Stale, "hit"),
+        (CacheResult::Miss, "miss"),
+        (CacheResult::Revalidated, "revalidated"),
+    ] {
+        let result_label = result.label();
         let sink = Arc::new(CapturingSink::default());
         let mut ctx = test_context("/metric");
         ctx.events.add_sink(sink.clone());
@@ -250,16 +257,42 @@ fn report_emits_exactly_one_request_metric_per_outcome() {
         assert_eq!(
             request_metrics.len(),
             1,
-            "report must emit exactly one request metric for result `{result}`"
+            "report must emit exactly one request metric for result `{result_label}`"
         );
         let is_labeled = request_metrics[0].attributes.iter().any(|(key, value)| {
             *key == "ferron.cache.result"
-                && matches!(value, MetricAttributeValue::StaticStr(label) if *label == result)
+                && matches!(value, MetricAttributeValue::StaticStr(label) if *label == metric_label)
         });
         assert!(
             is_labeled,
-            "request metric for `{result}` must carry the matching result label"
+            "request metric for `{result_label}` must carry the label `{metric_label}`"
         );
+    }
+}
+
+#[test]
+fn stale_serve_is_logged_as_stale() {
+    use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+
+    let zone = CacheZoneId::Host("example.com".to_string());
+    let mut ctx = test_context("/stale");
+    report(
+        &mut ctx,
+        &CacheOutcome {
+            items: Some(1),
+            ..CacheOutcome::new(CacheResult::Stale, &zone, "https://example.com/stale")
+        },
+    );
+
+    let fields = custom_access_log_fields(&mut ctx);
+    match fields.get("ferron.cache.result") {
+        Some(CustomAccessLogField::String(value)) => assert_eq!(value, "stale"),
+        Some(
+            CustomAccessLogField::U64(_)
+            | CustomAccessLogField::F64(_)
+            | CustomAccessLogField::Bool(_),
+        ) => panic!("expected ferron.cache.result to be a String field"),
+        None => panic!("expected ferron.cache.result access-log field to be present"),
     }
 }
 
@@ -290,7 +323,11 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
                 items: Some(1),
                 detail: Some("not-cacheable"),
                 mark_uncoalesced: true,
-                ..CacheOutcome::new("miss", &zone, "https://example.com/metric-reason-miss")
+                ..CacheOutcome::new(
+                    CacheResult::Miss,
+                    &zone,
+                    "https://example.com/metric-reason-miss",
+                )
             },
         );
         let events = std::mem::take(&mut *sink.0.lock());
@@ -321,7 +358,11 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
             &CacheOutcome {
                 items: Some(1),
                 mark_uncoalesced: true,
-                ..CacheOutcome::new("hit", &zone, "https://example.com/metric-reason-hit")
+                ..CacheOutcome::new(
+                    CacheResult::Hit,
+                    &zone,
+                    "https://example.com/metric-reason-hit",
+                )
             },
         );
         let events = std::mem::take(&mut *sink.0.lock());
@@ -357,7 +398,7 @@ fn report_surfaces_detail_and_bypass_reason_in_access_log_fields() {
             detail: Some("not-cacheable"),
             bypass_reason: Some("request-only-if-cached"),
             mark_uncoalesced: true,
-            ..CacheOutcome::new("miss", &zone, "https://example.com/reason")
+            ..CacheOutcome::new(CacheResult::Miss, &zone, "https://example.com/reason")
         },
     );
 
@@ -386,7 +427,7 @@ fn report_omits_detail_and_bypass_reason_fields_when_absent() {
         &CacheOutcome {
             items: Some(3),
             mark_uncoalesced: true,
-            ..CacheOutcome::new("hit", &zone, "https://example.com/no-reason")
+            ..CacheOutcome::new(CacheResult::Hit, &zone, "https://example.com/no-reason")
         },
     );
 
