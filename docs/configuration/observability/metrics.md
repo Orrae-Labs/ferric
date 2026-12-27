@@ -96,6 +96,8 @@ The admin API emits per-request metrics for all endpoints except `/health`. `/he
 | `ferron.admin.request.count`    | Counter   | `http.request.method`, `url.path`, `http.response.status_code` | Total admin API requests                        |
 | `ferron.admin.reload.count`     | Counter   | `http.response.status_code`                                    | Config reload attempts (`POST /reload` only)    |
 
+For `url.path`, a path that is not an admin API endpoint is reported as `_other`.
+
 ### Admin API runtime metrics
 
 The module also collects runtime status metrics:

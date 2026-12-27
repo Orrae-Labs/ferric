@@ -42,7 +42,7 @@ where
     F: FnOnce(Request<Incoming>) -> Fut,
     Fut: std::future::Future<Output = Response<Full<Bytes>>>,
 {
-    let path = request.uri().path().to_string();
+    let path_label = path_to_label(request.uri().path());
     let method_label = method_to_label(request.method().as_str());
 
     let start = std::time::Instant::now();
@@ -50,13 +50,13 @@ where
     let duration = start.elapsed().as_secs_f64();
     let status_code = response.status().as_u16();
 
-    if path != "/health" {
+    if path_label != "/health" {
         let attrs = vec![
             (
                 "http.request.method",
                 MetricAttributeValue::StaticStr(method_label),
             ),
-            ("url.path", MetricAttributeValue::String(path)),
+            ("url.path", MetricAttributeValue::StaticStr(path_label)),
             (
                 "http.response.status_code",
                 MetricAttributeValue::I64(i64::from(status_code)),
@@ -90,6 +90,19 @@ where
     }
 
     response
+}
+
+/// Map a request path to a bounded set of labels. Requests are counted before
+/// authentication, so clients could otherwise create any number of metric series.
+fn path_to_label(path: &str) -> &'static str {
+    match path {
+        "/health" => "/health",
+        "/status" => "/status",
+        "/config" => "/config",
+        "/reload" => "/reload",
+        "/runtime" => "/runtime",
+        _ => "_other",
+    }
 }
 
 /// Map HTTP method to a bounded set of labels to prevent cardinality explosion.
@@ -292,4 +305,20 @@ pub(crate) async fn runtime_handler() -> Response<Full<Bytes>> {
         })
         .to_string(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_to_label;
+
+    // Requirement: made-up paths share one metric label.
+    #[test]
+    fn unknown_paths_share_a_label() {
+        for path in ["/health", "/status", "/config", "/reload", "/runtime"] {
+            assert_eq!(path_to_label(path), path);
+        }
+        for path in ["/", "/status/", "/x1", "/x2"] {
+            assert_eq!(path_to_label(path), "_other");
+        }
+    }
 }

@@ -245,6 +245,7 @@
 - **`admin false` disables the admin API**: Ferron ignored the value, so `admin false` started an unauthenticated admin listener on `127.0.0.1:8081`.
 - **An admin token from an unset variable is a configuration error**: with `auth_token "{{env.ADMIN_TOKEN}}"` and the variable unset, the text `{{env.ADMIN_TOKEN}}` itself was the token, which anyone could guess. Such a token, or a blank one, now fails configuration validation.
 - **`/config` hides more secrets**: the response showed ACME `eab` keys, `on_demand_ask_auth`, OTLP `authorization` values, `service_account_json`, the values of `request_header` and `environment`, and passwords in URLs such as the Redis `url`. They are now redacted.
+- **Unknown paths share one metric label**: `ferron.admin.request.duration` and `ferron.admin.request.count` used the path from the request as `url.path`, also without a valid token, so a client could create any number of metric series. Paths that are not endpoints are now reported as `_other`.
 
 #### Password utility
 
