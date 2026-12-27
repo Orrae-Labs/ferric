@@ -13,7 +13,9 @@ use ferron_http::HttpContext;
 use crate::client_auth::HttpsPolicies;
 #[cfg(unix)]
 use crate::server::UnixHttpModule;
-use crate::server::{BasicHttpModule, TcpPort, https_policies};
+use crate::server::{
+    BasicHttpModule, BlockMerging, TcpPort, check_merged_client_auth, https_policies,
+};
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::validator::HttpConfigurationValidator;
 
@@ -236,6 +238,27 @@ fn default_https_policies(
     ))
 }
 
+/// Whether the global `unix` directive replaces the TCP listeners.
+#[cfg(unix)]
+fn uses_unix_sockets(config: &ferron_core::config::ServerConfiguration) -> bool {
+    config
+        .global_config
+        .directives
+        .get("unix")
+        .is_some_and(|entries| !entries.is_empty())
+}
+
+fn block_merging(config: &ferron_core::config::ServerConfiguration) -> BlockMerging {
+    #[cfg(unix)]
+    if uses_unix_sockets(config) {
+        return BlockMerging::AllPorts;
+    }
+    BlockMerging::ByPort {
+        default_http: resolve_default_http_port(config),
+        default_https: resolve_default_https_port(config),
+    }
+}
+
 fn queue_nested_blocks<'a>(
     block_name: &str,
     block: &'a ServerConfigurationBlock,
@@ -328,6 +351,19 @@ impl ModuleLoader for BasicHttpModuleLoader {
             .push(Box::new(BuiltinConfigurationValidator));
     }
 
+    fn validate_configuration(
+        &self,
+        config: &ferron_core::config::ServerConfiguration,
+    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        let Some(port_configs) = config.ports.get("http") else {
+            return Ok(());
+        };
+        check_merged_client_auth(
+            &with_normalized_hostnames(port_configs),
+            block_merging(config),
+        )
+    }
+
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
         registry
             .with_stage::<HttpContext, _>(|| Arc::new(ClientIpFromHeaderStage))
@@ -366,12 +402,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
             );
             #[cfg(unix)]
             {
-                let has_unix = config
-                    .global_config
-                    .directives
-                    .get("unix")
-                    .is_some_and(|v| !v.is_empty());
-                if has_unix {
+                if uses_unix_sockets(&config) {
                     self.register_unix_module(
                         &registry,
                         modules,

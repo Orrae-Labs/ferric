@@ -78,6 +78,14 @@ impl ClientAuthPolicy {
         }
     }
 
+    /// The block that states the policy, unless it is the default.
+    pub(crate) fn origin(&self) -> Option<&str> {
+        match self {
+            Self::Disabled => None,
+            Self::Enabled(requirement) => Some(&requirement.origin),
+        }
+    }
+
     /// Whether every client of a handshake with this policy has a certificate.
     pub(crate) const fn requires_certificate(&self) -> bool {
         match self {
@@ -105,7 +113,7 @@ impl fmt::Display for ClientAuthPolicy {
                 write!(f, " of a CA in {path:?}")?;
             }
         }
-        write!(f, " ({})", requirement.origin)
+        Ok(())
     }
 }
 

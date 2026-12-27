@@ -715,3 +715,81 @@ fn cleartext_listeners_know_the_hosts_with_client_auth() {
         );
     }
 }
+
+fn validation_error(config: &str) -> Option<String> {
+    BasicHttpModuleLoader::default()
+        .validate_configuration(&crate::config::testing::parse(config))
+        .err()
+        .map(|error| error.to_string())
+}
+
+// Requirement: when Ferron merges blocks of one host, only one `tls` directive
+// applies to the content of all of them. If they disagree about client
+// certificates, the configuration is refused with the names of both blocks.
+#[test]
+fn merged_blocks_that_disagree_on_client_auth_are_refused() {
+    let content = "location /p {\n root protected\n }";
+    let mtls = format!("{}\n {content}", tls(REQUIRED));
+    let open = format!("{}\n root open", tls(""));
+    let other_ca = tls("client_auth\n client_auth_ca \"/other-ca.pem\"");
+    let optional = tls(OPTIONAL);
+    let off = "tls false".to_owned();
+
+    // The blocks, their directives, and whether TCP listeners and Unix sockets
+    // refuse them.
+    let cases = [
+        (["m.test", "m.test:443"], [&mtls, &open], [true, true]),
+        (["m.test:443", "m.test"], [&mtls, &open], [true, true]),
+        (["m.test", "m.test:80"], [&mtls, &off], [true, true]),
+        (["m.test", "M.test.:443"], [&mtls, &other_ca], [true, true]),
+        (["m.test", "m.test:443"], [&mtls, &optional], [true, true]),
+        (["m.test", "m.test:443"], [&mtls, &mtls], [false, false]),
+        (["m.test", "m.test:443"], [&open, &off], [false, false]),
+        (["m.test", "other.test:443"], [&mtls, &open], [false, false]),
+        (["*.test", "m.test"], [&mtls, &open], [false, false]),
+        (["[::1]:443", "127.0.0.1:443"], [&mtls, &open], [true, true]),
+        // On TCP, content for different ports is not merged.
+        (["m.test:443", "m.test:8443"], [&mtls, &open], [false, true]),
+        (["m.test:443", "m.test:80"], [&mtls, &off], [false, true]),
+        (["m.test", "m.test:8443"], [&mtls, &open], [false, true]),
+    ];
+    for (names, directives, refused) in cases {
+        let blocks = format!(
+            "{} {{\n {}\n}}\n{} {{\n {}\n}}\n",
+            names[0], directives[0], names[1], directives[1]
+        );
+        for (global, refused) in [
+            ("", refused[0]),
+            ("{\n unix \"/run/x.sock\"\n}\n", refused[1]),
+        ] {
+            if !global.is_empty() && !cfg!(unix) {
+                continue;
+            }
+            let config = format!("{global}{blocks}");
+            let error = validation_error(&config);
+            assert_eq!(error.is_some(), refused, "{error:?}\n{config}");
+            for name in names {
+                let name = name.to_ascii_lowercase().replace(".:", ":");
+                assert!(
+                    error
+                        .as_ref()
+                        .is_none_or(|error| error.contains(&format!("`{name}` ("))),
+                    "{error:?}\n{config}"
+                );
+            }
+        }
+    }
+
+    // A block without a port is merged with the blocks of both default ports.
+    let error = validation_error(&format!(
+        "m.test {{\n {content}\n}}\nm.test:443 {{\n {mtls}\n}}\nm.test:80 {{\n {off}\n}}\n"
+    ));
+    assert!(error.is_some());
+    // Without default ports, it is merged with none.
+    let error = validation_error(&format!(
+        "{{\n default_https_port false\n}}\nm.test {{\n {open}\n}}\nm.test:443 {{\n {mtls}\n}}\n"
+    ));
+    assert_eq!(error, None);
+    // Two directives in one block.
+    assert!(validation_error(&format!("m.test {{\n {}\n {mtls}\n}}\n", tls(""))).is_some());
+}

@@ -51,6 +51,7 @@ use crate::config::{
 use crate::server::quic::{QuicCertResolvers, QuicTlsResolver};
 use crate::server::tls_resolve::{HostTlsSettings, RadixTree, TlsResolverRadixTree};
 
+mod client_auth_conflicts;
 #[cfg(test)]
 mod client_auth_tests;
 mod common;
@@ -60,6 +61,12 @@ mod tcp;
 mod tls_resolve;
 #[cfg(unix)]
 mod unix;
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use client_auth_conflicts::{BlockMerging, check_merged_client_auth};
 
 type ObservabilityProviderEntry = (
     Arc<dyn ferron_core::providers::Provider<ObservabilityContext>>,

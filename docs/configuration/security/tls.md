@@ -152,6 +152,8 @@ To serve a host without a client certificate next to such a block, give it a `tl
 
 Blocks of one host with different ports are separate: `app.example.com:80` can be public while `app.example.com:443` has `client_auth`. This is different when the host also has a block without a port, because its directives apply on both default ports.
 
+When Ferron merges several blocks of one host, all `tls` directives in them must have the same `client_auth` settings, and `tls false` counts as no `client_auth`. Otherwise Ferron refuses the configuration and names both blocks, because content of one block could be served by the rules of the other. Ferron merges a block without a port with those for the default HTTP and HTTPS ports, and on a `unix` socket the blocks of all ports. To serve public content next to protected content, use a different hostname.
+
 The `system` trust store includes every OS-trusted root CA. Use it only when you want to accept client certificates from any publicly trusted CA, which is rarely right for mTLS. For internal mTLS, use a private CA and point `client_auth_ca` at the CA bundle file.
 
 > [!tip]

@@ -324,19 +324,30 @@ impl RequestScope<'_> {
                     || "without a server name".to_owned(),
                     |name| format!("for server name {name:?}"),
                 );
-                format!("the TLS handshake {server_name} asked for {client_auth}")
+                format!(
+                    "the TLS handshake {server_name} asked for {}",
+                    with_origin(client_auth)
+                )
             }
         };
         self.log_error(
             format!(
-                "Refused a request with 421: host {host:?} asks for {host_client_auth}, but \
-                 {connection}"
+                "Refused a request with 421: host {host:?} asks for {}, but {connection}",
+                with_origin(host_client_auth)
             ),
             "client_auth_mismatch",
             None,
         );
         self.reject_before_routing(421).await
     }
+}
+
+/// The policy with the block that states it, for log messages.
+fn with_origin(policy: &ClientAuthPolicy) -> String {
+    policy.origin().map_or_else(
+        || policy.to_string(),
+        |origin| format!("{policy} ({origin})"),
+    )
 }
 
 /// How a connection is protected, and what its TLS handshake established.
