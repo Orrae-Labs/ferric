@@ -4,11 +4,15 @@ use std::sync::Arc;
 use ferron_core::builtin::BuiltinConfigurationValidator;
 #[cfg(unix)]
 use ferron_core::config::ServerConfigurationPort;
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationHostFilters};
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
+    ServerConfigurationValue,
+};
 use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
 use ferron_http::HttpContext;
+use rustc_hash::FxHashMap;
 
 #[cfg(unix)]
 use crate::server::UnixHttpModule;
@@ -109,27 +113,76 @@ fn expand_default_ports(
 fn merge_listeners_by_port(listeners: Vec<PortListener>) -> Vec<PortListener> {
     let mut merged: Vec<PortListener> = Vec::new();
     for listener in listeners {
-        let Some(existing) = merged.iter_mut().find(|l| l.port == listener.port) else {
+        if let Some(existing) = merged.iter_mut().find(|l| l.port == listener.port) {
+            merge_hosts(&mut existing.hosts, listener.hosts);
+        } else {
             merged.push(listener);
-            continue;
-        };
-        // Merge hosts: a host already on this port gets the new block's
-        // directives (the later block wins on a conflict); other hosts are added.
-        for (filters, new_block) in listener.hosts {
-            if let Some((_, existing_block)) = existing
-                .hosts
-                .iter_mut()
-                .find(|(existing_filters, _)| existing_filters == &filters)
-            {
-                let mut merged_directives = (*existing_block.directives).clone();
-                merged_directives.extend(Arc::unwrap_or_clone(new_block.directives));
-                existing_block.directives = Arc::new(merged_directives);
-            } else {
-                existing.hosts.push((filters, new_block));
-            }
         }
     }
     merged
+}
+
+/// Adds `new_hosts` to `hosts`, merging the blocks of a host that is in both.
+fn merge_hosts(hosts: &mut Vec<HostBlock>, new_hosts: Vec<HostBlock>) {
+    for (filters, new_block) in new_hosts {
+        if let Some((_, existing_block)) = hosts
+            .iter_mut()
+            .find(|(existing_filters, _)| existing_filters == &filters)
+        {
+            merge_host_block(existing_block, new_block);
+        } else {
+            hosts.push((filters, new_block));
+        }
+    }
+}
+
+/// Appends the directives of `new_block` to those of `block`, as the
+/// configuration adapters do for two blocks of one host.
+fn merge_host_block(block: &mut ServerConfigurationBlock, new_block: ServerConfigurationBlock) {
+    let mut new_directives = Arc::unwrap_or_clone(new_block.directives);
+    let new_names: Vec<_> = new_block.matchers.keys().cloned().collect();
+    for (name, matcher) in new_block.matchers {
+        let is_other_matcher = block
+            .matchers
+            .get(&name)
+            .is_some_and(|existing| existing.exprs != matcher.exprs);
+        let name = if is_other_matcher {
+            // Each block means its own matcher, so the new one gets a name
+            // that is free in both.
+            let mut free_name = name.clone();
+            while block.matchers.contains_key(&free_name) || new_names.contains(&free_name) {
+                free_name.push('\'');
+            }
+            rename_matcher_uses(&mut new_directives, &name, &free_name);
+            free_name
+        } else {
+            name
+        };
+        block.matchers.insert(name, matcher);
+    }
+
+    let directives = Arc::make_mut(&mut block.directives);
+    for (name, entries) in new_directives {
+        directives.entry(name).or_default().extend(entries);
+    }
+}
+
+/// Makes the `if` and `if_not` blocks that name the matcher `from` name `to`.
+/// Blocks nested in them have matchers of their own.
+fn rename_matcher_uses(
+    directives: &mut FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>,
+    from: &str,
+    to: &str,
+) {
+    for directive in ["if", "if_not"] {
+        for entry in directives.get_mut(directive).into_iter().flatten() {
+            if let Some(ServerConfigurationValue::String(name, _)) = entry.args.first_mut()
+                && name == from
+            {
+                *name = to.to_string();
+            }
+        }
+    }
 }
 
 fn queue_nested_blocks<'a>(
@@ -334,10 +387,10 @@ impl BasicHttpModuleLoader {
         config: &ferron_core::config::ServerConfiguration,
         port_configs: &[ServerConfigurationPort],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let all_hosts: Vec<_> = port_configs
-            .iter()
-            .flat_map(|pc| pc.hosts.iter().cloned())
-            .collect();
+        let mut all_hosts = Vec::new();
+        for port_config in port_configs {
+            merge_hosts(&mut all_hosts, port_config.hosts.clone());
+        }
         if let Some(cached) = self.unix_cache.take() {
             cached.reload(registry, &config.global_config, &all_hosts)?;
             modules.push(cached.clone());
@@ -736,11 +789,7 @@ fn register_http_server_trace_directives(registry: &mut DirectiveRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::{
-        ServerConfiguration, ServerConfigurationDirectiveEntry, ServerConfigurationPort,
-        ServerConfigurationValue,
-    };
-    use rustc_hash::FxHashMap;
+    use ferron_core::config::{ServerConfiguration, ServerConfigurationPort};
     use std::collections::{BTreeMap, HashMap};
     use std::sync::Arc;
 
@@ -817,8 +866,93 @@ mod tests {
             root_of(port_80, Some("example.test")).as_deref(),
             Some("/b")
         );
-        // The same host on both listeners is merged, and the later block wins.
-        assert_eq!(root_of(port_80, None).as_deref(), Some("/c"));
+        // The same host on both listeners is merged, and the first value stays
+        // first, as for two blocks of one host in one file.
+        assert_eq!(root_of(port_80, None).as_deref(), Some("/a"));
+    }
+
+    /// Prepares `hosts` for routing and returns the status directives that
+    /// apply to `path`, sorted.
+    fn statuses_at(hosts: Vec<HostBlock>, path: &str) -> Vec<i64> {
+        let resolver = crate::config::ThreeStageResolver::from_prepared_with_global(
+            crate::config::prepare_host_config(hosts).unwrap(),
+            Arc::default(),
+        );
+        let mut ctx = HttpContext::default();
+        ctx.original_uri = Some(path.parse().unwrap());
+        let resolution = resolver.resolve(None, "example.test", path, &ctx).unwrap();
+        let mut statuses: Vec<_> = resolution
+            .configuration
+            .get_entries("status", true)
+            .iter()
+            .filter_map(|entry| entry.get_value()?.as_number())
+            .collect();
+        statuses.sort_unstable();
+        statuses
+    }
+
+    // Requirement: two blocks for one host on one port both apply in full. Each
+    // block uses its own matcher, even if both have the same name.
+    #[test]
+    fn blocks_of_one_host_on_one_port_all_apply() {
+        let config = crate::config::testing::parse(
+            r#"
+example.test {
+    match area {
+        request.uri.path ~ "^/first"
+    }
+    status 410
+    location /a {
+        status 401
+    }
+    if area {
+        status 403
+    }
+}
+
+example.test:80 {
+    match area {
+        request.uri.path ~ "^/second"
+    }
+    match only_here {
+        request.uri.path ~ "^/third"
+    }
+    status 411
+    location /b {
+        status 402
+    }
+    if area {
+        status 405
+    }
+    if only_here {
+        status 406
+    }
+}
+"#,
+        );
+        let listeners = config.ports["http"]
+            .iter()
+            .map(|port| PortListener {
+                port: port.port.unwrap_or(80),
+                hosts: port.hosts.clone(),
+            })
+            .collect();
+        let [listener] = <[_; 1]>::try_from(merge_listeners_by_port(listeners))
+            .unwrap_or_else(|listeners| panic!("{} listeners", listeners.len()));
+
+        for (path, status) in [
+            ("/a", 401),
+            ("/b", 402),
+            ("/first", 403),
+            ("/second", 405),
+            ("/third", 406),
+        ] {
+            assert_eq!(
+                statuses_at(listener.hosts.clone(), path),
+                [status, 410, 411],
+                "{path}"
+            );
+        }
     }
 
     #[test]

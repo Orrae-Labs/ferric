@@ -81,6 +81,8 @@ include "sites/*.ferron"
 > Without it, a second file for an existing domain merges into the first. First-value directives such as `root` keep the value from the file loaded first. Directives such as `header` add to the existing value. `basic_auth` accepts users from both files.
 >
 > Ferron loads files matched by an `include` glob in alphabetical order.
+>
+> `example.com` and `example.com:80` are the same host on port `80` and merge as well. The block without a port comes first there. With `unix` listeners, all blocks for a hostname merge, whatever their ports.
 
 ## Runtime
 
