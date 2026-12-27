@@ -53,10 +53,11 @@ const CLIENT_INFO_HEADERS: [HeaderName; 3] = [
 ];
 
 /// Whether two different header names become the same CGI variable, such as
-/// `x-user` and `x_user`.
+/// `x-user`, `x_user` and `x.user`. Common backends replace every byte that is
+/// not a letter or a digit with an underscore.
 fn is_alias(a: &HeaderName, b: &HeaderName) -> bool {
     let (a, b) = (a.as_str().as_bytes(), b.as_str().as_bytes());
-    let byte = |b: u8| if b == b'_' { b'-' } else { b };
+    let byte = |b: u8| if b.is_ascii_alphanumeric() { b } else { b'_' };
     a.len() == b.len() && a != b && a.iter().zip(b).all(|(&a, &b)| byte(a) == byte(b))
 }
 

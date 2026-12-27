@@ -154,6 +154,7 @@
 - **One host's TLS or probe settings no longer take a backend down for others**: hosts that named the same backend shared its circuit breaker and its health, even with a different `ca`, `no_verification`, HTTP version or `active_check`. A wrong `ca` on one host gave the others `503 Service Unavailable`. The state, and the count for `limit`, is now shared only between hosts with the same settings.
 - **A reload stops all health checks of the old configuration**: a request that was in progress during the reload could start the old checks again. They went on until the next reload, and could mark a healthy backend as unhealthy if `active_check` had changed.
 - **An upstream with a client certificate is never used without TLS**: Ferron sent requests in cleartext and without the certificate if the URL of the upstream had no scheme, such as `backend:8443`, or if a variable in the URL gave an `http://` URL. The first is now a configuration error, and for the second the request gets a `502 Bad Gateway`.
+- **More spellings of a controlled header are dropped**: a client could still send `X.User` or `X~User` next to an `X-User` that `request_header` sets, and some backends read those as the verified header. Ferron now drops client headers that differ from it only in characters other than letters and digits.
 
 #### Forward proxy
 

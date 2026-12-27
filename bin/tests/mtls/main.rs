@@ -896,6 +896,8 @@ fn a_visitor_cannot_send_another_spelling_of_a_header_the_edge_controls() {
         &[
             ("X_Client_CN", "forged"),
             ("X-Client_CN", "forged"),
+            ("X.Client.CN", "forged"),
+            ("X~Client~CN", "forged"),
             ("X_Internal-Role", "forged"),
             ("X_Forwarded_For", "forged"),
             ("X_Forwarded_Proto", "forged"),
