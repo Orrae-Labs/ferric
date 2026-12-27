@@ -88,11 +88,9 @@ impl TaskRegistry {
         }
     }
 
-    /// Spawn and register the task for `key` if none is registered yet.
+    /// Spawn and register the task for `key` unless one is running.
     ///
-    /// `spawn` runs only when `key` is unregistered, so the operation is
-    /// idempotent per configuration generation. Returns `true` when a new
-    /// task was spawned.
+    /// Returns `true` when a new task was spawned.
     #[inline]
     pub(crate) fn ensure(
         &self,
@@ -100,7 +98,11 @@ impl TaskRegistry {
         spawn: impl FnOnce() -> tokio::task::AbortHandle,
     ) -> bool {
         match self.inner.entry(key.to_vec()) {
-            dashmap::Entry::Occupied(_) => false,
+            dashmap::Entry::Occupied(entry) if !entry.get().is_finished() => false,
+            dashmap::Entry::Occupied(mut entry) => {
+                entry.insert(spawn());
+                true
+            }
             dashmap::Entry::Vacant(entry) => {
                 entry.insert(spawn());
                 true
@@ -108,11 +110,11 @@ impl TaskRegistry {
         }
     }
 
-    /// Whether `key` has a registered task.
+    /// Whether `key` has a task that has not ended.
     #[inline]
     #[must_use]
-    pub(crate) fn contains_key(&self, key: &[usize]) -> bool {
-        self.inner.contains_key(key)
+    pub(crate) fn is_running(&self, key: &[usize]) -> bool {
+        self.inner.get(key).is_some_and(|task| !task.is_finished())
     }
 
     /// Abort every registered task and remove it from the registry.
@@ -163,6 +165,21 @@ mod tests {
         assert!(!registry.ensure(&key, spawn));
         assert_eq!(registry.len(), 1);
         assert_eq!(spawns.load(Ordering::Relaxed), 1);
+    }
+
+    // A task of a replaced configuration ends by itself. It must not keep the
+    // next request from starting one.
+    #[tokio::test]
+    async fn task_registry_replaces_a_task_that_ended() {
+        let registry = TaskRegistry::new();
+        let spawn = |task: tokio::task::JoinHandle<()>| move || task.abort_handle();
+        assert!(registry.ensure(&[1], spawn(tokio::spawn(async {}))));
+        while registry.is_running(&[1]) {
+            tokio::task::yield_now().await;
+        }
+        assert!(registry.ensure(&[1], spawn(tokio::spawn(std::future::pending()))));
+        assert!(registry.is_running(&[1]));
+        assert!(!registry.ensure(&[1], || panic!("a task is running")));
     }
 
     #[tokio::test]

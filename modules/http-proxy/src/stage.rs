@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::pipeline::StageOutcome;
 use ferron_http::HttpContext;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
@@ -71,12 +73,8 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
 
         // Spawn health check task for this config if needed. The task reports
         // through the sink of the host that owns the upstream.
-        self.state.ensure_health_check_task(
-            &config_key,
-            &config.upstreams,
-            ctx.events.clone(),
-            config.metrics_resolved_ip,
-        );
+        self.state
+            .ensure_health_check_task(&config_key, &config, ctx);
 
         let (algorithm, ring) = self.algorithm_for(&config_key, &config);
 
@@ -161,17 +159,23 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
 fn config_key(ctx: &HttpContext) -> Vec<usize> {
     // Use the layer Arc pointer identities as a cache key.
     // When config is reloaded, new Arc pointers are created.
-    ctx.configuration
+    proxy_layers(&ctx.configuration)
+        .map(|layer| Arc::as_ptr(layer) as usize)
+        .collect()
+}
+
+/// The configuration layers that make up a request's proxy configuration.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn proxy_layers(
+    configuration: &LayeredConfiguration,
+) -> impl Iterator<Item = &Arc<ServerConfigurationBlock>> {
+    configuration
         .layers
         .iter()
-        .filter_map(|arc| {
-            if arc.has_directive("proxy") {
-                Some(Arc::as_ptr(arc) as usize)
-            } else {
-                None
-            }
-        })
-        .collect()
+        .filter(|layer| layer.has_directive("proxy"))
 }
 
 type MetricAttributes = Vec<(&'static str, MetricAttributeValue)>;

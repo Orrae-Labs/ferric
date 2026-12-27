@@ -23,7 +23,7 @@ use rcgen::{
 use tempfile::TempDir;
 
 use support::{
-    Ca, Ferron, Identity, RawBackend, Response, Validity, free_port, get, get_tls,
+    Ca, Ferron, Identity, RawBackend, Response, SlowPost, Validity, free_port, get, get_tls,
     upgrade_and_echo, wait_until,
 };
 
@@ -548,6 +548,55 @@ fn active_health_checks_use_the_unix_socket() {
     wait_until("the backend is unhealthy", || {
         edge.log().contains("marked unhealthy")
     });
+}
+
+#[test]
+fn a_reload_stops_the_probes_of_the_old_configuration() {
+    let lab = Lab::new();
+    let edge_identity = lab.ca.client("edge");
+    let backend = RawBackend::start(
+        "127.0.0.1:0",
+        &lab.ca,
+        &lab.server,
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+    );
+    let url = format!("https://localhost:{}", backend.address.port());
+    let port = free_port();
+    let config = |load: &str, probe: &str| {
+        let check = format!("active_check {{\nuri \"{probe}\"\ninterval \"0.1s\"\n}}");
+        let proxy = upstream(&url, &lab.ca, &edge_identity, &check);
+        hosts_config(port, load, &[("app.example", proxy)])
+            .replace("console_log\n", "console_log\nbuffer_request 1024\n")
+    };
+    let edge = Ferron::start(lab.path(), "edge", port, &config("first", "/old-probe"));
+
+    // This request reaches the proxy after the reload, with the old configuration.
+    let mut slow = SlowPost::start(port, "app.example");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    edge.reload_with(&config("second", "/new-probe"));
+    wait_until("the second configuration is in use", || {
+        get(port, "load.example", &[]).text.contains("second")
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(slow.finish().status, 200);
+    assert_eq!(get(port, "app.example", &[]).status, 200);
+
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    backend.take_seen();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let probes: Vec<_> = backend
+        .take_seen()
+        .into_iter()
+        .map(|seen| seen.head)
+        .collect();
+    assert!(
+        probes.iter().any(|head| head.contains("/new-probe")),
+        "{probes:?}"
+    );
+    assert!(
+        !probes.iter().any(|head| head.contains("/old-probe")),
+        "{probes:?}"
+    );
 }
 
 #[test]

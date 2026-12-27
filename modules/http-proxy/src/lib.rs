@@ -45,7 +45,6 @@ use types::retry_budget::SharedRetryBudget;
 use crate::per_config::{PerConfigCache, TaskRegistry};
 use crate::stage::ReverseProxyStage;
 use crate::types::ConnectionsTrackState;
-use crate::types::upstream::Upstream;
 use crate::upstream::lb::{ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorithmInner};
 use crate::validator::ProxyConfigurationValidator;
 
@@ -173,15 +172,14 @@ impl ProxyState {
     fn ensure_health_check_task(
         &self,
         config_keys: &[usize],
-        upstreams: &[Upstream],
-        event_sink: ferron_observability::CompositeEventSink,
-        metrics_resolved_ip: bool,
+        config: &crate::config::ProxyConfig,
+        ctx: &HttpContext,
     ) {
-        if self.health_check_tasks.contains_key(config_keys) {
+        if self.health_check_tasks.is_running(config_keys) {
             return;
         }
-
-        let has_health_checks = upstreams
+        let has_health_checks = config
+            .upstreams
             .iter()
             .any(|upstream| upstream.inner().settings.health_check.enabled);
 
@@ -201,11 +199,15 @@ impl ProxyState {
 
         self.health_check_tasks.ensure(config_keys, || {
             let task = health_check::spawn_health_check_task(
-                upstreams.to_vec(),
+                config.upstreams.clone(),
                 Arc::clone(&self.active_health_check_state),
                 &runtime_handle,
-                Arc::new(event_sink),
-                metrics_resolved_ip,
+                Arc::new(ctx.events.clone()),
+                config.metrics_resolved_ip,
+                health_check::ProbedConfiguration::new(
+                    config.generation,
+                    stage::proxy_layers(&ctx.configuration),
+                ),
             );
 
             task.abort_handle()

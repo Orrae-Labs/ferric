@@ -294,6 +294,25 @@ pub fn get(port: u16, host: &str, headers: &[(&str, &str)]) -> Response {
     exchange(connect(port).unwrap(), &request_text(host, "/", headers)).unwrap()
 }
 
+/// A request whose body stays incomplete until [`Self::finish`].
+pub struct SlowPost(TcpStream);
+
+impl SlowPost {
+    pub fn start(port: u16, host: &str) -> Self {
+        let mut stream = connect(port).unwrap();
+        write!(
+            stream,
+            "POST / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: 2\r\n\r\na"
+        )
+        .unwrap();
+        Self(stream)
+    }
+
+    pub fn finish(&mut self) -> Response {
+        exchange(&mut self.0, "b").unwrap()
+    }
+}
+
 /// Sends a request over HTTPS, with a client certificate or without one.
 pub fn get_tls(
     port: u16,

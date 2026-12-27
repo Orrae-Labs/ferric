@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
 use tokio::time::sleep;
 
 use ferron_core::cast::usize_to_f64;
+use ferron_core::config::ServerConfigurationBlock;
 
 use crate::types::error::with_causes;
 use crate::types::health::{
@@ -571,6 +572,8 @@ pub(crate) fn is_upstream_healthy(
 /// This task will periodically probe all upstreams with health checks enabled
 /// and update the health state map accordingly.
 ///
+/// The task ends once `configuration` is no longer in use.
+///
 /// The task is spawned on the provided runtime handle (typically the secondary runtime)
 /// to avoid requiring a Tokio context in the pipeline stage.
 #[inline]
@@ -585,6 +588,7 @@ pub(crate) fn spawn_health_check_task(
     runtime_handle: &tokio::runtime::Handle,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
     metrics_resolved_ip: bool,
+    configuration: ProbedConfiguration,
 ) -> tokio::task::JoinHandle<()> {
     runtime_handle.spawn(async move {
         let checked: Vec<Upstream> = upstreams
@@ -612,7 +616,7 @@ pub(crate) fn spawn_health_check_task(
         };
         let mut last_probe_times: HashMap<Arc<ResolvedUpstream>, tokio::time::Instant> =
             HashMap::new();
-        loop {
+        while configuration.is_in_use() {
             let now = tokio::time::Instant::now();
             let mut next_wake = now + Duration::from_secs(60);
 
@@ -747,6 +751,40 @@ async fn resolve_probe_upstreams(
         ));
     }
     timeout_result.unwrap_or_default()
+}
+
+/// The configuration that a health check task belongs to.
+///
+/// A reload aborts the tasks of the old configuration, but a request that
+/// started before the reload can start such a task again afterwards.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ProbedConfiguration {
+    generation: u64,
+    layers: Vec<Weak<ServerConfigurationBlock>>,
+}
+
+impl ProbedConfiguration {
+    /// The configuration made of `layers`, with the files of the configuration
+    /// load `generation`.
+    pub(crate) fn new<'a>(
+        generation: u64,
+        layers: impl Iterator<Item = &'a Arc<ServerConfigurationBlock>>,
+    ) -> Self {
+        Self {
+            generation,
+            layers: layers.map(Arc::downgrade).collect(),
+        }
+    }
+
+    /// Whether the server or a request still uses the configuration, and no
+    /// reload has replaced the files.
+    fn is_in_use(&self) -> bool {
+        self.generation == crate::connections::current_generation()
+            && self.layers.iter().all(|layer| layer.strong_count() > 0)
+    }
 }
 
 /// State shared by every probe round of one health check task.
