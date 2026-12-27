@@ -214,7 +214,6 @@ impl Stage<HttpContext> for CanaryStage {
         config.is_some_and(|c| c.has_directive("canary"))
     }
 
-    #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let entries = parse_canary_config(&ctx.configuration);
         let Some(config) = entries.into_iter().next_back() else {
@@ -366,7 +365,6 @@ impl Stage<HttpContext> for CanaryStage {
 impl CanaryState {
     /// Get the compiled canary configuration for the given config key,
     /// building (and caching) the consistent hash ring on a miss.
-    #[inline]
     fn get_or_insert(&self, config_key: &Vec<usize>, config: &CanaryConfig) -> Arc<CanaryCompiled> {
         {
             let cache = self.rings.read();
@@ -392,7 +390,6 @@ impl CanaryState {
 /// the client IP is hashed instead, so every client still receives a stable
 /// variant. With `set_cookie` enabled and a missing cookie, a random key is
 /// generated instead and flagged for persistence in the response cookie.
-#[inline]
 fn affinity_key(affinity: &CanaryAffinity, ctx: &HttpContext, set_cookie: bool) -> AffinityKey {
     let candidate = match affinity {
         CanaryAffinity::Ip => None,
