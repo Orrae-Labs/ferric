@@ -314,7 +314,8 @@ pub(super) struct ErrorPipelineInput<'a> {
 }
 
 /// Runs the error pipeline for `input` and returns the response it built, if
-/// any. A pipeline error is logged and yields `None`.
+/// any. A pipeline error is logged, and a response set before the error is
+/// still returned.
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
@@ -426,7 +427,6 @@ pub(super) fn add_http3_alt_svc_header(headers: &mut HeaderMap, http3_alt_port: 
     }
 }
 
-/// Convert control plane span link configs into `SpanLink` instances for trace events.
 pub(super) fn convert_control_plane_span_links(
     span_links: Option<&Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
 ) -> Vec<SpanLink> {

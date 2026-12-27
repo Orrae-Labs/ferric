@@ -169,7 +169,6 @@ pub(crate) async fn bad_request_handler(
     response
 }
 
-/// Emits `ferron.http.server.pre_handler_request_count` for one rejection.
 fn emit_pre_handler_metric(events: &CompositeEventSink, status_code: u16) {
     events.emit(Event::Metric(MetricEvent {
         name: "ferron.http.server.pre_handler_request_count",

@@ -217,15 +217,14 @@ pub(super) async fn execute_http_file_pipeline(
     let disable_symlinks = resolve_disable_symlinks(ctx)?;
 
     let has_traces = parent_span_key.is_some() && ctx.events.has_trace_sinks();
-    let file_resolve_span = has_traces.then(|| FileResolveSpan {
-        key: start_file_resolve_span(
+    let file_resolve_span = has_traces.then(|| {
+        FileResolveSpan::start(
             ctx,
             parent_span_key,
             &request_path,
             &root_path,
             control_plane_metadata.clone(),
-        ),
-        control_plane_metadata: control_plane_metadata.clone(),
+        )
     });
 
     let resolution_result = resolve_http_file_target(
@@ -238,7 +237,6 @@ pub(super) async fn execute_http_file_pipeline(
 
     match resolution_result {
         Ok(Some(resolved_file)) => {
-            // End file resolution span with success attributes
             if let Some(span) = file_resolve_span {
                 span.end(
                     ctx,
@@ -278,7 +276,6 @@ pub(super) async fn execute_http_file_pipeline(
             .await
         }
         Ok(None) => {
-            // File not found...
             if let Some(span) = file_resolve_span {
                 span.end(
                     ctx,
@@ -300,7 +297,6 @@ pub(super) async fn execute_http_file_pipeline(
                 );
             }
 
-            // Inject access log fields for the resolution error
             inject_resolution_error_fields(ctx, &error, &request_path, &root_path);
 
             Err(error.into())
@@ -333,6 +329,39 @@ struct FileResolveSpan {
 }
 
 impl FileResolveSpan {
+    fn start(
+        ctx: &HttpContext,
+        parent_span_key: Option<&str>,
+        request_path: &str,
+        root_path: &Path,
+        control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
+    ) -> Self {
+        let key = super::observability::next_span_key("file_resolve");
+        ctx.events.emit(Event::Trace(TraceEvent::StartSpan {
+            key: Cow::Owned(key.clone()),
+            name: Cow::Borrowed("ferron.pipeline.file_resolve"),
+            parent: parent_span_key.map(|k| Parent::ByKey(k.to_string())),
+            trace_context: None,
+            builder_attributes: vec![],
+            attributes: vec![
+                (
+                    "ferron.file_resolve.request_path",
+                    TraceAttributeValue::String(request_path.to_string()),
+                ),
+                (
+                    "ferron.file_resolve.root_path",
+                    TraceAttributeValue::String(root_path.to_string_lossy().into_owned()),
+                ),
+            ],
+            links: vec![],
+            control_plane_metadata: control_plane_metadata.clone(),
+        }));
+        Self {
+            key,
+            control_plane_metadata,
+        }
+    }
+
     fn end(
         self,
         ctx: &HttpContext,
@@ -347,37 +376,6 @@ impl FileResolveSpan {
             control_plane_metadata: self.control_plane_metadata,
         }));
     }
-}
-
-/// Starts the `ferron.pipeline.file_resolve` span and returns its key.
-fn start_file_resolve_span(
-    ctx: &HttpContext,
-    parent_span_key: Option<&str>,
-    request_path: &str,
-    root_path: &Path,
-    control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
-) -> String {
-    let key = super::observability::next_span_key("file_resolve");
-    ctx.events.emit(Event::Trace(TraceEvent::StartSpan {
-        key: Cow::Owned(key.clone()),
-        name: Cow::Borrowed("ferron.pipeline.file_resolve"),
-        parent: parent_span_key.map(|k| Parent::ByKey(k.to_string())),
-        trace_context: None,
-        builder_attributes: vec![],
-        attributes: vec![
-            (
-                "ferron.file_resolve.request_path",
-                TraceAttributeValue::String(request_path.to_string()),
-            ),
-            (
-                "ferron.file_resolve.root_path",
-                TraceAttributeValue::String(root_path.to_string_lossy().into_owned()),
-            ),
-        ],
-        links: vec![],
-        control_plane_metadata,
-    }));
-    key
 }
 
 /// Sets a 301 redirect to `request_path` with a trailing slash, keeping the
@@ -503,7 +501,6 @@ async fn apply_resolved_file_to_context(
         path_info.clone().unwrap_or_default(),
     );
 
-    // Avoid cloning configuration/hostname for placeholder (saves 1 Arc inc + String clone per request)
     let stage_parent_span_key = parent_span_key.filter(|_| ctx.events.has_trace_sinks());
     let has_traces = stage_parent_span_key.is_some();
     let mut placeholder = HttpContext::default();

@@ -133,7 +133,6 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
         .get::<trace_context::TraceContextKey>()
         .and_then(trace_context::to_event_trace_context);
 
-    // Remove the base URL if path segments were matched
     if !strip_location_prefix(ctx, path_segments) {
         return;
     }
@@ -212,7 +211,6 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
     // Flush any remaining stage spans before ending the pipeline execution span.
     drop(stage_hooks);
 
-    // End pipeline execution span
     if let Some(pipeline_span_key) = pipeline_span_key {
         end_pipeline_span(ctx, &run, pipeline_span_key);
     }
@@ -233,7 +231,6 @@ fn end_pipeline_span(ctx: &HttpContext, run: &PipelineRun<'_>, pipeline_span_key
     }));
 }
 
-/// Logs a pipeline stage error.
 fn log_pipeline_error(
     run: &PipelineRun<'_>,
     error: &impl std::fmt::Display,
@@ -256,7 +253,6 @@ fn log_pipeline_error(
     );
 }
 
-/// Starts the `ferron.pipeline.execute` span under the request span.
 fn start_pipeline_span(run: &PipelineRun<'_>, pipeline_span_key: &str, request_span_key: &str) {
     run.events.emit(Event::Trace(TraceEvent::StartSpan {
         key: Cow::Owned(pipeline_span_key.to_string()),

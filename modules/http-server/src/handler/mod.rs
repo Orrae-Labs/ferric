@@ -159,8 +159,6 @@ impl RequestMetadata {
     }
 }
 
-/// The trace context policy of the `http { trace }` and `trace_sampling`
-/// settings.
 fn trace_context_policy(settings: &crate::config::HttpTraceSettings) -> TraceContextPolicy {
     TraceContextPolicy {
         generate: settings.generate,
@@ -170,7 +168,6 @@ fn trace_context_policy(settings: &crate::config::HttpTraceSettings) -> TraceCon
     }
 }
 
-/// The request target's path and query, or the path alone when there is no query.
 fn path_and_query_string(request: &HttpRequest) -> String {
     request.uri().path_and_query().map_or_else(
         || request.uri().path().to_string(),
@@ -348,7 +345,6 @@ pub async fn request_handler(
     mut request: HttpRequest,
     mut input: RequestHandlerInput<'_>,
 ) -> Result<Response<ResponseBody>, io::Error> {
-    // Normalize HTTP/2 and HTTP/3 requests
     if matches!(
         request.version(),
         http::Version::HTTP_2 | http::Version::HTTP_3
@@ -494,7 +490,6 @@ fn start_request_span(
     emitted.then_some(request_span_key)
 }
 
-/// Adds the `Alt-Svc` header for HTTP/3 and, unless hidden, `Server: Ferron`.
 fn add_response_headers(
     response: &mut Response<ResponseBody>,
     http3_alt_port: Option<u16>,
@@ -629,7 +624,6 @@ fn emit_request_completion(
 /// UCUM annotation unit of the request count metric.
 const REQUEST_COUNT_UNIT: &str = "{request}";
 
-/// Emits `http.server.request.duration` and `ferron.http.server.request_count`.
 fn emit_request_metrics(
     events: &CompositeEventSink,
     metric_attrs: Vec<(&'static str, MetricAttributeValue)>,
@@ -700,7 +694,6 @@ async fn prepare_routing_path(
     request: &mut HttpRequest,
     scope: &RequestScope<'_>,
 ) -> Result<String, Box<InnerOutcome>> {
-    // Normalize "Host" header
     if let Err(e) = normalize_host_header(request) {
         scope.log_error(
             format!("Host header normalization error: {e}"),
@@ -732,7 +725,6 @@ async fn prepare_routing_path(
     }
 
     let global_config = scope.input.config_resolver.global();
-    // Reject backslashes in URL (unless disabled by configuration)
     let reject_backslash = global_config
         .as_ref()
         .and_then(|g| get_http_nested_boolean(g, "url_reject_backslash"))
@@ -751,7 +743,6 @@ async fn prepare_routing_path(
         .as_ref()
         .and_then(|g| get_http_nested_boolean(g, "url_sanitize"))
         .unwrap_or(true);
-    // Canonicalize + "sanitize" request URL
     let routing = match canonicalize_path(request.uri().path()) {
         Ok(canonicalized) => {
             let routing = canonicalized.routing.into_owned();
@@ -852,7 +843,6 @@ async fn not_found_response(scope: &RequestScope<'_>, ctx: &HttpContext) -> Inne
     )
 }
 
-/// The response to `OPTIONS *`: 200 with the configured `Allow` methods.
 fn options_star_response(
     configuration: &LayeredConfiguration,
     ctx: &HttpContext,
@@ -905,7 +895,6 @@ async fn request_handler_inner(
         return not_found_response(scope, &ctx).await;
     };
 
-    // Fill in the resolved configuration
     ctx.configuration = resolution.configuration.clone();
     ctx.hostname = (!resolution.location_path.hostname_segments.is_empty())
         .then_some(resolution.location_path.hostname_segments.join("."));
@@ -914,13 +903,10 @@ async fn request_handler_inner(
     // names, so it stays low-cardinality (for example `/api/users/:id`).
     let route = route_template(&resolution.location_path.path_segments);
 
-    // Extract resolved control plane metadata for post-resolution events
     let resolved_control_plane_metadata =
         ferron_observability::control_plane::ControlPlaneConfig::from_layered(&ctx.configuration)
             .map(|cp| cp.metadata);
 
-    // Handle OPTIONS * requests (asterisk-form request target)
-    // Early response before pipeline execution
     if is_options_star {
         return InnerOutcome {
             response: options_star_response(&resolution.configuration, &ctx),
@@ -933,8 +919,7 @@ async fn request_handler_inner(
     }
 
     // `admin_email` is interpolated while the request is out of the context,
-    // as before this code was split up, so request variables do not resolve
-    // in it.
+    // so request variables do not resolve in it.
     let request = ctx.req.take();
     let admin_email = resolution
         .configuration

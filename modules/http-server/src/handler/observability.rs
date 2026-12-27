@@ -45,7 +45,6 @@ fn is_sensitive_header(name: &str) -> bool {
         .any(|field| name.contains(field))
 }
 
-/// Per-stage hooks that emit trace spans around each pipeline stage.
 pub(super) struct PerStageSpanHooks<'a> {
     events: &'a CompositeEventSink,
     /// The span the stage spans belong to. `None` turns the hooks off.
@@ -251,7 +250,6 @@ impl From<SocketAddr> for Endpoint {
     }
 }
 
-/// Access log event emitted at request completion.
 pub(super) struct HttpAccessLog {
     pub path: String,
     pub path_and_query: String,
@@ -338,7 +336,6 @@ impl AccessEvent for HttpAccessLog {
             }
             visitor.field_string(&ferron_observability::response_header_field(name), value);
         }
-        // Optionally include trace identifiers when available
         if let Some(trace_context) = &self.trace_context
             && let (Ok(trace_id_str), Ok(span_id_str)) = (
                 std::str::from_utf8(&trace_context.trace_id),
@@ -348,7 +345,6 @@ impl AccessEvent for HttpAccessLog {
             visitor.field_string("trace_id", trace_id_str);
             visitor.field_string("span_id", span_id_str);
         }
-        // Optionally include custom access log fields
         if let Some(custom_fields) = &self.custom_fields {
             for (name, value) in custom_fields {
                 match value {
@@ -461,7 +457,6 @@ pub(super) fn resolve_request_trace_context(
     (None, None)
 }
 
-/// Format HTTP version as a string (e.g. `HTTP/1.1`).
 #[inline]
 pub(super) const fn http_version_access_string(version: http::Version) -> &'static str {
     match version {
@@ -474,7 +469,6 @@ pub(super) const fn http_version_access_string(version: http::Version) -> &'stat
     }
 }
 
-/// HTTP version string for metric attributes.
 #[inline]
 const fn http_version_string(version: http::Version) -> Option<&'static str> {
     match version {
@@ -506,7 +500,6 @@ const fn categorize_http_method(method: &http::Method) -> &'static str {
     }
 }
 
-/// Build the common metric attributes shared across all HTTP metrics.
 #[inline]
 pub(super) fn build_metric_attributes(
     request: &HttpRequest,
