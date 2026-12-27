@@ -1554,12 +1554,21 @@ async fn test_cache_stale_while_revalidate() {
     // Fire two concurrent requests. One becomes the leader and revalidates
     // with the backend (v2), the other becomes a follower and is served the
     // stale entry (v1) while the leader is in flight.
-    let (leader, follower) = tokio::join!(
-        biased;
-
+    let (first, second) = tokio::join!(
         ctx.get("/cache-swr?id=swr-test"),
         ctx.get("/cache-swr?id=swr-test")
     );
+    // Either request can reach the server first, so the fresh response tells
+    // which one was the leader.
+    let first_is_leader = first
+        .headers()
+        .get("X-Backend-Version")
+        .is_some_and(|version| version == "2");
+    let (leader, follower) = if first_is_leader {
+        (first, second)
+    } else {
+        (second, first)
+    };
     assert_eq!(leader.status(), reqwest::StatusCode::OK);
     assert_eq!(follower.status(), reqwest::StatusCode::OK);
 
@@ -1578,11 +1587,9 @@ async fn test_cache_stale_while_revalidate() {
         .unwrap()
         .to_string();
 
-    let mut versions = vec![leader_version, follower_version];
-    versions.sort();
     assert_eq!(
-        versions,
-        vec!["1".to_string(), "2".to_string()],
+        (leader_version.as_str(), follower_version.as_str()),
+        ("2", "1"),
         "leader must receive the fresh response and the follower the stale one"
     );
 
