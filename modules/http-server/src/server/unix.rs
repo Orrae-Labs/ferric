@@ -570,7 +570,6 @@ pub(super) fn resolve_unix_listener_options(
                 .filter(|s| !s.is_empty()),
         });
     }
-    // Deduplicate check
     let mut seen = std::collections::HashSet::new();
     for opt in &out {
         if !seen.insert(opt.path.clone()) {
@@ -634,7 +633,6 @@ fn build_unix_listener(
     options: &UnixListenerOptions,
 ) -> io::Result<std::os::unix::net::UnixListener> {
     let path = &options.path;
-    // Remove stale socket file if it's a socket
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         #[cfg(unix)]
         {
@@ -656,18 +654,15 @@ fn build_unix_listener(
         std::fs::create_dir_all(parent)?;
     }
 
-    // Use socket2 to allow backlog customization
+    // The standard library cannot set the backlog of a Unix listener.
     let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
     let addr = socket2::SockAddr::unix(path)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    // Allow reuse? not needed for unix
     socket.bind(&addr)?;
     let backlog = options.backlog.unwrap_or(DEFAULT_SOCKET_BACKLOG);
     socket.listen(backlog)?;
-    // Convert to std listener
     let std_listener: std::os::unix::net::UnixListener = socket.into();
 
-    // Apply permissions
     if let Some(mode) = options.mode {
         let mut perms = std::fs::metadata(path)?.permissions();
         perms.set_mode(mode);

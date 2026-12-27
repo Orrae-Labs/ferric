@@ -370,10 +370,8 @@ fn bind_udp_socket(address: SocketAddr) -> io::Result<std::net::UdpSocket> {
         listener_socket2.set_only_v6(false).unwrap_or_default();
     }
 
-    // Bind the socket to the address
     listener_socket2.bind(&address.into())?;
 
-    // Wrap the socket into a UdpSocket
     Ok(listener_socket2.into())
 }
 

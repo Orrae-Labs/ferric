@@ -3,14 +3,12 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use std::sync::Arc;
 
-/// The type for the SNI resolver lock, which is a vector of tuples containing the hostname and the corresponding certificate resolver.
-type SniResolverLock = HostnameRadixTree<Arc<dyn ResolvesServerCert>>;
-
-/// Custom SNI resolver, consisting of multiple resolvers
+/// Picks the certificate resolver by SNI hostname.
 #[derive(Debug)]
 pub(in crate::server) struct CustomSniResolver {
+    /// Used when the client sends no hostname or no entry matches it.
     fallback_resolver: Option<Arc<dyn ResolvesServerCert>>,
-    resolvers: SniResolverLock,
+    resolvers: HostnameRadixTree<Arc<dyn ResolvesServerCert>>,
 }
 
 impl Default for CustomSniResolver {
@@ -20,7 +18,6 @@ impl Default for CustomSniResolver {
 }
 
 impl CustomSniResolver {
-    /// Creates a custom SNI resolver
     #[must_use]
     fn new() -> Self {
         Self {
@@ -29,7 +26,6 @@ impl CustomSniResolver {
         }
     }
 
-    /// Loads a fallback certificate resolver for a specific host
     pub(in crate::server) fn load_fallback_resolver(
         &mut self,
         fallback_resolver: Arc<dyn ResolvesServerCert>,
@@ -37,7 +33,6 @@ impl CustomSniResolver {
         self.fallback_resolver = Some(fallback_resolver);
     }
 
-    /// Loads a host certificate resolver for a specific host
     pub(in crate::server) fn load_host_resolver(
         &mut self,
         host: &str,

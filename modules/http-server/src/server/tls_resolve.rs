@@ -4,14 +4,9 @@ use std::sync::Arc;
 
 use crate::server::sni::HostnameRadixTree;
 
-/// A simpler, hostname-centric radix tree used for TLS resolver lookups.
-///
-/// This struct implements the public API previously provided by the compressed
-/// `RadixTree` but internally delegates hostname matching to
-/// `HostnameRadixTree` and keeps IP-only and IP+hostname maps to ensure exact
-/// semantics: an ip+hostname entry only matches that exact hostname (or its
-/// wildcard), and will not be returned for subdomains unless a wildcard was
-/// installed.
+/// Values by IP address, by hostname, or by both. The root data applies when
+/// no entry matches. A hostname entry does not match subdomains; an entry
+/// such as `*.example.com` does.
 #[derive(Debug)]
 pub(super) struct RadixTree<T> {
     root_data: Option<T>,
@@ -21,7 +16,6 @@ pub(super) struct RadixTree<T> {
 }
 
 impl<T: Clone> RadixTree<T> {
-    /// Create a new empty tree
     #[inline]
     #[must_use]
     pub(super) const fn new() -> Self {
@@ -33,31 +27,26 @@ impl<T: Clone> RadixTree<T> {
         }
     }
 
-    /// Sets the root (default) data.
     #[inline]
     pub(super) fn set_root_data(&mut self, data: T) {
         self.root_data = Some(data);
     }
 
-    /// Gets the root (default) data, if set.
     #[inline]
     pub(super) fn root_data(&self) -> Option<T> {
         self.root_data.clone()
     }
 
-    /// Inserts data for an IP address.
     #[inline]
     pub(super) fn insert_ip(&mut self, ip: IpAddr, data: T) {
         self.ip_map.insert(ip.to_canonical(), data);
     }
 
-    /// Inserts data for a hostname (with optional wildcard).
     #[inline]
     pub(super) fn insert_hostname(&mut self, hostname: &str, data: T) {
         self.host_tree.insert(hostname, data);
     }
 
-    /// Inserts data for both an IP address and hostname.
     #[inline]
     pub(super) fn insert_ip_and_hostname(&mut self, ip: IpAddr, hostname: &str, data: T) {
         let tree = self.ip_host_trees.entry(ip.to_canonical()).or_default();
@@ -76,7 +65,6 @@ impl<T: Clone> RadixTree<T> {
         }
     }
 
-    /// Looks up data by IP address.
     #[inline]
     fn lookup_ip(&self, ip: IpAddr) -> Option<T> {
         self.ip_map
@@ -85,7 +73,6 @@ impl<T: Clone> RadixTree<T> {
             .or_else(|| self.root_data.clone())
     }
 
-    /// Looks up data by hostname.
     #[inline]
     fn lookup_hostname(&self, hostname: &str) -> Option<T> {
         self.host_tree
@@ -94,8 +81,6 @@ impl<T: Clone> RadixTree<T> {
             .or_else(|| self.root_data.clone())
     }
 
-    /// Looks up data by both IP address and hostname.
-    ///
     /// Order of precedence:
     /// 1. ip-specific hostname exact/wildcard
     /// 2. ip-only entry
@@ -103,19 +88,16 @@ impl<T: Clone> RadixTree<T> {
     /// 4. root data fallback
     #[inline]
     pub(super) fn lookup_ip_and_hostname(&self, ip: IpAddr, hostname: &str) -> Option<T> {
-        // 1) ip-specific hostname tree
         if let Some(tree) = self.ip_host_trees.get(&ip.to_canonical())
             && let Some(v) = tree.get(hostname)
         {
             return Some(v.clone());
         }
 
-        // 2) ip-only
         if let Some(v) = self.ip_map.get(&ip.to_canonical()) {
             return Some(v.clone());
         }
 
-        // 3) hostname-only (includes root_data fallback)
         self.lookup_hostname(hostname)
     }
 }
@@ -127,7 +109,6 @@ impl<T: Clone> Default for RadixTree<T> {
     }
 }
 
-// Type alias for the common TLS resolver use case
 pub(super) type TlsResolverRadixTree = RadixTree<Arc<dyn ferron_tls::TlsResolver>>;
 
 #[cfg(test)]

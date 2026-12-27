@@ -27,16 +27,8 @@ type ResponseBody = UnsyncBoxBody<bytes::Bytes, io::Error>;
 pub(super) type RequestHandlerFuture =
     Pin<Box<dyn std::future::Future<Output = Result<http::Response<ResponseBody>, io::Error>>>>;
 
-/// Bundled shared state for the per-request handler closure.
-///
-/// Cloning a single `Arc<RequestHandlerState>` replaces cloning 6 individual
-/// `Arc`s plus a `String` and a `CompositeEventSink`, reducing atomic
-/// refcount contention at high RPS.
-///
-/// # Performance optimization
-/// Connection-scoped radix tree lookups (observability, HTTP connection options)
-/// are resolved once at connection setup and cached here, avoiding redundant
-/// tree traversals on every HTTP request within the same connection.
+/// What the request handler closures of one connection share. The values
+/// that depend only on the connection are looked up once, when it is set up.
 pub(super) struct RequestHandlerState {
     pub pipeline: Arc<Pipeline<HttpContext>>,
     pub file_pipeline: Arc<Pipeline<HttpFileContext>>,
@@ -72,7 +64,6 @@ pub(super) struct RequestHandlerState {
         Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
 }
 
-// Type alias for the config ArcSwap
 pub(super) type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
 
 type ObservabilityProviderEntry = (
@@ -211,7 +202,6 @@ pub(super) fn resolve_http_connection_options(
         .unwrap_or_default()
 }
 
-/// Initialize event sinks from provider entries (called at request/connection time).
 #[inline]
 fn initialize_sinks_from_providers(
     entries: &[ObservabilityProviderEntry],
@@ -232,7 +222,6 @@ fn initialize_sinks_from_providers(
     sinks
 }
 
-/// Helper to resolve root-level observability sinks (for pre-connection errors).
 #[inline]
 #[must_use]
 pub(super) fn resolve_root_observability_sink(
@@ -245,8 +234,6 @@ pub(super) fn resolve_root_observability_sink(
     CompositeEventSink::with_sampler(sinks, trace_sampler.cloned())
 }
 
-/// Resolve host-level trace settings from the trace settings resolver.
-///
 /// Uses the same lookup order as [`resolve_observability_sink`]: IP plus
 /// hostname, then IP only, then hostname only (which includes the global
 /// fallback stored as root data).
@@ -262,8 +249,6 @@ fn resolve_host_trace_settings(
         .unwrap_or_else(|| Arc::new(HttpTraceSettings::default()))
 }
 
-/// Resolve host-level control plane metadata from the observability resolver.
-///
 /// Falls back to global (root) entries when the most specific entry has no
 /// metadata, so global `control_plane { metadata { ... } }` still applies to
 /// hosts that define their own `observability` block.
@@ -276,7 +261,6 @@ pub(super) fn resolve_host_control_plane_metadata(
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
     let entries = observability_resolver
         .lookup_ip_and_hostname(ip?, normalized_hostname.as_deref().unwrap_or(""))?;
-    // first entry = most specific
     if let Some(metadata) = entries
         .first()
         .and_then(|(_, _, metadata, _)| metadata.clone())
@@ -291,8 +275,6 @@ pub(super) fn resolve_host_control_plane_metadata(
     None
 }
 
-/// Resolve host-level control plane span links from the observability resolver.
-///
 /// Falls back to global (root) entries when the most specific entry has no
 /// span links, so global `control_plane { span_links { ... } }` still applies
 /// to hosts that define their own `observability` block.
@@ -305,7 +287,6 @@ pub(super) fn resolve_host_control_plane_span_links(
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
     let entries = observability_resolver
         .lookup_ip_and_hostname(ip?, normalized_hostname.as_deref().unwrap_or(""))?;
-    // first entry = most specific
     if let Some(span_links) = entries
         .first()
         .and_then(|(_, _, _, span_links)| span_links.clone())
@@ -327,9 +308,8 @@ pub(super) fn resolve_observability_sink(
     hostname: Option<&str>,
     fallback: &CompositeEventSink,
 ) -> CompositeEventSink {
-    // Normalize hostname once to avoid redundant string operations
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
-    resolve_observability_sink_with_normalized_and_resolver(
+    resolve_observability_sink_normalized(
         observability_resolver,
         ip,
         normalized_hostname.as_deref(),
@@ -337,16 +317,15 @@ pub(super) fn resolve_observability_sink(
     )
 }
 
-/// Core implementation that performs the radix tree lookup with pre-normalized values.
 #[inline]
-fn resolve_observability_sink_with_normalized_and_resolver(
+fn resolve_observability_sink_normalized(
     observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
     ip: Option<IpAddr>,
-    hostname: Option<&str>,
+    normalized_hostname: Option<&str>,
     fallback: &CompositeEventSink,
 ) -> CompositeEventSink {
     let sinks = observability_resolver
-        .lookup(ip, hostname)
+        .lookup(ip, normalized_hostname)
         .map_or_default(|e| initialize_sinks_from_providers(&e));
     if sinks.is_empty() {
         fallback.clone()
@@ -432,7 +411,7 @@ pub(super) fn build_request_handler(
             // Host header differs from the SNI hostname (virtual hosting on the same connection).
             let request_observability = match hostname.as_deref() {
                 Some(host) if state.hinted_hostname.as_deref() != Some(host) => {
-                    resolve_observability_sink_with_normalized_and_resolver(
+                    resolve_observability_sink_normalized(
                         &state.observability_resolver,
                         state.local_address.map(|addr| addr.ip()),
                         Some(host),

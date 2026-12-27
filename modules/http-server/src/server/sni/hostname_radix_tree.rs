@@ -45,7 +45,7 @@ impl<T> Edge<T> {
     }
 }
 
-/// A radix tree for hostname lookups, supporting exact matches and wildcard matches
+/// A radix tree over the labels of hostnames, from the last label to the first.
 #[derive(Debug)]
 pub(in crate::server) struct HostnameRadixTree<T> {
     root: Node<T>,
@@ -58,7 +58,6 @@ impl<T> Default for HostnameRadixTree<T> {
 }
 
 impl<T> HostnameRadixTree<T> {
-    /// Creates a new empty hostname radix tree
     #[inline]
     #[must_use]
     pub(in crate::server) const fn new() -> Self {
@@ -67,7 +66,8 @@ impl<T> HostnameRadixTree<T> {
         }
     }
 
-    /// Inserts a configuration value into the tree based on the provided key
+    /// A leading `*` label makes `value` apply to the names below the rest of
+    /// `matcher`, and not to that name itself.
     #[inline]
     pub(in crate::server) fn insert(&mut self, matcher: &str, value: T) {
         let mut labels: Vec<&str> = Vec::new();
@@ -124,7 +124,7 @@ impl<T> HostnameRadixTree<T> {
         }
     }
 
-    /// Obtains a reference to the configuration value associated with the provided multi-key, if it exists
+    /// An exact entry outranks a wildcard entry, and the closest wildcard wins.
     #[inline]
     pub(in crate::server) fn get(&self, hostname: &str) -> Option<&T> {
         let labels: Vec<&str> = hostname

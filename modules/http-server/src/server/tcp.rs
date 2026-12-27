@@ -296,7 +296,6 @@ async fn connection_addresses(
     socket: zincio::net::PollTcpStream,
     server_config: &HttpServerConfig,
 ) -> Option<(zincio::net::PollTcpStream, SocketAddr, SocketAddr)> {
-    // Read PROXY protocol header.
     // The PROXY header arrives before the request, so this
     // comes from the global `http` block or the host block
     // without a hostname for this port.
@@ -318,7 +317,6 @@ async fn connection_addresses(
         (socket, None)
     };
 
-    // Use PROXY protocol addresses if available, otherwise get from socket
     if let Some(ProxyAddresses { client, server }) = proxy_addresses {
         return Some((socket, client, server));
     }
@@ -646,7 +644,6 @@ async fn reject_without_certificate(
     accepted: &AcceptedTcp,
     hinted_hostname: Option<&str>,
 ) {
-    // Construct empty rustls `ServerConfig`
     let Ok(builder) = ferron_tls::builder::server_config_builder() else {
         return;
     };

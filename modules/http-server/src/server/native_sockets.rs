@@ -29,7 +29,6 @@ use super::common::{
     target_os = "dragonfly"
 ))]
 pub(super) const DEFAULT_SOCKET_BACKLOG: i32 = -1;
-// Otherwise, use the default backlog size of 4096
 #[cfg(not(any(
     windows,
     target_os = "macos",
@@ -484,7 +483,6 @@ pub(super) fn report_transport_error(
     );
 }
 
-/// Format connection-error log attributes based on the transport type.
 fn connection_error_attrs(
     conn_addr: &ConnectionAddr,
     error: &impl std::fmt::Display,

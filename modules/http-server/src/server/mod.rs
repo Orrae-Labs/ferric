@@ -62,8 +62,7 @@ type ObservabilityProviderEntry = (
     Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
 );
 
-/// Configuration that can be atomically swapped during reload.
-/// Contains all reloadable state for the HTTP server module.
+/// The state of an HTTP server module that a reload replaces as a whole.
 struct HttpServerConfig {
     pub pipeline: Arc<Pipeline<HttpContext>>,
     pub file_pipeline: Arc<Pipeline<HttpFileContext>>,
@@ -94,7 +93,8 @@ struct HttpServerConfig {
     /// the global `http` block or from the host block without a hostname for
     /// this port. A named host block cannot enable it.
     pub proxy_protocol_enabled: bool,
-    /// Token that is cancelled when configuration is reloaded to gracefully shut down existing connections.
+    /// Cancelled when a reload replaces this configuration, to shut down its
+    /// connections gracefully.
     pub reload_token: CancellationToken,
     /// The canonical HTTPS port for this server (default: 443).
     /// Used for HTTP-to-HTTPS redirects and URL generation.
@@ -841,7 +841,7 @@ fn register_host_observability(
         };
         // Runs the provider once at load time so it starts its shared event
         // channel; the sink it builds here is not used. An error is ignored
-        // here as before: connections build their own sinks from the entry.
+        // because connections build their own sinks from the entry.
         let _warm_up_result = entry.0.execute(&mut context);
         entries.push(entry);
     }
@@ -939,9 +939,6 @@ impl BasicHttpModule {
         let mut proxy_protocol_enabled =
             http_config(global_config).is_some_and(|config| config.get_flag("protocol_proxy"));
 
-        // Process global observability configuration (applies to all hosts).
-        // If global observability entries exist, set them as root data
-        // (fallback for all hosts).
         let global_observability_entries = global_observability_entries(registry, global_config)?;
         if !global_observability_entries.is_empty() {
             observability_resolver.set_root_data(global_observability_entries);
@@ -994,7 +991,8 @@ impl BasicHttpModule {
             )?;
         }
 
-        // Another loop pass, for implicit TLS
+        // Implicit TLS depends on the resolvers of every explicit `tls` directive,
+        // so it needs a second pass.
         for (filters, host_block) in hosts {
             if listener.allows_implicit_tls()
                 && host_block.directives.get("tls").is_none()
@@ -1048,8 +1046,6 @@ impl BasicHttpModule {
     ) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(tls) = global_config.directives.get("tls") {
             for tls_entry in tls {
-                // Global `tls` directive present
-                // Handle explicit `tls false`, skip TLS entirely
                 if is_tls_disabled(tls_entry) {
                     continue;
                 }
@@ -1058,7 +1054,6 @@ impl BasicHttpModule {
             return Ok(());
         }
 
-        // No `tls` directive present, automatically select provider (ACME or Local)
         let hostname = host_tls.filters.host.as_deref();
         let ip = host_tls.filters.ip.map(|ip| ip.to_string());
         let provider =
@@ -1071,7 +1066,6 @@ impl BasicHttpModule {
         Self::process_tls_directive(registry, &synthetic_tls_entry, host_tls, tls_resolvers)
     }
 
-    /// Process a single TLS directive entry (from either explicit config or synthetic ACME).
     fn process_tls_directive(
         registry: &Arc<ferron_core::registry::Registry>,
         tls1: &ServerConfigurationDirectiveEntry,
@@ -1161,9 +1155,9 @@ impl BasicHttpModule {
         })
     }
 
-    /// Reload the module with new configuration.
-    /// This method is called during configuration reload (SIGHUP).
-    /// It atomically replaces all reloadable fields with new values.
+    /// Rebuilds the configuration from host blocks and gracefully shuts down
+    /// the connections that use the replaced one. On an error, the running
+    /// configuration stays.
     ///
     /// # Errors
     ///
@@ -1270,7 +1264,7 @@ impl UnixHttpModule {
     }
 
     /// Rebuilds the configuration from the hosts of every `http` port and
-    /// shuts down the connections that use the old one gracefully.
+    /// gracefully shuts down the connections that use the replaced one.
     ///
     /// # Errors
     ///
