@@ -127,9 +127,8 @@ impl CanaryValidator {
                     "affinity" => Self::validate_affinity_entry(entry)?,
                     "variant" => {
                         variant_count += 1;
-                        if let Some(name) = Self::validate_variant_entry(entry)?
-                            && !variant_names.insert(name.clone())
-                        {
+                        let name = Self::validate_variant_entry(entry)?;
+                        if !variant_names.insert(name) {
                             return Err(ConfigurationValidationError::from(format!(
                                     "Invalid `variant` — duplicate variant name `{name}` inside canary block"
                                 ))
@@ -307,7 +306,7 @@ impl CanaryValidator {
     /// Validate a `variant` entry and return its name on success.
     fn validate_variant_entry(
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-    ) -> Result<Option<String>, ConfigurationValidationError> {
+    ) -> Result<&str, ConfigurationValidationError> {
         let [name_arg, weight_arg] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `variant` — must have exactly two arguments (name and weight), got {}",
@@ -337,6 +336,6 @@ impl CanaryValidator {
             .with_span(entry_span(entry)));
         }
 
-        Ok(Some(name.to_string()))
+        Ok(name)
     }
 }
