@@ -3,15 +3,8 @@ use ferron_core::config::validator::{
 };
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
-/// Recognized sub-directives inside a `canary { ... }` block.
-const CANARY_BLOCK_DIRECTIVES: &[&str] = &["affinity", "variant", "set_cookie", "cookie"];
-
-/// Recognized sub-directives inside a `cookie { ... }` block.
-const COOKIE_BLOCK_DIRECTIVES: &[&str] =
-    &["ttl", "path", "domain", "secure", "httponly", "samesite"];
-
-/// Recognized affinity keywords.
-const AFFINITY_KEYWORDS: &[&str] = &["ip", "cookie", "header", "hash"];
+use crate::config::{SameSiteMode, UnknownSameSite};
+use crate::keyword::{AffinityKeyword, CanaryDirective, CookieDirective};
 
 /// Validator for `canary` configuration.
 #[derive(Default)]
@@ -43,11 +36,12 @@ impl ConfigurationValidator for CanaryValidator {
 fn has_cookie_affinity(block: &ServerConfigurationBlock) -> bool {
     block
         .directives
-        .get("affinity")
+        .get(CanaryDirective::Affinity.as_str())
         .and_then(|entries| entries.first())
         .and_then(|entry| entry.args.first())
         .and_then(|arg| arg.as_str())
-        == Some("cookie")
+        .and_then(|keyword| keyword.parse().ok())
+        == Some(AffinityKeyword::Cookie)
 }
 
 /// Error for an unknown sub-directive inside a `canary { ... }` block.
@@ -57,7 +51,7 @@ fn unknown_canary_directive(
 ) -> ConfigurationValidationError {
     ConfigurationValidationError::from(format!(
         "Invalid `canary` — unknown sub-directive `{key}` inside canary block (recognized: {})",
-        CANARY_BLOCK_DIRECTIVES.join(", ")
+        CanaryDirective::KEYWORDS.join(", ")
     ))
     .with_span(entries.first().and_then(entry_span))
 }
@@ -69,9 +63,27 @@ fn unknown_cookie_directive(
 ) -> ConfigurationValidationError {
     ConfigurationValidationError::from(format!(
         "Invalid `cookie` — unknown sub-directive `{key}` inside cookie block (recognized: {})",
-        COOKIE_BLOCK_DIRECTIVES.join(", ")
+        CookieDirective::KEYWORDS.join(", ")
     ))
     .with_span(entries.first().and_then(entry_span))
+}
+
+fn single_string_argument(
+    directive: CookieDirective,
+    entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+) -> Result<&str, ConfigurationValidationError> {
+    let name = directive.as_str();
+    let [arg] = entry.args.as_slice() else {
+        return Err(ConfigurationValidationError::from(format!(
+            "Invalid `{name}` — requires exactly one argument, got {}",
+            entry.args.len()
+        ))
+        .with_span(entry_span(entry)));
+    };
+    arg.as_str().ok_or_else(|| {
+        ConfigurationValidationError::from(format!("Invalid `{name}` — the value must be a string"))
+            .with_span(entry_span(entry))
+    })
 }
 
 impl CanaryValidator {
@@ -114,14 +126,14 @@ impl CanaryValidator {
         let mut variant_count = 0usize;
 
         for (key, entries) in block.directives.iter() {
-            if !CANARY_BLOCK_DIRECTIVES.contains(&key.as_str()) {
+            let Ok(directive) = key.parse::<CanaryDirective>() else {
                 return Err(unknown_canary_directive(key, entries));
-            }
+            };
 
             for entry in entries {
-                match key.as_str() {
-                    "affinity" => Self::validate_affinity_entry(entry)?,
-                    "variant" => {
+                match directive {
+                    CanaryDirective::Affinity => Self::validate_affinity_entry(entry)?,
+                    CanaryDirective::Variant => {
                         variant_count += 1;
                         let name = Self::validate_variant_entry(entry)?;
                         if !variant_names.insert(name) {
@@ -131,10 +143,8 @@ impl CanaryValidator {
                                 .with_span(entry_span(entry)));
                         }
                     }
-                    "set_cookie" => Self::validate_set_cookie_entry(entry)?,
-                    "cookie" => Self::validate_cookie_entry(entry)?,
-                    // Checked against `CANARY_BLOCK_DIRECTIVES` above; kept as an error so a list/match mismatch cannot panic.
-                    _ => return Err(unknown_canary_directive(key, entries)),
+                    CanaryDirective::SetCookie => Self::validate_set_cookie_entry(entry)?,
+                    CanaryDirective::Cookie => Self::validate_cookie_entry(entry)?,
                 }
             }
         }
@@ -146,7 +156,11 @@ impl CanaryValidator {
             .with_span(block.span.clone()));
         }
 
-        if block.directives.contains_key("set_cookie") && !has_cookie_affinity(block) {
+        if block
+            .directives
+            .contains_key(CanaryDirective::SetCookie.as_str())
+            && !has_cookie_affinity(block)
+        {
             return Err(ConfigurationValidationError::from(
                 "Invalid `canary` — `set_cookie` requires `affinity cookie <name>` in the same block",
             )
@@ -178,13 +192,13 @@ impl CanaryValidator {
         };
 
         for (key, entries) in children.directives.iter() {
-            if !COOKIE_BLOCK_DIRECTIVES.contains(&key.as_str()) {
+            let Ok(directive) = key.parse::<CookieDirective>() else {
                 return Err(unknown_cookie_directive(key, entries));
-            }
+            };
 
             for entry in entries {
-                match key.as_str() {
-                    "ttl" => {
+                match directive {
+                    CookieDirective::Ttl => {
                         let [ttl] = entry.args.as_slice() else {
                             return Err(ConfigurationValidationError::from(format!(
                                 "Invalid `ttl` — requires exactly one duration argument, got {}",
@@ -199,31 +213,20 @@ impl CanaryValidator {
                             .with_span(entry_span(entry)));
                         }
                     }
-                    "path" | "domain" | "samesite" => {
-                        let [arg] = entry.args.as_slice() else {
-                            return Err(ConfigurationValidationError::from(format!(
-                                "Invalid `{key}` — requires exactly one argument, got {}",
-                                entry.args.len()
-                            ))
-                            .with_span(entry_span(entry)));
-                        };
-                        let Some(value) = arg.as_str() else {
-                            return Err(ConfigurationValidationError::from(format!(
-                                "Invalid `{key}` — the value must be a string"
-                            ))
-                            .with_span(entry_span(entry)));
-                        };
-                        if key.as_str() == "samesite" {
-                            let samesite = value.to_lowercase();
-                            if !matches!(samesite.as_str(), "strict" | "lax" | "none") {
-                                return Err(ConfigurationValidationError::from(
-                                    "Invalid `samesite` — must be one of strict, lax, or none",
-                                )
-                                .with_span(entry_span(entry)));
-                            }
-                        }
+                    CookieDirective::Path | CookieDirective::Domain => {
+                        single_string_argument(directive, entry)?;
                     }
-                    "secure" | "httponly" => {
+                    CookieDirective::SameSite => {
+                        single_string_argument(directive, entry)?
+                            .parse::<SameSiteMode>()
+                            .map_err(|error: UnknownSameSite| {
+                                ConfigurationValidationError::from(format!(
+                                    "Invalid `{key}` — {error}"
+                                ))
+                                .with_span(entry_span(entry))
+                            })?;
+                    }
+                    CookieDirective::Secure | CookieDirective::HttpOnly => {
                         if entry.args.len() > 1 {
                             return Err(ConfigurationValidationError::from(format!(
                                 "Invalid `{key}` — takes at most one boolean argument, got {}",
@@ -232,8 +235,6 @@ impl CanaryValidator {
                             .with_span(entry_span(entry)));
                         }
                     }
-                    // Checked against `COOKIE_BLOCK_DIRECTIVES` above; kept as an error so a list/match mismatch cannot panic.
-                    _ => return Err(unknown_cookie_directive(key, entries)),
                 }
             }
         }
@@ -247,13 +248,21 @@ impl CanaryValidator {
         let Some(keyword) = entry.args.first().and_then(|a| a.as_str()) else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `affinity` — must have a keyword argument (recognized: {})",
-                AFFINITY_KEYWORDS.join(", ")
+                AffinityKeyword::KEYWORDS.join(", ")
             ))
             .with_span(entry_span(entry)));
         };
 
-        match keyword {
-            "ip" => {
+        let Ok(affinity) = keyword.parse::<AffinityKeyword>() else {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `affinity` — unknown keyword `{keyword}` (recognized: {})",
+                AffinityKeyword::KEYWORDS.join(", ")
+            ))
+            .with_span(entry_span(entry)));
+        };
+
+        match affinity {
+            AffinityKeyword::Ip => {
                 if entry.args.len() != 1 {
                     return Err(ConfigurationValidationError::from(
                         "Invalid `affinity` — `ip` takes no additional arguments",
@@ -261,7 +270,7 @@ impl CanaryValidator {
                     .with_span(entry_span(entry)));
                 }
             }
-            "cookie" | "header" | "hash" => {
+            AffinityKeyword::Cookie | AffinityKeyword::Header | AffinityKeyword::Hash => {
                 let [_, name] = entry.args.as_slice() else {
                     return Err(ConfigurationValidationError::from(format!(
                         "Invalid `affinity` — `{keyword}` requires exactly one name argument, got {}",
@@ -279,13 +288,6 @@ impl CanaryValidator {
                     ))
                     .with_span(entry_span(entry)));
                 }
-            }
-            _ => {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `affinity` — unknown keyword `{keyword}` (recognized: {})",
-                    AFFINITY_KEYWORDS.join(", ")
-                ))
-                .with_span(entry_span(entry)));
             }
         }
 
@@ -326,5 +328,132 @@ impl CanaryValidator {
         }
 
         Ok(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferron_core::config::ServerConfigurationDirectiveEntry;
+    use rustc_hash::FxHashMap;
+    use std::sync::Arc;
+
+    fn string_entry(args: &[&str]) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args: args
+                .iter()
+                .map(|arg| ServerConfigurationValue::String((*arg).to_string(), None))
+                .collect(),
+            children: None,
+            span: None,
+        }
+    }
+
+    fn block(
+        directives: Vec<(&str, ServerConfigurationDirectiveEntry)>,
+    ) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: Arc::new(
+                directives
+                    .into_iter()
+                    .map(|(name, entry)| (name.to_string(), vec![entry]))
+                    .collect(),
+            ),
+            matchers: FxHashMap::default(),
+            span: None,
+        }
+    }
+
+    fn validate_cookie_directive(
+        name: &str,
+        directive: ServerConfigurationDirectiveEntry,
+    ) -> Result<(), String> {
+        let mut entry = string_entry(&[]);
+        entry.children = Some(block(vec![(name, directive)]));
+        CanaryValidator::validate_cookie_entry(&entry).map_err(|error| error.to_string())
+    }
+
+    fn validate_cookie(name: &str, value: &str) -> Result<(), String> {
+        validate_cookie_directive(name, string_entry(&[value]))
+    }
+
+    #[test]
+    fn path_domain_and_samesite_take_one_string() {
+        for (name, value) in [
+            ("path", "/app"),
+            ("domain", "example.com"),
+            ("samesite", "lax"),
+        ] {
+            assert_eq!(validate_cookie(name, value), Ok(()), "{name}");
+            for (args, count) in [(&[][..], 0), (&[value, value], 2)] {
+                assert_eq!(
+                    validate_cookie_directive(name, string_entry(args)),
+                    Err(format!(
+                        "Invalid `{name}` — requires exactly one argument, got {count}"
+                    ))
+                );
+            }
+            let mut number = string_entry(&[]);
+            number.args = vec![ServerConfigurationValue::Number(1, None)];
+            assert_eq!(
+                validate_cookie_directive(name, number),
+                Err(format!("Invalid `{name}` — the value must be a string"))
+            );
+        }
+    }
+
+    #[test]
+    fn samesite_accepts_each_policy_in_any_case() {
+        for policy in ["strict", "lax", "none", "Strict", "LAX", "None"] {
+            assert_eq!(validate_cookie("samesite", policy), Ok(()), "{policy}");
+        }
+        assert_eq!(
+            validate_cookie("samesite", "loose"),
+            Err("Invalid `samesite` — must be one of strict, lax, or none".to_string())
+        );
+    }
+
+    #[test]
+    fn unknown_names_list_the_recognized_ones() {
+        assert_eq!(
+            validate_cookie("expires", "1h"),
+            Err("Invalid `cookie` — unknown sub-directive `expires` inside cookie block (recognized: ttl, path, domain, secure, httponly, samesite)".to_string())
+        );
+        assert_eq!(
+            CanaryValidator::validate_canary_block(&block(vec![("sticky", string_entry(&[]))]))
+                .map_err(|error| error.to_string()),
+            Err("Invalid `canary` — unknown sub-directive `sticky` inside canary block (recognized: affinity, variant, set_cookie, cookie)".to_string())
+        );
+        assert_eq!(
+            CanaryValidator::validate_affinity_entry(&string_entry(&["session"]))
+                .map_err(|error| error.to_string()),
+            Err("Invalid `affinity` — unknown keyword `session` (recognized: ip, cookie, header, hash)".to_string())
+        );
+    }
+
+    #[test]
+    fn affinity_without_a_keyword_lists_the_recognized_ones() {
+        assert_eq!(
+            CanaryValidator::validate_affinity_entry(&string_entry(&[]))
+                .map_err(|error| error.to_string()),
+            Err("Invalid `affinity` — must have a keyword argument (recognized: ip, cookie, header, hash)".to_string())
+        );
+    }
+
+    #[test]
+    fn affinity_accepts_each_keyword() {
+        for args in [
+            &["ip"][..],
+            &["cookie", "ab_variant"],
+            &["header", "x-experiment"],
+            &["hash", "request.host"],
+        ] {
+            assert_eq!(
+                CanaryValidator::validate_affinity_entry(&string_entry(args))
+                    .map_err(|error| error.to_string()),
+                Ok(()),
+                "{args:?}"
+            );
+        }
     }
 }

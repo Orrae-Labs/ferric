@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod keyword;
 mod ring;
 mod validator;
 
@@ -38,6 +39,7 @@ use parking_lot::RwLock;
 use typemap_rev::TypeMapKey;
 
 use crate::config::{CanaryAffinity, CanaryConfig, parse_canary_config};
+use crate::keyword::{AffinityKeyword, CanaryDirective, CookieDirective};
 use crate::ring::VariantRing;
 use crate::validator::CanaryValidator;
 
@@ -118,7 +120,7 @@ impl ModuleLoader for HttpCanaryModuleLoader {
             )
             .register(
                 Directive {
-                    name: "affinity",
+                    name: CanaryDirective::Affinity.as_str(),
                     usage: "affinity ip | cookie <name> | header <name> | hash <variable>",
                     description: "This directive selects the stickiness source for canary variant assignment.",
                     applicable_protocols: Some(&["http"]),
@@ -129,7 +131,7 @@ impl ModuleLoader for HttpCanaryModuleLoader {
             )
             .register(
                 Directive {
-                    name: "variant",
+                    name: CanaryDirective::Variant.as_str(),
                     usage: "variant <name> <weight>",
                     description: "This directive defines a canary variant and its relative weight.",
                     applicable_protocols: Some(&["http"]),
@@ -140,7 +142,7 @@ impl ModuleLoader for HttpCanaryModuleLoader {
             )
             .register(
                 Directive {
-                    name: "cookie",
+                    name: CanaryDirective::Cookie.as_str(),
                     usage: "cookie <affinity> { ... }",
                     description: "This directive configures the attributes of the canary affinity cookie set when `set_cookie` is enabled.",
                     applicable_protocols: Some(&["http"]),
@@ -427,7 +429,7 @@ fn affinity_key(affinity: &CanaryAffinity, ctx: &HttpContext, set_cookie: bool) 
         }
         _ => AffinityKey {
             value: resolve_variable(var::REMOTE_IP, ctx).unwrap_or_default(),
-            source: "ip",
+            source: AffinityKeyword::Ip.as_str(),
             set_cookie: false,
         },
     }
@@ -437,10 +439,10 @@ fn affinity_key(affinity: &CanaryAffinity, ctx: &HttpContext, set_cookie: bool) 
 #[inline]
 const fn affinity_source(affinity: &CanaryAffinity) -> &'static str {
     match affinity {
-        CanaryAffinity::Ip => "ip",
-        CanaryAffinity::Cookie(_) => "cookie",
-        CanaryAffinity::Header(_) => "header",
-        CanaryAffinity::Hash(_) => "hash",
+        CanaryAffinity::Ip => AffinityKeyword::Ip.as_str(),
+        CanaryAffinity::Cookie(_) => AffinityKeyword::Cookie.as_str(),
+        CanaryAffinity::Header(_) => AffinityKeyword::Header.as_str(),
+        CanaryAffinity::Hash(_) => AffinityKeyword::Hash.as_str(),
     }
 }
 
@@ -460,7 +462,7 @@ fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveR
     registry
         .register(
             Directive {
-                name: "ttl",
+                name: CookieDirective::Ttl.as_str(),
                 usage: "ttl <duration>",
                 description: "This directive sets the lifetime of the canary affinity cookie.",
                 applicable_protocols: Some(&["http"]),
@@ -471,7 +473,7 @@ fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveR
         )
         .register(
             Directive {
-                name: "path",
+                name: CookieDirective::Path.as_str(),
                 usage: "path <value>",
                 description: "This directive sets the path of the canary affinity cookie.",
                 applicable_protocols: Some(&["http"]),
@@ -482,7 +484,7 @@ fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveR
         )
         .register(
             Directive {
-                name: "domain",
+                name: CookieDirective::Domain.as_str(),
                 usage: "domain <value>",
                 description: "This directive sets the domain of the canary affinity cookie.",
                 applicable_protocols: Some(&["http"]),
@@ -493,7 +495,7 @@ fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveR
         )
         .register(
             Directive {
-                name: "secure",
+                name: CookieDirective::Secure.as_str(),
                 usage: "secure [bool]",
                 description: "This directive sets the Secure flag on the canary affinity cookie.",
                 applicable_protocols: Some(&["http"]),
@@ -504,7 +506,7 @@ fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveR
         )
         .register(
             Directive {
-                name: "httponly",
+                name: CookieDirective::HttpOnly.as_str(),
                 usage: "httponly [bool]",
                 description: "This directive sets the HttpOnly flag on the canary affinity cookie.",
                 applicable_protocols: Some(&["http"]),
@@ -515,7 +517,7 @@ fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveR
         )
         .register(
             Directive {
-                name: "samesite",
+                name: CookieDirective::SameSite.as_str(),
                 usage: "samesite <policy>",
                 description:
                     "This directive sets the SameSite policy of the canary affinity cookie.",

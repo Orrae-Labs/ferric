@@ -2,8 +2,10 @@
 
 use std::time::Duration;
 
-use ferron_core::config::ServerConfigurationDirectiveEntry;
 use ferron_core::config::layer::LayeredConfiguration;
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+
+use crate::keyword::{AffinityKeyword, CanaryDirective, CookieDirective};
 
 /// `SameSite` attribute mode for the canary affinity cookie.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,6 +28,34 @@ impl SameSiteMode {
             Self::Strict => "Strict",
             Self::Lax => "Lax",
             Self::None => "None",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct UnknownSameSite;
+
+impl std::fmt::Display for UnknownSameSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("must be one of strict, lax, or none")
+    }
+}
+
+impl std::error::Error for UnknownSameSite {}
+
+impl std::str::FromStr for SameSiteMode {
+    type Err = UnknownSameSite;
+
+    fn from_str(mode: &str) -> Result<Self, Self::Err> {
+        match mode.to_lowercase().as_str() {
+            "strict" => Ok(Self::Strict),
+            "lax" => Ok(Self::Lax),
+            "none" => Ok(Self::None),
+            _ => Err(UnknownSameSite),
         }
     }
 }
@@ -126,28 +156,10 @@ fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Canar
     let name = entry.args.first()?.as_str()?.to_string();
     let block = entry.children.as_ref()?;
 
-    let mut affinity = CanaryAffinity::Ip;
-    if let Some(affinity_entries) = block.directives.get("affinity")
-        && let Some(affinity_entry) = affinity_entries.first()
-        && let Some(keyword) = affinity_entry.args.first().and_then(|a| a.as_str())
-    {
-        // `ip` is the default affinity; unknown keywords keep it too.
-        match keyword {
-            "cookie" | "header" | "hash" => {
-                if let Some(value) = affinity_entry.args.get(1).and_then(|a| a.as_str()) {
-                    affinity = match keyword {
-                        "cookie" => CanaryAffinity::Cookie(value.to_string()),
-                        "header" => CanaryAffinity::Header(value.to_lowercase()),
-                        _ => CanaryAffinity::Hash(value.to_string()),
-                    };
-                }
-            }
-            _ => {}
-        }
-    }
+    let affinity = parse_affinity(block).unwrap_or(CanaryAffinity::Ip);
 
     let mut variants = Vec::new();
-    if let Some(variant_entries) = block.directives.get("variant") {
+    if let Some(variant_entries) = block.directives.get(CanaryDirective::Variant.as_str()) {
         for variant_entry in variant_entries {
             let Some(variant_name) = variant_entry.args.first().and_then(|a| a.as_str()) else {
                 continue;
@@ -172,7 +184,7 @@ fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Canar
 
     let set_cookie = block
         .directives
-        .get("set_cookie")
+        .get(CanaryDirective::SetCookie.as_str())
         .and_then(|entries| entries.first())
         .is_some_and(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
 
@@ -187,14 +199,30 @@ fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Canar
     })
 }
 
+/// Returns `None` when the block selects no usable affinity.
+fn parse_affinity(block: &ServerConfigurationBlock) -> Option<CanaryAffinity> {
+    let entry = block
+        .directives
+        .get(CanaryDirective::Affinity.as_str())?
+        .first()?;
+    let keyword = entry.args.first()?.as_str()?.parse().ok()?;
+    let source_name = entry.args.get(1).and_then(|arg| arg.as_str());
+    match keyword {
+        AffinityKeyword::Ip => Some(CanaryAffinity::Ip),
+        AffinityKeyword::Cookie => Some(CanaryAffinity::Cookie(source_name?.to_string())),
+        AffinityKeyword::Header => Some(CanaryAffinity::Header(source_name?.to_lowercase())),
+        AffinityKeyword::Hash => Some(CanaryAffinity::Hash(source_name?.to_string())),
+    }
+}
+
 /// Parse the `cookie { ... }` sub-block of a `canary` directive.
 ///
 /// Starts from the persistent default and overrides only the attributes the
 /// user explicitly set, so an omitted `ttl` still yields a long-lived cookie.
-fn parse_cookie_config(block: &ferron_core::config::ServerConfigurationBlock) -> CookieConfig {
+fn parse_cookie_config(block: &ServerConfigurationBlock) -> CookieConfig {
     let mut cookie = CookieConfig::default();
 
-    let Some(cookie_entries) = block.directives.get("cookie") else {
+    let Some(cookie_entries) = block.directives.get(CanaryDirective::Cookie.as_str()) else {
         return cookie;
     };
 
@@ -207,8 +235,11 @@ fn parse_cookie_config(block: &ferron_core::config::ServerConfigurationBlock) ->
             let Some(entry) = entries.first() else {
                 continue;
             };
-            match key.as_str() {
-                "ttl" => {
+            let Ok(directive) = key.parse::<CookieDirective>() else {
+                continue;
+            };
+            match directive {
+                CookieDirective::Ttl => {
                     if let Some(ttl) = entry
                         .args
                         .first()
@@ -217,33 +248,28 @@ fn parse_cookie_config(block: &ferron_core::config::ServerConfigurationBlock) ->
                         cookie.ttl = Some(ttl);
                     }
                 }
-                "path" => {
+                CookieDirective::Path => {
                     if let Some(path) = entry.args.first().and_then(|v| v.as_str()) {
                         cookie.path = path.to_string();
                     }
                 }
-                "domain" => {
+                CookieDirective::Domain => {
                     if let Some(domain) = entry.args.first().and_then(|v| v.as_str()) {
                         cookie.domain = Some(domain.to_string());
                     }
                 }
-                "secure" => {
+                CookieDirective::Secure => {
                     cookie.secure = entry.get_flag();
                 }
-                "httponly" => {
+                CookieDirective::HttpOnly => {
                     cookie.httponly = entry.get_flag();
                 }
-                "samesite" => {
+                CookieDirective::SameSite => {
                     if let Some(samesite) = entry.args.first().and_then(|v| v.as_str()) {
-                        cookie.samesite = match samesite.to_lowercase().as_str() {
-                            "strict" => SameSiteMode::Strict,
-                            "none" => SameSiteMode::None,
-                            // `lax` and unknown values
-                            _ => SameSiteMode::Lax,
-                        };
+                        // The validator rejects unknown values at load time.
+                        cookie.samesite = samesite.parse().unwrap_or_default();
                     }
                 }
-                _ => {}
             }
         }
     }
