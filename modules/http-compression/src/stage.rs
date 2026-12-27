@@ -27,10 +27,11 @@ use ferron_http::span::HttpContextSpanExt;
 use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::TraceAttributeValue;
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::StreamExt;
 use http::header;
 use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, BodyStream, StreamBody};
+use http_body_util::{BodyDataStream, BodyExt, StreamBody};
+use tokio::io::AsyncRead;
 use tokio_util::io::{ReaderStream, StreamReader};
 
 #[expect(
@@ -855,56 +856,45 @@ fn compress_body(
     compression: Compression,
 ) -> UnsyncBoxBody<Bytes, std::io::Error> {
     match compression {
-        Compression::Brotli => compress_brotli(body),
-        Compression::Zstd => compress_zstd(body),
-        Compression::Deflate => compress_deflate(body),
-        Compression::Gzip => compress_gzip(body),
+        Compression::Brotli => encoded_body(body, |reader| {
+            BrotliEncoder::with_params(
+                reader,
+                EncoderParams::default()
+                    .quality(Level::Precise(i32::from(BROTLI_QUALITY)))
+                    .window_size(17)
+                    .block_size(18),
+            )
+        }),
+        Compression::Zstd => encoded_body(body, |reader| {
+            ZstdEncoder::with_quality_and_params(
+                reader,
+                Level::Precise(ZSTD_LEVEL),
+                &[CParameter::window_log(17), CParameter::hash_log(10)],
+            )
+        }),
+        Compression::Deflate => encoded_body(body, |reader| {
+            DeflateEncoder::with_quality(reader, Level::Precise(4))
+        }),
+        Compression::Gzip => encoded_body(body, |reader| {
+            GzipEncoder::with_quality(reader, Level::Precise(4))
+        }),
         Compression::Identity => body,
     }
 }
 
-macro_rules! compress {
-    ($fn_name:ident, $compression:expr_2021) => {
-        fn $fn_name(
-            body: UnsyncBoxBody<Bytes, std::io::Error>,
-        ) -> UnsyncBoxBody<Bytes, std::io::Error> {
-            let stream = BodyStream::new(body);
-            let data_stream =
-                TryStreamExt::try_filter_map(stream, |frame: http_body::Frame<Bytes>| async {
-                    Ok(frame.into_data().ok())
-                });
-            let reader = StreamReader::new(data_stream);
-            let encoder = ($compression)(reader);
-            let reader_stream =
-                ReaderStream::with_capacity(encoder, COMPRESSED_STREAM_READER_BUFFER_SIZE);
-            StreamBody::new(reader_stream.map(|result| result.map(http_body::Frame::data)))
-                .boxed_unsync()
-        }
-    };
-}
+type BodyReader = StreamReader<BodyDataStream<UnsyncBoxBody<Bytes, std::io::Error>>, Bytes>;
 
-compress!(compress_gzip, |reader| {
-    GzipEncoder::with_quality(reader, Level::Precise(4))
-});
-compress!(compress_deflate, |reader| {
-    DeflateEncoder::with_quality(reader, Level::Precise(4))
-});
-compress!(compress_brotli, |reader| {
-    BrotliEncoder::with_params(
-        reader,
-        EncoderParams::default()
-            .quality(Level::Precise(i32::from(BROTLI_QUALITY)))
-            .window_size(17)
-            .block_size(18),
-    )
-});
-compress!(compress_zstd, |reader| {
-    ZstdEncoder::with_quality_and_params(
-        reader,
-        Level::Precise(ZSTD_LEVEL),
-        &[CParameter::window_log(17), CParameter::hash_log(10)],
-    )
-});
+fn encoded_body<E>(
+    body: UnsyncBoxBody<Bytes, std::io::Error>,
+    make_encoder: impl FnOnce(BodyReader) -> E,
+) -> UnsyncBoxBody<Bytes, std::io::Error>
+where
+    E: AsyncRead + Send + 'static,
+{
+    let encoder = make_encoder(StreamReader::new(body.into_data_stream()));
+    let chunks = ReaderStream::with_capacity(encoder, COMPRESSED_STREAM_READER_BUFFER_SIZE);
+    StreamBody::new(chunks.map(|chunk| chunk.map(http_body::Frame::data))).boxed_unsync()
+}
 
 #[cfg(test)]
 mod tests {

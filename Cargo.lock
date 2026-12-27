@@ -1438,6 +1438,7 @@ dependencies = [
  "http-body-util",
  "nix",
  "tempfile",
+ "tokio",
  "tokio-util",
  "typemap_rev",
  "zstd",
