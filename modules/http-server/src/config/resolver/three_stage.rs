@@ -4,6 +4,7 @@ use std::sync::Arc;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationMatcherExpr};
 use ferron_http::HttpContext;
+use ferron_http::configuration_id::ConfigurationId;
 use rustc_hash::FxHashMap;
 
 use crate::client_auth::{ClientAuthPolicy, HostPolicies};
@@ -74,12 +75,40 @@ impl<T> ErrorHandlerStatusLookup<T> {
     }
 }
 
+/// The identity that `parts` have together. Each part counts with its length,
+/// so that no other division of the same bytes has the same identity.
+fn identity_of<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> ConfigurationId {
+    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    for part in parts {
+        hasher.update(&part.len().to_be_bytes());
+        hasher.update(part);
+    }
+    ConfigurationId::from_bytes(hasher.digest128().to_be_bytes())
+}
+
+fn host_id(ip: Option<IpAddr>, hostname: Option<&str>) -> ConfigurationId {
+    identity_of([format!("{ip:?} {hostname:?}").as_bytes()])
+}
+
 #[derive(Debug)]
 struct CompiledBlock {
+    /// Made from what the block and the ones around it match, not from their
+    /// directives.
+    id: ConfigurationId,
     /// At least one, the most specific last.
     layers: Vec<Arc<ServerConfigurationBlock>>,
     branches: HostLookupTree<Arc<Self>>,
     error_handlers: ErrorHandlerStatusLookup<Arc<Self>>,
+}
+
+impl BaseResolution {
+    /// The identities of the blocks in `configuration`.
+    fn block_ids(&self) -> Vec<ConfigurationId> {
+        self.matched_scopes
+            .iter()
+            .map(|scope| scope.block.id)
+            .collect()
+    }
 }
 
 impl CompiledBlock {
@@ -126,6 +155,7 @@ struct MatchedScope {
 struct BaseResolution {
     configuration: LayeredConfiguration,
     location_path: ResolvedLocationPath,
+    /// The host blocks and all blocks nested in them that match.
     matched_scopes: Vec<MatchedScope>,
 }
 
@@ -173,12 +203,12 @@ impl ThreeStageResolver {
 
         for (ip_opt, hosts) in prepared {
             if let Some(default_host) = &hosts.default_host {
-                let compiled = Self::compile_block(default_host);
+                let compiled = Self::compile_block(default_host, host_id(ip_opt, None));
                 resolver.insert_host(ip_opt, None, compiled);
             }
 
             for (hostname, block) in &hosts.named_hosts {
-                let compiled = Self::compile_block(block);
+                let compiled = Self::compile_block(block, host_id(ip_opt, Some(hostname)));
                 resolver.insert_host(ip_opt, Some(hostname.as_str()), compiled);
             }
         }
@@ -233,8 +263,10 @@ impl ThreeStageResolver {
     ) -> Option<ResolutionResult> {
         let ip = ip.map(|a| a.to_canonical());
         let base = self.resolve_base(ip, hostname, path, Conditions::MetBy(ctx))?;
+        let block_ids = base.block_ids();
         Some(ResolutionResult::new(
             base.configuration,
+            identity_of(block_ids.iter().map(|id| id.as_bytes().as_slice())),
             base.location_path,
             // FIXME: scopes whose only `handle_error` blocks have no status code are not counted, so
             // the request handler keeps no copy of the request for them.
@@ -257,12 +289,14 @@ impl ThreeStageResolver {
         let mut base = self.resolve_base(ip, hostname, path, Conditions::MetBy(ctx))?;
         base.location_path.error_key = Some(error_code);
 
+        let mut block_ids = base.block_ids();
         let mut has_error_config = false;
         for scope in &base.matched_scopes {
             let remaining_path_keys =
                 Self::path_lookup_key_from_segments(&scope.remaining_path_segments);
             for handler in scope.block.error_handlers.get(error_code) {
                 handler.add_layers_to(&mut base.configuration);
+                block_ids.push(handler.id);
                 has_error_config = true;
                 for branch in Self::matched_branches(
                     handler,
@@ -271,12 +305,14 @@ impl ThreeStageResolver {
                     Conditions::MetBy(ctx),
                 ) {
                     branch.block.add_layers_to(&mut base.configuration);
+                    block_ids.push(branch.block.id);
                 }
             }
         }
 
         Some(ResolutionResult::new(
             base.configuration,
+            identity_of(block_ids.iter().map(|id| id.as_bytes().as_slice())),
             base.location_path,
             has_error_config,
         ))
@@ -324,11 +360,14 @@ impl ThreeStageResolver {
     }
 
     #[inline]
-    fn compile_block(block: &PreparedHostConfigurationBlock) -> Arc<CompiledBlock> {
+    fn compile_block(
+        block: &PreparedHostConfigurationBlock,
+        id: ConfigurationId,
+    ) -> Arc<CompiledBlock> {
         let mut branches = HostLookupTree::new();
 
         for matcher in &block.matches {
-            if let Some((branch_key, child_block)) = Self::compile_match_branch(matcher)
+            if let Some((branch_key, child_block)) = Self::compile_match_branch(matcher, id)
                 && let Some(slot) = branches.insert_node(branch_key)
             {
                 *slot = Some(child_block);
@@ -339,11 +378,12 @@ impl ThreeStageResolver {
         for error_config in &block.error_config {
             error_handlers.insert(
                 error_config.error_code,
-                Self::compile_error_block(error_config),
+                Self::compile_error_block(error_config, id),
             );
         }
 
         Arc::new(CompiledBlock {
+            id,
             layers: std::iter::once(&block.directives)
                 .chain(&block.overlays)
                 .map(|directives| {
@@ -362,8 +402,19 @@ impl ThreeStageResolver {
     #[inline]
     fn compile_match_branch(
         matcher: &PreparedHostConfigurationMatch,
+        parent_id: ConfigurationId,
     ) -> Option<(Vec<HostLookupKey>, Arc<CompiledBlock>)> {
-        let child_block = Self::compile_block(&matcher.config);
+        let description = match &matcher.matcher {
+            PreparedHostConfigurationMatcher::Location(path) => {
+                format!("location {:?}", path_segments(path))
+            }
+            PreparedHostConfigurationMatcher::IfConditional(exprs) => format!("if {exprs:?}"),
+            PreparedHostConfigurationMatcher::IfNotConditional(exprs) => {
+                format!("if_not {exprs:?}")
+            }
+        };
+        let id = identity_of([parent_id.as_bytes().as_slice(), description.as_bytes()]);
+        let child_block = Self::compile_block(&matcher.config, id);
 
         match &matcher.matcher {
             PreparedHostConfigurationMatcher::Location(path) => {
@@ -391,8 +442,11 @@ impl ThreeStageResolver {
     #[inline]
     fn compile_error_block(
         error_config: &PreparedHostConfigurationErrorConfig,
+        parent_id: ConfigurationId,
     ) -> Arc<CompiledBlock> {
-        Self::compile_block(&error_config.config)
+        let description = format!("handle_error {:?}", error_config.error_code);
+        let id = identity_of([parent_id.as_bytes().as_slice(), description.as_bytes()]);
+        Self::compile_block(&error_config.config, id)
     }
 
     #[inline]

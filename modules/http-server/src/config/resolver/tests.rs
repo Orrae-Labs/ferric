@@ -17,6 +17,8 @@ use super::super::prepare::{
 };
 use super::three_stage::*;
 use crate::config::prepare::HostConfigs;
+use crate::config::prepare_host_config;
+use crate::config::testing::{http_hosts, parse};
 
 fn make_test_context(req: HttpRequest, hostname: &str) -> HttpContext {
     let mut ctx = HttpContext::default();
@@ -636,5 +638,92 @@ example.test {
             format!("/{}", resolution.location_path.path_segments.join("/")),
             matched
         );
+    }
+}
+
+/// The host, the path, the headers and the error code of a request.
+type Request = (
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    Option<u16>,
+);
+
+// Requirement: requests have the same configuration identity exactly when the
+// same blocks match them, and it survives a reload.
+#[test]
+fn the_configuration_id_tells_which_blocks_matched() {
+    const CONFIG: &str = r#"
+match m { request.header.x_m == "1" }
+match n { request.header.x_n == "1" }
+*:80 { root /a }
+*.test:80 { root /a }
+a.test:80 {
+    root /a
+    location /a { if m { root /m } }
+    location /b { if m { root /m } }
+    location /c { if_not m { root /m } }
+    if n { root /n }
+    handle_error 404 { if n { root /e } }
+    handle_error { root /e }
+}
+"#;
+    let resolver = |config: &str| {
+        let hosts = http_hosts(&parse(config));
+        ThreeStageResolver::from_prepared(prepare_host_config(hosts).unwrap())
+    };
+    let resolve = |resolver: &ThreeStageResolver, (host, path, headers, error): Request| {
+        let mut request = empty_request();
+        for name in headers {
+            let value = http::HeaderValue::from_static("1");
+            request.headers_mut().insert(*name, value);
+        }
+        let ctx = make_test_context(request, host);
+        let resolution = error.map_or_else(
+            || resolver.resolve(None, host, path, &ctx),
+            |code| resolver.resolve_error_scoped(None, host, path, code, &ctx),
+        );
+        resolution.unwrap().configuration_id
+    };
+    // Requests in one group match the same blocks.
+    let groups: &[&[Request]] = &[
+        &[
+            ("b.example", "/", &[], None),
+            ("c.example", "/a", &["x-m"], None),
+        ],
+        &[("b.test", "/", &[], None), ("c.test", "/a", &["x-n"], None)],
+        &[
+            ("a.test", "/", &[], None),
+            ("a.test", "/d/e", &["x-m"], None),
+        ],
+        &[
+            ("a.test", "/", &["x-n"], None),
+            ("a.test", "/d", &["x-m", "x-n"], None),
+        ],
+        &[("a.test", "/a", &[], None), ("a.test", "/a/b", &[], None)],
+        &[("a.test", "/a", &["x-n"], None)],
+        &[("a.test", "/a", &["x-m"], None)],
+        &[("a.test", "/a", &["x-m", "x-n"], None)],
+        &[("a.test", "/b", &[], None)],
+        &[("a.test", "/b", &["x-m"], None)],
+        &[("a.test", "/c", &["x-m"], None)],
+        &[("a.test", "/c", &[], None)],
+        &[
+            ("a.test", "/", &[], Some(500)),
+            ("a.test", "/", &[], Some(403)),
+        ],
+        &[("a.test", "/", &[], Some(404))],
+        &[("a.test", "/", &["x-n"], Some(404))],
+    ];
+    let first = resolver(CONFIG);
+    let reloaded = resolver(&format!("# Moved.\n\n{CONFIG}").replace("/n }", "/other }"));
+    let mut seen = std::collections::HashSet::new();
+    for group in groups {
+        let id = resolve(&first, group[0]);
+        assert!(seen.insert(id), "{group:?}");
+        for request in *group {
+            assert_eq!(resolve(&first, *request), id, "{request:?}");
+            assert_eq!(resolve(&reloaded, *request), id, "{request:?}");
+        }
     }
 }

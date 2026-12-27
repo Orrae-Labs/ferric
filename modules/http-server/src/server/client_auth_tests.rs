@@ -80,6 +80,10 @@ impl Stage<HttpContext> for Content {
         response
             .headers_mut()
             .insert("x-identity", http::HeaderValue::from_static(identity));
+        let listener_port = format!("{:?}", ctx.listener_port).parse().unwrap();
+        response.headers_mut().insert("x-port", listener_port);
+        let configuration_id = format!("{:?}", ctx.configuration_id).parse().unwrap();
+        response.headers_mut().insert("x-id", configuration_id);
         if let Some(host) = ctx.req.as_ref().and_then(|req| req.headers().get("host")) {
             response.headers_mut().insert("x-host", host.clone());
         }
@@ -236,6 +240,8 @@ struct Answer {
     location: Option<String>,
     /// The `Host` header that a backend would get.
     host: Option<String>,
+    listener_port: Option<String>,
+    configuration_id: Option<String>,
 }
 
 /// Requests each of `hosts` over one connection, also with another host in the
@@ -301,8 +307,8 @@ async fn answer(state: &common::RequestHandlerState, request: HttpRequest) -> An
         Some(value.to_str().unwrap().to_owned())
     };
     let status = response.status().as_u16();
-    let [identity, alt_svc, location, host] =
-        ["x-identity", "alt-svc", "location", "x-host"].map(header);
+    let [identity, alt_svc, location] = ["x-identity", "alt-svc", "location"].map(header);
+    let [host, listener_port, configuration_id] = ["x-host", "x-port", "x-id"].map(header);
     let body = response.into_body().collect().await.unwrap().to_bytes();
     // Error pages differ in their trace ID.
     let content = if status == 200 { &*body } else { b"" };
@@ -313,6 +319,8 @@ async fn answer(state: &common::RequestHandlerState, request: HttpRequest) -> An
         alt_svc,
         location,
         host,
+        listener_port,
+        configuration_id,
     }
 }
 
@@ -363,6 +371,8 @@ fn assert_protected(
                         let verified = has_certificate && answer.status == 200;
                         assert_eq!(identified, verified, "{host} on {context}");
                         if answer.status == 200 {
+                            assert_ne!(answer.configuration_id.as_deref(), Some("None"));
+                            assert_eq!(answer.listener_port, Some(format!("{:?}", listener.0)));
                             // A socket has no port to advertise.
                             let public = listener.0.is_some()
                                 && asked.as_ref().is_some_and(|policy| !policy.is_enabled());
@@ -871,7 +881,9 @@ fn ports_of_a_proxy_header_change_no_redirect() {
 
     for destination_port in [80, 443, 8080, 8443] {
         for (port, host) in [(8080, "a.test"), (80, "port.test")] {
-            assert_eq!(answer(port, destination_port, host).status, 200, "{host}");
+            let answer = answer(port, destination_port, host);
+            assert_eq!(answer.status, 200, "{host}");
+            assert_eq!(answer.listener_port, Some(format!("Some({port})")));
         }
         for (port, host) in [(8443, "a.test"), (443, "default.test")] {
             let answer = answer(port, destination_port, host);

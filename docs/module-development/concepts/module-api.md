@@ -35,6 +35,11 @@ Stages form the request pipeline. `C` is the context type, for example `HttpCont
 
 Per-request state goes into `ctx.extensions` (`TypeMap`). Threads share stages, so do not store request state in `self`.
 
+A stage that keeps responses or other results for later requests needs to know which configuration they belong to. `HttpContext` has two fields for this:
+
+- `configuration_id: Option<ConfigurationId>`: equal for two requests exactly when the same host, `location`, `if`, `if_not` and `handle_error` blocks match them. It stays the same after a reload. It does not cover the directives in the blocks or the values of interpolated strings.
+- `listener_port: Option<u16>`: the port that Ferron accepted the connection on, or `None` for a Unix socket. The port in `local_address` can come from a PROXY header instead.
+
 ## `Provider<C>` and `DnsClient`, `TlsResolver`, `EventSink`
 
 Traits: `ferron_core::providers::Provider<C>` (`core/src/providers.rs`), plus domain types in `types/tls`, `types/dns`, and `types/observability`.

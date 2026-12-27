@@ -942,6 +942,7 @@ fn build_request_context(
     ctx.routing_uri = routing_path.parse().ok();
     ctx.encrypted = scope.input.security.is_encrypted();
     ctx.local_address = scope.input.local_address;
+    ctx.listener_port = scope.input.listener_port;
     ctx.remote_address = scope.input.remote_address;
     ctx.peer_address = scope.input.remote_address;
     ctx.https_port = scope.input.https_port;
@@ -1073,6 +1074,7 @@ async fn request_handler_inner(
     };
 
     ctx.configuration = resolution.configuration.clone();
+    ctx.configuration_id = Some(resolution.configuration_id);
     ctx.hostname = (!resolution.location_path.hostname_segments.is_empty())
         .then_some(resolution.location_path.hostname_segments.join("."));
 
@@ -1249,6 +1251,7 @@ async fn run_request_pipelines(
     );
     if execute_error_config {
         ctx.configuration = error_resolution.configuration;
+        ctx.configuration_id = Some(error_resolution.configuration_id);
         ctx.res = None;
 
         execute_pipeline_stages(

@@ -19,6 +19,7 @@ pub mod access_log;
 pub mod cache_control;
 pub mod cgi;
 pub mod client_ip;
+pub mod configuration_id;
 pub mod entity_tag;
 pub mod field_list;
 pub mod file_descriptor;
@@ -41,6 +42,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use rustc_hash::FxHashMap;
 use typemap_rev::{TypeMap, TypeMapKey};
 
+use crate::configuration_id::ConfigurationId;
 use crate::file_descriptor::ReusedFile;
 
 /// An HTTP request with an unsync-boxed body.
@@ -80,6 +82,8 @@ pub struct HttpContext {
     pub events: CompositeEventSink,
     /// Layered configuration (global + host + location).
     pub configuration: LayeredConfiguration,
+    /// Which blocks `configuration` comes from. `None` before they are matched.
+    pub configuration_id: Option<ConfigurationId>,
     /// The matched hostname, if any.
     pub hostname: Option<String>,
     /// Custom variables set by modules (accessible via `resolve_variable`).
@@ -92,8 +96,12 @@ pub struct HttpContext {
     pub routing_uri: Option<Uri>,
     /// Whether the connection is encrypted (TLS).
     pub encrypted: bool,
-    /// The local socket address the client connected to.
+    /// The local socket address the client connected to. With the PROXY
+    /// protocol, it is the one in the PROXY header.
     pub local_address: Option<SocketAddr>,
+    /// The port that the listener accepted the connection on, whatever a PROXY
+    /// header says. `None` for a Unix socket.
+    pub listener_port: Option<u16>,
     /// The client socket address. The client IP stage replaces it with the
     /// address that a trusted proxy reports.
     pub remote_address: Option<SocketAddr>,

@@ -3,6 +3,7 @@ use std::net::IpAddr;
 
 use ferron_core::config::ServerConfigurationMatcherExpr;
 use ferron_core::config::layer::LayeredConfiguration;
+use ferron_http::configuration_id::ConfigurationId;
 
 #[derive(Debug, Clone, Default)]
 #[expect(
@@ -58,6 +59,7 @@ impl fmt::Display for ResolvedLocationPath {
 )]
 pub(crate) struct ResolutionResult {
     pub configuration: LayeredConfiguration,
+    pub configuration_id: ConfigurationId,
     pub location_path: ResolvedLocationPath,
     pub has_error_config: bool,
 }
@@ -67,11 +69,13 @@ impl ResolutionResult {
     #[must_use]
     pub(super) const fn new(
         configuration: LayeredConfiguration,
+        configuration_id: ConfigurationId,
         location_path: ResolvedLocationPath,
         has_error_config: bool,
     ) -> Self {
         Self {
             configuration,
+            configuration_id,
             location_path,
             has_error_config,
         }

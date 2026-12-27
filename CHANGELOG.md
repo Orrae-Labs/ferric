@@ -18,6 +18,10 @@
 
 - **RFC 9842 dictionary compression for dynamic responses**: the new `compression_dictionary <file> <match>` directive serves a dictionary file over HTTPS with `Use-As-Dictionary`, adds a `Link: rel="compression-dictionary"` header to responses on paths the pattern matches, and compresses those responses with `dcz` or `dcb` when the client's `Available-Dictionary` hash matches. A delta's ETag carries the coding and the dictionary hash, for example `W/"v1-dynamic-dcz-<hash>"`, and is mapped back to the backend's ETag on revalidation, so a backend can answer `304 Not Modified`. Ferron logs why a request got no dictionary compression, refuses a configuration with a missing or oversized dictionary or a pattern starting with `//`, and `ferron doctor` reports a pattern that reaches outside its `location`. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1051))
 
+#### HTTP server
+
+- **Configuration identity and listener port for modules**: `HttpContext` has the new fields `configuration_id`, which tells which host, `location`, `if` and `if_not` blocks matched a request, and `listener_port`, the port that accepted the connection whatever a PROXY header says. Modules can use them as part of a key for stored responses.
+
 #### Reverse proxy
 
 - **Support for configuring EWMA load balancing parameters**: added `alpha`, `decay_half_life`, `connection_penalty` and `default_ewma` nested directives to the `algorithm` directive inside the reverse proxy configuration.
