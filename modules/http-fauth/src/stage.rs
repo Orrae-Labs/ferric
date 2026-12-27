@@ -136,11 +136,14 @@ impl ForwardedAuthenticationStage {
     ) -> Result<Request<ProxyBody>, Box<dyn std::error::Error>> {
         let original_request = ctx.req.as_ref().ok_or("No request in context")?;
 
-        let path = original_request.uri().path();
-        let query = original_request
-            .uri()
-            .query()
-            .map_or_default(|q| format!("?{q}"));
+        // A `location` strips its prefix from the request URI, and a rewrite can
+        // change it. The backend decides about the URI that the client asked for.
+        let original_uri = ctx
+            .original_uri
+            .as_ref()
+            .unwrap_or_else(|| original_request.uri());
+        let path = original_uri.path();
+        let query = original_uri.query().map_or_default(|q| format!("?{q}"));
         let auth_uri = if config.append_uri {
             format!("{}{}{}", config.backend_url, path, query)
         } else {
@@ -653,6 +656,25 @@ mod tests {
             .unwrap()
             .headers()
             .clone()
+    }
+
+    #[test]
+    fn the_auth_backend_gets_the_uri_before_prefix_stripping() {
+        let mut ctx = context(&[]);
+        let mut config = auth_config(&[]);
+        config.append_uri = true;
+        for (original_uri, sent) in [
+            (None, "/page?q=1"),
+            (Some("/admin/page?q=1"), "/admin/page?q=1"),
+        ] {
+            ctx.original_uri = original_uri.map(|uri| uri.parse().unwrap());
+            let request = ForwardedAuthenticationStage::build_auth_request(&ctx, &config).unwrap();
+            assert_eq!(values(request.headers(), "x-forwarded-uri"), [sent]);
+            assert_eq!(
+                request.uri().to_string(),
+                format!("http://auth.example.com/check{sent}")
+            );
+        }
     }
 
     #[test]

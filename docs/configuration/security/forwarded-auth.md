@@ -32,7 +32,7 @@ example.com {
 | `copy`             | `<string>...` | Headers to copy from the auth response to the original request. Supports multiple headers.      | none                    |
 | `last`             | `[bool]`      | Whether this is the last backend in the chain (no further verification).                        | `false`                 |
 | `intercept_errors` | `[bool]`      | Whether to intercept upstream error responses and replace them with built-in error pages.       | `false`                 |
-| `append_uri`       | `[bool]`      | Whether to append the URI to the backend URL.                                                   | `false`                 |
+| `append_uri`       | `[bool]`      | Append the path and query string of the original request to the backend URL.                     | `false`                 |
 | `method`           | `<string>`    | HTTP method to use when forwarding requests to the auth backend.                                | GET                     |
 
 When you enable `client_ip_from_header`, Ferron appends `X-Forwarded-For` to the existing chain instead of replacing it. Ferron removes the `Content-*` (by default), `Upgrade` and `Connection` headers from auth requests. It sends every value of a repeated header, and joins several `Cookie` headers into one.
@@ -57,7 +57,7 @@ example.com {
 }
 ```
 
-The auth request uses the same path and query string as the original request. If the backend is unreachable, Ferron blocks the request.
+The auth request goes to exactly this URL. With `append_uri`, Ferron appends the path and query string of the original request. If the backend is unreachable, Ferron blocks the request.
 
 ### Unix socket
 
@@ -140,7 +140,7 @@ The cache reads the request after `copy` has set the headers, so each value of `
 
 The auth backend can trust the forwarding headers, because Ferron removes the client's own values of these headers from the auth request:
 
-- `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Uri` and `X-Forwarded-Method`. Ferron sets them from the request it received. `X-Forwarded-Host` is the value of the `Host` header, or the HTTP/2 and HTTP/3 authority.
+- `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Uri` and `X-Forwarded-Method`. Ferron sets them from the request it received. `X-Forwarded-Uri` is the path and query string before a `location` strips its prefix and before rewrites. `X-Forwarded-Host` is the value of the `Host` header, or the HTTP/2 and HTTP/3 authority.
 - `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`, unless the request comes from a trusted proxy of `client_ip_from_header`. Ferron sets the first three when it knows the client address.
 
 If a proxy in front of Ferron changes the host, set the original one with `request_header X-Forwarded-Host "..."`.
