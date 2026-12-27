@@ -68,9 +68,21 @@ impl<T: Clone> RadixTree<T> {
         tree.insert(hostname, data);
     }
 
+    /// Looks up data for an address and a hostname, of which either can be
+    /// absent. Without both, this is the root data.
+    #[inline]
+    pub(super) fn lookup(&self, ip: Option<IpAddr>, hostname: Option<&str>) -> Option<T> {
+        match (ip, hostname) {
+            (Some(ip), Some(hostname)) => self.lookup_ip_and_hostname(ip, hostname),
+            (Some(ip), None) => self.lookup_ip(ip),
+            (None, Some(hostname)) => self.lookup_hostname(hostname),
+            (None, None) => self.root_data(),
+        }
+    }
+
     /// Looks up data by IP address.
     #[inline]
-    pub(super) fn lookup_ip(&self, ip: IpAddr) -> Option<T> {
+    fn lookup_ip(&self, ip: IpAddr) -> Option<T> {
         self.ip_map
             .get(&ip.to_canonical())
             .cloned()
@@ -79,7 +91,7 @@ impl<T: Clone> RadixTree<T> {
 
     /// Looks up data by hostname.
     #[inline]
-    pub(super) fn lookup_hostname(&self, hostname: &str) -> Option<T> {
+    fn lookup_hostname(&self, hostname: &str) -> Option<T> {
         self.host_tree
             .get(hostname)
             .cloned()
@@ -326,5 +338,20 @@ mod tests {
         let found = tree.lookup_ip_and_hostname(ip, "example.com");
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "root-resolver");
+    }
+
+    #[test]
+    fn lookup_uses_the_entry_for_the_known_parts() {
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let mut tree = RadixTree::new();
+        tree.set_root_data("root");
+        tree.insert_ip(ip, "ip");
+        tree.insert_hostname("example.com", "hostname");
+        tree.insert_ip_and_hostname(ip, "example.com", "both");
+
+        assert_eq!(tree.lookup(Some(ip), Some("example.com")), Some("both"));
+        assert_eq!(tree.lookup(Some(ip), None), Some("ip"));
+        assert_eq!(tree.lookup(None, Some("example.com")), Some("hostname"));
+        assert_eq!(tree.lookup(None, None), Some("root"));
     }
 }

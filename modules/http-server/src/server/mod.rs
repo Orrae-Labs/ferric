@@ -36,7 +36,7 @@ use ferron_core::runtime::Runtime;
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
 use ferron_observability::sampler::TraceSamplingConfig;
 use ferron_observability::{ObservabilityConfigExtractor, ObservabilityContext};
-use ferron_tls::{TlsContext, TlsResolver};
+use ferron_tls::TlsContext;
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -581,20 +581,6 @@ fn resolve_http_connection_options(
     })
 }
 
-#[inline]
-fn lookup_tls(
-    tls_resolver: &TlsResolverRadixTree,
-    ip: Option<IpAddr>,
-    host: Option<&str>,
-) -> Option<Arc<dyn TlsResolver>> {
-    match (ip, host) {
-        (Some(ip), Some(host)) => tls_resolver.lookup_ip_and_hostname(ip, host),
-        (Some(ip), None) => tls_resolver.lookup_ip(ip),
-        (None, Some(host)) => tls_resolver.lookup_hostname(host),
-        (None, None) => tls_resolver.root_data(),
-    }
-}
-
 fn implicit_tls_applicable(
     tls_resolver: &TlsResolverRadixTree,
     host_config: &ServerConfigurationHostFilters,
@@ -603,7 +589,7 @@ fn implicit_tls_applicable(
     let ip = host_config.ip;
     let mut host = host_config.host.as_deref();
     for _ in 0..2 {
-        let Some(new_arc) = lookup_tls(tls_resolver, ip, host) else {
+        let Some(new_arc) = tls_resolver.lookup(ip, host) else {
             return arc.is_none();
         };
         if let Some(arc) = &arc {

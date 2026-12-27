@@ -16,14 +16,12 @@ use ferron_tls::observability::emit_connections_active;
 use rustls::server::Acceptor;
 use tokio_util::sync::CancellationToken;
 
-use crate::server::tls_resolve::RadixTree;
-
 use crate::handler::ConnectionSecurity;
 
 use super::common::{
     CleartextProtocol, ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions,
     HttpServerConfig, NoCertResolver, emit_error, normalize_host_for_lookup,
-    resolve_observability_sink, resolve_root_observability_sink,
+    resolve_http_connection_options, resolve_observability_sink, resolve_root_observability_sink,
 };
 use super::native_sockets::{
     ConnectionAddr, DEFAULT_SOCKET_BACKLOG, HandshakeFailure, HttpConnection, NegotiatedTls,
@@ -283,7 +281,7 @@ async fn serve_cleartext(
     accepted: AcceptedUnix,
     ip_observability: CompositeEventSink,
 ) {
-    let connection_options = resolve_http_connection_options_opt(
+    let connection_options = resolve_http_connection_options(
         &accepted.server_config.http_connection_options_resolver,
         None,
         None,
@@ -367,10 +365,7 @@ async fn serve_tls(
         .map(ToOwned::to_owned);
     let hinted_hostname = sni.as_deref().and_then(normalize_host_for_lookup);
     // A Unix socket has no local IP, so only the hostname selects the resolver.
-    let resolver = sni.as_deref().map_or_else(
-        || tls_resolver.root_data(),
-        |sni| tls_resolver.lookup_hostname(sni),
-    );
+    let resolver = tls_resolver.lookup(None, sni.as_deref());
     let tls_observability = resolve_observability_sink(
         &accepted.server_config.observability_resolver,
         None,
@@ -438,7 +433,7 @@ async fn serve_tls_stream(
     negotiated: NegotiatedTls,
     tls_observability: &CompositeEventSink,
 ) {
-    let connection_options = resolve_http_connection_options_opt(
+    let connection_options = resolve_http_connection_options(
         &accepted.server_config.http_connection_options_resolver,
         None,
         hinted_hostname.as_deref(),
@@ -717,22 +712,4 @@ fn resolve_gid(s: &str) -> io::Result<nix::unistd::Gid> {
         .map_err(io::Error::from)?
         .map(|group| group.gid)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("group '{s}' not found")))
-}
-
-#[inline]
-fn resolve_http_connection_options_opt(
-    resolver: &RadixTree<HttpConnectionOptions>,
-    ip: Option<std::net::IpAddr>,
-    hostname: Option<&str>,
-) -> HttpConnectionOptions {
-    let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
-    let opt = match (ip, normalized_hostname.as_deref()) {
-        (Some(ip), Some(host)) => resolver
-            .lookup_ip_and_hostname(ip, host)
-            .or_else(|| resolver.lookup_ip(ip)),
-        (Some(ip), None) => resolver.lookup_ip(ip),
-        (None, Some(host)) => resolver.lookup_hostname(host),
-        (None, None) => resolver.root_data(),
-    };
-    opt.or_else(|| resolver.root_data()).unwrap_or_default()
 }

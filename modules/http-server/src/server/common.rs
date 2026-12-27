@@ -202,21 +202,12 @@ impl Default for HttpProtocols {
 #[inline]
 pub(super) fn resolve_http_connection_options(
     resolver: &RadixTree<HttpConnectionOptions>,
-    ip: IpAddr,
+    ip: Option<IpAddr>,
     hostname: Option<&str>,
 ) -> HttpConnectionOptions {
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
-    normalized_hostname
-        .as_deref()
-        .map_or_else(
-            || resolver.lookup_ip(ip),
-            |hostname| {
-                resolver
-                    .lookup_ip_and_hostname(ip, hostname)
-                    .or_else(|| resolver.lookup_ip(ip))
-            },
-        )
-        .or_else(|| resolver.root_data())
+    resolver
+        .lookup(ip, normalized_hostname.as_deref())
         .unwrap_or_default()
 }
 
@@ -266,14 +257,9 @@ fn resolve_host_trace_settings(
     hostname: Option<&str>,
 ) -> Arc<HttpTraceSettings> {
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
-    let settings = match (ip, normalized_hostname.as_deref()) {
-        (Some(ip), Some(hostname)) => trace_settings_resolver.lookup_ip_and_hostname(ip, hostname),
-        (Some(ip), None) => trace_settings_resolver.lookup_ip(ip),
-        (None, Some(hostname)) => trace_settings_resolver.lookup_hostname(hostname),
-        (None, None) => trace_settings_resolver.root_data(),
-    };
-
-    settings.unwrap_or_else(|| Arc::new(HttpTraceSettings::default()))
+    trace_settings_resolver
+        .lookup(ip, normalized_hostname.as_deref())
+        .unwrap_or_else(|| Arc::new(HttpTraceSettings::default()))
 }
 
 /// Resolve host-level control plane metadata from the observability resolver.
@@ -359,14 +345,9 @@ fn resolve_observability_sink_with_normalized_and_resolver(
     hostname: Option<&str>,
     fallback: &CompositeEventSink,
 ) -> CompositeEventSink {
-    let entries = match (ip, hostname) {
-        (Some(ip), Some(hostname)) => observability_resolver.lookup_ip_and_hostname(ip, hostname),
-        (Some(ip), None) => observability_resolver.lookup_ip(ip),
-        (None, Some(hostname)) => observability_resolver.lookup_hostname(hostname),
-        (None, None) => observability_resolver.root_data(),
-    };
-
-    let sinks = entries.map_or_default(|e| initialize_sinks_from_providers(&e));
+    let sinks = observability_resolver
+        .lookup(ip, hostname)
+        .map_or_default(|e| initialize_sinks_from_providers(&e));
     if sinks.is_empty() {
         fallback.clone()
     } else {

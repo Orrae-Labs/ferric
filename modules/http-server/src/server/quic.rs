@@ -322,7 +322,7 @@ async fn serve_quic_connection(
     );
     let connection_options = resolve_http_connection_options(
         &server_config.http_connection_options_resolver,
-        local_addr.ip(),
+        Some(local_addr.ip()),
         hinted_hostname.as_deref(),
     );
     let http_connection = HttpConnection {

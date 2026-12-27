@@ -455,7 +455,7 @@ impl AcceptedTcp {
 async fn serve_cleartext(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
     let connection_options = resolve_http_connection_options(
         &accepted.server_config.http_connection_options_resolver,
-        accepted.local_addr.ip(),
+        Some(accepted.local_addr.ip()),
         None,
     );
     match connection_options.protocols.cleartext() {
@@ -532,11 +532,7 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
         .server_name()
         .map(std::borrow::ToOwned::to_owned);
     let hinted_hostname = sni.as_deref().and_then(normalize_host_for_lookup);
-    let local_ip = accepted.local_addr.ip();
-    let resolver = sni.as_deref().map_or_else(
-        || tls_resolver.lookup_ip(local_ip),
-        |sni| tls_resolver.lookup_ip_and_hostname(local_ip, sni),
-    );
+    let resolver = tls_resolver.lookup(Some(accepted.local_addr.ip()), sni.as_deref());
     let Some(resolver) = resolver else {
         reject_without_certificate(start_handshake, &accepted, hinted_hostname.as_deref()).await;
         return;
@@ -605,7 +601,7 @@ async fn serve_tls_stream(
 ) {
     let connection_options = resolve_http_connection_options(
         &accepted.server_config.http_connection_options_resolver,
-        accepted.local_addr.ip(),
+        Some(accepted.local_addr.ip()),
         hinted_hostname.as_deref(),
     );
     let http2 = negotiated.http2;
