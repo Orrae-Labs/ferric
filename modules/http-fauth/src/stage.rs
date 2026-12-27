@@ -518,6 +518,14 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
             // requests that were never authenticated.
             StageConstraint::Before("cache".to_string()),
             StageConstraint::After("basicauth".to_string()),
+            // These answer or limit requests that should not reach the auth
+            // backend, or change what it is told about the request.
+            StageConstraint::After("client_ip_from_header".to_string()),
+            StageConstraint::After("https_redirect".to_string()),
+            StageConstraint::After("rewrite".to_string()),
+            StageConstraint::After("http_response".to_string()),
+            StageConstraint::After("abuse_protection".to_string()),
+            StageConstraint::After("rate_limit".to_string()),
         ]
     }
 
@@ -595,6 +603,29 @@ mod tests {
             .collect();
         let position = |name: &str| order.iter().position(|stage| stage == name);
         assert!(position("forwarded_auth") < position("cache"), "{order:?}");
+    }
+
+    #[test]
+    fn bans_and_rate_limits_run_before_authentication() {
+        let registry = StageRegistry::<HttpContext>::new();
+        registry.register(|| {
+            Arc::new(ForwardedAuthenticationStage::new(Arc::new(
+                ForwardedAuthClient::new(1),
+            )))
+        });
+        registry.register(|| Arc::new(NamedStage("client_ip_from_header")));
+        registry.register(|| Arc::new(NamedStage("https_redirect")));
+        registry.register(|| Arc::new(NamedStage("rewrite")));
+        registry.register(|| Arc::new(NamedStage("http_response")));
+        registry.register(|| Arc::new(NamedStage("abuse_protection")));
+        registry.register(|| Arc::new(NamedStage("rate_limit")));
+        let order: Vec<String> = registry
+            .get_ordered_factories()
+            .iter()
+            .map(|factory| factory().name().to_string())
+            .collect();
+        assert_eq!(order.len(), 7);
+        assert_eq!(order.last().unwrap(), "forwarded_auth", "{order:?}");
     }
 
     #[test]
