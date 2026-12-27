@@ -381,4 +381,36 @@ mod tests {
                 .unwrap()
         );
     }
+
+    // Requirement: many distinct paths keep a bounded number of files open,
+    // and no line written to a closed file is lost.
+    #[tokio::test]
+    async fn open_files_are_bounded_and_keep_their_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |index: usize| {
+            dir.path()
+                .join(format!("{index}.log"))
+                .to_string_lossy()
+                .to_string()
+        };
+        let count = crate::MAX_OPEN_FILES + 10;
+
+        let mut writer = FileWriter::new();
+        for index in 0..count {
+            writer
+                .write_to_file(&path(index), b"line", None)
+                .await
+                .unwrap();
+            // The first file stays in use, so it must stay open.
+            writer.write_to_file(&path(0), b".", None).await.unwrap();
+            assert!(writer.handles.len() <= crate::MAX_OPEN_FILES);
+        }
+        assert!(writer.handles.contains_key(&path(0)));
+        assert!(!writer.handles.contains_key(&path(1)));
+        writer.flush_all().await.unwrap();
+
+        for index in 1..count {
+            assert_eq!(tokio::fs::read(path(index)).await.unwrap(), b"line");
+        }
+    }
 }

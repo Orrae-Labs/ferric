@@ -293,6 +293,10 @@ Application log event fields are available as variables with the `log.` prefix.
 
 Common attribute keys include `error.type`, `error.message`, `client.address`, `server.address`, and `upstream.address`. The available keys depend on the log event source.
 
+### Values in paths
+
+A client can choose many of these values, so each one stays inside one part of the path. Ferron replaces `/`, `\`, control characters, and dots at the start or end of a value with `_`, replaces an empty value with `_`, and cuts a value after 128 bytes. For example, `{{accesslog.path}}` for `/blog/post` gives `_blog_post`, not nested directories. On Windows, Ferron also replaces the characters that file names cannot contain.
+
 ### Environment variables
 
 Use environment variables in log filenames with the `env.` prefix:
@@ -303,8 +307,10 @@ example.com {
 }
 ```
 
+Ferron uses environment values as they are, including `/`.
+
 > [!warning]
-> High-cardinality variables such as `{{accesslog.client_ip}}` or `{{accesslog.timestamp}}` create one file per unique value. This can exhaust open file handles. Use variables with bounded value sets, such as `{{accesslog.header_host}}` or `{{log.level}}`.
+> High-cardinality variables such as `{{accesslog.client_ip}}` or `{{accesslog.timestamp}}` create one file per unique value, which can fill the disk. Ferron keeps at most 128 log files open and closes the least recently used one. Use variables with bounded value sets, such as `{{log.level}}`. `{{accesslog.header_host}}` is bounded only when the host block names its hostnames: with a wildcard or a catch-all host, the client chooses the value.
 
 ## Trace IDs in logs
 

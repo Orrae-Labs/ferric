@@ -22,13 +22,18 @@ use ferron_observability::{
     LogAttributeValue, LogEvent, LogFormatterContext, ObservabilityContext,
 };
 
+use crate::path::PathVariables;
 use crate::rotate::{Rotation, rotate_log_file};
 
+mod path;
 mod rotate;
 mod validator;
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 const WRITE_BUFFER_CAPACITY: usize = 128 * 1024;
+/// Most log files kept open at once. A path can hold request data, so a client
+/// could otherwise use up the file descriptors of the whole server.
+const MAX_OPEN_FILES: usize = 128;
 
 struct LogFileEventSink {
     inner: async_channel::Sender<ConfiguredEvent>,
@@ -79,10 +84,14 @@ const fn is_file_loggable(event: &Event) -> bool {
 struct FileHandle {
     writer: BufWriter<tokio::fs::File>,
     current_size: u64,
+    /// [`FileWriter::writes`] at the last write.
+    last_used: u64,
 }
 
 struct FileWriter {
     handles: HashMap<String, FileHandle>,
+    /// Number of writes so far, which orders the handles by last use.
+    writes: u64,
 }
 
 impl FileHandle {
@@ -90,6 +99,7 @@ impl FileHandle {
         Self {
             writer: BufWriter::with_capacity(WRITE_BUFFER_CAPACITY, file),
             current_size,
+            last_used: 0,
         }
     }
 }
@@ -98,11 +108,32 @@ impl FileWriter {
     fn new() -> Self {
         Self {
             handles: HashMap::new(),
+            writes: 0,
+        }
+    }
+
+    /// Flushes and closes the least recently used files until another one fits.
+    async fn make_room(&mut self) {
+        while self.handles.len() >= MAX_OPEN_FILES {
+            let Some(path) = self
+                .handles
+                .iter()
+                .min_by_key(|(_, handle)| handle.last_used)
+                .map(|(path, _)| path.clone())
+            else {
+                return;
+            };
+            if let Some(mut handle) = self.handles.remove(&path)
+                && let Err(e) = handle.writer.flush().await
+            {
+                log_error!("Failed to flush log file {path} before closing it: {e}");
+            }
         }
     }
 
     async fn ensure_handle(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         if !self.handles.contains_key(path) {
+            self.make_room().await;
             let path_buf: std::path::PathBuf = path.into();
 
             if let Some(parent) = path_buf.parent() {
@@ -173,7 +204,9 @@ impl FileWriter {
             }
         }
 
+        self.writes += 1;
         if let Some(handle) = self.handles.get_mut(path) {
+            handle.last_used = self.writes;
             handle.writer.write_all(content).await?;
             handle.current_size += content.len() as u64;
         }
@@ -225,7 +258,7 @@ impl Module for LogFileObservabilityModule {
 
                             match &*msg.event {
                                 Event::Access(ae) => {
-                                    let access_variables = access_event_variables(ae);
+                                    let access_variables = PathVariables(access_event_variables(ae));
                                     if let Some(access_log_path) =
                                       msg.log_config.get_value("access_log")
                                           .and_then(|v|
@@ -256,7 +289,7 @@ impl Module for LogFileObservabilityModule {
                                         }
                                 }
                                 Event::Log(le) => {
-                                    let log_variables = log_event_variables(le);
+                                    let log_variables = PathVariables(log_event_variables(le));
                                     let log_path = msg.log_config
                                         .get_value("error_log")
                                         .and_then(|v| v
