@@ -421,6 +421,20 @@ example.com {
 }
 ```
 
+### DNS caching
+
+Ferron keeps the answers for `upstream` hostnames and `srv` names for the TTL that the DNS server gives. After that, the next request starts a new lookup, and all requests for that name share it.
+
+| Result of the new lookup                              | Effect                                                                                                                              |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Records                                               | Ferron uses them from now on.                                                                                                       |
+| The name does not exist or has no records             | Requests get a `502 Bad Gateway`. Ferron looks the name up again after 5 seconds at the earliest.                                   |
+| No usable answer, such as a timeout or a server error | Ferron keeps the last known records for up to 24 hours after their TTL, and tries again every 30 seconds. It logs a warning. Without known records, requests get a `502 Bad Gateway`, and the next lookup follows after 5 seconds at the earliest. |
+
+A slow DNS server delays requests by at most 1.8 seconds if Ferron still has the last known records. The lookup goes on in the background.
+
+An old address can belong to another service by the time Ferron uses it. If that matters to you, use `https://` upstreams: Ferron then checks the certificate of the backend on every new connection.
+
 ### Opting out with `logical_dns`
 
 Set `logical_dns true` to disable strict A/AAAA resolution. Ferron passes the upstream URL through as-is, and the system resolver handles address selection. Use it when the upstream uses DNS for logical routing, for example geographic steering. You get one logical backend instead of one backend per IP.

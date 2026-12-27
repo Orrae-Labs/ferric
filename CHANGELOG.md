@@ -148,6 +148,7 @@
 - **Clients cannot forge a header that `request_header` sets**: with `request_header X-User "{{mtls.cn}}"`, a client could also send `X_User`, and a CGI, WSGI or similar backend could read that one as the verified user. Ferron now drops client headers that differ only in hyphens and underscores from a header that it replaces or removes, and from `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Real-IP`.
 - **One broken system certificate does not disable the others**: if any system CA certificate could not be loaded, Ferron silently ignored all of them for HTTPS upstreams, and backends with a certificate from a private system CA got `502 Bad Gateway`. It now skips only the broken ones and logs a warning. The system certificates are read once per configuration load, also for upstreams with a client certificate.
 - **Active health checks use the Unix socket**: for an upstream with `unix`, probes connected to the TCP address in the URL. A healthy backend was marked unhealthy and answered `503`, or a service on that address was checked instead. Probes now connect to the socket.
+- **DNS lookups of upstreams recover from failures and respect the TTL**: after one failed lookup, all requests for that hostname or SRV name could hang for up to a minute. After a successful one, an address could be used for up to a minute past its TTL. Ferron now looks a name up again as soon as its TTL ends, with one lookup for all waiting requests. If the DNS server does not answer, it keeps the last known addresses for up to 24 hours and logs a warning.
 
 #### Forward proxy
 

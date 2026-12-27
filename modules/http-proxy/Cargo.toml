@@ -65,6 +65,7 @@ rcgen = { version = "0.14.1", default-features = false, features = [
     "pem",
 ] }
 tempfile = "3.27.0"
+tokio = { version = "1", features = ["test-util"] }
 
 [features]
 default = []

@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use super::dns_cache::SrvTarget;
+use super::dns_cache::{LookupOutcome, SRV, SrvTarget};
 use super::upstream::{DnsResolutionStatus, ResolvedUpstream, SrvUpstream, UpstreamInner};
 
 /// The scheme of the backends behind `srv_name`, from its service label.
@@ -54,91 +54,94 @@ pub(super) async fn resolve_srv(srv_data: SrvUpstream) -> Vec<Arc<ResolvedUpstre
 
 #[inline]
 async fn resolve_srv_targets(srv_name: String, dns_servers: Vec<IpAddr>) -> Vec<SrvTarget> {
-    if let Some(cached) = super::dns_cache::get_srv(&srv_name, &dns_servers).await {
+    let key = (srv_name.clone(), dns_servers.clone());
+    if let Some(cached) = SRV.cached(&key) {
         return cached;
     }
 
-    let Some((handle, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
+    let Some((runtime, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
     else {
         ferron_core::log_warn!("SRV resolution skipped — secondary runtime not yet available");
         return Vec::new();
     };
 
-    // Spawn SRV lookup on the secondary Tokio runtime
-    let result = handle
-        .spawn(async move {
-            let Some(resolver) = crate::runtime_handle::get_or_create_resolver(&dns_servers) else {
-                event_sink.emit(ferron_observability::Event::Log(
-                    ferron_observability::LogEvent {
-                        level: ferron_observability::LogLevel::Warn,
-                        message: "Failed to create DNS resolver".to_string(),
-                        summary: "Failed to create DNS resolver".into(),
-                        target: crate::LOG_TARGET,
-                        attributes: Vec::new(),
-                        trace_context: None,
-                    },
-                ));
-                return Vec::new();
+    let lookup = look_up_targets(event_sink, srv_name, dns_servers);
+    SRV.look_up(&runtime, key, lookup).await
+}
+
+/// Looks up the SRV records of `srv_name`.
+async fn look_up_targets(
+    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    srv_name: String,
+    dns_servers: Vec<IpAddr>,
+) -> LookupOutcome<SrvTarget> {
+    let Some(resolver) = crate::runtime_handle::get_or_create_resolver(&dns_servers) else {
+        event_sink.emit(ferron_observability::Event::Log(
+            ferron_observability::LogEvent {
+                level: ferron_observability::LogLevel::Warn,
+                message: "Failed to create DNS resolver".to_string(),
+                summary: "Failed to create DNS resolver".into(),
+                target: crate::LOG_TARGET,
+                attributes: Vec::new(),
+                trace_context: None,
+            },
+        ));
+        return LookupOutcome::Failed;
+    };
+
+    // Perform SRV lookup
+    let srv_records = match resolver.srv_lookup(&srv_name).await {
+        Ok(records) => records,
+        Err(e) => {
+            event_sink.emit(ferron_observability::Event::Log(
+                ferron_observability::LogEvent {
+                    level: ferron_observability::LogLevel::Warn,
+                    message: format!("SRV lookup failed for {srv_name}: {e}"),
+                    summary: "SRV lookup failed".into(),
+                    target: crate::LOG_TARGET,
+                    attributes: vec![
+                        (
+                            "dns.name",
+                            ferron_observability::LogAttributeValue::String(srv_name.clone()),
+                        ),
+                        (
+                            "error.message",
+                            ferron_observability::LogAttributeValue::String(e.to_string()),
+                        ),
+                    ],
+                    trace_context: None,
+                },
+            ));
+            return LookupOutcome::from(&e);
+        }
+    };
+
+    // Calculate TTL for SRV records
+    let ttl = srv_records
+        .valid_until()
+        .saturating_duration_since(std::time::Instant::now());
+
+    let mut targets: Vec<SrvTarget> = srv_records
+        .answers()
+        .iter()
+        .filter_map(|record| {
+            let hickory_proto::rr::RData::SRV(srv) = &record.data else {
+                return None;
             };
-
-            // Perform SRV lookup
-            let srv_records = match resolver.srv_lookup(&srv_name).await {
-                Ok(records) => records,
-                Err(e) => {
-                    event_sink.emit(ferron_observability::Event::Log(
-                        ferron_observability::LogEvent {
-                            level: ferron_observability::LogLevel::Warn,
-                            message: format!("SRV lookup failed for {srv_name}: {e}"),
-                            summary: "SRV lookup failed".into(),
-                            target: crate::LOG_TARGET,
-                            attributes: vec![
-                                (
-                                    "dns.name",
-                                    ferron_observability::LogAttributeValue::String(
-                                        srv_name.clone(),
-                                    ),
-                                ),
-                                (
-                                    "error.message",
-                                    ferron_observability::LogAttributeValue::String(e.to_string()),
-                                ),
-                            ],
-                            trace_context: None,
-                        },
-                    ));
-                    return Vec::new();
-                }
-            };
-
-            // Calculate TTL for SRV records
-            let ttl = srv_records
-                .valid_until()
-                .saturating_duration_since(std::time::Instant::now());
-
-            let mut targets: Vec<SrvTarget> = srv_records
-                .answers()
-                .iter()
-                .filter_map(|record| {
-                    let hickory_proto::rr::RData::SRV(srv) = &record.data else {
-                        return None;
-                    };
-                    Some(SrvTarget {
-                        host: srv.target.to_string().trim_end_matches('.').to_owned(),
-                        port: srv.port,
-                        priority: srv.priority,
-                        weight: srv.weight,
-                    })
-                })
-                .collect();
-            targets.sort_unstable();
-
-            super::dns_cache::insert_srv(&srv_name, &dns_servers, targets.clone(), ttl);
-
-            targets
+            Some(SrvTarget {
+                host: srv.target.to_string().trim_end_matches('.').to_owned(),
+                port: srv.port,
+                priority: srv.priority,
+                weight: srv.weight,
+            })
         })
-        .await;
+        .collect();
+    targets.sort_unstable();
 
-    result.unwrap_or_default()
+    LookupOutcome::Found {
+        records: targets,
+        ttl,
+    }
 }
 
 #[cfg(test)]
@@ -164,9 +167,8 @@ mod tests {
 
     /// Stores the answer `10 5 8443 backend.example` for `name`.
     fn answer(name: &str) {
-        super::super::dns_cache::insert_srv(
-            name,
-            &[],
+        SRV.insert(
+            (name.to_owned(), Vec::new()),
             vec![SrvTarget {
                 host: "backend.example".to_owned(),
                 port: 8443,

@@ -1,26 +1,53 @@
-//! Application-level DNS result cache with TTL-based expiry.
+//! Application-level cache for DNS lookups of upstreams.
 //!
-//! Caches the addresses of strict DNS lookups and the targets of SRV lookups.
-//! Each entry expires based on the minimum TTL from the DNS response records.
+//! Caches the addresses of strict DNS lookups and the targets of SRV lookups
+//! for the TTL of the DNS answer.
 //!
 //! The cache holds only what DNS answered. Upstreams with different settings,
 //! such as client certificates, can share a name.
 //!
+//! For each name, one lookup runs at a time and every request that needs it
+//! waits for the same result. If the DNS server gives no answer, the last known
+//! records stay in use, as RFC 8767 describes. An answer that the name does not
+//! exist or has no records is an answer, and replaces them.
+//!
 //! This sits on top of Hickory's internal moka cache, avoiding per-request
 //! lock contention and skipping record parsing for hot hostnames.
 
+use std::hash::Hash;
 use std::net::IpAddr;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use dashmap::DashMap;
+use hickory_proto::op::ResponseCode;
+use hickory_resolver::net::{DnsError, NetError};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 const MAX_CACHE_ENTRIES: usize = 10_000;
 
+/// How long records are kept after their TTL, for when the DNS server gives no
+/// answer. RFC 8767 section 5 suggests one to three days.
+const MAX_STALE: Duration = Duration::from_hours(24);
+/// How long expired records are used before the next lookup is tried (RFC 8767
+/// section 5, "failure recheck timer").
+const STALE_RECHECK: Duration = Duration::from_secs(30);
+/// How long a lookup without records or answer holds off the next one.
+const EMPTY_RECHECK: Duration = Duration::from_secs(5);
+/// How long requests wait for the DNS server before they get expired records
+/// (RFC 8767 section 5, "client response timer").
+const STALE_AFTER: Duration = Duration::from_millis(1_800);
+
 type StrictDnsKey = (String, u16, Vec<IpAddr>);
-type StrictDnsValue = Vec<IpAddr>;
 type SrvKey = (String, Vec<IpAddr>);
-type SrvValue = Vec<SrvTarget>;
+
+/// The addresses of hostnames, by `(hostname, port, dns_servers)`.
+pub(super) static STRICT_DNS: LazyLock<Arc<LookupCache<StrictDnsKey, IpAddr>>> =
+    LazyLock::new(Arc::default);
+/// The targets of SRV records, by `(srv_name, dns_servers)`.
+pub(super) static SRV: LazyLock<Arc<LookupCache<SrvKey, SrvTarget>>> = LazyLock::new(Arc::default);
 
 /// A backend that an SRV record names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,277 +73,237 @@ pub(crate) static DNS_CACHE_HITS: std::sync::atomic::AtomicU64 =
 pub(crate) static DNS_CACHE_MISSES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-struct DnsCacheEntryInner<V> {
-    value: V,
+/// The result of one lookup.
+#[derive(Debug)]
+pub(super) enum LookupOutcome<T> {
+    /// The records, and how long they may be cached.
+    Found { records: Vec<T>, ttl: Duration },
+    /// The DNS server says that there are no such records.
+    NoRecords,
+    /// The DNS server could not be reached or could not answer.
+    Failed,
+}
+
+impl<T> From<&NetError> for LookupOutcome<T> {
+    fn from(error: &NetError) -> Self {
+        // The resolver also reports SERVFAIL and similar codes as no records.
+        if let NetError::Dns(DnsError::NoRecordsFound(no_records)) = error
+            && matches!(
+                no_records.response_code,
+                ResponseCode::NoError | ResponseCode::NXDomain
+            )
+        {
+            Self::NoRecords
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+struct Entry<T> {
+    records: Vec<T>,
+    /// The end of the TTL of `records`.
     expires_at: Instant,
+    /// Until then, requests get `records` without a lookup. This is after
+    /// `expires_at` only while the DNS server does not answer.
+    use_until: Instant,
+    /// The result of the running lookup, for the requests that wait for it.
+    lookup: Option<watch::Receiver<Option<Vec<T>>>>,
 }
 
-impl<V> DnsCacheEntryInner<V> {
-    #[inline]
-    fn is_expired(&self) -> bool {
-        Instant::now() >= self.expires_at
+impl<T: Clone> Entry<T> {
+    const fn empty(now: Instant) -> Self {
+        Self {
+            records: Vec::new(),
+            expires_at: now,
+            use_until: now,
+            lookup: None,
+        }
     }
-}
 
-#[derive(Default)]
-struct DnsCacheEntry<V> {
-    inner: Option<DnsCacheEntryInner<V>>,
-    notify: Arc<tokio::sync::Notify>,
-    notify_listen: std::sync::atomic::AtomicBool,
-}
-
-impl<V> DnsCacheEntry<V> {
-    #[inline]
-    fn is_expired(&self) -> bool {
-        self.inner
+    /// The running lookup. One that ended without a result does not count.
+    fn running_lookup(&self) -> Option<&watch::Receiver<Option<Vec<T>>>> {
+        self.lookup
             .as_ref()
-            .is_none_or(DnsCacheEntryInner::is_expired)
+            .filter(|lookup| lookup.has_changed().is_ok())
     }
 
-    #[inline]
-    fn notify_hit(&self) {
-        self.notify.notify_waiters();
+    /// Keeps expired records in use until the next try, if there are any.
+    fn use_stale(&mut self, now: Instant) -> Option<Vec<T>> {
+        if self.records.is_empty() || now >= self.expires_at + MAX_STALE {
+            return None;
+        }
+        self.use_until = now + STALE_RECHECK;
+        Some(self.records.clone())
     }
 }
 
-/// Strict DNS cache: keyed by `(hostname, port, dns_servers)`.
-struct StrictDnsCache {
-    entries: DashMap<StrictDnsKey, DnsCacheEntry<StrictDnsValue>, ahash::RandomState>,
+/// Records by name, with at most one running lookup for each.
+pub(super) struct LookupCache<K: Eq + Hash, T> {
+    entries: DashMap<K, Entry<T>, ahash::RandomState>,
 }
 
-impl StrictDnsCache {
-    #[inline]
-    fn new() -> Self {
+impl<K: Eq + Hash, T> Default for LookupCache<K, T> {
+    fn default() -> Self {
         Self {
             entries: DashMap::with_capacity_and_hasher(64, ahash::RandomState::default()),
         }
     }
+}
 
-    #[inline]
-    async fn get(&self, key: &StrictDnsKey) -> Option<StrictDnsValue> {
-        let entry = self
+impl<K, T> LookupCache<K, T>
+where
+    K: Clone + Eq + Hash + Send + Sync + 'static,
+    T: Clone + Send + Sync + 'static,
+{
+    /// The records for `key`, unless they need a lookup.
+    pub(super) fn cached(&self, key: &K) -> Option<Vec<T>> {
+        let records = self
             .entries
             .get(key)
-            .unwrap_or_else(|| self.entries.entry(key.clone()).or_default().downgrade());
-        let expired = entry.is_expired();
-        let leader = !entry
-            .notify_listen
-            .swap(true, std::sync::atomic::Ordering::Relaxed);
-        if expired && leader {
-            None
-        } else if entry.inner.is_none() && !leader {
-            let notify = entry.notify.clone();
-            drop(entry);
-            notify.notified().await;
-            Box::pin(self.get(key)).await
+            .filter(|entry| Instant::now() < entry.use_until)
+            .map(|entry| entry.records.clone());
+        let counter = if records.is_some() {
+            &DNS_CACHE_HITS
         } else {
-            entry.inner.as_ref().map(|inner| inner.value.clone())
-        }
+            &DNS_CACHE_MISSES
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        records
     }
 
-    #[inline]
-    fn insert(&self, key: StrictDnsKey, value: StrictDnsValue, ttl: Duration) {
-        if self.entries.len() >= MAX_CACHE_ENTRIES {
-            self.evict_expired();
-            if self.entries.len() >= MAX_CACHE_ENTRIES {
-                // Still at capacity, remove oldest entry
-                if let Some(oldest_key) = self
-                    .entries
-                    .iter()
-                    .min_by_key(|r| {
-                        r.inner
-                            .as_ref()
-                            .map_or_else(Instant::now, |inner| inner.expires_at)
-                    })
-                    .map(|r| r.key().clone())
-                {
-                    let re = self.entries.remove(&oldest_key);
-                    if let Some((_, entry)) = re {
-                        entry.notify_hit();
-                    }
-                }
-            }
-        }
-        let expires_at = Instant::now() + ttl;
-        let mut new_entry = self.entries.entry(key).or_default();
-        new_entry.inner = Some(DnsCacheEntryInner { value, expires_at });
-        new_entry
-            .notify_listen
-            .store(false, std::sync::atomic::Ordering::Relaxed); // No more leader
-        new_entry.notify_hit();
+    /// Runs `lookup` on `runtime`, or waits for the one that already runs for
+    /// `key`, and returns the records.
+    ///
+    /// The lookup goes on if the caller gives up, so that a request that times
+    /// out does not take the result from the others.
+    pub(super) async fn look_up<F>(
+        self: &Arc<Self>,
+        runtime: &tokio::runtime::Handle,
+        key: K,
+        lookup: F,
+    ) -> Vec<T>
+    where
+        F: Future<Output = LookupOutcome<T>> + Send + 'static,
+    {
+        let mut result = self.join_or_start(runtime, key, lookup);
+        // Without a result, the runtime is shutting down.
+        result
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|records| records.clone())
+            .unwrap_or_default()
     }
 
-    #[inline]
-    fn evict_expired(&self) {
-        self.entries.retain(|_, entry| {
-            let ne = !entry.is_expired();
-            if !ne {
-                entry.notify_hit();
-            }
-            ne
-        });
-    }
-}
-
-/// SRV cache: keyed by `(srv_name, dns_servers)`.
-struct SrvCache {
-    entries: DashMap<SrvKey, DnsCacheEntry<SrvValue>, ahash::RandomState>,
-}
-
-impl SrvCache {
-    #[inline]
-    fn new() -> Self {
-        Self {
-            entries: DashMap::with_capacity_and_hasher(64, ahash::RandomState::default()),
-        }
-    }
-
-    #[inline]
-    async fn get(&self, key: &SrvKey) -> Option<SrvValue> {
-        let entry = self
+    fn join_or_start<F>(
+        self: &Arc<Self>,
+        runtime: &tokio::runtime::Handle,
+        key: K,
+        lookup: F,
+    ) -> watch::Receiver<Option<Vec<T>>>
+    where
+        F: Future<Output = LookupOutcome<T>> + Send + 'static,
+    {
+        self.make_room(&key);
+        let now = Instant::now();
+        let mut entry = self
             .entries
-            .get(key)
-            .unwrap_or_else(|| self.entries.entry(key.clone()).or_default().downgrade());
-        let expired = entry.is_expired();
-        let leader = !entry
-            .notify_listen
-            .swap(true, std::sync::atomic::Ordering::Relaxed);
-        if expired && leader {
-            None
-        } else if entry.inner.is_none() && !leader {
-            let notify = entry.notify.clone();
-            drop(entry);
-            notify.notified().await;
-            Box::pin(self.get(key)).await
+            .entry(key.clone())
+            .or_insert_with(|| Entry::empty(now));
+        if now < entry.use_until {
+            // Another request got the records in the meantime.
+            return watch::channel(Some(entry.records.clone())).1;
+        }
+        if let Some(lookup) = entry.running_lookup() {
+            return lookup.clone();
+        }
+        let (sender, receiver) = watch::channel(None);
+        entry.lookup = Some(receiver.clone());
+        drop(entry);
+        let cache = Arc::clone(self);
+        runtime.spawn(async move { cache.run(key, sender, lookup).await });
+        receiver
+    }
+
+    async fn run<F>(&self, key: K, sender: watch::Sender<Option<Vec<T>>>, lookup: F)
+    where
+        F: Future<Output = LookupOutcome<T>>,
+    {
+        let mut lookup = std::pin::pin!(lookup);
+        let outcome = if let Ok(outcome) = tokio::time::timeout(STALE_AFTER, &mut lookup).await {
+            outcome
         } else {
-            entry.inner.as_ref().map(|inner| inner.value.clone())
-        }
+            let stale = self
+                .entries
+                .get_mut(&key)
+                .and_then(|mut entry| entry.use_stale(Instant::now()));
+            if stale.is_some() {
+                sender.send_replace(stale);
+            }
+            lookup.await
+        };
+        sender.send_replace(Some(self.finish(key, outcome)));
     }
 
-    #[inline]
-    fn insert(&self, key: SrvKey, value: SrvValue, ttl: Duration) {
-        if self.entries.len() >= MAX_CACHE_ENTRIES {
-            self.evict_expired();
-            if self.entries.len() >= MAX_CACHE_ENTRIES {
-                // Still at capacity, remove oldest entry
-                if let Some(oldest_key) = self
-                    .entries
-                    .iter()
-                    .min_by_key(|r| {
-                        r.inner
-                            .as_ref()
-                            .map_or_else(Instant::now, |inner| inner.expires_at)
-                    })
-                    .map(|r| r.key().clone())
-                {
-                    let re = self.entries.remove(&oldest_key);
-                    if let Some((_, entry)) = re {
-                        entry.notify_hit();
-                    }
-                }
+    /// Stores the outcome of a lookup and returns the records to use.
+    fn finish(&self, key: K, outcome: LookupOutcome<T>) -> Vec<T> {
+        let now = Instant::now();
+        let mut entry = self.entries.entry(key).or_insert_with(|| Entry::empty(now));
+        entry.lookup = None;
+        match outcome {
+            LookupOutcome::Found { records, ttl } => {
+                entry.records = records;
+                entry.expires_at = now + ttl;
+                entry.use_until = entry.expires_at;
+            }
+            LookupOutcome::Failed if entry.use_stale(now).is_some() => {}
+            LookupOutcome::NoRecords | LookupOutcome::Failed => {
+                entry.records.clear();
+                entry.expires_at = now;
+                entry.use_until = now + EMPTY_RECHECK;
             }
         }
-        let expires_at = Instant::now() + ttl;
-        let mut new_entry = self.entries.entry(key).or_default();
-        new_entry.inner = Some(DnsCacheEntryInner { value, expires_at });
-        new_entry
-            .notify_listen
-            .store(false, std::sync::atomic::Ordering::Relaxed); // No more leader
-        new_entry.notify_hit();
+        entry.records.clone()
     }
 
-    #[inline]
-    fn evict_expired(&self) {
+    /// Makes sure that a new entry for `key` stays within the size limit.
+    fn make_room(&self, key: &K) {
+        if self.entries.len() < MAX_CACHE_ENTRIES || self.entries.contains_key(key) {
+            return;
+        }
+        // Expired records are only a fallback, so they go first.
+        let now = Instant::now();
+        self.entries
+            .retain(|_, entry| now < entry.use_until || entry.running_lookup().is_some());
+        if self.entries.len() < MAX_CACHE_ENTRIES {
+            return;
+        }
+        let oldest = self
+            .entries
+            .iter()
+            .min_by_key(|entry| entry.use_until)
+            .map(|entry| entry.key().clone());
+        if let Some(oldest) = oldest {
+            self.entries.remove(&oldest);
+        }
+    }
+
+    /// Removes the entries that no request can use any more.
+    fn remove_unusable(&self) {
+        let now = Instant::now();
         self.entries.retain(|_, entry| {
-            let ne = !entry.is_expired();
-            if !ne {
-                entry.notify_hit();
-            }
-            ne
+            now < entry.use_until
+                || entry.running_lookup().is_some()
+                || (!entry.records.is_empty() && now < entry.expires_at + MAX_STALE)
         });
     }
-}
 
-struct DnsResultCache {
-    strict_dns: StrictDnsCache,
-    srv: SrvCache,
-}
-
-impl DnsResultCache {
-    #[inline]
-    fn new() -> Self {
-        Self {
-            strict_dns: StrictDnsCache::new(),
-            srv: SrvCache::new(),
-        }
+    /// Stores an answer without a lookup.
+    #[cfg(test)]
+    pub(super) fn insert(&self, key: K, records: Vec<T>, ttl: Duration) {
+        self.finish(key, LookupOutcome::Found { records, ttl });
     }
-
-    #[inline]
-    fn cleanup(&self) {
-        self.strict_dns.evict_expired();
-        self.srv.evict_expired();
-    }
-}
-
-static DNS_RESULT_CACHE: std::sync::OnceLock<DnsResultCache> = std::sync::OnceLock::new();
-
-#[inline]
-fn cache() -> &'static DnsResultCache {
-    DNS_RESULT_CACHE.get_or_init(DnsResultCache::new)
-}
-
-/// Look up a cached strict DNS result.
-///
-/// Returns `Some(addresses)` on cache hit, `None` on miss or expiry.
-#[inline]
-pub(super) async fn get_strict_dns(
-    hostname: &str,
-    port: u16,
-    dns_servers: &[IpAddr],
-) -> Option<StrictDnsValue> {
-    let key = (hostname.to_string(), port, dns_servers.to_vec());
-    let result = cache().strict_dns.get(&key).await;
-    if result.is_some() {
-        DNS_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    } else {
-        DNS_CACHE_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-    result
-}
-
-/// Insert a strict DNS result into the cache.
-#[inline]
-pub(super) fn insert_strict_dns(
-    hostname: &str,
-    port: u16,
-    dns_servers: &[IpAddr],
-    value: StrictDnsValue,
-    ttl: Duration,
-) {
-    let key = (hostname.to_string(), port, dns_servers.to_vec());
-    cache().strict_dns.insert(key, value, ttl);
-}
-
-/// Look up a cached SRV result.
-///
-/// Returns `Some(targets)` on cache hit, `None` on miss or expiry.
-#[inline]
-pub(super) async fn get_srv(srv_name: &str, dns_servers: &[IpAddr]) -> Option<SrvValue> {
-    let key = (srv_name.to_string(), dns_servers.to_vec());
-    let result = cache().srv.get(&key).await;
-    if result.is_some() {
-        DNS_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    } else {
-        DNS_CACHE_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-    result
-}
-
-/// Insert an SRV result into the cache.
-#[inline]
-pub(super) fn insert_srv(srv_name: &str, dns_servers: &[IpAddr], value: SrvValue, ttl: Duration) {
-    let key = (srv_name.to_string(), dns_servers.to_vec());
-    cache().srv.insert(key, value, ttl);
 }
 
 /// Aggregated TTL statistics for the strict DNS cache.
@@ -331,9 +318,10 @@ pub(crate) struct DnsCacheTtlStats {
     pub entry_count: usize,
 }
 
-/// Compute aggregated TTL statistics across all active strict DNS cache entries.
+/// Compute aggregated TTL statistics across all strict DNS answers that have
+/// not expired.
 ///
-/// Returns `None` if the cache is empty. Used for low-cardinality TTL gauge emission.
+/// Returns `None` if there are none. Used for low-cardinality TTL gauge emission.
 #[inline]
 #[must_use]
 #[expect(
@@ -341,20 +329,22 @@ pub(crate) struct DnsCacheTtlStats {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn strict_dns_ttl_stats() -> Option<DnsCacheTtlStats> {
-    let now = std::time::Instant::now();
+    let now = Instant::now();
     let mut min = f64::MAX;
     let mut max = 0.0f64;
     let mut sum = 0.0f64;
     let mut count = 0usize;
 
-    for entry in &cache().strict_dns.entries {
-        if let Some(ref inner) = entry.value().inner {
-            let remaining = inner.expires_at.duration_since(now).as_secs_f64().max(0.0);
-            min = min.min(remaining);
-            max = max.max(remaining);
-            sum += remaining;
-            count += 1;
+    for entry in &STRICT_DNS.entries {
+        let remaining = entry.expires_at.saturating_duration_since(now);
+        if remaining.is_zero() {
+            continue;
         }
+        let remaining = remaining.as_secs_f64();
+        min = min.min(remaining);
+        max = max.max(remaining);
+        sum += remaining;
+        count += 1;
     }
 
     if count == 0 {
@@ -369,135 +359,213 @@ pub(crate) fn strict_dns_ttl_stats() -> Option<DnsCacheTtlStats> {
     })
 }
 
-/// Remove all expired entries from both caches.
+/// Remove the entries of both caches that no request can use any more.
 ///
-/// Called periodically by a background task and on config reload.
+/// Called periodically by a background task.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn cleanup_expired() {
-    cache().cleanup();
+    STRICT_DNS.remove_unusable();
+    SRV.remove_unusable();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
-    #[tokio::test]
-    async fn test_strict_dns_cache_roundtrip() {
-        let hostname = "example.com".to_string();
-        let port = 8080u16;
-        let dns_servers = vec![];
-        let upstreams = vec![];
+    type TestCache = LookupCache<&'static str, u8>;
 
-        // Initially empty
-        assert!(
-            get_strict_dns(&hostname, port, &dns_servers)
-                .await
-                .is_none()
-        );
+    const TTL: Duration = Duration::from_mins(1);
+    const NOTHING: [u8; 0] = [];
 
-        // Insert with long TTL
-        insert_strict_dns(
-            &hostname,
-            port,
-            &dns_servers,
-            upstreams.clone(),
-            Duration::from_secs(300),
-        );
-
-        // Should hit
-        let cached = get_strict_dns(&hostname, port, &dns_servers).await;
-        assert!(cached.is_some());
-        assert_eq!(cached.unwrap().len(), 0);
+    fn found(record: u8) -> LookupOutcome<u8> {
+        LookupOutcome::Found {
+            records: vec![record],
+            ttl: TTL,
+        }
     }
 
-    #[tokio::test]
-    async fn test_srv_cache_roundtrip() {
-        let srv_name = "_http._tcp.example.com".to_string();
-        let dns_servers = vec![];
-
-        // Initially empty
-        assert!(get_srv(&srv_name, &dns_servers).await.is_none());
-
-        // Insert with long TTL
-        insert_srv(&srv_name, &dns_servers, vec![], Duration::from_secs(300));
-
-        // Should hit
-        let cached = get_srv(&srv_name, &dns_servers).await;
-        assert!(cached.is_some());
-    }
-
-    #[tokio::test]
-    async fn test_cache_expiry() {
-        let hostname = "expired.example.com".to_string();
-        let port = 80u16;
-        let dns_servers = vec![];
-
-        // Insert with zero TTL (expires immediately)
-        insert_strict_dns(&hostname, port, &dns_servers, vec![], Duration::ZERO);
-
-        // Should miss (expired)
-        assert!(
-            get_strict_dns(&hostname, port, &dns_servers)
-                .await
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
-    async fn test_cleanup_removes_expired() {
-        let hostname = "cleanup.example.com".to_string();
-        let port = 80u16;
-        let dns_servers = vec![];
-
-        // Insert with zero TTL
-        insert_strict_dns(&hostname, port, &dns_servers, vec![], Duration::ZERO);
-
-        cleanup_expired();
-
-        // Should be gone
-        assert!(
-            get_strict_dns(&hostname, port, &dns_servers)
-                .await
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
-    async fn test_cache_concurrency() {
-        let hostname = "concurrent.example.com".to_string();
-        let port = 80u16;
-        let dns_servers = vec![];
-
-        let tasks = (0..10)
-            .map(|_| {
-                let hostname = hostname.clone();
-                let dns_servers = dns_servers.clone();
-                tokio::spawn(async move {
-                    assert!(
-                        get_strict_dns(&hostname, port, &dns_servers)
-                            .await
-                            .is_some()
-                    );
-                })
+    /// What a request gets when a lookup would end with `outcome` after `delay`.
+    async fn request(
+        cache: &Arc<TestCache>,
+        delay: Duration,
+        outcome: LookupOutcome<u8>,
+    ) -> Vec<u8> {
+        if let Some(records) = cache.cached(&"name") {
+            return records;
+        }
+        let runtime = tokio::runtime::Handle::current();
+        cache
+            .look_up(&runtime, "name", async move {
+                tokio::time::sleep(delay).await;
+                outcome
             })
-            .collect::<Vec<_>>();
+            .await
+    }
 
-        // Sleep for some time to ensure tasks wait for cache
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_is_used_for_its_ttl_and_no_longer() {
+        let cache = Arc::<TestCache>::default();
+        assert_eq!(request(&cache, Duration::ZERO, found(1)).await, [1]);
+        for _ in 0..3 {
+            tokio::time::advance(TTL / 4).await;
+            assert_eq!(request(&cache, Duration::ZERO, found(2)).await, [1]);
+        }
+        tokio::time::advance(TTL / 4).await;
+        assert_eq!(request(&cache, Duration::ZERO, found(2)).await, [2]);
+    }
 
-        insert_strict_dns(
-            &hostname,
-            port,
-            &dns_servers,
-            vec![],
-            Duration::from_secs(300),
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_lookup_does_not_block_later_requests() {
+        for outcome in [LookupOutcome::Failed, LookupOutcome::NoRecords] {
+            let cache = Arc::<TestCache>::default();
+            assert_eq!(request(&cache, Duration::ZERO, outcome).await, NOTHING);
+            // The next requests fail at once, without a lookup for each.
+            let start = Instant::now();
+            assert_eq!(request(&cache, Duration::ZERO, found(1)).await, NOTHING);
+            assert_eq!(start.elapsed(), Duration::ZERO);
+            tokio::time::advance(EMPTY_RECHECK).await;
+            assert_eq!(request(&cache, Duration::ZERO, found(1)).await, [1]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn requests_share_one_lookup() {
+        let cache = Arc::<TestCache>::default();
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let runtime = tokio::runtime::Handle::current();
+        for round in 1..=2 {
+            let requests = (0..50).map(|_| {
+                let lookups = Arc::clone(&lookups);
+                cache.look_up(&runtime, "name", async move {
+                    lookups.fetch_add(1, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    found(round)
+                })
+            });
+            for records in futures_util::future::join_all(requests).await {
+                assert_eq!(records, [round]);
+            }
+            assert_eq!(lookups.load(Ordering::Relaxed), usize::from(round));
+            tokio::time::advance(TTL).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_gives_up_leaves_the_lookup_to_the_others() {
+        let cache = Arc::<TestCache>::default();
+        let delay = Duration::from_secs(4);
+        let gone = tokio::time::timeout(Duration::from_secs(1), request(&cache, delay, found(1)));
+        assert!(gone.await.is_err());
+        let start = Instant::now();
+        assert_eq!(request(&cache, delay, found(2)).await, [1]);
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_records_are_used_only_while_the_dns_server_fails() {
+        let cache = Arc::<TestCache>::default();
+        cache.insert("name", vec![1], TTL);
+        tokio::time::advance(TTL).await;
+        assert_eq!(
+            request(&cache, Duration::ZERO, LookupOutcome::Failed).await,
+            [1]
         );
+        assert_eq!(request(&cache, Duration::ZERO, found(2)).await, [1]);
+        // The next try finds the server again.
+        tokio::time::advance(STALE_RECHECK).await;
+        assert_eq!(request(&cache, Duration::ZERO, found(2)).await, [2]);
+        // The server says that the name is gone.
+        tokio::time::advance(TTL).await;
+        let gone = request(&cache, Duration::ZERO, LookupOutcome::NoRecords).await;
+        assert_eq!(gone, NOTHING);
+        tokio::time::advance(EMPTY_RECHECK).await;
+        let failed = request(&cache, Duration::ZERO, LookupOutcome::Failed).await;
+        assert_eq!(failed, NOTHING);
+    }
 
-        // Wait for all tasks to complete
-        futures_util::future::join_all(tasks).await;
+    #[tokio::test(start_paused = true)]
+    async fn expired_records_are_dropped_after_a_day() {
+        let cache = Arc::<TestCache>::default();
+        cache.insert("name", vec![1], TTL);
+        tokio::time::advance(MAX_STALE).await;
+        cache.remove_unusable();
+        assert_eq!(cache.entries.len(), 1);
+        tokio::time::advance(TTL).await;
+        assert_eq!(
+            request(&cache, Duration::ZERO, LookupOutcome::Failed).await,
+            NOTHING
+        );
+        tokio::time::advance(EMPTY_RECHECK).await;
+        cache.remove_unusable();
+        assert_eq!(cache.entries.len(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_dns_server_delays_requests_only_briefly() {
+        let cache = Arc::<TestCache>::default();
+        cache.insert("name", vec![1], TTL);
+        tokio::time::advance(TTL).await;
+        let slow = Duration::from_secs(20);
+        let start = Instant::now();
+        assert_eq!(request(&cache, slow, found(2)).await, [1]);
+        assert_eq!(start.elapsed(), STALE_AFTER);
+        // While the lookup goes on, no other request waits for it.
+        assert_eq!(request(&cache, slow, found(3)).await, [1]);
+        assert_eq!(start.elapsed(), STALE_AFTER);
+        tokio::time::sleep(slow).await;
+        assert_eq!(request(&cache, slow, found(3)).await, [2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lookup_that_is_lost_is_started_again() {
+        let cache = Arc::<TestCache>::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let handle = runtime.handle().clone();
+        let lost = cache.look_up(&handle, "name", async { found(1) });
+        let mut lost = std::pin::pin!(lost);
+        assert!(futures_util::poll!(&mut lost).is_pending());
+        runtime.shutdown_background();
+        assert_eq!(lost.await, NOTHING);
+        assert_eq!(request(&cache, Duration::ZERO, found(2)).await, [2]);
+    }
+
+    #[test]
+    fn the_cache_does_not_grow_without_limit() {
+        let cache = LookupCache::<usize, u8>::default();
+        for key in 0..MAX_CACHE_ENTRIES {
+            cache.insert(key, vec![1], TTL + Duration::from_secs(key as u64));
+        }
+        cache.make_room(&5);
+        assert_eq!(cache.entries.len(), MAX_CACHE_ENTRIES);
+        cache.make_room(&MAX_CACHE_ENTRIES);
+        assert_eq!(cache.entries.len(), MAX_CACHE_ENTRIES - 1);
+        assert!(!cache.entries.contains_key(&0));
+    }
+
+    #[test]
+    fn only_an_answer_from_the_dns_server_counts_as_no_records() {
+        let outcome = |code| {
+            let mut no_records =
+                hickory_resolver::net::NoRecords::new(hickory_proto::op::Query::default(), code);
+            no_records.negative_ttl = Some(60);
+            LookupOutcome::<u8>::from(&NetError::from(DnsError::NoRecordsFound(no_records)))
+        };
+        for code in [ResponseCode::NXDomain, ResponseCode::NoError] {
+            assert!(matches!(outcome(code), LookupOutcome::NoRecords), "{code}");
+        }
+        for code in [ResponseCode::ServFail, ResponseCode::Refused] {
+            assert!(matches!(outcome(code), LookupOutcome::Failed), "{code}");
+        }
+        assert!(matches!(
+            LookupOutcome::<u8>::from(&NetError::Timeout),
+            LookupOutcome::Failed
+        ));
     }
 }
