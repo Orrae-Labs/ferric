@@ -968,7 +968,7 @@ async fn request_handler_inner(
     .await;
 
     let report = RequestReport {
-        auth_user: ctx.auth_user.clone(),
+        auth_user: ctx.auth_user.take(),
         final_remote_address: ctx.remote_address,
         custom_fields: ctx.extensions.remove::<CustomAccessLogFields>(),
         resolved_control_plane_metadata,
@@ -1107,7 +1107,7 @@ async fn final_response(
             ErrorPipelineInput {
                 error_code: status,
                 headers: headers.clone(),
-                configuration: ctx.configuration.clone(),
+                configuration: ctx.configuration,
                 trace_context,
                 parent_span_key: scope.request_span_key,
                 control_plane_metadata: report.resolved_control_plane_metadata.clone(),

@@ -450,17 +450,18 @@ async fn apply_resolved_file_to_context(
     parent_span_key: Option<&str>,
     control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
 ) -> Result<(), FilePipelineExecutionError> {
-    if let Some(path_info) = resolved_file.path_info.as_ref() {
-        ctx.variables.insert(
-            ferron_http::variables::var::REQUEST_PATH_INFO.into(),
-            path_info.clone(),
-        );
-    } else {
-        ctx.variables.insert(
-            ferron_http::variables::var::REQUEST_PATH_INFO.into(),
-            String::new(),
-        );
-    }
+    let ResolvedHttpFile {
+        metadata: _,
+        file_path,
+        path_info,
+        etag,
+        file,
+        is_index_file: _,
+    } = resolved_file;
+    ctx.variables.insert(
+        ferron_http::variables::var::REQUEST_PATH_INFO.into(),
+        path_info.clone().unwrap_or_default(),
+    );
 
     // Avoid cloning configuration/hostname for placeholder (saves 1 Arc inc + String clone per request)
     let has_traces = parent_span_key.is_some() && ctx.events.has_trace_sinks();
@@ -469,11 +470,11 @@ async fn apply_resolved_file_to_context(
     let http_ctx = std::mem::replace(ctx, placeholder);
     let mut file_ctx = HttpFileContext::default();
     file_ctx.http = http_ctx;
-    file_ctx.file_path = resolved_file.file_path.clone();
-    file_ctx.path_info = resolved_file.path_info.clone();
+    file_ctx.file_path = file_path;
+    file_ctx.path_info = path_info;
     file_ctx.file_root = root_path;
-    file_ctx.etag = resolved_file.etag.clone();
-    file_ctx.file = Some(resolved_file.file);
+    file_ctx.etag = etag;
+    file_ctx.file = Some(file);
 
     let mut stage_hooks = PerStageSpanHooks::new(
         &ctx.events,
