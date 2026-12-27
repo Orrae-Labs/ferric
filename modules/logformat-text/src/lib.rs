@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
-use chrono::format::{Item, StrftimeItems};
 use chrono::{DateTime, Local, TimeZone};
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::config::validator::{
@@ -191,20 +191,30 @@ impl FormatPattern {
 }
 
 /// Appends `now` in the strftime `format`, or `-` when the format is invalid.
-/// Validation refuses invalid formats, but `to_string` would panic on one.
 fn push_timestamp<Tz: TimeZone>(output: &mut String, now: &DateTime<Tz>, format: &str)
 where
     Tz::Offset: std::fmt::Display,
 {
-    if is_valid_strftime(format) {
-        output.push_str(&now.format(format).to_string());
-    } else {
-        output.push('-');
+    match format_timestamp(now, format) {
+        Ok(timestamp) => output.push_str(&timestamp),
+        Err(std::fmt::Error) => output.push('-'),
     }
 }
 
-fn is_valid_strftime(format: &str) -> bool {
-    !StrftimeItems::new(format).any(|item| matches!(item, Item::Error))
+/// # Errors
+///
+/// Returns an error when the format is invalid. `to_string` would panic then.
+/// Only formatting tells, as chrono has specifiers that it can only parse.
+fn format_timestamp<Tz: TimeZone>(
+    now: &DateTime<Tz>,
+    format: &str,
+) -> Result<String, std::fmt::Error>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let mut timestamp = String::new();
+    write!(timestamp, "{}", now.format(format))?;
+    Ok(timestamp)
 }
 
 fn parse_config(
@@ -454,7 +464,7 @@ impl ConfigurationValidator for TextFormatLogFormatConfigurationValidator {
             .as_deref()
             .map(|format| ("timestamp_format", format));
         for (directive, format) in pattern_formats.chain(timestamp_format) {
-            if !is_valid_strftime(format) {
+            if format_timestamp(&Local::now(), format).is_err() {
                 let error = ConfigurationValidationError::from(format!(
                     "Invalid `{directive}` - `{format}` is not a valid strftime format"
                 ));
@@ -722,16 +732,19 @@ mod tests {
         for (directive, value) in [
             ("timestamp_format", "%Y-%Q"),
             ("timestamp_format", "%"),
+            // chrono can parse this one, but not write it.
+            ("timestamp_format", "%d/%b/%Y %#z"),
+            ("access_pattern", "%{%#z}t"),
             ("access_pattern", "%client_ip %{%Q}t"),
         ] {
             let error = validate(directive, value).unwrap_err();
             assert!(error.contains(directive), "{error}");
         }
 
-        let pattern = FormatPattern::parse("%t|%{%Q}t");
+        let pattern = FormatPattern::parse("%t|%{%Q}t|%{%Y %#z}t");
         assert_eq!(
             pattern.format(&HashMap::new(), Some("%Q"), fixed_time),
-            "-|-"
+            "-|-|-"
         );
     }
 }
