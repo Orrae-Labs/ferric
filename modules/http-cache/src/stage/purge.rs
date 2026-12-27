@@ -9,7 +9,7 @@ use http::header::HeaderName;
 use crate::config::{CacheZoneId, PurgePropagationConfig};
 use crate::lscache::{PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
-use crate::store::CacheStore;
+use crate::store::{CacheStore, PrivatePurge};
 use ferron_observability::{MetricAttributeValue, MetricEvent, MetricType, MetricValue};
 
 pub(super) const PURGE_SOURCE_HEADER: HeaderName = HeaderName::from_static("x-purge-source");
@@ -110,7 +110,7 @@ pub(super) fn purge(
     zone_id: &CacheZoneId,
     store: &CacheStore,
     operations: &[PurgeOperation],
-    private_key: Option<&str>,
+    private: PrivatePurge<'_>,
     requesting_host: Option<&str>,
     propagation: Option<PurgePropagation<'_>>,
 ) -> PurgeStats {
@@ -129,13 +129,12 @@ pub(super) fn purge(
             .into_iter()
             .partition(|operation| operation.mode.keeps_entry());
         if !hard_operations.is_empty() {
-            let (stats, remaining) = store.purge(&hard_operations, private_key, requesting_host);
+            let (stats, remaining) = store.purge(&hard_operations, private, requesting_host);
             emit_purge_metric(ctx, zone_id, scope, stats.purged, remaining);
             total_purged += stats.purged;
         }
         if !stale_operations.is_empty() {
-            let (stats, remaining) =
-                store.purge_stale(&stale_operations, private_key, requesting_host);
+            let (stats, remaining) = store.purge_stale(&stale_operations, private, requesting_host);
             emit_purge_metric(ctx, zone_id, scope, stats.purged, remaining);
             total_purged += stats.purged;
             total_stale += stats.purged;

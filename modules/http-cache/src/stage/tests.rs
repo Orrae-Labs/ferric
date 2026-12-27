@@ -698,7 +698,7 @@ fn purge_reports_purged_and_remaining_entry_counts() {
         &CacheZoneId::Host("example.com".to_string()),
         &store,
         &operations,
-        None,
+        crate::store::PrivatePurge::AllClients,
         Some("example.com"),
         None,
     );
@@ -1457,4 +1457,34 @@ fn revalidation_sends_only_the_validators_of_the_entry() {
             assert_eq!(field(header::IF_MATCH).as_deref(), Some("\"client\""));
         });
     }
+}
+
+#[test]
+fn a_private_purge_without_an_identity_removes_nothing() {
+    block_on(async {
+        let stage = test_stage();
+        let mut asked = Vec::new();
+        for purge in ["private, *", "private, stale, *"] {
+            let as_alice = || {
+                let mut ctx = cached_context("/account", &[]);
+                ctx.auth_user = Some("alice".to_string());
+                ctx
+            };
+            let private = [("cache-control", "private, max-age=60")];
+            let page = || upstream_response(http::StatusCode::OK, &private, "alice");
+            exchange(&stage, &mut as_alice(), page()).await;
+
+            // An anonymous visitor makes the application purge "its" entries.
+            let mut anonymous = cached_context("/logout", &[]);
+            let logout = upstream_response(
+                http::StatusCode::OK,
+                &[("x-litespeed-purge", purge), ("cache-control", "no-store")],
+                "bye",
+            );
+            exchange(&stage, &mut anonymous, logout).await;
+
+            asked.push(exchange(&stage, &mut as_alice(), page()).await.0);
+        }
+        assert_eq!(asked, [false, false]);
+    });
 }

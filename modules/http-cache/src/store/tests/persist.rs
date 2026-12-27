@@ -222,7 +222,7 @@ fn purge_persists_tombstone() {
                     selectors: vec![PurgeSelector::Url("https://example.com/page".to_string())],
                     mode: PurgeMode::Delete,
                 }],
-                None,
+                PrivatePurge::AllClients,
                 None,
             );
             assert_eq!(stats.purged, 1);

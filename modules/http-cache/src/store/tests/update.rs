@@ -255,7 +255,7 @@ fn purge_all_scoped_to_requesting_host() {
         mode: PurgeMode::Delete,
     }];
 
-    let (stats, len) = store.purge(&operations, None, Some("b.example.com"));
+    let (stats, len) = store.purge(&operations, PrivatePurge::AllClients, Some("b.example.com"));
     assert_eq!(stats.purged, 1);
     assert_eq!(len, 1);
     assert!(
@@ -284,7 +284,7 @@ fn purge_all_scoped_to_requesting_host() {
     );
 
     // A host-ambiguous purge (no requesting host) is zone-wide.
-    let (stats, len) = store.purge(&operations, None, None);
+    let (stats, len) = store.purge(&operations, PrivatePurge::AllClients, None);
     assert_eq!(stats.purged, 1);
     assert_eq!(len, 0);
 }
@@ -327,7 +327,7 @@ fn tag_purge_scoped_to_requesting_host() {
         mode: PurgeMode::Delete,
     }];
 
-    let (stats, len) = store.purge(&operations, None, Some("a.example.com"));
+    let (stats, len) = store.purge(&operations, PrivatePurge::AllClients, Some("a.example.com"));
     assert_eq!(stats.purged, 1);
     assert_eq!(len, 1);
     assert!(
@@ -381,7 +381,7 @@ fn variants_by_base_cleaned_up_after_purge_removes_all_entries() {
         selectors: vec![PurgeSelector::All],
         mode: PurgeMode::Delete,
     }];
-    store.purge(&operations, None, None);
+    store.purge(&operations, PrivatePurge::AllClients, None);
 
     assert!(
         !store
@@ -568,7 +568,7 @@ fn purge_stale_expires_entry_for_stale_serving() {
         selectors: vec![PurgeSelector::Tag("stale-tag".to_string())],
         mode: PurgeMode::Expire,
     }];
-    let (stats, len) = store.purge_stale(&operations, None, None);
+    let (stats, len) = store.purge_stale(&operations, PrivatePurge::AllClients, None);
     assert_eq!(stats.purged, 1);
     // Soft purge retains the entry (unlike a hard purge).
     assert_eq!(len, 1);
@@ -610,7 +610,7 @@ fn purge_stale_without_window_behaves_like_miss() {
         selectors: vec![PurgeSelector::All],
         mode: PurgeMode::Expire,
     }];
-    let (stats, len) = store.purge_stale(&operations, None, None);
+    let (stats, len) = store.purge_stale(&operations, PrivatePurge::AllClients, None);
     assert_eq!(stats.purged, 1);
     assert_eq!(len, 1);
 

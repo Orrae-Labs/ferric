@@ -36,6 +36,11 @@ pub(crate) use self::key::{key_text, normalize_key_value};
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
+pub(crate) use self::purge::PrivatePurge;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) use self::purge::{remove_hop_by_hop_headers, strip_store_headers};
 use self::types::StoredVariant;
 #[expect(
@@ -479,7 +484,7 @@ impl CacheStore {
     pub(crate) fn purge(
         &self,
         operations: &[PurgeOperation],
-        current_private_key: Option<&str>,
+        private: PrivatePurge<'_>,
         requesting_host: Option<&str>,
     ) -> (StoreStats, usize) {
         let mut stats = StoreStats::default();
@@ -487,7 +492,7 @@ impl CacheStore {
 
         for (key, entry) in self.entries.iter() {
             if operations.iter().any(|operation| {
-                purge::entry_matches_purge(&entry, operation, current_private_key, requesting_host)
+                purge::entry_matches_purge(&entry, operation, private, requesting_host)
             }) {
                 keys_to_remove.insert(key);
             }
@@ -520,7 +525,7 @@ impl CacheStore {
     pub(crate) fn purge_stale(
         &self,
         operations: &[PurgeOperation],
-        current_private_key: Option<&str>,
+        private: PrivatePurge<'_>,
         requesting_host: Option<&str>,
     ) -> (StoreStats, usize) {
         let mut stats = StoreStats::default();
@@ -528,7 +533,7 @@ impl CacheStore {
         let mut keys_to_expire = AHashSet::default();
         for (key, entry) in self.entries.iter() {
             if operations.iter().any(|operation| {
-                purge::entry_matches_purge(&entry, operation, current_private_key, requesting_host)
+                purge::entry_matches_purge(&entry, operation, private, requesting_host)
             }) {
                 keys_to_expire.insert(key);
             }

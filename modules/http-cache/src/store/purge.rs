@@ -5,10 +5,24 @@ use crate::policy::CacheScope;
 
 use super::types::StoredEntry;
 
+/// Whose private entries a purge may remove.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum PrivatePurge<'a> {
+    /// Those of every client, for an authorised `PURGE` request.
+    AllClients,
+    /// Those stored under the private key of the request that caused the purge.
+    /// Without a key the request owns no private entry, so nothing matches.
+    Client(Option<&'a str>),
+}
+
 pub(super) fn entry_matches_purge(
     entry: &StoredEntry,
     operation: &PurgeOperation,
-    current_private_key: Option<&str>,
+    private: PrivatePurge<'_>,
     requesting_host: Option<&str>,
 ) -> bool {
     if entry.scope != operation.scope {
@@ -25,14 +39,15 @@ pub(super) fn entry_matches_purge(
         return false;
     }
 
-    // FIXME: without a private key this matches the private entries of every
-    // user. That also happens for an `X-LiteSpeed-Purge` on a response to a
-    // request that has no identity.
-    if operation.scope == CacheScope::Private
-        && current_private_key.is_some()
-        && entry.private_key.as_deref() != current_private_key
-    {
-        return false;
+    if operation.scope == CacheScope::Private {
+        match private {
+            PrivatePurge::AllClients => {}
+            PrivatePurge::Client(key) => {
+                if key.is_none() || entry.private_key.as_deref() != key {
+                    return false;
+                }
+            }
+        }
     }
 
     operation.selectors.iter().any(|selector| match selector {

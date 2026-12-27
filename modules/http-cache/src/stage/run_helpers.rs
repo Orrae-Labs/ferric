@@ -22,8 +22,8 @@ use crate::policy::{
     StoreTerms, evaluate_response_policy, parse_request_policy, satisfies_freshness_constraints,
 };
 use crate::store::{
-    CacheStore, Fetch, LookupEntry, LookupHit, LookupMiss, LookupOutcome, StoreStats, StoredEntry,
-    VaryRule, merge_revalidation_headers,
+    CacheStore, Fetch, LookupEntry, LookupHit, LookupMiss, LookupOutcome, PrivatePurge, StoreStats,
+    StoredEntry, VaryRule, merge_revalidation_headers,
 };
 
 use super::helpers::{
@@ -308,7 +308,7 @@ fn handle_purge_request(
         fwd.zone_id,
         fwd.store,
         &purge_ops,
-        None,
+        PrivatePurge::AllClients,
         request
             .request_headers
             .get(header::HOST)
@@ -965,7 +965,7 @@ fn apply_litespeed_purge(
         &state.zone_id,
         &state.store,
         &purge_ops,
-        state.private_key.as_deref(),
+        PrivatePurge::Client(state.private_key.as_deref()),
         requesting_host,
         Some(cache_stage.purge_propagation(&state.config.purge_propagation)),
     );

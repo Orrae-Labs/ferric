@@ -410,7 +410,7 @@ fn purge_respects_scope_selectors_and_private_key() {
         },
     ];
 
-    let (stats, len) = store.purge(&operations, Some("user=1"), None);
+    let (stats, len) = store.purge(&operations, PrivatePurge::Client(Some("user=1")), None);
     assert_eq!(stats.purged, 2);
     assert_eq!(len, 1);
     assert_eq!(
@@ -426,6 +426,11 @@ fn purge_respects_scope_selectors_and_private_key() {
         lookup_body(&store, "https://example.com/account-2", Some("user=2")),
         Some(Bytes::from_static(b"user-2"))
     );
+
+    let (stats, _) = store.purge(&operations, PrivatePurge::Client(None), None);
+    assert_eq!(stats.purged, 0);
+    let (stats, len) = store.purge(&operations, PrivatePurge::AllClients, None);
+    assert_eq!((stats.purged, len), (1, 0));
 }
 
 #[test]
