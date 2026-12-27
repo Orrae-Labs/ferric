@@ -60,10 +60,10 @@ example.com {
 | `methods`        | `<string>...` | Allowed methods for preflight.                  | none                 |
 | `headers`        | `<string>...` | Allowed request headers for preflight.          | none                 |
 | `credentials`    | `<bool>`      | Allow credentials such as cookies and auth headers. | `false`          |
-| `max_age`        | `<number>`    | Preflight cache duration in seconds.            | none                 |
+| `max_age`        | `<duration>`  | Preflight cache duration, for example `86400` (seconds) or `"1d"`. | none |
 | `expose_headers` | `<string>...` | Response headers exposed to the browser.        | none                 |
 
-`origins` accepts interpolation, for example `{{request.header.origin}}` to reflect the `Origin` header. With no `origins` value, CORS stays disabled.
+`origins` accepts interpolation, for example `{{request.header.origin}}` to reflect the `Origin` header. With no `origins` value, CORS stays disabled. A `max_age` that is negative or not a duration is a configuration error.
 
 ### Preflight and response headers
 

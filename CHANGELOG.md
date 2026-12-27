@@ -245,6 +245,10 @@
 
 - **`ferron-passwd --stdin` refuses unreadable and blank passwords**: a line that was not valid UTF-8 printed a valid hash of an empty password, so anyone could log in as that user without a password. Such a line, or a blank one, now ends the command with an error and exit code 1.
 
+#### Configuration
+
+- **A negative or huge decimal duration no longer stops the server**: a value such as `cors { max_age -1.5 }` passed validation and crashed the server on the first request. In other directives, such as `timeout` in `rate_limit_backend`, it crashed validation, including during a reload of a running server. Such a value now counts as an invalid duration, and an invalid `max_age` fails configuration validation.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

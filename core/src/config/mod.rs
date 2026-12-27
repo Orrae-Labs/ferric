@@ -381,14 +381,10 @@ impl ServerConfigurationValue {
         }
     }
 
-    /// `Number` is whole seconds (`None` when negative), `Float` is seconds,
+    /// `Number` is whole seconds (`None` when negative), `Float` is seconds
+    /// (`None` when negative, not finite, or too large for a [`Duration`]),
     /// and `String` is parsed by [`parse_duration`] (`None` when it does not
     /// parse). Other variants give `None`.
-    ///
-    /// # Panics
-    ///
-    /// Panics on a `Float` that is negative, not finite, or too large for a
-    /// [`Duration`].
     // FIXME: `None` means both "not a duration type" and "a malformed
     // duration string"; `parse_duration`'s error is dropped, so validators
     // can only print a generic message. Return a typed error instead.
@@ -397,10 +393,7 @@ impl ServerConfigurationValue {
     pub fn as_duration(&self) -> Option<Duration> {
         match self {
             Self::Number(n, _) => u64::try_from(*n).ok().map(Duration::from_secs),
-            // FIXME: `Duration::from_secs_f64` panics on a negative, non-finite or
-            // too large float, so a value such as `-1.5` aborts validation
-            // instead of being rejected. Use `Duration::try_from_secs_f64`.
-            Self::Float(f, _) => Some(Duration::from_secs_f64(*f)),
+            Self::Float(f, _) => Duration::try_from_secs_f64(*f).ok(),
             Self::String(s, _) => parse_duration(s).ok(),
             Self::Boolean(..) | Self::InterpolatedString(..) => None,
         }
@@ -574,5 +567,14 @@ mod tests {
                 .as_deref(),
             Some("example.com:8080/{{env.MISSING}}{{missing}}")
         );
+    }
+
+    #[test]
+    fn a_float_that_is_no_duration_gives_none() {
+        let duration = |value| ServerConfigurationValue::Float(value, None).as_duration();
+        assert_eq!(duration(1.5), Some(std::time::Duration::from_millis(1500)));
+        for value in [-1.5, 1e300, f64::NAN, f64::INFINITY] {
+            assert_eq!(duration(value), None, "{value}");
+        }
     }
 }

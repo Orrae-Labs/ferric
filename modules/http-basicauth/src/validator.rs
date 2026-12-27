@@ -343,7 +343,7 @@ impl BasicAuthValidator {
             .with_span(entry_span(entry))
         })?;
 
-        // `as_duration` panics on some floats, and a duration was never a float.
+        // A float was never accepted here.
         let duration = match value {
             ServerConfigurationValue::Number(..) | ServerConfigurationValue::String(..) => {
                 value.as_duration()

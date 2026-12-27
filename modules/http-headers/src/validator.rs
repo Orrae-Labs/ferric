@@ -82,6 +82,18 @@ fn validate_cors_block(
     ferron_core::validate_nested!(block, used(sub), headers, args(*) => [ServerConfigurationValue::String(_, _)]);
     ferron_core::validate_nested!(block, used(sub), credentials, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferron_core::validate_nested!(block, used(sub), max_age, optional args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _) | ServerConfigurationValue::String(_, _)]);
+    for entry in block.directives.get("max_age").into_iter().flatten() {
+        if entry
+            .args
+            .first()
+            .is_some_and(|value| value.as_duration().is_none())
+        {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `max_age` in `cors` - must be a duration of 0 seconds or more",
+            )
+            .with_span(entry_span(entry)));
+        }
+    }
     ferron_core::validate_nested!(block, used(sub), expose_headers, args(*) => [ServerConfigurationValue::String(_, _)]);
 
     if block_flag(block, "credentials") == Some(true) && origins_allow_all(block) {
@@ -112,4 +124,50 @@ fn block_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool>
         .get(directive)
         .and_then(|entries| entries.first())
         .map(ServerConfigurationDirectiveEntry::get_flag)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_age_must_be_a_duration() {
+        let validate = |value: ServerConfigurationValue| {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![value],
+                children: None,
+                span: None,
+            };
+            let block = ServerConfigurationBlock {
+                directives: std::sync::Arc::new(
+                    std::iter::once(("max_age".to_string(), vec![entry])).collect(),
+                ),
+                matchers: HashMap::default(),
+                span: None,
+            };
+            let mut ctx = ferron_core::config::validator::ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            validate_cors_block(&block, &mut ctx).map_err(|error| error.to_string())
+        };
+        for value in [
+            ServerConfigurationValue::Number(0, None),
+            ServerConfigurationValue::Float(1.5, None),
+            ServerConfigurationValue::String("1h".to_string(), None),
+        ] {
+            assert_eq!(validate(value), Ok(()));
+        }
+        for value in [
+            ServerConfigurationValue::Number(-1, None),
+            ServerConfigurationValue::Float(-1.5, None),
+            ServerConfigurationValue::String("soon".to_string(), None),
+        ] {
+            let error = validate(value).unwrap_err();
+            assert!(error.contains("`max_age`"), "{error}");
+        }
+    }
 }
