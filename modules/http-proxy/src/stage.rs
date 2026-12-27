@@ -63,7 +63,9 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             Ok(None) => return Ok(StageOutcome::Continue),
             Err(e) => {
                 log_config_error(ctx, &e);
-                return Ok(StageOutcome::Continue);
+                // The request is for a backend, so no later stage may answer it.
+                set_failure_response(ctx, 502, "config_error");
+                return Ok(StageOutcome::Stop);
             }
         };
 
@@ -246,10 +248,15 @@ fn report_proxy_error(ctx: &mut HttpContext, e: &ProxyError) {
         },
     ));
     let status_code = e.http_status_hint().map_or(502, |sh| sh.as_u16());
+    set_failure_response(ctx, status_code, e.error_type());
+}
+
+/// Set the built-in error response and emit the failure metric.
+fn set_failure_response(ctx: &mut HttpContext, status_code: u16, error_type: &'static str) {
     crate::metrics::emit_proxy_failure_metric(
         ctx,
         status_code,
-        e.error_type(),
+        error_type,
         current_event_trace_context(ctx),
     );
     ctx.res = Some(ferron_http::HttpResponse::BuiltinError(status_code, None));
@@ -259,7 +266,7 @@ fn report_proxy_error(ctx: &mut HttpContext, e: &ProxyError) {
     );
     ctx.get_span_attributes().insert(
         "error.type",
-        TraceAttributeValue::String(e.error_type().to_string()),
+        TraceAttributeValue::String(error_type.to_string()),
     );
 }
 

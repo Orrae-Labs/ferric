@@ -138,6 +138,7 @@
 - **Active health checks work again**: the first `active_check` probe hit a panic while Ferron set up its TLS client. A release build ended the whole server process on the first request to such an upstream. Probes of `https://` upstreams could not work either. Both now work, and probes present the client certificate of the upstream (`cert` and `key`).
 - **A client certificate that cannot be used is an error**: with `cert` and `key` on an upstream, Ferron connected without a client certificate if the key did not belong to the certificate or had an unsupported type, or if only one of the two was set. Startup and reload now fail with the name of the file, also for files that are missing, unreadable or empty. `cert` on an `http://` upstream is an error as well. Before you upgrade, run `ferron doctor`.
 - **A `ca` bundle that cannot be used is an error**: a `ca` value that was not a string was ignored, and Ferron trusted the public certificate authorities instead of the private one. A bundle that was missing or had no certificate was only noticed when requests failed. Startup and reload now fail in these cases. `ferron validate` also no longer reports `ca` as an unused directive.
+- **A `proxy` block that fails for a request answers `502 Bad Gateway`**: if a setting could only be checked during a request and was invalid, such as a `cert` path with a variable, Ferron skipped the reverse proxy and let the rest of the host answer, for example with static files. It now answers `502` and logs the reason as before.
 
 #### Forward proxy
 

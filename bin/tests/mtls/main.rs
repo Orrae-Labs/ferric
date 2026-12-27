@@ -381,6 +381,43 @@ fn a_reload_with_an_unusable_credential_keeps_the_old_one() {
     }
 }
 
+/// A certificate chosen by the request can only be checked per request. When
+/// it is unusable, no other handler of the host answers instead.
+#[test]
+fn a_credential_that_fails_for_a_request_does_not_fall_through() {
+    let lab = Lab::new();
+    let identity = lab.ca.client("edge");
+    let (backend_port, _backend) = lab.backend(ECHO);
+    std::fs::write(lab.path().join("index.html"), "static file").unwrap();
+    let port = free_port();
+    let dir = lab.path().display();
+    let config = format!(
+        r#"
+{GLOBAL}
+*:{port} {{
+    root "{dir}"
+    proxy {{
+        ca "{}"
+        upstream "https://localhost:{backend_port}" {{
+            cert "{dir}/backend-ca-{{{{request.header.x-tenant}}}}.crt"
+            key "{}"
+        }}
+    }}
+}}
+"#,
+        lab.ca.cert.display(),
+        identity.key.display(),
+    );
+    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    assert_ok(
+        &get(port, "app.example", &[("X-Tenant", "edge")]),
+        "cn=<edge>",
+    );
+    let response = get(port, "app.example", &[("X-Tenant", "other")]);
+    assert_eq!(response.status, 502, "{response:?}");
+    assert!(!response.text.contains("static file"), "{response:?}");
+}
+
 /// A visitor with a certificate from one CA, an edge that authenticates it,
 /// and a backend that only knows the CA of the edge's own certificate.
 #[test]
