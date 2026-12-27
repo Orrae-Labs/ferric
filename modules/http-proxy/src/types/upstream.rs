@@ -244,6 +244,18 @@ impl Upstream {
     }
 }
 
+/// Whether Ferron connects to `url` over TLS. It reads a URL without a scheme,
+/// such as `backend:8443`, as one without TLS.
+#[must_use]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn uses_tls(url: &str) -> bool {
+    url.parse::<http::Uri>()
+        .is_ok_and(|uri| uri.scheme() == Some(&http::uri::Scheme::HTTPS))
+}
+
 /// Returns true if the URL host is an IP literal (IPv4 or IPv6) or localhost.
 #[inline]
 #[must_use]

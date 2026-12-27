@@ -556,7 +556,7 @@ example.com {
 }
 ```
 
-Ferron requires both `cert` and `key`. Both files must be PEM-encoded. A credential that Ferron cannot use is a configuration error, and Ferron never connects without the certificate instead. This covers a missing or unreadable file, a file without a certificate or key, an unsupported key type, and a key that does not belong to the certificate. Startup fails, and a reload keeps the old configuration. `cert` on an `http://` upstream is an error too.
+Ferron requires both `cert` and `key`. Both files must be PEM-encoded. A credential that Ferron cannot use is a configuration error, and Ferron never connects without the certificate instead. This covers a missing or unreadable file, a file without a certificate or key, an unsupported key type, and a key that does not belong to the certificate. Startup fails, and a reload keeps the old configuration. `cert` on an upstream whose URL does not start with `https://`, such as `http://backend` or `backend:8443`, is an error too. If the URL depends on the request or on a variable, such a request gets a `502 Bad Gateway`.
 
 `ferron validate` checks files that exist, and `ferron doctor` also reports missing ones. If a path contains a request variable such as `{{request.host}}`, Ferron checks the files when a request needs them. A request whose files cannot be used gets a `502 Bad Gateway`.
 

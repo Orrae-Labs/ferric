@@ -774,6 +774,45 @@ fn a_credential_that_fails_for_a_request_does_not_fall_through() {
 /// A visitor with a certificate from one CA, an edge that authenticates it,
 /// and a backend that only knows the CA of the edge's own certificate.
 #[test]
+fn an_upstream_with_a_certificate_is_never_used_without_tls() {
+    let lab = Lab::new();
+    let edge = lab.ca.client("edge");
+    let (tls_port, _backend) = lab.backend(ECHO);
+    let plain_port = free_port();
+    let _plain = Ferron::start(
+        lab.path(),
+        "plain",
+        plain_port,
+        &format!("{GLOBAL}\n*:{plain_port} {{\nstatus 200\n}}"),
+    );
+    let (port, _ferron) = lab.edge(&upstream(
+        "{{request.header.x-backend}}",
+        &lab.ca,
+        &edge,
+        "",
+    ));
+    for url in [
+        format!("http://localhost:{plain_port}"),
+        format!("HTTP://localhost:{plain_port}"),
+        format!("localhost:{plain_port}"),
+        format!("127.0.0.1:{plain_port}"),
+    ] {
+        let response = get(port, "app.example", &[("X-Backend", &url)]);
+        assert_eq!(response.status, 502, "{url}");
+    }
+    let url = format!("https://localhost:{tls_port}");
+    assert_ok(
+        &get(port, "app.example", &[("X-Backend", &url)]),
+        "cn=<edge>",
+    );
+
+    let url = format!("127.0.0.1:{plain_port}");
+    let config = edge_config(free_port(), &upstream(&url, &lab.ca, &edge, ""));
+    let log = Ferron::refused(lab.path(), "without-scheme", &config);
+    assert!(log.contains("`https://` URL"), "{log}");
+}
+
+#[test]
 fn mtls_on_both_hops_keeps_the_identities_apart() {
     let lab = Lab::new();
     let visitor_ca = Ca::new(lab.path(), "visitor-ca");

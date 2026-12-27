@@ -12,10 +12,11 @@ use super::{
     first_flag, first_number, first_str, first_string, tls_files::client_credentials,
 };
 use crate::types::health::UpstreamHealthCheckConfig;
-use crate::types::upstream::SrvUpstream;
+use crate::types::srv::srv_scheme;
 use crate::types::upstream::{
     BackendSettings, MtlsCredentials, StaticUpstream, Upstream, UpstreamInner,
 };
+use crate::types::upstream::{SrvUpstream, uses_tls};
 
 /// Sub-directives shared by `upstream` and `srv` blocks.
 struct CommonUpstreamOptions {
@@ -134,7 +135,7 @@ impl CommonUpstreamOptions {
 /// # Errors
 ///
 /// Returns an error when the URL is missing, a client certificate cannot be
-/// used, or the `active_check` block is invalid.
+/// used or would not be used, or the `active_check` block is invalid.
 #[inline]
 pub(super) fn parse_upstream_entry(
     entry: &ServerConfigurationDirectiveEntry,
@@ -171,6 +172,10 @@ pub(super) fn parse_upstream_entry(
         }
     }
 
+    // The URL can depend on the request, so the validator cannot catch this.
+    if mtls.is_some() && !uses_tls(&url) {
+        return Err(format!("`cert` needs an upstream with an `https://` URL, not `{url}`").into());
+    }
     let (inner, dns_servers) = options.into_parts(mtls);
     cfg.upstreams.push(Upstream::Static(StaticUpstream {
         url,
@@ -188,7 +193,7 @@ pub(super) fn parse_upstream_entry(
 /// # Errors
 ///
 /// Returns an error when the SRV name is missing, a client certificate cannot be
-/// used, or the `active_check` block is invalid.
+/// used or would not be used, or the `active_check` block is invalid.
 #[inline]
 pub(super) fn parse_srv_entry(
     entry: &ServerConfigurationDirectiveEntry,
@@ -210,6 +215,12 @@ pub(super) fn parse_srv_entry(
         }
     }
 
+    if mtls.is_some() && srv_scheme(&srv_name) != "https" {
+        return Err(format!(
+            "`cert` needs an `srv` name that starts with `_https.`, not `{srv_name}`"
+        )
+        .into());
+    }
     let (inner, dns_servers) = options.into_parts(mtls);
     cfg.upstreams.push(Upstream::Srv(SrvUpstream {
         srv_name,

@@ -16,6 +16,7 @@ use crate::config::tls_files::{
     CredentialEntries, TlsFileError, fixed_ca_path, read_ca_bundle, read_credentials,
 };
 use crate::types::srv::srv_scheme;
+use crate::types::upstream::uses_tls;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -444,11 +445,10 @@ fn refuse_unused_client_certificate(
         .args
         .first()
         .and_then(ServerConfigurationValue::as_str)
-        .and_then(|url| url.get(..7))
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"));
+        .is_some_and(|url| !uses_tls(url));
     if without_tls && block.directives.contains_key("cert") {
         return Err(ConfigurationValidationError::from(
-            "`cert` has no effect on an `http://` upstream; use an `https://` URL",
+            "`cert` needs an upstream with an `https://` URL",
         )
         .with_span(first_entry_span(block, "cert")));
     }

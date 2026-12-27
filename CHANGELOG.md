@@ -153,6 +153,7 @@
 - **DNS lookups of upstreams recover from failures and respect the TTL**: after one failed lookup, all requests for that hostname or SRV name could hang for up to a minute. After a successful one, an address could be used for up to a minute past its TTL. Ferron now looks a name up again as soon as its TTL ends, with one lookup for all waiting requests. If the DNS server does not answer, it keeps the last known addresses for up to 24 hours and logs a warning.
 - **One host's TLS or probe settings no longer take a backend down for others**: hosts that named the same backend shared its circuit breaker and its health, even with a different `ca`, `no_verification`, HTTP version or `active_check`. A wrong `ca` on one host gave the others `503 Service Unavailable`. The state, and the count for `limit`, is now shared only between hosts with the same settings.
 - **A reload stops all health checks of the old configuration**: a request that was in progress during the reload could start the old checks again. They went on until the next reload, and could mark a healthy backend as unhealthy if `active_check` had changed.
+- **An upstream with a client certificate is never used without TLS**: Ferron sent requests in cleartext and without the certificate if the URL of the upstream had no scheme, such as `backend:8443`, or if a variable in the URL gave an `http://` URL. The first is now a configuration error, and for the second the request gets a `502 Bad Gateway`.
 
 #### Forward proxy
 
