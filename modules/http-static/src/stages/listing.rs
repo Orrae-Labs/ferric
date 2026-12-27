@@ -19,7 +19,7 @@ use ferron_observability::TraceAttributeValue;
 use http::{Method, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full};
 
-use super::reply::{Reply, empty_body, method_reply, respond};
+use super::reply::{Outcome, Reply, empty_body, method_reply, respond};
 
 pub struct DirectoryListingStage;
 
@@ -102,7 +102,11 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
         }
 
         if !ctx.http.configuration.get_flag("directory_listing", false) {
-            respond(ctx, request, Reply::builtin(403, None, "listing_disabled"));
+            respond(
+                ctx,
+                request,
+                Reply::builtin(403, None, Outcome::ListingDisabled),
+            );
             return Ok(StageOutcome::Stop);
         }
 
@@ -143,7 +147,7 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
                 .boxed_unsync()
         };
 
-        respond(ctx, request, Reply::custom(builder, body, "listing"));
+        respond(ctx, request, Reply::custom(builder, body, Outcome::Listing));
         Ok(StageOutcome::Stop)
     }
 }

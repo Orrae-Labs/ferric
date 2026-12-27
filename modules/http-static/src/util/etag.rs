@@ -19,9 +19,7 @@ pub(crate) fn build_etag_header_map(
     cache_control: Option<&str>,
 ) -> http::HeaderMap {
     let mut header_map = http::HeaderMap::new();
-    if let Some(etag) =
-        etag.and_then(|e| HeaderValue::from_str(&construct_etag(e, None, true)).ok())
-    {
+    if let Some(etag) = etag.and_then(|e| HeaderValue::from_str(&weak_etag(e, None)).ok()) {
         header_map.insert(header::ETAG, etag);
     }
     if let Some(v) = vary {
@@ -101,26 +99,17 @@ pub(crate) fn split_etag_request(etag: &str) -> Vec<String> {
     result
 }
 
-/// Extract `ETag` inner value, optionally handling weak `ETags`.
-///
-/// Returns `(etag_value, compression_suffix, is_weak)`.
-fn extract_etag_inner(input: &str, weak: bool) -> Option<(String, Option<String>, bool)> {
-    let (is_weak, trimmed_raw) = if weak {
-        input
-            .strip_prefix("W/")
-            .map_or((false, input), |s| (true, s))
-    } else {
-        (false, input)
-    };
-
+/// Splits an entity tag into the file's opaque tag and the compression suffix.
+fn extract_etag_inner(input: &str) -> Option<(String, Option<ContentCoding>)> {
+    let trimmed_raw = input.strip_prefix("W/").unwrap_or(input);
     let trimmed = trimmed_raw.trim_matches('"').trim();
     if trimmed.is_empty() {
         return None;
     }
 
     // Detect compression suffix at the end (e.g. "abc-precompress-br" -> base="abc", suffix="br")
-    for sfx in ContentCoding::ALL.iter().map(|coding| coding.token()) {
-        let combined = format!("-{sfx}");
+    for &coding in ContentCoding::ALL {
+        let combined = format!("-{}", coding.token());
         if trimmed.ends_with(&combined) {
             let mut base = trimmed[..trimmed.len() - combined.len()].to_string();
             // Remove optional "-precompress" marker if present
@@ -131,26 +120,23 @@ fn extract_etag_inner(input: &str, weak: bool) -> Option<(String, Option<String>
             if base.ends_with('-') {
                 base.pop();
             }
-            return Some((base, Some(sfx.to_string()), is_weak));
+            return Some((base, Some(coding)));
         }
     }
 
     // No compression suffix found, return full trimmed value as ETag
-    Some((trimmed.to_string(), None, is_weak))
+    Some((trimmed.to_string(), None))
 }
 
-/// Construct an `ETag` string.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn construct_etag(etag: &str, suffix: Option<&str>, weak: bool) -> String {
-    let inner = suffix.map_or_else(|| etag.to_string(), |s| format!("{etag}-{s}"));
-    if weak {
-        format!("W/\"{inner}\"")
-    } else {
-        format!("\"{inner}\"")
-    }
+pub(crate) fn weak_etag(opaque: &str, suffix: Option<ContentCoding>) -> String {
+    suffix.map_or_else(
+        || format!("W/\"{opaque}\""),
+        |coding| format!("W/\"{opaque}-{}\"", coding.token()),
+    )
 }
 
 /// Check if an `If-None-Match` header value matches an `ETag`.
@@ -164,18 +150,18 @@ pub(crate) fn construct_etag(etag: &str, suffix: Option<&str>, weak: bool) -> St
 )]
 pub(crate) fn not_modified_etag(header: &str, etag: &str) -> Option<String> {
     if header == "*" {
-        return Some(construct_etag(etag, None, true));
+        return Some(weak_etag(etag, None));
     }
 
     for tag in split_etag_request(header) {
-        if let Some((extracted, suffix_opt, _)) = extract_etag_inner(&tag, true)
+        if let Some((extracted, suffix)) = extract_etag_inner(&tag)
             && extracted == etag
         {
             // RFC 7232 mandates that clients MUST NOT use weak validators
             // for range requests
             //
             // And Ferron's static file serving only emits weak ETags...
-            return Some(construct_etag(etag, suffix_opt.as_deref(), true));
+            return Some(weak_etag(etag, suffix));
         }
     }
 
@@ -316,45 +302,45 @@ mod tests {
 
     #[test]
     fn extract_etag_strong() {
-        let result = extract_etag_inner("\"abc123\"", true);
-        assert_eq!(result, Some(("abc123".to_string(), None, false)));
+        let result = extract_etag_inner("\"abc123\"");
+        assert_eq!(result, Some(("abc123".to_string(), None)));
     }
 
     #[test]
     fn extract_etag_weak() {
-        let result = extract_etag_inner("W/\"abc123\"", true);
-        assert_eq!(result, Some(("abc123".to_string(), None, true)));
+        let result = extract_etag_inner("W/\"abc123\"");
+        assert_eq!(result, Some(("abc123".to_string(), None)));
     }
 
     #[test]
     fn extract_etag_with_compression_suffix() {
-        let result = extract_etag_inner("\"abc123-br\"", true);
+        let result = extract_etag_inner("\"abc123-br\"");
         assert_eq!(
             result,
-            Some(("abc123".to_string(), Some("br".to_string()), false))
+            Some(("abc123".to_string(), Some(ContentCoding::Brotli)))
         );
     }
 
     #[test]
     fn extract_etag_with_precompress_and_suffix() {
-        let result = extract_etag_inner("\"abc-precompress-br\"", true);
+        let result = extract_etag_inner("\"abc-precompress-br\"");
         assert_eq!(
             result,
-            Some(("abc".to_string(), Some("br".to_string()), false))
+            Some(("abc".to_string(), Some(ContentCoding::Brotli)))
         );
     }
 
     #[test]
     fn extract_etag_no_weak_prefix() {
-        let result = extract_etag_inner("\"abc\"", false);
-        assert_eq!(result, Some(("abc".to_string(), None, false)));
+        let result = extract_etag_inner("\"abc\"");
+        assert_eq!(result, Some(("abc".to_string(), None)));
     }
 
     #[test]
     fn roundtrip_split_etag() {
-        let original = "\"abc123-deflate\"";
-        if let Some((etag, suffix, weak)) = extract_etag_inner(original, true) {
-            let reconstructed = construct_etag(&etag, suffix.as_deref(), weak);
+        let original = "W/\"abc123-deflate\"";
+        if let Some((etag, suffix)) = extract_etag_inner(original) {
+            let reconstructed = weak_etag(&etag, suffix);
             assert_eq!(reconstructed, original);
         } else {
             panic!("extract_etag_inner returned None");

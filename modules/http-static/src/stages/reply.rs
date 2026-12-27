@@ -21,21 +21,53 @@ pub(super) type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
 /// The methods a static file or a directory listing answers.
 const ALLOWED_METHODS: &str = "GET, HEAD, POST, OPTIONS";
 
+/// The `ferron.static.outcome` metric attribute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Options,
+    MethodNotAllowed,
+    Head,
+    Full,
+    NotModified,
+    PreconditionFailed,
+    BadRequest,
+    PartialContent,
+    RangeNotSatisfiable,
+    InternalError,
+    Listing,
+    ListingDisabled,
+}
+
+impl Outcome {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Options => "options",
+            Self::MethodNotAllowed => "method_not_allowed",
+            Self::Head => "head",
+            Self::Full => "full",
+            Self::NotModified => "not_modified",
+            Self::PreconditionFailed => "precondition_failed",
+            Self::BadRequest => "bad_request",
+            Self::PartialContent => "partial_content",
+            Self::RangeNotSatisfiable => "range_not_satisfiable",
+            Self::InternalError => "internal_error",
+            Self::Listing => "listing",
+            Self::ListingDisabled => "listing_disabled",
+        }
+    }
+}
+
 /// A finished response, with the status and outcome that the metric and
 /// the span record. The status is taken from the response itself.
 pub(super) struct Reply {
     response: HttpResponse,
     status: u16,
-    outcome: &'static str,
+    outcome: Outcome,
 }
 
 impl Reply {
     /// A built-in error page with optional extra headers.
-    pub(super) const fn builtin(
-        status: u16,
-        headers: Option<HeaderMap>,
-        outcome: &'static str,
-    ) -> Self {
+    pub(super) const fn builtin(status: u16, headers: Option<HeaderMap>, outcome: Outcome) -> Self {
         Self {
             response: HttpResponse::BuiltinError(status, headers),
             status,
@@ -45,18 +77,18 @@ impl Reply {
 
     /// The answer for a response whose builder rejected a header.
     pub(super) const fn build_failure() -> Self {
-        Self::builtin(500, None, "internal_error")
+        Self::builtin(500, None, Outcome::InternalError)
     }
 
     /// Builds a custom response, or the 500 reply if a header is invalid.
-    pub(super) fn custom(builder: Builder, body: ResponseBody, outcome: &'static str) -> Self {
+    pub(super) fn custom(builder: Builder, body: ResponseBody, outcome: Outcome) -> Self {
         builder.body(body).map_or_else(
             |_| Self::build_failure(),
             |response| Self::from_response(response, outcome),
         )
     }
 
-    pub(super) fn from_response(response: Response<ResponseBody>, outcome: &'static str) -> Self {
+    pub(super) fn from_response(response: Response<ResponseBody>, outcome: Outcome) -> Self {
         Self {
             status: response.status().as_u16(),
             response: HttpResponse::Custom(response),
@@ -72,7 +104,7 @@ pub(super) fn method_reply(method: &Method) -> Option<Reply> {
         let builder = Response::builder()
             .status(StatusCode::NO_CONTENT)
             .header(header::ALLOW, ALLOWED_METHODS);
-        return Some(Reply::custom(builder, empty_body(), "options"));
+        return Some(Reply::custom(builder, empty_body(), Outcome::Options));
     }
 
     if method != Method::GET && method != Method::HEAD && method != Method::POST {
@@ -81,7 +113,7 @@ pub(super) fn method_reply(method: &Method) -> Option<Reply> {
         return Some(Reply::builtin(
             405,
             Some(allow_headers),
-            "method_not_allowed",
+            Outcome::MethodNotAllowed,
         ));
     }
 
@@ -105,7 +137,7 @@ pub(super) fn empty_body() -> ResponseBody {
     Empty::new().map_err(|never| match never {}).boxed_unsync()
 }
 
-fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome: &'static str) {
+fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome: Outcome) {
     ctx.http.events.emit(Event::Metric(MetricEvent {
         name: "ferron.static.responses",
         attributes: vec![
@@ -115,7 +147,7 @@ fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome:
             ),
             (
                 "ferron.static.outcome",
-                MetricAttributeValue::StaticStr(outcome),
+                MetricAttributeValue::StaticStr(outcome.as_str()),
             ),
         ],
         ty: MetricType::Counter,
@@ -128,7 +160,7 @@ fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome:
 
 #[cfg(test)]
 mod tests {
-    use super::{Reply, empty_body, method_reply};
+    use super::{Outcome, Reply, empty_body, method_reply};
     use ferron_http::HttpResponse;
     use http::{Method, Response, StatusCode, header};
 
@@ -159,13 +191,16 @@ mod tests {
         let allow = Some("GET, HEAD, POST, OPTIONS");
 
         let options = method_reply(&Method::OPTIONS).unwrap();
-        assert_eq!((options.status, options.outcome), (204, "options"));
+        assert_eq!((options.status, options.outcome), (204, Outcome::Options));
         assert_eq!(sent_status(&options), Some((204, false)));
         assert_eq!(allow_header(&options), allow);
 
         for method in [Method::PUT, Method::DELETE, Method::PATCH] {
             let reply = method_reply(&method).unwrap();
-            assert_eq!((reply.status, reply.outcome), (405, "method_not_allowed"));
+            assert_eq!(
+                (reply.status, reply.outcome),
+                (405, Outcome::MethodNotAllowed)
+            );
             assert_eq!(sent_status(&reply), Some((405, true)), "{method}");
             assert_eq!(allow_header(&reply), allow, "{method}");
         }
@@ -175,19 +210,40 @@ mod tests {
         }
     }
 
+    // Requirement: these attribute values are what dashboards query.
+    #[test]
+    fn outcomes_have_their_metric_values() {
+        for (outcome, value) in [
+            (Outcome::Options, "options"),
+            (Outcome::MethodNotAllowed, "method_not_allowed"),
+            (Outcome::Head, "head"),
+            (Outcome::Full, "full"),
+            (Outcome::NotModified, "not_modified"),
+            (Outcome::PreconditionFailed, "precondition_failed"),
+            (Outcome::BadRequest, "bad_request"),
+            (Outcome::PartialContent, "partial_content"),
+            (Outcome::RangeNotSatisfiable, "range_not_satisfiable"),
+            (Outcome::InternalError, "internal_error"),
+            (Outcome::Listing, "listing"),
+            (Outcome::ListingDisabled, "listing_disabled"),
+        ] {
+            assert_eq!(outcome.as_str(), value);
+        }
+    }
+
     // Requirement: the recorded status is the one the response carries.
     #[test]
     fn custom_reply_records_the_built_status() {
         let builder = Response::builder().status(StatusCode::PARTIAL_CONTENT);
-        let reply = Reply::custom(builder, empty_body(), "partial_content");
+        let reply = Reply::custom(builder, empty_body(), Outcome::PartialContent);
         assert_eq!(reply.status, 206);
         assert_eq!(sent_status(&reply), Some((206, false)));
 
         let invalid = Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "bad\nvalue");
-        let reply = Reply::custom(invalid, empty_body(), "full");
-        assert_eq!((reply.status, reply.outcome), (500, "internal_error"));
+        let reply = Reply::custom(invalid, empty_body(), Outcome::Full);
+        assert_eq!((reply.status, reply.outcome), (500, Outcome::InternalError));
         assert_eq!(sent_status(&reply), Some((500, true)));
     }
 }

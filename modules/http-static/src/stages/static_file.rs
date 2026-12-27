@@ -30,10 +30,10 @@ mod dictionary;
 use ferron_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
 
 use self::dictionary::{SelectedDelta, SkipReason, delta_request, open_delta};
-use super::reply::{Reply, ResponseBody, empty_body, method_reply, respond};
+use super::reply::{Outcome, Reply, ResponseBody, empty_body, method_reply, respond};
 use crate::util::etag::{
-    build_etag_header_map, build_last_modified_header_map, construct_etag, if_none_match_lists,
-    not_modified_etag, split_etag_request,
+    build_etag_header_map, build_last_modified_header_map, if_none_match_lists, not_modified_etag,
+    split_etag_request, weak_etag,
 };
 use crate::util::file_stream::FileStream;
 use crate::util::mime::get_content_type;
@@ -273,7 +273,7 @@ async fn serve(
     let builder = full_response_builder(ctx, request, &rep, &variant);
 
     if is_head {
-        return Ok(Reply::custom(builder, empty_body(), "head"));
+        return Ok(Reply::custom(builder, empty_body(), Outcome::Head));
     }
 
     full_body_reply(ctx, builder, file, variant, rep.length).await
@@ -465,7 +465,7 @@ fn if_match_reply(
         )
     };
     let Ok(if_match) = if_match.to_str() else {
-        return Some(Reply::builtin(400, Some(header_map()), "bad_request"));
+        return Some(Reply::builtin(400, Some(header_map()), Outcome::BadRequest));
     };
     if split_etag_request(if_match)
         .into_iter()
@@ -476,7 +476,7 @@ fn if_match_reply(
     Some(Reply::builtin(
         412,
         Some(header_map()),
-        "precondition_failed",
+        Outcome::PreconditionFailed,
     ))
 }
 
@@ -498,7 +498,11 @@ fn if_unmodified_since_reply(headers: &HeaderMap, rep: &Representation) -> Optio
         None,
         rep.cache_control.as_deref(),
     );
-    Some(Reply::builtin(412, Some(header_map), "precondition_failed"))
+    Some(Reply::builtin(
+        412,
+        Some(header_map),
+        Outcome::PreconditionFailed,
+    ))
 }
 
 /// Evaluates If-None-Match against a selected delta's own `ETag` only: the
@@ -521,11 +525,15 @@ fn delta_if_none_match_reply(
             None,
             rep.cache_control.as_deref(),
         );
-        return Some(Reply::builtin(412, Some(header_map), "precondition_failed"));
+        return Some(Reply::builtin(
+            412,
+            Some(header_map),
+            Outcome::PreconditionFailed,
+        ));
     }
     let mut builder = Response::builder()
         .status(StatusCode::NOT_MODIFIED)
-        .header(header::ETAG, construct_etag(&opaque, None, true))
+        .header(header::ETAG, weak_etag(&opaque, None))
         .header(header::VARY, rep.vary.clone());
     if let Some(cache_control_value) = rep
         .cache_control
@@ -534,7 +542,7 @@ fn delta_if_none_match_reply(
     {
         builder = builder.header(header::CACHE_CONTROL, cache_control_value);
     }
-    Some(Reply::custom(builder, empty_body(), "not_modified"))
+    Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
 }
 
 /// Evaluates If-None-Match against the file's `ETag`.
@@ -554,14 +562,18 @@ fn if_none_match_reply(
             None,
             rep.cache_control.as_deref(),
         );
-        return Some(Reply::builtin(412, Some(header_map), "precondition_failed"));
+        return Some(Reply::builtin(
+            412,
+            Some(header_map),
+            Outcome::PreconditionFailed,
+        ));
     }
     let builder = Response::builder()
         .status(StatusCode::NOT_MODIFIED)
         .header(header::ETAG, &full_etag)
         .header(header::VARY, rep.vary.clone());
     let builder = with_cache_control(builder, rep.cache_control.as_deref());
-    Some(Reply::custom(builder, empty_body(), "not_modified"))
+    Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
 }
 
 /// Evaluates If-Modified-Since. A date that does not parse is ignored
@@ -583,7 +595,7 @@ fn if_modified_since_reply(headers: &HeaderMap, rep: &Representation) -> Option<
         .header(header::VARY, rep.vary.clone());
     let builder = with_last_modified(builder, rep.modified);
     let builder = with_cache_control(builder, rep.cache_control.as_deref());
-    Some(Reply::custom(builder, empty_body(), "not_modified"))
+    Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
 }
 
 /// What a `Range` request gets.
@@ -662,7 +674,7 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: 
                 header_map.insert(header::CONTENT_RANGE, content_range);
             }
             header_map.insert(header::VARY, rep.vary);
-            Reply::builtin(416, Some(header_map), "range_not_satisfiable")
+            Reply::builtin(416, Some(header_map), Outcome::RangeNotSatisfiable)
         }
         RangePlan::Multiple(ranges) => {
             let multipart_boundary = hex::encode(rand::random::<[u8; 12]>());
@@ -689,7 +701,7 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: 
                 )
                 .boxed_unsync()
             };
-            Reply::custom(builder, body, "partial_content")
+            Reply::custom(builder, body, Outcome::PartialContent)
         }
         RangePlan::Single { start, end } => {
             let content_len = end - start + 1;
@@ -712,7 +724,7 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: 
                 StreamBody::new(FileStream::new(file, start, Some(end + 1)).map_ok(Frame::data))
                     .boxed_unsync()
             };
-            Reply::custom(builder, body, "partial_content")
+            Reply::custom(builder, body, Outcome::PartialContent)
         }
     }
 }
@@ -810,12 +822,10 @@ fn full_response_builder(
         let full_etag = match variant {
             // Distinct per coding and dictionary, so a client holding another
             // representation does not get a 304 for this body.
-            Variant::Delta(delta) => construct_etag(&delta_etag_opaque(etag, delta), None, true),
-            Variant::Original(compression) => {
-                construct_etag(etag, compression.coding().map(ContentCoding::token), true)
-            }
+            Variant::Delta(delta) => weak_etag(&delta_etag_opaque(etag, delta), None),
+            Variant::Original(compression) => weak_etag(etag, compression.coding()),
             Variant::Precompressed { coding, .. } => {
-                construct_etag(&format!("{etag}-precompress"), Some(coding.token()), true)
+                weak_etag(&format!("{etag}-precompress"), Some(*coding))
             }
         };
         builder = builder.header(header::ETAG, full_etag);
@@ -922,7 +932,7 @@ async fn full_body_reply(
     };
     // zincio-http's zerocopy bypasses the body entirely, using sendfile_exact.
     install_zerocopy(&mut response, send_fd);
-    Ok(Reply::from_response(response, "full"))
+    Ok(Reply::from_response(response, Outcome::Full))
 }
 
 /// A streaming body over the first `length` bytes of `file`.
