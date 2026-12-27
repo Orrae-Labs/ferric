@@ -268,6 +268,40 @@ fn a_421_from_the_backend_is_not_retried() {
 }
 
 #[test]
+fn active_health_checks_present_the_client_certificate() {
+    let lab = Lab::new();
+    let health = format!("status 503 {{\nurl \"/sick\"\n}}\n{ECHO}");
+    let (backend_port, _backend) = lab.backend(&health);
+    let url = format!("https://localhost:{backend_port}");
+    let check = |uri: &str| {
+        format!(
+            "active_check {{\nuri \"{uri}\"\ninterval \"0.2s\"\nconsecutive_fails 1\n\
+             body_match \"cn=<edge>\"\n}}"
+        )
+    };
+
+    let good = lab.ca.client("edge");
+    let (port, edge) = lab.edge(&upstream(&url, &lab.ca, &good, &check("/healthy")));
+    for _ in 0..10 {
+        assert_ok(&get(port, "app.example", &[]), "cn=<edge>");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!edge.log().contains("unhealthy"), "{}", edge.log());
+
+    // A backend that answers its probes with 503, and one that refuses the
+    // certificate of the probe, are taken out.
+    let refused = Ca::new(lab.path(), "other-ca").client("edge");
+    for (identity, uri) in [(&good, "/sick"), (&refused, "/healthy")] {
+        let (port, edge) = lab.edge(&upstream(&url, &lab.ca, identity, &check(uri)));
+        let _starts_the_checks = get(port, "app.example", &[]);
+        wait_until("the backend is unhealthy", || {
+            edge.log().contains("marked unhealthy")
+        });
+        assert_eq!(get(port, "app.example", &[]).status, 503);
+    }
+}
+
+#[test]
 fn a_reload_picks_up_replaced_certificate_files() {
     let lab = Lab::new();
     let identity = lab.ca.client("edge");

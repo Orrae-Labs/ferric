@@ -251,18 +251,24 @@ fn health_check_client(
         pinned,
         ca_bundle,
     } = options;
-    let tls_config = crate::proxy::cached_tls_config(true, false, no_verification, mtls, ca_bundle);
+    let mut tls_config =
+        crate::proxy::cached_tls_config(true, false, no_verification, mtls, ca_bundle)
+            .deref()
+            .to_owned();
+    // The connector builder sets ALPN itself and panics on a config that has it.
+    tls_config.alpn_protocols.clear();
 
+    let mut http = hyper_util::client::legacy::connect::HttpConnector::new_with_resolver(
+        PinnedResolver::pinned(pinned),
+    );
+    // Without this, the connector refuses `https` URLs.
+    http.enforce_http(false);
     let connector = HttpsConnectorBuilder::new()
-        .with_tls_config(tls_config.deref().to_owned())
+        .with_tls_config(tls_config)
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(
-            hyper_util::client::legacy::connect::HttpConnector::new_with_resolver(
-                PinnedResolver::pinned(pinned),
-            ),
-        );
+        .wrap_connector(http);
     Client::builder(TokioExecutor::new()).build(connector)
 }
 

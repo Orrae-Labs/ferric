@@ -135,6 +135,7 @@
 - **PROXY protocol with mixed address families**: when the client and local addresses were one IPv4 and one IPv6, a `v2` header failed and the upstream connection was not made, and a `v1` header sent `TCP6` with an IPv4 address. Both versions now send the IPv4 address as an IPv4-mapped IPv6 address, and IPv4-mapped addresses on both sides are sent as IPv4.
 - **`ferron.proxy.pool.outstanding` no longer drifts up**: each idle connection found dead or not ready on reuse was dropped without being counted as returned, so the gauge grew by one each time. It now goes back down.
 - **`X-Forwarded-For` and `Forwarded` chains on several lines are kept**: when a trusted proxy sent one of these headers on more than one line, only the first line was sent on, with the client address added, and the rest was lost. A backend that reads the client address from the end of the chain could then use the wrong one. All lines are now joined into one.
+- **Active health checks work again**: the first `active_check` probe hit a panic while Ferron set up its TLS client. A release build ended the whole server process on the first request to such an upstream. Probes of `https://` upstreams could not work either. Both now work, and probes present the client certificate of the upstream (`cert` and `key`).
 
 #### Forward proxy
 
