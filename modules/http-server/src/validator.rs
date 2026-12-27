@@ -491,12 +491,12 @@ fn add_http_block_best_practice_diagnostics(
 }
 
 fn add_location_best_practice_diagnostics(
-    http: &ServerConfigurationBlock,
+    config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
 ) {
     let mut unique_pathnames = std::collections::HashSet::new();
 
-    for entry in http.directives.get("location").unwrap_or(&vec![]) {
+    for entry in config.directives.get("location").unwrap_or(&vec![]) {
         if let Some(pathname) = entry.args.first().and_then(|value| value.as_str()) {
             if unique_pathnames.contains(pathname) {
                 ctx.add_best_practice_violation(
