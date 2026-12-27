@@ -988,15 +988,8 @@ mod tests {
             ctx.variables.get(CANARY_KEY_VAR),
             Some(&"experiment-42".to_string())
         );
-        assert!(
-            ctx.res
-                .as_ref()
-                .and_then(|res| match res {
-                    HttpResponse::Custom(resp) => resp.headers().get(http::header::SET_COOKIE),
-                    HttpResponse::BuiltinError(..) | HttpResponse::Abort => None,
-                })
-                .is_none()
-        );
+        // `run_inverse` creates a response only to carry a `Set-Cookie` header.
+        assert!(ctx.res.is_none());
     }
 
     #[tokio::test]
