@@ -20,6 +20,10 @@ fn reason_codes_are_stable() {
             "error-handling",
         ),
         (
+            RejectReason::Request(RequestReason::AmbiguousHost),
+            "ambiguous-host",
+        ),
+        (
             RejectReason::Request(RequestReason::Revalidation),
             "request-revalidation",
         ),

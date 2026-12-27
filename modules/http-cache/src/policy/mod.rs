@@ -34,6 +34,8 @@ pub(crate) enum RequestReason {
     NoStore,
     /// The request runs again in a `handle_error` block.
     ErrorHandling,
+    /// The request does not say clearly which host it is for.
+    AmbiguousHost,
 }
 
 impl RequestReason {
@@ -43,13 +45,23 @@ impl RequestReason {
             Self::Revalidation => "request-revalidation",
             Self::NoStore => "request-no-store",
             Self::ErrorHandling => "error-handling",
+            Self::AmbiguousHost => "ambiguous-host",
         }
     }
 
     pub(crate) const fn requires_revalidation(self) -> bool {
         match self {
             Self::Revalidation => true,
-            Self::Eligible | Self::NoStore | Self::ErrorHandling => false,
+            Self::Eligible | Self::NoStore | Self::ErrorHandling | Self::AmbiguousHost => false,
+        }
+    }
+
+    /// Whether the key of the request can't be used, not even to read a stale
+    /// entry.
+    pub(crate) const fn excludes_cache(self) -> bool {
+        match self {
+            Self::ErrorHandling | Self::AmbiguousHost => true,
+            Self::Eligible | Self::Revalidation | Self::NoStore => false,
         }
     }
 }

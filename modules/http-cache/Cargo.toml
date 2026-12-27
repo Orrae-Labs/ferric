@@ -42,7 +42,7 @@ serde_json = "1"
 crc32fast = "1.4" # Here, CRC32 is used for verifying snapshot integrity as checksums, not cryptographic hashing, and so it should be allowed for these purposes even under FIPS 140-3
 xxhash-rust = { version = "0.8", features = [
     "xxh3",
-] } # Non-cryptographic hashing for log-safe key fingerprints, not used for any security purpose
+] } # Non-cryptographic hashing for log-safe key fingerprints, and to tell configurations apart, which only the operator writes
 parking_lot = "0.12.5"
 zincio = { version = "0.2.22", default-features = false, features = ["fs"] }
 

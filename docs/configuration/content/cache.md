@@ -249,7 +249,19 @@ admin.example.com {
 
 Here `example.com` uses the global 4096-entry store. `admin.example.com` gets its own 2048-entry store.
 
-Cache keys include the full URL, so `https://example.com/page` and `https://www.example.com/page` are separate entries even in one zone. A zone only decides which store holds the entries. The key holds the scheme, the lowercased host of the request, and the path with the query string, as separate parts. A `Host` header that differs in case or has a trailing dot doesn't fragment the cache, and one that contains a part of the path can't reach the entries of another host or path.
+Cache keys include the full URL, so `https://example.com/page` and `https://www.example.com/page` are separate entries even in one zone. A zone only decides which store holds the entries. The key holds these parts, separated so that no part can stand for another:
+
+- The scheme, `http` or `https`.
+- The lowercased `Host` header with its port. A `Host` header that differs in case or has a trailing dot doesn't fragment the cache.
+- The port of the listener that got the request, or that it was a Unix socket. HTTP/1.1, HTTP/2 and HTTP/3 on one port share entries.
+- The local IP address, if a host block names it. Otherwise all local addresses share entries.
+- With [`protocol_proxy`](/docs/configuration/server/host#protocol_proxy), a hash of the configuration that applies to the request, because the load balancer states the local address and port. After you change that configuration, its stored responses are fetched again.
+- The absolute URL of a request to a forward proxy.
+- The path with the query string.
+
+A `Host` header therefore can't reach the entries of another host, path or port. A request doesn't use the cache when it has no usable `Host` header, or when `Host` differs from the host in an absolute request target.
+
+The key doesn't hold which `if` or `if_not` blocks matched. If they change the response to one URL, name the headers or cookies they test in `vary` or `vary_cookies`, or turn the cache off there.
 
 > [!important]
 > In a named zone, set `max_entries` in the global `zone` block. Setting `max_entries` in a host block that also uses `zone` triggers a validation warning.
@@ -315,7 +327,7 @@ example.com {
 
 With `purge_method`, Ferron accepts `PURGE` for cache invalidation. A `PURGE` request to a URL removes all cached entries for that URL, both public and private. Later requests fetch fresh content.
 
-PURGE is scoped to the requesting host. In a shared zone, a `PURGE` from one host only removes that host's entries. When the request carries no host, Ferron uses the zone's default host.
+PURGE is scoped to the requesting host. In a shared zone, a `PURGE` from one host only removes that host's entries. Scheme and port don't count: a `PURGE` for `example.com` through the HTTP listener also removes the entries that the HTTPS listener and other ports stored for `example.com` in the same zone. When the request carries no host, Ferron uses the name of the matched host block, or purges the path for every host in the zone if that block has no name. When `Host` differs from the host in an absolute request target, Ferron returns `400 Bad Request` and purges nothing.
 
 A PURGE request must authenticate in one of two ways:
 
@@ -474,10 +486,12 @@ Broadcast from the control plane to an edge:
 
 ```http
 PURGE /blog/post-123 HTTP/1.1
-Host: edge-2:80
+Host: example.com
 X-Purge-Source: propagation
 X-Purge-Secret: <shared_secret>
 ```
+
+Connect to the address of the edge, and send the hostname of the site as `Host`, not the one of the edge. An edge only removes the entries of that hostname. The listener that gets the request and the port in `Host` make no difference, as long as the zone is the same.
 
 An edge returns `403 Forbidden` when `X-Purge-Secret` does not match `purge_propagation.shared_secret`. The comparison is constant-time. An edge also rejects a propagation claim when no secret is configured. A client therefore cannot mark its own purge as propagated to skip the normal `PURGE` authorization.
 
@@ -549,9 +563,9 @@ Persistence runs on a background task, so its metrics follow the writer schedule
 | ---------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------- |
 | `ferron.cache.result`                    | string | Lookup outcome: `hit`, `miss`, `bypass`, `stale`, `revalidate`, `purge`, or `purge_rejected`.                                 |
 | `ferron.cache.zone`                      | string | Cache zone that served the request.                                                                                          |
-| `ferron.cache.key_fingerprint`           | string | Truncated cache key, up to 48 characters, without the query string. Helps diagnose misses. May include `q=<16 hex chars>`, and `h=<16 hex chars>` when the base key was truncated. |
+| `ferron.cache.key_fingerprint`           | string | Truncated cache key, up to 48 characters, without the query string. Helps diagnose misses. May include `q=<16 hex chars>`, and `h=<16 hex chars>` when the base key was truncated. Ends with the listener as `l=<port>`, and `t=<origin>` for an absolute request target. |
 | `ferron.cache.detail`                    | string | Why the response was not served from or stored in the cache. Present on `miss` and `bypass`.                                  |
-| `ferron.cache.bypass_reason`             | string | Request-side reason the lookup was bypassed, such as `error-handling`.                                                      |
+| `ferron.cache.bypass_reason`             | string | Request-side reason the lookup was bypassed, such as `error-handling` or `ambiguous-host`.                                                      |
 | `ferron.cache.coalesced`                 | bool   | Whether this request was a follower held behind a singleflight lock for the same key.                                        |
 | `ferron.cache.coalesce_wait_duration_ms` | float  | Milliseconds the follower waited for the leader. `0` for leaders and requests that did not coalesce.                          |
 

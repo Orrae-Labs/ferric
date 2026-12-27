@@ -19,18 +19,108 @@ const MAX_PRIVATE_KEY_COOKIES: usize = 8;
 /// Maximum length of a session cookie value in a private cache key.
 const MAX_PRIVATE_KEY_COOKIE_VALUE_LEN: usize = 256;
 
-/// Ends the host in a base key. [`key_text`] never leaves this character in the
-/// host, so no `Host` can stand for a part of the path.
-const HOST_END: char = '\0';
+/// Ends each part of a base key but the path. No part can hold it, so a client
+/// can't move text from one part to another.
+const PART_END: char = '\0';
 
+/// The host that a request is for.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RequestHost {
+    /// The hostname in the form that selects the host block, without a port.
+    Named(String),
+    /// There is no usable `Host`. Another name, such as the one of the TLS
+    /// handshake, selected the host block, and the key would not hold it.
+    Missing,
+    /// `Host` differs from the authority of the request target, which RFC 9112
+    /// section 3.2.2 forbids. Stages differ in which of them they follow.
+    Conflicting,
+}
+
+impl RequestHost {
+    pub(super) fn of(headers: &HeaderMap, target: &http::Uri) -> Self {
+        let Some((name, port)) = headers
+            .get(http::header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .and_then(host_name_and_port)
+        else {
+            return Self::Missing;
+        };
+        if let Some(authority) = target.authority() {
+            let default_port = match target.scheme_str() {
+                Some("http") => Some("80"),
+                Some("https") => Some("443"),
+                Some(_) | None => None,
+            };
+            let is_same = authority.as_str().split_once('@').is_none()
+                && host_name_and_port(authority.as_str()).is_some_and(
+                    |(target_name, target_port)| {
+                        target_name == name && target_port.or(default_port) == port.or(default_port)
+                    },
+                );
+            if !is_same {
+                return Self::Conflicting;
+            }
+        }
+        Self::Named(name)
+    }
+
+    pub(super) fn into_name(self) -> Option<String> {
+        match self {
+            Self::Named(name) => Some(name),
+            Self::Missing | Self::Conflicting => None,
+        }
+    }
+}
+
+/// Splits `host[:port]` like the HTTP server does to find the host block, and
+/// brings the name into the same form. An empty port counts as none.
+fn host_name_and_port(host: &str) -> Option<(String, Option<&str>)> {
+    let host = host.trim();
+    let (name, port) = if let Some(rest) = host.strip_prefix('[') {
+        let (address, rest) = rest.split_once(']')?;
+        (address, rest.strip_prefix(':'))
+    } else {
+        match host.rsplit_once(':') {
+            Some((name, port))
+                if !name.contains(':') && port.bytes().all(|byte| byte.is_ascii_digit()) =>
+            {
+                (name.trim().trim_end_matches('.'), Some(port))
+            }
+            _ => (host.trim_end_matches('.'), None),
+        }
+    };
+    (!name.is_empty()).then(|| {
+        (
+            name.to_ascii_lowercase(),
+            port.filter(|port| !port.is_empty()),
+        )
+    })
+}
+
+/// What a request adds to a base key besides its headers and its target.
+#[derive(Clone, Copy)]
+pub(super) struct KeyContext<'a> {
+    pub(super) encrypted: bool,
+    /// See [`super::listener::IpScopes::listener_name`].
+    pub(super) listener: &'a str,
+    pub(super) version: http::Version,
+    /// Whether a forward proxy can answer requests with an absolute target.
+    pub(super) forward_proxy: bool,
+}
+
+/// Builds the part of the key that all variants of a response share: scheme,
+/// `Host`, listener, absolute target, and path with query.
+///
+/// It needs no method, because only `GET` and `HEAD` use the cache and only
+/// responses to `GET` are stored.
 pub(super) fn build_base_key(
-    encrypted: bool,
+    context: KeyContext<'_>,
     headers: &HeaderMap,
     original_uri: Option<&http::Uri>,
     fallback_uri: &http::Uri,
 ) -> String {
     let uri = original_uri.unwrap_or(fallback_uri);
-    let scheme = if encrypted { "https" } else { "http" };
+    let scheme = if context.encrypted { "https" } else { "http" };
     let host = headers
         .get(http::header::HOST)
         .map_or(Cow::Borrowed(""), |value| key_text(value.as_bytes()))
@@ -38,13 +128,48 @@ pub(super) fn build_base_key(
     let path_and_query = uri
         .path_and_query()
         .map_or("/", http::uri::PathAndQuery::as_str);
-    let mut key = String::with_capacity(scheme.len() + host.len() + path_and_query.len() + 4);
+    let target = absolute_target(context, scheme, uri);
+    let mut key = String::with_capacity(
+        scheme.len()
+            + host.len()
+            + context.listener.len()
+            + target.len()
+            + path_and_query.len()
+            + 6,
+    );
     key.push_str(scheme);
     key.push_str("://");
     key.push_str(&host);
-    key.push(HOST_END);
+    key.push(PART_END);
+    key.push_str(context.listener);
+    key.push(PART_END);
+    key.push_str(&target);
+    key.push(PART_END);
     key.push_str(path_and_query);
     key
+}
+
+/// The scheme and authority of an absolute request target, or nothing for a
+/// target that is only a path.
+///
+/// A forward proxy fetches from an absolute target, while the same block can
+/// answer a path itself. In HTTP/2 and HTTP/3 every target is absolute, so
+/// without a forward proxy it counts as a path there. That lets HTTP/1.1, HTTP/2
+/// and HTTP/3 share entries.
+fn absolute_target(context: KeyContext<'_>, scheme: &str, uri: &http::Uri) -> String {
+    let Some(authority) = uri.authority() else {
+        return String::new();
+    };
+    let is_ordinary = matches!(
+        context.version,
+        http::Version::HTTP_2 | http::Version::HTTP_3
+    ) && uri.scheme_str().is_none_or(|target| target == scheme)
+        && !context.forward_proxy;
+    if is_ordinary {
+        return String::new();
+    }
+    let authority = key_text(authority.as_str().as_bytes()).to_ascii_lowercase();
+    format!("{}://{authority}", uri.scheme_str().unwrap_or_default())
 }
 
 /// The request cookies, with names and values in the form of [`key_text`].
@@ -232,10 +357,23 @@ fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
 /// the raw values, a short non-cryptographic xxh3 tag of the stripped query
 /// string and, when truncated, of the untruncated base are appended: two
 /// requests that would otherwise share a fingerprint differ in their
-/// `q=`/`h=` tag.
+/// `q=`/`h=` tag. The listener is appended as `l=`, and the target of a request
+/// with an absolute one as `t=`.
 pub(super) fn cache_key_fingerprint(key: &str) -> String {
     const MAX_LEN: usize = 48;
-    let (host, rest) = key.split_once(HOST_END).unwrap_or(("", key));
+    let mut parts = key.splitn(4, PART_END);
+    let (host, rest, listener_tags) = match (parts.next(), parts.next(), parts.next(), parts.next())
+    {
+        (Some(host), Some(listener), Some(target), Some(rest)) => {
+            let mut tags = format!(" l={listener}");
+            if !target.is_empty() {
+                // Writing to a `String` cannot fail.
+                let _infallible = write!(tags, " t={target}");
+            }
+            (host, rest, tags)
+        }
+        _ => ("", key, String::new()),
+    };
     let key = format!("{host}{rest}");
     let base_end = key[host.len()..]
         .find('\n')
@@ -254,8 +392,8 @@ pub(super) fn cache_key_fingerprint(key: &str) -> String {
     );
     if cleaned.len() <= MAX_LEN {
         match query_tag {
-            Some(tag) => format!("{cleaned} q={tag}"),
-            None => cleaned,
+            Some(tag) => format!("{cleaned} q={tag}{listener_tags}"),
+            None => cleaned + &listener_tags,
         }
     } else {
         // Truncation past MAX_LEN can itself hide the differentiator between
@@ -270,6 +408,7 @@ pub(super) fn cache_key_fingerprint(key: &str) -> String {
             // Writing to a `String` cannot fail.
             let _infallible = write!(out, " q={tag}");
         }
+        out.push_str(&listener_tags);
         out
     }
 }

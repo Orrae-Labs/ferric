@@ -1,5 +1,6 @@
 mod helpers;
 mod key;
+mod listener;
 mod outcome;
 mod purge;
 mod response_helpers;
@@ -36,6 +37,12 @@ use crate::store::persist::writer::{
 use crate::store::{CacheStore, LookupEntry, StoreStats};
 
 use self::helpers::active_config_generation;
+use self::key::RequestHost;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::listener::IpScopes;
 use self::purge::{PropagationClient, PurgePropagation};
 
 struct RequestStateKey;
@@ -48,6 +55,7 @@ struct RequestState {
     config: Arc<CacheConfig>,
     zone_id: CacheZoneId,
     base_key: String,
+    host: RequestHost,
     request_headers: HeaderMap,
     request_cookies: AHashMap<String, String>,
     request_variables: FxHashMap<String, String>,
@@ -107,14 +115,15 @@ impl Drop for InflightGuard {
     }
 }
 
-/// The configuration layers that define `cache`, compared by identity.
+/// Configuration layers, compared by identity.
 ///
 /// It owns the layers, so the address of one cannot be reused by another
 /// configuration while it is a key.
-struct CacheLayers(Vec<Arc<ServerConfigurationBlock>>);
+struct LayerSet(Vec<Arc<ServerConfigurationBlock>>);
 
-impl CacheLayers {
-    fn of(configuration: &LayeredConfiguration) -> Self {
+impl LayerSet {
+    /// The layers that define `cache`.
+    fn with_cache(configuration: &LayeredConfiguration) -> Self {
         Self(
             configuration
                 .layers
@@ -124,9 +133,13 @@ impl CacheLayers {
                 .collect(),
         )
     }
+
+    fn all(configuration: &LayeredConfiguration) -> Self {
+        Self(configuration.layers.to_vec())
+    }
 }
 
-impl PartialEq for CacheLayers {
+impl PartialEq for LayerSet {
     fn eq(&self, other: &Self) -> bool {
         self.0.len() == other.0.len()
             && self
@@ -137,9 +150,9 @@ impl PartialEq for CacheLayers {
     }
 }
 
-impl Eq for CacheLayers {}
+impl Eq for LayerSet {}
 
-impl Hash for CacheLayers {
+impl Hash for LayerSet {
     fn hash<H: Hasher>(&self, state: &mut H) {
         for layer in &self.0 {
             Arc::as_ptr(layer).hash(state);
@@ -158,7 +171,10 @@ pub struct HttpCacheStage {
     /// Config generation at which each zone's `max_entries` was last applied.
     zone_generations: Arc<DashMap<CacheZoneId, ZoneGeneration>>,
     /// Parsed cache configs, cleared on config reload.
-    configs: Arc<DashMap<CacheLayers, Arc<CacheConfig>>>,
+    configs: Arc<DashMap<LayerSet, Arc<CacheConfig>>>,
+    /// Hashes of whole configurations, cleared with `configs`.
+    configuration_hashes: DashMap<LayerSet, u128>,
+    ip_scopes: Arc<IpScopes>,
     /// Config generation at which `configs` was last filled.
     config_generation: Arc<AtomicU64>,
     /// Process-wide persistence manager (journal writer task).
@@ -178,11 +194,14 @@ impl HttpCacheStage {
     pub fn new(
         persist: Arc<PersistManager>,
         secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,
+        ip_scopes: Arc<IpScopes>,
     ) -> Self {
         Self {
             zones: Arc::new(DashMap::new()),
             zone_generations: Arc::new(DashMap::new()),
             configs: Arc::new(DashMap::new()),
+            configuration_hashes: DashMap::new(),
+            ip_scopes,
             config_generation: Arc::new(AtomicU64::new(0)),
             persist,
             secondary_runtime,
@@ -207,9 +226,10 @@ impl HttpCacheStage {
         let current_gen = active_config_generation();
         if self.config_generation.load(Ordering::Relaxed) != current_gen {
             self.configs.clear();
+            self.configuration_hashes.clear();
             self.config_generation.store(current_gen, Ordering::Relaxed);
         }
-        let layers = CacheLayers::of(&ctx.configuration);
+        let layers = LayerSet::with_cache(&ctx.configuration);
         if let Some(config) = self.configs.get(&layers) {
             // Fast path (read lock instead of write lock)
             return config.clone();
@@ -218,6 +238,26 @@ impl HttpCacheStage {
             .entry(layers)
             .or_insert_with(|| Arc::new(parse_cache_config(&ctx.configuration)))
             .clone()
+    }
+
+    /// Names the listener of the request for the cache key.
+    ///
+    /// Behind the PROXY protocol the peer states the local address, and two
+    /// listeners can get the same one. What they serve then differs only by
+    /// their configuration, so the name also holds a hash of that.
+    fn listener_name(&self, ctx: &HttpContext) -> String {
+        let configuration = &ctx.configuration;
+        let hash = listener::may_use_proxy_protocol(configuration).then(|| {
+            let layers = LayerSet::all(configuration);
+            if let Some(hash) = self.configuration_hashes.get(&layers) {
+                return *hash;
+            }
+            let hash = listener::configuration_hash(configuration);
+            self.configuration_hashes.insert(layers, hash);
+            hash
+        });
+        self.ip_scopes
+            .listener_name(ctx.local_address, configuration, hash)
     }
 
     /// Get or create a `CacheStore` for the given zone, updating `max_entries`

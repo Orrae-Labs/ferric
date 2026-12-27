@@ -657,6 +657,109 @@ async fn test_cache_purge_scoped_to_requesting_host() {
     container.stop().await.unwrap();
 }
 
+/// `Host` is chosen by the client, so it must not open the entries that another
+/// listener stored behind authentication. A purge reaches both listeners.
+#[tokio::test]
+async fn test_cache_is_separate_per_listener() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let webroot_dir = common::create_temp_dir();
+    for (name, text) in [("open", "open page"), ("protected", "protected page")] {
+        let root = webroot_dir.path().join(name);
+        std::fs::create_dir(&root).unwrap();
+        self::common::write_file(root.join("page.txt"), text.as_bytes()).unwrap();
+    }
+    let mut config_file = common::create_temp_file();
+    config_file
+        .as_file_mut()
+        .write_all(
+            br#"
+      a.test:80 {
+        root "/var/www/ferron/open"
+        file_cache_control "public, max-age=60"
+        cache {
+          purge_method
+          purge_allowed_ips "0.0.0.0/0"
+        }
+      }
+
+      a.test:8080 {
+        root "/var/www/ferron/protected"
+        file_cache_control "public, max-age=60"
+        cache
+        basic_auth {
+          users {
+            alice "$argon2id$v=19$m=19456,t=2,p=1$1XZH7AjwFRBV5f1z+BirSw$aHX2OgWWGHjtMy07YE+a6YOK0UQKS7GK5ZUMEcWGE74"
+          }
+        }
+      }
+  "#,
+        )
+        .unwrap();
+
+    let container = self::common::build_ferron_image()
+        .await
+        .unwrap()
+        .with_exposed_port(ContainerPort::Tcp(80))
+        .with_exposed_port(ContainerPort::Tcp(8080))
+        .with_wait_for(WaitFor::Http(Box::new(
+            HttpWaitStrategy::new("/")
+                .with_port(ContainerPort::Tcp(80))
+                .with_response_matcher(|_| true),
+        )))
+        .with_network("bridge")
+        .with_mount(Mount::bind_mount(
+            webroot_dir.path().to_string_lossy(),
+            "/var/www/ferron",
+        ))
+        .with_mount(Mount::bind_mount(
+            config_file.path().to_string_lossy(),
+            "/etc/ferron.conf",
+        ))
+        .start()
+        .await
+        .unwrap();
+    let open = container
+        .get_host_port_ipv4(ContainerPort::Tcp(80))
+        .await
+        .unwrap();
+    let protected = container
+        .get_host_port_ipv4(ContainerPort::Tcp(8080))
+        .await
+        .unwrap();
+
+    let client = reqwest::Client::new();
+    let request = |method: &str, port: u16| {
+        client
+            .request(
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+                format!("http://localhost:{port}/page.txt"),
+            )
+            .header("Host", "a.test:8080")
+    };
+    let get_protected = || request("GET", protected).basic_auth("alice", Some("secret123"));
+    let is_hit = |response: &reqwest::Response| {
+        response.headers()["Cache-Status"]
+            .to_str()
+            .unwrap()
+            .contains("hit")
+    };
+
+    let response = get_protected().send().await.unwrap();
+    assert_eq!(response.text().await.unwrap(), "protected page");
+    assert!(is_hit(&get_protected().send().await.unwrap()));
+
+    let response = request("GET", open).send().await.unwrap();
+    assert!(!is_hit(&response));
+    assert_eq!(response.text().await.unwrap(), "open page");
+
+    let response = request("PURGE", open).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert!(!is_hit(&get_protected().send().await.unwrap()));
+
+    container.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn test_cache_propagation_purge_requires_shared_secret() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();

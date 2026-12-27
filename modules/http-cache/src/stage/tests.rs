@@ -13,7 +13,14 @@ use http::header;
 use http_body_util::BodyExt;
 use std::net::SocketAddr;
 
-use super::key::{build_base_key, build_private_cache_key};
+use super::key::{KeyContext, RequestHost, build_base_key, build_private_cache_key};
+
+const HTTPS: KeyContext<'static> = KeyContext {
+    encrypted: true,
+    listener: "443",
+    version: http::Version::HTTP_11,
+    forward_proxy: false,
+};
 
 #[inline]
 fn test_context(path: &str) -> HttpContext {
@@ -488,8 +495,8 @@ fn private_key_is_never_built_from_a_part_of_the_cookies() {
 fn base_key_uses_scheme_host_and_path() {
     let ctx = test_context("/test?q=1");
     let request = ctx.req.as_ref().unwrap();
-    let key = build_base_key(ctx.encrypted, request.headers(), None, request.uri());
-    assert_eq!(key, "https://example.com\0/test?q=1");
+    let key = build_base_key(HTTPS, request.headers(), None, request.uri());
+    assert_eq!(key, "https://example.com\x00443\0\0/test?q=1");
 }
 
 #[test]
@@ -498,12 +505,12 @@ fn base_key_prefers_original_uri() {
     ctx.original_uri = Some("/canonical/path".parse().unwrap());
     let request = ctx.req.as_ref().unwrap();
     let key = build_base_key(
-        ctx.encrypted,
+        HTTPS,
         request.headers(),
         ctx.original_uri.as_ref(),
         request.uri(),
     );
-    assert_eq!(key, "https://example.com\0/canonical/path");
+    assert_eq!(key, "https://example.com\x00443\0\0/canonical/path");
 }
 
 #[test]
@@ -897,6 +904,7 @@ fn follower_fetches_upstream_when_the_leader_hangs() {
             let stage = HttpCacheStage::new(
                 crate::store::persist::writer::PersistManager::new(),
                 Arc::new(OnceLock::new()),
+                Arc::default(),
             );
             let mut leader = request();
             let store = stage
@@ -910,7 +918,10 @@ fn follower_fetches_upstream_when_the_leader_hangs() {
                 StoredEntry {
                     scope: CacheScope::Public,
                     base_key: build_base_key(
-                        leader.encrypted,
+                        KeyContext {
+                            listener: &stage.listener_name(&leader),
+                            ..HTTPS
+                        },
                         leader_request.headers(),
                         None,
                         leader_request.uri(),
@@ -1004,6 +1015,7 @@ fn config_cache_is_keyed_per_configuration_and_cleared_on_reload() {
     let stage = HttpCacheStage::new(
         crate::store::persist::writer::PersistManager::new(),
         Arc::new(std::sync::OnceLock::new()),
+        Arc::default(),
     );
     let mut ctx_a = test_context("/a");
     ctx_a.hostname = Some("a.example.com".to_string());
@@ -1117,6 +1129,7 @@ fn test_stage() -> HttpCacheStage {
     HttpCacheStage::new(
         crate::store::persist::writer::PersistManager::new(),
         Arc::new(OnceLock::new()),
+        Arc::default(),
     )
 }
 
@@ -1290,10 +1303,10 @@ fn a_non_ascii_host_is_part_of_the_base_key() {
     let base_key = |host: &[u8]| {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, http::HeaderValue::from_bytes(host).unwrap());
-        build_base_key(false, &headers, None, &http::Uri::from_static("/"))
+        build_base_key(HTTPS, &headers, None, &http::Uri::from_static("/"))
     };
     assert_ne!(base_key(b"\xe9.test"), base_key(b"\xe8.test"));
-    assert_eq!(base_key(b"Example.COM"), "http://example.com\0/");
+    assert_eq!(base_key(b"Example.COM"), "https://example.com\x00443\0\0/");
 }
 
 #[test]
@@ -1580,7 +1593,7 @@ fn the_host_and_the_path_do_not_run_together_in_the_key() {
     let key = |host: &'static str, path: &'static str| {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, http::HeaderValue::from_static(host));
-        build_base_key(true, &headers, None, &http::Uri::from_static(path))
+        build_base_key(HTTPS, &headers, None, &http::Uri::from_static(path))
     };
     let page = key("a.test", "/admin/secret?q=1");
     for (host, path) in [
@@ -1741,4 +1754,403 @@ fn a_cookie_that_php_reads_as_a_vary_cookie_prevents_storing() {
             }
         });
     }
+}
+
+/// A configuration with an empty global block, and one host block for each
+/// address, that enables the cache and has the given flags.
+fn listener_configuration(flags: &[&str]) -> LayeredConfiguration {
+    let mut configuration = cache_configuration([
+        (
+            "purge_method",
+            ServerConfigurationValue::Boolean(true, None),
+        ),
+        (
+            "purge_allowed_ips",
+            ServerConfigurationValue::String("127.0.0.2".to_string(), None),
+        ),
+    ]);
+    let directives = flags
+        .iter()
+        .map(|name| {
+            (
+                (*name).to_string(),
+                vec![ServerConfigurationDirectiveEntry::default()],
+            )
+        })
+        .collect();
+    configuration.add_layer(Arc::new(ServerConfigurationBlock {
+        directives: Arc::new(directives),
+        ..Default::default()
+    }));
+    configuration
+}
+
+/// A request that came to `local_address`, or to a Unix socket.
+fn listener_request(
+    method: &str,
+    target: &str,
+    host: Option<&str>,
+    local_address: Option<&str>,
+    configuration: &LayeredConfiguration,
+) -> HttpContext {
+    let mut ctx = test_context(target);
+    ctx.hostname = None;
+    ctx.encrypted = false;
+    ctx.local_address = local_address.map(|address| address.parse().unwrap());
+    ctx.configuration = configuration.clone();
+    let request = ctx.req.as_mut().unwrap();
+    *request.method_mut() = http::Method::from_bytes(method.as_bytes()).unwrap();
+    let headers = request.headers_mut();
+    headers.remove(header::HOST);
+    if let Some(host) = host {
+        headers.insert(header::HOST, http::HeaderValue::from_str(host).unwrap());
+    }
+    ctx
+}
+
+fn public_page(body: &str) -> ferron_http::HttpResponse {
+    upstream_response(
+        http::StatusCode::OK,
+        &[("cache-control", "public, max-age=60")],
+        body,
+    )
+}
+
+/// Whether the second request is answered with what the first one stored.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; the test runs on one thread"
+)]
+async fn is_shared(first: HttpContext, second: HttpContext) -> bool {
+    let stage = test_stage();
+    for ctx in [&first, &second] {
+        let config = ferron_core::config::ServerConfiguration {
+            global_config: Arc::clone(&ctx.configuration.layers[0]),
+            ..Default::default()
+        };
+        stage.ip_scopes.load(&config);
+    }
+    let (mut first, mut second) = (first, second);
+    exchange(&stage, &mut first, public_page("first")).await;
+    let (asked_upstream, _, body) = exchange(&stage, &mut second, public_page("second")).await;
+    assert_eq!(body == "first", !asked_upstream);
+    !asked_upstream
+}
+
+// Requirement: a forward proxy fetches from the request target, so a `Host` that
+// names another site neither stores nor reads the entry of that site (RFC 9112
+// section 3.2.2).
+#[test]
+fn a_forward_proxy_response_is_not_stored_for_the_host_header() {
+    block_on(async {
+        let proxy = listener_configuration(&["forward_proxy"]);
+        let get = |target: &str, host| {
+            listener_request("GET", target, Some(host), Some("192.0.2.1:18301"), &proxy)
+        };
+        let good = "http://good.test/page";
+        let evil = "http://evil.test/page";
+        for (first, second) in [
+            (get(evil, "good.test"), get(good, "good.test")),
+            (get(evil, "good.test"), get(evil, "evil.test")),
+            (get(good, "good.test"), get(good, "evil.test")),
+            (get(good, "good.test"), get(good, "good.test:81")),
+            // The block can serve a path itself.
+            (get(good, "good.test"), get("/page", "good.test")),
+            // HTTPS and HTTP origins of one name.
+            (
+                get("http://good.test:443/page", "good.test:443"),
+                get("https://good.test:443/page", "good.test:443"),
+            ),
+        ] {
+            assert!(!is_shared(first, second).await);
+        }
+        assert!(is_shared(get(good, "good.test"), get(good, "Good.Test")).await);
+        assert!(
+            is_shared(
+                get("http://good.test:80/page", "good.test"),
+                get("http://good.test:80/page", "good.test")
+            )
+            .await
+        );
+    });
+}
+
+// Requirement: an entry is only used on the listener that stored it, whatever
+// port `Host` names, because the other one can have other access rules.
+#[test]
+fn listeners_do_not_share_entries() {
+    block_on(async {
+        let open = listener_configuration(&[]);
+        let host = Some("a.test:18303");
+        let get = |address| listener_request("GET", "/s", host, address, &open);
+        assert!(!is_shared(get(Some("192.0.2.1:18303")), get(Some("192.0.2.1:18302"))).await);
+        assert!(!is_shared(get(Some("192.0.2.1:18303")), get(None)).await);
+        assert!(
+            is_shared(
+                get(Some("192.0.2.1:18303")),
+                get(Some("[2001:db8::1]:18303"))
+            )
+            .await
+        );
+        assert!(is_shared(get(None), get(None)).await);
+    });
+}
+
+// Requirement: HTTP/2 and HTTP/3 name the site in every target, and share the
+// entries of HTTP/1.1 on the same port.
+#[test]
+fn http_versions_share_entries() {
+    block_on(async {
+        let site = listener_configuration(&[]);
+        let proxy = listener_configuration(&["forward_proxy"]);
+        let get = |target: &str, version, configuration| {
+            let address = Some("192.0.2.1:443");
+            let mut ctx = listener_request("GET", target, Some("a.test"), address, configuration);
+            ctx.encrypted = true;
+            *ctx.req.as_mut().unwrap().version_mut() = version;
+            ctx
+        };
+        for version in [http::Version::HTTP_2, http::Version::HTTP_3] {
+            let absolute = |configuration| get("https://a.test/", version, configuration);
+            let path = |configuration| get("/", http::Version::HTTP_11, configuration);
+            assert!(is_shared(path(&site), absolute(&site)).await);
+            assert!(!is_shared(path(&proxy), absolute(&proxy)).await);
+        }
+    });
+}
+
+// Requirement: where a host block depends on the local IP address, so does the
+// entry. Without such blocks, all addresses share it.
+#[test]
+fn ip_specific_host_blocks_do_not_share_entries() {
+    use ferron_core::config::{
+        ServerConfiguration, ServerConfigurationHostFilters, ServerConfigurationPort,
+    };
+
+    block_on(async {
+        let host = Some("a.test");
+        let configuration = listener_configuration(&[]);
+        let get = |address| listener_request("GET", "/s", host, Some(address), &configuration);
+        let load = |stage: &HttpCacheStage, ips: &[&str]| {
+            let hosts = ips
+                .iter()
+                .map(|ip| {
+                    let filters = ServerConfigurationHostFilters {
+                        ip: Some(ip.parse().unwrap()),
+                        host: None,
+                    };
+                    (filters, ServerConfigurationBlock::default())
+                })
+                .collect();
+            let ports = vec![ServerConfigurationPort { port: None, hosts }];
+            stage.ip_scopes.load(&ServerConfiguration {
+                global_config: Arc::clone(&configuration.layers[0]),
+                ports: std::iter::once(("http".to_string(), ports)).collect(),
+            });
+        };
+
+        let stage = test_stage();
+        load(&stage, &["192.0.2.1", "::1"]);
+        // A configuration that failed to load later does not hide the blocks
+        // that still serve requests.
+        stage.ip_scopes.load(&ServerConfiguration::default());
+        exchange(&stage, &mut get("192.0.2.1:80"), public_page("scoped")).await;
+        exchange(&stage, &mut get("127.0.0.1:80"), public_page("loopback")).await;
+        exchange(&stage, &mut get("192.0.2.2:80"), public_page("other")).await;
+        for (address, expected) in [
+            ("[::ffff:192.0.2.1]:80", "scoped"),
+            ("127.0.0.5:80", "loopback"),
+            ("[::1]:80", "loopback"),
+            ("192.0.2.3:80", "other"),
+        ] {
+            let answer = exchange(&stage, &mut get(address), public_page("new")).await;
+            assert_eq!(
+                (answer.0, answer.2.as_str()),
+                (false, expected),
+                "{address}"
+            );
+        }
+
+        // The blocks of an unknown configuration may depend on the address.
+        let stage = test_stage();
+        exchange(&stage, &mut get("192.0.2.1:80"), public_page("one")).await;
+        let answer = exchange(&stage, &mut get("192.0.2.2:80"), public_page("two")).await;
+        assert!(answer.0);
+    });
+}
+
+// Requirement: behind the PROXY protocol the peer states the local address, so
+// that alone does not give access to the entries of another listener.
+#[test]
+fn a_stated_local_address_does_not_open_another_listener() {
+    block_on(async {
+        let http = || ServerConfigurationDirectiveEntry {
+            children: Some(ServerConfigurationBlock {
+                directives: Arc::new(
+                    std::iter::once((
+                        "protocol_proxy".to_string(),
+                        vec![ServerConfigurationDirectiveEntry::default()],
+                    ))
+                    .collect(),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let behind_proxy = |flags: &[&str]| {
+            let mut configuration = LayeredConfiguration::new();
+            configuration.add_layer(Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(std::iter::once(("http".to_string(), vec![http()])).collect()),
+                ..Default::default()
+            }));
+            for layer in listener_configuration(flags).layers.iter() {
+                configuration.add_layer(Arc::clone(layer));
+            }
+            configuration
+        };
+        let get = |configuration: &LayeredConfiguration| {
+            let address = Some("192.0.2.1:18303");
+            listener_request("GET", "/s", Some("a.test"), address, configuration)
+        };
+        let protected = behind_proxy(&["basic_auth", "proxy"]);
+        assert!(!is_shared(get(&protected), get(&behind_proxy(&["proxy"]))).await);
+        assert!(!is_shared(get(&protected), get(&listener_configuration(&["proxy"]))).await);
+        // The same content after a reload.
+        assert!(
+            is_shared(
+                get(&protected),
+                get(&behind_proxy(&["proxy", "basic_auth"]))
+            )
+            .await
+        );
+    });
+}
+
+// Requirement: without a host the TLS server name can select the host block, and
+// the key does not hold it, so the cache is not used.
+#[test]
+fn a_request_without_a_host_does_not_use_the_cache() {
+    block_on(async {
+        let configuration = listener_configuration(&[]);
+        let address = Some("192.0.2.1:80");
+        for host in [None, Some(""), Some(":80"), Some(".")] {
+            let get = || listener_request("GET", "/s", host, address, &configuration);
+            assert!(!is_shared(get(), get()).await, "{host:?}");
+        }
+    });
+}
+
+// Requirement: a purge removes the entries of a site on every listener, and only
+// those of that site.
+#[test]
+fn a_purge_reaches_the_entries_of_every_listener() {
+    block_on(async {
+        let configuration = listener_configuration(&["forward_proxy"]);
+        let request = |method: &str, target: &str, host, address| {
+            let mut ctx = listener_request(method, target, host, address, &configuration);
+            ctx.encrypted = address.is_some_and(|address: &str| address.ends_with("443"));
+            ctx
+        };
+        let entries = [
+            ("/s?q=1", "a.test", Some("192.0.2.1:80")),
+            ("/s", "a.test", Some("192.0.2.1:443")),
+            ("/s", "a.test:8443", Some("192.0.2.1:8443")),
+            ("http://a.test/s", "a.test", Some("192.0.2.1:80")),
+            ("/s", "a.test", None),
+            ("/s", "b.test", Some("192.0.2.1:80")),
+            ("/other", "a.test", Some("192.0.2.1:80")),
+        ];
+        let a = Some("a.test");
+        let http = Some("192.0.2.1:80");
+        for (target, host, address, status, kept) in [
+            ("/s", a, http, 200, 2),
+            ("/s", a, Some("192.0.2.1:443"), 200, 2),
+            ("/s", Some("A.test:9000"), Some("192.0.2.9:9000"), 200, 2),
+            ("http://a.test/s", a, http, 200, 2),
+            // It does not say which host to purge.
+            ("http://b.test/s", a, http, 400, 7),
+        ] {
+            let stage = test_stage();
+            for (target, host, address) in entries {
+                let mut ctx = request("GET", target, Some(host), address);
+                assert!(exchange(&stage, &mut ctx, public_page("page")).await.0);
+            }
+            let mut purge = request("PURGE", target, host, address);
+            let answer = exchange(&stage, &mut purge, public_page("unused")).await;
+            assert_eq!((answer.0, answer.1.as_u16()), (false, status));
+            let mut hits = 0;
+            for (target, host, address) in entries {
+                let mut ctx = request("GET", target, Some(host), address);
+                hits += usize::from(!exchange(&stage, &mut ctx, public_page("new")).await.0);
+            }
+            assert_eq!(hits, kept, "{target} {host:?}");
+        }
+    });
+}
+
+// Requirement: `X-LiteSpeed-Purge` removes the entries of the site that sent it
+// on every listener, and a client can't point it at another site.
+#[test]
+fn a_litespeed_purge_stays_within_the_site() {
+    block_on(async {
+        let configuration = listener_configuration(&["forward_proxy"]);
+        let page = |host| {
+            let address = Some("192.0.2.1:443");
+            listener_request("GET", "/s", Some(host), address, &configuration)
+        };
+        for (target, host, is_purged) in [
+            ("/logout", "a.test:80", true),
+            ("/logout", "b.test", false),
+            ("http://b.test/logout", "a.test", false),
+        ] {
+            let stage = test_stage();
+            exchange(&stage, &mut page("a.test"), public_page("page")).await;
+            let address = Some("192.0.2.1:80");
+            let mut ctx = listener_request("POST", target, Some(host), address, &configuration);
+            let purge = [("x-litespeed-purge", "*")];
+            let answer = upstream_response(http::StatusCode::OK, &purge, "bye");
+            exchange(&stage, &mut ctx, answer).await;
+            let answer = exchange(&stage, &mut page("a.test"), public_page("new")).await;
+            assert_eq!(answer.0, is_purged, "{target} {host}");
+        }
+    });
+}
+
+#[test]
+fn request_host_compares_the_header_with_the_target() {
+    let host = |host: &str, target: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, http::HeaderValue::from_str(host).unwrap());
+        RequestHost::of(&headers, &target.parse().unwrap())
+    };
+    let named = |name: &str| RequestHost::Named(name.to_string());
+    for (header, target, expected) in [
+        ("A.test.:80", "/", named("a.test")),
+        ("[::1]:80", "/", named("::1")),
+        ("a.test", "http://A.TEST:80/", named("a.test")),
+        ("a.test:443", "https://a.test/", named("a.test")),
+        ("a.test:80", "https://a.test/", RequestHost::Conflicting),
+        ("a.test", "http://user@a.test/", RequestHost::Conflicting),
+        ("a.test", "http://b.test/", RequestHost::Conflicting),
+        ("", "http://a.test/", RequestHost::Missing),
+        ("[::1", "/", RequestHost::Missing),
+    ] {
+        assert_eq!(host(header, target), expected, "{header} {target}");
+    }
+}
+
+// Requirement: the parts of the key that the URL does not show are in the logs,
+// so that two misses for one URL can be told apart.
+#[test]
+fn cache_key_fingerprint_shows_the_listener() {
+    use super::key::cache_key_fingerprint;
+
+    assert_eq!(
+        cache_key_fingerprint("http://a.test\080\0\0/s"),
+        "http://a.test/s l=80"
+    );
+    assert_eq!(
+        cache_key_fingerprint("http://a.test\080@192.0.2.1\0https://a.test\0/s"),
+        "http://a.test/s l=80@192.0.2.1 t=https://a.test"
+    );
 }

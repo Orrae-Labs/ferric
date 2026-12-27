@@ -31,7 +31,8 @@ use super::helpers::{
     resolve_zone_id,
 };
 use super::key::{
-    build_base_key, build_private_cache_key, build_vary_rule, has_vary_cookie_alias, parse_cookies,
+    KeyContext, RequestHost, build_base_key, build_private_cache_key, build_vary_rule,
+    has_vary_cookie_alias, parse_cookies,
 };
 use super::outcome::{
     CacheOutcome, CacheResult, emit_eviction_metrics, emit_request_metric,
@@ -66,6 +67,7 @@ struct ForwardRequest {
     request_cookies: AHashMap<String, String>,
     request_policy: RequestCachePolicy,
     has_authorization: bool,
+    host: RequestHost,
     base_key: String,
     private_key: Option<String>,
     head_only: bool,
@@ -73,10 +75,14 @@ struct ForwardRequest {
 
 impl ForwardRequest {
     /// Reads the request from `ctx`, or `None` when there is no request.
-    fn read(ctx: &HttpContext, config: &CacheConfig) -> Option<Self> {
+    fn read(stage: &HttpCacheStage, ctx: &HttpContext, config: &CacheConfig) -> Option<Self> {
         let request = ctx.req.as_ref()?;
         let request_headers = request.headers().clone();
         let request_cookies = parse_cookies(&request_headers);
+        let host = RequestHost::of(
+            &request_headers,
+            ctx.original_uri.as_ref().unwrap_or_else(|| request.uri()),
+        );
         let request_policy = if ctx.previous_error.is_some() {
             // A `handle_error` block runs under other rules than the page it
             // replaces, such as `auth_to false`, but for the same URL. It must
@@ -99,12 +105,35 @@ impl ForwardRequest {
         } else {
             parse_request_policy(&request_headers)
         };
+        let request_policy = match host {
+            RequestHost::Missing | RequestHost::Conflicting
+                if !is_error_handling(&request_policy) =>
+            {
+                RequestCachePolicy {
+                    allow_store: false,
+                    reason: RequestReason::AmbiguousHost,
+                    ..request_policy
+                }
+            }
+            RequestHost::Named(_) | RequestHost::Missing | RequestHost::Conflicting => {
+                request_policy
+            }
+        };
         let purge_url = request.uri().path_and_query().map_or_else(
             || request.uri().path().to_owned(),
             |value| value.as_str().to_owned(),
         );
+        let listener = stage.listener_name(ctx);
         let base_key = build_base_key(
-            ctx.encrypted,
+            KeyContext {
+                encrypted: ctx.encrypted,
+                listener: &listener,
+                version: request.version(),
+                forward_proxy: !ctx
+                    .configuration
+                    .get_entries("forward_proxy", true)
+                    .is_empty(),
+            },
             &request_headers,
             ctx.original_uri.as_ref(),
             request.uri(),
@@ -118,6 +147,7 @@ impl ForwardRequest {
             request_headers,
             request_cookies,
             request_policy,
+            host,
             base_key,
             private_key,
             head_only: request.method() == Method::HEAD,
@@ -126,7 +156,7 @@ impl ForwardRequest {
 
     /// Whether the request may be answered from the cache at all.
     fn is_lookup_eligible(&self) -> bool {
-        !is_error_handling(&self.request_policy)
+        !self.request_policy.reason.excludes_cache()
             && matches!(&self.method, &Method::GET | &Method::HEAD)
             && !self.request_headers.contains_key(header::RANGE)
             && !self.request_headers.contains_key(header::UPGRADE)
@@ -181,7 +211,7 @@ pub(super) async fn run_forward(
     let zone_id = resolve_zone_id(ctx.hostname.as_deref(), &config, &ctx.configuration);
     let store = stage.get_or_create_zone(&zone_id, &ctx.configuration).await;
 
-    let Some(request) = ForwardRequest::read(ctx, &config) else {
+    let Some(request) = ForwardRequest::read(stage, ctx, &config) else {
         return Ok(StageOutcome::Continue);
     };
     let fwd = Forward {
@@ -244,6 +274,7 @@ pub(super) async fn run_forward(
         request_cookies,
         request_policy,
         has_authorization,
+        host,
         base_key,
         private_key,
         head_only,
@@ -253,6 +284,7 @@ pub(super) async fn run_forward(
         config,
         zone_id,
         base_key,
+        host,
         request_headers,
         request_cookies,
         request_variables: ctx.variables.clone(),
@@ -313,6 +345,22 @@ fn handle_purge_request(
         return Ok(());
     }
 
+    let requesting_host = match &request.host {
+        RequestHost::Named(name) => Some(name.clone()),
+        RequestHost::Missing => ctx.hostname.clone(),
+        RequestHost::Conflicting => {
+            ctx.res = Some(HttpResponse::BuiltinError(400, None));
+            report(
+                ctx,
+                &CacheOutcome {
+                    detail: Some(RequestReason::AmbiguousHost.as_str()),
+                    ..CacheOutcome::new(CacheResult::PurgeRejected, fwd.zone_id, purge_url)
+                },
+            );
+            return Ok(());
+        }
+    };
+
     let purge_ops: Vec<PurgeOperation> = [CacheScope::Public, CacheScope::Private]
         .iter()
         .map(|scope| PurgeOperation {
@@ -327,10 +375,7 @@ fn handle_purge_request(
         fwd.store,
         &purge_ops,
         PrivatePurge::AllClients,
-        request
-            .request_headers
-            .get(header::HOST)
-            .and_then(|host| host.to_str().ok()),
+        requesting_host.as_deref(),
         (!is_propagated).then(|| stage.purge_propagation(&fwd.config.purge_propagation)),
     );
 
@@ -694,27 +739,13 @@ pub(super) async fn run_inverse_handler(
 
     if response.status().is_server_error()
         && state.config.enable_stale_if_error
-        && !is_error_handling(&state.request_policy)
+        && !state.request_policy.reason.excludes_cache()
         && serve_stale_if_error(ctx, &state)
     {
         return Ok(());
     }
 
-    // The proxy stage takes `ctx.req` while fetching the upstream response, so
-    // the Host value needed for purge scoping must come from the headers
-    // cloned before the upstream fetch.
-    let requesting_host = state
-        .request_headers
-        .get(header::HOST)
-        .and_then(|host| host.to_str().ok())
-        .map(std::borrow::ToOwned::to_owned);
-    let purge_scope = apply_litespeed_purge(
-        cache_stage,
-        ctx,
-        &state,
-        response.headers(),
-        requesting_host.as_deref(),
-    );
+    let purge_scope = apply_litespeed_purge(cache_stage, ctx, &state, response.headers());
 
     let ls_control = parse_litespeed_cache_control(response.headers());
     // `no-vary` suppresses both the `X-LiteSpeed-Vary` cookies and the
@@ -758,7 +789,6 @@ pub(super) async fn run_inverse_handler(
                     vary_rule,
                     lsc_cookies,
                     answers_authorized,
-                    requesting_host,
                 },
             )
             .await
@@ -980,8 +1010,14 @@ fn apply_litespeed_purge(
     ctx: &HttpContext,
     state: &RequestState,
     headers: &HeaderMap,
-    requesting_host: Option<&str>,
 ) -> Option<CacheScope> {
+    let requesting_host = match &state.host {
+        RequestHost::Named(name) => Some(name.as_str()),
+        RequestHost::Missing => ctx.hostname.as_deref(),
+        // The response can come from another host than the one named by the
+        // client, which must not make it purge the entries of that host.
+        RequestHost::Conflicting => return None,
+    };
     let purge_ops = parse_litespeed_purge(headers);
     let stale_purge_ops = purge_ops.iter().filter(|op| op.mode.keeps_entry()).count();
     if stale_purge_ops > 0 {
@@ -1058,7 +1094,6 @@ struct StorePlan {
     vary_rule: VaryRule,
     lsc_cookies: Vec<HeaderValue>,
     answers_authorized: bool,
-    requesting_host: Option<String>,
 }
 
 /// Buffers the response body and stores the response, or streams it on
@@ -1104,7 +1139,6 @@ fn store_complete(
         vary_rule,
         lsc_cookies,
         answers_authorized,
-        requesting_host,
     } = plan;
     let scope = terms.scope;
     // An SWR leader revalidated the entry with the upstream and stores the
@@ -1156,7 +1190,8 @@ fn store_complete(
         private_key: None,
         tags,
         purge_url: state.purge_url,
-        purge_host: requesting_host.unwrap_or_default(),
+        // Without a name the response is not stored, see `RequestReason::AmbiguousHost`.
+        purge_host: state.host.into_name().unwrap_or_default(),
         etag,
         last_modified,
         stale_while_revalidate: terms.freshness.stale_while_revalidate,

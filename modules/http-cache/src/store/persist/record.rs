@@ -52,7 +52,10 @@ use crate::policy::CacheScope;
 use crate::store::types::{StoredEntry, VaryRule};
 
 /// `Put` with the current entry key format and cache policy.
-const RECORD_PUT: u8 = 0x07;
+const RECORD_PUT: u8 = 0x08;
+/// `Put` with neither the listener nor an absolute target in the entry key.
+/// Decoded, never written.
+const RECORD_PUT_WITHOUT_LISTENER: u8 = 0x07;
 /// `Put` with nothing between the host and the path in the entry key. Decoded,
 /// never written.
 const RECORD_PUT_JOINED_HOST: u8 = 0x06;
@@ -243,7 +246,8 @@ pub(in crate::store) fn decode_next(
                 entry: Box::new(entry),
             }
         }
-        RECORD_PUT_JOINED_HOST
+        RECORD_PUT_WITHOUT_LISTENER
+        | RECORD_PUT_JOINED_HOST
         | RECORD_PUT_LAST_COOKIE
         | RECORD_PUT_MERGED_KEYS
         | RECORD_PUT_WITHOUT_AUTHORIZED
@@ -255,7 +259,10 @@ pub(in crate::store) fn decode_next(
             decode_entry(&mut dec)?;
             if matches!(
                 kind,
-                RECORD_PUT_JOINED_HOST | RECORD_PUT_LAST_COOKIE | RECORD_PUT_MERGED_KEYS
+                RECORD_PUT_WITHOUT_LISTENER
+                    | RECORD_PUT_JOINED_HOST
+                    | RECORD_PUT_LAST_COOKIE
+                    | RECORD_PUT_MERGED_KEYS
             ) {
                 dec.flag()?;
             }
@@ -666,8 +673,8 @@ mod tests {
     use super::{
         DecodeError, DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_JOINED_HOST,
         RECORD_PUT_LAST_COOKIE, RECORD_PUT_LEGACY, RECORD_PUT_MERGED_KEYS,
-        RECORD_PUT_WITHOUT_AUTHORIZED, decode_next, encode_delete, encode_entry_payload,
-        encode_put, frame,
+        RECORD_PUT_WITHOUT_AUTHORIZED, RECORD_PUT_WITHOUT_LISTENER, decode_next, encode_delete,
+        encode_entry_payload, encode_put, frame,
     };
 
     fn test_entry() -> StoredEntry {
@@ -1026,7 +1033,14 @@ mod tests {
         let merged_keys = frame(RECORD_PUT_MERGED_KEYS, &payload).unwrap();
         let last_cookie = frame(RECORD_PUT_LAST_COOKIE, &payload).unwrap();
         let joined_host = frame(RECORD_PUT_JOINED_HOST, &payload).unwrap();
-        for blob in [without_authorized, merged_keys, last_cookie, joined_host] {
+        let without_listener = frame(RECORD_PUT_WITHOUT_LISTENER, &payload).unwrap();
+        for blob in [
+            without_authorized,
+            merged_keys,
+            last_cookie,
+            joined_host,
+            without_listener,
+        ] {
             let (record, end) = decode_next(&blob, 0).unwrap().unwrap();
             assert_eq!(
                 record,
@@ -1041,6 +1055,7 @@ mod tests {
             RECORD_PUT_MERGED_KEYS,
             RECORD_PUT_LAST_COOKIE,
             RECORD_PUT_JOINED_HOST,
+            RECORD_PUT_WITHOUT_LISTENER,
         ] {
             let damaged = frame(kind, &payload).unwrap();
             assert_eq!(decode_next(&damaged, 0), Err(DecodeError::Payload));
