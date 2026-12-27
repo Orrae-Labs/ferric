@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::Arc;
 
 use ferron_core::config::{
     ServerConfigurationMatcherExpr, ServerConfigurationMatcherOperand,
@@ -34,17 +33,61 @@ impl std::error::Error for InvalidPattern {
     }
 }
 
-/// A matcher expression with pre-compiled regex patterns for efficient evaluation.
-///
-/// This struct caches compiled regex patterns to avoid recompiling them on every evaluation.
-/// Regexes are compiled at configuration insertion time, not at evaluation time.
-/// Only Regex and `NotRegex` operations use compiled patterns; other operators work with string values.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct CompiledMatcherExpr {
-    /// The original matcher expression
-    pub expr: ServerConfigurationMatcherExpr,
-    /// Compiled regex for the right operand if it's a Regex/NotRegex operation with a static pattern
-    pub compiled_regex: Option<Arc<Regex>>,
+    left: ServerConfigurationMatcherOperand,
+    test: CompiledTest,
+}
+
+/// What the left operand is tested against.
+#[derive(Debug)]
+enum CompiledTest {
+    Eq(ServerConfigurationMatcherOperand),
+    NotEq(ServerConfigurationMatcherOperand),
+    Regex {
+        negated: bool,
+        pattern: RegexPattern,
+    },
+    In(ServerConfigurationMatcherOperand),
+}
+
+#[derive(Debug)]
+enum RegexPattern {
+    Static(Regex),
+    /// The pattern is the value the variable has for the request.
+    Dynamic {
+        variable: String,
+    },
+}
+
+impl RegexPattern {
+    fn new(operand: ServerConfigurationMatcherOperand) -> Result<Self, InvalidPattern> {
+        match operand {
+            ServerConfigurationMatcherOperand::Identifier(variable) => {
+                Ok(Self::Dynamic { variable })
+            }
+            ServerConfigurationMatcherOperand::String(pattern) => Self::compile(pattern),
+            ServerConfigurationMatcherOperand::Integer(n) => Self::compile(n.to_string()),
+            ServerConfigurationMatcherOperand::Float(f) => Self::compile(f.to_string()),
+        }
+    }
+
+    fn compile(pattern: String) -> Result<Self, InvalidPattern> {
+        match Regex::new(&pattern) {
+            Ok(regex) => Ok(Self::Static(regex)),
+            Err(source) => Err(InvalidPattern { pattern, source }),
+        }
+    }
+
+    /// A dynamic pattern that is unset or does not compile matches nothing.
+    fn is_match(&self, text: &str, ctx: &HttpContext) -> bool {
+        match self {
+            Self::Static(regex) => regex.is_match(text),
+            Self::Dynamic { variable } => resolve_variable(variable, ctx)
+                .and_then(|pattern| Regex::new(&pattern).ok())
+                .is_some_and(|regex| regex.is_match(text)),
+        }
+    }
 }
 
 impl CompiledMatcherExpr {
@@ -56,41 +99,23 @@ impl CompiledMatcherExpr {
     /// `Regex`/`NotRegex` operation with a static pattern that does not compile.
     #[inline]
     pub(super) fn new(expr: ServerConfigurationMatcherExpr) -> Result<Self, InvalidPattern> {
-        let compiled_regex = if matches!(
-            expr.op,
-            ServerConfigurationMatcherOperator::Regex
-                | ServerConfigurationMatcherOperator::NotRegex
-        ) {
-            let pattern = match &expr.right {
-                ServerConfigurationMatcherOperand::String(s) => Some(Cow::Borrowed(s.as_str())),
-                ServerConfigurationMatcherOperand::Identifier(_name) => {
-                    // For identifiers, pattern is dynamic; will be compiled at runtime
-                    None
-                }
-                ServerConfigurationMatcherOperand::Integer(n) => Some(Cow::Owned(n.to_string())),
-                ServerConfigurationMatcherOperand::Float(f) => Some(Cow::Owned(f.to_string())),
-            };
-
-            if let Some(pattern) = pattern {
-                match Regex::new(&pattern) {
-                    Ok(regex) => Some(Arc::new(regex)),
-                    Err(source) => {
-                        return Err(InvalidPattern {
-                            pattern: pattern.into_owned(),
-                            source,
-                        });
-                    }
-                }
-            } else {
-                None
-            }
-        } else {
-            None
+        let test = match expr.op {
+            ServerConfigurationMatcherOperator::Eq => CompiledTest::Eq(expr.right),
+            ServerConfigurationMatcherOperator::NotEq => CompiledTest::NotEq(expr.right),
+            ServerConfigurationMatcherOperator::Regex => CompiledTest::Regex {
+                negated: false,
+                pattern: RegexPattern::new(expr.right)?,
+            },
+            ServerConfigurationMatcherOperator::NotRegex => CompiledTest::Regex {
+                negated: true,
+                pattern: RegexPattern::new(expr.right)?,
+            },
+            ServerConfigurationMatcherOperator::In => CompiledTest::In(expr.right),
         };
 
         Ok(Self {
-            expr,
-            compiled_regex,
+            left: expr.left,
+            test,
         })
     }
 }
@@ -106,40 +131,21 @@ pub(super) fn evaluate_matcher_conditions(
         .all(|expr| evaluate_matcher_condition(expr, ctx))
 }
 
-/// Whether `left` matches the precompiled regex, or else the right operand
-/// compiled now. `None` when there is no right operand or it does not compile.
-fn regex_matches(
-    compiled: Option<&Regex>,
-    left: &str,
-    right: Option<Cow<'_, str>>,
-) -> Option<bool> {
-    if let Some(regex) = compiled {
-        return Some(regex.is_match(left));
-    }
-    Regex::new(&right?).ok().map(|regex| regex.is_match(left))
-}
-
 /// Evaluate a single conditional matcher expression with given variables.
 #[inline]
-fn evaluate_matcher_condition(compiled_expr: &CompiledMatcherExpr, ctx: &HttpContext) -> bool {
-    let expr = &compiled_expr.expr;
+fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> bool {
     let left_val = resolve_matcher_operand(&expr.left, ctx);
-    let right_val = resolve_matcher_operand(&expr.right, ctx);
 
-    match &expr.op {
-        ServerConfigurationMatcherOperator::Eq => left_val == right_val,
-        ServerConfigurationMatcherOperator::NotEq => left_val != right_val,
-        ServerConfigurationMatcherOperator::Regex => left_val.is_some_and(|left| {
-            regex_matches(compiled_expr.compiled_regex.as_deref(), &left, right_val)
-                .unwrap_or(false)
-        }),
-        ServerConfigurationMatcherOperator::NotRegex => left_val.is_none_or(|left| {
-            !regex_matches(compiled_expr.compiled_regex.as_deref(), &left, right_val)
-                .unwrap_or(false)
-        }),
-        ServerConfigurationMatcherOperator::In => {
+    match &expr.test {
+        CompiledTest::Eq(right) => left_val == resolve_matcher_operand(right, ctx),
+        CompiledTest::NotEq(right) => left_val != resolve_matcher_operand(right, ctx),
+        CompiledTest::Regex { negated, pattern } => {
+            let matched = left_val.is_some_and(|left| pattern.is_match(&left, ctx));
+            matched != *negated
+        }
+        CompiledTest::In(right) => {
             // Accept-Language header matching: check if left value is in the parsed Accept-Language header
-            if let (Some(left), Some(right)) = (left_val, right_val) {
+            if let (Some(left), Some(right)) = (left_val, resolve_matcher_operand(right, ctx)) {
                 // Check if right looks like an Accept-Language header (contains q= or multiple comma-separated values)
                 let is_accept_language = right.contains("q=")
                     || (right.contains(',') && !right.split(',').any(|s| s.trim().is_empty()));
@@ -232,6 +238,50 @@ mod tests {
             error.to_string(),
             format!("Invalid regex pattern '(a': {}", error.source)
         );
+    }
+
+    // Requirement: `!~` is the negation of `~`, also when an operand is unset
+    // or a dynamic pattern does not compile.
+    #[test]
+    fn not_regex_negates_regex_for_every_operand() {
+        let mut ctx = make_test_context();
+        for (name, value) in [("path", "test123"), ("digits", r"\d+"), ("broken", "(")] {
+            ctx.variables.insert(name.to_string(), value.to_string());
+        }
+        let text = |s: &str| ServerConfigurationMatcherOperand::String(s.to_string());
+        let variable = |s: &str| ServerConfigurationMatcherOperand::Identifier(s.to_string());
+
+        for (left, right, matches) in [
+            (variable("path"), text(r"\d+"), true),
+            (variable("path"), text("^x"), false),
+            (
+                variable("path"),
+                ServerConfigurationMatcherOperand::Integer(12),
+                true,
+            ),
+            (variable("path"), variable("digits"), true),
+            (text("abc"), variable("digits"), false),
+            (variable("path"), variable("broken"), false),
+            (variable("path"), variable("unset"), false),
+            (variable("unset"), text(".*"), false),
+        ] {
+            for (op, expected) in [
+                (ServerConfigurationMatcherOperator::Regex, matches),
+                (ServerConfigurationMatcherOperator::NotRegex, !matches),
+            ] {
+                let expr = ServerConfigurationMatcherExpr {
+                    left: left.clone(),
+                    op,
+                    right: right.clone(),
+                };
+                let compiled = CompiledMatcherExpr::new(expr.clone()).unwrap();
+                assert_eq!(
+                    evaluate_matcher_condition(&compiled, &ctx),
+                    expected,
+                    "{expr:?}"
+                );
+            }
+        }
     }
 
     #[test]

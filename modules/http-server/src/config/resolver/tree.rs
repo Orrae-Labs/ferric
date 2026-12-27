@@ -56,7 +56,7 @@ impl Ord for HostLookupMultiKey {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(in crate::config::resolver) struct ConditionalMatcher {
     compiled_exprs: Vec<CompiledMatcherExpr>,
     negated: bool,
@@ -86,7 +86,7 @@ impl ConditionalMatcher {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) enum PredicateMatcher {
     HostDomainWildcard,
     Conditional(ConditionalMatcher),
