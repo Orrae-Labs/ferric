@@ -64,12 +64,10 @@ impl HostLookupKey {
         }
     }
 
-    /// The location segment, or `None` for the empty one that stands for the
-    /// leading slash of a path.
     #[inline]
-    pub(super) fn named_location_segment(&self) -> Option<&str> {
+    pub(super) const fn location_segment(&self) -> Option<&str> {
         match self {
-            Self::LocationSegment(segment) => (!segment.is_empty()).then_some(segment.as_str()),
+            Self::LocationSegment(segment) => Some(segment.as_str()),
             Self::IsLoopback
             | Self::IPv4Octet(_)
             | Self::IPv6Octet(_)

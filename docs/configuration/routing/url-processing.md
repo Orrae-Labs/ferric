@@ -25,6 +25,32 @@ example.com {
 - Ferron supports prefixes only. There is no regex form such as `location ~`. Use a `match` block with `if` or `if_not` for pattern routing. See [Conditionals and variables](/docs/configuration/fundamentals/conditionals).
 - Ferron selects the `location` block once, on the original URL, before pipeline stages run. A later `rewrite` does not move the request to a different `location` block. See [Request pipeline order](/docs/configuration/fundamentals/request-pipeline).
 
+### Nested locations
+
+A `location` inside another `location` is relative to its parent. This also applies when an `if`, `if_not` or `handle_error` block sits between them.
+
+```ferron
+example.com {
+    location /api {
+        # Applies to /api and everything below it
+
+        location /admin {
+            # Applies to /api/admin and everything below it
+            basic_auth {
+                users {
+                    admin "$argon2id$v=19$m=19456,t=2,p=1$..."
+                }
+            }
+        }
+    }
+}
+```
+
+- Write only the part below the parent. `location /api/admin` inside `location /api` matches `/api/api/admin`.
+- Ferron strips the prefixes of both locations, so `/api/admin/users` becomes `/users` in the inner block.
+- `location /` inside another `location` matches everything below the parent.
+- The leading slash is optional: `location admin` and `location /admin` are the same.
+
 ## Inheritance
 
 A `location` block inherits directives from the enclosing host block and from global defaults. When the same directive appears at both levels, the `location` value wins for requests in that block. The same rule applies to `if` and `if_not` blocks nested in a host or `location` block.

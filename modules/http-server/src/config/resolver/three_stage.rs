@@ -306,36 +306,26 @@ impl ThreeStageResolver {
         }
     }
 
+    /// The key of a location or request path: its non-empty segments. A nested
+    /// location is looked up in what its parent left of the request path, so
+    /// the key must not mark where a path starts.
     #[inline]
     fn path_lookup_key(path: &str) -> Vec<HostLookupKey> {
-        let mut key = Vec::new();
-        let mut is_first = true;
-
-        for segment in path.split('/') {
-            if is_first || !segment.is_empty() {
-                key.push(HostLookupKey::LocationSegment(segment.to_string()));
-            }
-            is_first = false;
-        }
-
-        if key.is_empty() {
-            key.push(HostLookupKey::LocationSegment(String::new()));
-        }
-
-        key
+        Self::path_lookup_key_from_segments(&Self::split_path_segments(path))
     }
 
     #[inline]
     fn path_lookup_key_from_segments(segments: &[String]) -> Vec<HostLookupKey> {
-        let mut key = vec![HostLookupKey::LocationSegment(String::new())];
-        key.extend(segments.iter().cloned().map(HostLookupKey::LocationSegment));
-        key
+        segments
+            .iter()
+            .cloned()
+            .map(HostLookupKey::LocationSegment)
+            .collect()
     }
 
     #[inline]
     fn split_path_segments(path: &str) -> Vec<String> {
-        path.trim_start_matches('/')
-            .split('/')
+        path.split('/')
             .filter(|segment| !segment.is_empty())
             .map(str::to_string)
             .collect()
@@ -674,7 +664,7 @@ impl ThreeStageResolver {
     #[inline]
     fn matched_location_segments(keys: &[HostLookupKey]) -> Vec<String> {
         keys.iter()
-            .filter_map(HostLookupKey::named_location_segment)
+            .filter_map(HostLookupKey::location_segment)
             .map(str::to_string)
             .collect()
     }
@@ -690,7 +680,7 @@ impl ThreeStageResolver {
     #[inline]
     fn consumed_location_segments(keys: &[HostLookupKey]) -> usize {
         keys.iter()
-            .filter_map(HostLookupKey::named_location_segment)
+            .filter_map(HostLookupKey::location_segment)
             .count()
     }
 

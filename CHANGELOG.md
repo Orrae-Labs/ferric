@@ -115,6 +115,7 @@
 
 - **Client address in TCP connection errors**: the "TLS connection did not negotiate a supported HTTP protocol" and "Plain TCP listener requires HTTP/1.x or h2c support" errors logged the literal text `{client_ip}:{client_port}` instead of the client's address and port.
 - **Host blocks sharing a port are all served**: when a host block with an explicit port (such as `*:80`) and a host block without a port (such as `example.com`) used the same port, only one block's hosts were served and the others got 404. Both are now served, and a host defined in both blocks gets the directives of both.
+- **Nested `location` blocks now apply**: a `location` with a leading slash inside another `location` never matched, so its directives, including `basic_auth` and other access rules, were silently ignored. A nested path is now relative to its parent: `location /admin` inside `location /api` applies to `/api/admin`. Review nested blocks before upgrading, because they now take effect and their prefix is stripped too. A full path written inside the parent (`location /api/admin` inside `location /api`) matches `/api/api/admin`. A `location` without a leading slash at the host level, which never matched before, now matches as well.
 
 #### HTTP basic authentication
 

@@ -175,3 +175,96 @@ isolated.example.com:80 {
     backend.stop().await.unwrap();
     container.stop().await.unwrap();
 }
+
+/// Starts Ferron with `config` and a file for each path in `files`, whose
+/// content is its path. Returns the container and its base URL.
+async fn start_with_files(
+    config: &str,
+    files: &[&str],
+) -> (
+    ContainerAsync<GenericImage>,
+    String,
+    (tempfile::TempDir, tempfile::NamedTempFile),
+) {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let webroot_dir = common::create_temp_dir();
+    for file in files {
+        let path = webroot_dir.path().join(file);
+        if let Some(parent) = path.parent()
+            && !parent.exists()
+        {
+            common::create_dir(parent.to_path_buf()).unwrap();
+        }
+        common::write_file(path, file.as_bytes()).unwrap();
+    }
+
+    let mut config_file = common::create_temp_file();
+    config_file
+        .as_file_mut()
+        .write_all(config.as_bytes())
+        .unwrap();
+
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+        .await
+        .unwrap();
+    let port = container
+        .get_host_port_ipv4(ContainerPort::Tcp(80))
+        .await
+        .unwrap();
+
+    (
+        container,
+        format!("http://localhost:{port}"),
+        (webroot_dir, config_file),
+    )
+}
+
+async fn status_of(client: &reqwest::Client, url: String) -> u16 {
+    client.get(url).send().await.unwrap().status().as_u16()
+}
+
+// Requirement: a nested location guards its path below the parent, with and
+// without an `if` block in between.
+#[tokio::test]
+async fn test_nested_location_guards_its_path() {
+    let (container, base, _files) = start_with_files(
+        r#"
+match any_get {
+    request.method == "GET"
+}
+
+*:80 {
+    location /a {
+        root "/var/www/ferron"
+        location /admin {
+            status 403
+        }
+        if any_get {
+            location /private {
+                status 403
+            }
+        }
+    }
+}
+"#,
+        &["test.txt", "admin/test.txt", "private/test.txt"],
+    )
+    .await;
+    let client = reqwest::Client::new();
+
+    for (path, expected) in [
+        ("/a/test.txt", 200),
+        ("/a/admin/test.txt", 403),
+        ("/a/private/test.txt", 403),
+        ("/a//admin//test.txt", 403),
+    ] {
+        assert_eq!(
+            status_of(&client, format!("{base}{path}")).await,
+            expected,
+            "{path}"
+        );
+    }
+
+    container.stop().await.unwrap();
+}

@@ -384,3 +384,175 @@ fn wildcard_host_directives_do_not_leak_into_named_host() {
     assert!(!result.configuration.get_entries("proxy", true).is_empty());
     assert!(!result.configuration.get_entries("root", false).is_empty());
 }
+
+fn with_match(
+    mut block: PreparedHostConfigurationBlock,
+    matcher: PreparedHostConfigurationMatcher,
+    config: PreparedHostConfigurationBlock,
+) -> PreparedHostConfigurationBlock {
+    block.matches.push(PreparedHostConfigurationMatch {
+        matcher,
+        config: Arc::new(config),
+    });
+    block
+}
+
+fn location(path: &str) -> PreparedHostConfigurationMatcher {
+    PreparedHostConfigurationMatcher::Location(path.to_string())
+}
+
+fn resolver_for_default_host(block: PreparedHostConfigurationBlock) -> ThreeStageResolver {
+    let mut hosts = HostConfigs::new();
+    hosts.insert(None, Arc::new(block));
+    let mut prepared = PreparedConfiguration::new();
+    prepared.insert(None, hosts);
+    ThreeStageResolver::from_prepared(prepared)
+}
+
+// Requirement: a nested location is relative to its parent, however the path is
+// written, and the matched path covers the parent and the child.
+#[test]
+fn nested_location_is_relative_to_its_parent() {
+    let ctx = make_test_context(empty_request(), "example.com");
+    for nested in ["/v1", "v1", "/v1/", "//v1"] {
+        let resolver = resolver_for_default_host(with_match(
+            string_block("host", "yes"),
+            location("/api"),
+            with_match(
+                string_block("outer", "yes"),
+                location(nested),
+                string_block("inner", "yes"),
+            ),
+        ));
+
+        for (path, inner, segments) in [
+            ("/api/v1/x", true, vec!["api", "v1"]),
+            ("//api//v1", true, vec!["api", "v1"]),
+            ("/api/v10", false, vec!["api"]),
+            ("/api", false, vec!["api"]),
+            ("/api/api/v1", false, vec!["api"]),
+            ("/v1", false, vec![]),
+        ] {
+            let result = resolver.resolve(None, "example.com", path, &ctx).unwrap();
+            assert_eq!(
+                read_string(&result.configuration, "inner").is_some(),
+                inner,
+                "{nested} {path}"
+            );
+            assert_eq!(
+                result.location_path.path_segments, segments,
+                "{nested} {path}"
+            );
+        }
+    }
+}
+
+// Requirement: `location /` matches every path below its parent and leaves the
+// path for the blocks inside it.
+#[test]
+fn root_location_matches_at_every_level() {
+    let ctx = make_test_context(empty_request(), "example.com");
+    let resolver = resolver_for_default_host(with_match(
+        string_block("host", "yes"),
+        location("/"),
+        with_match(
+            string_block("outer_root", "yes"),
+            location("/api"),
+            with_match(
+                string_block("api", "yes"),
+                location("/"),
+                string_block("inner_root", "yes"),
+            ),
+        ),
+    ));
+
+    let result = resolver
+        .resolve(None, "example.com", "/api/x", &ctx)
+        .unwrap();
+    for name in ["outer_root", "api", "inner_root"] {
+        assert!(
+            read_string(&result.configuration, name).is_some(),
+            "{name} should apply"
+        );
+    }
+    assert_eq!(result.location_path.path_segments, ["api"]);
+
+    let result = resolver
+        .resolve(None, "example.com", "/other", &ctx)
+        .unwrap();
+    assert!(read_string(&result.configuration, "outer_root").is_some());
+    assert_eq!(read_string(&result.configuration, "inner_root"), None);
+}
+
+// Requirement: an `if` block between two locations changes nothing about how the
+// inner one matches.
+#[test]
+fn nested_location_matches_through_a_conditional() {
+    let ctx = make_test_context(empty_request(), "example.com");
+    let resolver = resolver_for_default_host(with_match(
+        string_block("host", "yes"),
+        location("/api"),
+        with_match(
+            string_block("outer", "yes"),
+            // No expressions: always true.
+            PreparedHostConfigurationMatcher::IfConditional(Vec::new()),
+            with_match(
+                string_block("condition", "yes"),
+                location("/v1"),
+                string_block("inner", "yes"),
+            ),
+        ),
+    ));
+
+    let result = resolver
+        .resolve(None, "example.com", "/api/v1/x", &ctx)
+        .unwrap();
+    assert_eq!(
+        read_string(&result.configuration, "inner").as_deref(),
+        Some("yes")
+    );
+    assert_eq!(result.location_path.path_segments, ["api", "v1"]);
+}
+
+// Requirement: a location inside `handle_error` is relative to the location that
+// holds the error handler.
+#[test]
+fn location_in_an_error_handler_is_relative_to_the_enclosing_location() {
+    let ctx = make_test_context(empty_request(), "example.com");
+    let mut api = string_block("api", "yes");
+    api.error_config.push(PreparedHostConfigurationErrorConfig {
+        error_code: Some(404),
+        config: with_match(
+            string_block("handler", "yes"),
+            location("/v1"),
+            with_match(
+                string_block("handler_v1", "yes"),
+                location("/deep"),
+                string_block("handler_deep", "yes"),
+            ),
+        ),
+    });
+    let resolver = resolver_for_default_host(with_match(
+        string_block("host", "yes"),
+        location("/api"),
+        api,
+    ));
+
+    for (path, v1, deep) in [
+        ("/api/v1/deep/x", true, true),
+        ("/api/v1", true, false),
+        ("/api/other", false, false),
+    ] {
+        let result = resolver
+            .resolve_error_scoped(None, "example.com", path, 404, &ctx)
+            .unwrap();
+        assert!(read_string(&result.configuration, "handler").is_some());
+        for (name, expected) in [("handler_v1", v1), ("handler_deep", deep)] {
+            assert_eq!(
+                read_string(&result.configuration, name).is_some(),
+                expected,
+                "{name} {path}"
+            );
+        }
+    }
+}
