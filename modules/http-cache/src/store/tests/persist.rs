@@ -9,13 +9,13 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
 use http::HeaderValue;
 use http::header::CACHE_CONTROL;
+use tempfile::TempDir;
 use tokio::sync::Notify;
 
 use crate::policy::CacheScope;
@@ -25,32 +25,6 @@ use crate::store::persist::writer::{
     sanitize_zone_label,
 };
 use crate::store::types::StoredEntry;
-
-static DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "ferron-cache-store-persist-{}-{}",
-            std::process::id(),
-            DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
-    fn path(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _removal = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn wake_pair() -> Arc<Notify> {
     Arc::new(Notify::new())
@@ -97,8 +71,8 @@ fn round_trip_restores_inserted_entries() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
-            let (store, persist) = attached_store(16, dir.path().clone());
+            let dir = TempDir::new().unwrap();
+            let (store, persist) = attached_store(16, dir.path().to_path_buf());
             let headers = HeaderMap::new();
             let cookies = AHashMap::default();
 
@@ -148,13 +122,13 @@ fn entries_from_an_older_cache_policy_are_not_restored() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
+            let dir = TempDir::new().unwrap();
             let headers = HeaderMap::new();
             let cookies = AHashMap::default();
             // Write /kept, /replaced and /old through a persisting store so
             // the records carry real entry keys.
             {
-                let (store, persist) = attached_store(16, dir.path().clone());
+                let (store, persist) = attached_store(16, dir.path().to_path_buf());
                 for path in ["/kept", "/replaced", "/old"] {
                     store.insert_with_request(
                         stored_entry(
@@ -225,8 +199,8 @@ fn purge_persists_tombstone() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
-            let (store, persist) = attached_store(16, dir.path().clone());
+            let dir = TempDir::new().unwrap();
+            let (store, persist) = attached_store(16, dir.path().to_path_buf());
             let headers = HeaderMap::new();
             let cookies = AHashMap::default();
 
@@ -278,8 +252,8 @@ fn evicted_entry_is_not_restored_at_the_same_capacity() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
-            let (store, persist) = attached_store(1, dir.path().clone());
+            let dir = TempDir::new().unwrap();
+            let (store, persist) = attached_store(1, dir.path().to_path_buf());
             let headers = HeaderMap::new();
             let cookies = AHashMap::default();
 
@@ -370,8 +344,8 @@ fn restore_entry_rebuilds_variants() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
-            let (store, persist) = attached_store(16, dir.path().clone());
+            let dir = TempDir::new().unwrap();
+            let (store, persist) = attached_store(16, dir.path().to_path_buf());
             let cookies = AHashMap::default();
 
             let vary = VaryRule {
@@ -440,8 +414,8 @@ fn update_entry_headers_records_admitted_replace() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
-            let (store, persist) = attached_store(16, dir.path().clone());
+            let dir = TempDir::new().unwrap();
+            let (store, persist) = attached_store(16, dir.path().to_path_buf());
             let headers = HeaderMap::new();
             let cookies = AHashMap::default();
 
@@ -538,10 +512,10 @@ fn decode_file(path: &std::path::Path) -> Vec<DecodedRecord> {
 
 #[test]
 fn journal_roundtrip_in_order() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().unwrap();
     let zone = ZonePersistState::new(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_secs(1),
         4,
@@ -568,12 +542,12 @@ fn journal_roundtrip_in_order() {
 
 #[test]
 fn append_across_reopen() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().unwrap();
     {
         let manager = PersistManager::new();
         let zone = manager.register_zone(
             "zone".to_string(),
-            dir.path().clone(),
+            dir.path().to_path_buf(),
             false,
             Duration::from_secs(1),
         );
@@ -584,7 +558,7 @@ fn append_across_reopen() {
     let manager = PersistManager::new();
     let zone = manager.register_zone(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_secs(1),
     );
@@ -605,14 +579,14 @@ fn append_across_reopen() {
 
 #[test]
 fn private_entries_filtered() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().unwrap();
     let mut entry = public_entry();
     entry.scope = CacheScope::Private;
     entry.private_key = Some("user=alice".to_string());
 
     let zone = ZonePersistState::new(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_secs(1),
         8,
@@ -635,7 +609,7 @@ fn private_entries_filtered() {
     // With include_private, private entries are written.
     let zone = ZonePersistState::new(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         true,
         Duration::from_secs(1),
         8,
@@ -658,10 +632,10 @@ fn private_entries_filtered() {
 
 #[test]
 fn overflow_drops_oldest_prefix() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().unwrap();
     let zone = ZonePersistState::new(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_secs(1),
         4,
@@ -690,14 +664,14 @@ fn overflow_drops_oldest_prefix() {
 
 #[test]
 fn io_failure_disables_zone() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().unwrap();
     // Make the journal path unopenable: a directory in its place.
     std::fs::create_dir(dir.path().join(JOURNAL_FILE)).unwrap();
 
     let manager = PersistManager::new();
     let zone = manager.register_zone(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_secs(1),
     );
@@ -717,10 +691,10 @@ fn io_failure_disables_zone() {
 
 #[test]
 fn flush_due_respects_interval() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().unwrap();
     let zone = ZonePersistState::new(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_secs(3600),
         8,
@@ -735,7 +709,7 @@ fn flush_due_respects_interval() {
 
     let zone = ZonePersistState::new(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_millis(10),
         8,
@@ -762,7 +736,7 @@ fn sanitize_zone_label_replaces_unsafe_characters() {
 
 #[test]
 fn writer_task_flushes_periodically() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -772,7 +746,7 @@ fn writer_task_flushes_periodically() {
     manager.start_on(rt.handle());
     let zone = manager.register_zone(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_millis(20),
     );
@@ -798,10 +772,10 @@ fn writer_task_flushes_periodically() {
 
 #[test]
 fn compact_writes_snapshot_and_truncates_journal() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().unwrap();
     let zone = ZonePersistState::new(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_secs(1),
         8,
@@ -852,10 +826,10 @@ fn compact_writes_snapshot_and_truncates_journal() {
 
 #[test]
 fn compact_without_source_is_noop() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().unwrap();
     let zone = ZonePersistState::new(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_secs(1),
         8,
@@ -871,10 +845,10 @@ fn compact_without_source_is_noop() {
 
 #[test]
 fn maybe_compact_respects_interval() {
-    let dir = TempDir::new();
+    let dir = TempDir::new().unwrap();
     let zone = ZonePersistState::new(
         "zone".to_string(),
-        dir.path().clone(),
+        dir.path().to_path_buf(),
         false,
         Duration::from_secs(1),
         8,
@@ -899,10 +873,10 @@ fn restore_replays_snapshot_then_journal() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
+            let dir = TempDir::new().unwrap();
             let zone = ZonePersistState::new(
                 "zone".to_string(),
-                dir.path().clone(),
+                dir.path().to_path_buf(),
                 false,
                 Duration::from_secs(1),
                 8,
@@ -951,7 +925,7 @@ fn restore_absent_files_is_clean() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
+            let dir = TempDir::new().unwrap();
             let stats = restore_zone(dir.path(), |_, _| true, |_| {}).await;
             assert_eq!(stats.records, 0);
             assert_eq!(stats.puts, 0);
@@ -965,10 +939,10 @@ fn restore_reports_corrupt_journal() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
+            let dir = TempDir::new().unwrap();
             let zone = ZonePersistState::new(
                 "zone".to_string(),
-                dir.path().clone(),
+                dir.path().to_path_buf(),
                 false,
                 Duration::from_secs(1),
                 8,
@@ -1007,10 +981,10 @@ fn restore_reports_truncated_tail() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
+            let dir = TempDir::new().unwrap();
             let zone = ZonePersistState::new(
                 "zone".to_string(),
-                dir.path().clone(),
+                dir.path().to_path_buf(),
                 false,
                 Duration::from_secs(1),
                 8,
@@ -1046,10 +1020,10 @@ fn restore_counts_skipped_entries() {
         .build()
         .unwrap()
         .block_on(async move {
-            let dir = TempDir::new();
+            let dir = TempDir::new().unwrap();
             let zone = ZonePersistState::new(
                 "zone".to_string(),
-                dir.path().clone(),
+                dir.path().to_path_buf(),
                 false,
                 Duration::from_secs(1),
                 8,

@@ -778,69 +778,156 @@ fn get_or_build_retries_failed_builds() {
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
 
-#[test]
-fn coalesce_timeout_defaults_and_parses() {
-    use ferron_core::config::layer::LayeredConfiguration;
+fn config_with_coalesce_timeout(coalesce_timeout: Option<u64>) -> LayeredConfiguration {
     use ferron_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use rustc_hash::FxHashMap;
-    use std::sync::Arc;
 
-    fn layered_config(coalesce_timeout: Option<u64>) -> LayeredConfiguration {
-        let mut inner_directives = FxHashMap::default();
-        if let Some(secs) = coalesce_timeout {
-            inner_directives.insert(
-                "coalesce_timeout".to_string(),
-                vec![ServerConfigurationDirectiveEntry {
-                    args: vec![ServerConfigurationValue::Number(
-                        i64::try_from(secs).unwrap(),
-                        None,
-                    )],
-                    children: None,
-                    span: None,
-                }],
-            );
-        }
-        let inner_block = ServerConfigurationBlock {
-            directives: Arc::new(inner_directives),
-            matchers: FxHashMap::default(),
-            span: None,
-        };
-
-        let mut outer_directives = FxHashMap::default();
-        outer_directives.insert(
-            "cache".to_string(),
+    let mut inner_directives = FxHashMap::default();
+    if let Some(secs) = coalesce_timeout {
+        inner_directives.insert(
+            "coalesce_timeout".to_string(),
             vec![ServerConfigurationDirectiveEntry {
-                args: vec![],
-                children: Some(inner_block),
+                args: vec![ServerConfigurationValue::Number(
+                    i64::try_from(secs).unwrap(),
+                    None,
+                )],
+                children: None,
                 span: None,
             }],
         );
-        let block = ServerConfigurationBlock {
-            directives: Arc::new(outer_directives),
-            matchers: FxHashMap::default(),
-            span: None,
-        };
-
-        let mut layered = LayeredConfiguration::new();
-        layered.add_layer(Arc::new(block));
-        layered
     }
+    let inner_block = ServerConfigurationBlock {
+        directives: Arc::new(inner_directives),
+        matchers: FxHashMap::default(),
+        span: None,
+    };
 
-    let config = super::parse_cache_config(&layered_config(None));
+    let mut outer_directives = FxHashMap::default();
+    outer_directives.insert(
+        "cache".to_string(),
+        vec![ServerConfigurationDirectiveEntry {
+            args: vec![],
+            children: Some(inner_block),
+            span: None,
+        }],
+    );
+    let block = ServerConfigurationBlock {
+        directives: Arc::new(outer_directives),
+        matchers: FxHashMap::default(),
+        span: None,
+    };
+
+    let mut layered = LayeredConfiguration::new();
+    layered.add_layer(Arc::new(block));
+    layered
+}
+
+#[test]
+fn coalesce_timeout_defaults_and_parses() {
+    let config = super::parse_cache_config(&config_with_coalesce_timeout(None));
     assert_eq!(
         config.coalesce_timeout,
         std::time::Duration::from_secs(5),
         "coalesce_timeout must default to 5 seconds"
     );
 
-    let config = super::parse_cache_config(&layered_config(Some(2)));
+    let config = super::parse_cache_config(&config_with_coalesce_timeout(Some(2)));
     assert_eq!(
         config.coalesce_timeout,
         std::time::Duration::from_secs(2),
         "coalesce_timeout must parse integer seconds"
     );
+}
+
+// Requirement: a follower whose leader never completes stops waiting after
+// `coalesce_timeout` and fetches from the upstream itself.
+#[test]
+fn follower_fetches_upstream_when_the_leader_hangs() {
+    use std::time::{Duration, Instant};
+
+    use crate::store::{StoredEntry, VaryRule};
+
+    fn request() -> HttpContext {
+        let mut ctx = test_context("/hung-leader");
+        ctx.configuration = config_with_coalesce_timeout(Some(0));
+        ctx
+    }
+
+    fn led_key(ctx: &HttpContext) -> Option<&str> {
+        let state = ctx
+            .extensions
+            .get::<RequestStateKey>()
+            .expect("the request goes on to the upstream");
+        match &state.lookup_result {
+            LookupResult::Miss { inflight_key, .. } => inflight_key.as_deref(),
+            LookupResult::Hit
+            | LookupResult::StaleWhileRevalidate { .. }
+            | LookupResult::Revalidate { .. }
+            | LookupResult::Bypass => panic!("an expired entry is a miss"),
+        }
+    }
+
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let stage = HttpCacheStage::new(
+                crate::store::persist::writer::PersistManager::new(),
+                Arc::new(OnceLock::new()),
+            );
+            let mut leader = request();
+            let store = stage
+                .get_or_create_zone(
+                    &CacheZoneId::Host("example.com".to_string()),
+                    &leader.configuration,
+                )
+                .await;
+            let leader_request = leader.req.as_ref().unwrap();
+            store.insert_with_request(
+                StoredEntry {
+                    scope: CacheScope::Public,
+                    base_key: build_base_key(
+                        leader.encrypted,
+                        leader_request.headers(),
+                        None,
+                        leader_request.uri(),
+                    ),
+                    vary: VaryRule::default(),
+                    status: http::StatusCode::OK,
+                    headers: Arc::new(HeaderMap::new()),
+                    body: None,
+                    lsc_cookies: Arc::new(Vec::new()),
+                    created_at: Instant::now().checked_sub(Duration::from_secs(2)).unwrap(),
+                    ttl: Duration::from_secs(1),
+                    private_key: None,
+                    tags: Vec::new(),
+                    purge_url: "/hung-leader".to_string(),
+                    purge_host: "example.com".to_string(),
+                    etag: None,
+                    last_modified: None,
+                    stale_while_revalidate: None,
+                    stale_if_error: None,
+                    must_revalidate: false,
+                    answers_authorized: true,
+                },
+                None,
+                &HeaderMap::new(),
+                &AHashMap::default(),
+                &FxHashMap::default(),
+            );
+
+            // The leader's fetch stays in flight while its context lives.
+            stage.run(&mut leader).await.unwrap();
+            assert!(led_key(&leader).is_some());
+            assert_eq!(store.active_locks(), 1);
+
+            let mut follower = request();
+            stage.run(&mut follower).await.unwrap();
+            assert_eq!(led_key(&follower), None);
+            assert_eq!(store.active_locks(), 1);
+        });
 }
 
 #[test]

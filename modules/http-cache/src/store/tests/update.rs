@@ -166,7 +166,7 @@ fn update_entry_headers_recalculates_swr_and_must_revalidate() {
     else {
         panic!("expected cache hit");
     };
-    assert!(matches!(hit, LookupHit::Fresh));
+    std::assert_matches!(hit, LookupHit::Fresh);
     assert!(lookup.must_revalidate);
 }
 
@@ -577,7 +577,7 @@ fn purge_stale_expires_entry_for_stale_serving() {
         &no_vars,
     );
     let (_, _, hit) = lookup.expect("stale entry should still serve");
-    assert!(matches!(hit, crate::store::LookupHit::StaleWhileRevalidate));
+    std::assert_matches!(hit, LookupHit::StaleWhileRevalidate);
 }
 
 #[test]

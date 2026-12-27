@@ -936,10 +936,10 @@ mod tests {
         let mut blob = encode_put("k1", &test_entry()).unwrap();
         blob.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd]); // >= minimal header
         let (_, pos) = decode_next(&blob, 0).unwrap().unwrap();
-        assert!(matches!(
+        std::assert_matches!(
             decode_next(&blob, pos),
             Err(DecodeError::Eof | DecodeError::Crc | DecodeError::BadLength)
-        ));
+        );
     }
 
     /// A `Put` framed with the legacy kind byte, as an older release wrote it.
@@ -963,7 +963,7 @@ mod tests {
         let (first, pos) = decode_next(&blob, 0).unwrap().unwrap();
         assert_eq!(first, DecodedRecord::LegacyPut { key: "old".into() });
         let (second, end) = decode_next(&blob, pos).unwrap().unwrap();
-        assert!(matches!(second, DecodedRecord::Put { key, .. } if key == "new"));
+        std::assert_matches!(second, DecodedRecord::Put { key, .. } if key == "new");
         assert_eq!(end, blob.len());
     }
 

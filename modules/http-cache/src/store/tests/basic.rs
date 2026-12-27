@@ -726,7 +726,7 @@ fn stale_dictionary_delta_is_served_only_for_the_same_available_dictionary() {
     let (same_entry, _key, hit) = same
         .entry
         .expect("stale delta is served for the same dictionary");
-    assert!(matches!(hit, LookupHit::StaleWhileRevalidate));
+    std::assert_matches!(hit, LookupHit::StaleWhileRevalidate);
     assert_eq!(
         same_entry.body,
         Some(Bytes::from_static(b"delta-against-first"))

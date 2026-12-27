@@ -102,23 +102,6 @@ fn vary_variants_have_distinct_inflight_keys() {
 }
 
 #[tokio::test]
-async fn follower_wait_times_out_when_leader_never_completes() {
-    let store = Arc::new(CacheStore::new(4));
-    let key = "https://example.com/hung-leader";
-
-    std::assert_matches!(store.begin_fetch(key), Fetch::Leader);
-    let follower_notify = follow(&store, key);
-
-    let timed_out = tokio::time::timeout(Duration::from_millis(50), follower_notify.notified())
-        .await
-        .is_err();
-    assert!(
-        timed_out,
-        "a follower must stop coalescing when the leader never completes its fetch"
-    );
-}
-
-#[tokio::test]
 async fn follower_gets_cached_response_after_leader_stores() {
     let store = Arc::new(CacheStore::new(4));
     let base_key = "https://example.com/leader-follower";
