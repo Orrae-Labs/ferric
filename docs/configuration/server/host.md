@@ -203,6 +203,8 @@ With or without `url_sanitize`, Ferron responds with `400 Bad Request` when a `.
 
 > [!warning]
 > With `url_sanitize` disabled, Ferron does not protect backend services from path traversal attacks in a reverse proxy setup.
+>
+> `location` blocks, `status` rules and conditions on `request.uri.path` still use the path with its dot segments resolved, so `/x/../admin` counts as `/admin` there. `request.uri` and `rewrite` rules see the path as the client sent it.
 
 ### `url_reject_backslash`
 

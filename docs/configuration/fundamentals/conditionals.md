@@ -70,7 +70,7 @@ The HTTP resolver exposes these variables in `match` blocks and interpolation (`
 | Variable                    | Value                                                                                     |
 | --------------------------- | ----------------------------------------------------------------------------------------- |
 | `request.method`            | HTTP method (for example `GET`, `POST`)                                                   |
-| `request.uri.path`          | URL-decoded request path, with one `/` for each run of slashes                            |
+| `request.uri.path`          | URL-decoded request path as `location` blocks see it, with `.` and `..` segments resolved |
 | `request.uri.query`         | Query string (not URL-decoded), or empty string                                           |
 | `request.uri.query.<param>` | URL-decoded query parameter value, if present                                             |
 | `request.uri`               | Full request URI (not URL-decoded)                                                        |

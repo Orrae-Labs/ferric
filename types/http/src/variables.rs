@@ -69,6 +69,9 @@ pub fn canonicalize_ip(ip: std::net::IpAddr) -> String {
 
 /// The decoded path that conditions compare with.
 ///
+/// It comes from the routing path, so that a condition covers the same requests
+/// as a `location`, whatever the client wrote and `url_sanitize` leaves as is.
+///
 /// Decoding `%2F` can put two slashes next to each other, as in `/%2Fadmin`.
 /// Routing and files treat them as one, so a condition has to see one as well.
 /// Bytes that are not UTF-8 become U+FFFD instead of leaving the whole path
@@ -216,8 +219,9 @@ pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
     match name {
         var::REQUEST_METHOD => ctx.req.as_ref().map(|r| r.method().to_string()),
         var::REQUEST_URI_PATH => ctx
-            .original_uri
+            .routing_uri
             .as_ref()
+            .or(ctx.original_uri.as_ref())
             .map(http::Uri::path)
             .or_else(|| ctx.req.as_ref().map(|r| r.uri().path()))
             .map(decode_path),

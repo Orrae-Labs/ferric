@@ -445,6 +445,57 @@ match admin {{
     }
 }
 
+// Requirement: an `if` guard on the path covers the requests that a `location`
+// for the path covers, also when the backend gets the path as it was sent.
+#[tokio::test(flavor = "current_thread")]
+async fn path_conditions_agree_with_locations() {
+    for sanitize in [true, false] {
+        for guard in [
+            "match guarded {
+                request.uri.path ~ \"^/admin(/|$)\"
+            }
+            if guarded {
+                test_status 403
+            }",
+            "location /admin {
+                test_status 403
+            }",
+        ] {
+            let server = TestServer::new(&format!(
+                "{{
+                    http {{
+                        url_sanitize {sanitize}
+                        url_reject_backslash false
+                    }}
+                }}
+                *:80 {{
+                    {guard}
+                }}"
+            ));
+            for (path, status) in [
+                ("/admin", 403),
+                ("/admin/x", 403),
+                ("/%61dmin", 403),
+                ("//admin", 403),
+                ("/./admin", 403),
+                ("/x/../admin", 403),
+                ("/x/%2e%2e/admin", 403),
+                ("/%2Fadmin", 403),
+                ("/admin%2Fx", 403),
+                ("/admin%5Cx", 403),
+                ("/admin/../x", 404),
+                ("/administrator", 404),
+            ] {
+                assert_eq!(
+                    server.get(path).await.0,
+                    status,
+                    "{path}, url_sanitize {sanitize}, {guard}"
+                );
+            }
+        }
+    }
+}
+
 // Requirement: a connection whose handshake did not do the host's client
 // authentication reaches nothing of that host.
 #[tokio::test(flavor = "current_thread")]
