@@ -843,6 +843,12 @@ fn config_with_coalesce_timeout(coalesce_timeout: Option<u64>) -> LayeredConfigu
     };
 
     let mut layered = LayeredConfiguration::new();
+    // The global layer comes first and never enables caching.
+    layered.add_layer(Arc::new(ServerConfigurationBlock {
+        directives: Arc::new(FxHashMap::default()),
+        matchers: FxHashMap::default(),
+        span: None,
+    }));
     layered.add_layer(Arc::new(block));
     layered
 }
@@ -997,6 +1003,12 @@ fn config_cache_is_keyed_per_configuration_and_cleared_on_reload() {
         };
 
         let mut layered = LayeredConfiguration::new();
+        // The global layer comes first and never enables caching.
+        layered.add_layer(Arc::new(ServerConfigurationBlock {
+            directives: Arc::new(FxHashMap::default()),
+            matchers: FxHashMap::default(),
+            span: None,
+        }));
         layered.add_layer(Arc::new(block));
         layered
     }

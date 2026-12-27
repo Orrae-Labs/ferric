@@ -209,28 +209,25 @@ pub(crate) fn has_host_max_entries(configuration: &LayeredConfiguration) -> bool
     false
 }
 
+/// Whether a host, `location` or `if` scope turns caching on; the innermost
+/// one that mentions `cache` decides.
+///
+/// The global block, always the first layer, only sets up zones and
+/// persistence, so it does not enable caching for any host.
 fn parse_cache_enabled(configuration: &LayeredConfiguration) -> bool {
-    for entry in configuration.get_entries("cache", true) {
-        if let Some(value) = entry
-            .args
-            .first()
-            .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
-        {
-            return value;
-        }
-
-        if let Some(children) = &entry.children {
-            if children.directives.is_empty()
-                || !children.directives.keys().all(|name| name == "max_entries")
-            {
-                return true;
-            }
-        } else {
-            return true;
-        }
-    }
-
-    false
+    configuration
+        .layers
+        .iter()
+        .skip(1)
+        .rev()
+        .find_map(|layer| layer.directives.get("cache")?.first())
+        .is_some_and(|entry| {
+            entry
+                .args
+                .first()
+                .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+                .unwrap_or(true)
+        })
 }
 
 fn get_nested_non_negative_usize(
@@ -711,6 +708,36 @@ mod tests {
                 include_private: false,
             })
         );
+    }
+
+    #[test]
+    fn only_a_host_block_enables_caching() {
+        let global = [
+            ("max_entries", "16"),
+            ("zone", "shared"),
+            ("persist", "/global"),
+        ];
+        let without_host_block = |global: &[(&str, &str)]| {
+            let mut configuration = LayeredConfiguration::new();
+            configuration.add_layer(cache_layer(global));
+            configuration.add_layer(Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(FxHashMap::default()),
+                matchers: FxHashMap::default(),
+                span: None,
+            }));
+            configuration
+        };
+        for directive in global {
+            assert!(
+                !parse_cache_config(&without_host_block(&[directive])).enabled,
+                "global {directive:?}"
+            );
+            assert!(
+                parse_cache_config(&layered(&global, &[directive])).enabled,
+                "host {directive:?}"
+            );
+        }
+        assert!(parse_cache_config(&layered(&global, &[])).enabled);
     }
 
     fn propagation_layer(shared_secret: &str) -> ServerConfigurationBlock {
