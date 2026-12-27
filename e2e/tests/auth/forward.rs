@@ -490,3 +490,45 @@ async fn test_fauth_runs_before_cache() {
     let response = ctx.client.get(&ctx.base_url).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
 }
+
+// Requirement: the upstream never gets the client's own value of a header in `copy`, nor of a
+// name that it can read as that header, also where `auth_to` is off.
+#[tokio::test]
+async fn test_fauth_client_cannot_set_copied_headers() {
+    let ctx = FAuthTestContext::new(
+        "copied-headers",
+        r#"
+*:80 {
+    auth_to http://auth-backend:9090/auth/ok {
+        copy X-Auth-User
+    }
+
+    location /open {
+        auth_to false
+        proxy http://auth-backend:9090
+    }
+
+    proxy http://auth-backend:9090
+}
+"#,
+    )
+    .await;
+
+    for (path, user) in [
+        ("/echo-headers", Some("dorian")),
+        ("/open/echo-headers", None),
+    ] {
+        let response = ctx
+            .client
+            .get(format!("{}{path}", ctx.base_url))
+            .header("X-Auth-User", "root")
+            .header("X_Auth_User", "root")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let headers: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(headers["x-auth-user"].as_str(), user, "{path}");
+        assert!(headers.get("x_auth_user").is_none(), "{path}");
+    }
+}
