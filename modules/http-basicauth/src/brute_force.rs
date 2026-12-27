@@ -23,6 +23,10 @@ pub(crate) struct BruteForceLimits {
 }
 
 impl BruteForceLimits {
+    /// The longest `lockout_duration` and `window`, 100 years. An `Instant` can
+    /// represent it, which is not true of every number of seconds.
+    pub(crate) const MAX_DURATION_SECS: u64 = 100 * 365 * 24 * 60 * 60;
+
     const DEFAULT_MAX_ATTEMPTS: usize = 5;
     const DEFAULT_LOCKOUT_DURATION_SECS: u64 = 900; // 15 minutes
     const DEFAULT_WINDOW_SECS: u64 = 300; // 5 minutes
@@ -44,12 +48,8 @@ struct AttemptTracker {
     /// Times of the failed attempts. Concurrent failures can add them out of
     /// order, because each request reads the clock before it takes the lock.
     attempts: Vec<Instant>,
-    /// Stays set after the lockout has expired, until the tracker is dropped.
-    // FIXME: the phase (counting, locked, expired) is this `Option` plus the
-    // clock. While an expired value remains, `record_failure` cannot start a
-    // lockout, and the next `is_locked` drops the failures counted since. A
-    // request that passed `is_locked` before the lockout and fails after it hits
-    // this when the window is longer than the lockout. Use a phase enum.
+    /// Stays set after the lockout has expired, until the tracker is dropped or
+    /// replaced.
     locked_until: Option<Instant>,
 }
 
@@ -89,9 +89,8 @@ impl AttemptTracker {
         self.attempts.push(now);
 
         if self.attempts.len() >= max_attempts && self.locked_until.is_none() {
-            // FIXME: panics when the configured `lockout_duration` is too long to
-            // represent, for example the largest number the configuration accepts.
-            self.locked_until = Some(now + lockout_duration);
+            // `BruteForceEngine::new` limits the duration to one that fits.
+            self.locked_until = Some(now.checked_add(lockout_duration).unwrap_or(now));
             true
         } else {
             false
@@ -128,7 +127,10 @@ pub(crate) struct BruteForceEngine {
 impl BruteForceEngine {
     const MIN_FAILURES_PER_SWEEP: usize = 64;
 
-    pub(crate) fn new(limits: BruteForceLimits) -> Self {
+    pub(crate) fn new(mut limits: BruteForceLimits) -> Self {
+        for secs in [&mut limits.lockout_duration_secs, &mut limits.window_secs] {
+            *secs = (*secs).min(BruteForceLimits::MAX_DURATION_SECS);
+        }
         Self {
             trackers: DashMap::with_hasher(FxBuildHasher),
             limits,
@@ -176,7 +178,9 @@ impl BruteForceEngine {
             .trackers
             .entry(ip.to_canonical())
             .or_insert_with(AttemptTracker::new);
-        if !tracker.is_needed(now, window) {
+        // An expired lockout ends its attempt history. If it stayed, later
+        // failures could not start a new lockout.
+        if tracker.is_lockout_expired(now) || !tracker.is_needed(now, window) {
             *tracker = AttemptTracker::new();
         }
         tracker.prune_attempts(now, window);
@@ -352,5 +356,38 @@ mod tests {
         assert!(!engine.record_failure(ip, expired_at));
         assert!(!engine.record_failure(ip, expired_at));
         assert!(engine.record_failure(ip, expired_at));
+    }
+
+    #[test]
+    fn an_unrepresentable_duration_still_locks() {
+        let engine = BruteForceEngine::new(BruteForceLimits {
+            max_attempts: 2,
+            lockout_duration_secs: u64::MAX,
+            window_secs: u64::MAX,
+        });
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let now = Instant::now();
+        assert!(!engine.record_failure(ip, now));
+        assert!(engine.record_failure(ip, now + Duration::from_secs(1)));
+        assert!(engine.is_locked(ip, now + Duration::from_hours(24)));
+    }
+
+    // Requests that passed `is_locked` before the lockout can fail after it.
+    #[test]
+    fn failures_after_an_expired_lockout_lock_again() {
+        let engine = BruteForceEngine::new(BruteForceLimits {
+            max_attempts: 2,
+            lockout_duration_secs: 1,
+            window_secs: 60,
+        });
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let start = Instant::now();
+        engine.record_failure(ip, start);
+        assert!(engine.record_failure(ip, start));
+
+        let later = start + Duration::from_secs(2);
+        assert!(!engine.record_failure(ip, later));
+        assert!(engine.record_failure(ip, later));
+        assert!(engine.is_locked(ip, later));
     }
 }

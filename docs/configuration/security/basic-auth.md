@@ -102,7 +102,7 @@ Brute-force protection is enabled by default.
 | `lockout_duration` | `<duration>` | `15m`   | How long to lock the account after exceeding max attempts. |
 | `window`           | `<duration>` | `5m`    | Sliding window for counting attempts.                      |
 
-Duration strings accept suffixes: `30s`, `15m`, `1h`, `1d`. Plain numbers without a suffix are seconds.
+Duration strings accept suffixes: `30s`, `15m`, `1h`, `1d`. Plain numbers without a suffix are seconds. `lockout_duration` and `window` must be from 1 second to 100 years, otherwise configuration validation fails.
 
 When brute-force protection is active:
 

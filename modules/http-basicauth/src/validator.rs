@@ -8,6 +8,8 @@ use ferron_core::config::{
 };
 use ferron_core::validate_directive;
 
+use crate::brute_force::BruteForceLimits;
+
 /// Recognized directives inside a `basic_auth { ... }` block.
 const BASICAUTH_DIRECTIVES: &[&str] = &["realm", "users", "brute_force_protection"];
 
@@ -341,9 +343,21 @@ impl BasicAuthValidator {
             .with_span(entry_span(entry))
         })?;
 
-        if value.as_str().is_none() && value.as_number().is_none() {
+        // `as_duration` panics on some floats, and a duration was never a float.
+        let duration = match value {
+            ServerConfigurationValue::Number(..) | ServerConfigurationValue::String(..) => {
+                value.as_duration()
+            }
+            ServerConfigurationValue::Float(..)
+            | ServerConfigurationValue::Boolean(..)
+            | ServerConfigurationValue::InterpolatedString(..) => None,
+        };
+        let is_usable = duration
+            .is_some_and(|d| (1..=BruteForceLimits::MAX_DURATION_SECS).contains(&d.as_secs()));
+        if !is_usable {
             return Err(ConfigurationValidationError::from(format!(
-                "Invalid `basic_auth` — {name} must be a duration string (e.g., '15m', '1h') or a number"
+                "Invalid `basic_auth` - {name} must be a duration from 1 second to 100 years \
+                 (e.g., '15m', '1h', or a number of seconds)"
             ))
             .with_span(entry_span(entry)));
         }
@@ -394,6 +408,41 @@ mod tests {
         for args in [vec![], vec![ServerConfigurationValue::Boolean(true, None)]] {
             let error = validate(&directive("basic_auth", args, None)).unwrap_err();
             assert!(error.contains("`basic_auth`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn brute_force_durations_must_be_usable() {
+        let string = |value: &str| ServerConfigurationValue::String(value.to_string(), None);
+        let number = |value| ServerConfigurationValue::Number(value, None);
+        let validate_duration = |name, value| {
+            BasicAuthValidator::validate_duration_entry(
+                &ServerConfigurationDirectiveEntry {
+                    args: vec![value],
+                    children: None,
+                    span: None,
+                },
+                name,
+            )
+            .map_err(|error| error.to_string())
+        };
+        for name in ["lockout_duration", "window"] {
+            for value in [string("15m"), string("1"), number(1), string("36500d")] {
+                assert_eq!(validate_duration(name, value), Ok(()));
+            }
+            for value in [
+                string("soon"),
+                string("0"),
+                string("0.5s"),
+                string("-1m"),
+                string("36501d"),
+                number(0),
+                number(-5),
+                number(i64::MAX),
+            ] {
+                let error = validate_duration(name, value).unwrap_err();
+                assert!(error.contains(name), "{error}");
+            }
         }
     }
 }
