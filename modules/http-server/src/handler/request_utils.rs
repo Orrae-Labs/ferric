@@ -75,6 +75,9 @@ pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
 pub(super) enum HostHeaderError {
     Multiple,
     NotVisibleAscii(ToStrError),
+    /// The header, or the authority of the request target, is not
+    /// `host[:port]`.
+    InvalidAuthority,
     InvalidNormalized(InvalidHeaderValue),
 }
 
@@ -83,6 +86,7 @@ impl std::fmt::Display for HostHeaderError {
         match self {
             Self::Multiple => f.write_str("Multiple Host headers found"),
             Self::NotVisibleAscii(e) => e.fmt(f),
+            Self::InvalidAuthority => f.write_str("the host is not a valid `host[:port]`"),
             Self::InvalidNormalized(e) => e.fmt(f),
         }
     }
@@ -91,15 +95,70 @@ impl std::fmt::Display for HostHeaderError {
 impl std::error::Error for HostHeaderError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Multiple => None,
+            Self::Multiple | Self::InvalidAuthority => None,
             Self::NotVisibleAscii(e) => e.source(),
             Self::InvalidNormalized(e) => e.source(),
         }
     }
 }
 
+/// Whether `authority` is the `uri-host [ ":" port ]` of RFC 9112, section 3.2.
+/// Anything else, such as `a.test/admin`, could be taken for a part of the path
+/// where the host and the path are put together.
+fn is_valid_authority(authority: &str) -> bool {
+    let (host_is_valid, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((address, port)) = rest.split_once(']') else {
+            return false;
+        };
+        let port = match port.strip_prefix(':') {
+            Some(port) => Some(port),
+            None if port.is_empty() => None,
+            None => return false,
+        };
+        (address.parse::<std::net::Ipv6Addr>().is_ok(), port)
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => (is_valid_reg_name(host), Some(port)),
+            None => (is_valid_reg_name(authority), None),
+        }
+    };
+    let port_is_valid = port.is_none_or(|port| {
+        port.is_empty() || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())
+    });
+    host_is_valid && port_is_valid
+}
+
+/// A non-empty `reg-name` of RFC 3986, which includes IPv4 addresses.
+fn is_valid_reg_name(name: &str) -> bool {
+    let mut parts = name.split('%');
+    let is_valid_text = |text: &str| {
+        text.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=".contains(&b))
+    };
+    !name.is_empty()
+        && parts.next().is_some_and(is_valid_text)
+        && parts.all(|part| {
+            part.split_at_checked(2).is_some_and(|(escape, text)| {
+                escape.bytes().all(|b| b.is_ascii_hexdigit()) && is_valid_text(text)
+            })
+        })
+}
+
+/// Checks the host of the request and brings the `Host` header into one
+/// spelling.
+///
+/// # Errors
+///
+/// Returns an error when there are several `Host` headers, or when the header or
+/// the authority of the request target is not a host with an optional port. The
+/// header can be empty, which is how a client says that there is no host.
 #[inline]
 pub(super) fn normalize_host_header(request: &mut HttpRequest) -> Result<(), HostHeaderError> {
+    if let Some(authority) = request.uri().authority()
+        && !is_valid_authority(authority.as_str())
+    {
+        return Err(HostHeaderError::InvalidAuthority);
+    }
     let mut host_header_option = request.headers().get_all(http::header::HOST).iter();
     if let Some(header_data) = host_header_option.next() {
         if host_header_option.next().is_some() {
@@ -107,8 +166,10 @@ pub(super) fn normalize_host_header(request: &mut HttpRequest) -> Result<(), Hos
         }
         let host_header = header_data
             .to_str()
-            .map_err(HostHeaderError::NotVisibleAscii)?
-            .trim();
+            .map_err(HostHeaderError::NotVisibleAscii)?;
+        if !host_header.is_empty() && !is_valid_authority(host_header) {
+            return Err(HostHeaderError::InvalidAuthority);
+        }
         let without_dot = host_header.strip_suffix('.');
         // Fast path: avoid allocation when header is already lowercase and has no trailing dot
         // (common for wrk / static file benchmarks).
@@ -592,6 +653,61 @@ mod tests {
         assert_eq!(not_text.to_string(), "failed to convert header to a str");
 
         assert!(normalize_host_header(&mut request_with_hosts(&[b"a.test"])).is_ok());
+    }
+
+    // Requirement: the host is a name or an address with an optional port. The
+    // cache key, redirects and backends put it next to the path.
+    #[test]
+    fn a_host_that_is_no_authority_is_rejected() {
+        for host in [
+            "a.test/admin",
+            "a.test?q",
+            "a.test#f",
+            "user@a.test",
+            "a.test\\admin",
+            "a b.test",
+            "a\tb.test",
+            "a.test%",
+            "a.test%2",
+            "a.test%zz",
+            "a.test:80:80",
+            "a.test:http",
+            "a.test:+80",
+            "a.test:65536",
+            ":80",
+            "::1",
+            "[::1",
+            "[::1]80",
+            "[a.test]",
+            "[fe80::1%25eth0]",
+            "a.test, b.test",
+            "<a.test>",
+        ] {
+            let result = normalize_host_header(&mut request_with_hosts(&[host.as_bytes()]));
+            std::assert_matches!(result, Err(HostHeaderError::InvalidAuthority), "{host}");
+        }
+        for host in [
+            "",
+            "localhost",
+            "my_app.test",
+            "xn--bcher-kva.test:8443",
+            "a.test:",
+            "a%20b.test",
+            "127.0.0.1:80",
+            "[::1]",
+            "[2001:db8::1]:8443",
+        ] {
+            let result = normalize_host_header(&mut request_with_hosts(&[host.as_bytes()]));
+            assert!(result.is_ok(), "{host}");
+        }
+
+        // The `http` crate accepts user information in an authority.
+        let mut request = request_with_hosts(&[b"a.test"]);
+        *request.uri_mut() = "http://user@a.test/".parse().expect("valid URI");
+        std::assert_matches!(
+            normalize_host_header(&mut request),
+            Err(HostHeaderError::InvalidAuthority)
+        );
     }
 
     // Requirement: host names compare without letter case, and the

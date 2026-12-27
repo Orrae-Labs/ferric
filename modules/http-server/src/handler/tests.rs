@@ -516,6 +516,36 @@ async fn misdirected_requests_reach_no_stage() {
     }
 }
 
+// Requirement: on every protocol, a request whose host is not a valid authority
+// gets 400 and reaches no stage.
+#[tokio::test(flavor = "current_thread")]
+async fn requests_with_an_invalid_host_are_refused() {
+    let (_dir, root) = web_root(&["s.txt"]);
+    let server = TestServer::new(&format!("*:80 {{\n root {root}\n}}"));
+
+    for version in [
+        http::Version::HTTP_10,
+        http::Version::HTTP_11,
+        http::Version::HTTP_2,
+        http::Version::HTTP_3,
+    ] {
+        for (uri, host, status) in [
+            ("/s.txt", "localhost", 200),
+            ("/s.txt", "localhost/admin", 400),
+            ("http://user@localhost/s.txt", "localhost", 400),
+        ] {
+            let request = http::Request::get(uri)
+                .version(version)
+                .header(http::header::HOST, host)
+                .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+                .unwrap();
+            let (actual, seen_paths) = server.request(request, HostAccess::Allowed, None).await;
+            assert_eq!(actual, status, "{version:?} {uri} {host}");
+            assert_eq!(seen_paths.is_empty(), status == 400, "{version:?} {uri}");
+        }
+    }
+}
+
 // Requirement: without TLS, a host that authenticates its clients in the TLS
 // handshake answers with the redirect or not at all, whatever the request and
 // the configuration say about HTTPS.

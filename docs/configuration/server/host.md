@@ -250,6 +250,10 @@ Ferron applies the check early in request processing, before configuration resol
 > [!warning]
 > Disable `url_reject_backslash` only when a Windows backend legitimately uses backslashes in URLs. The change can expose backends to path interpretation vulnerabilities.
 
+### Invalid hosts
+
+Ferron responds with `400 Bad Request` when the host of a request is not a host name or an IP address with an optional port. This applies to the `Host` header, `:authority` in HTTP/2 and HTTP/3, and an absolute request URL. Examples are `example.com/admin`, `user@example.com`, and an IPv6 address without brackets. An empty `Host` header is accepted. No directive changes this check.
+
 ### `protocol_proxy`
 
 `protocol_proxy [bool]` enables PROXY protocol v1 and v2 parsing for incoming TCP connections. Ferron reads the PROXY header from HAProxy or a similar load balancer before it processes the HTTP request. The client and server addresses in the header replace the socket addresses for the life of the connection.
