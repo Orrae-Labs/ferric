@@ -18,30 +18,76 @@ pub(crate) fn get_content_type(
     path: &std::path::Path,
     config: &LayeredConfiguration,
 ) -> Option<String> {
+    let extension = path
+        .extension()
+        .map_or_default(std::ffi::OsStr::to_string_lossy);
+
     for entry in config.get_entries("mime_type", false) {
         if let [key_arg, type_arg, ..] = entry.args.as_slice()
             && let (Some(key), Some(mime_type)) = (key_arg.as_str(), type_arg.as_str())
+            && (key == extension || key.strip_prefix('.') == Some(&*extension))
         {
-            let ext_match = path
-                .extension()
-                .map(|e| e.to_string_lossy())
-                .map_or_default(|s| s.to_string());
-            if key == ext_match || key == format!(".{ext_match}") {
-                if http::HeaderValue::from_str(mime_type).is_ok() {
-                    return Some(mime_type.to_string());
-                }
-                ferron_core::log_warn!(
-                    "Ignoring `mime_type` mapping for `.{ext_match}`: the value is not a valid \
-                         HTTP header value"
-                );
+            if http::HeaderValue::from_str(mime_type).is_ok() {
+                return Some(mime_type.to_string());
             }
+            ferron_core::log_warn!(
+                "Ignoring `mime_type` mapping for `.{extension}`: the value is not a valid \
+                         HTTP header value"
+            );
         }
     }
 
-    // Fall back to multi-mime-guess
-    let ext = path
-        .extension()
-        .map(|e| e.to_string_lossy())
-        .map_or_default(|s| s.to_string());
-    multi_mime_guess::lookup(&ext).map(std::string::ToString::to_string)
+    multi_mime_guess::lookup(&extension).map(std::string::ToString::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use ferron_core::config::layer::LayeredConfiguration;
+    use ferron_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
+
+    use super::get_content_type;
+
+    // Requirement: a `mime_type` key names an extension with or without its
+    // dot; a mapping that is not a valid header value is skipped; other
+    // extensions use the built-in database.
+    #[test]
+    fn mime_type_keys_match_with_or_without_a_dot() {
+        let mapping = |key: &str, mime_type: &str| ServerConfigurationDirectiveEntry {
+            args: [key, mime_type]
+                .map(|arg| ServerConfigurationValue::String(arg.to_owned(), None))
+                .to_vec(),
+            children: None,
+            span: None,
+        };
+        let mappings = vec![
+            mapping("foo", "application/x-plain"),
+            mapping(".bar", "application/x-dotted"),
+            mapping("..baz", "application/x-two-dots"),
+            mapping("html", "bad\nvalue"),
+        ];
+        let mut config = LayeredConfiguration::new();
+        config.add_layer(Arc::new(ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once(("mime_type".to_owned(), mappings)).collect()),
+            ..ServerConfigurationBlock::default()
+        }));
+
+        for (path, expected) in [
+            ("a.foo", Some("application/x-plain")),
+            ("a.bar", Some("application/x-dotted")),
+            ("a.baz", None),
+            ("a.html", Some("text/html")),
+            ("foo", None),
+        ] {
+            assert_eq!(
+                get_content_type(Path::new(path), &config).as_deref(),
+                expected,
+                "{path}"
+            );
+        }
+    }
 }
