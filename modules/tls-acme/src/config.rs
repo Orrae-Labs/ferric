@@ -697,11 +697,7 @@ pub fn parse_acme_config(
             tls_alpn_01_resolver_lock: tls_alpn_01_resolvers,
             http_01_resolver_lock: http_01_resolvers,
             dns_client,
-            block: OnDemandBlock {
-                pattern: domain.to_string(),
-                ip,
-                port,
-            },
+            block: OnDemandBlock::new(domain.to_string(), ip, port),
             on_demand_ask,
             error_message: Arc::new(parking_lot::RwLock::new(None)),
             profile: None,

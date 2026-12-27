@@ -780,7 +780,8 @@ struct OnDemandContext {
 
 /// Handles on-demand certificate requests until `drain` is cancelled or the
 /// channel closes. After a reload, the next generation's loop receives the
-/// requests. Requests are handled at the same time, up to
+/// requests, and drops those for a configuration of this one. The client's next
+/// handshake asks again. Requests are handled at the same time, up to
 /// [`MAX_CONCURRENT_REQUESTS`].
 async fn run_on_demand_request_loop(
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
@@ -801,8 +802,8 @@ async fn run_on_demand_request_loop(
     .await;
 }
 
-/// Adds an ACME configuration for the requested hostname when its host
-/// block still exists and the approval endpoint of that block, if any, allows it.
+/// Adds an ACME configuration for the requested hostname when the
+/// configuration that it reached is still in use and the approval endpoint of that block, if any, allows it.
 async fn handle_on_demand_request(
     requested: OnDemandRequest,
     requests: &RequestLog<OnDemandRequest>,
@@ -1439,11 +1440,7 @@ mod tests {
     }
 
     fn on_demand_block(pattern: &str, port: u16) -> OnDemandBlock {
-        OnDemandBlock {
-            pattern: pattern.to_string(),
-            ip: None,
-            port,
-        }
+        OnDemandBlock::new(pattern.to_string(), None, port)
     }
 
     fn on_demand_config(
@@ -1499,10 +1496,11 @@ mod tests {
         let wildcard = on_demand_block("*.example.com", 443);
         let strict = on_demand_block("a.example.com", 443);
         let other_port = on_demand_block("*.example.com", 8443);
-        let bound = OnDemandBlock {
-            ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
-            ..wildcard.clone()
-        };
+        let bound = OnDemandBlock::new(
+            "*.example.com".to_string(),
+            Some(std::net::Ipv4Addr::LOCALHOST.into()),
+            443,
+        );
         let removed = on_demand_block("*.example.com", 9443);
         let context = on_demand_context(vec![
             on_demand_config(wildcard.clone(), format!("http://{address}/allow")),
@@ -1531,6 +1529,35 @@ mod tests {
             names_per_block.push(config.sni_resolver_lock.read().await.len());
         }
         assert_eq!(names_per_block, [1, 0, 0, 0]);
+    }
+
+    // Requirement: with two configurations for the same host and port, as from a
+    // Unix socket and port 443, the one that the handshake reached asks its own
+    // approval endpoint and gets the certificate.
+    #[tokio::test]
+    async fn equal_hosts_use_the_configuration_that_was_reached() {
+        let address = start_ask_endpoint().await.unwrap();
+        let denied = on_demand_block("*.example.com", 443);
+        let allowed = on_demand_block("*.example.com", 443);
+        let context = on_demand_context(vec![
+            on_demand_config(denied.clone(), format!("http://{address}/deny")),
+            on_demand_config(allowed.clone(), format!("http://{address}/allow")),
+        ]);
+        let requests = RequestLog::new([]);
+
+        for block in [denied, allowed] {
+            let requested = OnDemandRequest {
+                sni_hostname: "a.example.com".to_string(),
+                block,
+            };
+            handle_on_demand_request(requested, &requests, &context).await;
+        }
+
+        let mut names_per_config = Vec::new();
+        for config in &context.on_demand_configs {
+            names_per_config.push(config.sni_resolver_lock.read().await.len());
+        }
+        assert_eq!(names_per_config, [0, 1]);
     }
 
     // Requirement: an approval endpoint that hangs for one hostname does not

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::RwLock;
 
@@ -190,7 +191,9 @@ pub async fn convert_on_demand_config(
     }
 }
 
-/// The host block that an on-demand configuration belongs to.
+/// The host block that an on-demand configuration belongs to. Each configuration
+/// has its own, also when the name, address and port are the same, as with
+/// a Unix socket and port 443.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OnDemandBlock {
     /// The hostname of the block, which can be a wildcard such as `*.example.com`.
@@ -198,9 +201,25 @@ pub struct OnDemandBlock {
     /// The local IP address that the block is limited to.
     pub ip: Option<IpAddr>,
     pub port: u16,
+    /// Tells apart configurations that agree in everything else, so that a
+    /// certificate goes to the resolver that asked for it.
+    id: u64,
 }
 
 impl OnDemandBlock {
+    /// Creates a block that is equal only to its clones.
+    #[must_use]
+    pub fn new(pattern: String, ip: Option<IpAddr>, port: u16) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+        Self {
+            pattern,
+            ip,
+            port,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
     /// Names the block in the hostname cache, together with the port.
     #[must_use]
     pub fn cache_name(&self) -> Cow<'_, str> {
