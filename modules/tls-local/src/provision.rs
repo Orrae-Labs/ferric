@@ -10,7 +10,7 @@ use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use time::{Duration, OffsetDateTime};
 
-use crate::cache::LocalTlsCache;
+use crate::cache::{CacheReadError, LocalTlsCache};
 use crate::mldsa::{CA_LEVEL, KeyLoadError, LEAF_LEVEL, MlDsaSigningKey, is_ml_dsa_leaf};
 use ferron_core::config::ServerConfigurationHostFilters;
 
@@ -207,7 +207,11 @@ fn ca_params() -> CertificateParams {
 fn get_or_generate_ca(
     cache: &LocalTlsCache,
 ) -> Result<(CertificateParams, MlDsaSigningKey), CaGenerationError> {
-    if let (Some(_cert_pem), Some(key_pem)) = (cache.get_ca_cert(), cache.get_ca_key()) {
+    // Users import this CA into their trust stores, so a CA that cannot be read
+    // right now, for example because of its permissions, must not be replaced.
+    let cached_cert = cache.get_ca_cert().map_err(CaGenerationError::CacheRead)?;
+    let cached_key = cache.get_ca_key().map_err(CaGenerationError::CacheRead)?;
+    if let (Some(_cert_pem), Some(key_pem)) = (cached_cert, cached_key) {
         match MlDsaSigningKey::from_pem(&CA_LEVEL, &key_pem) {
             Ok(key) => return Ok((ca_params(), key)),
             Err(e) => ferron_core::log_warn!(
@@ -284,6 +288,8 @@ impl std::error::Error for ProvisionError {
 
 #[derive(Debug)]
 pub enum CaGenerationError {
+    /// The cached CA exists but cannot be read, so it was left as it is.
+    CacheRead(CacheReadError),
     KeyGeneration(rcgen::Error),
     Signing(rcgen::Error),
     KeyLoad(KeyLoadError),
@@ -292,6 +298,7 @@ pub enum CaGenerationError {
 impl std::fmt::Display for CaGenerationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::CacheRead(e) => write!(f, "{e}: {}", e.source),
             Self::KeyGeneration(e) | Self::Signing(e) => e.fmt(f),
             Self::KeyLoad(e) => e.fmt(f),
         }
@@ -301,6 +308,7 @@ impl std::fmt::Display for CaGenerationError {
 impl std::error::Error for CaGenerationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::CacheRead(e) => e.source.source(),
             Self::KeyGeneration(e) | Self::Signing(e) => e.source(),
             Self::KeyLoad(e) => e.source(),
         }

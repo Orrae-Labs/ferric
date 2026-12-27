@@ -47,7 +47,7 @@ Ferron generates a local root CA on first use and caches the CA certificate in t
 
 Ferron generates a leaf certificate for each unique set of Subject Alternative Names (SANs). Leaf certificates are valid for 1 year. Ferron regenerates them when they expire, when the SANs change, or when you delete the cached files. When Ferron detects any loopback address, the certificate includes all loopback addresses (`localhost`, `127.0.0.1`, `::1`).
 
-Ferron regenerates the CA certificate when the cached files are missing or corrupted, or when the cached CA key is not ML-DSA-87. The certificate issuer is `Ferron Local Root CA`.
+Ferron regenerates the CA certificate when the cached files are missing, or when the cached CA key is corrupted or is not ML-DSA-87. If the CA files exist but Ferron cannot read them, for example because of their permissions, it reports an error and leaves them unchanged. The certificate issuer is `Ferron Local Root CA`.
 
 ## ML-DSA certificates
 

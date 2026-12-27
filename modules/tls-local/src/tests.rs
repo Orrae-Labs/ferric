@@ -72,7 +72,7 @@ fn test_local_tls_issues_ml_dsa_certificates() {
     let certified_key = provision_local_cert(&cache, &localhost_filters(), None).unwrap();
 
     assert!(crate::mldsa::is_ml_dsa_leaf(&certified_key.cert[0]));
-    let ca_key_pem = cache.get_ca_key().unwrap();
+    let ca_key_pem = cache.get_ca_key().unwrap().unwrap();
     assert!(crate::mldsa::MlDsaSigningKey::from_pem(&crate::mldsa::CA_LEVEL, &ca_key_pem).is_ok());
 }
 
@@ -81,7 +81,7 @@ fn test_local_tls_reuses_cached_ml_dsa_ca() {
     let temp_dir = tempdir().unwrap();
     let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
     provision_local_cert(&cache, &localhost_filters(), None).unwrap();
-    let ca_before = cache.get_ca_cert().unwrap();
+    let ca_before = cache.get_ca_cert().unwrap().unwrap();
 
     // A second host loads the cached CA key from PEM to sign its leaf.
     let other = ServerConfigurationHostFilters {
@@ -90,7 +90,7 @@ fn test_local_tls_reuses_cached_ml_dsa_ca() {
     };
     let certified_key = provision_local_cert(&cache, &other, None).unwrap();
 
-    assert_eq!(cache.get_ca_cert().unwrap(), ca_before);
+    assert_eq!(cache.get_ca_cert().unwrap().unwrap(), ca_before);
     assert!(crate::mldsa::is_ml_dsa_leaf(&certified_key.cert[0]));
 }
 
@@ -126,7 +126,7 @@ fn test_local_tls_replaces_legacy_ecdsa_cache() {
 
     let certified_key = provision_local_cert(&cache, &localhost_filters(), None).unwrap();
 
-    assert_ne!(cache.get_ca_cert().unwrap(), legacy_ca.pem());
+    assert_ne!(cache.get_ca_cert().unwrap().unwrap(), legacy_ca.pem());
     assert!(crate::mldsa::is_ml_dsa_leaf(&certified_key.cert[0]));
     let cached_leaf =
         <rustls_pki_types::CertificateDer<'_> as rustls_pki_types::pem::PemObject>::from_pem_slice(
@@ -263,4 +263,26 @@ fn test_renewal_window_is_half_of_short_lifetimes() {
 
     assert!(is_outside_renewal_window(&certificate, at(not_after - HOUR)).unwrap());
     assert!(!is_outside_renewal_window(&certificate, at(not_after - HOUR + 1)).unwrap());
+}
+
+// Requirement: a CA that exists but cannot be read is an error that names the
+// file, and both files stay as they are.
+#[test]
+fn test_unreadable_ca_is_not_replaced() {
+    for name in ["ca.key", "ca.crt"] {
+        let temp_dir = tempdir().unwrap();
+        let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+        cache.save_ca("certificate", "key").unwrap();
+        // Not UTF-8. A permission error takes the same path, but tests may run
+        // as root, which can read every file.
+        std::fs::write(temp_dir.path().join(name), [0xff, 0xfe]).unwrap();
+        let read_files =
+            || ["ca.crt", "ca.key"].map(|file| std::fs::read(temp_dir.path().join(file)).unwrap());
+        let before = read_files();
+
+        let error = provision_local_cert(&cache, &localhost_filters(), None).unwrap_err();
+
+        assert!(error.to_string().contains(name), "{error}");
+        assert_eq!(read_files(), before);
+    }
 }
