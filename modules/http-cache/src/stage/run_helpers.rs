@@ -18,8 +18,8 @@ use crate::lscache::{
     parse_litespeed_vary,
 };
 use crate::policy::{
-    CacheScope, RequestCachePolicy, ResponseCacheDecision, evaluate_response_policy,
-    parse_request_policy, satisfies_freshness_constraints,
+    CacheScope, RejectReason, RequestCachePolicy, RequestReason, ResponseCacheDecision, STORABLE,
+    StoreTerms, evaluate_response_policy, parse_request_policy, satisfies_freshness_constraints,
 };
 use crate::store::{
     CacheStore, LookupEntry, LookupHit, LookupOutcome, StoreStats, StoredEntry, VaryRule,
@@ -76,8 +76,10 @@ impl ForwardRequest {
         let request_policy = if config.ignore_request_cache_control {
             RequestCachePolicy {
                 allow_store: true,
-                reason: "eligible",
-                ..Default::default()
+                max_age: None,
+                min_fresh: None,
+                only_if_cached: false,
+                reason: RequestReason::Eligible,
             }
         } else {
             parse_request_policy(&request_headers)
@@ -390,7 +392,7 @@ fn found_entry(
     items: usize,
 ) -> Result<LookupResult, PipelineError> {
     let policy = &fwd.request.request_policy;
-    if policy.reason == "request-revalidation"
+    if policy.reason.requires_revalidation()
         || !satisfies_freshness_constraints(policy, entry.age, entry.ttl)
     {
         return Ok(LookupResult::Revalidate {
@@ -635,8 +637,8 @@ fn report_forward_outcome(ctx: &mut HttpContext, fwd: Forward<'_>, lookup_result
         .as_ref()
         .map(|request| request.method().as_str().to_owned());
     let req_uri = ctx.req.as_ref().map(|request| request.uri().to_string());
-    let bypass_reason =
-        matches!(lookup_result, LookupResult::Bypass).then_some(fwd.request.request_policy.reason);
+    let bypass_reason = matches!(lookup_result, LookupResult::Bypass)
+        .then_some(fwd.request.request_policy.reason.as_str());
     report(
         ctx,
         &CacheOutcome {
@@ -711,24 +713,46 @@ pub(super) async fn run_inverse_handler(
         state.config.litespeed_override_cache_control,
     );
 
-    if let (true, Some(scope), Some(vary_rule)) = (decision.store, decision.scope, vary_rule) {
-        store_response(
-            ctx,
-            state,
-            response,
-            StorePlan {
-                decision,
-                scope,
-                vary_rule,
-                lsc_cookies,
-                answers_authorized,
-                requesting_host,
-            },
-        )
-        .await
-    } else {
-        pass_through(ctx, &state, response, &decision, &lsc_cookies, purge_scope);
-        Ok(())
+    match (decision, vary_rule) {
+        (ResponseCacheDecision::Store(terms), Some(vary_rule)) => {
+            store_response(
+                ctx,
+                state,
+                response,
+                StorePlan {
+                    terms,
+                    vary_rule,
+                    lsc_cookies,
+                    answers_authorized,
+                    requesting_host,
+                },
+            )
+            .await
+        }
+        (ResponseCacheDecision::Store(terms), None) => {
+            // FIXME: the response is not stored because of its `Vary`, but
+            // the reported reason says that it is storable.
+            pass_through(
+                ctx,
+                &state,
+                response,
+                STORABLE,
+                &lsc_cookies,
+                purge_scope.or(Some(terms.scope)),
+            );
+            Ok(())
+        }
+        (ResponseCacheDecision::Reject(reason), Some(_) | None) => {
+            pass_through(
+                ctx,
+                &state,
+                response,
+                reason.as_str(),
+                &lsc_cookies,
+                purge_scope,
+            );
+            Ok(())
+        }
     }
 }
 
@@ -955,41 +979,43 @@ fn response_decision(
     response: &UpstreamResponse,
     ls_control: Option<&LiteSpeedCacheControl>,
 ) -> ResponseCacheDecision {
-    let decision = if !state.request_policy.allow_store
-        || matches!(state.lookup_result, LookupResult::Bypass)
-        || state.head_only
-    {
-        ResponseCacheDecision::reject(if state.head_only {
-            "head-no-store"
-        } else {
-            state.request_policy.reason
-        })
-    } else {
-        evaluate_response_policy(
-            response.status(),
-            response.headers(),
-            state.has_authorization,
-            response.headers().contains_key(header::SET_COOKIE),
-            ls_control,
-            state.config.litespeed_override_cache_control,
-        )
-    };
+    if state.head_only {
+        return ResponseCacheDecision::Reject(RejectReason::HeadNoStore);
+    }
+    if !state.request_policy.allow_store || matches!(state.lookup_result, LookupResult::Bypass) {
+        return ResponseCacheDecision::Reject(RejectReason::Request(state.request_policy.reason));
+    }
+    let decision = evaluate_response_policy(
+        response.status(),
+        response.headers(),
+        state.has_authorization,
+        response.headers().contains_key(header::SET_COOKIE),
+        ls_control,
+        state.config.litespeed_override_cache_control,
+    );
     // Private scope must never be keyed on the client IP alone: behind
     // CGNAT one user's private response would be served to another user on
     // the same public address. Without an identifying component the
     // response cannot be partitioned per client, so serve it uncached.
-    if decision.store && decision.scope == Some(CacheScope::Private) && state.private_key.is_none()
-    {
-        ResponseCacheDecision::reject("private-no-identity")
-    } else {
-        decision
+    match decision {
+        ResponseCacheDecision::Store(terms) => {
+            let is_partitioned = match terms.scope {
+                CacheScope::Public => true,
+                CacheScope::Private => state.private_key.is_some(),
+            };
+            if is_partitioned {
+                ResponseCacheDecision::Store(terms)
+            } else {
+                ResponseCacheDecision::Reject(RejectReason::PrivateNoIdentity)
+            }
+        }
+        ResponseCacheDecision::Reject(reason) => ResponseCacheDecision::Reject(reason),
     }
 }
 
 /// Everything needed to store a response the policy allows to be stored.
 struct StorePlan {
-    decision: ResponseCacheDecision,
-    scope: CacheScope,
+    terms: StoreTerms,
     vary_rule: VaryRule,
     lsc_cookies: Vec<HeaderValue>,
     answers_authorized: bool,
@@ -1008,7 +1034,7 @@ async fn store_response(
     response: UpstreamResponse,
     plan: StorePlan,
 ) -> Result<(), PipelineError> {
-    let tags = parse_litespeed_tags(response.headers(), plan.scope);
+    let tags = parse_litespeed_tags(response.headers(), plan.terms.scope);
     let (mut parts, mut body) = response.into_parts();
     parts.extensions.clear();
     strip_internal_headers(&mut parts.headers);
@@ -1035,13 +1061,13 @@ fn store_complete(
     tags: Vec<ScopedTag>,
 ) {
     let StorePlan {
-        decision,
-        scope,
+        terms,
         vary_rule,
         lsc_cookies,
         answers_authorized,
         requesting_host,
     } = plan;
+    let scope = terms.scope;
     // An SWR leader revalidated the entry with the upstream and stores the
     // fresh response; it is served the fresh response instead of the stale
     // entry it triggered the revalidation for.
@@ -1053,7 +1079,7 @@ fn store_complete(
     } else {
         CacheHeaderState::Miss {
             stored: true,
-            detail: decision.reason,
+            detail: STORABLE,
         }
     };
     let emit_ls_headers = state.config.emit_litespeed_headers;
@@ -1072,7 +1098,7 @@ fn store_complete(
     for header_name in &state.config.ignored_store_headers {
         stored_headers.remove(header_name);
     }
-    crate::policy::strip_no_cache_fields(&mut stored_headers, &decision.no_cache_field_names);
+    crate::policy::strip_no_cache_fields(&mut stored_headers, &terms.no_cache_field_names);
     crate::store::strip_store_headers(&mut stored_headers);
     let etag = stored_headers.get(header::ETAG).cloned();
     let last_modified = stored_headers.get(header::LAST_MODIFIED).cloned();
@@ -1085,7 +1111,7 @@ fn store_complete(
         body: body_bytes,
         lsc_cookies: Arc::new(lsc_cookies),
         created_at: std::time::Instant::now(),
-        ttl: decision.ttl.unwrap_or(std::time::Duration::ZERO),
+        ttl: terms.freshness.ttl,
         access_at: 0,
         private_key: None,
         tags,
@@ -1093,9 +1119,9 @@ fn store_complete(
         purge_host: requesting_host.unwrap_or_default(),
         etag,
         last_modified,
-        stale_while_revalidate: decision.stale_while_revalidate,
-        stale_if_error: decision.stale_if_error,
-        must_revalidate: decision.must_revalidate,
+        stale_while_revalidate: terms.freshness.stale_while_revalidate,
+        stale_if_error: terms.freshness.stale_if_error,
+        must_revalidate: terms.freshness.must_revalidate,
         answers_authorized,
     };
     let (evictions, items) = state.store.insert_with_request(
@@ -1184,9 +1210,9 @@ fn pass_through(
     ctx: &mut HttpContext,
     state: &RequestState,
     mut response: UpstreamResponse,
-    decision: &ResponseCacheDecision,
+    detail: &'static str,
     lsc_cookies: &[HeaderValue],
-    purge_scope: Option<CacheScope>,
+    scope: Option<CacheScope>,
 ) {
     let is_bypass = matches!(state.lookup_result, LookupResult::Bypass);
     strip_internal_headers(response.headers_mut());
@@ -1194,13 +1220,11 @@ fn pass_through(
     annotate_response_headers(
         response.headers_mut(),
         if is_bypass {
-            CacheHeaderState::Bypass {
-                detail: decision.reason,
-            }
+            CacheHeaderState::Bypass { detail }
         } else {
             CacheHeaderState::Miss {
                 stored: false,
-                detail: decision.reason,
+                detail,
             }
         },
         state.config.emit_litespeed_headers,
@@ -1208,14 +1232,14 @@ fn pass_through(
     report(
         ctx,
         &CacheOutcome {
-            scope: purge_scope.or(decision.scope),
+            scope,
             items: Some(state.store.len()),
             // Always report the policy reason, not just for bypass: a
             // plain miss (no-store, not-cacheable, private-no-identity,
             // zero-ttl, ...) needs the same "why" surfaced to the
             // access log/span, otherwise the reason only ever lived in
             // the ephemeral Cache-Status response header.
-            detail: Some(decision.reason),
+            detail: Some(detail),
             ..CacheOutcome::new(
                 if is_bypass { "bypass" } else { "miss" },
                 &state.zone_id,

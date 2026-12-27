@@ -23,7 +23,35 @@ impl CacheScope {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum RequestReason {
+    Eligible,
+    Revalidation,
+    NoStore,
+}
+
+impl RequestReason {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Eligible => "eligible",
+            Self::Revalidation => "request-revalidation",
+            Self::NoStore => "request-no-store",
+        }
+    }
+
+    pub(crate) const fn requires_revalidation(self) -> bool {
+        match self {
+            Self::Revalidation => true,
+            Self::Eligible | Self::NoStore => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -37,40 +65,85 @@ pub(crate) struct RequestCachePolicy {
     pub min_fresh: Option<Duration>,
     /// `only-if-cached` request directive: do not contact the origin.
     pub only_if_cached: bool,
-    pub reason: &'static str,
+    pub reason: RequestReason,
 }
 
-impl ResponseCacheDecision {
-    pub(crate) const fn reject(reason: &'static str) -> Self {
-        Self {
-            store: false,
-            scope: None,
-            ttl: None,
-            stale_while_revalidate: None,
-            stale_if_error: None,
-            must_revalidate: false,
-            no_cache_field_names: Vec::new(),
-            reason,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct ResponseCacheDecision {
-    pub store: bool,
-    pub scope: Option<CacheScope>,
-    pub ttl: Option<Duration>,
+pub(crate) enum RejectReason {
+    /// The request rules out storing, or bypasses the cache.
+    Request(RequestReason),
+    HeadNoStore,
+    ResponseNoStore,
+    ResponseNoCache,
+    NotCacheable,
+    AuthorizationPublic,
+    PublicSetCookie,
+    /// No freshness lifetime could be derived. An explicit lifetime of zero
+    /// is stored.
+    ZeroTtl,
+    PrivateNoIdentity,
+}
+
+impl RejectReason {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Request(reason) => reason.as_str(),
+            Self::HeadNoStore => "head-no-store",
+            Self::ResponseNoStore => "response-no-store",
+            Self::ResponseNoCache => "response-no-cache",
+            Self::NotCacheable => "not-cacheable",
+            Self::AuthorizationPublic => "authorization-public",
+            Self::PublicSetCookie => "public-set-cookie",
+            Self::ZeroTtl => "zero-ttl",
+            Self::PrivateNoIdentity => "private-no-identity",
+        }
+    }
+}
+
+/// The reason code reported for a response the policy lets the cache store.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const STORABLE: &str = "storable";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct Freshness {
+    pub ttl: Duration,
     pub stale_while_revalidate: Option<Duration>,
     pub stale_if_error: Option<Duration>,
     pub must_revalidate: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct StoreTerms {
+    pub scope: CacheScope,
+    pub freshness: Freshness,
     /// Field names listed in a `no-cache="field-names"` directive. The response
     /// may be stored, but the stored entry must not include these fields.
     pub no_cache_field_names: Vec<HeaderName>,
-    pub reason: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ResponseCacheDecision {
+    Store(StoreTerms),
+    Reject(RejectReason),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -160,6 +233,15 @@ impl StandardCacheControl {
         }
     }
 
+    const fn freshness(&self, ttl: Duration) -> Freshness {
+        Freshness {
+            ttl,
+            stale_while_revalidate: self.stale_while_revalidate,
+            stale_if_error: self.stale_if_error,
+            must_revalidate: self.requires_revalidation(),
+        }
+    }
+
     /// Whether the response explicitly allows a shared cache to store it
     /// for a request with `Authorization` and reuse it for later requests
     /// (RFC 9111 section 3.5):
@@ -214,7 +296,7 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
             max_age,
             min_fresh,
             only_if_cached,
-            reason: "request-revalidation",
+            reason: RequestReason::Revalidation,
         };
     }
 
@@ -227,7 +309,7 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
             max_age,
             min_fresh,
             only_if_cached,
-            reason: "request-no-store",
+            reason: RequestReason::NoStore,
         };
     }
 
@@ -237,7 +319,7 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
             max_age,
             min_fresh,
             only_if_cached,
-            reason: "request-revalidation",
+            reason: RequestReason::Revalidation,
         };
     }
 
@@ -246,7 +328,7 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
         max_age,
         min_fresh,
         only_if_cached,
-        reason: "eligible",
+        reason: RequestReason::Eligible,
     }
 }
 
@@ -295,13 +377,13 @@ pub(crate) fn evaluate_response_policy(
     if (overriding.is_none() && standard.no_store)
         || ls_control.is_some_and(|control| control.no_store)
     {
-        return ResponseCacheDecision::reject("response-no-store");
+        return ResponseCacheDecision::Reject(RejectReason::ResponseNoStore);
     }
 
     if (overriding.is_none() && standard.no_cache)
         || ls_control.is_some_and(|control| control.no_cache)
     {
-        return ResponseCacheDecision::reject("response-no-cache");
+        return ResponseCacheDecision::Reject(RejectReason::ResponseNoCache);
     }
 
     // LiteSpeed headers drive the scope only when they override the policy.
@@ -322,7 +404,7 @@ pub(crate) fn evaluate_response_policy(
     } else if explicit_public || cacheable_by_default(status) {
         CacheScope::Public
     } else {
-        return ResponseCacheDecision::reject("not-cacheable");
+        return ResponseCacheDecision::Reject(RejectReason::NotCacheable);
     };
 
     // RFC 9111 section 3.5: a shared cache may store a response to an
@@ -331,27 +413,22 @@ pub(crate) fn evaluate_response_policy(
         && scope == CacheScope::Public
         && !shared_cache_authorized(&standard, overriding)
     {
-        return ResponseCacheDecision::reject("authorization-public");
+        return ResponseCacheDecision::Reject(RejectReason::AuthorizationPublic);
     }
 
     if scope == CacheScope::Public && has_set_cookie {
-        return ResponseCacheDecision::reject("public-set-cookie");
+        return ResponseCacheDecision::Reject(RejectReason::PublicSetCookie);
     }
 
     let Some(ttl) = choose_ttl(scope, headers, &standard, overriding) else {
-        return ResponseCacheDecision::reject("zero-ttl");
+        return ResponseCacheDecision::Reject(RejectReason::ZeroTtl);
     };
 
-    ResponseCacheDecision {
-        store: true,
-        scope: Some(scope),
-        ttl: Some(ttl),
-        stale_while_revalidate: standard.stale_while_revalidate,
-        stale_if_error: standard.stale_if_error,
-        must_revalidate: standard.requires_revalidation(),
+    ResponseCacheDecision::Store(StoreTerms {
+        scope,
+        freshness: standard.freshness(ttl),
         no_cache_field_names: standard.no_cache_field_names,
-        reason: "storable",
-    }
+    })
 }
 
 /// The response directives of RFC 9111 section 5.2.2 that Ferron uses.
@@ -585,18 +662,6 @@ fn overriding_control(
     ls_control.filter(|control| litespeed_override_cache_control && control.decides_policy())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct Freshness {
-    pub ttl: Duration,
-    pub stale_while_revalidate: Option<Duration>,
-    pub stale_if_error: Option<Duration>,
-    pub must_revalidate: bool,
-}
-
 /// RFC 9111 section 4.3.4: the stored response's freshness must be updated
 /// from the 304 response's headers, so `headers` is the merged set.
 #[expect(
@@ -617,12 +682,7 @@ pub(crate) fn recalculate_freshness(
     // it stays stored but must revalidate on every request.
     let ttl = choose_ttl(scope, headers, &standard, overriding).unwrap_or(Duration::ZERO);
 
-    Freshness {
-        ttl,
-        stale_while_revalidate: standard.stale_while_revalidate,
-        stale_if_error: standard.stale_if_error,
-        must_revalidate: standard.requires_revalidation(),
-    }
+    standard.freshness(ttl)
 }
 
 #[expect(
