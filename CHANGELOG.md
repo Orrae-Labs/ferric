@@ -307,6 +307,10 @@
 
 - **The innermost `map` wins**: when `map` blocks at several levels had the same destination variable, the outermost one set it. The value now comes from the innermost block, as documented.
 
+#### JSON errors
+
+- **A more specific `json_errors` wins**: a global or host-wide `json_errors` turned a `json_errors false` in a location back on, and its `format`, `type_uri` and `trace_id` replaced those of the location. The most specific block now wins, option by option.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

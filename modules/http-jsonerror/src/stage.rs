@@ -267,6 +267,33 @@ mod tests {
         assert!(JsonErrorConfig::from_config(&config).is_none());
     }
 
+    // Requirement: a more specific scope overrides a less specific one, and
+    // options that it does not set keep their value.
+    #[test]
+    fn most_specific_scope_wins() {
+        let layered = |scopes: Vec<LayeredConfiguration>| {
+            let mut config = LayeredConfiguration::new();
+            for layer in scopes.iter().flat_map(|scope| scope.layers.iter()) {
+                config.add_layer(Arc::clone(layer));
+            }
+            JsonErrorConfig::from_config(&config)
+        };
+        let outer = || {
+            json_errors(
+                vec![],
+                vec![
+                    ("format", string("simple")),
+                    ("type_uri", string("https://example.com/outer")),
+                ],
+            )
+        };
+        assert!(layered(vec![outer(), json_errors(vec![boolean(false)], vec![])]).is_none());
+        let inner = json_errors(vec![], vec![("format", string("problem"))]);
+        let config = layered(vec![outer(), inner]).unwrap();
+        assert_eq!(config.format, JsonErrorFormat::Problem);
+        assert_eq!(config.type_uri, "https://example.com/outer");
+    }
+
     #[test]
     fn bare_directive_uses_documented_defaults() {
         // Requirement (json-error.md): format "problem", type_uri
