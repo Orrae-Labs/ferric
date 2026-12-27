@@ -16,6 +16,7 @@ use ferron_observability::{
 use http_body_util::BodyExt;
 
 use super::observability::PerStageSpanHooks;
+use crate::util::canonicalize_url::canonicalize_path;
 
 struct ResolvedHttpFile {
     metadata: zincio::fs::Metadata,
@@ -871,6 +872,31 @@ fn build_path_info<'a>(
     Some(path_info)
 }
 
+/// Removes the separator `path` starts with. Encoded slashes and backslashes
+/// separate segments as in the routing view of [`canonicalize_path`].
+fn strip_path_separator(path: &str) -> Option<&str> {
+    path.strip_prefix(['/', '\\']).or_else(|| {
+        matches!(
+            path.as_bytes(),
+            [b'%', b'2', b'f' | b'F', ..] | [b'%', b'5', b'c' | b'C', ..]
+        )
+        .then(|| path.get(3..))
+        .flatten()
+    })
+}
+
+fn is_dot_segment(segment: &str) -> bool {
+    // `%2e%2e` is the longest spelling.
+    segment.len() <= 6
+        && matches!(
+            segment.to_ascii_lowercase().replace("%2e", ".").as_str(),
+            "." | ".."
+        )
+}
+
+/// Removes the first `matched_segments` segments, as routing counts them, from
+/// the path. Returns `None` if the path has fewer segments or what is left is
+/// not a valid path.
 pub(super) fn strip_matched_path_prefix(
     path_and_query: &http::uri::PathAndQuery,
     matched_segments: usize,
@@ -879,18 +905,37 @@ pub(super) fn strip_matched_path_prefix(
         return Some(path_and_query.clone());
     }
 
-    // `rest` is the path after the segments stripped so far; it is empty or
-    // starts with `/`.
-    let mut rest = path_and_query.path();
-    for _ in 0..matched_segments {
-        let after_slash = rest.strip_prefix('/')?;
-        rest = after_slash
-            .find('/')
-            .and_then(|next_slash| after_slash.get(next_slash..))
-            .unwrap_or("");
+    let mut path = Cow::Borrowed(path_and_query.path());
+    // Without `url_sanitize`, the path can still hold dot segments. The
+    // matched segments are only at its start once those are resolved.
+    if path.split('/').any(is_dot_segment) {
+        path = Cow::Owned(canonicalize_path(&path).ok()?.forwarding.into_owned());
     }
 
-    let stripped_path = if rest.is_empty() { "/" } else { rest };
+    // `rest` is the path after the segments stripped so far; it is empty or
+    // starts with a separator.
+    let mut rest = path.as_ref();
+    for _ in 0..matched_segments {
+        while let Some(after_separator) = strip_path_separator(rest) {
+            rest = after_separator;
+        }
+        if rest.is_empty() {
+            return None;
+        }
+        rest = rest
+            .char_indices()
+            .filter_map(|(index, _)| rest.get(index..))
+            .find(|tail| strip_path_separator(tail).is_some())
+            .unwrap_or("");
+    }
+    // What is left has to start with a literal slash.
+    let rest = if rest.starts_with('/') {
+        Cow::Borrowed(rest)
+    } else {
+        Cow::Owned(strip_path_separator(rest).map_or_else(String::new, |tail| format!("/{tail}")))
+    };
+
+    let stripped_path = if rest.is_empty() { "/" } else { &rest };
     let stripped_path_and_query = path_and_query.query().map_or_else(
         || stripped_path.to_string(),
         |query| format!("{stripped_path}?{query}"),
@@ -1051,6 +1096,35 @@ mod tests {
             .expect("matched prefix should strip cleanly");
 
         assert_eq!(stripped.as_str(), "/?expand=true");
+    }
+
+    // Requirement: stripping counts the segments that routing counted, so what
+    // is left is the path below the matched location.
+    #[test]
+    fn strip_matched_path_prefix_splits_at_every_separator_routing_knows() {
+        for (path, matched_segments, stripped) in [
+            ("/a%2Fx/c", 1, "/x/c"),
+            ("/a%2fx/c", 1, "/x/c"),
+            ("/a%2Fx/c", 2, "/c"),
+            ("/a%5Cx/c", 1, "/x/c"),
+            ("/a\\x/c", 1, "/x/c"),
+            ("/%2Fa/c", 1, "/c"),
+            ("/a%2F%2Fx%2Fy", 1, "/%2Fx%2Fy"),
+            ("/a%2F", 1, "/"),
+            // Only without `url_sanitize`:
+            ("//a//b", 1, "//b"),
+            ("/z/../a/b", 1, "/b"),
+            ("/z/%2e%2e/a/b?q=1", 1, "/b?q=1"),
+            ("/./a/./b", 1, "/b"),
+        ] {
+            let path_and_query = path.parse().expect("valid path and query");
+            let result = strip_matched_path_prefix(&path_and_query, matched_segments)
+                .expect("matched prefix should strip cleanly");
+            assert_eq!(result.as_str(), stripped, "{path} {matched_segments}");
+        }
+
+        let path_and_query = "/a".parse().expect("valid path and query");
+        assert_eq!(strip_matched_path_prefix(&path_and_query, 2), None);
     }
 
     #[test]

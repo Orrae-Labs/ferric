@@ -194,6 +194,8 @@ With or without `url_sanitize`, Ferron responds with `400 Bad Request` when a `.
 
 > [!note]
 > Disabling sanitization can improve RFC 3986 compliance for URLs with valid but unusual encodings. The file resolution stage still canonicalizes paths and rejects requests that escape the configured webroot.
+>
+> Ferron still resolves the dot segments of a path when a `location` with a path matches, because it has to strip the matched prefix.
 
 > [!warning]
 > With `url_sanitize` disabled, Ferron does not protect backend services from path traversal attacks in a reverse proxy setup.

@@ -316,3 +316,47 @@ async fn encoded_dot_segments_do_not_shift_the_stripped_prefix() {
         (404, vec!["/x".to_string()])
     );
 }
+
+// Requirement: an encoded slash behind the location's name does not take the
+// next part of the path away with the prefix. `/a%2Fx/admin` is `/a/x/admin`,
+// so it must not reach `/admin` below `/a`.
+#[tokio::test(flavor = "current_thread")]
+async fn encoded_slash_after_the_location_does_not_shift_the_path() {
+    let (_dir, root) = web_root(&["admin/s.txt"]);
+    let config = |http: &str| {
+        format!(
+            "{{
+                http {{
+                    {http}
+                }}
+            }}
+            *:80 {{
+                root {root}
+                location /a {{
+                    location /admin {{
+                        test_status 401
+                    }}
+                }}
+            }}"
+        )
+    };
+    for http in ["url_sanitize", "url_sanitize false"] {
+        let server = TestServer::new(&config(http));
+        for path in ["/a/admin/s.txt", "/a%2Fadmin/s.txt", "/a/%2Fadmin/s.txt"] {
+            let (status, _) = server.get(path).await;
+            assert_eq!(status, 401, "{path} {http}");
+        }
+        assert_eq!(
+            server.get("/a%2Fx/admin/s.txt").await,
+            (404, vec!["/x/admin/s.txt".to_string()]),
+            "{http}"
+        );
+    }
+    let server = TestServer::new(&config("url_sanitize false"));
+    assert_eq!(
+        server.get("//a/admin/s.txt").await,
+        (401, vec!["/s.txt".to_string()])
+    );
+    let (status, _) = server.get("/admin/../a/x/s.txt").await;
+    assert_eq!(status, 404);
+}
