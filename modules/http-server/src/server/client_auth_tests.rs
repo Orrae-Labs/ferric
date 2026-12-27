@@ -317,6 +317,13 @@ fn assert_protected(
                         ConnectionSecurity::Cleartext => None,
                         ConnectionSecurity::Tls { client_auth, .. } => Some(client_auth.clone()),
                     };
+                    let has_certificate = matches!(
+                        &security,
+                        ConnectionSecurity::Tls {
+                            peer_identity: Some(_),
+                            ..
+                        }
+                    );
                     let context = format!("{:?} {client:?} {security:?}\n{config}", listener.0);
                     let answers = answers(&listener.1, address, security, client, hosts);
                     for (host, answer) in hosts.iter().zip(answers) {
@@ -329,6 +336,11 @@ fn assert_protected(
                             );
                             assert_eq!(answer.identity == "known", certificate, "{context}");
                         }
+                        // Nothing is known about a client whose handshake did
+                        // not verify a certificate, whatever it sends.
+                        let identified = answer.identity == "known";
+                        let verified = has_certificate && answer.status == 200;
+                        assert_eq!(identified, verified, "{host} on {context}");
                         if answer.status == 200 {
                             // A socket has no port to advertise.
                             let public = listener.0.is_some()

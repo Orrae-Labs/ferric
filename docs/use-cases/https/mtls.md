@@ -104,6 +104,35 @@ admin.example.com:443 {
 
 A client that connects to `example.com` and then requests `admin.example.com` on that connection gets `421 Misdirected Request`, because its handshake did not ask for a certificate. `admin.example.com` is not served over HTTP/3. For details, see [Client certificate authentication](/docs/configuration/security/tls#client-certificate-authentication-mtls).
 
+## Pass the client's identity to a backend
+
+The backend doesn't see the certificate that the client presented to Ferron. Send it the common name from the [`mtls.cn`](/docs/configuration/fundamentals/conditionals#client-certificate-name) variable in a header:
+
+```ferron
+admin.example.com {
+    tls {
+        provider manual
+        cert /etc/ssl/certs/admin.example.com.crt
+        key /etc/ssl/private/admin.example.com.key
+
+        client_auth
+        client_auth_ca /etc/ssl/internal-client-ca.pem
+    }
+
+    proxy http://127.0.0.1:9000 {
+        request_header X-Client-CN "{{mtls.cn}}"
+        request_header -X_Client_CN
+    }
+}
+```
+
+`request_header X-Client-CN "..."` replaces a header that the client sent with the same name. Don't write it with `+`, which would keep the client's header. If there is no verified name, the backend gets an empty header.
+
+`request_header -X_Client_CN` removes the spelling with underscores. Many backends, such as CGI and WSGI applications, treat both spellings as one header, so a client could otherwise add a second value. For a name with more hyphens, remove every mix of hyphens and underscores that your backend doesn't tell apart, or choose a name without hyphens.
+
+> [!warning]
+> The backend must accept the header only from Ferron. If clients can reach the backend directly, they can send any name.
+
 ## Present a client certificate to a backend
 
 Set `cert` and `key` on the upstream. Ferron presents the certificate when it connects to the HTTPS backend:

@@ -87,9 +87,23 @@ The HTTP resolver exposes these variables in `match` blocks and interpolation (`
 | `auth.user`                 | Authenticated user, if any                                                                |
 | `trace.id`                  | Trace ID, if available                                                                    |
 | `trace.spanid`              | Span ID, if available                                                                     |
-| `mtls.cn`                   | Client certificate common name, if available                                              |
+| `mtls.cn`                   | [Common name of the client certificate](#client-certificate-name), or empty string        |
 
 Ferron normalizes header names by lowercasing them and converting `_` to `-`. For example, `request.header.x_forwarded_for` reads the `x-forwarded-for` header.
+
+### Client certificate name
+
+`mtls.cn` is the common name (CN) in the subject of the certificate that the client presented on this connection. It is only set for hosts with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), and only after Ferron verified the certificate. If the subject has several common names, `mtls.cn` is the last one, which is the most specific.
+
+`mtls.cn` is an empty string when the client has no certificate, for example with `client_auth_required false`, when the subject has no common name, and when the name has control characters such as line breaks. Clients can't set it with a header.
+
+```ferron
+match operator {
+    mtls.cn == "operator"
+}
+```
+
+To pass the name to a backend, see [Pass the client's identity to a backend](/docs/use-cases/https/mtls#pass-the-clients-identity-to-a-backend).
 
 ### Client IP behind a proxy
 
