@@ -1253,6 +1253,36 @@ fn cache_key_distinguishes_tls_verification() {
     }
 }
 
+// Requirement: configurations with different default credentials or promoted
+// baggage keys do not share a pipeline.
+#[test]
+fn cache_key_distinguishes_backend_wide_settings() {
+    let config = || crate::config::OtlpBackendConfig {
+        service_name: "ferron".to_string(),
+        no_verify: false,
+        logs: None,
+        metrics: None,
+        traces: None,
+        baggage_promotions: Vec::new(),
+        log_style: LogStyle::Modern,
+        authorization: None,
+    };
+    let base = crate::config_cache_key(&config());
+
+    let mut other_credentials = config();
+    other_credentials.authorization = Some("Bearer x".to_string());
+    assert_ne!(base, crate::config_cache_key(&other_credentials));
+
+    let mut other_baggage = config();
+    other_baggage.baggage_promotions = vec![BaggageKeyPromotion {
+        baggage_key: "tenant.id".to_string(),
+        attribute_name: None,
+        signals: None,
+        max_distinct: None,
+    }];
+    assert_ne!(base, crate::config_cache_key(&other_baggage));
+}
+
 #[test]
 fn log_style_parses_known_names_in_any_case() {
     // Requirement: `log_style` accepts `legacy` and `modern`, ignoring case,

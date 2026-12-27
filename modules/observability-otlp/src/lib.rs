@@ -487,9 +487,9 @@ fn batch_config(signal: &SignalConfig) -> BatchConfig {
     }
 }
 
-// FIXME: the key leaves out the top-level `authorization`, which reaches the
-// transport, and `baggage_promotions`, which each entry keeps. Two
-// configurations that differ only in those share the first one's pipelines.
+/// Identifies the pipelines that `config` needs. Every setting that reaches a
+/// pipeline must be part of it, because configurations with the same key share
+/// the pipelines, and with them the endpoint and credentials.
 #[inline]
 fn config_cache_key(config: &OtlpBackendConfig) -> String {
     let logs_key = config.logs.as_ref().map_or_default(|s| {
@@ -527,7 +527,7 @@ fn config_cache_key(config: &OtlpBackendConfig) -> String {
         )
     });
     format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{:?}|{:?}",
         config.service_name,
         logs_key,
         metrics_key,
@@ -536,7 +536,9 @@ fn config_cache_key(config: &OtlpBackendConfig) -> String {
             crate::config::LogStyle::Legacy => "legacy",
             crate::config::LogStyle::Modern => "modern",
         },
-        config.no_verify
+        config.no_verify,
+        config.authorization,
+        config.baggage_promotions
     )
 }
 
