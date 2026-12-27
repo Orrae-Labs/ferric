@@ -13,7 +13,7 @@ use ferron_tls::observability::emit_connections_active;
 use rustls::server::Acceptor;
 use tokio_util::sync::CancellationToken;
 
-use crate::util::proxy_protocol::read_proxy_header;
+use crate::util::proxy_protocol::{ProxyAddresses, read_proxy_header};
 
 use super::common::{
     ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, HttpServerConfig, NoCertResolver,
@@ -283,7 +283,7 @@ fn report_connection_error(
 }
 
 /// Reads the PROXY header when enabled, then the connection's remote and
-/// local addresses: from the PROXY header when it carries both, else from
+/// local addresses: from the PROXY header when it carries them, else from
 /// the socket. `None` when the connection cannot be served (logged).
 #[expect(
     clippy::future_not_send,
@@ -297,7 +297,7 @@ async fn connection_addresses(
     // The PROXY header arrives before the request, so this
     // comes from the global `http` block or the host block
     // without a hostname for this port.
-    let (socket, proxy_client_addr, proxy_server_addr) = if server_config.proxy_protocol_enabled {
+    let (socket, proxy_addresses) = if server_config.proxy_protocol_enabled {
         match read_proxy_header(socket).await {
             Ok(header) => header,
             Err(e) => {
@@ -312,11 +312,11 @@ async fn connection_addresses(
             }
         }
     } else {
-        (socket, None, None)
+        (socket, None)
     };
 
     // Use PROXY protocol addresses if available, otherwise get from socket
-    if let (Some(client), Some(server)) = (proxy_client_addr, proxy_server_addr) {
+    if let Some(ProxyAddresses { client, server }) = proxy_addresses {
         return Some((socket, client, server));
     }
     let Ok(remote_addr) = socket.peer_addr() else {

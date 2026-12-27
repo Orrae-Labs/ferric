@@ -14,6 +14,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use ppp::HeaderResult;
+use ppp::v2::{IPv4, IPv6};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// The length of a v1 header in bytes.
@@ -31,10 +32,39 @@ const V2_LENGTH_INDEX: usize = 14;
 /// The length of the read buffer used to read the PROXY protocol header.
 const READ_BUFFER_LEN: usize = 512;
 
+/// The endpoints of the proxied connection, as the PROXY header states them.
+#[derive(Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ProxyAddresses {
+    pub(crate) client: SocketAddr,
+    pub(crate) server: SocketAddr,
+}
+
+impl From<IPv4> for ProxyAddresses {
+    fn from(ip: IPv4) -> Self {
+        Self {
+            client: SocketAddr::new(IpAddr::V4(ip.source_address), ip.source_port),
+            server: SocketAddr::new(IpAddr::V4(ip.destination_address), ip.destination_port),
+        }
+    }
+}
+
+impl From<IPv6> for ProxyAddresses {
+    fn from(ip: IPv6) -> Self {
+        Self {
+            client: SocketAddr::new(IpAddr::V6(ip.source_address), ip.source_port),
+            server: SocketAddr::new(IpAddr::V6(ip.destination_address), ip.destination_port),
+        }
+    }
+}
+
 /// Reads the PROXY protocol header from the given `AsyncRead`.
 ///
-/// Returns the stream with the header consumed, then the client and server
-/// addresses the header carries (`None` for an `UNKNOWN`/unspecified header).
+/// Returns the stream with the header consumed, then the addresses the header
+/// carries (`None` for an `UNKNOWN`/unspecified header).
 ///
 /// # Errors
 ///
@@ -48,14 +78,12 @@ const READ_BUFFER_LEN: usize = 512;
 )]
 pub(crate) async fn read_proxy_header<I>(
     mut stream: I,
-) -> Result<(I, Option<SocketAddr>, Option<SocketAddr>), std::io::Error>
+) -> Result<(I, Option<ProxyAddresses>), std::io::Error>
 where
     I: AsyncRead + Unpin,
 {
     // Mutable buffer for storing stream data
     let mut buffer = [0; READ_BUFFER_LEN];
-    // Dynamic in case v2 header is too long
-    let mut dynamic_buffer = None;
 
     // Read prefix to check for v1, v2, or kill
     stream.read_exact(&mut buffer[..V1_PREFIX_LEN]).await?;
@@ -67,7 +95,7 @@ where
             .read_exact(&mut buffer[V1_PREFIX_LEN..V2_MINIMUM_LEN])
             .await?;
         if &buffer[..V2_PREFIX_LEN] == ppp::v2::PROTOCOL_PREFIX {
-            dynamic_buffer = read_v2_header(&mut stream, &mut buffer).await?;
+            read_v2_header(&mut stream, &mut buffer).await?;
         } else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -76,68 +104,48 @@ where
         }
     }
 
-    // Choose which buffer to parse
-    let buffer = dynamic_buffer.as_deref().unwrap_or(&buffer[..]);
-
-    let header = HeaderResult::parse(buffer);
-    match header {
-        HeaderResult::V1(Ok(header)) => {
-            let (client_address, server_address) = match header.addresses {
-                ppp::v1::Addresses::Tcp4(ip) => (
-                    SocketAddr::new(IpAddr::V4(ip.source_address), ip.source_port),
-                    SocketAddr::new(IpAddr::V4(ip.destination_address), ip.destination_port),
-                ),
-                ppp::v1::Addresses::Tcp6(ip) => (
-                    SocketAddr::new(IpAddr::V6(ip.source_address), ip.source_port),
-                    SocketAddr::new(IpAddr::V6(ip.destination_address), ip.destination_port),
-                ),
-                ppp::v1::Addresses::Unknown => {
-                    // Return client address as `None` so that "unknown" is used in the http header
-                    return Ok((stream, None, None));
-                }
-            };
-
-            Ok((stream, Some(client_address), Some(server_address)))
+    let addresses = match HeaderResult::parse(&buffer) {
+        HeaderResult::V1(Ok(header)) => match header.addresses {
+            ppp::v1::Addresses::Tcp4(ip) => Some(ip.into()),
+            ppp::v1::Addresses::Tcp6(ip) => Some(ip.into()),
+            ppp::v1::Addresses::Unknown => None,
+        },
+        // FIXME: a `LOCAL` command must be served with the socket's own
+        // addresses, but the addresses in its header are used.
+        HeaderResult::V2(Ok(header)) => match header.addresses {
+            ppp::v2::Addresses::IPv4(ip) => Some(ip.into()),
+            ppp::v2::Addresses::IPv6(ip) => Some(ip.into()),
+            ppp::v2::Addresses::Unix(unix) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Unix socket addresses are not supported. Addresses: {unix:?}"),
+                ));
+            }
+            ppp::v2::Addresses::Unspecified => None,
+        },
+        // FIXME: `HeaderResult::parse` retries an invalid v2 header as v1, so
+        // an invalid v2 header is reported here as an invalid v1 header.
+        HeaderResult::V1(Err(_error)) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "No valid V1 Proxy Protocol header received",
+            ));
         }
-        HeaderResult::V2(Ok(header)) => {
-            let (client_address, server_address) = match header.addresses {
-                ppp::v2::Addresses::IPv4(ip) => (
-                    SocketAddr::new(IpAddr::V4(ip.source_address), ip.source_port),
-                    SocketAddr::new(IpAddr::V4(ip.destination_address), ip.destination_port),
-                ),
-                ppp::v2::Addresses::IPv6(ip) => (
-                    SocketAddr::new(IpAddr::V6(ip.source_address), ip.source_port),
-                    SocketAddr::new(IpAddr::V6(ip.destination_address), ip.destination_port),
-                ),
-                ppp::v2::Addresses::Unix(unix) => {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("Unix socket addresses are not supported. Addresses: {unix:?}"),
-                    ));
-                }
-                ppp::v2::Addresses::Unspecified => {
-                    // Return client address as `None` so that "unknown" is used in the http header
-                    return Ok((stream, None, None));
-                }
-            };
-
-            Ok((stream, Some(client_address), Some(server_address)))
+        HeaderResult::V2(Err(_error)) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "No valid V2 Proxy Protocol header received",
+            ));
         }
-        HeaderResult::V1(Err(_error)) => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "No valid V1 Proxy Protocol header received",
-        )),
-        HeaderResult::V2(Err(_error)) => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "No valid V2 Proxy Protocol header received",
-        )),
-    }
+    };
+
+    Ok((stream, addresses))
 }
 
 async fn read_v2_header<I>(
     mut stream: I,
     buffer: &mut [u8; READ_BUFFER_LEN],
-) -> Result<Option<Vec<u8>>, std::io::Error>
+) -> Result<(), std::io::Error>
 where
     I: AsyncRead + Unpin,
 {
@@ -160,7 +168,7 @@ where
     // Read the remaining header length
     stream.read_exact(remaining).await?;
 
-    Ok(None)
+    Ok(())
 }
 
 async fn read_v1_header<I>(
@@ -186,4 +194,69 @@ where
         std::io::ErrorKind::InvalidData,
         "No valid Proxy Protocol header detected",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AFTER_HEADER: &[u8] = b"GET / HTTP/1.1\r\n";
+
+    fn v2_header(family_and_protocol: u8, payload: &[u8]) -> Vec<u8> {
+        let mut header = ppp::v2::PROTOCOL_PREFIX.to_vec();
+        header.extend([0x21, family_and_protocol]);
+        header.extend(u16::try_from(payload.len()).unwrap().to_be_bytes());
+        header.extend(payload);
+        header
+    }
+
+    async fn read_addresses(header: &[u8]) -> Option<ProxyAddresses> {
+        let input = [header, AFTER_HEADER].concat();
+        let (rest, addresses) = read_proxy_header(input.as_slice()).await.unwrap();
+        assert_eq!(rest, AFTER_HEADER);
+        addresses
+    }
+
+    fn addresses(client: &str, server: &str) -> ProxyAddresses {
+        ProxyAddresses {
+            client: client.parse().unwrap(),
+            server: server.parse().unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn v1_header_gives_source_as_client_and_destination_as_server() {
+        assert_eq!(
+            read_addresses(b"PROXY TCP4 192.0.2.1 198.51.100.2 1234 443\r\n").await,
+            Some(addresses("192.0.2.1:1234", "198.51.100.2:443"))
+        );
+        assert_eq!(
+            read_addresses(b"PROXY TCP6 2001:db8::1 2001:db8::2 1234 443\r\n").await,
+            Some(addresses("[2001:db8::1]:1234", "[2001:db8::2]:443"))
+        );
+    }
+
+    #[tokio::test]
+    async fn v2_header_gives_source_as_client_and_destination_as_server() {
+        let ipv4 = [192, 0, 2, 1, 198, 51, 100, 2, 0x04, 0xD2, 0x01, 0xBB];
+        assert_eq!(
+            read_addresses(&v2_header(0x11, &ipv4)).await,
+            Some(addresses("192.0.2.1:1234", "198.51.100.2:443"))
+        );
+
+        let client: std::net::Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let server: std::net::Ipv6Addr = "2001:db8::2".parse().unwrap();
+        let mut ipv6 = [client.octets(), server.octets()].concat();
+        ipv6.extend([0x04, 0xD2, 0x01, 0xBB]);
+        assert_eq!(
+            read_addresses(&v2_header(0x21, &ipv6)).await,
+            Some(addresses("[2001:db8::1]:1234", "[2001:db8::2]:443"))
+        );
+    }
+
+    #[tokio::test]
+    async fn header_without_addresses_gives_none() {
+        assert_eq!(read_addresses(b"PROXY UNKNOWN\r\n").await, None);
+        assert_eq!(read_addresses(&v2_header(0x00, &[])).await, None);
+    }
 }
