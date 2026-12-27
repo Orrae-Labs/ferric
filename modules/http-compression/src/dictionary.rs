@@ -20,7 +20,6 @@ use ferron_core::config::{
 };
 use http::HeaderValue;
 
-/// The directive name.
 pub(crate) const DIRECTIVE: &str = "compression_dictionary";
 
 /// The longest dictionary Ferron loads: the largest Brotli window (2^24
@@ -32,31 +31,25 @@ pub(crate) const MAX_DICTIONARY_LEN: u64 = (1 << 24) - 16;
 #[derive(Debug)]
 pub(crate) struct LoadedDictionary {
     content: Bytes,
-    /// SHA-256 of `content`; [`LoadedDictionary::new`] keeps the two
-    /// together.
     hash: DictionaryHash,
 }
 
 impl LoadedDictionary {
-    /// Hashes `content`.
     pub(crate) fn new(content: Bytes) -> Self {
         let hash = DictionaryHash::of_content(&content);
         Self { content, hash }
     }
 
-    /// The dictionary's bytes.
     #[must_use]
     pub(crate) const fn content(&self) -> &Bytes {
         &self.content
     }
 
-    /// The length of [`content`](Self::content) in bytes.
     #[must_use]
     pub(crate) fn content_len(&self) -> u64 {
         byte_len(&self.content)
     }
 
-    /// SHA-256 of [`content`](Self::content).
     #[must_use]
     pub(crate) const fn hash(&self) -> &DictionaryHash {
         &self.hash
@@ -101,31 +94,26 @@ impl ConfiguredDictionary {
         })
     }
 
-    /// The loaded file.
     #[must_use]
     pub(crate) const fn dictionary(&self) -> &Arc<LoadedDictionary> {
         &self.dictionary
     }
 
-    /// The request paths the dictionary applies to.
     #[must_use]
     pub(crate) const fn pattern(&self) -> &MatchPattern {
         &self.pattern
     }
 
-    /// The path Ferron serves the dictionary at.
     #[must_use]
     pub(crate) fn url(&self) -> &str {
         &self.url
     }
 
-    /// `Use-As-Dictionary` for the dictionary response.
     #[must_use]
     pub(crate) const fn use_as_dictionary(&self) -> &HeaderValue {
         self.pattern.use_as_dictionary_value()
     }
 
-    /// `Link` for responses the pattern matches.
     #[must_use]
     pub(crate) const fn link(&self) -> &HeaderValue {
         &self.link
@@ -330,7 +318,6 @@ impl DictionaryTable {
         Ok(table)
     }
 
-    /// The loaded dictionary for an entry.
     pub(crate) fn get(&self, source: DictionarySource<'_>) -> Option<&Arc<ConfiguredDictionary>> {
         self.by_file.get(source.file)?.get(source.pattern)
     }

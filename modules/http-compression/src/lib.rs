@@ -34,17 +34,6 @@ use dictionary::{DictionaryTable, SharedDictionaries};
 use stage::{DictionaryServingStage, DynamicCompressionStage};
 use validator::DynamicCompressionConfigurationValidator;
 
-/// Module loader for the HTTP dynamic compression module.
-///
-/// Registers:
-/// - Per-protocol configuration validator for the `dynamic_compressed` and
-///   `compression_dictionary` directives
-/// - Pipeline stage: `DynamicCompressionStage`
-///
-/// Note: This loader does not register any `Module` instances. All functionality
-/// is provided through pipeline stages. The loader owns the dictionary table:
-/// it loads the configured dictionaries on every configuration load and
-/// shares the table with the stage.
 #[derive(Default)]
 pub struct HttpCompressionModuleLoader {
     dictionaries: SharedDictionaries,

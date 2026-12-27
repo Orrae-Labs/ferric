@@ -22,7 +22,6 @@ impl ConfigurationValidator for DynamicCompressionConfigurationValidator {
         ctx: &mut ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         let used_directives = &mut ctx.used_directives;
-        // Dynamic content compression (on-the-fly)
         validate_directive!(config, used_directives, dynamic_compressed, optional
             args(1) => [ferron_core::config::ServerConfigurationValue::Boolean(_, _)], {});
 

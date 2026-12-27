@@ -223,11 +223,6 @@ impl typemap_rev::TypeMapKey for CapturedStateKey {
     type Value = CapturedState;
 }
 
-/// Pipeline stage for dynamic response body compression.
-///
-/// This stage compresses response bodies on-the-fly based on the client's
-/// `Accept-Encoding` header. It runs after response-generating stages
-/// (`static_file`, `reverse_proxy`) and before header application stages.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -389,7 +384,6 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(());
         };
 
-        // Take the response out temporarily; anything but a custom response is left alone.
         let response = match ctx.res.take() {
             Some(HttpResponse::Custom(response)) => response,
             other @ (None | Some(HttpResponse::BuiltinError(..) | HttpResponse::Abort)) => {
@@ -398,7 +392,6 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             }
         };
 
-        // Already encoded, or an HTTP upgrade (101, e.g. WebSocket): leave as is.
         if response.headers().contains_key(header::CONTENT_ENCODING)
             || response.status() == http::StatusCode::SWITCHING_PROTOCOLS
         {
@@ -406,7 +399,6 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(());
         }
 
-        // 304 means HTTP response is cached, and should not be compressed either
         if response.status() == http::StatusCode::NOT_MODIFIED {
             ctx.res = Some(HttpResponse::Custom(not_modified_response(response, state)));
             return Ok(());
@@ -671,7 +663,6 @@ fn prepare_encoded_parts(
 
     add_negotiation_vary(&mut parts.headers, negotiated_on);
 
-    // Remove Content-Length (compressed size differs from original)
     parts.headers.remove(header::CONTENT_LENGTH);
 
     // Each coding needs its own validator. A value that cannot take the
@@ -711,7 +702,6 @@ fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
     Some([b"W/\"", tag.opaque(), suffix.as_bytes(), b"\""].concat())
 }
 
-/// Adds the request headers that chose the response's coding to `Vary`.
 fn add_negotiation_vary(headers: &mut http::HeaderMap, negotiated_on: NegotiatedOn) {
     update_vary_header(headers, "Accept-Encoding");
     match negotiated_on {
@@ -734,7 +724,6 @@ fn content_length(headers: &http::HeaderMap) -> Option<u64> {
         .ok()
 }
 
-/// Records the chosen encoding in the span and the access log.
 fn log_algorithm(ctx: &mut HttpContext, algorithm: &str) {
     ctx.get_span_attributes().insert(
         "ferron.compression.algorithm",
@@ -750,14 +739,12 @@ fn log_algorithm(ctx: &mut HttpContext, algorithm: &str) {
     );
 }
 
-/// Records a field in the span and the access log.
 fn log_field(ctx: &mut HttpContext, name: &'static str, value: String) {
     ctx.get_span_attributes()
         .insert(name, TraceAttributeValue::String(value.clone()));
     custom_access_log_fields(ctx).insert(name.into(), CustomAccessLogField::String(value));
 }
 
-/// Records why a request that offered a dictionary got no delta.
 fn log_dictionary_skip(ctx: &mut HttpContext, skip: DeltaSkip) {
     log_field(
         ctx,
@@ -766,7 +753,6 @@ fn log_dictionary_skip(ctx: &mut HttpContext, skip: DeltaSkip) {
     );
 }
 
-/// Check if the client has known broken HTTP compression handling.
 fn has_broken_compression(user_agent: &str, content_type: Option<&str>) -> bool {
     // Netscape 4.x (non-IE) has broken compression for certain content types
     if let Some(stripped) = user_agent.strip_prefix("Mozilla/4.") {
@@ -790,7 +776,6 @@ fn has_broken_compression(user_agent: &str, content_type: Option<&str>) -> bool 
     user_agent.starts_with("w3m/") && content_type == Some("text/html")
 }
 
-/// Determine the best compression algorithm based on Accept-Encoding header.
 fn determine_compression(accept_encoding: Option<&str>) -> Compression {
     let Some(accept_encoding) = accept_encoding else {
         return Compression::Identity;
@@ -848,7 +833,6 @@ fn update_vary_header(headers: &mut http::HeaderMap, name: &'static str) {
     }
 }
 
-/// Compress a response body using the specified algorithm.
 fn compress_body(
     body: UnsyncBoxBody<Bytes, std::io::Error>,
     coding: ContentCoding,
