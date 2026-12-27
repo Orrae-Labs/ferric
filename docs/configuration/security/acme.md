@@ -294,7 +294,7 @@ openssl s_client -connect example.com -status -servername example.com </dev/null
 
 - Ferron never logs private keys or exposes them in error messages.
 - When Ferron saves keys to disk, other users cannot read them on Unix. New key files get `0600` permissions.
-- In on-demand mode, always configure `on_demand_ask` in production. Without it, clients can request certificates for arbitrary hostnames.
+- In on-demand mode, always configure `on_demand_ask` in production. An `on_demand_ask` with an empty value, or with a variable that is not set, is a configuration error. Without it, clients can request certificates for arbitrary hostnames.
 - The approval endpoint must answer within 10 seconds. Ferron asks it about up to 16 hostnames at the same time. After a refusal or an error, Ferron waits one minute before it asks about the hostname again.
 
 ## Observability

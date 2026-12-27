@@ -3,6 +3,10 @@
 //! Any client can name any hostname in a TLS handshake, so everything here is
 //! bounded, except for the hostnames that were accepted.
 
+use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferron_core::config::{
+    SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::time::{Duration, Instant};
@@ -93,8 +97,46 @@ fn is_recent(now: Instant, refused_at: Instant) -> bool {
     now.saturating_duration_since(refused_at) < REFUSAL_LIFETIME
 }
 
+/// The approval endpoint of a `tls` block, or `None` when the block has no
+/// `on_demand_ask`. Without an endpoint every hostname is approved, so a
+/// directive without a usable value must not count as absent.
+///
+/// # Errors
+///
+/// Returns an error when the value is missing, blank, not a string, or holds a
+/// variable without a value.
+pub fn ask_url(config: &ServerConfigurationBlock) -> Result<Option<String>, SecretError> {
+    config
+        .directives
+        .get("on_demand_ask")
+        .and_then(|entries| entries.first())
+        .map(ServerConfigurationDirectiveEntry::get_secret)
+        .transpose()
+}
+
+/// Checks `on_demand_ask` for a configuration validator.
+///
+/// # Errors
+///
+/// Returns an error that names the directive when [`ask_url`] does.
+pub fn validate_ask_url(
+    config: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    ask_url(config).map(drop).map_err(|error| {
+        let span = config
+            .directives
+            .get("on_demand_ask")
+            .and_then(|entries| entries.first())
+            .and_then(entry_span);
+        ConfigurationValidationError::from(format!("Invalid `on_demand_ask` - {error}"))
+            .with_span(span)
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use ferron_core::config::ServerConfigurationValue;
+
     use super::*;
 
     #[test]
@@ -130,5 +172,38 @@ mod tests {
 
         log.refuse_at(&0, now + REFUSAL_LIFETIME);
         assert_eq!(log.state.lock().refused.len(), 1);
+    }
+
+    // Requirement: a directive whose value is missing is an error, as the
+    // absence of an endpoint approves every hostname.
+    #[test]
+    fn an_ask_endpoint_without_a_value_is_an_error() {
+        let config = |args: Vec<ServerConfigurationValue>| ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                std::iter::once((
+                    "on_demand_ask".to_string(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args,
+                        ..ServerConfigurationDirectiveEntry::default()
+                    }],
+                ))
+                .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        let text = |value: &str| vec![ServerConfigurationValue::String(value.to_string(), None)];
+
+        let absent = ServerConfigurationBlock::default();
+        assert_eq!(ask_url(&absent), Ok(None));
+        assert!(validate_ask_url(&absent).is_ok());
+        let url = "https://ask.example.com";
+        assert_eq!(ask_url(&config(text(url))), Ok(Some(url.to_string())));
+
+        for args in [vec![], text(""), text("  ")] {
+            let config = config(args);
+            assert_eq!(ask_url(&config), Err(SecretError::Blank));
+            let error = validate_ask_url(&config).unwrap_err().to_string();
+            assert!(error.contains("`on_demand_ask`"), "{error}");
+        }
     }
 }

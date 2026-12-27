@@ -679,7 +679,9 @@ pub fn parse_acme_config(
     if on_demand {
         let cache_path = resolve_cache_path(config);
 
-        let on_demand_ask = first_value(config, "on_demand_ask").map(|url| AskEndpoint {
+        let ask_url = ferron_tls::on_demand::ask_url(config)
+            .map_err(|error| format!("Invalid `on_demand_ask`: {error}"))?;
+        let on_demand_ask = ask_url.map(|url| AskEndpoint {
             url,
             auth: first_value(config, "on_demand_ask_auth"),
             no_verification: config.get_flag("on_demand_ask_no_verification"),

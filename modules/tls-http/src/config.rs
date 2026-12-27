@@ -81,8 +81,10 @@ impl TlsHttpConfig {
             .unwrap_or(Duration::from_hours(1));
         let verification = Verification::from_no_verification_flag(config, "no_verification");
         let mode = if config.get_flag("on_demand") {
+            let ask_url = ferron_tls::on_demand::ask_url(config)
+                .map_err(|error| anyhow::anyhow!("Invalid `on_demand_ask`: {error}"))?;
             Mode::OnDemand {
-                ask: first_value(config, "on_demand_ask").map(|url| AskEndpoint {
+                ask: ask_url.map(|url| AskEndpoint {
                     url,
                     auth: first_value(config, "on_demand_ask_auth"),
                     verification: Verification::from_no_verification_flag(

@@ -140,7 +140,7 @@ If a fetch fails, Ferron logs a warning and retries at the next interval. The lo
 - Protect the certificate endpoint with authentication, such as API keys or mTLS.
 - Use `no_verification` only for internal endpoints with self-signed certificates.
 - Ferron uses a fetched chain even when it is not trusted. Make sure the endpoint returns certificates from trusted CAs.
-- In on-demand mode, always configure `on_demand_ask` in production.
+- In on-demand mode, always configure `on_demand_ask` in production. An `on_demand_ask` with an empty value, or with a variable that is not set, is a configuration error.
 - The approval endpoint must answer within 10 seconds, and the certificate endpoint within 30 seconds. In on-demand mode, Ferron handles up to 16 hostnames at the same time. After a refusal or an error, Ferron waits one minute before it tries the hostname again.
 - The endpoint receives the domain in `?domain=`. It must validate and authenticate requests.
 
