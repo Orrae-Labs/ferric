@@ -14,4 +14,4 @@ RUN --mount=type=cache,sharing=private,target=/var/cache/apt \
 EXPOSE 9000
 
 # Set the command
-CMD [ "/usr/sbin/fcgiwrap", "-f", "-s", "tcp6:[::]:9000" ]
+CMD [ "/usr/sbin/fcgiwrap", "-f", "-s", "tcp:0.0.0.0:9000" ]
