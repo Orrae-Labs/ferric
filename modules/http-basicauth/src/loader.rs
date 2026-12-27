@@ -3,11 +3,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use ferron_core::config::ServerConfigurationValue;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
 
 use crate::stage::{BasicAuthStage, VerificationLimiter};
 use crate::validator::BasicAuthValidator;
+
+/// Concurrent password verifications without a `basic_auth_concurrency`
+/// directive.
+const DEFAULT_CONCURRENCY: i64 = 128;
 
 #[derive(Default)]
 pub struct HttpBasicAuthModuleLoader {
@@ -108,18 +113,22 @@ impl ModuleLoader for HttpBasicAuthModuleLoader {
         _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // FIXME: without the directive there is no limit, but the documented default
-        // is 128.
-        let basic_auth_concurrency = config
-            .global_config
-            .get_value("basic_auth_concurrency")
-            .and_then(|v| {
-                if v.as_boolean() == Some(false) {
-                    None
-                } else {
-                    Some(usize::try_from(v.as_number().unwrap_or(128).max(1)).unwrap_or(usize::MAX))
-                }
-            });
+        let configured = config.global_config.get_value("basic_auth_concurrency");
+        let basic_auth_concurrency =
+            if configured.and_then(ServerConfigurationValue::as_boolean) == Some(false) {
+                None
+            } else {
+                let limit = configured
+                    .and_then(ServerConfigurationValue::as_number)
+                    .unwrap_or(DEFAULT_CONCURRENCY)
+                    .max(1);
+                Some(
+                    usize::try_from(limit)
+                        .unwrap_or(usize::MAX)
+                        // `Semaphore::new` panics above this.
+                        .min(tokio::sync::Semaphore::MAX_PERMITS),
+                )
+            };
 
         *self.verification_limiter.blocking_write() =
             basic_auth_concurrency.map(|basic_auth_concurrency| {
@@ -135,7 +144,6 @@ mod tests {
     use super::*;
     use ferron_core::config::{
         ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
-        ServerConfigurationValue,
     };
 
     fn config_with_concurrency(value: ServerConfigurationValue) -> Arc<ServerConfiguration> {
@@ -153,6 +161,31 @@ mod tests {
             }),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn verification_is_limited_unless_the_limit_is_disabled() {
+        let mut loader = HttpBasicAuthModuleLoader::default();
+        let registry = RegistryBuilder::new().build();
+        let limiter = Arc::clone(&loader.verification_limiter);
+        let mut load = |config| {
+            loader
+                .register_modules(Arc::clone(&registry), &mut Vec::new(), config)
+                .unwrap();
+            limiter
+                .blocking_read()
+                .as_ref()
+                .map(|semaphore| semaphore.available_permits())
+        };
+
+        assert_eq!(load(Arc::new(ServerConfiguration::default())), Some(128));
+        assert_eq!(
+            load(config_with_concurrency(ServerConfigurationValue::Number(
+                i64::MAX,
+                None
+            ))),
+            Some(tokio::sync::Semaphore::MAX_PERMITS)
+        );
     }
 
     #[test]
