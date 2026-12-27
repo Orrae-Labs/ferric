@@ -15,7 +15,9 @@ use http::Request;
 use http_body_util::{BodyExt, Empty};
 
 use crate::client::ForwardedAuthClient;
-use crate::config::{ForwardedAuthConfig, parse_forwarded_auth_from_context};
+use crate::config::{
+    ForwardedAuthConfig, copy_headers_in_scope, parse_forwarded_auth_from_context,
+};
 use crate::{ConnpoolKey, ProxyBody};
 
 #[expect(
@@ -420,6 +422,22 @@ fn on_auth_success<B>(
     Ok(())
 }
 
+/// Removes the client's values of the headers in `copy_headers` that no auth backend has set.
+///
+/// The same upstream often serves places without authentication, and trusts these headers there
+/// as well. This runs after the backends, which may need the client's values.
+fn remove_uncopied_headers(
+    headers: &mut http::HeaderMap,
+    copy_headers: &[http::HeaderName],
+    copied: &[http::HeaderName],
+) {
+    for name in copy_headers {
+        if !copied.contains(name) {
+            headers.remove(name);
+        }
+    }
+}
+
 /// Answers with the auth backend's response (or its status as a built-in error page) and
 /// records the failure.
 fn on_auth_failure(
@@ -492,9 +510,10 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        let configs = match parse_forwarded_auth_from_context(ctx) {
-            Ok(cfgs) if cfgs.is_empty() => return Ok(StageOutcome::Continue),
-            Ok(cfgs) => cfgs,
+        let parsed = parse_forwarded_auth_from_context(ctx)
+            .and_then(|configs| Ok((configs, copy_headers_in_scope(ctx)?)));
+        let (configs, copy_headers) = match parsed {
+            Ok(parsed) => parsed,
             Err(e) => {
                 respond_internal_error(
                     ctx,
@@ -512,6 +531,9 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
                 StageOutcome::Continue => {}
                 StageOutcome::Stop => return Ok(StageOutcome::Stop),
             }
+        }
+        if let Some(request) = &mut ctx.req {
+            remove_uncopied_headers(request.headers_mut(), &copy_headers, &copied);
         }
         Ok(StageOutcome::Continue)
     }
@@ -654,6 +676,74 @@ mod tests {
         }
         let headers = ctx.req.as_ref().unwrap().headers();
         assert_eq!(values(headers, "remote-user"), ["alice"]);
+    }
+
+    /// A layer with one `auth_to` directive.
+    fn auth_to_layer(
+        value: ferron_core::config::ServerConfigurationValue,
+        copy: &str,
+    ) -> Arc<ferron_core::config::ServerConfigurationBlock> {
+        use ferron_core::config::{
+            ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+        };
+
+        let block = |name: &str, arg, children| ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    name.to_string(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args: vec![arg],
+                        children,
+                        span: None,
+                    }],
+                ))
+                .collect(),
+            ),
+            ..Default::default()
+        };
+        let names = ServerConfigurationValue::String(copy.to_string(), None);
+        Arc::new(block("auth_to", value, Some(block("copy", names, None))))
+    }
+
+    // Requirement: a client can never set a header that some `auth_to` in scope copies, because
+    // the upstream trusts it also where authentication is off.
+    #[test]
+    fn auth_to_false_still_removes_the_copied_headers() {
+        use ferron_core::config::ServerConfigurationValue;
+
+        let mut ctx = context(&[("x-auth-user", "admin"), ("x-other", "kept")]);
+        let url = "http://auth.example.com".to_string();
+        ctx.configuration.add_layer(auth_to_layer(
+            ServerConfigurationValue::String(url, None),
+            "X-Auth-User",
+        ));
+        ctx.configuration.mark_current_skip_noinherit();
+        ctx.configuration.add_layer(auth_to_layer(
+            ServerConfigurationValue::Boolean(false, None),
+            "X-Unused",
+        ));
+        let stage = ForwardedAuthenticationStage::new(Arc::new(ForwardedAuthClient::new(1)));
+        let runtime = zincio::RuntimeBuilder::new()
+            .driver(zincio::DriverKind::Mock)
+            .build()
+            .unwrap();
+        let ctx = runtime.block_on(async move {
+            assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
+            ctx
+        });
+        let headers = ctx.req.as_ref().unwrap().headers();
+        assert!(!headers.contains_key("x-auth-user"));
+        assert_eq!(values(headers, "x-other"), ["kept"]);
+    }
+
+    #[test]
+    fn only_headers_from_a_backend_stay() {
+        let mut ctx = context(&[("remote-user", "alice"), ("remote-groups", "admins")]);
+        let headers = ctx.req.as_mut().unwrap().headers_mut();
+        let [user, groups] = ["remote-user", "remote-groups"].map(http::HeaderName::from_static);
+        remove_uncopied_headers(headers, &[user.clone(), groups], &[user]);
+        assert_eq!(values(headers, "remote-user"), ["alice"]);
+        assert!(!headers.contains_key("remote-groups"));
     }
 
     fn auth_request_headers(ctx: &HttpContext, config: &ForwardedAuthConfig) -> http::HeaderMap {

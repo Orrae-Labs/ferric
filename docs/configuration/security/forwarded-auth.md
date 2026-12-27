@@ -107,7 +107,7 @@ example.com {
 
 Ferron matches headers by name. If the auth response contains a specified header, Ferron sets it on the original request and preserves multiple values.
 
-Ferron always removes the client's own value of every header that `copy` lists, also when the auth response doesn't contain that header, so a client can't set these headers itself. The auth backend still receives the client's value. This also applies to headers such as `Authorization`: if you list one in `copy` and the backend doesn't return it, the upstream doesn't get it. In a chain of backends, a header that an earlier backend set stays unless a later one sends its own value.
+Ferron always removes the client's own value of every header that `copy` lists, also when the auth response doesn't contain that header, so a client can't set these headers itself. This also applies where that `auth_to` doesn't run: in a `location` or `handle_error` block with `auth_to false`, and after an inner `last` that ends the chain earlier. The auth backend still receives the client's value. This also applies to headers such as `Authorization`: if you list one in `copy` and the backend doesn't return it, the upstream doesn't get it. In a chain of backends, a header that an earlier backend set stays unless a later one sends its own value.
 
 An invalid header name in `copy` is a configuration error.
 

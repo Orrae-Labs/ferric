@@ -206,6 +206,55 @@ fn first_string_arg(
         .and_then(|arg| arg.as_string_with_interpolations(ctx))
 }
 
+/// The headers that every `auth_to` block in scope lists in `copy`, also of the blocks that an
+/// inner `auth_to false` or `last` turns off.
+///
+/// # Errors
+///
+/// Returns an error when a `copy` entry is invalid.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn copy_headers_in_scope(
+    ctx: &ferron_http::HttpContext,
+) -> Result<Vec<HeaderName>, Box<dyn std::error::Error>> {
+    let mut names = Vec::new();
+    for entry in ctx.configuration.get_entries("auth_to", false) {
+        names.extend(parse_copy_headers(entry.children.as_ref())?);
+    }
+    Ok(names)
+}
+
+/// # Errors
+///
+/// Returns an error when a `copy` entry is not a valid header name.
+fn parse_copy_headers(
+    children: Option<&ServerConfigurationBlock>,
+) -> Result<Vec<HeaderName>, Box<dyn std::error::Error>> {
+    let mut copy_headers = Vec::new();
+    for entry in children
+        .and_then(|block| block.directives.get("copy"))
+        .into_iter()
+        .flatten()
+    {
+        for arg in &entry.args {
+            match arg {
+                ServerConfigurationValue::String(header_name, _) => {
+                    copy_headers.push(parse_header_name(header_name)?);
+                }
+                ServerConfigurationValue::Number(..)
+                | ServerConfigurationValue::Float(..)
+                | ServerConfigurationValue::Boolean(..)
+                | ServerConfigurationValue::InterpolatedString(..) => {
+                    return Err("copy header names must be strings".into());
+                }
+            }
+        }
+    }
+    Ok(copy_headers)
+}
+
 /// Builds the configuration of one `auth_to` entry from the URL its directive gave (if any) and
 /// its `auth_to { ... }` block (if any). The block's `url` applies only when the directive gave
 /// none.
@@ -238,26 +287,7 @@ fn parse_auth_to_block(
     // FIXME: the `idle_timeout` sub-directive is validated but ignored. The pool applies the
     // client-wide `DEFAULT_IDLE_TIMEOUT` to every backend.
 
-    let mut copy_headers = Vec::new();
-    for entry in children
-        .and_then(|block| block.directives.get("copy"))
-        .into_iter()
-        .flatten()
-    {
-        for arg in &entry.args {
-            match arg {
-                ServerConfigurationValue::String(header_name, _) => {
-                    copy_headers.push(parse_header_name(header_name)?);
-                }
-                ServerConfigurationValue::Number(..)
-                | ServerConfigurationValue::Float(..)
-                | ServerConfigurationValue::Boolean(..)
-                | ServerConfigurationValue::InterpolatedString(..) => {
-                    return Err("copy header names must be strings".into());
-                }
-            }
-        }
-    }
+    let copy_headers = parse_copy_headers(children)?;
 
     let mut headers_to_add = Vec::new();
     let mut headers_to_replace = Vec::new();
