@@ -3,6 +3,7 @@ use http::{HeaderMap, header};
 use crate::lscache::{PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
 
+use super::key::requested_url;
 use super::types::StoredEntry;
 
 /// Whose private entries a purge may remove.
@@ -50,16 +51,15 @@ pub(super) fn entry_matches_purge(
         }
     }
 
+    // `location` and `rewrite` can give the upstream another URL than the one
+    // that the client requested. Either of them names the entry.
+    let urls = [entry.purge_url.as_str(), requested_url(&entry.base_key)];
     operation.selectors.iter().any(|selector| match selector {
         PurgeSelector::All => true,
-        PurgeSelector::Url(url) => entry.purge_url == *url,
-        PurgeSelector::UrlPath(path) => {
-            let normalized_purge_url = entry
-                .purge_url
-                .split_once(['?', '#'])
-                .map_or(entry.purge_url.as_str(), |(url, _)| url);
-            normalized_purge_url == *path
-        }
+        PurgeSelector::Url(url) => urls.contains(&url.as_str()),
+        PurgeSelector::UrlPath(path) => urls
+            .iter()
+            .any(|url| url.split_once(['?', '#']).map_or(*url, |(path, _)| path) == path),
         PurgeSelector::Tag(tag) => entry
             .tags
             .iter()

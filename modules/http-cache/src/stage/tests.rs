@@ -2088,6 +2088,53 @@ fn a_purge_reaches_the_entries_of_every_listener() {
     });
 }
 
+// Requirement: a purge names the URL that clients request. It reaches every
+// response stored for it, also when `location` or `rewrite` gave the upstream
+// another path.
+#[test]
+fn a_purge_reaches_responses_stored_under_another_path() {
+    block_on(async {
+        let configuration = listener_configuration(&[]);
+        let request = |method: &str, requested: &str, upstream: &str| {
+            let host = Some("a.test");
+            let address = Some("192.0.2.1:80");
+            let mut ctx = listener_request(method, upstream, host, address, &configuration);
+            ctx.original_uri = Some(requested.parse().unwrap());
+            ctx
+        };
+        let entries = [
+            ("/blog/post", "/post"),
+            ("/blog/post?page=1", "/mobile/post?page=1"),
+            ("/post", "/post"),
+            ("/blog/other", "/other"),
+        ];
+        let page_purge = |url: &str| {
+            let value = format!("public, url={url}");
+            upstream_response(http::StatusCode::OK, &[("x-litespeed-purge", &value)], "")
+        };
+        for (mut purge, answer, kept) in [
+            (request("PURGE", "/blog/post", "/desktop/post"), "", 2),
+            // The path that the upstream sees also counts, as before.
+            (request("PURGE", "/blog/post", "/post"), "", 1),
+            (request("POST", "/blog/save", "/save"), "/blog/post", 3),
+            (request("POST", "/blog/save", "/save"), "/post", 2),
+        ] {
+            let stage = test_stage();
+            for (requested, upstream) in entries {
+                let mut ctx = request("GET", requested, upstream);
+                assert!(exchange(&stage, &mut ctx, public_page("page")).await.0);
+            }
+            exchange(&stage, &mut purge, page_purge(answer)).await;
+            let mut hits = 0;
+            for (requested, upstream) in entries {
+                let mut ctx = request("GET", requested, upstream);
+                hits += usize::from(!exchange(&stage, &mut ctx, public_page("new")).await.0);
+            }
+            assert_eq!(hits, kept, "{answer}");
+        }
+    });
+}
+
 // Requirement: `X-LiteSpeed-Purge` removes the entries of the site that sent it
 // on every listener, and a client can't point it at another site.
 #[test]

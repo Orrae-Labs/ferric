@@ -8,7 +8,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::config::CacheConfig;
 use crate::lscache::is_default_vary_cookie_name;
-use crate::store::{VaryRule, key_text};
+use crate::store::{PART_END, VaryRule, key_text};
 
 pub(super) const PRIVATE_COOKIE_NAMES: &[&str] =
     &["frontend", "phpsessid", "xf_session", "lsc_private"];
@@ -18,10 +18,6 @@ const MAX_PRIVATE_KEY_COOKIES: usize = 8;
 
 /// Maximum length of a session cookie value in a private cache key.
 const MAX_PRIVATE_KEY_COOKIE_VALUE_LEN: usize = 256;
-
-/// Ends each part of a base key but the path. No part can hold it, so a client
-/// can't move text from one part to another.
-const PART_END: char = '\0';
 
 /// The host that a request is for.
 #[derive(Debug, PartialEq, Eq)]

@@ -9,6 +9,22 @@ use crate::policy::CacheScope;
 
 use super::types::VaryRule;
 
+/// Ends each part of a base key but the last, the path with the query as the
+/// client requested it. No part can hold it, so a client can't move text from
+/// one part to another.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const PART_END: char = '\0';
+
+/// The path and query that the client requested.
+pub(super) fn requested_url(base_key: &str) -> &str {
+    base_key
+        .rsplit_once(PART_END)
+        .map_or(base_key, |(_, url)| url)
+}
+
 /// Maximum length of a resolved vary value admitted into a cache key.
 ///
 /// Values are operator-controlled `set_var` outputs and must stay

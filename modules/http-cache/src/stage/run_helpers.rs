@@ -62,6 +62,8 @@ type UpstreamResponse = Response<Option<Body>>;
 struct ForwardRequest {
     method: Method,
     path: String,
+    /// The path before `location` and `rewrite` changed it.
+    requested_path: String,
     purge_url: String,
     request_headers: HeaderMap,
     request_cookies: AHashMap<String, String>,
@@ -142,6 +144,12 @@ impl ForwardRequest {
         Some(Self {
             method: request.method().clone(),
             path: request.uri().path().to_owned(),
+            requested_path: ctx
+                .original_uri
+                .as_ref()
+                .unwrap_or_else(|| request.uri())
+                .path()
+                .to_owned(),
             purge_url,
             has_authorization: request_headers.contains_key(header::AUTHORIZATION),
             request_headers,
@@ -361,11 +369,15 @@ fn handle_purge_request(
         }
     };
 
+    let mut selectors = vec![PurgeSelector::UrlPath(request.requested_path.clone())];
+    if request.path != request.requested_path {
+        selectors.push(PurgeSelector::UrlPath(request.path.clone()));
+    }
     let purge_ops: Vec<PurgeOperation> = [CacheScope::Public, CacheScope::Private]
         .iter()
         .map(|scope| PurgeOperation {
             scope: *scope,
-            selectors: vec![PurgeSelector::UrlPath(request.path.clone())],
+            selectors: selectors.clone(),
             mode: PurgeMode::Delete,
         })
         .collect();

@@ -327,6 +327,8 @@ example.com {
 
 With `purge_method`, Ferron accepts `PURGE` for cache invalidation. A `PURGE` request to a URL removes all cached entries for that URL, both public and private. Later requests fetch fresh content.
 
+Use the URL that clients request. The entries for it are also removed when a `location` or `rewrite` changed the path before the response was stored. `X-LiteSpeed-Purge: url=...` works in the same way.
+
 PURGE is scoped to the requesting host. In a shared zone, a `PURGE` from one host only removes that host's entries. Scheme and port don't count: a `PURGE` for `example.com` through the HTTP listener also removes the entries that the HTTPS listener and other ports stored for `example.com` in the same zone. When the request carries no host, Ferron uses the name of the matched host block, or purges the path for every host in the zone if that block has no name. When `Host` differs from the host in an absolute request target, Ferron returns `400 Bad Request` and purges nothing.
 
 A PURGE request must authenticate in one of two ways:
