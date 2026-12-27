@@ -184,7 +184,11 @@ fn client_conditionals_if_modified_since() {
     ));
 
     // If-Modified-Since applies only to GET and HEAD.
-    let headers = HeaderMap::new();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::IF_MODIFIED_SINCE,
+        HeaderValue::from_static("Thu, 22 Oct 2015 07:28:00 GMT"),
+    );
     assert!(!client_conditionals_indicate_not_modified(
         &Method::POST,
         &headers,

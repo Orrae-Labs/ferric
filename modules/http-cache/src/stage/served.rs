@@ -229,7 +229,7 @@ mod tests {
         std::sync::Arc::make_mut(&mut entry.headers)
             .insert(&LS_CACHE, HeaderValue::from_static("hit"));
         std::sync::Arc::make_mut(&mut entry.headers)
-            .insert(header::AGE, HeaderValue::from_static("5"));
+            .insert(header::AGE, HeaderValue::from_static("999"));
         std::sync::Arc::make_mut(&mut entry.headers).insert(
             CACHE_STATUS_HEADER,
             HeaderValue::from_static("FerronCache; hit"),
