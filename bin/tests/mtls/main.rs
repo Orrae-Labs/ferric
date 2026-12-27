@@ -12,6 +12,7 @@
 
 mod support;
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use rcgen::{
@@ -224,6 +225,50 @@ fn a_server_certificate_is_checked_against_the_configured_ca_and_name() {
     let url = format!("https://127.0.0.2:{backend_port}");
     let (port, _edge) = lab.edge(&upstream(&url, &lab.ca, &identity, ""));
     assert_eq!(get(port, "app.example", &[]).status, 502);
+}
+
+#[test]
+fn connections_are_not_shared_between_different_tls_settings() {
+    let lab = Lab::new();
+    let other_ca = Ca::new(lab.path(), "other-ca");
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let url = format!("https://localhost:{backend_port}");
+    let port = free_port();
+    let one = lab.ca.client("one");
+    let two = lab.ca.client("two");
+    let hosts = [
+        ("one.example", upstream(&url, &lab.ca, &one, "")),
+        ("two.example", upstream(&url, &lab.ca, &two, "")),
+        (
+            "unverified.example",
+            format!("no_verification\n{}", upstream(&url, &other_ca, &one, "")),
+        ),
+        ("wrong-ca.example", upstream(&url, &other_ca, &one, "")),
+        (
+            "http2.example",
+            format!("http2\n{}", upstream(&url, &lab.ca, &one, "")),
+        ),
+    ];
+    let mut config = String::from(GLOBAL);
+    for (host, proxy) in &hosts {
+        // The hosts share the health of the backend, and one of them never
+        // gets through.
+        writeln!(
+            config,
+            "{host}:{port} {{\nproxy {{\ncircuit_breaker false\n{proxy}\n}}\n}}"
+        )
+        .unwrap();
+    }
+    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+
+    for _ in 0..3 {
+        assert_ok(&get(port, "one.example", &[]), "cn=<one>");
+        assert_ok(&get(port, "two.example", &[]), "cn=<two>");
+        assert_ok(&get(port, "unverified.example", &[]), "cn=<one>");
+        assert_eq!(get(port, "wrong-ca.example", &[]).status, 502);
+        assert_ok(&get(port, "http2.example", &[]), "version=<HTTP/2.0>");
+        assert_ok(&get(port, "one.example", &[]), "version=<HTTP/1.1>");
+    }
 }
 
 #[test]

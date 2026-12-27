@@ -139,6 +139,7 @@
 - **A client certificate that cannot be used is an error**: with `cert` and `key` on an upstream, Ferron connected without a client certificate if the key did not belong to the certificate or had an unsupported type, or if only one of the two was set. Startup and reload now fail with the name of the file, also for files that are missing, unreadable or empty. `cert` on an `http://` upstream is an error as well. Before you upgrade, run `ferron doctor`.
 - **A `ca` bundle that cannot be used is an error**: a `ca` value that was not a string was ignored, and Ferron trusted the public certificate authorities instead of the private one. A bundle that was missing or had no certificate was only noticed when requests failed. Startup and reload now fail in these cases. `ferron validate` also no longer reports `ca` as an unused directive.
 - **A `proxy` block that fails for a request answers `502 Bad Gateway`**: if a setting could only be checked during a request and was invalid, such as a `cert` path with a variable, Ferron skipped the reverse proxy and let the rest of the host answer, for example with static files. It now answers `502` and logs the reason as before.
+- **`no_verification` and `ca` no longer affect other hosts**: when two `proxy` blocks used the same upstream URL and only one set `no_verification` or trusted another `ca`, the other could reuse a pooled connection whose certificate it would have refused. The same applied to `http2` and `http2_only`. Such connections are now kept apart.
 
 #### Forward proxy
 

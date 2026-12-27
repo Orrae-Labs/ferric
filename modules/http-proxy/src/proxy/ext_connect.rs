@@ -86,7 +86,7 @@ pub(super) fn handle_extended_connect(
     *upgrade_request.extensions_mut() = req_extensions;
 
     let events = ctx.events.clone();
-    let upstream = item.key().map(|k| &*k.0);
+    let upstream = item.key().map(|k| &*k.upstream);
     let trace_context = current_event_trace_context(ctx);
     let mut upstream_attrs = Vec::with_capacity(2);
     if let Some(backend) = upstream {

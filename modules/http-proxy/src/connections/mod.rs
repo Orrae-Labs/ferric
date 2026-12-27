@@ -20,8 +20,9 @@ mod pool;
 mod stats;
 
 use self::pool::SingleThreadPool;
+use crate::config::ProxyConfig;
 use crate::send_request::SendRequestWrapper;
-use crate::types::upstream::ResolvedUpstream;
+use crate::types::upstream::{CaBundle, ResolvedUpstream};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -29,12 +30,48 @@ use crate::types::upstream::ResolvedUpstream;
 )]
 pub(crate) use stats::*;
 
-/// Connection pool key type: (upstream via Arc for cheap cloning, optional client IP for PROXY protocol).
+/// What a pooled connection was opened for. A connection is only used again for
+/// an equal key.
+#[derive(Clone, PartialEq, Eq, Hash)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) type PoolKey = (Arc<ResolvedUpstream>, Option<IpAddr>);
+pub(crate) struct PoolKey {
+    /// The backend, with its client certificate.
+    pub upstream: Arc<ResolvedUpstream>,
+    /// The client address in the PROXY protocol header, if one is sent.
+    pub client_ip: Option<IpAddr>,
+    /// How the connection was set up.
+    pub setup: ConnectionSetup,
+}
+
+/// The settings of a `proxy` block that a connection keeps for its lifetime.
+///
+/// Host blocks can name the same backend with different settings. One that
+/// verifies the backend must not get a connection that another opened without.
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ConnectionSetup {
+    http2: bool,
+    http2_only: bool,
+    no_verification: bool,
+    ca_bundle: Option<Arc<CaBundle>>,
+}
+
+impl From<&ProxyConfig> for ConnectionSetup {
+    fn from(config: &ProxyConfig) -> Self {
+        Self {
+            http2: config.http2,
+            http2_only: config.http2_only,
+            no_verification: config.no_verification,
+            ca_bundle: config.ca_bundle.clone(),
+        }
+    }
+}
 
 /// Thread-local pool storage.
 ///
@@ -137,7 +174,7 @@ impl PooledConnection {
     pub(crate) fn take(mut self) -> Option<SendRequestWrapper> {
         let item = self.inner.take()?;
         if let Some(key) = item.key() {
-            POOL_STATS.record_return(get_tls_thread_id(), &key.0, false);
+            POOL_STATS.record_return(get_tls_thread_id(), &key.upstream, false);
         }
         item.take()
     }
@@ -177,7 +214,7 @@ impl Drop for PooledConnection {
         if let Some(key) = self.inner.as_ref().and_then(|k| k.key()) {
             let stored = self.inner.as_ref().is_some_and(|i| i.inner().is_some()); // See what's in `pool.rs`...
             let thread_id = get_tls_thread_id();
-            POOL_STATS.record_return(thread_id, &key.0, stored);
+            POOL_STATS.record_return(thread_id, &key.upstream, stored);
         }
     }
 }
@@ -347,19 +384,14 @@ impl ConnectionManager {
 
     /// Pulls a connection from the pool, waiting if necessary for one to become available.
     #[inline]
-    pub(crate) async fn pull(
-        &self,
-        upstream: Arc<ResolvedUpstream>,
-        client_ip: Option<IpAddr>,
-        idle_timeout: Duration,
-    ) -> PooledConnection {
+    pub(crate) async fn pull(&self, key: PoolKey, idle_timeout: Duration) -> PooledConnection {
         loop {
-            if let Some(conn) = self.try_pull(upstream.clone(), client_ip, idle_timeout) {
+            if let Some(conn) = self.try_pull(key.clone(), idle_timeout) {
                 // Pool not under capacity.
                 return conn;
             }
 
-            self.wait_until_available(upstream.clone(), None, true)
+            self.wait_until_available(key.upstream.clone(), None, true)
                 .await;
         }
     }
@@ -371,23 +403,19 @@ impl ConnectionManager {
     #[inline]
     pub(crate) async fn pull_with_local_limit(
         &self,
-        upstream: Arc<ResolvedUpstream>,
-        client_ip: Option<IpAddr>,
+        key: PoolKey,
         local_limit: Option<usize>,
         idle_timeout: Duration,
     ) -> PooledConnection {
         loop {
-            if let Some(conn) = self.try_pull_with_local_limit(
-                upstream.clone(),
-                client_ip,
-                local_limit,
-                idle_timeout,
-            ) {
+            if let Some(conn) =
+                self.try_pull_with_local_limit(key.clone(), local_limit, idle_timeout)
+            {
                 // Pool not under capacity.
                 return conn;
             }
 
-            self.wait_until_available(upstream.clone(), local_limit, true)
+            self.wait_until_available(key.upstream.clone(), local_limit, true)
                 .await;
         }
     }
@@ -396,21 +424,20 @@ impl ConnectionManager {
     #[inline]
     pub(crate) async fn pull_existing(
         &self,
-        upstream: Arc<ResolvedUpstream>,
-        client_ip: Option<IpAddr>,
+        key: PoolKey,
         idle_timeout: Duration,
     ) -> PooledConnection {
         loop {
             let mut evict = true;
 
-            if let Some(conn) = self.try_pull(upstream.clone(), client_ip, idle_timeout) {
+            if let Some(conn) = self.try_pull(key.clone(), idle_timeout) {
                 evict = false;
                 if conn.inner().is_some() {
                     return conn;
                 }
             }
 
-            self.wait_until_available(upstream.clone(), None, evict)
+            self.wait_until_available(key.upstream.clone(), None, evict)
                 .await;
         }
     }
@@ -422,8 +449,7 @@ impl ConnectionManager {
     #[inline]
     pub(crate) async fn pull_existing_with_local_limit(
         &self,
-        upstream: Arc<ResolvedUpstream>,
-        client_ip: Option<IpAddr>,
+        key: PoolKey,
         local_limit: Option<usize>,
         idle_timeout: Duration,
     ) -> PooledConnection {
@@ -431,7 +457,7 @@ impl ConnectionManager {
             let mut evict = true;
 
             if let Some(conn) = self
-                .try_pull_with_local_limit(upstream.clone(), client_ip, local_limit, idle_timeout)
+                .try_pull_with_local_limit(key.clone(), local_limit, idle_timeout)
                 .filter(|c| c.inner().is_some())
             {
                 evict = false;
@@ -440,7 +466,7 @@ impl ConnectionManager {
                 }
             }
 
-            self.wait_until_available(upstream.clone(), local_limit, evict)
+            self.wait_until_available(key.upstream.clone(), local_limit, evict)
                 .await;
         }
     }
@@ -449,21 +475,15 @@ impl ConnectionManager {
     ///
     /// Returns `None` if the pool is at capacity (caller should establish a new connection).
     #[inline]
-    fn try_pull(
-        &self,
-        upstream: Arc<ResolvedUpstream>,
-        client_ip: Option<IpAddr>,
-        idle_timeout: Duration,
-    ) -> Option<PooledConnection> {
-        let upstream_for_stats = upstream.clone();
-        let key = (upstream, client_ip);
+    fn try_pull(&self, key: PoolKey, idle_timeout: Duration) -> Option<PooledConnection> {
+        let upstream_for_stats = key.upstream.clone();
         let per_thread = self.global_limit_per_thread.load(Ordering::Relaxed);
 
         let result = TLS_POOLS.with(|c| {
             let pools = c.get_or_init(|| ThreadLocalPools::new(per_thread));
             pools.sync_capacity(per_thread);
             pools
-                .pool_for(&key.0)
+                .pool_for(&key.upstream)
                 .pull(key, |c| c.check_ready(Some(idle_timeout)))
         });
 
@@ -482,22 +502,19 @@ impl ConnectionManager {
     #[inline]
     fn try_pull_with_local_limit(
         &self,
-        upstream: Arc<ResolvedUpstream>,
-        client_ip: Option<IpAddr>,
+        key: PoolKey,
         local_limit: Option<usize>,
         idle_timeout: Duration,
     ) -> Option<PooledConnection> {
-        let upstream_for_stats = upstream.clone();
-        let upstream_key = upstream;
-        let key = (upstream_key.clone(), client_ip);
-        let limit = local_limit.map(|limit| (upstream_key, limit));
+        let upstream_for_stats = key.upstream.clone();
+        let limit = local_limit.map(|limit| (key.upstream.clone(), limit));
         let per_thread = self.global_limit_per_thread.load(Ordering::Relaxed);
 
         let result = TLS_POOLS.with(|c| {
             let pools = c.get_or_init(|| ThreadLocalPools::new(per_thread));
             pools.sync_capacity(per_thread);
             pools
-                .pool_for(&key.0)
+                .pool_for(&key.upstream)
                 .pull_with_local_limit(key, limit, |c| c.check_ready(Some(idle_timeout)))
         });
 
@@ -555,7 +572,7 @@ pub(crate) fn return_connection_to_pool(
     });
 
     let thread_id = get_tls_thread_id();
-    POOL_STATS.record_return(thread_id, &key.0, stored);
+    POOL_STATS.record_return(thread_id, &key.upstream, stored);
 }
 
 /// Discard a pulled pool slot without returning a connection.
@@ -594,7 +611,7 @@ pub(crate) fn discard_connection_to_pool(
     });
 
     let thread_id = get_tls_thread_id();
-    POOL_STATS.record_return(thread_id, &key.0, false);
+    POOL_STATS.record_return(thread_id, &key.upstream, false);
 }
 
 /// Wake one waiter for freed pool capacity, if any.
@@ -646,6 +663,14 @@ mod tests {
 
     use std::sync::Arc;
 
+    fn key(upstream: &Arc<ResolvedUpstream>, config: &ProxyConfig) -> PoolKey {
+        PoolKey {
+            upstream: Arc::clone(upstream),
+            client_ip: None,
+            setup: config.into(),
+        }
+    }
+
     fn obtain_test_connection() -> (PooledConnection, ConnectionManager, Arc<ResolvedUpstream>) {
         let upstream = Arc::new(crate::types::upstream::ResolvedUpstream {
             proxy_to: "http://backend".to_string(),
@@ -665,7 +690,10 @@ mod tests {
 
         let cm = ConnectionManager::with_global_limit(2);
         let mut conn = cm
-            .try_pull(upstream.clone(), None, Duration::from_secs(10))
+            .try_pull(
+                key(&upstream, &ProxyConfig::default()),
+                Duration::from_secs(10),
+            )
             .expect("failed to pull connection");
 
         *conn.inner_mut() = Some(item);

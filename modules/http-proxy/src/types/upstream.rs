@@ -293,6 +293,24 @@ impl CaBundle {
     }
 }
 
+impl PartialEq for CaBundle {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.roots == other.0.roots
+    }
+}
+
+impl Eq for CaBundle {}
+
+impl std::hash::Hash for CaBundle {
+    // A bundle can hold hundreds of certificates, and this runs per request.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.roots.len().hash(state);
+        if let Some(first) = self.0.roots.first() {
+            first.subject_public_key_info.as_ref().hash(state);
+        }
+    }
+}
+
 macro_rules! deref_upstreaminner {
     ($($t:ty),+) => {
         $(

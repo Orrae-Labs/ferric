@@ -15,7 +15,7 @@ use zincio_hyper::ZincioIo;
 
 use crate::ProxyMetrics;
 use crate::config::ProxyConfig;
-use crate::connections::{ConnectionManager, PooledConnection};
+use crate::connections::{ConnectionManager, PoolKey, PooledConnection};
 use crate::proxy::cached_tls_config;
 use crate::proxy::connect::build_proxy_protocol_header;
 use crate::send_net_io::SendTcpStreamPoll;
@@ -51,6 +51,15 @@ pub(super) struct PoolTarget<'a> {
 }
 
 impl PoolTarget<'_> {
+    /// The key of the connections that this request can use.
+    fn key(&self) -> PoolKey {
+        PoolKey {
+            upstream: Arc::clone(&self.upstream),
+            client_ip: self.client_ip,
+            setup: self.config.into(),
+        }
+    }
+
     /// Whether the backend is reached over a Unix socket.
     fn is_unix(&self) -> bool {
         self.upstream.proxy_unix.is_some()
@@ -64,22 +73,10 @@ async fn pull_item(target: &PoolTarget<'_>, metrics: &mut ProxyMetrics) -> Poole
         if let Some(limit) = target.local_limit {
             target
                 .cm
-                .pull_with_local_limit(
-                    target.upstream.clone(),
-                    target.client_ip,
-                    Some(limit),
-                    target.idle_timeout,
-                )
+                .pull_with_local_limit(target.key(), Some(limit), target.idle_timeout)
                 .await
         } else {
-            target
-                .cm
-                .pull(
-                    target.upstream.clone(),
-                    target.client_ip,
-                    target.idle_timeout,
-                )
-                .await
+            target.cm.pull(target.key(), target.idle_timeout).await
         }
     };
     let pull_start_set_fut = async {
@@ -236,18 +233,10 @@ async fn wait_for_returned(target: &PoolTarget<'_>) -> (PooledConnection, SendRe
         let mut next_item = if let Some(limit) = target.local_limit {
             target
                 .cm
-                .pull_existing_with_local_limit(
-                    target.upstream.clone(),
-                    target.client_ip,
-                    Some(limit),
-                    idle_timeout,
-                )
+                .pull_existing_with_local_limit(target.key(), Some(limit), idle_timeout)
                 .await
         } else {
-            target
-                .cm
-                .pull_existing(target.upstream.clone(), target.client_ip, idle_timeout)
-                .await
+            target.cm.pull_existing(target.key(), idle_timeout).await
         };
 
         let Some(wrapper) = next_item.inner_mut() else {
@@ -565,7 +554,7 @@ fn build_tracked_response(
     // This prevents the PoolItem's Drop from running, and instead we manually
     // return the connection via PoolReturnInfo when TrackedBody is dropped.
 
-    let backend_url = item.key().map_or_default(|k| k.0.proxy_to.clone());
+    let backend_url = item.key().map_or_default(|k| k.upstream.proxy_to.clone());
 
     let (pool_return_info, return_later) = if enable_keepalive && !wrapper.is_closed() {
         // If HTTP/1.x is returned early, this might cause stall in the connection pool...
@@ -761,7 +750,7 @@ fn handle_upgrade(
     *upgrade_request.extensions_mut() = req_extensions;
 
     let events = ctx.events.clone();
-    let upstream = item.key().map(|k| &*k.0);
+    let upstream = item.key().map(|k| &*k.upstream);
     let trace_context = current_event_trace_context(ctx);
     let mut upstream_attrs = Vec::with_capacity(2);
     if let Some(backend) = upstream {
