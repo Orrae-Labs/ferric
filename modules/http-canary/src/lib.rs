@@ -170,6 +170,7 @@ impl ModuleLoader for HttpCanaryModuleLoader {
                 },
                 DirectiveSubblock::custom("http_canary"),
             );
+        // FIXME: `set_cookie` is not registered, so `ferron directives` omits it.
         register_cookie_directives(registry);
     }
 
@@ -341,6 +342,9 @@ impl Stage<HttpContext> for CanaryStage {
         };
 
         match ctx.res.get_or_insert(HttpResponse::BuiltinError(404, None)) {
+            // FIXME: `insert` drops every `Set-Cookie` header that the
+            // application put on the response. The affinity cookie must be
+            // appended.
             HttpResponse::Custom(resp) => {
                 resp.headers_mut()
                     .insert(http::header::SET_COOKIE, header_value);
@@ -412,6 +416,9 @@ fn affinity_key(affinity: &CanaryAffinity, ctx: &HttpContext) -> AffinityKey {
         }
         CanaryAffinity::Hash(variable) => resolve_variable(variable, ctx)
             .and_then(non_empty)
+            // FIXME: `ctx.variables` holds only custom variables, so built-in
+            // ones such as `request.uri.query.<param>`, which the docs name for
+            // `hash` affinity, always fall back to the client IP.
             .filter(|_| ctx.variables.contains_key(variable))
             .map(AffinityKey::Hash),
     };

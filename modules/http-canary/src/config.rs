@@ -260,6 +260,8 @@ fn parse_cookie_config(block: &ServerConfigurationBlock) -> CookieConfig {
 
 /// The last well-formed `canary` entry in lookup order, which visits the
 /// highest-priority layer first.
+// FIXME: the docs say that the first matching block applies. Taking the last
+// one lets an outer layer override a more specific one.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

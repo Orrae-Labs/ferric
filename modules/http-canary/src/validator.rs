@@ -94,6 +94,8 @@ impl CanaryValidator {
             .with_span(entry_span(entry)));
         };
 
+        // FIXME: the parser reads the name with `as_str`, so an interpolated name
+        // passes here and the whole `canary` block is then ignored.
         if !matches!(
             name,
             ServerConfigurationValue::String(_, _)
@@ -274,6 +276,8 @@ impl CanaryValidator {
                     ))
                     .with_span(entry_span(entry)));
                 };
+                // FIXME: the parser reads the name with `as_str`, so an interpolated
+                // name passes here and the affinity then falls back to `ip`.
                 if !matches!(
                     name,
                     ServerConfigurationValue::String(_, _)
