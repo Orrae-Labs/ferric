@@ -125,6 +125,7 @@
 - **Encoded slashes after a `location` prefix**: when Ferron stripped the prefix of `location /a` from `/a%2Fx/admin`, it removed `/a%2Fx` and handled the request as `/admin`, past the rules of a `location` for `/a/admin`. It now removes only the matched segments, which leaves `/x/admin`. With `url_sanitize false`, the prefix is also removed correctly from paths with duplicate slashes or dot segments.
 - **`location` blocks match encoded characters**: `location "/a+b"` did not match `/a%2Bb`, although both name the same file, so its access rules could be skipped. The same applied to `@`, spaces, `%` and non-ASCII characters. Ferron now compares decoded paths, and accepts either spelling in the configuration. The `url` option of `status` also sees characters such as `+` and `@` decoded.
 - **`request.uri.path` has no duplicate slashes**: `/%2Fadmin` reached the same files as `/admin`, but a matcher saw `//admin`, so a guard such as `request.uri.path ~ "^/admin"` did not apply. The variable now has one slash there. A path with an escape that is not valid UTF-8 is decoded too, with U+FFFD for the invalid bytes, instead of staying encoded as a whole.
+- **Wildcard host settings apply to every subdomain**: with `*.example.com`, `a.sub.example.com` and `b.sub.example.com`, a request for `sub.example.com` was routed to the wildcard host, but its TLS (certificate and `client_auth`), connection, trace and observability settings were not used. They now are.
 
 #### HTTP basic authentication
 

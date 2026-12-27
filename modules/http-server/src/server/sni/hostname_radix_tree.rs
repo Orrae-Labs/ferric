@@ -135,33 +135,32 @@ impl<T> HostnameRadixTree<T> {
 
         let mut current_node = &self.root;
         let mut remaining = labels.as_slice();
-        let mut previous_value = None;
-        let mut value = current_node.wildcard_value.as_ref();
-        while let Some((first_label, following)) = remaining.split_first()
-            && let Some(edge) = current_node.children.get(*first_label)
-            && let Some((edge_labels, below_edge)) =
-                following.split_at_checked(edge.remaining_labels.len())
-            && edge_labels == edge.remaining_labels
-        {
-            current_node = &edge.child;
-            remaining = below_edge;
-            if current_node.wildcard_value.is_some() {
-                previous_value = value;
+        let mut value = None;
+        loop {
+            // A wildcard does not match the name it is defined on.
+            if !remaining.is_empty() && current_node.wildcard_value.is_some() {
                 value = current_node.wildcard_value.as_ref();
             }
+            let Some((first_label, following)) = remaining.split_first() else {
+                break;
+            };
+            let Some(edge) = current_node.children.get(*first_label) else {
+                break;
+            };
+            let Some((edge_labels, below_edge)) =
+                following.split_at_checked(edge.remaining_labels.len())
+            else {
+                break;
+            };
+            if edge_labels != edge.remaining_labels {
+                break;
+            }
+            current_node = &edge.child;
+            remaining = below_edge;
         }
 
-        if remaining.is_empty() {
-            // An exact value outranks a wildcard value, and a wildcard does not
-            // match the name it is defined on.
-            // FIXME: when the last node has no wildcard value, this also drops
-            // the value of the closest wildcard above it. With `*.example.com`,
-            // `a.sub.example.com` and `b.sub.example.com`, the wildcard does not
-            // match `sub.example.com`.
-            value = previous_value;
-            if let Some(exact_value) = current_node.exact_value.as_ref() {
-                value = Some(exact_value);
-            }
+        if remaining.is_empty() && current_node.exact_value.is_some() {
+            value = current_node.exact_value.as_ref();
         }
 
         value
@@ -229,6 +228,24 @@ mod tests {
         let mut tree = HostnameRadixTree::new();
         tree.insert("*.example.com", 42);
         assert_eq!(tree.get("test.example.com"), Some(&42));
+        assert_eq!(tree.get("example.com"), None);
+    }
+
+    // Requirement: a wildcard applies to every name below it, also to one that
+    // only longer entries pass through.
+    #[test]
+    fn test_hostname_radix_tree_wildcard_applies_between_longer_names() {
+        let mut tree = HostnameRadixTree::new();
+        tree.insert("*.example.com", "wildcard");
+        tree.insert("a.sub.example.com", "a");
+        tree.insert("b.sub.example.com", "b");
+        assert_eq!(tree.get("sub.example.com"), Some(&"wildcard"));
+        assert_eq!(tree.get("c.sub.example.com"), Some(&"wildcard"));
+        assert_eq!(tree.get("a.sub.example.com"), Some(&"a"));
+
+        tree.insert("*.sub.example.com", "closer");
+        assert_eq!(tree.get("sub.example.com"), Some(&"wildcard"));
+        assert_eq!(tree.get("c.sub.example.com"), Some(&"closer"));
         assert_eq!(tree.get("example.com"), None);
     }
 
