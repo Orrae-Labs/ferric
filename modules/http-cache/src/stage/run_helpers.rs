@@ -75,7 +75,6 @@ impl ForwardRequest {
         let request_cookies = parse_cookies(&request_headers);
         let request_policy = if config.ignore_request_cache_control {
             RequestCachePolicy {
-                allow_lookup: true,
                 allow_store: true,
                 reason: "eligible",
                 ..Default::default()
@@ -117,7 +116,6 @@ impl ForwardRequest {
         matches!(&self.method, &Method::GET | &Method::HEAD)
             && !self.request_headers.contains_key(header::RANGE)
             && !self.request_headers.contains_key(header::UPGRADE)
-            && self.request_policy.allow_lookup
     }
 }
 
@@ -958,8 +956,7 @@ fn response_decision(
     ls_control: Option<&LiteSpeedCacheControl>,
 ) -> ResponseCacheDecision {
     let decision = if !state.request_policy.allow_store
-        || (matches!(state.lookup_result, LookupResult::Bypass)
-            && state.request_policy.allow_lookup)
+        || matches!(state.lookup_result, LookupResult::Bypass)
         || state.head_only
     {
         ResponseCacheDecision::reject(if state.head_only {

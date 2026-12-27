@@ -28,7 +28,6 @@ impl CacheScope {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct RequestCachePolicy {
-    pub allow_lookup: bool,
     pub allow_store: bool,
     /// `max-age` request directive: the stored response must be at most this
     /// old to be served without revalidation.
@@ -145,7 +144,6 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
         // An unclosed quoted string hid the rest of a line, which may have
         // held `no-store` or `no-cache`: revalidate, and store nothing.
         return RequestCachePolicy {
-            allow_lookup: true,
             allow_store: false,
             max_age,
             min_fresh,
@@ -159,7 +157,6 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
         // request and its response, but does not forbid serving a stored
         // response.
         return RequestCachePolicy {
-            allow_lookup: true,
             allow_store: false,
             max_age,
             min_fresh,
@@ -170,7 +167,6 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
 
     if has_directive(directives, "no-cache") || max_age == Some(Duration::ZERO) || pragma_no_cache {
         return RequestCachePolicy {
-            allow_lookup: true,
             allow_store: true,
             max_age,
             min_fresh,
@@ -180,7 +176,6 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
     }
 
     RequestCachePolicy {
-        allow_lookup: true,
         allow_store: true,
         max_age,
         min_fresh,

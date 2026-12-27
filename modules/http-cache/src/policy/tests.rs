@@ -2,12 +2,11 @@ use super::*;
 use http::HeaderValue;
 
 #[test]
-fn request_no_store_allows_lookup_but_not_store() {
+fn request_no_store_forbids_storing() {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     let policy = parse_request_policy(&headers);
     // RFC 9111 section 5.2.1.5: no-store forbids storing, not serving.
-    assert!(policy.allow_lookup);
     assert!(!policy.allow_store);
     assert_eq!(policy.reason, "request-no-store");
 }
@@ -17,7 +16,6 @@ fn request_no_cache_enables_revalidation() {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     let policy = parse_request_policy(&headers);
-    assert!(policy.allow_lookup);
     assert!(policy.allow_store);
 }
 
@@ -109,7 +107,6 @@ fn max_age_zero_equals_no_cache() {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=0"));
     let policy = parse_request_policy(&headers);
-    assert!(policy.allow_lookup);
     assert!(policy.allow_store);
     assert_eq!(policy.reason, "request-revalidation");
 }
@@ -254,7 +251,6 @@ fn pragma_no_cache_triggers_revalidation() {
     let mut headers = HeaderMap::new();
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
     let policy = parse_request_policy(&headers);
-    assert!(policy.allow_lookup);
     assert!(policy.allow_store);
     assert_eq!(policy.reason, "request-revalidation");
 }
@@ -263,7 +259,6 @@ fn pragma_no_cache_triggers_revalidation() {
 fn empty_cache_control_is_eligible() {
     let headers = HeaderMap::new();
     let policy = parse_request_policy(&headers);
-    assert!(policy.allow_lookup);
     assert!(policy.allow_store);
     assert_eq!(policy.reason, "eligible");
 }
@@ -436,7 +431,6 @@ fn request_no_store_in_pragma_ignored() {
     let mut headers = HeaderMap::new();
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-store"));
     let policy = parse_request_policy(&headers);
-    assert!(policy.allow_lookup);
     assert!(policy.allow_store);
 }
 
@@ -692,7 +686,6 @@ fn request_parses_max_age_and_min_fresh() {
         HeaderValue::from_static("max-age=30, min-fresh=10"),
     );
     let policy = parse_request_policy(&headers);
-    assert!(policy.allow_lookup);
     assert_eq!(policy.max_age, Some(Duration::from_secs(30)));
     assert_eq!(policy.min_fresh, Some(Duration::from_secs(10)));
     assert!(!policy.only_if_cached);
@@ -707,7 +700,6 @@ fn request_parses_only_if_cached() {
         HeaderValue::from_static("only-if-cached"),
     );
     let policy = parse_request_policy(&headers);
-    assert!(policy.allow_lookup);
     assert!(policy.only_if_cached);
 }
 
@@ -719,7 +711,6 @@ fn request_no_transform_is_accepted() {
         HeaderValue::from_static("no-transform"),
     );
     let policy = parse_request_policy(&headers);
-    assert!(policy.allow_lookup);
     assert!(policy.allow_store);
 }
 
@@ -1146,7 +1137,6 @@ fn an_unclosed_quote_in_a_request_revalidates_and_stores_nothing() {
         HeaderValue::from_static(r#"ext="x, no-store, no-cache"#),
     );
     let policy = parse_request_policy(&headers);
-    assert!(policy.allow_lookup);
     assert!(!policy.allow_store);
     assert_eq!(policy.reason, "request-revalidation");
 }
