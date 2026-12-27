@@ -140,7 +140,7 @@ On-demand mode issues a certificate during the first TLS handshake for a hostnam
 
 ### Approval endpoint
 
-To prevent abuse, configure an approval endpoint. Before issuing a certificate, Ferron sends an HTTP GET request to the endpoint with `?domain=<sni>`. A `200` response authorizes issuance.
+To prevent abuse, configure an approval endpoint. Before issuing a certificate, Ferron sends an HTTP GET request to the endpoint with `?domain=<sni>`. A `200` response authorizes issuance. Ferron asks the endpoint of the host block that matches the handshake, and the certificate serves only that host block.
 
 ```ferron
 *.example.com {

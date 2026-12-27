@@ -7,6 +7,7 @@
 //! A `fallback` block may be specified to provide alternative ACME directories
 //! for retrying when the primary provider fails.
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -19,6 +20,7 @@ use tokio::sync::RwLock;
 
 use crate::cache::{AcmeCache, MemoryCache};
 use crate::challenge::{ConfiguredChallenge, Http01DataLock, TlsAlpn01DataLock};
+use crate::on_demand::OnDemandBlock;
 
 const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
@@ -32,8 +34,6 @@ pub type SniResolverLock =
 pub struct AcmeSharedHandles {
     /// In-memory ACME account cache, used when no file cache is configured.
     pub memory_account_cache: MemoryCache,
-    /// SNI resolvers populated by on-demand issuance.
-    pub sni_resolver_lock: SniResolverLock,
     /// Shared TLS-ALPN-01 challenge data locks.
     pub tls_alpn_01_resolvers: Arc<RwLock<Vec<TlsAlpn01DataLock>>>,
     /// Shared HTTP-01 challenge data locks.
@@ -166,7 +166,7 @@ pub struct AcmeOnDemandConfig {
     pub provider_list: Arc<RwLock<AcmeProviderList>>,
     /// Path to the cache directory for on-domain caching.
     pub cache_path: Option<PathBuf>,
-    /// Lock for SNI resolvers (shared across on-demand configs).
+    /// SNI resolvers of this block, populated by on-demand issuance.
     pub sni_resolver_lock: SniResolverLock,
     /// Lock for TLS-ALPN-01 resolvers (shared).
     pub tls_alpn_01_resolver_lock: Arc<RwLock<Vec<TlsAlpn01DataLock>>>,
@@ -174,10 +174,8 @@ pub struct AcmeOnDemandConfig {
     pub http_01_resolver_lock: Arc<RwLock<Vec<Http01DataLock>>>,
     /// DNS provider for DNS-01 challenges.
     pub dns_client: Option<Arc<dyn DnsClient>>,
-    /// The SNI hostname pattern to match.
-    pub sni_hostname: Option<String>,
-    /// The port this config applies to.
-    pub port: u16,
+    /// The host block this config belongs to.
+    pub block: OnDemandBlock,
     /// Optional endpoint to ask before issuing a certificate.
     pub on_demand_ask: Option<AskEndpoint>,
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
@@ -203,16 +201,16 @@ pub struct AcmeOnDemandConfigData {
     pub cache_path: Option<PathBuf>,
     /// DNS provider for DNS-01 challenges.
     pub dns_client: Option<Arc<dyn DnsClient>>,
-    /// The SNI hostname pattern to match.
-    pub sni_hostname: Option<String>,
+    /// The host block this config belongs to.
+    pub block: OnDemandBlock,
+    /// Certificates issued for this block, which serve only this block.
+    pub sni_resolver_lock: SniResolverLock,
     /// The profile for this provider.
     pub profile: Option<String>,
     /// ACME directory URL (from the primary provider's data).
     pub directory: String,
     /// Optional EAB key (from the primary provider's data).
     pub eab_key: Option<Arc<ExternalAccountKey>>,
-    /// The port this config applies to.
-    pub port: u16,
     /// Optional endpoint to ask before issuing a certificate.
     pub on_demand_ask: Option<AskEndpoint>,
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
@@ -300,8 +298,8 @@ impl AcmeOnDemandConfig {
             provider_list: self.provider_list.clone(),
             cache_path: self.cache_path.clone(),
             dns_client: self.dns_client.clone(),
-            sni_hostname: self.sni_hostname.clone(),
-            port: self.port,
+            block: self.block.clone(),
+            sni_resolver_lock: self.sni_resolver_lock.clone(),
             on_demand_ask: self.on_demand_ask.clone(),
             error_message: self.error_message.clone(),
             profile,
@@ -314,7 +312,6 @@ impl AcmeOnDemandConfig {
     /// Converts from a portable data config back to a full config with shared state.
     pub fn from_data_with_state(
         data: AcmeOnDemandConfigData,
-        sni_resolver_lock: SniResolverLock,
         tls_alpn_01_resolver_lock: Arc<RwLock<Vec<TlsAlpn01DataLock>>>,
         http_01_resolver_lock: Arc<RwLock<Vec<Http01DataLock>>>,
     ) -> Self {
@@ -324,12 +321,11 @@ impl AcmeOnDemandConfig {
             contact: data.contact,
             provider_list: data.provider_list,
             cache_path: data.cache_path,
-            sni_resolver_lock,
+            sni_resolver_lock: data.sni_resolver_lock,
             tls_alpn_01_resolver_lock,
             http_01_resolver_lock,
             dns_client: data.dns_client,
-            sni_hostname: data.sni_hostname,
-            port: data.port,
+            block: data.block,
             on_demand_ask: data.on_demand_ask,
             error_message: data.error_message,
             profile: data.profile,
@@ -652,13 +648,13 @@ fn parse_save_paths(config: &ServerConfigurationBlock) -> Option<(PathBuf, PathB
 pub fn parse_acme_config(
     config: &ServerConfigurationBlock,
     domain: &str,
+    ip: Option<IpAddr>,
     port: u16,
     shared: AcmeSharedHandles,
     dns_client: Option<Arc<dyn DnsClient>>,
 ) -> Result<AcmeConfigOrOnDemand, Box<dyn std::error::Error + Send + Sync>> {
     let AcmeSharedHandles {
         memory_account_cache,
-        sni_resolver_lock,
         tls_alpn_01_resolvers,
         http_01_resolvers,
     } = shared;
@@ -695,12 +691,15 @@ pub fn parse_acme_config(
             contact,
             provider_list: Arc::new(RwLock::new(provider_list)),
             cache_path,
-            sni_resolver_lock,
+            sni_resolver_lock: Arc::default(),
             tls_alpn_01_resolver_lock: tls_alpn_01_resolvers,
             http_01_resolver_lock: http_01_resolvers,
             dns_client,
-            sni_hostname: Some(domain.to_string()),
-            port,
+            block: OnDemandBlock {
+                pattern: domain.to_string(),
+                ip,
+                port,
+            },
             on_demand_ask,
             error_message: Arc::new(parking_lot::RwLock::new(None)),
             profile: None,

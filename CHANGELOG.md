@@ -208,6 +208,7 @@
 - **Failed DNS-01 cleanup is logged**: the DNS-01 TXT record cleanup logged "completed" even when the DNS provider failed to delete the record. A failure is now logged at WARN with the error.
 - **Saved keys are never readable by all users**: `save` wrote the private key into an existing file without changing its permissions, so a file with `0644` permissions exposed the new key. Ferron now removes access for other users first. Group access, ownership and symbolic links stay as they are.
 - **`post_obtain_command` does not run after a failed save**: an error at the end of writing the key, such as a full disk, was ignored, and the command then ran with an incomplete key file. Ferron now logs the error and skips the command.
+- **On-demand hosts use their own approval endpoint**: with `on_demand`, a hostname that matched several host blocks on one port, such as `a.example.com` and `*.example.com`, could be approved by the endpoint of another block than its own, and certificates were shared between blocks and ports. Each host block now asks only its own `on_demand_ask` and serves only its own certificates.
 
 #### Configuration migration
 

@@ -3,7 +3,9 @@
 //! Handles lazy certificate issuance when a TLS handshake occurs for a
 //! hostname that doesn't yet have a certificate.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -112,7 +114,6 @@ pub async fn convert_on_demand_config(
 ) -> AcmeConfig {
     let AcmeSharedHandles {
         memory_account_cache: memory_acme_account_cache_data,
-        sni_resolver_lock,
         tls_alpn_01_resolvers: tls_alpn_01_resolver_lock,
         http_01_resolvers: http_01_resolver_lock,
     } = shared;
@@ -128,7 +129,7 @@ pub async fn convert_on_demand_config(
                 AcmeCache::File(base.to_path_buf()),
                 AcmeCache::File(per_host_certificate_cache_dir(
                     base,
-                    data.port,
+                    data.block.port,
                     &sni_hostname,
                 )),
             )
@@ -140,7 +141,7 @@ pub async fn convert_on_demand_config(
     let http_01_data_lock = Arc::new(RwLock::new(None));
 
     // Register the resolver
-    sni_resolver_lock.write().await.insert(
+    data.sni_resolver_lock.write().await.insert(
         sni_hostname.clone(),
         Arc::new(AcmeResolver::new(
             crate::resolver::AcmeResolverInner::Eager(certified_key_lock.clone()),
@@ -168,7 +169,7 @@ pub async fn convert_on_demand_config(
     AcmeConfig {
         rustls_client_config: data.rustls_client_config.clone(),
         domains: vec![sni_hostname],
-        port: data.port,
+        port: data.block.port,
         challenge_type: data.challenge_type,
         contact: data.contact.clone(),
         directory: data.directory.clone(),
@@ -189,11 +190,33 @@ pub async fn convert_on_demand_config(
     }
 }
 
-/// A TLS handshake for `sni_hostname` on `port` that found no certificate.
+/// The host block that an on-demand configuration belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OnDemandBlock {
+    /// The hostname of the block, which can be a wildcard such as `*.example.com`.
+    pub pattern: String,
+    /// The local IP address that the block is limited to.
+    pub ip: Option<IpAddr>,
+    pub port: u16,
+}
+
+impl OnDemandBlock {
+    /// Names the block in the hostname cache, together with the port.
+    #[must_use]
+    pub fn cache_name(&self) -> Cow<'_, str> {
+        self.ip.map_or_else(
+            || Cow::Borrowed(self.pattern.as_str()),
+            |ip| Cow::Owned(format!("{}@{ip}", self.pattern)),
+        )
+    }
+}
+
+/// A TLS handshake for `sni_hostname` that reached `block` and found no
+/// certificate.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OnDemandRequest {
     pub sni_hostname: String,
-    pub port: u16,
+    pub block: OnDemandBlock,
 }
 
 /// Simple hostname pattern matching.

@@ -16,7 +16,7 @@ use tokio_rustls::server::TlsStream;
 
 use crate::challenge::ACME_TLS_ALPN_NAME;
 use crate::config::SniResolverLock;
-use crate::on_demand::OnDemandRequest;
+use crate::on_demand::{OnDemandBlock, OnDemandRequest};
 
 /// The inner resolver for `AcmeResolver`.
 ///
@@ -35,14 +35,14 @@ pub enum AcmeResolverInner {
 #[derive(Debug)]
 pub struct AcmeResolver {
     pub(crate) source: AcmeResolverInner,
-    on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, u16)>,
+    on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, OnDemandBlock)>,
 }
 
 impl AcmeResolver {
     #[must_use]
     pub const fn new(
         source: AcmeResolverInner,
-        on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, u16)>,
+        on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, OnDemandBlock)>,
     ) -> Self {
         Self {
             source,
@@ -64,14 +64,14 @@ impl ResolvesServerCert for AcmeResolver {
         };
 
         if certified_key_option.is_none()
-            && let Some((tx, port)) = &self.on_demand_tx
+            && let Some((tx, block)) = &self.on_demand_tx
             && let Some(server_name) = server_name_string
         {
             // The send fails when too many requests wait, and the next
             // handshake asks again.
             let _request_not_queued = tx.try_send(OnDemandRequest {
                 sni_hostname: server_name,
-                port: *port,
+                block: block.clone(),
             });
         }
 
@@ -111,7 +111,7 @@ pub struct TlsServingOptions {
 }
 
 impl TlsAcmeResolver {
-    /// `on_demand_tx` is set in on-demand mode only, with the listener port.
+    /// `on_demand_tx` is set in on-demand mode only, with the host block of the resolver.
     #[must_use]
     pub fn new(
         tls_config_builder: rustls::ConfigBuilder<
@@ -121,7 +121,7 @@ impl TlsAcmeResolver {
         source: AcmeResolverInner,
         tls_alpn_01_resolvers: Option<Arc<RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>>,
         serving: TlsServingOptions,
-        on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, u16)>,
+        on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, OnDemandBlock)>,
         error_message: Arc<parking_lot::RwLock<Option<String>>>,
         challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
     ) -> Self {

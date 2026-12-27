@@ -51,7 +51,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::challenge::ConfiguredChallenge;
-use crate::config::{AcmeConfigOrOnDemand, SniResolverLock, parse_acme_config};
+use crate::config::{AcmeConfigOrOnDemand, parse_acme_config};
 use crate::on_demand::{OnDemandRequest, check_ask_endpoint, get_cached_domains};
 use crate::provision::ProvisionOutcome;
 use crate::resolver::{AcmeResolverInner, TlsAcmeResolver, TlsServingOptions};
@@ -94,8 +94,6 @@ struct AcmeGeneration {
     configs: Arc<RwLock<Vec<crate::config::AcmeConfig>>>,
     /// On-demand configurations for lazy certificate issuance.
     on_demand_configs: Arc<RwLock<Vec<crate::config::AcmeOnDemandConfigData>>>,
-    /// SNI resolvers populated by on-demand issuance.
-    sni_resolver_lock: SniResolverLock,
     /// Challenge cache directories (file-backed `cache` paths).
     ///
     /// Peers publish HTTP-01 / TLS-ALPN-01 challenge files here so any node
@@ -111,7 +109,6 @@ impl AcmeGeneration {
             reload_token,
             configs: Arc::new(RwLock::new(Vec::new())),
             on_demand_configs: Arc::new(RwLock::new(Vec::new())),
-            sni_resolver_lock: Arc::new(RwLock::new(HashMap::new())),
             challenge_cache_dirs: Arc::new(RwLock::new(Vec::new())),
         }
     }
@@ -294,8 +291,9 @@ impl Provider<TlsContext> for TlsAcmeProvider {
         let acme_result = parse_acme_config(
             &ctx.config,
             &domain,
+            ctx.domain.ip,
             port,
-            shared_handles(&task_state, &generation),
+            shared_handles(&task_state),
             dns_client,
         )
         .map_err(|e| format!("Failed to parse ACME config: {e}"))?;
@@ -364,7 +362,7 @@ impl Provider<TlsContext> for TlsAcmeProvider {
                     AcmeResolverInner::OnDemand(sni_resolver_lock),
                     tls_alpn_resolvers,
                     serving_options(ctx),
-                    Some((task_state.on_demand_tx.clone(), on_demand_config.port)),
+                    Some((task_state.on_demand_tx.clone(), on_demand_config.block)),
                     error_message,
                     generation.challenge_cache_dirs.clone(),
                 );
@@ -377,13 +375,9 @@ impl Provider<TlsContext> for TlsAcmeProvider {
 }
 
 /// Collects the shared resolver state that parsed configurations register into.
-fn shared_handles(
-    task_state: &AcmeTaskState,
-    generation: &AcmeGeneration,
-) -> crate::config::AcmeSharedHandles {
+fn shared_handles(task_state: &AcmeTaskState) -> crate::config::AcmeSharedHandles {
     crate::config::AcmeSharedHandles {
         memory_account_cache: task_state.memory_account_cache.clone(),
-        sni_resolver_lock: generation.sni_resolver_lock.clone(),
         tls_alpn_01_resolvers: task_state.tls_alpn_01_resolvers.clone(),
         http_01_resolvers: task_state.http_01_resolvers.clone(),
     }
@@ -470,7 +464,7 @@ impl Module for TlsAcmeModule {
         // Clone all state needed for the background task
         let on_demand_configs = generation.on_demand_configs.blocking_read().clone();
         let on_demand_rx = self.task_state.on_demand_rx.clone();
-        let shared = shared_handles(&self.task_state, &generation);
+        let shared = shared_handles(&self.task_state);
         let challenge_cache_dirs = generation.challenge_cache_dirs.clone();
 
         let cancel_token = CancellationToken::new();
@@ -531,19 +525,23 @@ async fn run_acme_background_task(
     drain: CancellationToken,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
 ) {
-    preload_cached_on_demand_domains(&on_demand_configs, &shared, &configs, &event_sink).await;
-
     // The eager and preloaded on-demand configs count as handled, so an
     // on-demand request for one of them doesn't order a second certificate.
-    let requests = {
-        let configs_guard = configs.read().await;
-        RequestLog::new(configs_guard.iter().flat_map(|config| {
-            config.domains.iter().map(|domain| OnDemandRequest {
-                sni_hostname: domain.clone(),
-                port: config.port,
-            })
-        }))
-    };
+    let mut handled = Vec::new();
+    for config in configs.read().await.iter() {
+        for on_demand_config in &on_demand_configs {
+            if on_demand_config.block.port == config.port {
+                handled.extend(config.domains.iter().map(|domain| OnDemandRequest {
+                    sni_hostname: domain.clone(),
+                    block: on_demand_config.block.clone(),
+                }));
+            }
+        }
+    }
+    handled.extend(
+        preload_cached_on_demand_domains(&on_demand_configs, &shared, &configs, &event_sink).await,
+    );
+    let requests = RequestLog::new(handled);
 
     emit_log(
         &event_sink,
@@ -646,18 +644,19 @@ async fn run_acme_background_task(
 }
 
 /// Registers the hostnames that on-demand configs issued certificates for
-/// before (from the hostname cache) as eager configs.
+/// before (from the hostname cache) as eager configs, and returns them.
 async fn preload_cached_on_demand_domains(
     on_demand_configs: &[crate::config::AcmeOnDemandConfigData],
     shared: &crate::config::AcmeSharedHandles,
     configs: &RwLock<Vec<crate::config::AcmeConfig>>,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
-) {
+) -> Vec<OnDemandRequest> {
+    let mut preloaded = Vec::new();
     // Insert cached on-demand config domains
     for config in on_demand_configs {
         let domains = get_cached_domains(
-            config.port,
-            config.sni_hostname.as_deref(),
+            config.block.port,
+            Some(&config.block.cache_name()),
             config.cache_path.as_deref(),
         )
         .await;
@@ -669,12 +668,15 @@ async fn preload_cached_on_demand_domains(
                 "On-demand certificate pre-loaded",
                 &format!(
                     "On-demand certificate pre-loaded for SNI {domain}:{}",
-                    config.port
+                    config.block.port
                 ),
                 "ferron-tls-acme",
                 vec![
                     ("tls.sni", LogAttributeValue::String(domain.clone())),
-                    ("tls.port", LogAttributeValue::I64(i64::from(config.port))),
+                    (
+                        "tls.port",
+                        LogAttributeValue::I64(i64::from(config.block.port)),
+                    ),
                 ],
             );
             emit_metric(
@@ -687,12 +689,17 @@ async fn preload_cached_on_demand_domains(
                 vec![],
             );
 
+            preloaded.push(OnDemandRequest {
+                sni_hostname: domain.clone(),
+                block: config.block.clone(),
+            });
             let acme_config =
                 crate::on_demand::convert_on_demand_config(config, domain, shared).await;
 
             configs.write().await.push(acme_config);
         }
     }
+    preloaded
 }
 
 /// Installs certificates found in the certificate cache before any order is
@@ -785,8 +792,8 @@ async fn run_on_demand_request_loop(
     .await;
 }
 
-/// Adds an ACME configuration for the requested hostname when an on-demand
-/// config matches it and the approval endpoint, if any, allows it.
+/// Adds an ACME configuration for the requested hostname when its host
+/// block still exists and the approval endpoint of that block, if any, allows it.
 async fn handle_on_demand_request(
     requested: OnDemandRequest,
     requests: &RequestLog<OnDemandRequest>,
@@ -800,7 +807,11 @@ async fn handle_on_demand_request(
         drain,
         event_sink,
     } = context;
-    let OnDemandRequest { sni_hostname, port } = &requested;
+    let OnDemandRequest {
+        sni_hostname,
+        block,
+    } = &requested;
+    let port = block.port;
 
     emit_log(
         event_sink,
@@ -810,7 +821,7 @@ async fn handle_on_demand_request(
         "ferron-tls-acme",
         vec![
             ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
-            ("tls.port", LogAttributeValue::I64(i64::from(*port))),
+            ("tls.port", LogAttributeValue::I64(i64::from(port))),
         ],
     );
     emit_metric(
@@ -823,53 +834,45 @@ async fn handle_on_demand_request(
         vec![],
     );
 
-    let matching_configs: Vec<_> = on_demand_configs
-        .iter()
-        .filter(|data| data.port == *port)
-        .filter_map(|data| Some((data, data.sni_hostname.as_deref()?)))
-        .filter(|(_, pattern)| crate::on_demand::match_hostname(pattern, sni_hostname))
-        .collect();
-    if matching_configs.is_empty() || !requests.begin(&requested) {
+    let Some(on_demand_data) = on_demand_configs.iter().find(|data| data.block == *block) else {
+        return;
+    };
+    if !crate::on_demand::match_hostname(&block.pattern, sni_hostname)
+        || !requests.begin(&requested)
+    {
         return;
     }
 
-    for (on_demand_data, pattern) in matching_configs {
-        if !is_issuance_allowed(sni_hostname, on_demand_data, event_sink).await {
-            continue;
-        }
+    if !is_issuance_allowed(sni_hostname, on_demand_data, event_sink).await {
+        requests.refuse(&requested);
+        return;
+    }
 
-        {
-            let _cache_write = cache_writes.lock().await;
-            // Best-effort: a failed cache write only means the hostname is not
-            // preloaded after a restart.
-            let _cache_result = crate::on_demand::add_domain_to_cache(
-                *port,
-                Some(pattern),
-                on_demand_data.cache_path.as_deref(),
-                sni_hostname,
-            )
-            .await;
-        }
-
-        // After a reload, leave the hostname to the next
-        // generation, which loads it from the domain cache
-        // or receives the next request for it.
-        if drain.is_cancelled() {
-            return;
-        }
-
-        let acme_config = crate::on_demand::convert_on_demand_config(
-            on_demand_data,
-            sni_hostname.clone(),
-            shared,
+    {
+        let _cache_write = cache_writes.lock().await;
+        // Best-effort: a failed cache write only means the hostname is not
+        // preloaded after a restart.
+        let _cache_result = crate::on_demand::add_domain_to_cache(
+            port,
+            Some(&block.cache_name()),
+            on_demand_data.cache_path.as_deref(),
+            sni_hostname,
         )
         .await;
+    }
 
-        configs.write().await.push(acme_config);
+    // After a reload, leave the hostname to the next
+    // generation, which loads it from the domain cache
+    // or receives the next request for it.
+    if drain.is_cancelled() {
         return;
     }
 
-    requests.refuse(&requested);
+    let acme_config =
+        crate::on_demand::convert_on_demand_config(on_demand_data, sni_hostname.clone(), shared)
+            .await;
+
+    configs.write().await.push(acme_config);
 }
 
 /// Asks the on-demand approval endpoint whether a certificate may be issued
@@ -1269,6 +1272,7 @@ fn resolve_dns_client_from_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::on_demand::OnDemandBlock;
 
     fn token() -> Arc<CancellationToken> {
         Arc::new(CancellationToken::new())
@@ -1297,10 +1301,6 @@ mod tests {
         assert!(!Arc::ptr_eq(
             &first.on_demand_configs,
             &second.on_demand_configs
-        ));
-        assert!(!Arc::ptr_eq(
-            &first.sni_resolver_lock,
-            &second.sni_resolver_lock
         ));
         assert!(!Arc::ptr_eq(
             &first.challenge_cache_dirs,
@@ -1407,62 +1407,134 @@ mod tests {
         if request.contains("domain=slow.example.com") {
             return std::future::pending().await;
         }
-        let status = if request.contains("domain=refused.example.com") {
-            "403 Forbidden"
-        } else {
-            "200 OK"
-        };
+        let status =
+            if request.contains("domain=refused.example.com") || request.starts_with("GET /deny") {
+                "403 Forbidden"
+            } else {
+                "200 OK"
+            };
         let response = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
         let _client_gone = stream.try_write(response.as_bytes());
     }
 
-    // Requirement: an approval endpoint that hangs for one hostname does not
-    // hold up others, and only allowed hostnames that match get a configuration.
-    #[tokio::test]
-    async fn a_hanging_ask_endpoint_does_not_block_other_hostnames() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+    /// Starts an approval endpoint and returns its address.
+    async fn start_ask_endpoint() -> std::io::Result<std::net::SocketAddr> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 tokio::spawn(answer_ask_request(stream));
             }
         });
+        Ok(address)
+    }
 
+    fn on_demand_block(pattern: &str, port: u16) -> OnDemandBlock {
+        OnDemandBlock {
+            pattern: pattern.to_string(),
+            ip: None,
+            port,
+        }
+    }
+
+    fn on_demand_config(
+        block: OnDemandBlock,
+        ask_url: String,
+    ) -> crate::config::AcmeOnDemandConfigData {
         let template = crate::cache::tests::test_config(&[], crate::config::CertKeySpec::Default);
-        let on_demand_config = crate::config::AcmeOnDemandConfigData {
+        crate::config::AcmeOnDemandConfigData {
             rustls_client_config: template.rustls_client_config,
             challenge_type: template.challenge_type,
             contact: template.contact,
             provider_list: template.provider_list,
             cache_path: None,
             dns_client: None,
-            sni_hostname: Some("*.example.com".to_string()),
+            block,
+            sni_resolver_lock: Arc::default(),
             profile: None,
             directory: template.directory,
             eab_key: None,
-            port: 443,
             on_demand_ask: Some(crate::config::AskEndpoint {
-                url: format!("http://{address}/ask"),
+                url: ask_url,
                 auth: None,
                 no_verification: false,
             }),
             error_message: template.error_message,
             cert_key: template.cert_key,
-        };
-        let configs = Arc::new(RwLock::new(Vec::new()));
-        let context = OnDemandContext {
-            on_demand_configs: vec![on_demand_config],
+        }
+    }
+
+    fn on_demand_context(
+        on_demand_configs: Vec<crate::config::AcmeOnDemandConfigData>,
+    ) -> OnDemandContext {
+        OnDemandContext {
+            on_demand_configs,
             shared: crate::config::AcmeSharedHandles {
                 memory_account_cache: Arc::new(RwLock::new(HashMap::new())),
-                sni_resolver_lock: Arc::new(RwLock::new(HashMap::default())),
                 tls_alpn_01_resolvers: Arc::new(RwLock::new(Vec::new())),
                 http_01_resolvers: Arc::new(RwLock::new(Vec::new())),
             },
-            configs: configs.clone(),
+            configs: Arc::new(RwLock::new(Vec::new())),
             cache_writes: tokio::sync::Mutex::new(()),
             drain: CancellationToken::new(),
             event_sink: Arc::new(CompositeEventSink::new(vec![])),
+        }
+    }
+
+    // Requirement: a hostname uses the approval endpoint of the host block that
+    // its handshake reached, also when a wildcard block matches it, and the
+    // certificate serves only that block.
+    #[tokio::test]
+    async fn overlapping_hosts_use_their_own_ask_endpoint() {
+        let address = start_ask_endpoint().await.unwrap();
+        let wildcard = on_demand_block("*.example.com", 443);
+        let strict = on_demand_block("a.example.com", 443);
+        let other_port = on_demand_block("*.example.com", 8443);
+        let bound = OnDemandBlock {
+            ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+            ..wildcard.clone()
         };
+        let removed = on_demand_block("*.example.com", 9443);
+        let context = on_demand_context(vec![
+            on_demand_config(wildcard.clone(), format!("http://{address}/allow")),
+            on_demand_config(strict.clone(), format!("http://{address}/deny")),
+            on_demand_config(other_port.clone(), format!("http://{address}/deny")),
+            on_demand_config(bound.clone(), format!("http://{address}/deny")),
+        ]);
+        let requests = RequestLog::new([]);
+        let request = |block: &OnDemandBlock| {
+            let requested = OnDemandRequest {
+                sni_hostname: "a.example.com".to_string(),
+                block: block.clone(),
+            };
+            handle_on_demand_request(requested, &requests, &context)
+        };
+
+        for block in [&strict, &other_port, &bound, &removed] {
+            request(block).await;
+            assert!(context.configs.read().await.is_empty(), "{block:?}");
+        }
+        request(&wildcard).await;
+        assert_eq!(context.configs.read().await.len(), 1);
+
+        let mut names_per_block = Vec::new();
+        for config in &context.on_demand_configs {
+            names_per_block.push(config.sni_resolver_lock.read().await.len());
+        }
+        assert_eq!(names_per_block, [1, 0, 0, 0]);
+    }
+
+    // Requirement: an approval endpoint that hangs for one hostname does not
+    // hold up others, and only allowed hostnames that match get a configuration.
+    #[tokio::test]
+    async fn a_hanging_ask_endpoint_does_not_block_other_hostnames() {
+        let address = start_ask_endpoint().await.unwrap();
+        let block = on_demand_block("*.example.com", 443);
+        let context = on_demand_context(vec![on_demand_config(
+            block.clone(),
+            format!("http://{address}/ask"),
+        )]);
+        let configs = context.configs.clone();
         let (tx, rx) = async_channel::bounded(8);
         for sni_hostname in [
             "slow.example.com",
@@ -1472,7 +1544,7 @@ mod tests {
         ] {
             tx.try_send(OnDemandRequest {
                 sni_hostname: sni_hostname.to_string(),
-                port: 443,
+                block: block.clone(),
             })
             .unwrap();
         }
