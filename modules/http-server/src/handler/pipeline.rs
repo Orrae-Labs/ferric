@@ -12,7 +12,8 @@ use ferron_observability::{
 use super::observability::PerStageSpanHooks;
 
 use super::file_pipeline::{
-    FilePipelineExecutionError, execute_http_file_pipeline, strip_matched_path_prefix,
+    FilePipelineExecutionError, ResolutionError, execute_http_file_pipeline,
+    strip_matched_path_prefix,
 };
 use super::request_utils::emit_error_with_trace;
 
@@ -65,27 +66,16 @@ fn apply_file_pipeline_error(
     run: &PipelineRun<'_>,
     log_trace_context: Option<ferron_observability::EventTraceContext>,
 ) {
-    let log_prefix = run.log_prefix;
     let status = match error {
-        FilePipelineExecutionError::Forbidden { .. } => 403,
-        FilePipelineExecutionError::BadRequest { .. } => 400,
+        FilePipelineExecutionError::Resolution(ResolutionError::Forbidden { .. }) => 403,
+        FilePipelineExecutionError::Resolution(ResolutionError::BadRequest { .. }) => 400,
         FilePipelineExecutionError::Timeout => 408,
-        FilePipelineExecutionError::Io(error) => {
-            emit_error_with_trace(
-                run.events,
-                format!("{log_prefix}HTTP file resolution error: {error}"),
-                log_trace_context,
-                vec![
-                    (
-                        "error.type",
-                        LogAttributeValue::String("file_resolution_error".into()),
-                    ),
-                    (
-                        "error.message",
-                        LogAttributeValue::String(error.to_string()),
-                    ),
-                ],
-            );
+        FilePipelineExecutionError::Resolution(ResolutionError::Io(error)) => {
+            log_file_resolution_error(run, &error, log_trace_context);
+            500
+        }
+        FilePipelineExecutionError::Config(error) => {
+            log_file_resolution_error(run, &error, log_trace_context);
             500
         }
         FilePipelineExecutionError::Pipeline(error) => {
@@ -94,6 +84,28 @@ fn apply_file_pipeline_error(
         }
     };
     ctx.res = Some(HttpResponse::BuiltinError(status, None));
+}
+
+fn log_file_resolution_error(
+    run: &PipelineRun<'_>,
+    error: &impl std::fmt::Display,
+    log_trace_context: Option<ferron_observability::EventTraceContext>,
+) {
+    emit_error_with_trace(
+        run.events,
+        format!("{}HTTP file resolution error: {error}", run.log_prefix),
+        log_trace_context,
+        vec![
+            (
+                "error.type",
+                LogAttributeValue::String("file_resolution_error".into()),
+            ),
+            (
+                "error.message",
+                LogAttributeValue::String(error.to_string()),
+            ),
+        ],
+    );
 }
 
 /// Runs the main pipeline, then the file pipeline if no stage produced a

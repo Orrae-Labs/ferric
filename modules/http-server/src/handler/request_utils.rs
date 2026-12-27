@@ -6,6 +6,8 @@ use ferron_observability::{
     CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, LogLevel,
     MetricAttributeValue, Parent, SpanLink, TraceAttributeValue, TraceEvent,
 };
+use http::header::{InvalidHeaderValue, ToStrError};
+use http::uri::{InvalidUri, InvalidUriParts};
 use http::{HeaderMap, HeaderValue, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use rustc_hash::FxHashMap;
@@ -68,17 +70,45 @@ pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
     }
 }
 
+/// Why the `Host` header of a request is refused.
+#[derive(Debug)]
+pub(super) enum HostHeaderError {
+    Multiple,
+    NotVisibleAscii(ToStrError),
+    InvalidNormalized(InvalidHeaderValue),
+}
+
+impl std::fmt::Display for HostHeaderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Multiple => f.write_str("Multiple Host headers found"),
+            Self::NotVisibleAscii(e) => e.fmt(f),
+            Self::InvalidNormalized(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for HostHeaderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Multiple => None,
+            Self::NotVisibleAscii(e) => e.source(),
+            Self::InvalidNormalized(e) => e.source(),
+        }
+    }
+}
+
 #[inline]
-pub(super) fn normalize_host_header(
-    request: &mut HttpRequest,
-    _events: &CompositeEventSink,
-) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn normalize_host_header(request: &mut HttpRequest) -> Result<(), HostHeaderError> {
     let mut host_header_option = request.headers().get_all(http::header::HOST).iter();
     if let Some(header_data) = host_header_option.next() {
         if host_header_option.next().is_some() {
-            Err(anyhow::anyhow!("Multiple Host headers found"))?;
+            return Err(HostHeaderError::Multiple);
         }
-        let host_header = header_data.to_str()?.trim();
+        let host_header = header_data
+            .to_str()
+            .map_err(HostHeaderError::NotVisibleAscii)?
+            .trim();
         // Fast path: avoid allocation when header is already lowercase and has no trailing dot
         // (common for wrk / static file benchmarks).
         let needs_lower = host_header.bytes().any(|b| b.is_ascii_uppercase());
@@ -96,7 +126,8 @@ pub(super) fn normalize_host_header(
             // Already lowercase but has trailing dot
             host_header[..host_header.len() - 1].to_owned()
         };
-        let host_header_value = HeaderValue::from_str(&normalized)?;
+        let host_header_value =
+            HeaderValue::from_str(&normalized).map_err(HostHeaderError::InvalidNormalized)?;
         request
             .headers_mut()
             .insert(http::header::HOST, host_header_value);
@@ -123,8 +154,26 @@ pub(super) fn get_http_nested_boolean(
         })
 }
 
+/// The form of a backslash that is refused in a request path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BackslashError {
+    Literal,
+    PercentEncoded,
+}
+
+impl std::fmt::Display for BackslashError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Literal => "backslash not allowed in URL path",
+            Self::PercentEncoded => "percent-encoded backslash not allowed in URL path",
+        })
+    }
+}
+
+impl std::error::Error for BackslashError {}
+
 #[inline]
-pub(super) fn check_backslash_in_path(raw_path: &str, reject: bool) -> Result<(), &'static str> {
+pub(super) fn check_backslash_in_path(raw_path: &str, reject: bool) -> Result<(), BackslashError> {
     if !reject {
         return Ok(());
     }
@@ -132,7 +181,7 @@ pub(super) fn check_backslash_in_path(raw_path: &str, reject: bool) -> Result<()
     let bytes = raw_path.as_bytes();
 
     if bytes.contains(&b'\\') {
-        return Err("backslash not allowed in URL path");
+        return Err(BackslashError::Literal);
     }
 
     // A hex digit is never `%`, so a window that starts with `%` is never in
@@ -141,39 +190,65 @@ pub(super) fn check_backslash_in_path(raw_path: &str, reject: bool) -> Result<()
         .windows(3)
         .any(|window| matches!(window, [b'%', b'5', b'c' | b'C']))
     {
-        return Err("percent-encoded backslash not allowed in URL path");
+        return Err(BackslashError::PercentEncoded);
     }
 
     Ok(())
 }
 
-#[inline]
-pub(super) fn sanitize_request_url<'a>(
-    request: &'a mut HttpRequest,
-    decoded_path: &str,
-) -> Result<Cow<'a, str>, Box<dyn std::error::Error>> {
-    if decoded_path == request.uri().path() {
-        Ok(Cow::Borrowed(request.uri().path()))
-    } else {
-        let orig_uri = request.uri().clone();
-        let old_path = orig_uri.path().to_owned();
-        let mut uri_parts = orig_uri.into_parts();
+/// Why a sanitized path cannot replace the request's path.
+#[derive(Debug)]
+pub(super) enum UrlSanitizeError {
+    InvalidPathAndQuery(InvalidUri),
+    InvalidUriParts(InvalidUriParts),
+}
 
-        let new_path_and_query = format!(
-            "{}{}",
-            decoded_path,
-            uri_parts
-                .path_and_query
-                .as_ref()
-                .and_then(|pq| pq.query())
-                .map_or_else(String::new, |q| format!("?{q}"))
-        );
-
-        uri_parts.path_and_query = Some(new_path_and_query.parse()?);
-        let new_uri = http::Uri::from_parts(uri_parts)?;
-        *request.uri_mut() = new_uri;
-        Ok(Cow::Owned(old_path))
+impl std::fmt::Display for UrlSanitizeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPathAndQuery(e) => e.fmt(f),
+            Self::InvalidUriParts(e) => e.fmt(f),
+        }
     }
+}
+
+impl std::error::Error for UrlSanitizeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidPathAndQuery(e) => e.source(),
+            Self::InvalidUriParts(e) => e.source(),
+        }
+    }
+}
+
+#[inline]
+pub(super) fn sanitize_request_url(
+    request: &mut HttpRequest,
+    decoded_path: &str,
+) -> Result<(), UrlSanitizeError> {
+    if decoded_path == request.uri().path() {
+        return Ok(());
+    }
+    let mut uri_parts = request.uri().clone().into_parts();
+
+    let new_path_and_query = format!(
+        "{}{}",
+        decoded_path,
+        uri_parts
+            .path_and_query
+            .as_ref()
+            .and_then(|pq| pq.query())
+            .map_or_else(String::new, |q| format!("?{q}"))
+    );
+
+    uri_parts.path_and_query = Some(
+        new_path_and_query
+            .parse()
+            .map_err(UrlSanitizeError::InvalidPathAndQuery)?,
+    );
+    *request.uri_mut() =
+        http::Uri::from_parts(uri_parts).map_err(UrlSanitizeError::InvalidUriParts)?;
+    Ok(())
 }
 
 #[inline]
@@ -458,6 +533,65 @@ mod tests {
         assert!(check_backslash_in_path("/api/v2", true).is_ok());
         assert!(check_backslash_in_path("/users/123", true).is_ok());
         assert!(check_backslash_in_path("/path?query=1", true).is_ok());
+    }
+
+    // The text reaches the error log.
+    #[test]
+    fn backslash_errors_keep_their_log_text() {
+        assert_eq!(
+            BackslashError::Literal.to_string(),
+            "backslash not allowed in URL path"
+        );
+        assert_eq!(
+            BackslashError::PercentEncoded.to_string(),
+            "percent-encoded backslash not allowed in URL path"
+        );
+    }
+
+    fn request_with_hosts(hosts: &[&[u8]]) -> HttpRequest {
+        let mut request = http::Request::new(
+            http_body_util::Empty::<Bytes>::new()
+                .map_err(|e| match e {})
+                .boxed_unsync(),
+        );
+        for host in hosts {
+            request.headers_mut().append(
+                http::header::HOST,
+                HeaderValue::from_bytes(host).expect("valid header bytes"),
+            );
+        }
+        request
+    }
+
+    // Requirement: a request with more than one Host header, or with one that
+    // is not text, is refused. The text reaches the error log.
+    #[test]
+    fn normalize_host_header_rejects_ambiguous_and_non_text_hosts() {
+        let multiple = normalize_host_header(&mut request_with_hosts(&[b"a.test", b"b.test"]))
+            .expect_err("two Host headers should be rejected");
+        std::assert_matches!(multiple, HostHeaderError::Multiple);
+        assert_eq!(multiple.to_string(), "Multiple Host headers found");
+
+        let not_text = normalize_host_header(&mut request_with_hosts(&[b"a\xff.test"]))
+            .expect_err("a non-ASCII Host header should be rejected");
+        std::assert_matches!(not_text, HostHeaderError::NotVisibleAscii(_));
+        assert_eq!(not_text.to_string(), "failed to convert header to a str");
+
+        assert!(normalize_host_header(&mut request_with_hosts(&[b"a.test"])).is_ok());
+    }
+
+    #[test]
+    fn sanitize_request_url_replaces_the_path_and_keeps_the_query() {
+        let mut request = request_with_hosts(&[]);
+        *request.uri_mut() = "/a/../b?q=1".parse().expect("valid URI");
+
+        sanitize_request_url(&mut request, "/b").expect("a valid path should be accepted");
+        assert_eq!(request.uri(), "/b?q=1");
+
+        let error = sanitize_request_url(&mut request, "/a b")
+            .expect_err("a path with a space should be rejected");
+        std::assert_matches!(error, UrlSanitizeError::InvalidPathAndQuery(_));
+        assert_eq!(request.uri(), "/b?q=1");
     }
 
     #[test]

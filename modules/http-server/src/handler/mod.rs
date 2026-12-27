@@ -703,7 +703,7 @@ async fn prepare_routing_path(
     scope: &RequestScope<'_>,
 ) -> Result<String, Box<InnerOutcome>> {
     // Normalize "Host" header
-    if let Err(e) = normalize_host_header(request, scope.events) {
+    if let Err(e) = normalize_host_header(request) {
         scope.log_error(
             format!("Host header normalization error: {e}"),
             "host_header_error",

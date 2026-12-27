@@ -55,8 +55,9 @@ impl ResolvedHttpFile {
     }
 }
 
+/// Why a request path does not resolve to a file that may be served.
 #[derive(Debug)]
-pub(super) enum FilePipelineExecutionError {
+pub(super) enum ResolutionError {
     Forbidden {
         request_path: String,
         last_candidate_path: Option<String>,
@@ -64,18 +65,36 @@ pub(super) enum FilePipelineExecutionError {
     BadRequest {
         request_path: String,
     },
-    Timeout,
     Io(io::Error),
-    Pipeline(PipelineError),
 }
 
-impl std::fmt::Display for FilePipelineExecutionError {
+impl ResolutionError {
+    /// The `ferron.file_resolve.outcome` value for the span and the access log.
+    const fn outcome(&self) -> &'static str {
+        match self {
+            Self::Forbidden { .. } => "forbidden",
+            Self::BadRequest { .. } => "bad_request",
+            Self::Io(_) => "error",
+        }
+    }
+
+    fn last_candidate_path(&self) -> Option<&str> {
+        match self {
+            Self::Forbidden {
+                last_candidate_path,
+                ..
+            } => last_candidate_path.as_deref(),
+            Self::BadRequest { .. } | Self::Io(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ResolutionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Forbidden {
                 request_path,
                 last_candidate_path,
-                ..
             } => {
                 write!(f, "forbidden: {request_path}")?;
                 if let Some(candidate) = last_candidate_path {
@@ -86,10 +105,77 @@ impl std::fmt::Display for FilePipelineExecutionError {
             Self::BadRequest { request_path } => {
                 write!(f, "bad request: {request_path}")
             }
-            Self::Timeout => write!(f, "file resolution timeout"),
             Self::Io(e) => write!(f, "file resolution I/O error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ResolutionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Forbidden { .. } | Self::BadRequest { .. } => None,
+            Self::Io(e) => e.source(),
+        }
+    }
+}
+
+/// A configured value the file pipeline cannot use.
+#[derive(Debug)]
+pub(super) enum FileConfigError {
+    RootNotString,
+    InvalidSymlinkMode(String),
+}
+
+impl std::fmt::Display for FileConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RootNotString => f.write_str("HTTP root must be a string"),
+            Self::InvalidSymlinkMode(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for FileConfigError {}
+
+#[derive(Debug)]
+pub(super) enum FilePipelineExecutionError {
+    Config(FileConfigError),
+    Resolution(ResolutionError),
+    Timeout,
+    Pipeline(PipelineError),
+}
+
+impl std::fmt::Display for FilePipelineExecutionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Config(e) => write!(f, "file resolution configuration error: {e}"),
+            Self::Resolution(e) => e.fmt(f),
+            Self::Timeout => write!(f, "file resolution timeout"),
             Self::Pipeline(e) => write!(f, "file pipeline error: {e}"),
         }
+    }
+}
+
+impl std::error::Error for FilePipelineExecutionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Config(e) => e.source(),
+            Self::Resolution(e) => e.source(),
+            Self::Timeout => None,
+            Self::Pipeline(e) => e.source(),
+        }
+    }
+}
+
+impl From<FileConfigError> for FilePipelineExecutionError {
+    fn from(error: FileConfigError) -> Self {
+        Self::Config(error)
+    }
+}
+
+impl From<ResolutionError> for FilePipelineExecutionError {
+    fn from(error: ResolutionError) -> Self {
+        Self::Resolution(error)
     }
 }
 
@@ -117,11 +203,10 @@ pub(super) async fn execute_http_file_pipeline(
             return Ok(());
         };
         let request_path_encoded = request.uri().path();
-        let cow = urlencoding::decode(request_path_encoded).map_err(|_| {
-            FilePipelineExecutionError::BadRequest {
+        let cow =
+            urlencoding::decode(request_path_encoded).map_err(|_| ResolutionError::BadRequest {
                 request_path: request_path_encoded.to_string(),
-            }
-        })?;
+            })?;
         cow.into_owned()
     };
     let Some(root_path) = resolve_webroot(ctx)? else {
@@ -218,7 +303,7 @@ pub(super) async fn execute_http_file_pipeline(
             // Inject access log fields for the resolution error
             inject_resolution_error_fields(ctx, &error, &request_path, &root_path);
 
-            Err(error)
+            Err(error.into())
         }
     }
 }
@@ -226,26 +311,16 @@ pub(super) async fn execute_http_file_pipeline(
 /// End attributes of the `ferron.pipeline.file_resolve` span for a failed
 /// resolution.
 fn resolution_error_span_attributes(
-    error: &FilePipelineExecutionError,
+    error: &ResolutionError,
 ) -> Vec<(&'static str, TraceAttributeValue)> {
-    let (outcome, last_candidate) = match error {
-        FilePipelineExecutionError::Forbidden {
-            last_candidate_path,
-            ..
-        } => ("forbidden", last_candidate_path.clone()),
-        FilePipelineExecutionError::BadRequest { .. } => ("bad_request", None),
-        FilePipelineExecutionError::Io(_)
-        | FilePipelineExecutionError::Timeout
-        | FilePipelineExecutionError::Pipeline(_) => ("error", None),
-    };
     let mut attrs = vec![(
         "ferron.file_resolve.outcome",
-        TraceAttributeValue::StaticStr(outcome),
+        TraceAttributeValue::StaticStr(error.outcome()),
     )];
-    if let Some(candidate) = last_candidate {
+    if let Some(candidate) = error.last_candidate_path() {
         attrs.push((
             "ferron.file_resolve.last_candidate_path",
-            TraceAttributeValue::String(candidate),
+            TraceAttributeValue::String(candidate.to_string()),
         ));
     }
     attrs
@@ -377,63 +452,28 @@ fn redirect_to_trailing_slash(ctx: &mut HttpContext, request_path: &str) -> bool
 
 fn inject_resolution_error_fields(
     ctx: &mut HttpContext,
-    error: &FilePipelineExecutionError,
+    error: &ResolutionError,
     request_path: &str,
     root_path: &Path,
 ) {
-    match error {
-        FilePipelineExecutionError::Forbidden {
-            request_path: _,
-            last_candidate_path,
-        } => {
-            custom_access_log_fields(ctx).insert(
-                "ferron.file_resolve.request_path".into(),
-                CustomAccessLogField::String(request_path.to_string()),
-            );
-            custom_access_log_fields(ctx).insert(
-                "ferron.file_resolve.root_path".into(),
-                CustomAccessLogField::String(root_path.to_string_lossy().into_owned()),
-            );
-            custom_access_log_fields(ctx).insert(
-                "ferron.file_resolve.outcome".into(),
-                CustomAccessLogField::String("forbidden".into()),
-            );
-            if let Some(candidate) = last_candidate_path {
-                custom_access_log_fields(ctx).insert(
-                    "ferron.file_resolve.last_candidate_path".into(),
-                    CustomAccessLogField::String(candidate.clone()),
-                );
-            }
-        }
-        FilePipelineExecutionError::BadRequest { .. } => {
-            custom_access_log_fields(ctx).insert(
-                "ferron.file_resolve.request_path".into(),
-                CustomAccessLogField::String(request_path.to_string()),
-            );
-            custom_access_log_fields(ctx).insert(
-                "ferron.file_resolve.root_path".into(),
-                CustomAccessLogField::String(root_path.to_string_lossy().into_owned()),
-            );
-            custom_access_log_fields(ctx).insert(
-                "ferron.file_resolve.outcome".into(),
-                CustomAccessLogField::String("bad_request".into()),
-            );
-        }
-        FilePipelineExecutionError::Io(_) => {
-            custom_access_log_fields(ctx).insert(
-                "ferron.file_resolve.request_path".into(),
-                CustomAccessLogField::String(request_path.to_string()),
-            );
-            custom_access_log_fields(ctx).insert(
-                "ferron.file_resolve.root_path".into(),
-                CustomAccessLogField::String(root_path.to_string_lossy().into_owned()),
-            );
-            custom_access_log_fields(ctx).insert(
-                "ferron.file_resolve.outcome".into(),
-                CustomAccessLogField::String("error".into()),
-            );
-        }
-        FilePipelineExecutionError::Timeout | FilePipelineExecutionError::Pipeline(_) => {}
+    let fields = custom_access_log_fields(ctx);
+    fields.insert(
+        "ferron.file_resolve.request_path".into(),
+        CustomAccessLogField::String(request_path.to_string()),
+    );
+    fields.insert(
+        "ferron.file_resolve.root_path".into(),
+        CustomAccessLogField::String(root_path.to_string_lossy().into_owned()),
+    );
+    fields.insert(
+        "ferron.file_resolve.outcome".into(),
+        CustomAccessLogField::String(error.outcome().into()),
+    );
+    if let Some(candidate) = error.last_candidate_path() {
+        fields.insert(
+            "ferron.file_resolve.last_candidate_path".into(),
+            CustomAccessLogField::String(candidate.to_string()),
+        );
     }
 }
 
@@ -523,7 +563,7 @@ async fn apply_resolved_file_to_context(
 }
 
 #[inline]
-fn resolve_webroot(ctx: &HttpContext) -> Result<Option<PathBuf>, FilePipelineExecutionError> {
+fn resolve_webroot(ctx: &HttpContext) -> Result<Option<PathBuf>, FileConfigError> {
     let root_entries = ctx.configuration.get_entries("root", false);
     let Some(root_entry) = root_entries.first() else {
         return Ok(None);
@@ -532,10 +572,7 @@ fn resolve_webroot(ctx: &HttpContext) -> Result<Option<PathBuf>, FilePipelineExe
         .get_value()
         .and_then(|value| value.as_string_with_interpolations(ctx))
     else {
-        return Err(FilePipelineExecutionError::Io(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "HTTP root must be a string",
-        )));
+        return Err(FileConfigError::RootNotString);
     };
 
     Ok(Some(PathBuf::from(root_path)))
@@ -564,7 +601,7 @@ fn resolve_index_files(ctx: &HttpContext) -> Vec<String> {
 }
 
 #[inline]
-fn resolve_disable_symlinks(ctx: &HttpContext) -> Result<SymlinkMode, FilePipelineExecutionError> {
+fn resolve_disable_symlinks(ctx: &HttpContext) -> Result<SymlinkMode, FileConfigError> {
     let value = ctx.configuration.get_entry("disable_symlinks", false);
 
     value
@@ -574,9 +611,7 @@ fn resolve_disable_symlinks(ctx: &HttpContext) -> Result<SymlinkMode, FilePipeli
                 .unwrap_or(&ServerConfigurationValue::Boolean(true, None))
         })
         .map_or(Ok(SymlinkMode::On), |s| {
-            SymlinkMode::from_config_value(s).map_err(|e| {
-                FilePipelineExecutionError::Io(io::Error::new(io::ErrorKind::InvalidInput, e))
-            })
+            SymlinkMode::from_config_value(s).map_err(FileConfigError::InvalidSymlinkMode)
         })
 }
 
@@ -587,21 +622,21 @@ fn candidate_error(
     error: io::Error,
     request_path: &str,
     candidate_path: &Path,
-) -> Result<Option<ResolvedHttpFile>, FilePipelineExecutionError> {
+) -> Result<Option<ResolvedHttpFile>, ResolutionError> {
     let kind = error.kind();
     if kind == io::ErrorKind::NotFound {
         Ok(None)
     } else if kind == io::ErrorKind::PermissionDenied {
-        Err(FilePipelineExecutionError::Forbidden {
+        Err(ResolutionError::Forbidden {
             request_path: request_path.to_string(),
             last_candidate_path: Some(candidate_path.to_string_lossy().into_owned()),
         })
     } else if kind == io::ErrorKind::InvalidFilename {
-        Err(FilePipelineExecutionError::BadRequest {
+        Err(ResolutionError::BadRequest {
             request_path: request_path.to_string(),
         })
     } else {
-        Err(FilePipelineExecutionError::Io(error))
+        Err(ResolutionError::Io(error))
     }
 }
 
@@ -611,9 +646,9 @@ fn candidate_error(
 ///
 /// # Errors
 ///
-/// Returns [`FilePipelineExecutionError::Forbidden`] for a path that escapes
-/// the root or is not readable, [`FilePipelineExecutionError::BadRequest`]
-/// for an invalid file name, and [`FilePipelineExecutionError::Io`] for other
+/// Returns [`ResolutionError::Forbidden`] for a path that escapes
+/// the root or is not readable, [`ResolutionError::BadRequest`]
+/// for an invalid file name, and [`ResolutionError::Io`] for other
 /// I/O errors.
 #[expect(
     clippy::future_not_send,
@@ -624,7 +659,7 @@ async fn resolve_http_file_target(
     request_path: &str,
     index_files: Option<&[String]>,
     disable_symlinks: SymlinkMode,
-) -> Result<Option<ResolvedHttpFile>, FilePipelineExecutionError> {
+) -> Result<Option<ResolvedHttpFile>, ResolutionError> {
     if !request_path.starts_with('/') {
         return Ok(None);
     }
@@ -641,7 +676,7 @@ async fn resolve_http_file_target(
             .unwrap_or((&request_segments, &[]));
         let candidate_path =
             build_candidate_path(root_path, candidate_segments).ok_or_else(|| {
-                FilePipelineExecutionError::Forbidden {
+                ResolutionError::Forbidden {
                     request_path: request_path.to_string(),
                     last_candidate_path: None,
                 }
@@ -715,7 +750,7 @@ async fn try_resolve_index_files(
     root: &Path,
     disable_symlinks: SymlinkMode,
     request_path: &str,
-) -> Result<Option<ResolvedHttpFile>, FilePipelineExecutionError> {
+) -> Result<Option<ResolvedHttpFile>, ResolutionError> {
     for index in index_files {
         let index_path = directory.join(index);
 
@@ -725,18 +760,18 @@ async fn try_resolve_index_files(
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) if error.kind() == io::ErrorKind::NotADirectory => continue,
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                    return Err(FilePipelineExecutionError::Forbidden {
+                    return Err(ResolutionError::Forbidden {
                         request_path: request_path.to_string(),
                         last_candidate_path: Some(index_path.to_string_lossy().into_owned()),
                     });
                 }
                 Err(error) if error.kind() == io::ErrorKind::InvalidFilename => {
-                    return Err(FilePipelineExecutionError::BadRequest {
+                    return Err(ResolutionError::BadRequest {
                         request_path: request_path.to_string(),
                     });
                 }
                 Err(error) => {
-                    return Err(FilePipelineExecutionError::Io(error));
+                    return Err(ResolutionError::Io(error));
                 }
             };
         let metadata = match reused_file.metadata() {
@@ -750,13 +785,13 @@ async fn try_resolve_index_files(
                 continue;
             }
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                return Err(FilePipelineExecutionError::Forbidden {
+                return Err(ResolutionError::Forbidden {
                     request_path: request_path.to_string(),
                     last_candidate_path: Some(index_path.to_string_lossy().into_owned()),
                 });
             }
             Err(error) => {
-                return Err(FilePipelineExecutionError::Io(error));
+                return Err(ResolutionError::Io(error));
             }
         };
         if metadata.is_file() {
@@ -774,7 +809,7 @@ async fn try_resolve_index_files(
     Ok(None)
 }
 
-fn request_path_segments(request_path: &str) -> Result<Vec<String>, FilePipelineExecutionError> {
+fn request_path_segments(request_path: &str) -> Result<Vec<String>, ResolutionError> {
     let mut segments = Vec::new();
 
     for component in Path::new(request_path).components() {
@@ -785,7 +820,7 @@ fn request_path_segments(request_path: &str) -> Result<Vec<String>, FilePipeline
                 // Reject segments containing ':' to prevent Windows Alternate Data Stream
                 // (ADS) access (e.g., /file.txt::$DATA) and scheme injection.
                 if segment_str.contains(':') {
-                    return Err(FilePipelineExecutionError::Forbidden {
+                    return Err(ResolutionError::Forbidden {
                         request_path: request_path.to_string(),
                         last_candidate_path: None,
                     });
@@ -793,7 +828,7 @@ fn request_path_segments(request_path: &str) -> Result<Vec<String>, FilePipeline
                 segments.push(segment_str);
             }
             Component::CurDir | Component::ParentDir | Component::Prefix(_) => {
-                return Err(FilePipelineExecutionError::Forbidden {
+                return Err(ResolutionError::Forbidden {
                     request_path: request_path.to_string(),
                     last_candidate_path: None,
                 });
@@ -951,10 +986,7 @@ mod tests {
             .await
             .expect_err("traversal should be rejected");
 
-        assert!(matches!(
-            error,
-            FilePipelineExecutionError::Forbidden { .. }
-        ));
+        assert!(matches!(error, ResolutionError::Forbidden { .. }));
     }
 
     #[cfg(unix)]
@@ -974,10 +1006,7 @@ mod tests {
             .await
             .expect_err("symlink escape should be rejected");
 
-        assert!(matches!(
-            error,
-            FilePipelineExecutionError::Forbidden { .. }
-        ));
+        assert!(matches!(error, ResolutionError::Forbidden { .. }));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -991,10 +1020,41 @@ mod tests {
                 .await
                 .expect_err("ADS access should be rejected");
 
-        assert!(matches!(
-            error,
-            FilePipelineExecutionError::Forbidden { .. }
-        ));
+        assert!(matches!(error, ResolutionError::Forbidden { .. }));
+    }
+
+    // Requirement: the span and the access log report the same outcome, and
+    // only a forbidden path names the candidate that was refused.
+    #[test]
+    fn resolution_errors_report_outcome_and_candidate() {
+        let forbidden = ResolutionError::Forbidden {
+            request_path: "/a".to_string(),
+            last_candidate_path: Some("/srv/a".to_string()),
+        };
+        let bad_request = ResolutionError::BadRequest {
+            request_path: "/a".to_string(),
+        };
+        let io_error = ResolutionError::Io(io::Error::other("disk"));
+
+        assert_eq!(forbidden.outcome(), "forbidden");
+        assert_eq!(forbidden.last_candidate_path(), Some("/srv/a"));
+        assert_eq!(bad_request.outcome(), "bad_request");
+        assert_eq!(bad_request.last_candidate_path(), None);
+        assert_eq!(io_error.outcome(), "error");
+        assert_eq!(io_error.last_candidate_path(), None);
+    }
+
+    // The text reaches the error log.
+    #[test]
+    fn configuration_errors_keep_their_log_text() {
+        assert_eq!(
+            FileConfigError::RootNotString.to_string(),
+            "HTTP root must be a string"
+        );
+        assert_eq!(
+            FileConfigError::InvalidSymlinkMode("bad mode".to_string()).to_string(),
+            "bad mode"
+        );
     }
 
     #[test]
