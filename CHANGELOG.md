@@ -147,6 +147,7 @@
 - **A reload replaces upstream connections**: after a reload, idle connections that were opened with the old client certificate or trusted authorities stayed open until the backend or the idle timeout closed them. A reload now retires every pooled upstream connection. Requests in progress finish on theirs.
 - **Clients cannot forge a header that `request_header` sets**: with `request_header X-User "{{mtls.cn}}"`, a client could also send `X_User`, and a CGI, WSGI or similar backend could read that one as the verified user. Ferron now drops client headers that differ only in hyphens and underscores from a header that it replaces or removes, and from `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Real-IP`.
 - **One broken system certificate does not disable the others**: if any system CA certificate could not be loaded, Ferron silently ignored all of them for HTTPS upstreams, and backends with a certificate from a private system CA got `502 Bad Gateway`. It now skips only the broken ones and logs a warning. The system certificates are read once per configuration load, also for upstreams with a client certificate.
+- **Active health checks use the Unix socket**: for an upstream with `unix`, probes connected to the TCP address in the URL. A healthy backend was marked unhealthy and answered `503`, or a service on that address was checked instead. Probes now connect to the socket.
 
 #### Forward proxy
 

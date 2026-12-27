@@ -629,7 +629,7 @@ example.com {
 
 Active health checks probe backend health on a schedule, independent of incoming traffic. They detect backend failures before client requests reach the failed backend.
 
-Ferron probes each resolved address separately and tracks health per address, so one unreachable address does not remove the other addresses behind the same hostname. A probe connects to the address it reports on, but keeps the hostname in the `Host` header and the TLS server name. An upstream that routes by `Host` or requires a matching certificate still answers correctly.
+For an upstream with `unix`, probes connect to the socket. Otherwise, Ferron probes each resolved address separately and tracks health per address, so one unreachable address does not remove the other addresses behind the same hostname. A probe connects to the address it reports on, but keeps the hostname in the `Host` header and the TLS server name. An upstream that routes by `Host` or requires a matching certificate still answers correctly.
 
 Configure active health checks per upstream with an `active_check` block.
 
@@ -675,6 +675,8 @@ example.com {
 ```
 
 > [!tip]
+> The `no_verification` setting of the `proxy` block does not apply to probes. If the certificate of a backend cannot be checked, set it in `active_check` too, or better, set `ca`, which applies to both.
+>
 > Make sure the probe endpoint is reachable on all backends and keep probes lightweight. Use HEAD requests when you do not need the response body. If Ferron marks upstreams unhealthy incorrectly, check the logs and verify `expect_status`.
 
 ## Retry budgets

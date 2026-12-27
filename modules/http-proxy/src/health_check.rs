@@ -83,10 +83,39 @@ impl tower_service::Service<hyper_util::client::legacy::connect::dns::Name> for 
     }
 }
 
-/// Concrete HTTPS connector type used for health check probes.
-type HttpsConnector = hyper_rustls::HttpsConnector<
-    hyper_util::client::legacy::connect::HttpConnector<PinnedResolver>,
->;
+/// Connects every probe to one Unix socket, whatever the URL says.
+#[cfg(unix)]
+#[derive(Clone, Debug)]
+struct UnixConnector {
+    path: Arc<str>,
+}
+
+#[cfg(unix)]
+impl tower_service::Service<http::Uri> for UnixConnector {
+    type Response = hyper_util::rt::TokioIo<tokio::net::UnixStream>;
+    type Error = std::io::Error;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    #[inline]
+    fn poll_ready(
+        &mut self,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    #[inline]
+    fn call(&mut self, _uri: http::Uri) -> Self::Future {
+        let path = Arc::clone(&self.path);
+        Box::pin(async move {
+            tokio::net::UnixStream::connect(&*path)
+                .await
+                .map(hyper_util::rt::TokioIo::new)
+        })
+    }
+}
 
 /// Health check probe result.
 #[derive(Clone, Debug)]
@@ -128,6 +157,7 @@ async fn probe_upstream(
             no_verification,
             mtls,
             pinned: upstream.connect_to,
+            unix_socket: upstream.proxy_unix.as_deref(),
             ca_bundle,
         },
     )
@@ -154,13 +184,15 @@ async fn probe_upstream(
 }
 
 /// Settings for the HTTP client one probe uses.
-struct ProbeClientOptions {
+struct ProbeClientOptions<'a> {
     /// Disable TLS certificate verification.
     no_verification: bool,
     /// Client certificate for mutual TLS.
     mtls: Option<Arc<MtlsCredentials>>,
     /// Address the connection is pinned to, if any.
     pinned: Option<std::net::SocketAddr>,
+    /// Unix socket to connect to instead of an address.
+    unix_socket: Option<&'a str>,
     /// Custom CA bundle replacing the default roots.
     ca_bundle: Option<Arc<CaBundle>>,
 }
@@ -175,7 +207,7 @@ async fn execute_probe_request(
     method: &str,
     timeout: Duration,
     body_match: Option<&str>,
-    client: ProbeClientOptions,
+    client: ProbeClientOptions<'_>,
 ) -> Result<(u16, Option<Vec<u8>>), String> {
     use bytes::Bytes;
     use http_body_util::Full;
@@ -195,8 +227,6 @@ async fn execute_probe_request(
         }
     };
 
-    // Use cached client (the underlying connector supports both HTTP and HTTPS)
-    let client = health_check_client(client);
     let req = Request::builder()
         .method(method.to_uppercase().as_str())
         .uri(url_parsed)
@@ -204,11 +234,9 @@ async fn execute_probe_request(
         .header("Connection", "close")
         .body(Full::new(Bytes::new()))
         .map_err(|e| format!("Failed to build request: {e}"))?;
-    let resp = tokio::time::timeout(timeout, client.request(req)).await;
-
-    let resp = match resp {
+    let resp = match tokio::time::timeout(timeout, send_probe(client, req)).await {
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => return Err(format!("Request error: {}", with_causes(&e))),
+        Ok(Err(e)) => return Err(format!("Request error: {}", with_causes(&*e))),
         Err(_) => return Err("Request timeout".to_string()),
     };
 
@@ -236,10 +264,13 @@ async fn execute_probe_request(
     Ok((status_code, body))
 }
 
-#[inline]
-fn health_check_client(
-    options: ProbeClientOptions,
-) -> hyper_util::client::legacy::Client<HttpsConnector, http_body_util::Full<bytes::Bytes>> {
+type ProbeRequest = hyper::Request<http_body_util::Full<bytes::Bytes>>;
+
+/// Sends a probe over a new connection to the address or socket of the backend.
+async fn send_probe(
+    options: ProbeClientOptions<'_>,
+    request: ProbeRequest,
+) -> Result<hyper::Response<hyper::body::Incoming>, Box<dyn std::error::Error + Send + Sync>> {
     use hyper_util::client::legacy::Client;
     use hyper_util::rt::TokioExecutor;
 
@@ -247,6 +278,7 @@ fn health_check_client(
         no_verification,
         mtls,
         pinned,
+        unix_socket,
         ca_bundle,
     } = options;
     let mut tls_config =
@@ -255,19 +287,32 @@ fn health_check_client(
             .to_owned();
     // The connector builder sets ALPN itself and panics on a config that has it.
     tls_config.alpn_protocols.clear();
+    let connector = HttpsConnectorBuilder::new()
+        .with_tls_config(tls_config)
+        .https_or_http()
+        .enable_http1()
+        .enable_http2();
+    let client = Client::builder(TokioExecutor::new());
+
+    if let Some(path) = unix_socket {
+        #[cfg(unix)]
+        return Ok(client
+            .build(connector.wrap_connector(UnixConnector { path: path.into() }))
+            .request(request)
+            .await?);
+        #[cfg(not(unix))]
+        return Err(format!("Unix sockets are not supported on this platform: {path}").into());
+    }
 
     let mut http = hyper_util::client::legacy::connect::HttpConnector::new_with_resolver(
         PinnedResolver::pinned(pinned),
     );
     // Without this, the connector refuses `https` URLs.
     http.enforce_http(false);
-    let connector = HttpsConnectorBuilder::new()
-        .with_tls_config(tls_config)
-        .https_or_http()
-        .enable_http1()
-        .enable_http2()
-        .wrap_connector(http);
-    Client::builder(TokioExecutor::new()).build(connector)
+    Ok(client
+        .build(connector.wrap_connector(http))
+        .request(request)
+        .await?)
 }
 
 /// Whether one probe result meets the status, response time and body expectations.

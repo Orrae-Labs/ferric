@@ -13,6 +13,8 @@
 mod support;
 
 use std::fmt::Write as _;
+use std::io::{BufRead as _, BufReader, Write};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 
 use rcgen::{
@@ -414,6 +416,51 @@ fn active_health_checks_present_the_client_certificate() {
         });
         assert_eq!(get(port, "app.example", &[]).status, 503);
     }
+}
+
+/// Answers every request on `socket` with a 200 and the requested path.
+fn serve_unix(socket: &Path) {
+    let listener = UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = BufReader::new(stream.unwrap());
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert!(stream.read_until(b'\n', &mut head).unwrap() > 0);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let path = head.split(' ').nth(1).unwrap();
+            // The proxy may close a connection that it no longer needs.
+            let _closed = write!(
+                stream.get_mut(),
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{path}",
+                path.len()
+            );
+        }
+    });
+}
+
+#[test]
+fn active_health_checks_use_the_unix_socket() {
+    let lab = Lab::new();
+    let socket = lab.path().join("backend.sock");
+    serve_unix(&socket);
+    // Nothing listens on the TCP address in the URL.
+    let (port, edge) = lab.edge(&format!(
+        "upstream \"http://localhost:{}\" {{\nunix \"{}\"\nactive_check {{\nuri \"/probe\"\n\
+         interval \"0.2s\"\nconsecutive_fails 1\nbody_match \"/probe\"\n}}\n}}",
+        free_port(),
+        socket.display()
+    ));
+    for _ in 0..10 {
+        assert_ok(&get(port, "app.example", &[]), "\r\n\r\n/");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // Without the socket, the probes fail.
+    std::fs::remove_file(&socket).unwrap();
+    wait_until("the backend is unhealthy", || {
+        edge.log().contains("marked unhealthy")
+    });
 }
 
 #[test]
