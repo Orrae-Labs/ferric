@@ -140,7 +140,7 @@ The cache reads the request after `copy` has set the headers, so each value of `
 
 The auth backend can trust the forwarding headers, because Ferron removes the client's own values of these headers, and of names such as `X_Forwarded_Uri` that a backend can read as one of them, from the auth request:
 
-- `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Uri` and `X-Forwarded-Method`. Ferron sets them from the request it received. `X-Forwarded-Uri` is the path and query string before a `location` strips its prefix and before rewrites. `X-Forwarded-Host` is the value of the `Host` header, or the HTTP/2 and HTTP/3 authority.
+- `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Uri` and `X-Forwarded-Method`. Ferron sets them from the request it received, also when a trusted proxy sends them. `X-Forwarded-Uri` is the path and query string before a `location` strips its prefix and before rewrites. `X-Forwarded-Host` is the value of the `Host` header, or the HTTP/2 and HTTP/3 authority.
 - `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`, unless the client IP is itself a `trusted_proxy` of `client_ip_from_header`. Ferron sets the first three when it knows the client address.
 - `X-Original-URL`, `X-Original-URI`, `X-Original-Method` and `X-Rewrite-URL`. Ferron doesn't set these. If your auth backend needs one, set it with `request_header`, for example `request_header X-Original-URI "{{request.uri}}"`.
 

@@ -522,9 +522,11 @@ async fn misdirected_requests_reach_no_stage() {
 #[tokio::test(flavor = "current_thread")]
 async fn hosts_with_client_auth_are_not_served_without_tls() {
     let (_dir, root) = web_root(&["s.txt"]);
-    let redirecting = TestServer::new(&format!("*:80 {{\n root {root}\n}}"));
-    let not_redirecting =
-        TestServer::new(&format!("*:80 {{\n root {root}\n https_redirect false\n}}"));
+    let trust = "client_ip_from_header x-forwarded-for {\n trusted_proxy 127.0.0.1\n}";
+    let redirecting = TestServer::new(&format!("*:80 {{\n root {root}\n {trust}\n}}"));
+    let not_redirecting = TestServer::new(&format!(
+        "*:80 {{\n root {root}\n {trust}\n https_redirect false\n}}"
+    ));
     let cleartext_pipeline = Pipeline::new().add_stage(Arc::new(HttpsRedirectStage));
 
     let cases = [

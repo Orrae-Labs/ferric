@@ -669,7 +669,7 @@ fn register_http_server_http_protocol_directives(registry: &mut DirectiveRegistr
         registry,
         "trusted_proxy",
         "trusted_proxy <ip-or-cidr>...",
-        "This directive specifies trusted reverse-proxy IPs or CIDR ranges allowed to supply forwarded client IP headers. Repeatable — each occurrence adds one entry.",
+        "This directive specifies trusted reverse-proxy IPs or CIDR ranges allowed to supply forwarded client IP headers and X-Forwarded-Proto. List every proxy between the client and Ferron. Repeatable — each occurrence adds one entry.",
         false,
         None,
         DirectiveSubblock::custom("client_ip"),

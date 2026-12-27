@@ -73,6 +73,26 @@ example.com {
 }
 ```
 
+### Behind a proxy that ends TLS
+
+A proxy that ends TLS and connects to Ferron over plain HTTP sends `X-Forwarded-Proto: https`. Ferron then doesn't redirect, but only when the connecting peer is a [`trusted_proxy`](#client-ip-from-forwarded-headers) of `client_ip_from_header`:
+
+```ferron
+example.com {
+    client_ip_from_header x-forwarded-for {
+        trusted_proxy "10.0.0.0/8"
+    }
+    root /var/www/html
+}
+```
+
+The connecting peer is the address of the TCP connection, or the one in the PROXY header with `protocol_proxy`. It doesn't depend on `X-Forwarded-For`, so the proxy doesn't need to send that header. If the header has several values, all of them must be `https`.
+
+> [!warning]
+> If browsers report too many redirects, the proxy isn't in `trusted_proxy`. Ferron then ignores `X-Forwarded-Proto` and redirects to HTTPS, the proxy sends the next request over plain HTTP again, and so on. Add the address of the proxy to `trusted_proxy`. If all requests come through a proxy that already redirects to HTTPS, you can set `https_redirect false` instead.
+
+### Exceptions
+
 > [!note]
 > Ferron never redirects `localhost` hostnames, because they have no HTTPS listener.
 >
@@ -90,7 +110,7 @@ A named host does not inherit `client_ip_from_header` from the wildcard `*` host
 
 | Nested directive | Arguments                 | Description                                                                            | Default |
 | ---------------- | ------------------------- | -------------------------------------------------------------------------------------- | ------- |
-| `trusted_proxy`  | `<ip-or-cidr: string>...` | Reverse-proxy IPs or CIDR ranges that you trust to supply forwarded client IP headers. | none    |
+| `trusted_proxy`  | `<ip-or-cidr: string>...` | Reverse-proxy IPs or CIDR ranges that you trust to supply forwarded client IP headers and `X-Forwarded-Proto`. | none    |
 
 ```ferron
 {
@@ -124,6 +144,8 @@ With `forwarded` (RFC 7239), Ferron reads the `for` parameter of each element in
 
 > [!warning]
 > List only reverse proxies and load balancers that you control. With an empty `trusted_proxy` list, or when the connecting peer isn't listed, Ferron ignores the header. Clients of a `unix` listener have no IP address, so Ferron ignores the header there too.
+>
+> The list also decides who may send [`X-Forwarded-Proto`](#behind-a-proxy-that-ends-tls).
 
 ## HTTP protocol settings
 
@@ -335,7 +357,7 @@ Every metric carries `http.request.method`, `url.scheme`, `network.protocol.name
 ### Client IP resolution
 
 - `trusted_proxy 0.0.0.0/0` or `::/0`: trusting every source allows spoofing. Restrict `trusted_proxy` to the reverse proxy addresses.
-- `client_ip_from_header` without `trusted_proxy`: without trusted ranges, Ferron ignores or distrusts forwarded headers. Add `trusted_proxy` entries for the reverse proxies.
+- `client_ip_from_header` without `trusted_proxy`: without trusted ranges, Ferron ignores forwarded headers, including `X-Forwarded-Proto`. Behind a proxy that ends TLS, this causes a redirect loop. Add `trusted_proxy` entries for the reverse proxies.
 
 ### URL processing
 
@@ -352,7 +374,7 @@ Every metric carries `http.request.method`, `url.scheme`, `network.protocol.name
 
 ### TLS deployment
 
-- HTTP-only host without TLS: for a non-localhost host block without `tls`, `ferron doctor` emits a reminder that an upstream proxy or load balancer should terminate TLS. The reminder is informational. HTTP-only is legitimate behind CDNs, load balancers, and Kubernetes ingress controllers that terminate TLS.
+- HTTP-only host without TLS: for a non-localhost host block without `tls`, `ferron doctor` emits a reminder that an upstream proxy or load balancer should terminate TLS. The reminder is informational. HTTP-only is legitimate behind CDNs, load balancers, and Kubernetes ingress controllers that terminate TLS. If the host has TLS as well, see [Behind a proxy that ends TLS](#behind-a-proxy-that-ends-tls).
 
 ## Observability
 

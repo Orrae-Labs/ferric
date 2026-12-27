@@ -219,7 +219,7 @@ example.com {
 }
 ```
 
-Set `https_redirect false` only if you intentionally serve plain HTTP (for example, behind a TLS-terminating load balancer that already redirects).
+Set `https_redirect false` only if you intentionally serve plain HTTP (for example, behind a TLS-terminating load balancer that already redirects). If the load balancer sends `X-Forwarded-Proto`, you can add it to `trusted_proxy` instead. See [Behind a proxy that ends TLS](/docs/configuration/server/host#behind-a-proxy-that-ends-tls).
 
 > [!note]
 > The 308 status preserves the request method and body, so `POST` form submissions redirect correctly. This differs from the common Apache `R=301`, which can change `POST` to `GET`.

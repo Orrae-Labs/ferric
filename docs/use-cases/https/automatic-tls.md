@@ -52,6 +52,8 @@ example.com {
 }
 ```
 
+If the proxy connects to Ferron over plain HTTP, Ferron redirects its requests to HTTPS, which causes a redirect loop. To avoid it, add the proxy to `trusted_proxy`. See [Behind a proxy that ends TLS](/docs/configuration/server/host#behind-a-proxy-that-ends-tls).
+
 ## Get certificates for other servers
 
 Ferron can act as an ACME client for another server that supports TLS but not ACME. Set `save` to write the certificate and key:

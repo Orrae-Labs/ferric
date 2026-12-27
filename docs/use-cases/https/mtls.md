@@ -51,7 +51,7 @@ admin.example.com:443 {
 > For internal mTLS, use a private CA and set `client_auth_ca` to the CA bundle file. Protect the CA material and rotate client certificates regularly.
 
 > [!important]
-> TLS must end at Ferron. Behind a proxy that ends TLS and connects to Ferron over plain HTTP, a host with `client_auth` gets a redirect to HTTPS or `421 Misdirected Request`, even with `X-Forwarded-Proto: https`.
+> TLS must end at Ferron. Behind a proxy that ends TLS and connects to Ferron over plain HTTP, a host with `client_auth` gets a redirect to HTTPS or `421 Misdirected Request`, even when a trusted proxy sends `X-Forwarded-Proto: https`.
 
 ## TLS 1.3 only
 

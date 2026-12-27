@@ -443,7 +443,7 @@ The reverse proxy manages these headers automatically:
 | Header                 | Behavior                                                                                                                                                            |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `X-Forwarded-For` | Set to the client IP, which replaces the value of the request. When the client IP is itself a `trusted_proxy`, Ferron appends it to the existing chain instead. |
-| `X-Forwarded-Proto`    | Always set to the incoming request scheme (`http` or `https`).                                                                                                      |
+| `X-Forwarded-Proto`    | Always set to the incoming request scheme (`http` or `https`), without regard to an `X-Forwarded-Proto` header in the request.                                                                                                |
 | `X-Real-IP`            | Always set to the client IP.                                                                                                                                        |
 | `Forwarded` (RFC 7239) | Set to a single element (`for=...;proto=...;by=...`), or appended under the same condition as `X-Forwarded-For`. Ferron quotes IPv6 addresses per RFC 7239. |
 

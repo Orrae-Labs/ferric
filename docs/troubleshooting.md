@@ -150,6 +150,10 @@ Check `status` rules, `allow` and `block` rules, and conditional logic.
 
 If Ferron is behind a proxy or load balancer, check client IP handling. Wrong client IP handling breaks access control and rate limiting.
 
+### Does the browser report too many redirects?
+
+If a proxy in front of Ferron ends TLS and connects to Ferron over plain HTTP, add the proxy to `trusted_proxy` of `client_ip_from_header`. Otherwise Ferron ignores its `X-Forwarded-Proto: https` header and redirects every request to HTTPS. See [Behind a proxy that ends TLS](/docs/configuration/server/host#behind-a-proxy-that-ends-tls).
+
 ### Is `client_ip_from_header` configured correctly?
 
 Set `client_ip_from_header` only when the trusted proxy path supplies forwarded client IP headers. Use `trusted_proxy` to list every proxy between the client and Ferron. If a proxy is missing from the list, Ferron uses its address as the client IP. For PROXY protocol frontends, use `protocol_proxy`.

@@ -8,6 +8,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
+use ferron_http::client_ip::TrustedProxies;
+use ferron_http::field_list::elements_of_lines;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{
@@ -30,6 +32,20 @@ impl Default for HttpsRedirectStage {
     fn default() -> Self {
         Self
     }
+}
+
+/// Whether a trusted proxy says that the client used HTTPS. The header can
+/// have a value for each proxy, and then all of them have to be `https`.
+fn client_used_https(ctx: &HttpContext) -> bool {
+    let Some(req) = ctx.req.as_ref() else {
+        return false;
+    };
+    let protocols = elements_of_lines(req.headers().get_all("x-forwarded-proto"));
+    !protocols.is_empty()
+        && protocols
+            .iter()
+            .all(|protocol| protocol.eq_ignore_ascii_case(b"https"))
+        && TrustedProxies::resolve_from_context(ctx).contains_peer(ctx)
 }
 
 fn build_https_url(ctx: &HttpContext) -> Option<String> {
@@ -90,7 +106,7 @@ impl Stage<HttpContext> for HttpsRedirectStage {
         // Skip if:
         // - no https_port configured (TLS not enabled for this listener)
         // - already encrypted (came in over HTTPS)
-        // - X-Forwarded-Proto: https indicates proxy already handled TLS
+        // - a trusted proxy already handled TLS (X-Forwarded-Proto: https)
         // - listener port equals https_port (no separate HTTPS listener)
         let Some(https_port) = ctx.https_port else {
             return Ok(StageOutcome::Continue);
@@ -99,13 +115,7 @@ impl Stage<HttpContext> for HttpsRedirectStage {
             return Ok(StageOutcome::Continue);
         }
 
-        if let Some(req) = ctx.req.as_ref()
-            && req
-                .headers()
-                .get("x-forwarded-proto")
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.eq_ignore_ascii_case("https"))
-        {
+        if client_used_https(ctx) {
             return Ok(StageOutcome::Continue);
         }
 
@@ -239,31 +249,54 @@ mod tests {
         assert!(ctx.res.is_none());
     }
 
+    // Requirement: a client cannot get a page over plain HTTP by sending the
+    // header itself. The peer decides, not the client IP that the proxy reports.
     #[tokio::test]
-    async fn respects_x_forwarded_proto() {
-        let mut ctx = make_test_context(Some("example.com"), false, Some(443), None);
-        // Inject X-Forwarded-Proto header
-        if let Some(ref mut req) = ctx.req {
-            let (mut parts, body) = std::mem::replace(
-                req,
-                Request::builder()
-                    .body(Empty::<Bytes>::new().map_err(|e| match e {}).boxed_unsync())
-                    .unwrap(),
-            )
-            .into_parts();
-            parts
-                .headers
-                .insert("x-forwarded-proto", HeaderValue::from_static("https"));
-            *req = Request::from_parts(parts, body);
+    async fn only_a_trusted_proxy_can_say_that_the_client_used_https() {
+        const PROXY: Option<&str> = Some("10.0.0.1:12345");
+        const TRUST: &str = "client_ip_from_header x-forwarded-for {\n trusted_proxy 10.0.0.0/8\n}";
+        const REDIRECT: StageOutcome = StageOutcome::Stop;
+        const SERVE: StageOutcome = StageOutcome::Continue;
+
+        for (config, peer, protocols, expected) in [
+            ("", PROXY, &["https"][..], REDIRECT),
+            (TRUST, PROXY, &["https"], SERVE),
+            (TRUST, Some("[::ffff:10.0.0.1]:12345"), &["https"], SERVE),
+            (TRUST, Some("192.0.2.1:12345"), &["https"], REDIRECT),
+            // The peer of a Unix socket has no address.
+            (TRUST, None, &["https"], REDIRECT),
+            (
+                "client_ip_from_header x-forwarded-for",
+                PROXY,
+                &["https"],
+                REDIRECT,
+            ),
+            (TRUST, PROXY, &["HTTPS, https"], SERVE),
+            (TRUST, PROXY, &["https", "http"], REDIRECT),
+            (TRUST, PROXY, &["https, http"], REDIRECT),
+            (TRUST, PROXY, &["http"], REDIRECT),
+            (TRUST, PROXY, &[""], REDIRECT),
+        ] {
+            // Before and after the client IP stage.
+            for remote in [peer, Some("192.0.2.7:12345"), PROXY] {
+                let mut ctx = make_test_context(Some("example.com"), false, Some(443), None);
+                ctx.configuration.add_layer(Arc::new(
+                    (*crate::config::testing::parse(&format!("{{\n{config}\n}}")).global_config)
+                        .clone(),
+                ));
+                ctx.peer_address = peer.map(|peer| peer.parse().unwrap());
+                ctx.remote_address = remote.map(|remote| remote.parse().unwrap());
+                let headers = ctx.req.as_mut().unwrap().headers_mut();
+                for &protocol in protocols {
+                    headers.append("x-forwarded-proto", HeaderValue::from_static(protocol));
+                }
+                assert_eq!(
+                    HttpsRedirectStage.run(&mut ctx).await.unwrap(),
+                    expected,
+                    "{config:?} {peer:?} {remote:?} {protocols:?}"
+                );
+            }
         }
-        let stage = HttpsRedirectStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(
-            result,
-            StageOutcome::Continue,
-            "should continue pipeline due to X-Forwarded-Proto"
-        );
-        assert!(ctx.res.is_none());
     }
 
     #[tokio::test]

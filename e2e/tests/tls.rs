@@ -551,6 +551,12 @@ async fn test_client_auth_host_is_not_served_over_http() {
         .as_file_mut()
         .write_all(
             r#"
+{
+  client_ip_from_header x-forwarded-for {
+    trusted_proxy "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16"
+  }
+}
+
 *:80 {
   root "/var/www/ferron"
 }

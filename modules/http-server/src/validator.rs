@@ -338,19 +338,19 @@ fn validate_client_ip_from_header(
                     }
                     if !has_trusted_proxy {
                         ctx.add_best_practice_violation(
-                            "`client_ip_from_header` has no trusted proxy ranges, so forwarded client IP headers will be ignored",
+                            "`client_ip_from_header` has no trusted proxy ranges, so forwarded client IP headers and `X-Forwarded-Proto` will be ignored",
                             entry.span.clone(),
                         );
                     }
                 } else {
                     ctx.add_best_practice_violation(
-                        "`client_ip_from_header` should include `trusted_proxy` ranges for the reverse proxies allowed to supply client IP headers",
+                        "`client_ip_from_header` should include `trusted_proxy` ranges for the reverse proxies allowed to supply client IP headers and `X-Forwarded-Proto`",
                         entry.span.clone(),
                     );
                 }
             } else {
                 ctx.add_best_practice_violation(
-                    "`client_ip_from_header` should include a nested `trusted_proxy` block so untrusted clients cannot spoof forwarded client IP headers",
+                    "`client_ip_from_header` should include a nested `trusted_proxy` block because Ferron ignores forwarded client IP headers and `X-Forwarded-Proto` from other addresses",
                     entry.span.clone(),
                 );
             }
