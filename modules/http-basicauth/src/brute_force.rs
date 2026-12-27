@@ -1,7 +1,7 @@
 //! Brute-force protection engine for HTTP Basic Authentication.
 //!
-//! Tracks failed authentication attempts per username and locks out accounts
-//! that exceed the configured threshold within a sliding time window.
+//! Tracks failed authentication attempts per client IP address and locks out
+//! addresses that reach the configured threshold within a sliding time window.
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -9,20 +9,16 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use rustc_hash::FxBuildHasher;
 
-/// Configuration for brute-force protection.
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct BruteForceConfig {
-    /// Whether brute-force protection is enabled.
     pub enabled: bool,
-    /// Maximum failed attempts allowed within the window before lockout.
+    /// The failed attempt within the window that triggers the lockout.
     pub max_attempts: usize,
-    /// How long to lock the IP after exceeding max attempts (seconds).
     pub lockout_duration_secs: u64,
-    /// Sliding window for counting attempts (seconds).
     pub window_secs: u64,
 }
 
@@ -43,12 +39,12 @@ impl Default for BruteForceConfig {
     }
 }
 
-/// Tracks failed attempts for a single username.
+/// Failed attempts of one client IP address.
 #[derive(Debug)]
 struct AttemptTracker {
-    /// Timestamps of failed attempts within the current window.
+    /// Times of the failed attempts, oldest first.
     attempts: Vec<Instant>,
-    /// Time when the lockout expires (if currently locked).
+    /// Stays set after the lockout has expired, until the history is cleared.
     locked_until: Option<Instant>,
 }
 
@@ -60,7 +56,6 @@ impl AttemptTracker {
         }
     }
 
-    /// Prune attempts outside the current window.
     fn prune_attempts(&mut self, window: Duration) {
         let cutoff = Instant::now()
             .checked_sub(window)
@@ -68,19 +63,17 @@ impl AttemptTracker {
         self.attempts.retain(|&t| t >= cutoff);
     }
 
-    /// Check if the IP is currently locked out.
     fn is_locked(&self) -> bool {
         self.locked_until
             .is_some_and(|until| Instant::now() < until)
     }
 
-    /// Returns the duration to wait before retrying, if the IP is locked.
     fn retry_after(&self) -> Option<Duration> {
         self.locked_until
             .and_then(|until| until.checked_duration_since(Instant::now()))
     }
 
-    /// Record a failed attempt. Returns `true` if the IP is now locked.
+    /// Returns `true` if this failure starts a lockout.
     fn record_failure(&mut self, max_attempts: usize, lockout_duration: Duration) -> bool {
         self.attempts.push(Instant::now());
 
@@ -92,42 +85,29 @@ impl AttemptTracker {
         }
     }
 
-    /// Clear the attempt history (called on successful authentication).
     fn clear(&mut self) {
         self.attempts.clear();
         self.locked_until = None;
     }
 
-    /// Returns `true` if the tracker has at least one attempt within the
-    /// given time window. Used to decide whether the entry is still needed
-    /// during eviction.
     fn has_recent_attempt(&self, window: Duration) -> bool {
         let cutoff = Instant::now()
             .checked_sub(window)
             .unwrap_or_else(Instant::now);
-        // Optimization: instead of iterating, check the last attempt directly.
-        // since the last attempt is the most recent anyway
         self.attempts.last().is_some_and(|&t| t >= cutoff)
     }
 }
 
-/// Shared brute-force protection engine.
-///
-/// Manages per-username attempt tracking with automatic lockout and TTL-based
-/// eviction to prevent unbounded memory growth.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct BruteForceEngine {
-    /// Per-username attempt trackers.
     trackers: DashMap<IpAddr, AttemptTracker, FxBuildHasher>,
-    /// Configuration for this engine.
     config: BruteForceConfig,
 }
 
 impl BruteForceEngine {
-    /// Create a new brute-force engine with the given configuration.
     pub(crate) fn new(config: BruteForceConfig) -> Self {
         Self {
             trackers: DashMap::with_hasher(FxBuildHasher),
@@ -135,10 +115,8 @@ impl BruteForceEngine {
         }
     }
 
-    /// Get the retry duration for an IP address, if it is currently locked out.
-    ///
-    /// Returns `None` if brute-force protection is not enabled, the IP is not locked
-    /// or the lockout has been expired.
+    /// The time left until the lockout of `ip` expires. `None` if `ip` is not
+    /// locked out.
     pub(crate) fn retry_after(&self, ip: IpAddr) -> Option<Duration> {
         if !self.config.enabled {
             return None;
@@ -154,9 +132,6 @@ impl BruteForceEngine {
         tracker.retry_after()
     }
 
-    /// Check if an IP address is currently locked out.
-    ///
-    /// Returns `true` if the IP address is locked and should be rejected immediately.
     pub(crate) fn is_locked(&self, ip: IpAddr) -> bool {
         if !self.config.enabled {
             return false;
@@ -183,9 +158,7 @@ impl BruteForceEngine {
         false
     }
 
-    /// Record a failed authentication attempt for an IP.
-    ///
-    /// Returns `true` if the IP is now locked out.
+    /// Returns `true` if `ip` is locked out after this failure.
     pub(crate) fn record_failure(&self, ip: IpAddr) -> bool {
         if !self.config.enabled {
             return false;
@@ -204,7 +177,7 @@ impl BruteForceEngine {
         let window = Duration::from_secs(self.config.window_secs);
         tracker.prune_attempts(window);
 
-        // Check if already locked (should have been caught by is_locked, but be safe)
+        // Concurrent requests pass `is_locked` before the failure that locks the IP.
         if tracker.is_locked() {
             return true;
         }
@@ -213,9 +186,7 @@ impl BruteForceEngine {
         tracker.record_failure(self.config.max_attempts, lockout_duration)
     }
 
-    /// Evict tracker entries that are no longer needed: locked entries whose
-    /// lockout has expired, and unlocked entries that have no recent attempts
-    /// within the configured window. Prevents unbounded memory growth.
+    /// Keeps only trackers that are locked or have an attempt within the window.
     fn evict_stale(&self) {
         let window = Duration::from_secs(self.config.window_secs);
         self.trackers
@@ -255,7 +226,7 @@ mod tests {
         engine.record_failure("127.0.0.1".parse().unwrap());
         let locked = engine.record_failure("127.0.0.1".parse().unwrap());
 
-        assert!(locked, "account should be locked after 3 failures");
+        assert!(locked, "IP should be locked after 3 failures");
         assert!(engine.is_locked("127.0.0.1".parse().unwrap()));
     }
 

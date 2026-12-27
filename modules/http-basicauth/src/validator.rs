@@ -14,7 +14,6 @@ const BASICAUTH_DIRECTIVES: &[&str] = &["realm", "users", "brute_force_protectio
 /// Recognized directives inside a `brute_force_protection { ... }` block.
 const BRUTE_FORCE_DIRECTIVES: &[&str] = &["max_attempts", "lockout_duration", "window"];
 
-/// Validator for `basic_auth` configuration blocks.
 #[derive(Default)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -176,6 +175,10 @@ impl BasicAuthValidator {
         hash: &str,
         username: &str,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        // FIXME: this checks only the prefix, and `validate_users_block` skips
+        // interpolated values, so a truncated hash or a plaintext value from the
+        // environment passes validation and then fails at every login. Parse into
+        // a typed hash that `password_hash::verify_password` also takes.
         #[cfg(not(feature = "fips"))]
         let is_valid = hash.starts_with("$argon2id$")
             || hash.starts_with("$argon2i$")
@@ -264,7 +267,6 @@ impl BasicAuthValidator {
         Ok(())
     }
 
-    /// Validate that an entry has exactly one string argument.
     fn validate_single_string_entry(
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
@@ -296,7 +298,6 @@ impl BasicAuthValidator {
         Ok(())
     }
 
-    /// Validate that an entry has exactly one positive number argument.
     fn validate_positive_number_entry(
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
@@ -325,7 +326,6 @@ impl BasicAuthValidator {
         Ok(())
     }
 
-    /// Validate that an entry has a duration string or number value.
     fn validate_duration_entry(
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,

@@ -21,8 +21,8 @@ use tokio::sync::Semaphore;
 use crate::brute_force::{BruteForceConfig, BruteForceEngine};
 use crate::config::parse_basicauth_config;
 
-/// A fake hash used to thwart user enumeration attacks.
-/// This hash is a valid, hard-coded PBKDF2 hash for a "fake" password.
+/// Verified for unknown users, so that their response time is that of a hash
+/// check too, which makes usernames harder to guess. It is the hash of the password `fake`.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -44,21 +44,18 @@ pub(crate) static GLOBAL_CONCURRENCY_SEMAPHORE: LazyLock<
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct BasicAuthStage {
-    /// A map of cached brute force engines
+    /// Requests with equal brute-force settings share an engine.
     engines: DashMap<BruteForceConfig, Arc<BruteForceEngine>, FxBuildHasher>,
 }
 
 impl BasicAuthStage {
-    /// Create a new basic auth stage with the shared engine.
     pub(crate) fn new() -> Self {
         Self {
             engines: DashMap::with_hasher(FxBuildHasher),
         }
     }
 
-    /// Extract the username from a Basic auth header value.
-    ///
-    /// The value is expected to be `Basic <base64(username:password)>`.
+    /// Returns the username and the password from `Basic <base64(username:password)>`.
     fn parse_basic_auth_header(value: &str) -> Option<(String, String)> {
         if value.len() < 6 {
             return None;
@@ -77,7 +74,6 @@ impl BasicAuthStage {
         Some((username.to_string(), password.to_string()))
     }
 
-    /// Verify a password against a stored hash.
     #[expect(
         clippy::future_not_send,
         reason = "zincio tasks belong to one thread-per-core runtime and never move between threads"
@@ -125,14 +121,11 @@ impl BasicAuthStage {
         // challenge rather than failing the response.
         if let Ok(value) = HeaderValue::from_str(&challenge) {
             headers.insert(header_name, value);
-        } else {
-            // The configured `realm` makes the authentication challenge invalid.
         }
 
         HttpResponse::BuiltinError(status, Some(headers))
     }
 
-    /// Build a lockout response (IP temporarily locked due to brute-force protection).
     fn make_lockout_response(ctx: &HttpContext, engine: &BruteForceEngine) -> HttpResponse {
         let retry_after = ctx.remote_address.and_then(|a| engine.retry_after(a.ip()));
         let mut header_map = HeaderMap::new();
@@ -238,14 +231,12 @@ impl Stage<HttpContext> for BasicAuthStage {
             .and_then(|v| v.to_str().ok());
 
         let Some(auth_header) = auth_header else {
-            // No credentials provided
             ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
             record_auth_result(ctx, AuthResult::Skip);
             return Ok(StageOutcome::Stop);
         };
 
         let Some((username, password)) = Self::parse_basic_auth_header(auth_header) else {
-            // Malformed credentials
             ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
             record_auth_result(ctx, AuthResult::Failure);
             return Ok(StageOutcome::Stop);
@@ -271,7 +262,6 @@ impl Stage<HttpContext> for BasicAuthStage {
         }
 
         let Some(stored_hash) = config.users.get(&username) else {
-            // Verify a fake hash to thwart user enumeration
             let _fake_hash_matched = Self::verify_password("test", FAKE_HASH).await;
 
             if let Some(ip) = ip {

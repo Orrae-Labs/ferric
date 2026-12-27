@@ -10,30 +10,29 @@ use ferron_core::config::{ServerConfigurationBlock, Variables};
 
 use crate::brute_force::BruteForceConfig;
 
-/// A single basic auth rule parsed from configuration.
+/// The settings of all `basic_auth` blocks that apply to a request, merged.
 #[derive(Debug, Clone)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct BasicAuthConfig {
-    /// Authentication realm shown in the auth dialog.
     pub realm: String,
-    /// Map of username -> hashed password (Argon2, PBKDF2, or scrypt).
+    /// Map of username -> hashed password (Argon2, PBKDF2, scrypt or bcrypt).
     pub users: HashMap<String, String>,
-    /// Brute-force protection settings (enabled by default).
     pub brute_force: BruteForceConfig,
 }
 
 impl BasicAuthConfig {
-    /// Default realm name.
     const DEFAULT_REALM: &str = "Restricted Access";
 }
 
-/// Parse all `basicauth` directives from the layered configuration.
+/// Merges all `basic_auth` blocks of the layered configuration.
 ///
-/// Returns `Some(config)` if at least one `basicauth` block is found,
-/// merging users from all blocks. Returns `None` if no `basicauth` is configured.
+/// Returns `None` if no block configures a user.
+// FIXME: `get_entries` yields the highest-priority layer first and each later
+// block overwrites the `realm`, the brute-force settings and a user of the same
+// name, so a global `basic_auth` block overrides that of a host or location.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
