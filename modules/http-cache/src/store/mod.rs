@@ -211,7 +211,7 @@ impl CacheStore {
         // Weak reference so the store can be dropped: the persistence state
         // outlives the store through the manager's zone registry.
         let weak = Arc::downgrade(self);
-        let entry_source: crate::store::persist::writer::EntrySource = Box::new(move |visit| {
+        let entry_source: crate::store::persist::writer::EntrySource = Arc::new(move |visit| {
             let Some(store) = weak.upgrade() else {
                 return;
             };

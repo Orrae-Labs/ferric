@@ -785,7 +785,7 @@ fn compact_writes_snapshot_and_truncates_journal() {
     let mut live = HashMap::new();
     live.insert("k1".to_string(), public_entry());
     live.insert("k2".to_string(), public_entry());
-    zone.register_entry_source(Box::new(move |visit| {
+    zone.register_entry_source(Arc::new(move |visit| {
         for (key, entry) in &live {
             visit(key, entry);
         }
@@ -843,6 +843,31 @@ fn compact_without_source_is_noop() {
     assert_eq!(decode_file(&zone.journal_path()).len(), 1);
 }
 
+// Requirement: the source that registers last is the one compaction dumps,
+// also when it registers while a compaction runs the earlier source.
+#[test]
+fn a_source_registered_during_a_compaction_is_kept() {
+    let dir = TempDir::new().unwrap();
+    let zone = persist_zone(dir.path().to_path_buf());
+    let registering_zone = Arc::downgrade(&zone);
+    zone.register_entry_source(Arc::new(move |visit| {
+        visit("earlier", &public_entry());
+        registering_zone
+            .upgrade()
+            .unwrap()
+            .register_entry_source(Arc::new(|visit| visit("later", &public_entry())));
+    }));
+
+    for expected_key in ["earlier", "later"] {
+        assert_eq!(zone.compact().unwrap().entries, 1);
+        let snapshot = decode_file(&dir.path().join(SNAPSHOT_FILE));
+        std::assert_matches!(
+            snapshot.as_slice(),
+            [DecodedRecord::Put { key, .. }] if key == expected_key
+        );
+    }
+}
+
 #[test]
 fn maybe_compact_respects_interval() {
     let dir = TempDir::new().unwrap();
@@ -856,7 +881,7 @@ fn maybe_compact_respects_interval() {
         None,
     )
     .with_compact_interval(Duration::from_millis(10));
-    zone.register_entry_source(Box::new(|visit| {
+    zone.register_entry_source(Arc::new(|visit| {
         let _ = visit;
     }));
     assert!(zone.compact_due());
@@ -886,7 +911,7 @@ fn restore_replays_snapshot_then_journal() {
             let mut live = HashMap::new();
             live.insert("k1".to_string(), public_entry());
             live.insert("k2".to_string(), public_entry());
-            zone.register_entry_source(Box::new(move |visit| {
+            zone.register_entry_source(Arc::new(move |visit| {
                 for (key, entry) in &live {
                     visit(key, entry);
                 }
@@ -1033,7 +1058,7 @@ fn restore_counts_skipped_entries() {
             let mut live = HashMap::new();
             live.insert("k1".to_string(), public_entry());
             live.insert("k2".to_string(), public_entry());
-            zone.register_entry_source(Box::new(move |visit| {
+            zone.register_entry_source(Arc::new(move |visit| {
                 for (key, entry) in &live {
                     visit(key, entry);
                 }

@@ -62,7 +62,7 @@ const WRITER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Enumerates the live cache entries of a zone. Used by the writer task to
 /// dump a snapshot without knowing anything about the in-memory store.
 pub(in crate::store) type EntrySource =
-    Box<dyn Fn(&mut dyn FnMut(&str, &StoredEntry)) + Send + Sync>;
+    Arc<dyn Fn(&mut dyn FnMut(&str, &StoredEntry)) + Send + Sync>;
 
 /// Per-zone persistence state shared between the request path (producer)
 /// and the writer task (consumer).
@@ -376,17 +376,11 @@ impl ZonePersistState {
     /// snapshot, renaming it into place, or truncating the journal.
     pub fn compact(&self) -> io::Result<CompactionStats> {
         self.flush()?;
-        // Take the source out so that it runs without the lock held.
-        // FIXME: a source registered while this one runs is overwritten
-        // below, and later snapshots leave out the entries of its store.
-        let source = self.entry_source.lock().take();
-        let Some(source) = source else {
-            return Ok(CompactionStats::default());
-        };
-
-        let result = self.compact_with(&source);
-        *self.entry_source.lock() = Some(source);
-        result
+        let source = self.entry_source.lock().clone();
+        source.map_or_else(
+            || Ok(CompactionStats::default()),
+            |source| self.compact_with(&source),
+        )
     }
 
     fn compact_with(&self, source: &EntrySource) -> io::Result<CompactionStats> {
