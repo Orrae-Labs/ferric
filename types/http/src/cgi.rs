@@ -1,6 +1,11 @@
 //! What a request passes to CGI, `FastCGI` and SCGI programs.
 
+use std::net::IpAddr;
+
 use http::header::{HeaderMap, HeaderName};
+use http::uri::Authority;
+
+use crate::HttpContext;
 
 /// Removes the request headers that a CGI-like program cannot tell apart from others.
 ///
@@ -23,6 +28,27 @@ pub fn remove_ambiguous_headers(headers: &mut HeaderMap) {
     for name in ambiguous {
         headers.remove(name);
     }
+}
+
+/// `SERVER_NAME` (RFC 3875 section 4.1.14): the host that the client asked for, without the
+/// port, or the address it connected to when the request has no usable `Host` header.
+///
+/// `HttpContext::hostname` is not used, because it holds the pattern of the host block, such
+/// as `*.example.com`.
+#[must_use]
+pub fn server_name(ctx: &HttpContext, headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(http::header::HOST)
+        .and_then(|host| Authority::try_from(host.as_bytes()).ok())
+        .map(|authority| authority.host().to_owned())
+        .filter(|host| !host.is_empty())
+        .or_else(|| {
+            ctx.local_address
+                .map(|address| match address.ip().to_canonical() {
+                    IpAddr::V4(ip) => ip.to_string(),
+                    IpAddr::V6(ip) => format!("[{ip}]"),
+                })
+        })
 }
 
 #[cfg(test)]
@@ -52,5 +78,40 @@ mod tests {
         names.sort_unstable();
         assert_eq!(names, ["proxy-authorization", "remote-user", "x-2"]);
         assert_eq!(headers.get_all("remote-user").iter().count(), 2);
+    }
+
+    #[test]
+    fn server_name_is_the_requested_host_without_the_port() {
+        let mut ctx = HttpContext {
+            hostname: Some("*.example.com".to_string()),
+            local_address: Some("[::ffff:192.0.2.1]:8080".parse().unwrap()),
+            ..Default::default()
+        };
+        for (host, name) in [
+            (Some("a.example.com"), "a.example.com"),
+            (Some("a.example.com:8080"), "a.example.com"),
+            (Some("[2001:db8::1]:8080"), "[2001:db8::1]"),
+            (Some(""), "192.0.2.1"),
+            (Some("a b"), "192.0.2.1"),
+            (Some(":80"), "192.0.2.1"),
+            (None, "192.0.2.1"),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(host) = host {
+                headers.insert(http::header::HOST, HeaderValue::from_static(host));
+            }
+            assert_eq!(
+                server_name(&ctx, &headers).as_deref(),
+                Some(name),
+                "{host:?}"
+            );
+        }
+        ctx.local_address = Some("[2001:db8::2]:80".parse().unwrap());
+        assert_eq!(
+            server_name(&ctx, &HeaderMap::new()).as_deref(),
+            Some("[2001:db8::2]")
+        );
+        ctx.local_address = None;
+        assert_eq!(server_name(&ctx, &HeaderMap::new()), None);
     }
 }

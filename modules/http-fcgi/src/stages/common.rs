@@ -33,7 +33,7 @@ pub(super) struct Backend<'a> {
     pub(super) script_filename: Option<String>,
 }
 
-/// Starts the `FastCGI` environment with the auth, admin and HTTPS variables.
+/// Starts the `FastCGI` environment with the auth, admin, HTTPS and host variables.
 pub(super) fn base_environment(
     http: &HttpContext,
     request: &HttpRequest,
@@ -66,10 +66,14 @@ pub(super) fn base_environment(
         env_builder = env_builder.https();
     }
 
+    if let Some(name) = ferron_http::cgi::server_name(http, request.headers()) {
+        env_builder = env_builder.hostname(name);
+    }
+
     env_builder
 }
 
-/// Adds the address and host variables, then the configured extra variables.
+/// Adds the address variables, then the configured extra variables.
 pub(super) fn finish_environment(
     mut env_builder: cegla_fcgi::client::CgiBuilder,
     http: &HttpContext,
@@ -86,10 +90,6 @@ pub(super) fn finish_environment(
             addr.ip().to_canonical(),
             addr.port(),
         ));
-    }
-
-    if let Some(hostname) = http.hostname.clone() {
-        env_builder = env_builder.server(hostname);
     }
 
     for (env_var_key, env_var_value) in environment {
@@ -438,6 +438,7 @@ mod tests {
         };
         let mut http = HttpContext::default();
         http.req = Some(request);
+        http.hostname = Some("*.example.com".to_string());
         http.configuration
             .add_layer(Arc::new(ServerConfigurationBlock {
                 directives: Arc::new(
@@ -487,6 +488,16 @@ mod tests {
             assert!(variables.contains("HTTP_REMOTE_USERalice"));
             assert!(!variables.contains("admin"));
             assert!(!variables.contains("HTTP_PROXY"));
+        }
+    }
+
+    #[test]
+    fn the_server_name_is_the_requested_host() {
+        for route in [Route::Pass, Route::File] {
+            let variables = sent(route, &[("host", "a.example.com:8080")]);
+            assert!(variables.contains("SERVER_NAMEa.example.com"));
+            assert!(!variables.contains("SERVER_NAMEa.example.com:8080"));
+            assert!(variables.contains("SERVER_SOFTWAREFerron"));
         }
     }
 }

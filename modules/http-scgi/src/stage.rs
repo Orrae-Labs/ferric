@@ -192,8 +192,8 @@ fn build_environment<B>(
         ));
     }
 
-    if let Some(hostname) = ctx.hostname.clone() {
-        env_builder = env_builder.server(hostname);
+    if let Some(name) = ferron_http::cgi::server_name(ctx, request.headers()) {
+        env_builder = env_builder.hostname(name);
     }
 
     for (env_var_key, env_var_value) in environment {
@@ -357,6 +357,7 @@ mod tests {
         }
         let mut ctx = HttpContext::default();
         ctx.req = Some(request);
+        ctx.hostname = Some("*.example.com".to_string());
         ctx.configuration
             .add_layer(Arc::new(ServerConfigurationBlock {
                 directives: Arc::new(
@@ -401,5 +402,12 @@ mod tests {
         ]);
         assert_eq!(variables["HTTP_REMOTE_USER"], "alice");
         assert!(!variables.contains_key("HTTP_PROXY"));
+    }
+
+    #[test]
+    fn the_server_name_is_the_requested_host() {
+        let variables = variables_sent(&[("host", "a.example.com:8080")]);
+        assert_eq!(variables["SERVER_NAME"], "a.example.com");
+        assert_eq!(variables["SERVER_SOFTWARE"], "Ferron");
     }
 }

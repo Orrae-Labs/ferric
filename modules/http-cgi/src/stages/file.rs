@@ -271,8 +271,8 @@ async fn build_environment<B>(
         ));
     }
 
-    if let Some(hostname) = ctx.http.hostname.clone() {
-        env_builder = env_builder.server(hostname);
+    if let Some(name) = ferron_http::cgi::server_name(&ctx.http, request.headers()) {
+        env_builder = env_builder.hostname(name);
     }
 
     for (env_var_key, env_var_value) in environment {
@@ -530,6 +530,7 @@ mod tests {
         }
         let mut ctx = HttpFileContext::default();
         ctx.http.req = Some(request);
+        ctx.http.hostname = Some("*.example.com".to_string());
         ctx.http
             .configuration
             .add_layer(Arc::new(ServerConfigurationBlock {
@@ -579,5 +580,21 @@ mod tests {
             .filter(|line| line.starts_with("HTTP_REMOTE_USER=") || line.starts_with("HTTP_PROXY="))
             .collect();
         assert_eq!(http_variables, ["HTTP_REMOTE_USER=alice"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_server_name_is_the_requested_host() {
+        let variables = variables_received(&[("host", "a.example.com:8080")]);
+        assert!(
+            variables
+                .lines()
+                .any(|line| line == "SERVER_NAME=a.example.com")
+        );
+        assert!(
+            variables
+                .lines()
+                .any(|line| line == "SERVER_SOFTWARE=Ferron")
+        );
     }
 }

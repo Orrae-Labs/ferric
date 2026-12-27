@@ -128,7 +128,7 @@ Ferron also sets these CGI environment variables:
 | Variable          | Description                                                    |
 | ----------------- | -------------------------------------------------------------- |
 | `SERVER_SOFTWARE` | Always `Ferron`.                                               |
-| `SERVER_NAME`     | Server hostname.                                               |
+| `SERVER_NAME`     | Host that the client requested, without the port. The local server address when there is no valid `Host` header. |
 | `SERVER_ADDR`     | Local server address.                                          |
 | `SERVER_PORT`     | Server port.                                                   |
 | `REQUEST_METHOD`  | HTTP method.                                                   |
