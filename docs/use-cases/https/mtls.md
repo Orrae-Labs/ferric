@@ -106,7 +106,7 @@ A client that connects to `example.com` and then requests `admin.example.com` on
 
 ## Behind a load balancer
 
-A load balancer that ends the visitor's TLS connection can open a new one to Ferron and present its own client certificate. Set `client_auth` once, for the HTTPS port. It then applies to all hosts without a `tls` directive:
+A load balancer that ends the visitor's TLS connection can open a new one to Ferron and present its own client certificate. Set `client_auth` once, for the HTTPS port. It then applies to all hosts without a `tls` directive, unless another block that covers them, such as one for an IP address, has other settings. Ferron [refuses such a configuration](/docs/configuration/security/tls#which-client_auth-applies-to-a-host):
 
 ```ferron
 {
@@ -140,7 +140,7 @@ api.example.com {
 - **Hosts without `client_auth`**: they are served on the same connections. For them, `mtls.cn` is empty, because they didn't ask for the certificate.
 - **Hosts with other `client_auth` settings**: requests for a host that trusts another CA, or has another `client_auth_required`, get `421 Misdirected Request` on such a connection. The error log names the host, the block with the setting, and what the connection did. Use the same settings for all hosts with `client_auth` that the load balancer reaches, or have it connect to that host with the host's own name as the server name.
 - **Client address**: `trusted_proxy` lets `X-Forwarded-For` through. Neither this header nor `X-Forwarded-Proto` replaces the certificate.
-- **Health checks**: a check by IP address, without a useful `Host` header, gets the `*:443` block. It must use HTTPS and present the certificate as well. Give the block content that answers it, for example `status 200`.
+- **Health checks**: a check by IP address, without a useful `Host` header, gets the `*:443` block. It must use HTTPS and present the certificate as well. Give the block content that answers it, for example `status 200`. For a check that has no certificate, add a host block with its own hostname, a `tls` directive without `client_auth`, and only the content for the check. That block also has the directives of `*:443`, so keep content that needs the certificate out of `*:443`. A block for an IP address works too, but then every named host needs a `tls` directive of its own.
 
 For hosts with `client_auth`, `mtls.cn` is then the name of the load balancer, not that of the visitor. The certificate shows that the request comes from the load balancer. Let the load balancer pass the visitor's identity in a header, and make sure that it replaces a header that the visitor sent.
 

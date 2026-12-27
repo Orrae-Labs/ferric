@@ -948,6 +948,270 @@ fn merged_blocks_that_disagree_on_client_auth_are_refused() {
     assert!(validation_error(&format!("m.test {{\n {}\n {mtls}\n}}\n", tls(""))).is_some());
 }
 
+/// The `tls` directives of a block that can give other hosts their TLS, with
+/// the client authentication that they ask for.
+fn supplied_tls() -> [(String, Option<&'static str>); 4] {
+    [
+        (String::new(), None),
+        (tls(""), None),
+        (tls(REQUIRED), Some("/ca.pem")),
+        (
+            tls("client_auth\n client_auth_ca \"/other-ca.pem\""),
+            Some("/other-ca.pem"),
+        ),
+    ]
+}
+
+/// Checks that `host` is served only over connections that asked for a
+/// certificate of `ca`, and returns whether it is served at all.
+fn assert_asks_for(registry: &Arc<Registry>, config: &str, host: &str, ca: &str) -> bool {
+    let client = Client {
+        certificate: true,
+        forwarded_https: true,
+    };
+    let mut is_served = false;
+    for listener in listeners(registry, config) {
+        let other_names = [host, BOUND_IP, "other.test"];
+        for (address, security) in connections(&listener, &other_names, client) {
+            let context = format!("{address:?} {security:?}\n{config}");
+            let asked = match &security {
+                ConnectionSecurity::Cleartext => String::new(),
+                ConnectionSecurity::Tls { client_auth, .. } => client_auth.to_string(),
+            };
+            let answer = answers(&listener.1, address, security, client, &[host]).remove(0);
+            if answer.status == 200 {
+                assert!(asked.contains(&format!("{ca:?}")), "{context}");
+                is_served = true;
+            }
+        }
+    }
+    is_served
+}
+
+// Requirement: a host without `tls` never loses the `client_auth` of a block
+// that covers it, whichever of `*`, a wildcard name and an IP address supplies
+// its TLS. If they disagree, the configuration is refused.
+#[test]
+fn a_host_does_not_lose_the_client_auth_of_a_block_that_covers_it() {
+    let mut accepted = 0;
+    let mut refused = 0;
+    for (default_tls, default_ca) in supplied_tls() {
+        for (ip_tls, ip_ca) in supplied_tls() {
+            for (wildcard_tls, wildcard_ca) in supplied_tls() {
+                for (supplier_port, host_port) in
+                    [("", ""), (":443", ""), ("", ":443"), (":443", ":443")]
+                {
+                    for socket in [false, cfg!(unix)] {
+                        let mut config = String::new();
+                        if socket {
+                            config.push_str("{\n unix \"/run/test.sock\"\n}\n");
+                        }
+                        write!(
+                            config,
+                            "*{supplier_port} {{\n {default_tls}\n}}
+                             {BOUND_IP}{supplier_port} {{\n {ip_tls}\n}}
+                             *.wild.test{supplier_port} {{\n {wildcard_tls}\n}}
+                             a.wild.test{host_port} {{
+                                 root content
+                                 https_redirect false
+                                 client_ip_from_header x-forwarded-for {{
+                                     trusted_proxy {PROXY_IP}
+                                 }}
+                             }}
+                             other.test{host_port} {{\n {}\n}}\n",
+                            tls("")
+                        )
+                        .unwrap();
+                        // A socket has no address that a block could name.
+                        let ip_ca = if socket { None } else { ip_ca };
+                        let authorities: std::collections::BTreeSet<_> =
+                            [default_ca, ip_ca, wildcard_ca]
+                                .into_iter()
+                                .flatten()
+                                .collect();
+                        let error = validation_error(&config);
+                        if let Some(error) = error {
+                            assert!(!authorities.is_empty(), "{error}\n{config}");
+                            // Not when a wildcard, or `*` without another
+                            // directive, decides for every address.
+                            let is_agreed = authorities.len() == 1
+                                && (wildcard_ca.is_some()
+                                    || (wildcard_tls.is_empty()
+                                        && default_ca.is_some()
+                                        && (socket || ip_tls.is_empty() || ip_ca.is_some())));
+                            assert!(!is_agreed, "{error}\n{config}");
+                            refused += 1;
+                            continue;
+                        }
+                        accepted += 1;
+                        let Some(ca) = authorities.first() else {
+                            continue;
+                        };
+                        assert_eq!(authorities.len(), 1, "{config}");
+                        for automatic in [false, true] {
+                            let registry = registry(automatic);
+                            let is_served = assert_asks_for(&registry, &config, "a.wild.test", ca);
+                            assert!(is_served, "{config}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(accepted >= 100 && refused >= 100, "{accepted} {refused}");
+}
+
+/// Configurations in which the TLS of a host can come from blocks that ask for
+/// different certificates, with the names of the blocks in the error.
+fn hosts_with_different_suppliers() -> Vec<(String, Vec<&'static str>)> {
+    let mtls = tls(REQUIRED);
+    let open = tls("");
+    let other_ca = tls("client_auth\n client_auth_ca \"/other-ca.pem\"");
+    let optional = tls(OPTIONAL);
+    vec![
+        // The health check of a load balancer.
+        (
+            format!(
+                "*:443 {{\n {mtls}\n}}\n app.test {{\n root app\n}}
+                 192.0.2.2:443 {{\n {open}\n location /healthz {{\n status 200\n }}\n}}"
+            ),
+            vec!["app.test", "*:443", "192.0.2.2:443"],
+        ),
+        (
+            format!("* {{\n {mtls}\n}}\n 192.0.2.2 {{\n {optional}\n}}\n app.test:443 {{\n}}"),
+            vec!["app.test:443", "*", "192.0.2.2"],
+        ),
+        // Wildcard names have hosts of their own.
+        (
+            format!("*:443 {{\n {mtls}\n}}\n 192.0.2.2 {{\n {open}\n}}\n *.test {{\n}}"),
+            vec!["*.test", "*:443", "192.0.2.2"],
+        ),
+        // Two addresses.
+        (
+            format!(
+                "192.0.2.2:443 {{\n {mtls}\n}}\n 192.0.2.3:443 {{\n {other_ca}\n}}
+                 app.test:443 {{\n}}"
+            ),
+            vec!["app.test:443", "192.0.2.2:443", "192.0.2.3:443"],
+        ),
+        // An address and an automatic certificate, or no TLS.
+        (
+            format!("192.0.2.2 {{\n {mtls}\n}}\n app.test {{\n}}"),
+            vec!["app.test", "192.0.2.2"],
+        ),
+        // Another host lets clients connect to the other addresses.
+        (
+            format!(
+                "192.0.2.2:8443 {{\n {mtls}\n}}\n app.test:8443 {{\n}}
+                 public.test:8443 {{\n {open}\n}}"
+            ),
+            vec!["app.test:8443", "192.0.2.2:8443"],
+        ),
+        // `tls false` states that no certificate is needed over plain HTTP.
+        (
+            format!("* {{\n {mtls}\n}}\n 192.0.2.2:80 {{\n tls false\n}}\n app.test:80 {{\n}}"),
+            vec!["app.test:80", "*", "192.0.2.2:80"],
+        ),
+        // The block for the other default port.
+        (
+            format!("*:80 {{\n {mtls}\n}}\n *:443 {{\n {open}\n}}\n app.test {{\n}}"),
+            vec!["app.test", "*:80", "*:443"],
+        ),
+        // The global block goes before `*` or after `*:443`.
+        (
+            format!("{{\n {open}\n}}\n * {{\n {mtls}\n}}\n app.test {{\n}}"),
+            vec!["app.test", "*", "tls"],
+        ),
+        (
+            format!("{{\n {mtls}\n}}\n *:443 {{\n {open}\n}}\n app.test {{\n}}"),
+            vec!["app.test", "*:443", "tls"],
+        ),
+        (
+            format!("{{\n {open}\n}}\n * {{\n {mtls}\n}}\n 192.0.2.2 {{\n}}"),
+            vec!["192.0.2.2", "*", "tls"],
+        ),
+        // Only one of two loopback addresses, which Ferron cannot tell apart.
+        (
+            format!("127.0.0.1:8443 {{\n {mtls}\n}}\n [::1]:8443 {{\n}}"),
+            vec!["[::1]:8443", "127.0.0.1:8443"],
+        ),
+        (
+            format!("[::1]:8443 {{\n {mtls}\n}}\n 127.0.0.1:8443 {{\n}}"),
+            vec!["127.0.0.1:8443", "[::1]:8443"],
+        ),
+        (
+            format!("* {{\n {mtls}\n}}\n [::1] {{\n {open}\n}}\n 127.0.0.1 {{\n}}"),
+            vec!["127.0.0.1", "[::1]"],
+        ),
+    ]
+}
+
+// Requirement: the error says which host is concerned, which blocks disagree,
+// and what to do. With a `tls` directive of its own, the host is accepted.
+#[test]
+fn different_suppliers_of_a_host_are_named() {
+    for (config, blocks) in hosts_with_different_suppliers() {
+        let error = validation_error(&config).unwrap_or_else(|| panic!("accepted:\n{config}"));
+        for block in &blocks {
+            assert!(
+                error.contains(&format!("`{block}` (")),
+                "{block}: {error}\n{config}"
+            );
+        }
+        assert!(error.contains("client_auth"), "{error}");
+        assert!(error.contains("`tls` directive of"), "{error}");
+        let host = blocks[0];
+        let is_loopback = ["127.0.0.1", "[::1]"].iter().any(|ip| host.starts_with(ip));
+        if !is_loopback {
+            let own_tls = config.replace(
+                &format!("{host} {{\n"),
+                &format!("{host} {{\n {}\n", tls("")),
+            );
+            assert_ne!(own_tls, config);
+            assert_eq!(validation_error(&own_tls), None, "{own_tls}");
+        }
+    }
+}
+
+// Requirement: a configuration in which no host loses its `client_auth` is
+// accepted.
+#[test]
+fn suppliers_that_protect_every_host_are_accepted() {
+    let mtls = tls(REQUIRED);
+    let open = tls("");
+    let health = "location /healthz {\n status 200\n }";
+    for config in [
+        // No named host is served on the address.
+        format!("*:443 {{\n {mtls}\n}}\n 192.0.2.2:443 {{\n {open}\n {health}\n}}"),
+        // All named hosts say what they need.
+        format!(
+            "*:443 {{\n {mtls}\n}}\n 192.0.2.2:443 {{\n {open}\n {health}\n}}
+             app.test {{\n {mtls}\n}}\n public.test {{\n {open}\n}}"
+        ),
+        format!("192.0.2.2 {{\n {mtls}\n}}\n public.test {{\n {open}\n}}"),
+        // The address has the same settings, or none of its own.
+        format!("* {{\n {mtls}\n}}\n 192.0.2.2 {{\n {mtls}\n}}\n app.test {{\n}}"),
+        format!("* {{\n {mtls}\n}}\n 192.0.2.2 {{\n {health}\n}}\n app.test {{\n}}"),
+        // The address is for another port.
+        format!("*:443 {{\n {mtls}\n}}\n 192.0.2.2:8443 {{\n {open}\n}}\n app.test {{\n}}"),
+        format!("192.0.2.2:443 {{\n {mtls}\n}}\n app.test:80 {{\n}}"),
+        // Clients can connect to no other address.
+        format!("192.0.2.2:8443 {{\n {mtls}\n}}\n app.test:8443 {{\n}}"),
+        // The global certificate provider, with one policy for all hosts.
+        format!("{{\n {open}\n}}\n *:443 {{\n {mtls}\n}}\n app.test {{\n}}"),
+        // HTTPS and plain HTTP are separate.
+        format!("*:443 {{\n {mtls}\n}}\n app.test {{\n}}\n *:80 {{\n tls false\n}}"),
+        format!("127.0.0.1:8443 {{\n {mtls}\n}}\n [::1]:8443 {{\n {mtls}\n}}"),
+        format!("* {{\n {mtls}\n}}\n 127.0.0.1 {{\n {health}\n}}\n [::1] {{\n {health}\n}}"),
+        format!("192.0.2.2 {{\n {open}\n}}\n [::1] {{\n {open}\n}}\n app.test {{\n}}"),
+    ] {
+        assert_eq!(validation_error(&config), None, "{config}");
+    }
+    for (config, _) in blocks_with_separate_tls() {
+        assert_eq!(validation_error(&config), None, "{config}");
+    }
+}
+
 // Requirement: the ports in a PROXY header are those of the load balancer. They
 // do not decide where Ferron redirects to, and which port it advertises.
 #[test]

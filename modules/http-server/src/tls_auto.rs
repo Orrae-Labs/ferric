@@ -17,22 +17,27 @@ pub(crate) enum TlsAutoSelection {
     None,
 }
 
+/// The provider that gives a host without a `tls` directive its certificate.
+/// Without a `registry`, as during validation, every provider counts as
+/// available.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn select_auto_tls_provider(
-    registry: &ferron_core::registry::Registry,
+    registry: Option<&ferron_core::registry::Registry>,
     host: Option<&str>,
     ip: Option<&str>,
 ) -> TlsAutoSelection {
-    let local_available = registry
-        .get_provider_registry::<TlsContext>()
-        .is_some_and(|r| r.get("local").is_some());
-
-    let acme_available = registry
-        .get_provider_registry::<TlsContext>()
-        .is_some_and(|r| r.get("acme").is_some());
+    let is_available = |provider| {
+        registry.is_none_or(|registry| {
+            registry
+                .get_provider_registry::<TlsContext>()
+                .is_some_and(|providers| providers.get(provider).is_some())
+        })
+    };
+    let local_available = is_available("local");
+    let acme_available = is_available("acme");
 
     let is_localhost = host.is_some_and(|h| h == "localhost")
         || ip.is_some_and(|i| i == "127.0.0.1" || i == "::1");
@@ -134,15 +139,15 @@ mod tests {
         let registry = create_test_registry(true, false);
 
         // Test hostname localhost
-        let selection = select_auto_tls_provider(&registry, Some("localhost"), None);
+        let selection = select_auto_tls_provider(Some(&registry), Some("localhost"), None);
         assert_eq!(selection, TlsAutoSelection::Local);
 
         // Test IP 127.0.0.1
-        let selection = select_auto_tls_provider(&registry, None, Some("127.0.0.1"));
+        let selection = select_auto_tls_provider(Some(&registry), None, Some("127.0.0.1"));
         assert_eq!(selection, TlsAutoSelection::Local);
 
         // Test IP ::1
-        let selection = select_auto_tls_provider(&registry, None, Some("::1"));
+        let selection = select_auto_tls_provider(Some(&registry), None, Some("::1"));
         assert_eq!(selection, TlsAutoSelection::Local);
     }
 
@@ -150,7 +155,7 @@ mod tests {
     fn test_localhost_returns_none_when_local_not_available() {
         let registry = create_test_registry(false, true);
 
-        let selection = select_auto_tls_provider(&registry, Some("localhost"), None);
+        let selection = select_auto_tls_provider(Some(&registry), Some("localhost"), None);
         assert_eq!(selection, TlsAutoSelection::None);
     }
 
@@ -158,10 +163,10 @@ mod tests {
     fn test_non_localhost_selects_acme_when_available() {
         let registry = create_test_registry(false, true);
 
-        let selection = select_auto_tls_provider(&registry, Some("example.com"), None);
+        let selection = select_auto_tls_provider(Some(&registry), Some("example.com"), None);
         assert_eq!(selection, TlsAutoSelection::Acme);
 
-        let selection = select_auto_tls_provider(&registry, None, Some("192.168.1.1"));
+        let selection = select_auto_tls_provider(Some(&registry), None, Some("192.168.1.1"));
         assert_eq!(selection, TlsAutoSelection::Acme);
     }
 
@@ -169,7 +174,7 @@ mod tests {
     fn test_non_localhost_returns_none_when_no_providers_available() {
         let registry = create_test_registry(false, false);
 
-        let selection = select_auto_tls_provider(&registry, Some("example.com"), None);
+        let selection = select_auto_tls_provider(Some(&registry), Some("example.com"), None);
         assert_eq!(selection, TlsAutoSelection::None);
     }
 

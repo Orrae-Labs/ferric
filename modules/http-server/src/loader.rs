@@ -14,7 +14,8 @@ use crate::client_auth::HttpsPolicies;
 #[cfg(unix)]
 use crate::server::UnixHttpModule;
 use crate::server::{
-    BasicHttpModule, BlockMerging, TcpPort, check_merged_client_auth, https_policies,
+    BasicHttpModule, BlockMerging, CheckedListener, Listener, SupplierCheck, TcpPort,
+    check_merged_client_auth, https_policies,
 };
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::validator::HttpConfigurationValidator;
@@ -63,7 +64,7 @@ struct PortListener {
 /// an HTTPS listener. A host joins the HTTPS listener when it has a `tls` directive or
 /// an automatic provider.
 fn expand_default_ports(
-    registry: &ferron_core::registry::Registry,
+    registry: Option<&ferron_core::registry::Registry>,
     hosts: &[HostBlock],
     default_port: Option<u16>,
     default_https: Option<u16>,
@@ -131,7 +132,7 @@ fn with_normalized_hostnames(
 
 /// The listeners of every host block. One port can have several.
 fn port_listeners(
-    registry: &ferron_core::registry::Registry,
+    registry: Option<&ferron_core::registry::Registry>,
     port_configs: &[ServerConfigurationPort],
     default_port: Option<u16>,
     default_https: Option<u16>,
@@ -191,6 +192,46 @@ fn merge_listeners_by_port(mut listeners: Vec<PortListener>) -> Vec<PortListener
     merged
 }
 
+/// A TCP listener with the blocks of all its hosts.
+struct MergedListener {
+    port: TcpPort,
+    hosts: Vec<HostBlock>,
+    /// The hosts that name the port.
+    explicit_hosts: Vec<ServerConfigurationHostFilters>,
+}
+
+fn merged_listeners(
+    registry: Option<&ferron_core::registry::Registry>,
+    port_configs: &[ServerConfigurationPort],
+    default_port: Option<u16>,
+    default_https: Option<u16>,
+) -> Vec<MergedListener> {
+    let listeners = port_listeners(registry, port_configs, default_port, default_https);
+    let mut explicit_hosts_by_port: HashMap<_, _> = listeners
+        .iter()
+        .map(|listener| (listener.port, explicit_hosts(&listeners, listener.port)))
+        .collect();
+    merge_listeners_by_port(listeners)
+        .into_iter()
+        .map(|listener| MergedListener {
+            port: if listener.explicit {
+                TcpPort::Explicit {
+                    port: listener.port,
+                }
+            } else {
+                TcpPort::Default {
+                    port: listener.port,
+                    https_port: default_https,
+                }
+            },
+            hosts: listener.hosts,
+            explicit_hosts: explicit_hosts_by_port
+                .remove(&listener.port)
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
 /// The hosts of every port, for listeners without one. As on a port, a block
 /// without a port comes before the others of the host.
 #[cfg(unix)]
@@ -209,7 +250,7 @@ fn hosts_of_all_ports(port_configs: &[ServerConfigurationPort]) -> Vec<HostBlock
 /// All blocks without a port count, also those that have no HTTPS listener,
 /// so that the global `tls` directive applies to them too.
 fn default_https_policies(
-    registry: &ferron_core::registry::Registry,
+    registry: Option<&ferron_core::registry::Registry>,
     port_configs: &[ServerConfigurationPort],
     global_config: &ServerConfigurationBlock,
     default_https: Option<u16>,
@@ -257,6 +298,40 @@ fn block_merging(config: &ferron_core::config::ServerConfiguration) -> BlockMerg
         default_http: resolve_default_http_port(config),
         default_https: resolve_default_https_port(config),
     }
+}
+
+/// Checks on every listener that the blocks that can give a host its TLS agree on
+/// `client_auth`. `port_configs` have normalized hostnames.
+fn check_client_auth_suppliers(
+    config: &ferron_core::config::ServerConfiguration,
+    port_configs: &[ServerConfigurationPort],
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    let default_https = resolve_default_https_port(config);
+    let Some(mut check) = SupplierCheck::new(port_configs, &config.global_config, default_https)
+    else {
+        return Ok(());
+    };
+    let https_policies =
+        default_https_policies(None, port_configs, &config.global_config, default_https);
+    #[cfg(unix)]
+    if uses_unix_sockets(config) {
+        return check.check(&CheckedListener {
+            listener: Listener::Unix,
+            hosts: &hosts_of_all_ports(port_configs),
+            explicit_hosts: &[],
+            https_policies: &https_policies,
+        });
+    }
+    let default_port = resolve_default_http_port(config);
+    for listener in merged_listeners(None, port_configs, default_port, default_https) {
+        check.check(&CheckedListener {
+            listener: Listener::Tcp(listener.port),
+            hosts: &listener.hosts,
+            explicit_hosts: &listener.explicit_hosts,
+            https_policies: &https_policies,
+        })?;
+    }
+    Ok(())
 }
 
 fn queue_nested_blocks<'a>(
@@ -358,10 +433,9 @@ impl ModuleLoader for BasicHttpModuleLoader {
         let Some(port_configs) = config.ports.get("http") else {
             return Ok(());
         };
-        check_merged_client_auth(
-            &with_normalized_hostnames(port_configs),
-            block_merging(config),
-        )
+        let port_configs = with_normalized_hostnames(port_configs);
+        check_merged_client_auth(&port_configs, block_merging(config))?;
+        check_client_auth_suppliers(config, &port_configs)
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
@@ -395,7 +469,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
             let port_configs = &with_normalized_hostnames(port_configs);
             let default_https = resolve_default_https_port(&config);
             let https_policies = default_https_policies(
-                &registry,
+                Some(&registry),
                 port_configs,
                 &config.global_config,
                 default_https,
@@ -418,29 +492,15 @@ impl ModuleLoader for BasicHttpModuleLoader {
 
             let default_port = resolve_default_http_port(&config);
 
-            let listeners = port_listeners(&registry, port_configs, default_port, default_https);
-            let explicit_hosts_by_port: HashMap<_, _> = listeners
-                .iter()
-                .map(|listener| (listener.port, explicit_hosts(&listeners, listener.port)))
-                .collect();
-
-            for listener in merge_listeners_by_port(listeners) {
-                let PortListener {
-                    port,
-                    explicit,
+            for listener in
+                merged_listeners(Some(&registry), port_configs, default_port, default_https)
+            {
+                let MergedListener {
+                    port: tcp_port,
                     hosts,
+                    explicit_hosts,
                 } = listener;
-                let explicit_hosts = explicit_hosts_by_port
-                    .get(&port)
-                    .map_or_default(Vec::as_slice);
-                let tcp_port = if explicit {
-                    TcpPort::Explicit { port }
-                } else {
-                    TcpPort::Default {
-                        port,
-                        https_port: default_https,
-                    }
-                };
+                let port = tcp_port.number();
 
                 if let Some(cached) = self.cache.get(&port) {
                     cached.reload(
@@ -448,7 +508,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
                         &hosts,
                         &config.global_config,
                         tcp_port,
-                        explicit_hosts,
+                        &explicit_hosts,
                         &https_policies,
                     )?;
                     new_cache.insert(port, cached.clone());
@@ -458,7 +518,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
                         &hosts,
                         &config.global_config,
                         tcp_port,
-                        explicit_hosts,
+                        &explicit_hosts,
                         &https_policies,
                     )?);
                     modules.push(http_module.clone());
@@ -959,7 +1019,7 @@ mod tests {
 
     fn listeners_of(config: &str) -> Vec<PortListener> {
         port_listeners(
-            &ferron_core::registry::Registry::new(),
+            Some(&ferron_core::registry::Registry::new()),
             &crate::config::testing::parse(config).ports["http"],
             Some(80),
             Some(443),
@@ -1122,7 +1182,7 @@ example.test:80 {
              implicit.test {\n}\nexplicit.test:80 {\n}\nother.test:8080 {\n}\n",
         );
         let listeners = port_listeners(
-            &ferron_core::registry::Registry::new(),
+            Some(&ferron_core::registry::Registry::new()),
             &config.ports["http"],
             Some(80),
             Some(443),
@@ -1156,7 +1216,7 @@ example.test:80 {
         let mut listeners = Vec::new();
         // The registry has no TLS provider, so none is selected automatically.
         expand_default_ports(
-            &ferron_core::registry::Registry::new(),
+            Some(&ferron_core::registry::Registry::new()),
             &[
                 make_host_block(Some("localhost"), tls),
                 make_host_block(Some("plain.test"), FxHashMap::default()),

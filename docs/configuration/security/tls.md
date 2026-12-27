@@ -146,9 +146,54 @@ HTTP/3 connections never ask for a client certificate. Requests for a host with 
 
 A host block with a `tls` directive uses the `client_auth` settings in it. For other host blocks, Ferron uses the settings of the block that supplies their TLS:
 
-- A block without a port, such as `app.example.com`, uses the settings that it has on the default HTTPS port. These come from a less specific block there, such as `*` or `*:443`, or from the global block. They also count for plain HTTP. If a less specific block has `client_auth`, the host doesn't get an automatic certificate, because that would open it to clients without a certificate.
-- A block with a port, such as `app.example.com:8443`, uses those of a less specific block on the same port, such as `*:8443` or, on a default port, `*`.
+- A block without a port, such as `app.example.com`, uses the settings that it has on the default HTTPS port. These come from a less specific block there, such as `*`, `*:443` or a block for the IP address that the client connected to, or from the global block. They also count for plain HTTP. If a less specific block has `client_auth`, the host doesn't get an automatic certificate, because that would open it to clients without a certificate.
+- A block with a port, such as `app.example.com:8443`, uses those of a less specific block on the same port, such as `*:8443`, `192.0.2.2:8443` or, on a default port, `*`.
 - On a `unix` socket, which serves the blocks of all ports, a less specific block for any port counts.
+
+When several blocks could supply the TLS of a host without a `tls` directive, they must not take away its client authentication. If one of them has `client_auth`, and the host would get other settings on any address or port, Ferron refuses the configuration. The error names the host and the blocks that differ. For example, a block for an IP address without `client_auth` would replace the one of `*:443` for every named host on that address:
+
+```ferron
+*:443 {
+    tls {
+        provider manual
+        cert /etc/ssl/certs/backend.crt
+        key /etc/ssl/private/backend.key
+
+        client_auth
+        client_auth_ca /etc/ssl/internal-ca/ca-bundle.pem
+    }
+}
+
+# Without this `tls` directive, the configuration is refused.
+app.example.com {
+    tls {
+        provider manual
+        cert /etc/ssl/certs/backend.crt
+        key /etc/ssl/private/backend.key
+
+        client_auth
+        client_auth_ca /etc/ssl/internal-ca/ca-bundle.pem
+    }
+}
+
+192.0.2.2:443 {
+    tls {
+        provider manual
+        cert /etc/ssl/certs/backend.crt
+        key /etc/ssl/private/backend.key
+    }
+
+    location /healthz {
+        status 200
+    }
+}
+```
+
+The same applies to two IP addresses with different settings, to a block for an IP address with `client_auth` next to a host that would get an automatic certificate, to a wildcard name such as `*.example.com` that differs from `*`, and to the global block. The solution is always a `tls` directive in the host block itself. A more specific block that adds `client_auth`, such as `*.internal.example.com` next to a public `*`, is accepted, because the hosts under it need the certificate everywhere.
+
+Ferron treats all loopback addresses as one, so blocks for `127.0.0.1` and `[::1]` on one port need the same `client_auth` settings.
+
+A `tls` directive in a block for an IP address, or in any other block, also decides for the directives that the block inherits from `*`. In the example, a `root` in the `*:443` block would be served without a client certificate on `192.0.2.2`.
 
 To serve a host without a client certificate next to such a block, give it a `tls` directive of its own without `client_auth`. `tls false` does the same for plain HTTP.
 

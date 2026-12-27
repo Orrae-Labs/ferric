@@ -52,6 +52,7 @@ use crate::server::quic::{QuicCertResolvers, QuicTlsResolver};
 use crate::server::tls_resolve::{HostTlsSettings, RadixTree, TlsResolverRadixTree};
 
 mod client_auth_conflicts;
+mod client_auth_suppliers;
 #[cfg(test)]
 mod client_auth_tests;
 mod common;
@@ -67,6 +68,11 @@ mod unix;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use client_auth_conflicts::{BlockMerging, check_merged_client_auth};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use client_auth_suppliers::{CheckedListener, SupplierCheck};
 
 type ObservabilityProviderEntry = (
     Arc<dyn ferron_core::providers::Provider<ObservabilityContext>>,
@@ -152,7 +158,7 @@ pub(crate) enum TcpPort {
 }
 
 impl TcpPort {
-    const fn number(self) -> u16 {
+    pub(crate) const fn number(self) -> u16 {
         match self {
             Self::Explicit { port } | Self::Default { port, .. } => port,
         }
@@ -173,7 +179,11 @@ impl TcpPort {
 
 /// What a server configuration is built for.
 #[derive(Clone, Copy)]
-enum Listener {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Listener {
     Tcp(TcpPort),
     /// All Unix sockets. They have no HTTPS counterpart to redirect to, and
     /// only `tls` directives of host blocks enable TLS on them.
@@ -776,7 +786,7 @@ fn host_label(filters: &ServerConfigurationHostFilters) -> String {
 /// Both the TLS settings and the client authentication policies of a listener
 /// are made from this list, so they cannot differ.
 fn applied_tls<'a>(
-    registry: &ferron_core::registry::Registry,
+    registry: Option<&ferron_core::registry::Registry>,
     hosts: &'a [HostBlock],
     global_config: &'a ServerConfigurationBlock,
     listener: Listener,
@@ -847,7 +857,7 @@ fn applied_tls<'a>(
 /// host's TLS. An automatic certificate would open the host to clients without
 /// a certificate, although nothing in the configuration says so.
 fn implicit_tls_entries<'a>(
-    registry: &ferron_core::registry::Registry,
+    registry: Option<&ferron_core::registry::Registry>,
     global_config: &'a ServerConfigurationBlock,
     filters: &ServerConfigurationHostFilters,
     covered_with_client_auth: bool,
@@ -883,7 +893,7 @@ fn implicit_tls_entries<'a>(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn https_policies(
-    registry: &ferron_core::registry::Registry,
+    registry: Option<&ferron_core::registry::Registry>,
     host_blocks: &[HostBlock],
     global_config: &ServerConfigurationBlock,
     port: u16,
@@ -1287,7 +1297,7 @@ impl BasicHttpModule {
 
         let mut policy_reader = PolicyReader::default();
         let applied = applied_tls(
-            registry,
+            Some(registry),
             hosts,
             global_config,
             listener,

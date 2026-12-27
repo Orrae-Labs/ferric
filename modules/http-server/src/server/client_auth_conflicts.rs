@@ -5,7 +5,10 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use ferron_core::config::validator::ConfigurationValidationError;
-use ferron_core::config::{ServerConfigurationHostFilters, ServerConfigurationPort};
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
+    ServerConfigurationSpan,
+};
 
 use super::tls_resolve::ip_key;
 use super::{client_auth_of, format_location};
@@ -30,11 +33,30 @@ pub(crate) enum BlockMerging {
 }
 
 /// The client authentication that a `tls` directive states.
-struct Statement {
-    policy: Arc<ClientAuthPolicy>,
+pub(super) struct Statement {
+    pub(super) policy: Arc<ClientAuthPolicy>,
     /// The block with the directive.
-    block: String,
-    span: Option<ferron_core::config::ServerConfigurationSpan>,
+    pub(super) block: String,
+    pub(super) span: Option<ServerConfigurationSpan>,
+}
+
+/// What each `tls` directive of a host block states.
+pub(super) fn statements<'a>(
+    filters: &'a ServerConfigurationHostFilters,
+    port: Option<u16>,
+    block: &'a ServerConfigurationBlock,
+    policy_reader: &'a mut PolicyReader,
+) -> impl Iterator<Item = Statement> + 'a {
+    let entries = block.directives.get("tls").into_iter().flatten();
+    entries.map(move |entry| Statement {
+        policy: client_auth_of(entry, Some(filters), policy_reader),
+        block: located_block(&block_name(filters, port), entry.span.as_ref()),
+        span: entry.span.clone(),
+    })
+}
+
+pub(super) fn located_block(name: &str, span: Option<&ServerConfigurationSpan>) -> String {
+    format!("`{name}` ({})", format_location(None, span).trim_end())
 }
 
 /// The IP address and the hostname of a host block.
@@ -64,21 +86,8 @@ pub(crate) fn check_merged_client_auth(
     let mut hosts: BTreeMap<Host, Vec<BlockStatements>> = BTreeMap::new();
     for port_config in port_configs {
         for (filters, block) in &port_config.hosts {
-            let statements = block
-                .directives
-                .get("tls")
-                .into_iter()
-                .flatten()
-                .map(|entry| Statement {
-                    policy: client_auth_of(entry, Some(filters), &mut policy_reader),
-                    block: format!(
-                        "`{}` ({})",
-                        block_name(filters, port_config.port),
-                        format_location(None, entry.span.as_ref()).trim_end()
-                    ),
-                    span: entry.span.clone(),
-                })
-                .collect();
+            let statements =
+                statements(filters, port_config.port, block, &mut policy_reader).collect();
             hosts
                 .entry((filters.ip.map(ip_key), filters.host.clone()))
                 .or_default()
@@ -127,7 +136,7 @@ fn conflict(first: &Statement, second: &Statement) -> ConfigurationValidationErr
 }
 
 /// The block as an operator would write it.
-fn block_name(filters: &ServerConfigurationHostFilters, port: Option<u16>) -> String {
+pub(super) fn block_name(filters: &ServerConfigurationHostFilters, port: Option<u16>) -> String {
     let mut name = match (&filters.host, filters.ip) {
         (Some(host), _) => host.clone(),
         (None, Some(IpAddr::V6(ip))) => format!("[{ip}]"),
