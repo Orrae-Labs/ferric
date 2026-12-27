@@ -558,9 +558,21 @@ mod tests {
             HeaderValue::from_static("public,tag=listing;private,url=/account"),
         );
         let purge = parse_litespeed_purge(&headers);
-        assert_eq!(purge.len(), 2);
-        assert_eq!(purge[0].scope, CacheScope::Public);
-        assert_eq!(purge[1].scope, CacheScope::Private);
+        assert_eq!(
+            purge,
+            [
+                PurgeOperation {
+                    scope: CacheScope::Public,
+                    selectors: vec![PurgeSelector::Tag("listing".to_owned())],
+                    mode: PurgeMode::Delete
+                },
+                PurgeOperation {
+                    scope: CacheScope::Private,
+                    selectors: vec![PurgeSelector::Url("/account".to_owned())],
+                    mode: PurgeMode::Delete
+                }
+            ]
+        );
     }
 
     #[test]
@@ -578,7 +590,21 @@ mod tests {
         headers.insert(&LS_PURGE, HeaderValue::from_static("tag=a;;tag=b"));
         let purge = parse_litespeed_purge(&headers);
         // Empty segment between ;; produces no operation
-        assert_eq!(purge.len(), 2);
+        assert_eq!(
+            purge,
+            [
+                PurgeOperation {
+                    scope: CacheScope::Public,
+                    selectors: vec![PurgeSelector::Tag("a".to_owned())],
+                    mode: PurgeMode::Delete
+                },
+                PurgeOperation {
+                    scope: CacheScope::Public,
+                    selectors: vec![PurgeSelector::Tag("b".to_owned())],
+                    mode: PurgeMode::Delete
+                }
+            ]
+        );
     }
 
     #[test]
@@ -590,8 +616,14 @@ mod tests {
         );
         let purge = parse_litespeed_purge(&headers);
         // Last scope wins for the segment: public
-        assert_eq!(purge.len(), 1);
-        assert_eq!(purge[0].scope, CacheScope::Public);
+        assert_eq!(
+            purge,
+            [PurgeOperation {
+                scope: CacheScope::Public,
+                selectors: vec![PurgeSelector::Tag("foo".to_owned())],
+                mode: PurgeMode::Delete
+            }]
+        );
     }
 
     #[test]
@@ -599,14 +631,14 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(&LS_PURGE, HeaderValue::from_static("some-unknown-token"));
         let purge = parse_litespeed_purge(&headers);
-        assert_eq!(purge.len(), 1);
-        assert_eq!(purge[0].selectors.len(), 1);
-        match &purge[0].selectors[0] {
-            PurgeSelector::Tag(t) => assert_eq!(t, "some-unknown-token"),
-            PurgeSelector::All | PurgeSelector::Url(_) | PurgeSelector::UrlPath(_) => {
-                panic!("expected Tag selector for bare token")
-            }
-        }
+        assert_eq!(
+            purge,
+            [PurgeOperation {
+                scope: CacheScope::Public,
+                selectors: vec![PurgeSelector::Tag("some-unknown-token".to_owned())],
+                mode: PurgeMode::Delete
+            }]
+        );
     }
 
     #[test]
@@ -639,7 +671,13 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(&LS_TAG, HeaderValue::from_static("tag-a,,tag-b"));
         let tags = parse_litespeed_tags(&headers, CacheScope::Public);
-        assert_eq!(tags.len(), 2);
+        assert_eq!(
+            tags,
+            ["tag-a", "tag-b"].map(|name| ScopedTag {
+                scope: CacheScope::Public,
+                name: name.to_owned(),
+            })
+        );
     }
 
     #[test]
@@ -705,9 +743,14 @@ mod tests {
             HeaderValue::from_static("public,stale,tag=listing"),
         );
         let purge = parse_litespeed_purge(&headers);
-        assert_eq!(purge.len(), 1);
-        assert_eq!(purge[0].mode, PurgeMode::Expire);
-        assert_eq!(purge[0].scope, CacheScope::Public);
+        assert_eq!(
+            purge,
+            [PurgeOperation {
+                scope: CacheScope::Public,
+                selectors: vec![PurgeSelector::Tag("listing".to_owned())],
+                mode: PurgeMode::Expire
+            }]
+        );
     }
 
     #[test]
@@ -715,7 +758,13 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(&LS_PURGE, HeaderValue::from_static("*,tag=foo"));
         let purge = parse_litespeed_purge(&headers);
-        assert_eq!(purge.len(), 1);
-        assert_eq!(purge[0].selectors.len(), 2);
+        assert_eq!(
+            purge,
+            [PurgeOperation {
+                scope: CacheScope::Public,
+                selectors: vec![PurgeSelector::All, PurgeSelector::Tag("foo".to_owned())],
+                mode: PurgeMode::Delete
+            }]
+        );
     }
 }
