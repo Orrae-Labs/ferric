@@ -77,7 +77,7 @@ Responses larger than `max_response_size` are still served, but Ferron does not 
 
 `purge_method` requires either HTTP basic authentication in the same scope or a matching `purge_allowed_ips` entry. Ferron returns `403 Forbidden` for an unauthenticated request from an IP that is not allowed. `purge_allowed_ips` passes matching IPs and also passes requests that already authenticated with basic authentication.
 
-`vary` adds request headers to the cache key, on top of the standard `Vary` response headers from the origin. `vary_cookies` adds named cookies to the key. A cookie listed in `vary_cookies` also counts as client identity for private responses. This keeps high-entropy tracking or session cookies from fragmenting the cache.
+`vary` adds request headers to the cache key, on top of the standard `Vary` response headers from the origin. A header that is absent, one that is empty and one with a non-ASCII value each get their own stored response. `vary_cookies` adds named cookies to the key. A cookie listed in `vary_cookies` also counts as client identity for private responses. This keeps high-entropy tracking or session cookies from fragmenting the cache.
 
 `ignore` removes response headers from the stored copy only. The live response still includes them.
 
@@ -267,7 +267,7 @@ Ferron stores each zone under `<persist dir>/<zone>`. Global zones use `global`,
 
 Mutations go to the journal in batches, controlled by `persist_interval`. The minimum is `1s`. Each batch lands in the operating system page cache, so it survives a process crash but not a power loss. A clean shutdown flushes pending mutations and syncs the files. On restart, Ferron replays the snapshot and then the journal.
 
-Each stored entry records which version of the cache rules admitted it. When an upgrade makes those rules stricter, Ferron drops the entries that older rules admitted, because it can't re-check them: the stored record doesn't say whether the original request carried `Authorization`. The cache refills from the origin, and the startup log reports how many entries were dropped. Entries written before Ferron recorded whether an entry may answer a request with `Authorization` are kept, without that permission: such requests go to the origin until the entry is replaced. Downgrading Ferron with a newer persistence directory stops the replay at the first newer record and logs a corruption warning, so delete the directory when you downgrade.
+Each stored entry records which version of the cache rules admitted it and built its key. When an upgrade makes those rules stricter or changes the key, Ferron drops the entries that older rules wrote, because it can't re-check them. The cache refills from the origin, and the startup log reports how many entries were dropped. Downgrading Ferron with a newer persistence directory stops the replay at the first newer record and logs a corruption warning, so delete the directory when you downgrade.
 
 Settings apply per zone in this order:
 

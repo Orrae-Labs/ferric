@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use ahash::{AHashMap, AHashSet};
@@ -5,7 +6,7 @@ use http::header::{HeaderMap, HeaderName};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::config::CacheConfig;
-use crate::store::VaryRule;
+use crate::store::{VaryRule, key_text};
 
 pub(super) const PRIVATE_COOKIE_NAMES: &[&str] =
     &["frontend", "phpsessid", "xf_session", "lsc_private"];
@@ -26,8 +27,7 @@ pub(super) fn build_base_key(
     let scheme = if encrypted { "https" } else { "http" };
     let host = headers
         .get(http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
+        .map_or(Cow::Borrowed(""), |value| key_text(value.as_bytes()))
         .to_ascii_lowercase();
     let path_and_query = uri
         .path_and_query()
@@ -40,20 +40,21 @@ pub(super) fn build_base_key(
     key
 }
 
+/// The request cookies, with names and values in the form of [`key_text`].
 pub(super) fn parse_cookies(headers: &HeaderMap) -> AHashMap<String, String> {
     let mut cookies = AHashMap::default();
-    for value in headers.get_all(http::header::COOKIE) {
-        let Some(text) = value.to_str().ok() else {
-            continue;
-        };
-        for cookie in text.split(';') {
-            let Some((name, value)) = cookie.split_once('=') else {
+    for line in headers.get_all(http::header::COOKIE) {
+        for cookie in line.as_bytes().split(|&byte| byte == b';') {
+            let mut parts = cookie.splitn(2, |&byte| byte == b'=');
+            let (Some(name), Some(value)) = (parts.next(), parts.next()) else {
                 continue;
             };
-            let name = name.trim();
-            let value = value.trim();
+            let name = name.trim_ascii();
             if !name.is_empty() {
-                cookies.insert(name.to_string(), value.to_string());
+                cookies.insert(
+                    key_text(name).into_owned(),
+                    key_text(value.trim_ascii()).into_owned(),
+                );
             }
         }
     }
@@ -96,7 +97,7 @@ pub(super) fn build_private_cache_key(
         for (name, value) in cookies {
             if vary_cookie_names
                 .iter()
-                .any(|candidate| candidate.eq_ignore_ascii_case(name))
+                .any(|candidate| key_text(candidate.as_bytes()).eq_ignore_ascii_case(name))
                 || crate::lscache::is_default_vary_cookie_name(name)
             {
                 let value = crate::store::normalize_key_value(value);
@@ -150,10 +151,13 @@ pub(super) fn build_vary_rule(
     let mut header_names: Vec<_> = header_names.into_iter().collect();
     header_names.sort_by(|left, right| left.as_str().cmp(right.as_str()));
 
-    let mut cookie_names: AHashSet<String> = ls_vary.cookies.iter().cloned().collect();
-    for name in &config.vary_cookies {
-        cookie_names.insert(name.clone());
-    }
+    // In the form `parse_cookies` gives, so a non-ASCII name still matches.
+    let cookie_names: AHashSet<String> = ls_vary
+        .cookies
+        .iter()
+        .chain(&config.vary_cookies)
+        .map(|name| key_text(name.as_bytes()).into_owned())
+        .collect();
     let mut cookie_names: Vec<_> = cookie_names.into_iter().collect();
     cookie_names.sort_unstable();
 

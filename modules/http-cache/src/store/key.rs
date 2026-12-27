@@ -1,6 +1,8 @@
 use ahash::AHashMap;
 use http::header::{HeaderMap, HeaderName};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::hash::BuildHasher;
 
 use crate::policy::CacheScope;
@@ -60,16 +62,19 @@ pub(super) fn build_entry_key<S: BuildHasher>(
         key.push('\n');
         key.push_str("h:");
         key.push_str(name.as_str());
-        key.push('=');
-        key.push_str(&header_values(headers, name));
+        // An absent field has no `=`, so it differs from an empty one.
+        if headers.contains_key(name) {
+            key.push('=');
+            key.push_str(&header_values(headers, name));
+        }
     }
 
     for cookie_name in &vary.cookie_names {
         key.push('\n');
         key.push_str("c:");
         key.push_str(cookie_name);
-        key.push('=');
         if let Some(value) = cookies.get(cookie_name) {
+            key.push('=');
             key.push_str(&normalize_key_value(value));
         }
     }
@@ -152,25 +157,53 @@ fn has_irregular_whitespace(bytes: &[u8]) -> bool {
     false
 }
 
+/// The text form of a field value, cookie or `Host` for a cache key.
+///
+/// Different bytes always give different text: bytes that are not printable
+/// ASCII become `\xNN` and a backslash is doubled. Tabs are kept for
+/// [`normalize_key_value`].
+#[must_use]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn key_text(value: &[u8]) -> Cow<'_, str> {
+    let is_plain = |byte: u8| matches!(byte, b'\t' | b' '..=b'~') && byte != b'\\';
+    if value.iter().all(|&byte| is_plain(byte))
+        && let Ok(text) = std::str::from_utf8(value)
+    {
+        return Cow::Borrowed(text);
+    }
+    let mut text = String::with_capacity(value.len() * 2);
+    for &byte in value {
+        if is_plain(byte) {
+            text.push(char::from(byte));
+        } else if byte == b'\\' {
+            text.push_str("\\\\");
+        } else {
+            // Writing to a `String` cannot fail.
+            let _infallible = write!(text, "\\x{byte:02x}");
+        }
+    }
+    Cow::Owned(text)
+}
+
 fn header_values(headers: &HeaderMap, name: &HeaderName) -> String {
     let mut iter = headers
         .get_all(name)
         .into_iter()
-        .filter_map(|v| v.to_str().ok());
+        .map(|value| normalize_key_value(&key_text(value.as_bytes())));
     let Some(first) = iter.next() else {
         return String::new();
     };
-    let first_norm = normalize_key_value(first);
     let Some(second) = iter.next() else {
-        return first_norm;
+        return first;
     };
     // Two or more values: collect, sort, join.
     let mut values = Vec::with_capacity(4);
-    values.push(first_norm);
-    values.push(normalize_key_value(second));
-    for v in iter {
-        values.push(normalize_key_value(v));
-    }
+    values.push(first);
+    values.push(second);
+    values.extend(iter);
     values.sort_unstable();
     values.join(", ")
 }
@@ -210,6 +243,25 @@ mod tests {
         );
 
         assert!(key.contains("h:accept-language=de de, en fr"), "{key}");
+    }
+
+    #[test]
+    fn an_absent_vary_cookie_is_not_an_empty_one() {
+        let mut rule = vary_on(&[]);
+        rule.cookie_names.push("currency".to_string());
+        let key = |cookies: &ahash::AHashMap<String, String>| {
+            build_entry_key(
+                "base",
+                CacheScope::Public,
+                None,
+                &rule,
+                &HeaderMap::new(),
+                cookies,
+                &rustc_hash::FxHashMap::default(),
+            )
+        };
+        let empty = ahash::AHashMap::from_iter([("currency".to_string(), String::new())]);
+        assert_ne!(key(&ahash::AHashMap::default()), key(&empty));
     }
 
     #[test]

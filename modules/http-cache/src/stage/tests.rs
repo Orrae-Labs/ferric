@@ -1240,3 +1240,60 @@ fn location_cache_settings_apply_whichever_request_comes_first() {
     assert!(!stage.get_config(&location).enabled);
     assert!(stage.get_config(&host).enabled);
 }
+
+#[test]
+fn absent_empty_and_non_ascii_vary_headers_get_different_variants() {
+    block_on(async {
+        let stage = test_stage();
+        let vary = [("cache-control", "public, max-age=60"), ("vary", "X-V")];
+        let requests: [&[&[u8]]; 5] = [
+            &[],
+            &[b""],
+            &[b"\xe9\xe9"],
+            &[b"\xe8\xe8"],
+            &[b"\\xe9\\xe9"],
+        ];
+        for (index, values) in requests.iter().enumerate() {
+            let mut ctx = cached_context("/vary", &[]);
+            let headers = ctx.req.as_mut().unwrap().headers_mut();
+            for value in *values {
+                headers.append("x-v", http::HeaderValue::from_bytes(value).unwrap());
+            }
+            let body = format!("variant {index}");
+            let upstream = upstream_response(http::StatusCode::OK, &vary, &body);
+            let answer = exchange(&stage, &mut ctx, upstream).await;
+            assert_eq!(answer, (true, http::StatusCode::OK, body), "{values:?}");
+        }
+    });
+}
+
+#[test]
+fn a_non_ascii_cookie_does_not_hide_the_others() {
+    use super::key::parse_cookies;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        http::HeaderValue::from_bytes(b"logged_in=alice; n=Jos\xe9; e=").unwrap(),
+    );
+    let cookies = parse_cookies(&headers);
+    assert_eq!(cookies.get("logged_in").map(String::as_str), Some("alice"));
+    assert_eq!(cookies.get("n").map(String::as_str), Some("Jos\\xe9"));
+    assert_eq!(cookies.get("e").map(String::as_str), Some(""));
+
+    let vary = ["logged_in".to_string()];
+    let key = |headers: &HeaderMap| build_private_cache_key(&parse_cookies(headers), None, &vary);
+    assert_eq!(key(&headers).as_deref(), Some("cookie:logged_in=alice"));
+    assert_eq!(key(&HeaderMap::new()), None);
+}
+
+#[test]
+fn a_non_ascii_host_is_part_of_the_base_key() {
+    let base_key = |host: &[u8]| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, http::HeaderValue::from_bytes(host).unwrap());
+        build_base_key(false, &headers, None, &http::Uri::from_static("/"))
+    };
+    assert_ne!(base_key(b"\xe9.test"), base_key(b"\xe8.test"));
+    assert_eq!(base_key(b"Example.COM"), "http://example.com/");
+}

@@ -5,25 +5,26 @@
 //! ```text
 //! u32 total_len      length in bytes of everything after this field
 //! u32 crc32          CRC32 of `kind` + `payload`
-//! u8  kind           0x04 = Put (full entry), 0x02 = Delete (key)
+//! u8  kind           0x05 = Put (full entry), 0x02 = Delete (key)
 //! payload            record-specific body
 //! ```
 //!
-//! The `Put` kind also carries the cache policy generation that admitted
-//! the entry. `0x01` is a `Put` written by a release whose policy is now
-//! known to admit responses the current one rejects: it let
-//! `proxy-revalidate` authorize storing a response to a request with
-//! `Authorization` (RFC 9111 section 3.5 does not list it).
-//! A record does not say whether the original request carried
-//! `Authorization`, so such entries can't be re-checked. They decode as
-//! [`DecodedRecord::LegacyPut`] and restore drops them. When a later policy
-//! change again admits less than before, give `Put` a new kind and treat the
-//! previous one as legacy in the same way.
+//! The `Put` kind also stands for the cache policy that admitted the entry
+//! and for the format of the entry key. The older kinds decode as
+//! [`DecodedRecord::LegacyPut`] and restore drops them:
 //!
-//! `0x04` adds one byte after the entry: whether the entry may answer a
-//! request with `Authorization` (RFC 9111 section 3.5). `0x03` has no such
-//! byte, so its entries are restored with that permission off: requests with
-//! `Authorization` go to the origin until the entry is replaced.
+//! - `0x04`: written before an absent, an empty and a non-ASCII `Vary` value
+//!   had different keys. Its key can match a request that the entry doesn't
+//!   answer.
+//! - `0x03`: the same, without the byte that says whether the entry may
+//!   answer a request with `Authorization` (RFC 9111 section 3.5).
+//! - `0x01`: also from a policy that let `proxy-revalidate` authorize storing
+//!   a response to a request with `Authorization`, which section 3.5 does not
+//!   list.
+//!
+//! When a later change admits less than before, or changes the entry key,
+//! give `Put` a new kind and treat the previous one as legacy in the same
+//! way.
 //!
 //! A `Put` payload carries every `StoredEntry` field except `lsc_cookies`. `created_at: Instant`
 //! is stored as a Unix epoch millisecond timestamp and re-derived on decode.
@@ -47,11 +48,13 @@ use crate::lscache::ScopedTag;
 use crate::policy::CacheScope;
 use crate::store::types::{StoredEntry, VaryRule};
 
-/// `Put` admitted under the current cache policy.
-const RECORD_PUT: u8 = 0x04;
-/// `Put` admitted under the current policy, without the byte that says
-/// whether the entry may answer a request with `Authorization`. Decoded,
-/// never written.
+/// `Put` with the current entry key format and cache policy.
+const RECORD_PUT: u8 = 0x05;
+/// `Put` with the entry key format that merged absent, empty and non-ASCII
+/// values. Decoded, never written.
+const RECORD_PUT_MERGED_KEYS: u8 = 0x04;
+/// Like [`RECORD_PUT_MERGED_KEYS`], without the byte that says whether the
+/// entry may answer a request with `Authorization`. Decoded, never written.
 const RECORD_PUT_WITHOUT_AUTHORIZED: u8 = 0x03;
 /// `Put` admitted under the policy before the RFC 9111 section 3.5 fix.
 /// Decoded, never written.
@@ -102,8 +105,8 @@ pub(in crate::store) enum DecodedRecord {
     Delete {
         key: String,
     },
-    /// A well-formed `Put` from an older cache policy. The entry must not be
-    /// served: restore treats it as removing `key`.
+    /// A well-formed `Put` from an older cache policy or entry key format. The
+    /// entry must not be served: restore treats it as removing `key`.
     LegacyPut {
         key: String,
     },
@@ -218,17 +221,11 @@ pub(in crate::store) fn decode_next(
     }
 
     let record = match kind {
-        RECORD_PUT | RECORD_PUT_WITHOUT_AUTHORIZED => {
+        RECORD_PUT => {
             let mut dec = Decoder::new(payload);
             let key = dec.str()?;
             let mut entry = decode_entry(&mut dec)?;
-            if kind == RECORD_PUT {
-                entry.answers_authorized = match dec.u8()? {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(DecodeError::Payload),
-                };
-            }
+            entry.answers_authorized = dec.flag()?;
             if !dec.is_done() {
                 return Err(DecodeError::Payload);
             }
@@ -237,12 +234,15 @@ pub(in crate::store) fn decode_next(
                 entry: Box::new(entry),
             }
         }
-        RECORD_PUT_LEGACY => {
+        RECORD_PUT_MERGED_KEYS | RECORD_PUT_WITHOUT_AUTHORIZED | RECORD_PUT_LEGACY => {
             // Decode the whole entry so a damaged record is still reported
             // as corruption rather than silently skipped.
             let mut dec = Decoder::new(payload);
             let key = dec.str()?;
             decode_entry(&mut dec)?;
+            if kind == RECORD_PUT_MERGED_KEYS {
+                dec.flag()?;
+            }
             if !dec.is_done() {
                 return Err(DecodeError::Payload);
             }
@@ -575,6 +575,15 @@ impl<'a> Decoder<'a> {
         self.take(1)?.first().copied().ok_or(DecodeError::Payload)
     }
 
+    /// A byte that must be 0 or 1.
+    fn flag(&mut self) -> Result<bool, DecodeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(DecodeError::Payload),
+        }
+    }
+
     fn u16(&mut self) -> Result<u16, DecodeError> {
         Ok(u16::from_be_bytes(
             self.take(2)?.try_into().map_err(|_| DecodeError::Eof)?,
@@ -640,8 +649,8 @@ mod tests {
 
     use super::{
         DecodeError, DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_LEGACY,
-        RECORD_PUT_WITHOUT_AUTHORIZED, decode_next, encode_delete, encode_entry_payload,
-        encode_put, frame,
+        RECORD_PUT_MERGED_KEYS, RECORD_PUT_WITHOUT_AUTHORIZED, decode_next, encode_delete,
+        encode_entry_payload, encode_put, frame,
     };
 
     fn test_entry() -> StoredEntry {
@@ -817,11 +826,11 @@ mod tests {
     }
 
     #[test]
-    fn put_without_no_vary_flag_decodes_as_false() {
+    fn put_without_no_vary_flag_is_not_corruption() {
         // Records written before the `no-vary` flag existed end right after
-        // the vary value. They must decode as `no_vary: false` (automatic
-        // vary cookies apply) rather than failing. Such records predate the
-        // `Authorization` byte, so they have the `0x03` kind.
+        // the vary value. They must decode as legacy rather than stop the
+        // replay. Such records predate the `Authorization` byte, so they
+        // have the `0x03` kind.
         let entry = test_entry();
         let mut payload = Vec::new();
         encode_entry_payload(&mut payload, "k", &entry).unwrap();
@@ -829,11 +838,12 @@ mod tests {
         let bytes = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload).unwrap();
 
         let (record, _) = decode_next(&bytes, 0).unwrap().unwrap();
-        let DecodedRecord::Put { entry: decoded, .. } = record else {
-            panic!("expected Put record");
-        };
-        assert!(!decoded.vary.no_vary);
-        assert_eq!(decoded.vary.cookie_names, entry.vary.cookie_names);
+        assert_eq!(
+            record,
+            DecodedRecord::LegacyPut {
+                key: "k".to_string()
+            }
+        );
     }
 
     #[test]
@@ -991,16 +1001,25 @@ mod tests {
     }
 
     #[test]
-    fn put_without_the_authorized_byte_is_restored_without_the_permission() {
+    fn puts_with_an_older_key_format_are_legacy() {
         let mut payload = Vec::new();
         encode_entry_payload(&mut payload, "k", &test_entry()).unwrap();
-        let blob = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload).unwrap();
-        let (record, end) = decode_next(&blob, 0).unwrap().unwrap();
-        let DecodedRecord::Put { entry, .. } = record else {
-            panic!("expected Put record");
-        };
-        assert!(!entry.answers_authorized);
-        assert_eq!(end, blob.len());
+        let without_authorized = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload).unwrap();
+        payload.push(1);
+        let merged_keys = frame(RECORD_PUT_MERGED_KEYS, &payload).unwrap();
+        for blob in [without_authorized, merged_keys] {
+            let (record, end) = decode_next(&blob, 0).unwrap().unwrap();
+            assert_eq!(
+                record,
+                DecodedRecord::LegacyPut {
+                    key: "k".to_string()
+                }
+            );
+            assert_eq!(end, blob.len());
+        }
+        *payload.last_mut().unwrap() = 2;
+        let damaged = frame(RECORD_PUT_MERGED_KEYS, &payload).unwrap();
+        assert_eq!(decode_next(&damaged, 0), Err(DecodeError::Payload));
     }
 
     #[test]
