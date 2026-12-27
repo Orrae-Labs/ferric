@@ -546,7 +546,7 @@ mod tests {
     use ferron_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::{BodyExt, Empty};
-    use rustc_hash::FxHashMap as StdHashMap;
+    use rustc_hash::FxHashMap;
 
     fn make_test_context(path: &str, config: Option<LayeredConfiguration>) -> HttpContext {
         let req: HttpRequest = Request::builder()
@@ -592,7 +592,7 @@ mod tests {
         variants: &[(&str, i64)],
         set_cookie: bool,
     ) -> LayeredConfiguration {
-        let mut block_directives = StdHashMap::default();
+        let mut block_directives = FxHashMap::default();
         if !affinity.is_empty() {
             block_directives.insert(
                 "affinity".to_string(),
@@ -618,14 +618,14 @@ mod tests {
             block_directives.insert("set_cookie".to_string(), vec![make_entry(vec![], None)]);
         }
 
-        let mut top_directives = StdHashMap::default();
+        let mut top_directives = FxHashMap::default();
         top_directives.insert(
             "canary".to_string(),
             vec![make_entry(
                 vec![make_value_string("ab_test")],
                 Some(ServerConfigurationBlock {
                     directives: Arc::new(block_directives),
-                    matchers: StdHashMap::default(),
+                    matchers: FxHashMap::default(),
                     span: None,
                 }),
             )],
@@ -634,7 +634,7 @@ mod tests {
         let mut config = LayeredConfiguration::new();
         config.add_layer(Arc::new(ServerConfigurationBlock {
             directives: Arc::new(top_directives),
-            matchers: StdHashMap::default(),
+            matchers: FxHashMap::default(),
             span: None,
         }));
         config
@@ -646,7 +646,7 @@ mod tests {
         set_cookie: bool,
         cookie: Vec<(&str, Option<&str>)>,
     ) -> LayeredConfiguration {
-        let mut block_directives = StdHashMap::default();
+        let mut block_directives = FxHashMap::default();
         if !affinity.is_empty() {
             block_directives.insert(
                 "affinity".to_string(),
@@ -672,7 +672,7 @@ mod tests {
             block_directives.insert("set_cookie".to_string(), vec![make_entry(vec![], None)]);
         }
 
-        let cookie_directives: StdHashMap<String, Vec<ServerConfigurationDirectiveEntry>> = cookie
+        let cookie_directives: FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>> = cookie
             .into_iter()
             .map(|(name, value)| {
                 let entry = value.map_or_else(
@@ -689,21 +689,21 @@ mod tests {
                     vec![],
                     Some(ServerConfigurationBlock {
                         directives: Arc::new(cookie_directives),
-                        matchers: StdHashMap::default(),
+                        matchers: FxHashMap::default(),
                         span: None,
                     }),
                 )],
             );
         }
 
-        let mut top_directives = StdHashMap::default();
+        let mut top_directives = FxHashMap::default();
         top_directives.insert(
             "canary".to_string(),
             vec![make_entry(
                 vec![make_value_string("ab_test")],
                 Some(ServerConfigurationBlock {
                     directives: Arc::new(block_directives),
-                    matchers: StdHashMap::default(),
+                    matchers: FxHashMap::default(),
                     span: None,
                 }),
             )],
@@ -712,7 +712,7 @@ mod tests {
         let mut config = LayeredConfiguration::new();
         config.add_layer(Arc::new(ServerConfigurationBlock {
             directives: Arc::new(top_directives),
-            matchers: StdHashMap::default(),
+            matchers: FxHashMap::default(),
             span: None,
         }));
         config
