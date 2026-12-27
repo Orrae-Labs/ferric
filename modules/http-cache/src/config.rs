@@ -549,27 +549,17 @@ pub(crate) fn resolve_persist_config(
         }
     }
 
-    let mut dir = None;
-    let mut interval = None;
-    let mut include_private = None;
-    for block in blocks {
-        if dir.is_none() {
-            dir = block_persist_dir(block);
-        }
-        if interval.is_none() {
-            interval = block_persist_interval(block);
-        }
-        if include_private.is_none() {
-            include_private = block_persist_private(block);
-        }
-    }
-
     PersistConfig {
-        dir,
-        interval: interval
+        dir: blocks.iter().find_map(|block| block_persist_dir(block)),
+        interval: blocks
+            .iter()
+            .find_map(|block| block_persist_interval(block))
             .unwrap_or(DEFAULT_PERSIST_INTERVAL)
             .max(MIN_PERSIST_INTERVAL),
-        include_private: include_private.unwrap_or(false),
+        include_private: blocks
+            .iter()
+            .find_map(|block| block_persist_private(block))
+            .unwrap_or(false),
     }
 }
 
