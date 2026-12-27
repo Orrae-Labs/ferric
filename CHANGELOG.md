@@ -155,6 +155,7 @@
 - **A reload stops all health checks of the old configuration**: a request that was in progress during the reload could start the old checks again. They went on until the next reload, and could mark a healthy backend as unhealthy if `active_check` had changed.
 - **An upstream with a client certificate is never used without TLS**: Ferron sent requests in cleartext and without the certificate if the URL of the upstream had no scheme, such as `backend:8443`, or if a variable in the URL gave an `http://` URL. The first is now a configuration error, and for the second the request gets a `502 Bad Gateway`.
 - **More spellings of a controlled header are dropped**: a client could still send `X.User` or `X~User` next to an `X-User` that `request_header` sets, and some backends read those as the verified header. Ferron now drops client headers that differ from it only in characters other than letters and digits.
+- **`request_header -X_User` keeps `X-User`**: a removal of the underscore spelling, a common defence against forged headers, also removed the header with hyphens, so a backend behind two proxies lost the verified identity. This affected only unreleased versions.
 
 #### Forward proxy
 

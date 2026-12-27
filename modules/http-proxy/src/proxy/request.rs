@@ -61,6 +61,16 @@ fn is_alias(a: &HeaderName, b: &HeaderName) -> bool {
     a.len() == b.len() && a != b && a.iter().zip(b).all(|(&a, &b)| byte(a) == byte(b))
 }
 
+/// Whether a header has the usual form of a name, such as `x-user`.
+///
+/// Removing `x_user` is the usual way to keep clients from forging `x-user`, so
+/// it must not remove `x-user` as well.
+fn is_usual_spelling(name: &HeaderName) -> bool {
+    name.as_str()
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// Removes client headers that a backend could take for one that Ferron sets
 /// or removes. CGI, WSGI and similar interfaces read `X_User` as `X-User`.
 fn strip_aliases(headers: &mut http::HeaderMap, config: &ProxyConfig) {
@@ -70,7 +80,12 @@ fn strip_aliases(headers: &mut http::HeaderMap, config: &ProxyConfig) {
             CLIENT_INFO_HEADERS
                 .iter()
                 .chain(config.headers_to_replace.iter().map(|(name, _)| name))
-                .chain(&config.headers_to_remove)
+                .chain(
+                    config
+                        .headers_to_remove
+                        .iter()
+                        .filter(|name| is_usual_spelling(name)),
+                )
                 .any(|controlled| is_alias(name, controlled))
         })
         .cloned()

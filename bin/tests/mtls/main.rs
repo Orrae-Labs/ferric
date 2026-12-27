@@ -912,3 +912,29 @@ fn a_visitor_cannot_send_another_spelling_of_a_header_the_edge_controls() {
     assert!(head.contains("x-client-cn: verified"), "{head}");
     assert!(head.contains("x_app_setting: kept"), "{head}");
 }
+
+#[test]
+fn removing_an_underscore_spelling_keeps_the_header_itself() {
+    let lab = Lab::new();
+    let backend = RawBackend::start(
+        "127.0.0.1:0",
+        &lab.ca,
+        &lab.server,
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    );
+    let (port, _edge) = lab.edge(&format!(
+        "request_header -X_Client_CN\n{}",
+        upstream(
+            &format!("https://{}", backend.address),
+            &lab.ca,
+            &lab.ca.client("edge"),
+            "",
+        )
+    ));
+    let headers = [("X-Client-CN", "verified"), ("X_Client_CN", "forged")];
+    assert_ok(&get(port, "app.example", &headers), "ok");
+    let seen = backend.take_seen();
+    let head = &seen[0].head;
+    assert!(head.contains("x-client-cn: verified"), "{head}");
+    assert!(!head.contains("forged"), "{head}");
+}
