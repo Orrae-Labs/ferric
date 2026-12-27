@@ -251,10 +251,14 @@ fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx
 pub(crate) fn parse_headers_config(
     ctx: &ferron_http::HttpContext,
 ) -> Result<Option<HeadersConfig>, HeaderEntryError> {
-    let header_entries = ctx.configuration.get_entries("header", false);
-    let cors_entries = ctx.configuration.get_entries("cors", false);
+    // The actions run one after another, so the most specific ones come last.
+    let header_entries = ctx
+        .configuration
+        .get_entries_in_application_order("header", false);
+    // CORS policies are not merged. The most specific one replaces the others.
+    let cors_entry = ctx.configuration.get_entry("cors", false);
 
-    if header_entries.is_empty() && cors_entries.is_empty() {
+    if header_entries.is_empty() && cors_entry.is_none() {
         return Ok(None);
     }
 
@@ -264,7 +268,7 @@ pub(crate) fn parse_headers_config(
         cfg.header_actions.push(parse_header_entry(entry, ctx)?);
     }
 
-    for entry in &cors_entries {
+    if let Some(entry) = cors_entry {
         let mut cors = CorsConfig::default();
         if let Some(block) = &entry.children {
             parse_cors_block(block, &mut cors, ctx);
@@ -307,5 +311,90 @@ mod tests {
             "Invalid header name 'bad name': invalid HTTP header name"
         );
         assert!(error.source().is_none());
+    }
+
+    fn entry(
+        args: &[&str],
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args: args
+                .iter()
+                .map(|arg| {
+                    ferron_core::config::ServerConfigurationValue::String((*arg).to_string(), None)
+                })
+                .collect(),
+            children,
+            span: None,
+        }
+    }
+
+    fn block(
+        name: &str,
+        entries: Vec<ServerConfigurationDirectiveEntry>,
+    ) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: std::sync::Arc::new(std::iter::once((name.to_string(), entries)).collect()),
+            ..Default::default()
+        }
+    }
+
+    /// Parses a configuration with `outer` in a host and `inner` in a location.
+    fn parse_layers(
+        outer: ServerConfigurationBlock,
+        inner: ServerConfigurationBlock,
+    ) -> Result<Option<HeadersConfig>, HeaderEntryError> {
+        let mut ctx = HttpContext::default();
+        ctx.configuration.add_layer(std::sync::Arc::new(outer));
+        ctx.configuration.mark_current_skip_noinherit();
+        ctx.configuration.add_layer(std::sync::Arc::new(inner));
+        parse_headers_config(&ctx)
+    }
+
+    // Requirement: the `header` directives of the most specific block are
+    // applied last, and each block keeps its own order.
+    #[test]
+    fn inner_header_actions_run_after_outer_ones() {
+        let config = parse_layers(
+            block(
+                "header",
+                vec![entry(&["X-Frame-Options", "ALLOWALL"], None)],
+            ),
+            block(
+                "header",
+                vec![
+                    entry(&["X-Frame-Options", "DENY"], None),
+                    entry(&["+X-Frame-Options", "second"], None),
+                ],
+            ),
+        )
+        .unwrap()
+        .unwrap();
+
+        let values: Vec<_> = config
+            .header_actions
+            .iter()
+            .map(|action| match action {
+                HeaderAction::Append(_, value) | HeaderAction::Replace(_, value) => value.as_str(),
+                HeaderAction::Remove(_) => "",
+            })
+            .collect();
+        assert_eq!(values, ["ALLOWALL", "DENY", "second"]);
+    }
+
+    // Requirement: the CORS policy of the most specific block applies alone.
+    #[test]
+    fn inner_cors_policy_replaces_the_outer_one() {
+        let policy = |origin: &str| {
+            let origins = block("origins", vec![entry(&[origin], None)]);
+            block("cors", vec![entry(&[], Some(origins))])
+        };
+        let config = parse_layers(policy("*"), policy("https://app.example"))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            config.cors.unwrap().origins,
+            AllowedOrigins::Listed(origins) if origins == ["https://app.example"]
+        ));
     }
 }

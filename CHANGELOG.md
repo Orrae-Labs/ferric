@@ -278,6 +278,10 @@
 - **A local CA that cannot be read is not replaced**: if `ca.crt` or `ca.key` existed but could not be read, for example after a permission change, Ferron created a new CA over it, and every client that trusted the old CA rejected the new certificates. It now reports an error that names the file and leaves both files unchanged.
 - **Cached private keys always get `0600` permissions**: a key file that already existed with wider permissions kept them when Ferron wrote a new key into it.
 
+#### HTTP headers
+
+- **`header` and `cors` in an inner block win over outer ones**: a global or host `header` ran after the one of a `location`, and an outer `cors` replaced the inner one. A broad `origins "*"` policy therefore also applied to locations with a stricter policy. The most specific `cors` block now applies, and inner `header` directives run last.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

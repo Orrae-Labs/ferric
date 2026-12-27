@@ -23,6 +23,8 @@ example.com {
 }
 ```
 
+Ferron applies the `header` directives of outer blocks first and those of inner blocks, such as `location`, last. An inner `header` therefore overrides an outer one with the same name.
+
 ### Interpolation variables
 
 | Variable             | Value                              |
@@ -63,7 +65,7 @@ example.com {
 | `max_age`        | `<duration>`  | Preflight cache duration, for example `86400` (seconds) or `"1d"`. | none |
 | `expose_headers` | `<string>...` | Response headers exposed to the browser.        | none                 |
 
-`origins` accepts interpolation, for example `{{request.header.origin}}` to reflect the `Origin` header. With no `origins` value, CORS stays disabled. A `max_age` that is negative or not a duration is a configuration error.
+`origins` accepts interpolation, for example `{{request.header.origin}}` to reflect the `Origin` header. With no `origins` value, CORS stays disabled. Only the `cors` block of the innermost matching block applies. Blocks are not merged, so repeat the options that an inner block should keep. A `max_age` that is negative or not a duration is a configuration error.
 
 ### Preflight and response headers
 

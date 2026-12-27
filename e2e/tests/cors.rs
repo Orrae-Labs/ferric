@@ -300,3 +300,43 @@ async fn test_cors_vary_origin_header() {
         "Vary header should contain Origin, got: {vary}"
     );
 }
+
+// A stricter `cors` and `header` in a location win over the ones of the host.
+#[tokio::test]
+async fn test_location_overrides_host_cors_and_header() {
+    let config = br#"
+*:80 {
+    cors {
+        origins "*"
+    }
+    header X-Frame-Options "SAMEORIGIN"
+    root "/var/www/ferron"
+
+    location /private {
+        cors {
+            origins "https://app.example"
+        }
+        header X-Frame-Options "DENY"
+    }
+}
+"#;
+
+    let ctx = CorsTestContext::new(config).await;
+
+    for (path, allowed_origin, frame_options) in [
+        ("/index.html", Some("*"), "SAMEORIGIN"),
+        ("/private/", None, "DENY"),
+    ] {
+        let resp = ctx
+            .client
+            .get(format!("{}{path}", ctx.base_url))
+            .header("Origin", "https://other.example")
+            .send()
+            .await
+            .expect("GET failed");
+
+        let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
+        assert_eq!(header("access-control-allow-origin"), allowed_origin);
+        assert_eq!(header("x-frame-options"), Some(frame_options));
+    }
+}

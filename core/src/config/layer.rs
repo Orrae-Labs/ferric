@@ -137,6 +137,25 @@ impl LayeredConfiguration {
             .collect()
     }
 
+    /// Get all entries for a directive, lowest-priority layer first.
+    ///
+    /// Use this for directives that are applied one after another, so that an
+    /// entry in a more specific layer has the last word. Entries of one layer
+    /// keep their configuration order. `inherit` has the same meaning as in
+    /// [`get_entries`](Self::get_entries).
+    #[must_use]
+    pub fn get_entries_in_application_order<'a>(
+        &'a self,
+        directive: &str,
+        inherit: bool,
+    ) -> Vec<&'a crate::config::ServerConfigurationDirectiveEntry> {
+        self.effective_layers(inherit)
+            .rev()
+            .filter_map(|layer| layer.directives.get(directive))
+            .flatten()
+            .collect()
+    }
+
     /// Get entries for a directive from the host chain only.
     ///
     /// This covers the matched host plus nested `location`/`if` layers,
@@ -268,7 +287,7 @@ impl LayeredConfiguration {
     fn effective_layers(
         &self,
         inherit: bool,
-    ) -> impl Iterator<Item = &Arc<crate::config::ServerConfigurationBlock>> {
+    ) -> impl DoubleEndedIterator<Item = &Arc<crate::config::ServerConfigurationBlock>> {
         let (chain_start, global_fallback_count) = match (inherit, self.host_chain_start()) {
             (false, Some(host_layer)) => (host_layer, self.global_layer_count),
             (true, _) | (false, None) => (0, 0),
@@ -319,6 +338,27 @@ mod tests {
             matchers: FxHashMap::default(),
             span: None,
         }
+    }
+
+    #[test]
+    fn application_order_starts_with_the_lowest_priority() {
+        let mut layered = LayeredConfiguration::new();
+        layered.add_layer(Arc::new(make_block(vec![("header", vec!["global"])])));
+        layered.mark_end_of_global_layers();
+        layered.add_layer(Arc::new(make_block(vec![("header", vec!["wildcard"])])));
+        layered.add_layer(Arc::new(make_block(vec![
+            ("header", vec!["host 1"]),
+            ("header", vec!["host 2"]),
+        ])));
+        layered.mark_current_skip_noinherit();
+        layered.add_layer(Arc::new(make_block(vec![("header", vec!["location"])])));
+
+        let values: Vec<_> = layered
+            .get_entries_in_application_order("header", false)
+            .iter()
+            .filter_map(|entry| entry.args.first()?.as_str())
+            .collect();
+        assert_eq!(values, ["global", "host 1", "host 2", "location"]);
     }
 
     fn make_nested_block(
