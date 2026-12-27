@@ -62,7 +62,7 @@ impl Body for MultipartByterangeBody {
                         return Poll::Ready(Some(result.map(http_body::Frame::data)));
                     }
                     Poll::Pending => return Poll::Pending,
-                    Poll::Ready(_) => {}
+                    Poll::Ready(None) => {}
                 }
             }
         }
