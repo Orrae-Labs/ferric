@@ -271,15 +271,16 @@ fn parse_cookie_config(block: &ServerConfigurationBlock) -> CookieConfig {
     cookie
 }
 
-/// Parse all `canary` directives from the layered configuration.
+/// The last well-formed `canary` entry in lookup order, which visits the
+/// highest-priority layer first.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn parse_canary_config(config: &LayeredConfiguration) -> Vec<CanaryConfig> {
+pub(crate) fn parse_canary_config(config: &LayeredConfiguration) -> Option<CanaryConfig> {
     config
         .get_entries("canary", true)
         .into_iter()
-        .filter_map(parse_canary_entry)
-        .collect()
+        .rev()
+        .find_map(parse_canary_entry)
 }

@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
@@ -240,29 +241,9 @@ impl Stage<HttpContext> for CanaryStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        let entries = parse_canary_config(&ctx.configuration);
-        let Some(config) = entries.into_iter().next_back() else {
+        let Some(compiled) = self.state.get_or_compile(&ctx.configuration) else {
             return Ok(StageOutcome::Continue);
         };
-
-        // Use the layer Arc pointer identities as a cache key. When the
-        // configuration is reloaded, new Arc pointers are created, so the
-        // ring cache entries are naturally invalidated (and cleared via
-        // register_modules).
-        let config_key = ctx
-            .configuration
-            .layers
-            .iter()
-            .filter_map(|arc| {
-                if arc.has_directive("canary") {
-                    Some(Arc::as_ptr(arc) as usize)
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let compiled = self.state.get_or_insert(&config_key, &config);
 
         let key = affinity_key(&compiled.config.affinity, ctx);
         let variant_index = compiled.ring.get(key.value().as_bytes());
@@ -383,24 +364,31 @@ impl Stage<HttpContext> for CanaryStage {
 }
 
 impl CanaryState {
-    /// Get the compiled canary configuration for the given config key,
-    /// building (and caching) the consistent hash ring on a miss.
-    fn get_or_insert(&self, config_key: &Vec<usize>, config: &CanaryConfig) -> Arc<CanaryCompiled> {
+    /// Returns `None` when no layer has a well-formed `canary` entry.
+    fn get_or_compile(&self, configuration: &LayeredConfiguration) -> Option<Arc<CanaryCompiled>> {
+        // Use the layer Arc pointer identities as a cache key. When the
+        // configuration is reloaded, new Arc pointers are created, so the
+        // ring cache entries are naturally invalidated (and cleared via
+        // register_modules).
+        let config_key = configuration
+            .layers
+            .iter()
+            .filter(|layer| layer.has_directive("canary"))
+            .map(|layer| Arc::as_ptr(layer) as usize)
+            .collect::<Vec<_>>();
+
         {
             let cache = self.rings.read();
-            if let Some(compiled) = cache.get(config_key) {
-                return Arc::clone(compiled);
+            if let Some(compiled) = cache.get(&config_key) {
+                return Some(Arc::clone(compiled));
             }
         }
 
-        let compiled = Arc::new(CanaryCompiled {
-            config: config.clone(),
-            ring: VariantRing::new(&config.variants),
-        });
-        self.rings
-            .write()
-            .insert(config_key.clone(), Arc::clone(&compiled));
-        compiled
+        let config = parse_canary_config(configuration)?;
+        let ring = VariantRing::new(&config.variants);
+        let compiled = Arc::new(CanaryCompiled { config, ring });
+        self.rings.write().insert(config_key, Arc::clone(&compiled));
+        Some(compiled)
     }
 }
 
@@ -535,7 +523,6 @@ fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveR
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use ferron_core::config::layer::LayeredConfiguration;
     use ferron_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
