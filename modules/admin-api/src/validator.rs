@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use ferron_core::config::validator::{
-    ConfigurationValidator, ConfigurationValidatorContext, entry_span,
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext, entry_span,
 };
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
@@ -40,10 +40,35 @@ impl ConfigurationValidator for AdminConfigurationValidator {
                 add_admin_best_practice_diagnostics(admin, ctx);
                 ferron_core::check_unused_subdirectives!(admin, sub, &mut ctx.diagnostics, ctx.scope.clone());
             });
+            validate_auth_token(config)?;
         }
 
         Ok(())
     }
+}
+
+fn validate_auth_token(
+    config: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    let enabled_blocks = config
+        .directives
+        .get("admin")
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.get_flag())
+        .filter_map(|entry| entry.children.as_ref());
+    for entry in enabled_blocks
+        .filter_map(|admin| admin.directives.get("auth_token"))
+        .flatten()
+    {
+        entry.get_secret().map_err(|error| {
+            ConfigurationValidationError::from(format!(
+                "Invalid `auth_token` in the `admin` block - {error}"
+            ))
+            .with_span(entry_span(entry))
+        })?;
+    }
+    Ok(())
 }
 
 fn add_admin_best_practice_diagnostics(
@@ -70,11 +95,7 @@ fn add_admin_best_practice_diagnostics(
         return;
     };
 
-    let has_auth_token = admin
-        .directives
-        .get("auth_token")
-        .and_then(|entries| entries.first())
-        .is_some_and(|e| !e.args.is_empty());
+    let has_auth_token = admin.directives.contains_key("auth_token");
 
     if !addr.ip().is_loopback() && !has_auth_token {
         ctx.add_best_practice_violation(

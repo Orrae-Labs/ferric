@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
-use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::{
+    SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+};
 
 #[derive(Debug, Clone)]
 #[expect(
@@ -24,19 +26,32 @@ pub struct AdminConfig {
 impl AdminConfig {
     /// Returns `None` when the global block has no `admin` directive or has
     /// `admin false`, which disables the admin API.
-    #[must_use]
-    pub fn from_global(global_config: &ServerConfigurationBlock) -> Option<Self> {
-        let admin_entries = global_config.directives.get("admin")?;
-        let admin_entry = admin_entries.first()?;
-        if !admin_entry.get_flag() {
-            return None;
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `auth_token` holds no usable token.
+    pub fn from_global(
+        global_config: &ServerConfigurationBlock,
+    ) -> Result<Option<Self>, SecretError> {
+        let Some(admin_entry) = global_config
+            .directives
+            .get("admin")
+            .and_then(|entries| entries.first())
+            .filter(|entry| entry.get_flag())
+        else {
+            return Ok(None);
+        };
         let empty_block = ServerConfigurationBlock::default();
         let admin_block = admin_entry.children.as_ref().unwrap_or(&empty_block);
 
         let listen =
             parse_listen(admin_block).unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8081)));
-        let auth_token = parse_string_value(admin_block, "auth_token");
+        let auth_token = admin_block
+            .directives
+            .get("auth_token")
+            .and_then(|entries| entries.first())
+            .map(ServerConfigurationDirectiveEntry::get_secret)
+            .transpose()?;
         let health = parse_bool_flag(admin_block, "health").unwrap_or(true);
         let status = parse_bool_flag(admin_block, "status").unwrap_or(true);
         let config = parse_bool_flag(admin_block, "config").unwrap_or(true);
@@ -44,7 +59,7 @@ impl AdminConfig {
         let reload_get = parse_bool_flag(admin_block, "reload_get").unwrap_or(true);
         let runtime = parse_bool_flag(admin_block, "runtime").unwrap_or(true);
 
-        Some(Self {
+        Ok(Some(Self {
             listen,
             auth_token,
             health,
@@ -53,7 +68,7 @@ impl AdminConfig {
             reload_post,
             reload_get,
             runtime,
-        })
+        }))
     }
 }
 
@@ -63,15 +78,6 @@ fn parse_listen(block: &ServerConfigurationBlock) -> Option<SocketAddr> {
     let value = entry.args.first()?;
     let addr_str = value.as_string_with_interpolations(&HashMap::new())?;
     addr_str.parse().ok()
-}
-
-fn parse_string_value(block: &ServerConfigurationBlock, directive: &str) -> Option<String> {
-    let entries = block.directives.get(directive)?;
-    let entry = entries.first()?;
-    entry
-        .args
-        .first()
-        .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))
 }
 
 /// Accepts `true`, `false`, or bare presence (counts as `true`).
@@ -84,7 +90,10 @@ fn parse_bool_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use ferron_core::config::validator::{ConfigurationValidator, ConfigurationValidatorContext};
+    use ferron_core::config::{
+        ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
+    };
 
     fn admin(
         args: Vec<ServerConfigurationValue>,
@@ -123,12 +132,67 @@ mod tests {
         )])
     }
 
+    fn is_enabled(global_config: &ServerConfigurationBlock) -> bool {
+        AdminConfig::from_global(global_config).unwrap().is_some()
+    }
+
     #[test]
     fn admin_false_disables_the_admin_api() {
         let flag = |value| vec![ServerConfigurationValue::Boolean(value, None)];
-        assert!(AdminConfig::from_global(&admin(flag(false), &[])).is_none());
-        assert!(AdminConfig::from_global(&admin(flag(true), &[])).is_some());
-        assert!(AdminConfig::from_global(&admin(vec![], &[])).is_some());
-        assert!(AdminConfig::from_global(&ServerConfigurationBlock::default()).is_none());
+        assert!(!is_enabled(&admin(flag(false), &[])));
+        assert!(is_enabled(&admin(flag(true), &[])));
+        assert!(is_enabled(&admin(vec![], &[])));
+        assert!(!is_enabled(&ServerConfigurationBlock::default()));
+    }
+
+    fn validate(config: &ServerConfigurationBlock) -> Result<(), String> {
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: true,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        crate::validator::AdminConfigurationValidator
+            .validate_block(config, &mut ctx)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_configured_token_is_used_or_refused() {
+        let variable = |name: &str| {
+            ServerConfigurationValue::InterpolatedString(
+                vec![ServerConfigurationInterpolatedStringPart::Variable(
+                    name.to_string(),
+                )],
+                None,
+            )
+        };
+        // Cargo sets `CARGO_MANIFEST_DIR` for every test run.
+        let from_env = admin(
+            vec![],
+            &[("auth_token", variable("env.CARGO_MANIFEST_DIR"))],
+        );
+        assert_eq!(validate(&from_env), Ok(()));
+        let token = AdminConfig::from_global(&from_env)
+            .unwrap()
+            .and_then(|config| config.auth_token);
+        assert_eq!(token, std::env::var("CARGO_MANIFEST_DIR").ok());
+
+        for value in [
+            variable("env.FERRON_TEST_UNSET_TOKEN"),
+            ServerConfigurationValue::String(String::new(), None),
+        ] {
+            let config = admin(vec![], &[("auth_token", value.clone())]);
+            let error = validate(&config).unwrap_err();
+            assert!(error.contains("`auth_token`"), "{error}");
+            assert!(AdminConfig::from_global(&config).is_err());
+
+            // A disabled admin API needs no token.
+            let disabled = vec![ServerConfigurationValue::Boolean(false, None)];
+            let config = admin(disabled, &[("auth_token", value)]);
+            assert_eq!(validate(&config), Ok(()));
+            assert!(!is_enabled(&config));
+        }
     }
 }

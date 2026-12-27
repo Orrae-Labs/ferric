@@ -238,6 +238,7 @@
 #### Admin API
 
 - **`admin false` disables the admin API**: Ferron ignored the value, so `admin false` started an unauthenticated admin listener on `127.0.0.1:8081`.
+- **An admin token from an unset variable is a configuration error**: with `auth_token "{{env.ADMIN_TOKEN}}"` and the variable unset, the text `{{env.ADMIN_TOKEN}}` itself was the token, which anyone could guess. Such a token, or a blank one, now fails configuration validation.
 
 ## Ferron 3.0.0-rc.11
 

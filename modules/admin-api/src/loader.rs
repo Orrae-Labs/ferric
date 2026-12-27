@@ -121,7 +121,8 @@ impl ModuleLoader for AdminApiModuleLoader {
     ) -> Result<(), Box<dyn std::error::Error>> {
         LazyLock::force(&ADMIN_METRICS);
 
-        let admin_config = AdminConfig::from_global(&config.global_config);
+        let admin_config = AdminConfig::from_global(&config.global_config)
+            .map_err(|error| format!("Invalid `auth_token` in the `admin` block: {error}"))?;
 
         match (self.cache.take(), admin_config) {
             (Some(cached), Some(new_config)) => {

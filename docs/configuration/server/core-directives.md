@@ -207,6 +207,8 @@ The `admin` block configures the built-in administration endpoints. Without an `
 | `reload_get`  | `[bool]`             | `true`             | Enables `GET /reload`.                                                  |
 | `runtime`     | `[bool]`             | `true`             | Enables `GET /runtime`.                                                 |
 
+`auth_token` accepts `{{env.NAME}}`, for example `auth_token "{{env.ADMIN_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error. Set the variable for `ferron validate` and `ferron doctor` too.
+
 `/health` returns `200 OK`, or `503 Service Unavailable` during shutdown. It is always exempt from authentication, because load balancers and orchestrators require it.
 
 `/status` returns JSON with uptime, active connections, request count, and reload count.
