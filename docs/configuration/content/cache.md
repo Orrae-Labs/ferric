@@ -153,6 +153,7 @@ Ferron only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - Responses with status `206`, `304`, `412` or `416` are never stored, whatever their `Cache-Control` says. They answer the range or precondition of one request.
 - Requests with a `Range` header bypass the cache.
 - Built-in error responses generated after the main pipeline are not stored.
+- A `304 Not Modified` that revalidates a stored response can also end its storage. When the updated headers say `no-store` or `no-cache`, or `private` for a public entry, Ferron answers the request that caused the revalidation and drops the entry.
 
 Stored responses never keep hop-by-hop fields: `Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`, `Transfer-Encoding` and `Upgrade`, plus every field a `Connection` line names (RFC 9110 section 7.6.1). Every `Connection` line counts, and an element that is not a field name is skipped without hiding the others.
 

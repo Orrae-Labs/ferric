@@ -443,6 +443,7 @@ fn update_entry_headers_records_admitted_replace() {
             let stored = store.update_entry_headers_by_key(
                 "https://example.com/page\nscope=public",
                 refreshed.clone(),
+                None,
                 false,
             );
             assert!(stored.is_some());

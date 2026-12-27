@@ -392,17 +392,12 @@ pub(crate) fn evaluate_response_policy(
     // LiteSpeed headers drive the scope only when they override the policy.
     // Without the override flag, they may still reject storage (no-store /
     // no-cache), but they must not decide scope or TTL.
-    let (explicit_private, explicit_public) = overriding.map_or_else(
-        || {
-            (
-                standard.private,
-                standard.public || standard.s_maxage.is_valid(),
-            )
-        },
-        |control| (control.private, control.public || control.shared),
+    let explicit_public = overriding.map_or_else(
+        || standard.public || standard.s_maxage.is_valid(),
+        |control| control.public || control.shared,
     );
 
-    let scope = if explicit_private {
+    let scope = if is_private(&standard, overriding) {
         CacheScope::Private
     } else if explicit_public || cacheable_by_default(status) {
         CacheScope::Public
@@ -432,6 +427,10 @@ pub(crate) fn evaluate_response_policy(
         freshness: standard.freshness(ttl),
         no_cache_field_names: standard.no_cache_field_names,
     })
+}
+
+fn is_private(standard: &StandardCacheControl, overriding: Option<&LiteSpeedCacheControl>) -> bool {
+    overriding.map_or(standard.private, |control| control.private)
 }
 
 /// The response directives of RFC 9111 section 5.2.2 that Ferron uses.
@@ -665,13 +664,86 @@ fn overriding_control(
     ls_control.filter(|control| litespeed_override_cache_control && control.decides_policy())
 }
 
-/// RFC 9111 section 4.3.4: the stored response's freshness must be updated
-/// from the 304 response's headers, so `headers` is the merged set.
+/// What a stored entry may be used for after a `304` updated its headers.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn recalculate_freshness(
+pub(crate) struct RevalidatedReuse {
+    pub freshness: Freshness,
+    /// See [`StoreTerms::no_cache_field_names`].
+    pub no_cache_field_names: Vec<HeaderName>,
+}
+
+/// Decides whether an entry of `scope` stays stored once a `304` updated its
+/// headers, where `headers` is the merged set (RFC 9111 section 4.3.4).
+///
+/// Returns `None` when the merged headers no longer allow storing it, for
+/// example because the origin now says `no-store`, or `private` for an entry
+/// that every client shares.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn reuse_after_revalidation(
+    scope: CacheScope,
+    status: StatusCode,
+    headers: &HeaderMap,
+    ls_control: Option<&LiteSpeedCacheControl>,
+    litespeed_override_cache_control: bool,
+) -> Option<RevalidatedReuse> {
+    let decision = evaluate_response_policy(
+        status,
+        headers,
+        // Whether the entry may answer a request with `Authorization` is
+        // recorded on the entry, and `Set-Cookie` is never stored.
+        false,
+        false,
+        ls_control,
+        litespeed_override_cache_control,
+    );
+    let no_cache_field_names = match decision {
+        ResponseCacheDecision::Store(terms) => match (scope, terms.scope) {
+            (CacheScope::Public, CacheScope::Private) => return None,
+            (CacheScope::Public, CacheScope::Public) | (CacheScope::Private, _) => {
+                terms.no_cache_field_names
+            }
+        },
+        // Without a lifetime the entry stays, and is revalidated on each use.
+        ResponseCacheDecision::Reject(RejectReason::ZeroTtl) => {
+            let standard = parse_standard_cache_control(headers);
+            let overriding = overriding_control(ls_control, litespeed_override_cache_control);
+            if scope == CacheScope::Public && is_private(&standard, overriding) {
+                return None;
+            }
+            standard.no_cache_field_names
+        }
+        ResponseCacheDecision::Reject(
+            RejectReason::Request(_)
+            | RejectReason::HeadNoStore
+            | RejectReason::ResponseNoStore
+            | RejectReason::ResponseNoCache
+            | RejectReason::NotCacheable
+            | RejectReason::AuthorizationPublic
+            | RejectReason::PublicSetCookie
+            | RejectReason::PrivateNoIdentity,
+        ) => return None,
+    };
+    Some(RevalidatedReuse {
+        freshness: recalculate_freshness(
+            scope,
+            headers,
+            ls_control,
+            litespeed_override_cache_control,
+        ),
+        no_cache_field_names,
+    })
+}
+
+/// RFC 9111 section 4.3.4: the stored response's freshness must be updated
+/// from the 304 response's headers, so `headers` is the merged set.
+fn recalculate_freshness(
     scope: CacheScope,
     headers: &HeaderMap,
     ls_control: Option<&LiteSpeedCacheControl>,

@@ -1317,3 +1317,62 @@ fn a_304_to_a_client_conditional_is_not_stored() {
         assert_eq!(answer, (true, http::StatusCode::OK, "page".to_string()));
     });
 }
+
+#[test]
+fn a_304_that_forbids_shared_reuse_drops_the_entry() {
+    for (cache_control, stays) in [
+        ("private, max-age=600", false),
+        ("private", false),
+        ("no-store, max-age=600", false),
+        ("no-cache, max-age=600", false),
+        ("public, max-age=600", true),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let stored = [("cache-control", "public, max-age=600"), ("etag", "\"v1\"")];
+            let mut ctx = cached_context("/page", &[]);
+            let upstream = upstream_response(http::StatusCode::OK, &stored, "stored");
+            exchange(&stage, &mut ctx, upstream).await;
+
+            let mut ctx = cached_context("/page", &[("cache-control", "no-cache")]);
+            let update = [("cache-control", cache_control), ("etag", "\"v1\"")];
+            let upstream = upstream_response(http::StatusCode::NOT_MODIFIED, &update, "");
+            let answer = exchange(&stage, &mut ctx, upstream).await;
+            assert_eq!(answer, (true, http::StatusCode::OK, "stored".to_string()));
+
+            let mut ctx = cached_context("/page", &[]);
+            let upstream = upstream_response(http::StatusCode::OK, &stored, "fresh");
+            let (asked_upstream, _, body) = exchange(&stage, &mut ctx, upstream).await;
+            assert_eq!(asked_upstream, !stays, "{cache_control}");
+            assert_eq!(body, if stays { "stored" } else { "fresh" });
+        });
+    }
+}
+
+#[test]
+fn a_304_with_a_litespeed_private_directive_drops_the_public_entry() {
+    use crate::lscache::LiteSpeedCacheControl;
+    use crate::policy::reuse_after_revalidation;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        http::HeaderValue::from_static("public, max-age=600"),
+    );
+    let ls_control = LiteSpeedCacheControl {
+        private: true,
+        ..LiteSpeedCacheControl::default()
+    };
+    let reuse = |scope, is_override| {
+        reuse_after_revalidation(
+            scope,
+            http::StatusCode::OK,
+            &headers,
+            Some(&ls_control),
+            is_override,
+        )
+    };
+    assert_eq!(reuse(CacheScope::Public, true), None);
+    assert!(reuse(CacheScope::Private, true).is_some());
+    assert!(reuse(CacheScope::Public, false).is_some());
+}

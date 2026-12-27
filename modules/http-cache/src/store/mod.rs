@@ -20,8 +20,10 @@ use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tokio::sync::Notify;
 
-use crate::lscache::PurgeOperation;
-use crate::policy::{CacheScope, recalculate_freshness};
+use crate::lscache::{LiteSpeedCacheControl, PurgeOperation};
+use crate::policy::{
+    CacheScope, RevalidatedReuse, reuse_after_revalidation, strip_no_cache_fields,
+};
 use crate::store::persist::writer::ZonePersistState;
 
 use self::key::build_entry_key;
@@ -593,12 +595,17 @@ impl CacheStore {
         count
     }
 
-    /// Update headers on an existing cache entry without replacing the body.
+    /// Update headers on an existing cache entry without replacing the body,
+    /// or drop the entry when the new headers no longer allow storing it.
+    ///
+    /// Returns the merged headers in both cases: the revalidated response
+    /// still answers the request that asked for it.
     #[inline]
     pub(crate) fn update_entry_headers_by_key(
         &self,
         cache_key: &str,
         new_headers: HeaderMap,
+        ls_control: Option<&LiteSpeedCacheControl>,
         litespeed_override_cache_control: bool,
     ) -> Option<Arc<HeaderMap>> {
         let mut entry = self.entries.get(cache_key)?;
@@ -613,20 +620,34 @@ impl CacheStore {
         entry.last_modified = entry.headers.get(header::LAST_MODIFIED).cloned();
         entry.created_at = Instant::now();
 
-        let ls_control = crate::lscache::parse_litespeed_cache_control(&entry.headers);
-        let freshness = recalculate_freshness(
+        let merged_headers = Arc::clone(&entry.headers);
+        let Some(RevalidatedReuse {
+            freshness,
+            no_cache_field_names,
+        }) = reuse_after_revalidation(
             entry.scope,
-            &entry.headers,
-            ls_control.as_ref(),
+            entry.status,
+            &merged_headers,
+            ls_control,
             litespeed_override_cache_control,
-        );
+        )
+        else {
+            if self.remove(cache_key).is_some() {
+                self.record_delete(cache_key);
+                self.remove_orphaned_base_key(&entry.base_key);
+            }
+            return Some(merged_headers);
+        };
+        if !no_cache_field_names.is_empty() {
+            strip_no_cache_fields(Arc::make_mut(&mut entry.headers), &no_cache_field_names);
+        }
         entry.ttl = freshness.ttl;
         entry.stale_while_revalidate = freshness.stale_while_revalidate;
         entry.stale_if_error = freshness.stale_if_error;
         entry.must_revalidate = freshness.must_revalidate;
         entry.answers_authorized = crate::policy::permits_authorized_reuse(
-            &entry.headers,
-            ls_control.as_ref(),
+            &merged_headers,
+            ls_control,
             litespeed_override_cache_control,
         );
 
@@ -639,7 +660,7 @@ impl CacheStore {
         if replaced.is_ok() {
             self.record_put(cache_key, &entry);
         }
-        Some(entry.headers)
+        Some(merged_headers)
     }
 
     /// Replay a restored `Put` record into the store. Returns `false` when

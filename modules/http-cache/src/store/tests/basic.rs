@@ -923,7 +923,7 @@ fn revalidated_dictionary_delta_keeps_its_coding() {
         HeaderValue::from_static("public, max-age=120"),
     );
     let refreshed = store
-        .update_entry_headers_by_key(&first_key, not_modified, false)
+        .update_entry_headers_by_key(&first_key, not_modified, None, false)
         .expect("the entry exists to refresh");
     assert_eq!(
         refreshed.get(header::CONTENT_ENCODING),

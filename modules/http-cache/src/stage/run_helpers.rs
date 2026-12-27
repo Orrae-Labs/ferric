@@ -853,6 +853,7 @@ fn serve_revalidated(
         return false;
     }
 
+    let ls_control = parse_litespeed_cache_control(response.headers());
     let mut fresh_headers = response.headers().clone();
     strip_internal_headers(&mut fresh_headers);
     let fresh_headers = state
@@ -860,6 +861,7 @@ fn serve_revalidated(
         .update_entry_headers_by_key(
             cache_key,
             fresh_headers.clone(),
+            ls_control.as_ref(),
             state.config.litespeed_override_cache_control,
         )
         .unwrap_or_else(|| {
