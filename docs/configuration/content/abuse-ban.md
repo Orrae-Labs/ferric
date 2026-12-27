@@ -158,7 +158,7 @@ Events sit in a sliding window. When the count inside the window reaches the thr
 Bans have these properties:
 
 - Fixed duration, set by `ban_duration`. The ban duration is independent from the event counting window.
-- Expiry by TTL. No background eviction task is needed.
+- Expiry by TTL. No background eviction task is needed. Ferron removes the expired bans of clients that never return when it adds new bans, without an expiry log or metric.
 - Per-IP and per-event-type tracking. One IP can have separate counts and bans for each event type.
 - Memory only. Bans do not survive a server restart.
 

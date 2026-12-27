@@ -6,7 +6,7 @@ use dashmap::mapref::entry::Entry;
 use ferron_http::HttpContext;
 use rustc_hash::FxBuildHasher;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder, EventResult};
@@ -191,7 +191,12 @@ pub(crate) struct AbuseRegistry {
     /// insert and every lazy eviction so transition logs and gauges stay
     /// exact without scanning the map.
     active_bans: AtomicU64,
+    /// Size of `bans` at which the next ban first removes the expired ones.
+    sweep_bans_at: AtomicUsize,
 }
+
+/// Fewest bans for which a sweep of expired bans is worth its cost.
+const MIN_BANS_TO_SWEEP: usize = 1024;
 
 /// Outcome of checking an IP against the ban list.
 #[derive(Debug, PartialEq, Eq)]
@@ -229,6 +234,7 @@ impl AbuseRegistry {
             bans: DashMap::with_hasher(FxBuildHasher),
             event_trackers: DashMap::with_hasher(FxBuildHasher),
             active_bans: AtomicU64::new(0),
+            sweep_bans_at: AtomicUsize::new(MIN_BANS_TO_SWEEP),
         }
     }
 
@@ -285,11 +291,29 @@ impl AbuseRegistry {
         self.active_bans.load(Ordering::Relaxed)
     }
 
+    /// Removes expired bans of clients that never came back, once the map has
+    /// doubled since the last sweep. That keeps the cost per ban constant.
+    fn sweep_expired_bans(&self) {
+        if self.bans.len() < self.sweep_bans_at.load(Ordering::Relaxed) {
+            return;
+        }
+        self.bans.retain(|_, ban| {
+            let is_active = ban.is_active();
+            if !is_active {
+                self.active_bans.fetch_sub(1, Ordering::Relaxed);
+            }
+            is_active
+        });
+        let next = self.bans.len().saturating_mul(2).max(MIN_BANS_TO_SWEEP);
+        self.sweep_bans_at.store(next, Ordering::Relaxed);
+    }
+
     /// Insert or refresh a ban, maintaining the active-ban count.
     ///
     /// Refreshing an already-active ban keeps the counter exact by only
     /// counting transitions from inactive to active.
     fn insert_ban(&self, ip: IpAddr, entry: BanEntry) {
+        self.sweep_expired_bans();
         match self.bans.entry(ip) {
             Entry::Occupied(mut slot) => {
                 let was_active = slot.get().is_active();
@@ -1371,6 +1395,35 @@ mod tests {
             ..make_test_config()
         };
         ban_test_ip(&AbuseRegistry::new(), &config);
+    }
+
+    // Requirement: expired bans of clients that never return do not pile up,
+    // and active bans are never removed.
+    #[test]
+    fn expired_bans_are_removed_as_new_bans_arrive() {
+        let registry = AbuseRegistry::new();
+        let ban = |index: u32, duration| {
+            registry.insert_ban(
+                IpAddr::from(index.to_be_bytes()),
+                BanEntry {
+                    reason: "Too fast".into(),
+                    expires_at: Instant::now() + duration,
+                },
+            );
+        };
+        for index in 0..10 {
+            ban(index, Duration::from_hours(1));
+        }
+        for index in 10..20_000 {
+            ban(index, Duration::ZERO);
+            assert!(registry.bans.len() <= MIN_BANS_TO_SWEEP);
+        }
+        assert_eq!(
+            registry.bans.iter().filter(|ban| ban.is_active()).count(),
+            10
+        );
+        let stored = u64::try_from(registry.bans.len()).unwrap();
+        assert!(registry.active_ban_count() <= stored);
     }
 
     #[test]

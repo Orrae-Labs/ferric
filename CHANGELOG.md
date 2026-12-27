@@ -257,6 +257,7 @@
 - **Abuse events count for their whole window**: an error response counted with a 60 second window deleted the events that a 300 second threshold still needed, so a client that also caused errors might never be banned. A shorter window on another host had the same effect. Each count now keeps its own window.
 - **Repeated thresholds each apply, and count an event once**: with two `error_rate_threshold` blocks for the same status codes, each response counted twice, so clients were banned too early. Of several `rate_limit_threshold`, `brute_force_threshold` or `custom_threshold` blocks, only the first one had an effect.
 - **`ban_duration` and `window` are checked**: a very large `ban_duration` crashed the server at the first ban, and a value below one second gave bans or windows that had no effect. Values must now be from 1 second to 100 years, otherwise configuration validation fails.
+- **Expired bans no longer pile up in memory**: a ban was only removed when the banned client came back after it expired, so an attack from many addresses kept its memory in use until a restart. New bans now clear out expired ones.
 
 #### Rate limiting
 
