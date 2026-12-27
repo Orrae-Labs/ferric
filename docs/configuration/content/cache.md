@@ -248,7 +248,7 @@ admin.example.com {
 
 Here `example.com` uses the global 4096-entry store. `admin.example.com` gets its own 2048-entry store.
 
-Cache keys include the full URL, so `https://example.com/page` and `https://www.example.com/page` are separate entries even in one zone. A zone only decides which store holds the entries. The key uses the resolved vhost, not the raw `Host` header, and is lowercased. A `Host` header that differs in case, has a trailing dot, or spoofs another vhost cannot fragment or leak a tenant's entries.
+Cache keys include the full URL, so `https://example.com/page` and `https://www.example.com/page` are separate entries even in one zone. A zone only decides which store holds the entries. The key holds the scheme, the lowercased host of the request, and the path with the query string, as separate parts. A `Host` header that differs in case or has a trailing dot doesn't fragment the cache, and one that contains a part of the path can't reach the entries of another host or path.
 
 > [!important]
 > In a named zone, set `max_entries` in the global `zone` block. Setting `max_entries` in a host block that also uses `zone` triggers a validation warning.

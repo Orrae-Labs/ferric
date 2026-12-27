@@ -489,7 +489,7 @@ fn base_key_uses_scheme_host_and_path() {
     let ctx = test_context("/test?q=1");
     let request = ctx.req.as_ref().unwrap();
     let key = build_base_key(ctx.encrypted, request.headers(), None, request.uri());
-    assert_eq!(key, "https://example.com/test?q=1");
+    assert_eq!(key, "https://example.com\0/test?q=1");
 }
 
 #[test]
@@ -503,7 +503,7 @@ fn base_key_prefers_original_uri() {
         ctx.original_uri.as_ref(),
         request.uri(),
     );
-    assert_eq!(key, "https://example.com/canonical/path");
+    assert_eq!(key, "https://example.com\0/canonical/path");
 }
 
 #[test]
@@ -1293,7 +1293,7 @@ fn a_non_ascii_host_is_part_of_the_base_key() {
         build_base_key(false, &headers, None, &http::Uri::from_static("/"))
     };
     assert_ne!(base_key(b"\xe9.test"), base_key(b"\xe8.test"));
-    assert_eq!(base_key(b"Example.COM"), "http://example.com/");
+    assert_eq!(base_key(b"Example.COM"), "http://example.com\0/");
 }
 
 #[test]
@@ -1569,4 +1569,25 @@ fn a_repeated_session_cookie_does_not_match_the_session_of_another_user() {
     assert_ne!(both, key(bob));
     // Two short values do not add up to a session.
     assert_eq!(key("PHPSESSID=guest-01; PHPSESSID=guest-02"), None);
+}
+
+// Requirement: a `Host` that holds a part of the path never shares a key with
+// another host's path, whichever request comes first.
+#[test]
+fn the_host_and_the_path_do_not_run_together_in_the_key() {
+    use super::key::cache_key_fingerprint;
+
+    let key = |host: &'static str, path: &'static str| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, http::HeaderValue::from_static(host));
+        build_base_key(true, &headers, None, &http::Uri::from_static(path))
+    };
+    let page = key("a.test", "/admin/secret?q=1");
+    for (host, path) in [
+        ("a.test/admin", "/secret?q=1"),
+        ("a.test/admin/secret?q=1", "/"),
+    ] {
+        assert_ne!(key(host, path), page, "{host}");
+    }
+    assert!(cache_key_fingerprint(&page).starts_with("https://a.test/admin/secret q="));
 }

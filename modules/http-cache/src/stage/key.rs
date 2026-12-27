@@ -18,6 +18,10 @@ const MAX_PRIVATE_KEY_COOKIES: usize = 8;
 /// Maximum length of a session cookie value in a private cache key.
 const MAX_PRIVATE_KEY_COOKIE_VALUE_LEN: usize = 256;
 
+/// Ends the host in a base key. [`key_text`] never leaves this character in the
+/// host, so no `Host` can stand for a part of the path.
+const HOST_END: char = '\0';
+
 pub(super) fn build_base_key(
     encrypted: bool,
     headers: &HeaderMap,
@@ -33,10 +37,11 @@ pub(super) fn build_base_key(
     let path_and_query = uri
         .path_and_query()
         .map_or("/", http::uri::PathAndQuery::as_str);
-    let mut key = String::with_capacity(scheme.len() + host.len() + path_and_query.len() + 3);
+    let mut key = String::with_capacity(scheme.len() + host.len() + path_and_query.len() + 4);
     key.push_str(scheme);
     key.push_str("://");
     key.push_str(&host);
+    key.push(HOST_END);
     key.push_str(path_and_query);
     key
 }
@@ -196,10 +201,14 @@ fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
 /// `q=`/`h=` tag.
 pub(super) fn cache_key_fingerprint(key: &str) -> String {
     const MAX_LEN: usize = 48;
-    let base_end = key.find('\n').unwrap_or(key.len());
+    let (host, rest) = key.split_once(HOST_END).unwrap_or(("", key));
+    let key = format!("{host}{rest}");
+    let base_end = key[host.len()..]
+        .find('\n')
+        .map_or(key.len(), |end| host.len() + end);
     let query_start = key[..base_end].find('?');
     let (cleaned, query_tag) = query_start.map_or_else(
-        || (key.to_string(), None),
+        || (key.clone(), None),
         |query_start| {
             let mut cleaned = String::with_capacity(key.len());
             cleaned.push_str(&key[..query_start]);
