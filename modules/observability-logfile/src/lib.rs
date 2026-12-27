@@ -261,8 +261,7 @@ impl Module for LogFileObservabilityModule {
                                     let access_variables = PathVariables(access_event_variables(ae));
                                     if let Some(access_log_path) =
                                       msg.log_config.get_value("access_log")
-                                          .and_then(|v|
-                                           v.as_string_with_interpolations(&access_variables))
+                                          .and_then(|v| access_variables.resolve_path(v))
                                         && let Some(message) =
                                           format_access_event(ae, &msg.log_config, &registry) {
                                             // Prefer event-level metadata over provider-level metadata
@@ -292,8 +291,7 @@ impl Module for LogFileObservabilityModule {
                                     let log_variables = PathVariables(log_event_variables(le));
                                     let log_path = msg.log_config
                                         .get_value("error_log")
-                                        .and_then(|v| v
-                                            .as_string_with_interpolations(&log_variables));
+                                        .and_then(|v| log_variables.resolve_path(v));
 
                                     if let Some(log_path) = log_path
                                         && let Some(message) =

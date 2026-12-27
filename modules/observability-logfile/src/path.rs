@@ -2,11 +2,15 @@
 
 use std::collections::HashMap;
 
-use ferron_core::config::Variables;
+use ferron_core::config::{ServerConfigurationValue, Variables};
 
-/// Longest value put into a path, in bytes. File systems limit a file name to
-/// 255 bytes, and a name over the limit would lose the log line.
+/// Longest value put into a path, in bytes.
 const MAX_VALUE_LEN: usize = 128;
+
+/// Longest file or directory name in a path, in bytes. File systems limit one to
+/// 255 bytes, and a name over the limit would lose the log line. The rest is for
+/// the suffix of a rotated file.
+const MAX_COMPONENT_LEN: usize = 240;
 
 /// Event fields for a log file path. Clients choose many of the values, so
 /// each one is turned into text that stays inside one path component.
@@ -17,10 +21,33 @@ const MAX_VALUE_LEN: usize = 128;
 )]
 pub(crate) struct PathVariables(pub(crate) HashMap<String, String>);
 
+impl PathVariables {
+    /// Resolves a configured log file path.
+    pub(crate) fn resolve_path(&self, path: &ServerConfigurationValue) -> Option<String> {
+        path.as_string_with_interpolations(self)
+            .map(|path| limit_components(&path))
+    }
+}
+
 impl Variables for PathVariables {
     fn resolve(&self, name: &str) -> Option<String> {
         self.0.get(name).map(|value| path_component(value))
     }
+}
+
+/// Cuts each name in `path` to [`MAX_COMPONENT_LEN`]. Several values next to each
+/// other can be longer than that, although each one is limited.
+fn limit_components(path: &str) -> String {
+    path.split_inclusive(std::path::is_separator)
+        .flat_map(|part| {
+            let name = part.trim_end_matches(std::path::is_separator);
+            let (_, separator) = part.split_at(name.len());
+            [
+                &name[..name.floor_char_boundary(MAX_COMPONENT_LEN)],
+                separator,
+            ]
+        })
+        .collect()
 }
 
 const fn is_unsafe_in_file_name(c: char) -> bool {
@@ -50,9 +77,7 @@ fn path_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::{
-        ServerConfigurationInterpolatedStringPart as Part, ServerConfigurationValue,
-    };
+    use ferron_core::config::ServerConfigurationInterpolatedStringPart as Part;
 
     #[test]
     fn a_value_stays_inside_one_path_component() {
@@ -79,7 +104,7 @@ mod tests {
                 value.to_string(),
             )]));
             let variable = || Part::Variable("accesslog.header_host".to_string());
-            ServerConfigurationValue::InterpolatedString(
+            let path = ServerConfigurationValue::InterpolatedString(
                 vec![
                     Part::String("/logs/".to_string()),
                     variable(),
@@ -87,9 +112,8 @@ mod tests {
                     Part::String("/access.log".to_string()),
                 ],
                 None,
-            )
-            .as_string_with_interpolations(&variables)
-            .unwrap()
+            );
+            variables.resolve_path(&path).unwrap()
         };
         for value in ["../../x", ".", "..", "/", "/etc", ""] {
             let path = path(value);
@@ -99,6 +123,35 @@ mod tests {
                 !components.contains(&std::path::Component::ParentDir),
                 "{path}"
             );
+        }
+    }
+
+    // Requirement: values that a client chose cannot make a name too long for the
+    // file system, which would lose the log line.
+    #[test]
+    fn several_long_values_fit_in_one_file_name() {
+        let variables = PathVariables(HashMap::from([
+            ("host".to_string(), "h".repeat(300)),
+            ("path".to_string(), "\u{e9}".repeat(300)),
+        ]));
+        let path = ServerConfigurationValue::InterpolatedString(
+            vec![
+                Part::String("/logs/".to_string()),
+                Part::Variable("host".to_string()),
+                Part::String("-".to_string()),
+                Part::Variable("path".to_string()),
+                Part::String(".log".to_string()),
+            ],
+            None,
+        );
+        let path = variables.resolve_path(&path).unwrap();
+        let name = path.strip_prefix("/logs/").unwrap();
+        // The name is cut in front of the two-byte character that crosses 240.
+        assert_eq!(name.len(), MAX_COMPONENT_LEN - 1);
+        assert!(name.starts_with("hhh") && name.ends_with('\u{e9}'));
+
+        for short in ["/logs/access.log", "logs//a/access.log", "", "/"] {
+            assert_eq!(limit_components(short), short);
         }
     }
 

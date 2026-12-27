@@ -297,7 +297,7 @@ Common attribute keys include `error.type`, `error.message`, `client.address`, `
 
 ### Values in paths
 
-A client can choose many of these values, so each one stays inside one part of the path. Ferron replaces `/`, `\`, control characters, and dots at the start or end of a value with `_`, replaces an empty value with `_`, and cuts a value after 128 bytes. For example, `{{accesslog.path}}` for `/blog/post` gives `_blog_post`, not nested directories. On Windows, Ferron also replaces the characters that file names cannot contain.
+A client can choose many of these values, so each one stays inside one part of the path. Ferron replaces `/`, `\`, control characters, and dots at the start or end of a value with `_`, replaces an empty value with `_`, and cuts a value after 128 bytes. It also cuts each file or directory name in the path after 240 bytes, so that several long values next to each other still give a valid name. For example, `{{accesslog.path}}` for `/blog/post` gives `_blog_post`, not nested directories. On Windows, Ferron also replaces the characters that file names cannot contain.
 
 ### Environment variables
 
