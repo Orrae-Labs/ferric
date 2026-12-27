@@ -140,6 +140,7 @@
 - **A `ca` bundle that cannot be used is an error**: a `ca` value that was not a string was ignored, and Ferron trusted the public certificate authorities instead of the private one. A bundle that was missing or had no certificate was only noticed when requests failed. Startup and reload now fail in these cases. `ferron validate` also no longer reports `ca` as an unused directive.
 - **A `proxy` block that fails for a request answers `502 Bad Gateway`**: if a setting could only be checked during a request and was invalid, such as a `cert` path with a variable, Ferron skipped the reverse proxy and let the rest of the host answer, for example with static files. It now answers `502` and logs the reason as before.
 - **`no_verification` and `ca` no longer affect other hosts**: when two `proxy` blocks used the same upstream URL and only one set `no_verification` or trusted another `ca`, the other could reuse a pooled connection whose certificate it would have refused. The same applied to `http2` and `http2_only`. Such connections are now kept apart.
+- **Upstreams with the same hostname keep their own settings**: when several `upstream` or `srv` entries used the same hostname, port and DNS servers, the first one to resolve it also set the scheme, path, client certificate, weight, limits and timeouts of the others, until the DNS record expired. A backend could get the client certificate of another block or a plain `http://` request, and a replaced certificate was not used after a reload. Ferron now caches only the DNS answer.
 
 #### Forward proxy
 

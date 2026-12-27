@@ -1,42 +1,45 @@
 //! SRV record resolution for dynamic upstream discovery.
 
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use super::dns_cache::SrvTarget;
+use super::upstream::{DnsResolutionStatus, ResolvedUpstream, SrvUpstream, UpstreamInner};
+
+/// Returns every backend that the SRV record names.
+///
+/// The priority of a backend is the one in the record plus the configured
+/// offset. The load balancer handles the failover between priorities.
 #[inline]
-pub(super) async fn resolve_srv(
-    srv_data: super::upstream::SrvUpstream,
-) -> Vec<std::sync::Arc<super::upstream::ResolvedUpstream>> {
-    let priority_offset = srv_data.priority;
-    let candidates = resolve_srv_inner(srv_data).await;
-
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-
-    // Return all backends with their final priority.
-    // Each backend's priority = DNS SRV priority + config priority offset.
-    // The top-level load balancer handles tiered failover across priorities.
-    candidates
+pub(super) async fn resolve_srv(srv_data: SrvUpstream) -> Vec<Arc<ResolvedUpstream>> {
+    let SrvUpstream {
+        srv_name,
+        dns_servers,
+        health_check_config: _,
+        inner,
+    } = srv_data;
+    resolve_srv_targets(srv_name, dns_servers)
+        .await
         .into_iter()
-        .map(|(upstream, dns_priority, dns_weight)| {
-            let mut new_inner = upstream.inner.clone();
-            new_inner.priority = dns_priority.saturating_add(priority_offset);
-            new_inner.weight = u32::from(dns_weight).saturating_mul(upstream.weight);
-            std::sync::Arc::new(super::upstream::ResolvedUpstream {
-                proxy_to: upstream.proxy_to.clone(),
+        .map(|target| {
+            Arc::new(ResolvedUpstream {
+                proxy_to: format!("http://{}:{}", target.host, target.port),
                 connect_to: None,
-                proxy_unix: upstream.proxy_unix.clone(),
-                inner: new_inner,
-                dns_status: super::upstream::DnsResolutionStatus::Resolved,
+                proxy_unix: None,
+                inner: UpstreamInner {
+                    priority: target.priority.saturating_add(inner.priority),
+                    weight: u32::from(target.weight).saturating_mul(inner.weight),
+                    ..inner.clone()
+                },
+                dns_status: DnsResolutionStatus::Resolved,
             })
         })
         .collect()
 }
 
 #[inline]
-async fn resolve_srv_inner(
-    srv_data: super::upstream::SrvUpstream,
-) -> Vec<(std::sync::Arc<super::upstream::ResolvedUpstream>, u16, u16)> {
-    if let Some(cached) = super::dns_cache::get_srv(&srv_data.srv_name, &srv_data.dns_servers).await
-    {
+async fn resolve_srv_targets(srv_name: String, dns_servers: Vec<IpAddr>) -> Vec<SrvTarget> {
+    if let Some(cached) = super::dns_cache::get_srv(&srv_name, &dns_servers).await {
         return cached;
     }
 
@@ -45,10 +48,6 @@ async fn resolve_srv_inner(
         ferron_core::log_warn!("SRV resolution skipped — secondary runtime not yet available");
         return Vec::new();
     };
-
-    let srv_name = srv_data.srv_name;
-    let dns_servers = srv_data.dns_servers;
-    let srv_inner = srv_data.inner;
 
     // Spawn SRV lookup on the secondary Tokio runtime
     let result = handle
@@ -101,45 +100,78 @@ async fn resolve_srv_inner(
                 .valid_until()
                 .saturating_duration_since(std::time::Instant::now());
 
-            let mut candidates: Vec<(std::sync::Arc<super::upstream::ResolvedUpstream>, u16, u16)> =
-                srv_records
-                    .answers()
-                    .iter()
-                    .filter_map(|record| {
-                        let hickory_proto::rr::RData::SRV(srv) = &record.data else {
-                            return None;
-                        };
-
-                        let target = srv.target.to_string();
-                        let port = srv.port;
-
-                        let proxy_to = format!("http://{}:{}", target.trim_end_matches('.'), port);
-                        let upstream = std::sync::Arc::new(super::upstream::ResolvedUpstream {
-                            proxy_to,
-                            connect_to: None,
-                            proxy_unix: None,
-                            inner: srv_inner.clone(),
-                            dns_status: super::upstream::DnsResolutionStatus::Resolved,
-                        });
-
-                        Some((upstream, srv.priority, srv.weight))
+            let mut targets: Vec<SrvTarget> = srv_records
+                .answers()
+                .iter()
+                .filter_map(|record| {
+                    let hickory_proto::rr::RData::SRV(srv) = &record.data else {
+                        return None;
+                    };
+                    Some(SrvTarget {
+                        host: srv.target.to_string().trim_end_matches('.').to_owned(),
+                        port: srv.port,
+                        priority: srv.priority,
+                        weight: srv.weight,
                     })
-                    .collect();
+                })
+                .collect();
+            targets.sort_unstable();
 
-            candidates.sort_unstable_by(|a, b| {
-                (&a.0.proxy_to, &a.0.proxy_unix, &a.0.connect_to).cmp(&(
-                    &b.0.proxy_to,
-                    &b.0.proxy_unix,
-                    &b.0.connect_to,
-                ))
-            });
+            super::dns_cache::insert_srv(&srv_name, &dns_servers, targets.clone(), ttl);
 
-            // Store the candidates in the cache
-            super::dns_cache::insert_srv(&srv_name, &dns_servers, candidates.clone(), ttl);
-
-            candidates
+            targets
         })
         .await;
 
     result.unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn upstream(name: &str, weight: u32, priority: u16) -> SrvUpstream {
+        SrvUpstream {
+            srv_name: name.to_owned(),
+            dns_servers: Vec::new(),
+            health_check_config: crate::types::health::UpstreamHealthCheckConfig::default(),
+            inner: UpstreamInner {
+                weight,
+                mtls: None,
+                priority,
+                connection_timeout: None,
+                idle_timeout: Duration::from_secs(60),
+                limit: None,
+            },
+        }
+    }
+
+    /// Stores the answer `10 5 8443 backend.example` for `name`.
+    fn answer(name: &str) {
+        super::super::dns_cache::insert_srv(
+            name,
+            &[],
+            vec![SrvTarget {
+                host: "backend.example".to_owned(),
+                port: 8443,
+                priority: 10,
+                weight: 5,
+            }],
+            Duration::from_secs(300),
+        );
+    }
+
+    #[tokio::test]
+    async fn upstreams_with_the_same_name_keep_their_own_settings() {
+        let name = "_http._tcp.shared.example";
+        answer(name);
+        for (weight, priority) in [(1, 0), (3, 2)] {
+            let backends = resolve_srv(upstream(name, weight, priority)).await;
+            assert_eq!(backends.len(), 1);
+            assert_eq!(backends[0].proxy_to, "http://backend.example:8443");
+            assert_eq!(backends[0].weight, 5 * weight);
+            assert_eq!(backends[0].priority, 10 + priority);
+        }
+    }
 }

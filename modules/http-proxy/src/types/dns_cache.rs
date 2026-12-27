@@ -1,8 +1,10 @@
 //! Application-level DNS result cache with TTL-based expiry.
 //!
-//! Caches resolved `Vec<Arc<ResolvedUpstream>>` for strict DNS and
-//! `Vec<(Arc<ResolvedUpstream>, u16, u16)>` for SRV lookups. Each entry
-//! expires based on the minimum TTL from the DNS response records.
+//! Caches the addresses of strict DNS lookups and the targets of SRV lookups.
+//! Each entry expires based on the minimum TTL from the DNS response records.
+//!
+//! The cache holds only what DNS answered. Upstreams with different settings,
+//! such as client certificates, can share a name.
 //!
 //! This sits on top of Hickory's internal moka cache, avoiding per-request
 //! lock contention and skipping record parsing for hot hostnames.
@@ -13,14 +15,22 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 
-use super::upstream::ResolvedUpstream;
-
 const MAX_CACHE_ENTRIES: usize = 10_000;
 
 type StrictDnsKey = (String, u16, Vec<IpAddr>);
-type StrictDnsValue = Vec<Arc<ResolvedUpstream>>;
+type StrictDnsValue = Vec<IpAddr>;
 type SrvKey = (String, Vec<IpAddr>);
-type SrvValue = Vec<(Arc<ResolvedUpstream>, u16, u16)>;
+type SrvValue = Vec<SrvTarget>;
+
+/// A backend that an SRV record names.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SrvTarget {
+    /// Hostname, without the trailing dot.
+    pub host: String,
+    pub port: u16,
+    pub priority: u16,
+    pub weight: u16,
+}
 
 /// Metrics counters for cache hits and misses.
 #[expect(
@@ -257,13 +267,13 @@ fn cache() -> &'static DnsResultCache {
 
 /// Look up a cached strict DNS result.
 ///
-/// Returns `Some(backends)` on cache hit, `None` on miss or expiry.
+/// Returns `Some(addresses)` on cache hit, `None` on miss or expiry.
 #[inline]
 pub(super) async fn get_strict_dns(
     hostname: &str,
     port: u16,
     dns_servers: &[IpAddr],
-) -> Option<Vec<Arc<ResolvedUpstream>>> {
+) -> Option<StrictDnsValue> {
     let key = (hostname.to_string(), port, dns_servers.to_vec());
     let result = cache().strict_dns.get(&key).await;
     if result.is_some() {
@@ -280,7 +290,7 @@ pub(super) fn insert_strict_dns(
     hostname: &str,
     port: u16,
     dns_servers: &[IpAddr],
-    value: Vec<Arc<ResolvedUpstream>>,
+    value: StrictDnsValue,
     ttl: Duration,
 ) {
     let key = (hostname.to_string(), port, dns_servers.to_vec());
@@ -289,12 +299,9 @@ pub(super) fn insert_strict_dns(
 
 /// Look up a cached SRV result.
 ///
-/// Returns `Some(candidates)` on cache hit, `None` on miss or expiry.
+/// Returns `Some(targets)` on cache hit, `None` on miss or expiry.
 #[inline]
-pub(super) async fn get_srv(
-    srv_name: &str,
-    dns_servers: &[IpAddr],
-) -> Option<Vec<(Arc<ResolvedUpstream>, u16, u16)>> {
+pub(super) async fn get_srv(srv_name: &str, dns_servers: &[IpAddr]) -> Option<SrvValue> {
     let key = (srv_name.to_string(), dns_servers.to_vec());
     let result = cache().srv.get(&key).await;
     if result.is_some() {
@@ -307,12 +314,7 @@ pub(super) async fn get_srv(
 
 /// Insert an SRV result into the cache.
 #[inline]
-pub(super) fn insert_srv(
-    srv_name: &str,
-    dns_servers: &[IpAddr],
-    value: Vec<(Arc<ResolvedUpstream>, u16, u16)>,
-    ttl: Duration,
-) {
+pub(super) fn insert_srv(srv_name: &str, dns_servers: &[IpAddr], value: SrvValue, ttl: Duration) {
     let key = (srv_name.to_string(), dns_servers.to_vec());
     cache().srv.insert(key, value, ttl);
 }

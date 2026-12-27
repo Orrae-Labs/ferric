@@ -4,7 +4,7 @@
 //! resolved IP as a distinct upstream backend. CNAME chains are followed
 //! automatically by the resolver.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, StaticUpstream};
@@ -41,15 +41,40 @@ fn url_path(url: &str) -> String {
     })
 }
 
+/// The backends of `cfg`: one for each address of its host.
+fn backends(
+    cfg: &StaticUpstream,
+    hostname: &str,
+    port: u16,
+    addresses: Vec<IpAddr>,
+) -> Vec<Arc<ResolvedUpstream>> {
+    let scheme = if cfg.url.starts_with("https://") {
+        "https"
+    } else {
+        "http"
+    };
+    let path = url_path(&cfg.url);
+    addresses
+        .into_iter()
+        .map(|ip| {
+            Arc::new(ResolvedUpstream {
+                proxy_to: format!("{scheme}://{hostname}:{port}{path}"),
+                connect_to: Some(SocketAddr::new(ip, port)),
+                proxy_unix: None,
+                inner: cfg.inner.clone(),
+                dns_status: DnsResolutionStatus::Resolved,
+            })
+        })
+        .collect()
+}
+
 /// Resolves `hostname` on the secondary runtime and caches the result.
 async fn resolve_and_cache(
     event_sink: Arc<ferron_observability::CompositeEventSink>,
     hostname: String,
     port: u16,
-    url: String,
-    dns_servers: Vec<std::net::IpAddr>,
-    inner: crate::types::upstream::UpstreamInner,
-) -> Vec<Arc<ResolvedUpstream>> {
+    dns_servers: Vec<IpAddr>,
+) -> Vec<IpAddr> {
     let Some(resolver) = crate::runtime_handle::get_or_create_resolver(&dns_servers) else {
         event_sink.emit(ferron_observability::Event::Log(
             ferron_observability::LogEvent {
@@ -70,47 +95,21 @@ async fn resolve_and_cache(
             let ttl = lookup
                 .valid_until()
                 .saturating_duration_since(std::time::Instant::now());
-            let scheme = if url.starts_with("https://") {
-                "https"
-            } else {
-                "http"
-            };
-            let path = url_path(&url);
-            let mut upstreams: Vec<Arc<ResolvedUpstream>> = lookup
-                .iter()
-                .map(|ip| {
-                    Arc::new(ResolvedUpstream {
-                        proxy_to: format!("{scheme}://{hostname}:{port}{path}"),
-                        connect_to: Some(SocketAddr::new(ip, port)),
-                        proxy_unix: None,
-                        inner: inner.clone(),
-                        dns_status: DnsResolutionStatus::Resolved,
-                    })
-                })
-                .collect();
-
-            if upstreams.is_empty() {
+            let mut addresses: Vec<IpAddr> = lookup.iter().collect();
+            if addresses.is_empty() {
                 // Log a warning if no upstreams were resolved
                 log_no_records(&event_sink, &hostname);
             }
+            addresses.sort_unstable();
 
-            upstreams.sort_unstable_by(|a, b| {
-                (&a.proxy_to, &a.proxy_unix, &a.connect_to).cmp(&(
-                    &b.proxy_to,
-                    &b.proxy_unix,
-                    &b.connect_to,
-                ))
-            });
-
-            // Store the upstreams in the cache
             super::dns_cache::insert_strict_dns(
                 &hostname,
                 port,
                 &dns_servers,
-                upstreams.clone(),
+                addresses.clone(),
                 ttl,
             );
-            upstreams
+            addresses
         }
         Err(e) => {
             // NXDOMAIN or no records, not necessarily an error...
@@ -159,7 +158,7 @@ pub(super) async fn resolve_strict_dns(cfg: StaticUpstream) -> Vec<Arc<ResolvedU
             log_no_records(&event_sink, &hostname);
         }
 
-        return cached;
+        return backends(&cfg, &hostname, port, cached);
     }
 
     let Some((handle, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
@@ -170,17 +169,16 @@ pub(super) async fn resolve_strict_dns(cfg: StaticUpstream) -> Vec<Arc<ResolvedU
         return Vec::new();
     };
 
-    handle
+    let addresses = handle
         .spawn(resolve_and_cache(
             event_sink,
-            hostname,
+            hostname.clone(),
             port,
-            cfg.url,
-            cfg.dns_servers,
-            cfg.inner,
+            cfg.dns_servers.clone(),
         ))
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+    backends(&cfg, &hostname, port, addresses)
 }
 
 /// Extract hostname and port from a URL string.
@@ -219,4 +217,54 @@ fn parse_host_port(url: &str) -> Option<(String, u16)> {
     };
 
     Some((host.to_string(), port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    use crate::types::upstream::UpstreamInner;
+
+    fn upstream(url: &str, weight: u32) -> StaticUpstream {
+        StaticUpstream {
+            url: url.to_owned(),
+            unix_socket: None,
+            health_check_config: crate::types::health::UpstreamHealthCheckConfig::default(),
+            logical_dns: false,
+            dns_servers: Vec::new(),
+            inner: UpstreamInner {
+                weight,
+                mtls: None,
+                priority: 0,
+                connection_timeout: None,
+                idle_timeout: Duration::from_secs(60),
+                limit: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn upstreams_with_the_same_host_share_only_the_addresses() {
+        let addresses: Vec<IpAddr> = vec!["192.0.2.1".parse().unwrap(), "::1".parse().unwrap()];
+        super::super::dns_cache::insert_strict_dns(
+            "shared.example",
+            8443,
+            &[],
+            addresses.clone(),
+            Duration::from_secs(300),
+        );
+        for (url, weight) in [
+            ("https://shared.example:8443/a", 1),
+            ("http://shared.example:8443/b/c", 7),
+        ] {
+            let backends = resolve_strict_dns(upstream(url, weight)).await;
+            assert_eq!(backends.len(), addresses.len());
+            for (backend, address) in backends.iter().zip(&addresses) {
+                assert_eq!(backend.proxy_to, url);
+                assert_eq!(backend.weight, weight);
+                assert_eq!(backend.connect_to, Some(SocketAddr::new(*address, 8443)));
+            }
+        }
+    }
 }
