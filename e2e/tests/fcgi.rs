@@ -16,7 +16,7 @@ async fn create_php_fpm_container(
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
     GenericImage::new("php", "8.4-fpm")
         .with_exposed_port(ContainerPort::Tcp(9000))
-        .with_wait_for(WaitFor::seconds(3))
+        .with_wait_for(WaitFor::message_on_stderr("ready to handle connections"))
         .with_network(network)
         .with_mount(Mount::bind_mount(
             wwwroot_dir.to_string_lossy(),
@@ -231,7 +231,7 @@ echo "Hello after sleep";
 
     let php_fpm = GenericImage::new("php", "8.4-fpm")
         .with_exposed_port(ContainerPort::Tcp(9000))
-        .with_wait_for(WaitFor::seconds(3))
+        .with_wait_for(WaitFor::message_on_stderr("ready to handle connections"))
         .with_network(network)
         .with_mount(Mount::bind_mount(
             wwwroot_dir.path().to_string_lossy().to_string(),
