@@ -109,7 +109,7 @@ example.com {
 | `cache true`  | Explicitly enables caching for the current scope.              |
 | `cache false` | Disables caching for the current scope, overriding an inherited block. |
 
-Caching is off by default.
+Caching is off by default. A named host inherits `cache` and its nested directives from the wildcard `*` host, unlike `basic_auth` and `proxy`: with `cache` in `*`, every host is cached. Set `cache false` in the hosts that you don't want cached.
 
 ### Purge propagation block
 
