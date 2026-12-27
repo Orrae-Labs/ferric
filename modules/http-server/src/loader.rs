@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use ferron_core::builtin::BuiltinConfigurationValidator;
-use ferron_core::config::ServerConfigurationPort;
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationPort};
 use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
@@ -129,6 +129,19 @@ fn merge_port_configs(expanded: Vec<ServerConfigurationPort>) -> Vec<ServerConfi
     port_configs_new
 }
 
+fn queue_nested_blocks<'a>(
+    block_name: &str,
+    block: &'a ServerConfigurationBlock,
+    pending_blocks: &mut VecDeque<(String, &'a ServerConfigurationBlock)>,
+) {
+    for directive_name in ["if", "if_not", "location", "handle_error"] {
+        let entries = block.directives.get(directive_name).into_iter().flatten();
+        for children in entries.filter_map(|entry| entry.children.as_ref()) {
+            pending_blocks.push_back((format!("{block_name} {directive_name}"), children));
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct BasicHttpModuleLoader {
     cache: HashMap<u16, Arc<BasicHttpModule>>,
@@ -172,39 +185,14 @@ impl ModuleLoader for BasicHttpModuleLoader {
                             format!("port {effective_port}")
                         }
                     };
-                    blocks.push((block_name.clone(), host));
-                    // Check "if", "if_not", "location", "handle_error" subblocks to pass into validator
-                    let subblock_names: &'static [&'static str] =
-                        &["if", "if_not", "location", "handle_error"];
-                    for subblock_name in subblock_names {
-                        if let Some(subblocks) = host.directives.get(*subblock_name) {
-                            for subblock in subblocks {
-                                if let Some(children) = &subblock.children {
-                                    pending_blocks.push_back((
-                                        format!("{block_name} {subblock_name}"),
-                                        children,
-                                    ));
-                                }
-                            }
-                        }
-                    }
+                    queue_nested_blocks(&block_name, host, &mut pending_blocks);
+                    blocks.push((block_name, host));
                 }
             }
         }
         while let Some((block_name, host)) = pending_blocks.pop_front() {
-            blocks.push((block_name.clone(), host));
-            let subblock_names: &'static [&'static str] =
-                &["if", "if_not", "location", "handle_error"];
-            for subblock_name in subblock_names {
-                if let Some(subblocks) = host.directives.get(*subblock_name) {
-                    for subblock in subblocks {
-                        if let Some(children) = &subblock.children {
-                            pending_blocks
-                                .push_back((format!("{block_name} {subblock_name}"), children));
-                        }
-                    }
-                }
-            }
+            queue_nested_blocks(&block_name, host, &mut pending_blocks);
+            blocks.push((block_name, host));
         }
         registry.insert("http", blocks);
     }
@@ -753,8 +741,8 @@ fn register_http_server_trace_directives(registry: &mut DirectiveRegistry) {
 mod tests {
     use super::*;
     use ferron_core::config::{
-        ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
-        ServerConfigurationHostFilters, ServerConfigurationPort, ServerConfigurationValue,
+        ServerConfiguration, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
+        ServerConfigurationValue,
     };
     use rustc_hash::FxHashMap;
     use std::collections::{BTreeMap, HashMap};
@@ -916,6 +904,59 @@ mod tests {
         );
         let config = make_config_with_directives(directives, BTreeMap::new());
         assert_eq!(resolve_default_https_port(&config), None);
+    }
+
+    fn nested(
+        directive: &str,
+        children: FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>,
+    ) -> FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>> {
+        let (_, block) = make_host_block(None, children);
+        std::iter::once((
+            directive.to_owned(),
+            vec![ServerConfigurationDirectiveEntry {
+                children: Some(block),
+                ..ServerConfigurationDirectiveEntry::default()
+            }],
+        ))
+        .collect()
+    }
+
+    #[test]
+    fn host_blocks_register_before_nested_blocks_breadth_first() {
+        let mut first_host = nested("location", nested("if", root("/a")));
+        first_host.extend(nested("handle_error", root("/b")));
+        let mut ports = BTreeMap::new();
+        ports.insert(
+            "http".to_string(),
+            vec![ServerConfigurationPort {
+                port: Some(8080),
+                hosts: vec![
+                    make_host_block(Some("a.test"), first_host),
+                    make_host_block(Some("b.test"), nested("if_not", root("/c"))),
+                ],
+            }],
+        );
+        let config = make_config_with_directives(FxHashMap::default(), ports);
+        let mut registry = HashMap::new();
+
+        BasicHttpModuleLoader::default()
+            .register_per_protocol_configuration_blocks(&config, &mut registry);
+
+        let names: Vec<_> = registry["http"]
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "port 8080 host a.test",
+                "port 8080 host b.test",
+                "port 8080 host a.test location",
+                "port 8080 host a.test handle_error",
+                "port 8080 host b.test if_not",
+                "port 8080 host a.test location if",
+            ]
+        );
     }
 
     #[test]
