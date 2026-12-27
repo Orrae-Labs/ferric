@@ -145,6 +145,7 @@
 
 - **No map lock held while checking a password**: `basic_auth` kept a lock on its shared brute-force engine map while it verified the password. A slow password hash could then block another request on the same thread that needed the same part of the map.
 - **`basic_auth` without a block no longer leaves the host open**: `basic_auth` or `basic_auth true` with no block passed validation, and requests were let through without authentication. It is now a configuration error that names the directive. `basic_auth false`, which had no effect, is an error too. If no user can be used at run time, every request is rejected instead of allowed.
+- **The inner `basic_auth` block wins**: when a host and a `location`, or the global configuration and a host, both set `basic_auth`, the outer block overrode the `realm`, the brute-force settings and the password of a user with the same name. An outer `brute_force_protection false` turned off the protection that a `location` had set. The innermost block now takes precedence. Check the passwords of users defined in more than one scope.
 
 #### Observability
 

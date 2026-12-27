@@ -53,14 +53,12 @@ fn resolve_password_hash(
     user_entry.args.first()?.as_string_with_interpolations(vars)
 }
 
-/// Merges all `basic_auth` blocks of the layered configuration.
+/// Merges all `basic_auth` blocks of the layered configuration. An inner scope
+/// overrides an outer one, and within a scope the last block wins.
 ///
 /// Returns `None` if there is no `basic_auth` directive. Validation requires at
 /// least one user, and without any usable one every login fails, so a broken
 /// configuration never leaves the host open.
-// FIXME: `get_entries` yields the highest-priority layer first and each later
-// block overrides the `realm`, the brute-force settings and a user of the same
-// name, so a global `basic_auth` block overrides that of a host or location.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -70,8 +68,15 @@ pub(crate) fn parse_basicauth_config(config: &LayeredConfiguration) -> Option<Ba
     if entries.is_empty() {
         return None;
     }
-    let blocks: Vec<&ServerConfigurationBlock> = entries
-        .into_iter()
+    // `get_entries` puts the highest-priority layer first but keeps the source
+    // order within a layer. Walking the layers gives one order, in which later
+    // blocks always override earlier ones.
+    let blocks: Vec<&ServerConfigurationBlock> = config
+        .layers
+        .iter()
+        .filter_map(|layer| layer.directives.get("basic_auth"))
+        .flatten()
+        .filter(|entry| entries.iter().any(|&used| std::ptr::eq(used, *entry)))
         .filter_map(|entry| entry.children.as_ref())
         .collect();
 
@@ -292,6 +297,36 @@ mod tests {
         assert_eq!(
             config.password_hash("alice", &vars).as_deref(),
             Some("third")
+        );
+    }
+
+    #[test]
+    fn an_inner_scope_overrides_an_outer_one() {
+        let outer = layered(vec![vec![
+            ("realm", string("Outer")),
+            users(vec![("alice", string("outer")), ("bob", string("outer"))]),
+            ("brute_force_protection", protection(Some(false), 100)),
+        ]]);
+        let inner = layered(vec![vec![
+            ("realm", string("Inner")),
+            users(vec![("alice", string("inner"))]),
+            ("brute_force_protection", protection(None, 3)),
+        ]]);
+        let mut config = LayeredConfiguration::new();
+        // A host layer, then a nested `location`.
+        config.add_layer(Arc::clone(&outer.layers[0]));
+        config.mark_current_skip_noinherit();
+        config.add_layer(Arc::clone(&inner.layers[0]));
+        let vars = HashMap::new();
+        let config = parse_basicauth_config(&config).unwrap();
+
+        assert_eq!(config.realm, "Inner");
+        let hash = |username| config.password_hash(username, &vars);
+        assert_eq!(hash("alice").as_deref(), Some("inner"));
+        assert_eq!(hash("bob").as_deref(), Some("outer"));
+        assert_eq!(
+            config.brute_force.map(|limits| limits.max_attempts),
+            Some(3)
         );
     }
 
