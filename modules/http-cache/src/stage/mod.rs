@@ -109,7 +109,6 @@ struct ZoneGeneration {
     generation: AtomicU64,
 }
 
-/// Pipeline stage for HTTP response caching.
 pub struct HttpCacheStage {
     /// Cache stores keyed by `CacheZoneId`.
     zones: Arc<DashMap<CacheZoneId, Arc<CacheStore>>>,

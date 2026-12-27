@@ -76,7 +76,6 @@ pub(super) fn client_conditionals_indicate_not_modified(
     modified <= since
 }
 
-/// Resolve the cache zone ID for a request.
 pub(super) fn resolve_zone_id(
     hostname: Option<&str>,
     config: &CacheConfig,

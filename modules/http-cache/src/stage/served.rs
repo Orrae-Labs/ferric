@@ -51,10 +51,9 @@ pub(super) fn serve(
             .boxed_unsync()
     });
     *response.status_mut() = entry.status;
-    // Stored headers are pre-cleaned at insert (hop-by-hop and Set-Cookie
-    // stripped), but keep the header hygiene per hit for safety with older
-    // persisted entries or test-constructed entries. The clone is now a
-    // single Arc deref clone instead of two deep HeaderMap clones.
+    // Storing a response already strips hop-by-hop fields and Set-Cookie.
+    // They are stripped per hit as well, for persisted entries and entries
+    // that tests build.
     let mut headers = (*entry.headers).clone();
     remove_hop_by_hop_headers(&mut headers);
     headers.remove(&LS_CACHE);

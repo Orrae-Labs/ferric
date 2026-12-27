@@ -47,7 +47,6 @@ pub(super) struct PurgePropagation<'a> {
     pub(super) client: &'a OnceLock<PropagationClient>,
 }
 
-/// Result of a purge run against the store.
 pub(super) struct PurgeStats {
     pub(super) purged: usize,
 }
@@ -175,7 +174,7 @@ pub(super) fn purge(
             }
         }
     } else {
-        // Metrics so that purges that ended up not purging anythins are still visible.
+        // Keeps a purge that matched nothing visible in the metrics.
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.cache.zero_purge",
             attributes: vec![

@@ -179,7 +179,7 @@ async fn concurrent_misses_coalesce_to_single_upstream_fetch() {
             .ok();
     }
     // A fully expired entry is cleaned up on lookup; its base key is dropped
-    // too, so the miss no longer reports had_expired.
+    // too, so the miss does not report had_expired.
     store.last_cleanup.store(0, Ordering::Relaxed);
     let LookupOutcome {
         stats, had_expired, ..

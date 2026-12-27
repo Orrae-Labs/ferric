@@ -148,7 +148,6 @@ impl<'a> Forward<'a> {
     }
 }
 
-/// Forward pass of the cache pipeline stage.
 #[inline]
 #[expect(
     clippy::future_not_send,
@@ -273,7 +272,7 @@ fn handle_purge_request(
 
     // A propagation claim must prove knowledge of the shared
     // secret. Without this, any client could tag a PURGE as
-    // propagated and bypass the normal authorization (B#9).
+    // propagated and bypass the normal authorization.
     if is_propagated
         && !propagation_secret_verified(
             &request.request_headers,
@@ -667,7 +666,6 @@ fn report_forward_outcome(ctx: &mut HttpContext, fwd: Forward<'_>, lookup_result
     );
 }
 
-/// Inverse pass of the cache pipeline stage.
 #[inline]
 pub(super) async fn run_inverse_handler(
     cache_stage: &HttpCacheStage,
@@ -1247,11 +1245,8 @@ fn pass_through(
         &CacheOutcome {
             scope,
             items: Some(state.store.len()),
-            // Always report the policy reason, not just for bypass: a
-            // plain miss (no-store, not-cacheable, private-no-identity,
-            // zero-ttl, ...) needs the same "why" surfaced to the
-            // access log/span, otherwise the reason only ever lived in
-            // the ephemeral Cache-Status response header.
+            // Reported for a miss as well as a bypass: the access log and
+            // span need the reason too, not only the Cache-Status header.
             detail: Some(detail),
             ..CacheOutcome::new(
                 if is_bypass {

@@ -196,8 +196,8 @@ fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
 /// specific miss cares about. To keep that differentiator without leaking
 /// the raw values, a short non-cryptographic xxh3 tag of the stripped query
 /// string and, when truncated, of the untruncated base are appended: two
-/// requests that produced different fingerprint text before now differ in
-/// their `q=`/`h=` tag instead of silently looking identical.
+/// requests that would otherwise share a fingerprint differ in their
+/// `q=`/`h=` tag.
 pub(super) fn cache_key_fingerprint(key: &str) -> String {
     const MAX_LEN: usize = 48;
     let base_end = key.find('\n').unwrap_or(key.len());

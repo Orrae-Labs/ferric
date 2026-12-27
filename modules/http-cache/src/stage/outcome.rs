@@ -130,7 +130,6 @@ pub(super) fn report(ctx: &mut HttpContext, outcome: &CacheOutcome<'_>) {
     record_outcome_access_log_fields(ctx, outcome);
 }
 
-/// Emits the eviction, store, and request metrics for an outcome.
 fn emit_outcome_metrics(ctx: &HttpContext, outcome: &CacheOutcome<'_>) {
     let CacheOutcome {
         result,
@@ -151,13 +150,6 @@ fn emit_outcome_metrics(ctx: &HttpContext, outcome: &CacheOutcome<'_>) {
         emit_store_metric(ctx, zone_id, scope, status);
     }
     if let Some(items) = items {
-        // Attach the same policy reason already surfacing in access logs
-        // and trace spans to the aggregate metric too, but only for
-        // miss/bypass: the reason set is small and bounded (`not-cacheable`,
-        // `zero-ttl`, `private-no-identity`, `request-only-if-cached`, ...),
-        // so this stays safe for high-cardinality metric backends while
-        // finally letting a dashboard answer "why did misses spike" without
-        // grepping individual access log lines.
         let metric_reason = if result.has_metric_reason() {
             detail.or(bypass_reason)
         } else {
@@ -167,7 +159,6 @@ fn emit_outcome_metrics(ctx: &HttpContext, outcome: &CacheOutcome<'_>) {
     }
 }
 
-/// Records an outcome in the request span.
 fn record_outcome_span_attributes(ctx: &mut HttpContext, outcome: &CacheOutcome<'_>) {
     let CacheOutcome {
         result,
@@ -228,7 +219,6 @@ fn record_outcome_span_attributes(ctx: &mut HttpContext, outcome: &CacheOutcome<
     }
 }
 
-/// Records an outcome in the access log fields.
 fn record_outcome_access_log_fields(ctx: &mut HttpContext, outcome: &CacheOutcome<'_>) {
     let CacheOutcome {
         result,
@@ -254,9 +244,6 @@ fn record_outcome_access_log_fields(ctx: &mut HttpContext, outcome: &CacheOutcom
         "ferron.cache.key_fingerprint".into(),
         CustomAccessLogField::String(cache_key_fingerprint(key)),
     );
-    // Surface the same policy reason already attached to the trace span
-    // attribute (`ferron.cache.detail`) so it is also queryable after the
-    // fact from access logs, without needing a live trace/DEBUG log capture.
     if let Some(detail) = detail {
         log_fields.insert(
             "ferron.cache.detail".into(),
