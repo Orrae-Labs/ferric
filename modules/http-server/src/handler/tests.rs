@@ -650,3 +650,48 @@ async fn hosts_with_client_auth_are_not_served_without_tls() {
         }
     }
 }
+
+// Requirement: `remote.ip` is the address that a trusted proxy reports in every
+// condition, wherever the directive for it is, also when an error is handled.
+#[tokio::test(flavor = "current_thread")]
+async fn conditions_see_the_client_ip_that_a_trusted_proxy_reports() {
+    let (_dir, root) = web_root(&["s.txt"]);
+    let trust = |proxy: &str| {
+        format!("client_ip_from_header x-forwarded-for {{\n trusted_proxy {proxy}\n }}")
+    };
+    // The blocks with the directive, the client IP in the header, and the
+    // status. The peer is 127.0.0.1.
+    let (trusted, other) = (trust("127.0.0.1"), trust("192.0.2.50"));
+    let cases = [
+        (["", "", ""], "203.0.113.5", 200),
+        ([&trusted, "", ""], "203.0.113.5", 403),
+        (["", &trusted, ""], "203.0.113.5", 403),
+        (["", "", &trusted], "203.0.113.5", 403),
+        (["", &trusted, &other], "203.0.113.5", 200),
+        (["", &other, ""], "203.0.113.5", 200),
+        // The address of the proxy, sent by a client.
+        (["", &trusted, ""], "127.0.0.1, 203.0.113.5", 403),
+        (["", &trusted, ""], "127.0.0.1", 200),
+    ];
+    for ([global, host, location], forwarded_for, status) in cases {
+        let server = TestServer::new(&format!(
+            "{{\n {global}\n}}
+             match internal {{\n remote.ip == \"127.0.0.1\"\n}}
+             *:80 {{
+                 root {root}
+                 {host}
+                 location /a {{\n {location}\n}}
+                 if_not internal {{\n test_status 403\n}}
+             }}"
+        ));
+        let request = || {
+            http::Request::get("/a/s.txt")
+                .header("x-forwarded-for", forwarded_for)
+                .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+                .unwrap()
+        };
+        let answer = server.request(request(), &ConnectionSecurity::Cleartext, None);
+        let context = format!("{global:?} {host:?} {location:?} {forwarded_for}");
+        assert_eq!(answer.await.0, status, "{context}");
+    }
+}

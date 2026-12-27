@@ -11,7 +11,8 @@ use ferron_core::config::{
 use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
 
 use crate::config::{
-    BlockDirective, PrepareError, block_argument, check_patterns, handle_error_codes, path_segments,
+    BlockDirective, PrepareError, block_argument, check_client_ip_is_unconditional, check_patterns,
+    handle_error_codes, path_segments,
 };
 
 #[expect(
@@ -398,12 +399,14 @@ fn validate_conditional_blocks(
     };
     ctx.used_directives.insert(directive.to_string());
     for entry in entries {
-        if entry.children.is_none() {
+        let Some(children) = &entry.children else {
             return Err(ConfigurationValidationError::from(format!(
                 "`{directive}` directive must have a block"
             ))
             .with_span(entry_span(entry)));
-        }
+        };
+        check_client_ip_is_unconditional(children, block_directive)
+            .map_err(|e| prepare_error(&e, entry))?;
         let name = block_argument(entry, block_directive).map_err(|e| prepare_error(&e, entry))?;
         let Some(matcher) = config.matchers.get(name) else {
             return Err(ConfigurationValidationError::from(format!(
@@ -456,12 +459,14 @@ fn validate_subblocks(
             .iter()
             .flat_map(|v| v.iter())
         {
-            if handle_error_block.children.is_none() {
+            let Some(children) = &handle_error_block.children else {
                 return Err(ConfigurationValidationError::from(
                     "`handle_error` directive must have a block",
                 )
                 .with_span(entry_span(handle_error_block)));
-            }
+            };
+            check_client_ip_is_unconditional(children, BlockDirective::HandleError)
+                .map_err(|e| prepare_error(&e, handle_error_block))?;
             handle_error_codes(handle_error_block)
                 .map_err(|e| prepare_error(&e, handle_error_block))?;
         }
@@ -588,7 +593,9 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::config::testing::{REFUSED_BLOCK_ARGUMENTS, http_hosts, parse};
+    use crate::config::testing::{
+        CLIENT_IP_IN_BLOCKS, REFUSED_BLOCK_ARGUMENTS, client_ip_in_block, http_hosts, parse,
+    };
 
     /// Validates the subblocks of every host block of `config`.
     fn validate(config: &str) -> Result<(), String> {
@@ -658,6 +665,15 @@ example.com:80 {{
                 )),
                 "{error}"
             );
+        }
+    }
+
+    // Requirement: `ferron validate` refuses what loading refuses.
+    #[test]
+    fn a_client_ip_that_depends_on_a_condition_is_refused() {
+        for (directive, valid) in CLIENT_IP_IN_BLOCKS {
+            let result = validate(&client_ip_in_block(directive));
+            assert_eq!(result.is_ok(), *valid, "{directive}: {result:?}");
         }
     }
 }

@@ -11,6 +11,11 @@ mod https_redirect;
     )
 )]
 pub use client_ip::ClientIpFromHeaderStage;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use client_ip::resolve_client_ip;
 #[cfg_attr(
     not(feature = "fuzz"),
     expect(

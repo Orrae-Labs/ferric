@@ -34,6 +34,7 @@ use rustc_hash::FxHashMap;
 
 use crate::client_auth::ClientAuthPolicy;
 use crate::config::ThreeStageResolver;
+use crate::stages::resolve_client_ip;
 use crate::util::canonicalize_url::canonicalize_path;
 
 use self::observability::{
@@ -1051,12 +1052,22 @@ async fn request_handler_inner(
     let is_options_star = is_options_star_request(&request);
     let mut ctx = build_request_context(request, scope, &routing_path);
 
-    let resolution = scope.input.config_resolver.resolve(
-        scope.input.local_address.map(|la| la.ip()),
-        scope.input.hostname.as_deref().unwrap_or(""),
-        &routing_path,
-        &ctx,
-    );
+    let local_ip = scope.input.local_address.map(|la| la.ip());
+    let hostname = scope.input.hostname.as_deref().unwrap_or("");
+    // `if` and `if_not` can test the client IP, so it is known before them.
+    if let Some(configuration) =
+        scope
+            .input
+            .config_resolver
+            .client_ip_configuration(local_ip, hostname, &routing_path)
+    {
+        ctx.configuration = configuration;
+        resolve_client_ip(&mut ctx);
+    }
+    let resolution = scope
+        .input
+        .config_resolver
+        .resolve(local_ip, hostname, &routing_path, &ctx);
     let Some(resolution) = resolution else {
         return not_found_response(scope, &ctx).await;
     };

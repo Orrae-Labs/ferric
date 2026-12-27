@@ -1,5 +1,7 @@
 use super::*;
-use crate::config::testing::{REFUSED_BLOCK_ARGUMENTS, http_hosts, parse};
+use crate::config::testing::{
+    CLIENT_IP_IN_BLOCKS, REFUSED_BLOCK_ARGUMENTS, client_ip_in_block, http_hosts, parse,
+};
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
     ServerConfigurationMatcher, ServerConfigurationMatcherExpr, ServerConfigurationMatcherOperand,
@@ -842,6 +844,24 @@ fn unusable_block_arguments_are_refused() {
         .map(drop)
         .unwrap_err();
         assert_eq!(error.to_string(), *message, "{directive}");
+    }
+}
+
+// Requirement: conditions can test the client IP, so a block that applies under
+// a condition cannot say how it is found. Loading names the directive.
+#[test]
+fn a_client_ip_that_depends_on_a_condition_is_refused() {
+    for (directive, valid) in CLIENT_IP_IN_BLOCKS {
+        let error = prepare_text(&client_ip_in_block(directive)).err();
+        assert_eq!(error.is_none(), *valid, "{directive}: {error:?}");
+        if let Some(error) = error {
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("`client_ip_from_header` cannot be used in"),
+                "{error}"
+            );
+        }
     }
 }
 

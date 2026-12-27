@@ -31,6 +31,7 @@ ppp = "2.3.0"
 chrono = "0.4"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 rustc-hash = "2"
+typemap_rev = "0.4"
 rand = "0.10"
 cidr = "0.3"
 quinn = { version = "0.11.8", default-features = false, features = [

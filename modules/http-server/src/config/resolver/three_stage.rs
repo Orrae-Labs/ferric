@@ -15,9 +15,22 @@ use super::super::prepare::{
     PreparedHostConfigurationMatch, PreparedHostConfigurationMatcher,
 };
 use super::tree::{
-    ConditionalLookupKey, ConditionalMatcher, HostLookupKey, HostLookupMatch, HostLookupTree,
+    ConditionalLookupKey, ConditionalMatcher, Conditions, HostLookupKey, HostLookupMatch,
+    HostLookupTree,
 };
 use super::types::{ResolutionResult, ResolvedLocationPath};
+
+const CLIENT_IP_DIRECTIVE: &str = "client_ip_from_header";
+
+fn finds_forwarded_client_ip(block: &PreparedHostConfigurationBlock) -> bool {
+    std::iter::once(&block.directives)
+        .chain(&block.overlays)
+        .any(|directives| directives.contains_key(CLIENT_IP_DIRECTIVE))
+        || block
+            .matches
+            .iter()
+            .any(|nested| finds_forwarded_client_ip(&nested.config))
+}
 
 #[derive(Debug, Clone, Default)]
 struct ErrorHandlerStatusLookup<T> {
@@ -127,6 +140,8 @@ pub struct ThreeStageResolver {
     global: Option<Arc<ServerConfigurationBlock>>,
     hosts: RadixTree<CompiledHost>,
     client_auth: HostPolicies,
+    /// Whether some block finds the client IP in a header.
+    has_forwarded_client_ip: bool,
 }
 
 impl ThreeStageResolver {
@@ -144,12 +159,17 @@ impl ThreeStageResolver {
             global: None,
             hosts: RadixTree::new(),
             client_auth: HostPolicies::default(),
+            has_forwarded_client_ip: false,
         }
     }
 
     #[inline]
     pub(super) fn from_prepared(prepared: PreparedConfiguration) -> Self {
         let mut resolver = Self::new();
+        resolver.has_forwarded_client_ip = prepared
+            .values()
+            .flat_map(|hosts| hosts.default_host.iter().chain(hosts.named_hosts.values()))
+            .any(|block| finds_forwarded_client_ip(block));
 
         for (ip_opt, hosts) in prepared {
             if let Some(default_host) = &hosts.default_host {
@@ -173,6 +193,7 @@ impl ThreeStageResolver {
         client_auth: HostPolicies,
     ) -> Self {
         let mut resolver = Self::from_prepared(prepared);
+        resolver.has_forwarded_client_ip |= global.has_directive(CLIENT_IP_DIRECTIVE);
         resolver.global = Some(global);
         resolver.client_auth = client_auth;
         resolver
@@ -185,6 +206,23 @@ impl ThreeStageResolver {
         self.client_auth.lookup(ip, Some(hostname))
     }
 
+    /// The configuration that says how to find the client IP of a request: that
+    /// of all matching blocks but `if` and `if_not`, which can test the client
+    /// IP themselves. `None` if no block of the server uses a header for it.
+    pub(crate) fn client_ip_configuration(
+        &self,
+        ip: Option<IpAddr>,
+        hostname: &str,
+        path: &str,
+    ) -> Option<LayeredConfiguration> {
+        if !self.has_forwarded_client_ip {
+            return None;
+        }
+        let ip = ip.map(|a| a.to_canonical());
+        self.resolve_base(ip, hostname, path, Conditions::NotEvaluated)
+            .map(|base| base.configuration)
+    }
+
     #[inline]
     pub(crate) fn resolve(
         &self,
@@ -194,7 +232,7 @@ impl ThreeStageResolver {
         ctx: &HttpContext,
     ) -> Option<ResolutionResult> {
         let ip = ip.map(|a| a.to_canonical());
-        let base = self.resolve_base(ip, hostname, path, ctx)?;
+        let base = self.resolve_base(ip, hostname, path, Conditions::MetBy(ctx))?;
         Some(ResolutionResult::new(
             base.configuration,
             base.location_path,
@@ -216,7 +254,7 @@ impl ThreeStageResolver {
         ctx: &HttpContext,
     ) -> Option<ResolutionResult> {
         let ip = ip.map(|a| a.to_canonical());
-        let mut base = self.resolve_base(ip, hostname, path, ctx)?;
+        let mut base = self.resolve_base(ip, hostname, path, Conditions::MetBy(ctx))?;
         base.location_path.error_key = Some(error_code);
 
         let mut has_error_config = false;
@@ -230,7 +268,7 @@ impl ThreeStageResolver {
                     handler,
                     &remaining_path_keys,
                     &scope.remaining_path_segments,
-                    ctx,
+                    Conditions::MetBy(ctx),
                 ) {
                     branch.block.add_layers_to(&mut base.configuration);
                 }
@@ -363,7 +401,7 @@ impl ThreeStageResolver {
         ip: Option<IpAddr>,
         hostname: &str,
         path: &str,
-        ctx: &HttpContext,
+        conditions: Conditions<'_>,
     ) -> Option<BaseResolution> {
         let mut host_matches = Vec::new();
         self.hosts
@@ -411,7 +449,7 @@ impl ThreeStageResolver {
                 &host_match.block,
                 &request_path_keys,
                 &request_path_segments,
-                ctx,
+                conditions,
             ) {
                 branch.block.add_layers_to(&mut configuration);
                 if branch.path_segments.len() >= matched_path_segments.len() {
@@ -459,13 +497,13 @@ impl ThreeStageResolver {
         block: &Arc<CompiledBlock>,
         request_path_keys: &[HostLookupKey],
         request_path_segments: &[String],
-        ctx: &HttpContext,
+        conditions: Conditions<'_>,
     ) -> Vec<MatchedBranch> {
         let mut branches = Vec::new();
         Self::collect_branches(
             block,
             (request_path_keys, request_path_segments),
-            ctx,
+            conditions,
             &[],
             0,
             &mut branches,
@@ -486,14 +524,14 @@ impl ThreeStageResolver {
     fn collect_branches(
         block: &Arc<CompiledBlock>,
         (request_path_keys, request_path_segments): (&[HostLookupKey], &[String]),
-        ctx: &HttpContext,
+        conditions: Conditions<'_>,
         path_prefix: &[String],
         block_rank: usize,
         branches: &mut Vec<MatchedBranch>,
     ) -> usize {
         let mut highest_rank = block_rank;
         // Locations come before conditions.
-        for branch_match in block.branches.get(request_path_keys, ctx) {
+        for branch_match in block.branches.get(request_path_keys, conditions) {
             let branch_match = Self::owned_lookup_match(branch_match);
             let mut path_segments = path_prefix.to_vec();
             path_segments.extend(Self::matched_location_segments(&branch_match.matched_keys));
@@ -516,7 +554,7 @@ impl ThreeStageResolver {
             let nested_rank = Self::collect_branches(
                 &branch_match.block,
                 (remaining_path_keys, remaining_path_segments),
-                ctx,
+                conditions,
                 &path_segments,
                 rank,
                 branches,

@@ -67,6 +67,24 @@ impl ConditionalMatcher {
     }
 }
 
+/// Which `if` and `if_not` blocks a lookup finds.
+#[derive(Clone, Copy)]
+pub(super) enum Conditions<'a> {
+    /// Those whose conditions the request meets.
+    MetBy(&'a HttpContext),
+    /// None, for what has to be known before conditions can be evaluated.
+    NotEvaluated,
+}
+
+impl Conditions<'_> {
+    fn are_met_by(self, matcher: &ConditionalMatcher) -> bool {
+        match self {
+            Self::MetBy(ctx) => matcher.matches(ctx),
+            Self::NotEvaluated => false,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct PredicateChild<T> {
     key: HostLookupKey,
@@ -208,11 +226,18 @@ impl<T> HostLookupTree<T> {
     pub(super) fn get<'a>(
         &'a self,
         key: &[HostLookupKey],
-        ctx: &HttpContext,
+        conditions: Conditions<'_>,
     ) -> Vec<HostLookupMatch<'a, T>> {
         let mut matches = Vec::new();
         let mut matched_keys = Vec::new();
-        Self::collect_matches(&self.root, key, 0, ctx, &mut matched_keys, &mut matches);
+        Self::collect_matches(
+            &self.root,
+            key,
+            0,
+            conditions,
+            &mut matched_keys,
+            &mut matches,
+        );
         matches
     }
 
@@ -221,7 +246,7 @@ impl<T> HostLookupTree<T> {
         node: &'a HostLookupNode<T>,
         input: &[HostLookupKey],
         index: usize,
-        ctx: &HttpContext,
+        conditions: Conditions<'_>,
         matched_keys: &mut Vec<HostLookupKey>,
         matches: &mut Vec<HostLookupMatch<'a, T>>,
     ) {
@@ -241,7 +266,7 @@ impl<T> HostLookupTree<T> {
                 &child.node,
                 input,
                 index + edge_len,
-                ctx,
+                conditions,
                 matched_keys,
                 matches,
             );
@@ -251,11 +276,11 @@ impl<T> HostLookupTree<T> {
         // Later matches are layered over earlier ones, so conditions outrank
         // locations.
         for child in &node.children_predicate {
-            if !child.matcher.matches(ctx) {
+            if !conditions.are_met_by(&child.matcher) {
                 continue;
             }
             matched_keys.push(child.key.clone());
-            Self::collect_matches(&child.node, input, index, ctx, matched_keys, matches);
+            Self::collect_matches(&child.node, input, index, conditions, matched_keys, matches);
             matched_keys.pop();
         }
     }
@@ -284,7 +309,7 @@ mod tests {
     }
 
     fn matched_values(tree: &HostLookupTree<String>, path: &str) -> Vec<String> {
-        let matches = tree.get(&location(path), &HttpContext::default());
+        let matches = tree.get(&location(path), Conditions::NotEvaluated);
         for found in &matches {
             // Requirement: a match reports the keys on its path and their count.
             assert_eq!(found.matched_keys, location(found.value));

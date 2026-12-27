@@ -15,7 +15,8 @@ Ferron resolves configuration once per request, before any pipeline stage runs. 
 1. Ferron loads global defaults from the bare `{ ... }` block.
 2. Ferron selects matching host blocks by listener IP and hostname.
 3. Ferron merges matching `location` blocks. Matching is prefix only. The longest match wins.
-4. Ferron merges matching `if` and `if_not` blocks.
+4. Ferron finds the client IP with the `client_ip_from_header` directive of these blocks, so that conditions can test `remote.ip`.
+5. Ferron evaluates the conditions and merges matching `if` and `if_not` blocks.
 
 After resolution, Ferron strips the matched `location` prefix from the request path. Pipeline stages then see the stripped path.
 
@@ -27,7 +28,7 @@ After resolution, Ferron strips the matched `location` prefix from the request p
 Stages run in a fixed partial order. The list below shows the typical sequence for an HTTP request. Some stages skip the request when their directives are absent. The list is not exhaustive, and the order can vary with configuration and Ferron version.
 
 1. ACME HTTP-01 challenge answer. It handles `/.well-known/acme-challenge/*` before other work.
-2. Client IP resolution (`client_ip_from_header`).
+2. Reporting of the client IP that `client_ip_from_header` found during configuration resolution.
 3. HTTP to HTTPS redirect (`https_redirect`).
 4. Canary assignment. It sets `canary.*` variables.
 5. Variable setting (`set_var`).

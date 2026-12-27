@@ -91,6 +91,10 @@ The HTTP resolver exposes these variables in `match` blocks and interpolation (`
 
 Ferron normalizes header names by lowercasing them and converting `_` to `-`. For example, `request.header.x_forwarded_for` reads the `x-forwarded-for` header.
 
+### Client IP behind a proxy
+
+With [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers), `remote.ip` is the address that the trusted proxy reports, in conditions as well as in interpolated strings. Ferron finds it before it evaluates `if` and `if_not`. The directive is therefore not allowed in `if`, `if_not` and `handle_error` blocks, or in a block nested in them.
+
 ### IP canonicalization
 
 `server.ip` and `remote.ip` canonicalize IPv4-mapped IPv6 addresses (`::ffff:x.x.x.x`) to their IPv4 form. For example, if the client connects via `::ffff:192.0.2.1`, `remote.ip` returns `192.0.2.1`.

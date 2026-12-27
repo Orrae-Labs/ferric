@@ -85,3 +85,29 @@ pub(crate) const REFUSED_BLOCK_ARGUMENTS: &[(&str, &str)] = &[
         "Invalid error code 70000 in `handle_error` directive",
     ),
 ];
+
+/// Blocks, and whether they can say how the client IP is found.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const CLIENT_IP_IN_BLOCKS: &[(&str, bool)] = &[
+    ("location /a", true),
+    ("if any", false),
+    ("if_not any", false),
+    ("handle_error 404", false),
+];
+
+/// A host that finds the client IP in a location of `block`.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn client_ip_in_block(block: &str) -> String {
+    format!(
+        "match any {{\n request.method == GET\n}}
+         example.com:80 {{\n {block} {{\n location /b {{\n
+             client_ip_from_header x-forwarded-for {{\n trusted_proxy 192.0.2.1\n }}
+         }}\n }}\n}}"
+    )
+}

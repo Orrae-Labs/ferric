@@ -110,6 +110,8 @@ The connecting peer is the address of the TCP connection, or the one in the PROX
 
 A named host does not inherit `client_ip_from_header` from the wildcard `*` host. It still inherits the global value.
 
+Ferron finds the client IP before it evaluates `if` and `if_not` blocks, because their conditions can use `remote.ip`. The directive is a configuration error in `if`, `if_not` and `handle_error` blocks.
+
 | Nested directive | Arguments                 | Description                                                                            | Default |
 | ---------------- | ------------------------- | -------------------------------------------------------------------------------------- | ------- |
 | `trusted_proxy`  | `<ip-or-cidr: string>...` | Reverse-proxy IPs or CIDR ranges that you trust to supply forwarded client IP headers and `X-Forwarded-Proto`. | none    |

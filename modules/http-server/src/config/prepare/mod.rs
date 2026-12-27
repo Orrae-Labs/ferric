@@ -59,6 +59,9 @@ pub(crate) enum PrepareError {
     InvalidErrorCode {
         code: i64,
     },
+    ConditionalClientIp {
+        directive: BlockDirective,
+    },
 }
 
 impl fmt::Display for PrepareError {
@@ -96,6 +99,12 @@ impl fmt::Display for PrepareError {
             Self::InvalidErrorCode { code } => {
                 write!(f, "Invalid error code {code} in `handle_error` directive")
             }
+            Self::ConditionalClientIp { directive } => write!(
+                f,
+                "`client_ip_from_header` cannot be used in `{}` blocks, because the client IP is \
+                 known before Ferron evaluates them",
+                directive.name()
+            ),
         }
     }
 }
@@ -108,7 +117,8 @@ impl std::error::Error for PrepareError {
             Self::MissingBlock { .. }
             | Self::UndefinedMatcher { .. }
             | Self::InvalidArgument { .. }
-            | Self::InvalidErrorCode { .. } => None,
+            | Self::InvalidErrorCode { .. }
+            | Self::ConditionalClientIp { .. } => None,
         }
     }
 }
@@ -337,17 +347,54 @@ fn push_or_merge_match(
 ///
 /// # Errors
 ///
-/// Returns an error naming `directive` if the entry has no block, or the
-/// error of preparing the block.
+/// Returns an error naming `directive` if the entry has no block or sets how
+/// the client IP is found under a condition, or the error of preparing the
+/// block.
 fn prepare_child_block(
     entry: ServerConfigurationDirectiveEntry,
     directive: BlockDirective,
 ) -> Result<PreparedHostConfigurationBlock, PrepareError> {
-    prepare_host_block(
-        entry
-            .children
-            .ok_or(PrepareError::MissingBlock { directive })?,
-    )
+    let block = entry
+        .children
+        .ok_or(PrepareError::MissingBlock { directive })?;
+    check_client_ip_is_unconditional(&block, directive)?;
+    prepare_host_block(block)
+}
+
+/// Checks that the block of `directive` does not set how the client IP is
+/// found, if the block applies only under a condition. Conditions can test the
+/// client IP, so it has to be known before them.
+///
+/// # Errors
+///
+/// Returns an error naming `directive` if `block` or a block nested in it has
+/// `client_ip_from_header`.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn check_client_ip_is_unconditional(
+    block: &ServerConfigurationBlock,
+    directive: BlockDirective,
+) -> Result<(), PrepareError> {
+    match directive {
+        BlockDirective::Location => return Ok(()),
+        BlockDirective::If | BlockDirective::IfNot | BlockDirective::HandleError => {}
+    }
+    if block.has_directive("client_ip_from_header") {
+        return Err(PrepareError::ConditionalClientIp { directive });
+    }
+    [
+        BlockDirective::Location,
+        BlockDirective::If,
+        BlockDirective::IfNot,
+        BlockDirective::HandleError,
+    ]
+    .iter()
+    .filter_map(|nested| block.directives.get(nested.name()))
+    .flatten()
+    .filter_map(|entry| entry.children.as_ref())
+    .try_for_each(|children| check_client_ip_is_unconditional(children, directive))
 }
 
 /// The path or matcher name that is the only argument of a `location`, `if` or

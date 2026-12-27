@@ -1,9 +1,13 @@
 //! Client IP from forwarded headers stage
 //!
-//! Reads the `X-Forwarded-For` or `Forwarded` header (as configured via the
-//! `client_ip_from_header` directive) and overwrites `ctx.remote_address` with
-//! the extracted client IP when the connecting peer is in the configured
-//! trusted-proxy allowlist. This is disabled by default.
+//! [`resolve_client_ip`] reads the `X-Forwarded-For` or `Forwarded` header (as
+//! configured via the `client_ip_from_header` directive) and overwrites
+//! `ctx.remote_address` with the extracted client IP when the connecting peer
+//! is in the configured trusted-proxy allowlist. This is disabled by default.
+//!
+//! It runs before the pipeline, because `if` and `if_not` blocks can test the
+//! client IP. The stage reports the result, and other stages use its name to
+//! order themselves.
 
 use async_trait::async_trait;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
@@ -15,6 +19,7 @@ use ferron_observability::{
     Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, TraceAttributeValue,
 };
 use std::net::SocketAddr;
+use typemap_rev::TypeMapKey;
 
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -24,6 +29,43 @@ use std::net::SocketAddr;
     )
 )]
 pub struct ClientIpFromHeaderStage;
+
+/// The header that the client IP was taken from.
+struct ForwardedClientIp {
+    header: &'static str,
+}
+
+impl TypeMapKey for ForwardedClientIp {
+    type Value = Self;
+}
+
+/// Sets `ctx.remote_address` to the address that a trusted proxy reports, by
+/// the `client_ip_from_header` directive in `ctx.configuration`.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn resolve_client_ip(ctx: &mut HttpContext) {
+    let Some(config) = ClientIpFromHeaderConfig::resolve_from_context(ctx) else {
+        return;
+    };
+    if !config.trusted_proxies().contains_peer(ctx) {
+        return;
+    }
+    let (Some(peer), Some(ip)) = (
+        ctx.peer_address,
+        ctx.req
+            .as_ref()
+            .and_then(|req| config.extract_client_ip(req.headers())),
+    ) else {
+        // The header is missing or names no address, so the peer stays the client.
+        return;
+    };
+    ctx.remote_address = Some(SocketAddr::new(ip, peer.port()));
+    ctx.insert::<ForwardedClientIp>(ForwardedClientIp {
+        header: config.header_name(),
+    });
+}
 
 #[async_trait(?Send)]
 impl Stage<HttpContext> for ClientIpFromHeaderStage {
@@ -47,32 +89,14 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        let Some(config) = ClientIpFromHeaderConfig::resolve_from_context(ctx) else {
+        let Some(&ForwardedClientIp { header }) = ctx.get::<ForwardedClientIp>() else {
             return Ok(StageOutcome::Continue);
         };
-
-        if !config.trusted_proxies().contains_peer(ctx) {
-            return Ok(StageOutcome::Continue);
-        }
-
-        let (Some(remote), Some(ip)) = (
-            ctx.remote_address,
-            ctx.req
-                .as_ref()
-                .and_then(|req| config.extract_client_ip(req.headers())),
-        ) else {
-            // The header is missing or names no address, so the peer stays the client.
-            return Ok(StageOutcome::Continue);
-        };
-
-        let original_ip = remote.ip();
-        let original_port = remote.port();
-        ctx.remote_address = Some(SocketAddr::new(ip, original_port));
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.http.server.client_ip_rewrites",
             attributes: vec![(
                 "ferron.client_ip.header",
-                MetricAttributeValue::StaticStr(config.header_name()),
+                MetricAttributeValue::StaticStr(header),
             )],
             ty: MetricType::Counter,
             value: MetricValue::U64(1),
@@ -83,14 +107,18 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
             trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
         }));
 
-        ctx.get_span_attributes().insert(
+        let original = ctx.peer_address.map(|address| address.ip().to_string());
+        let attributes = ctx.get_span_attributes();
+        attributes.insert(
             "ferron.client_ip.source",
-            TraceAttributeValue::StaticStr(config.header_name()),
+            TraceAttributeValue::StaticStr(header),
         );
-        ctx.get_span_attributes().insert(
-            "ferron.client_ip.original",
-            TraceAttributeValue::String(original_ip.to_string()),
-        );
+        if let Some(original) = original {
+            attributes.insert(
+                "ferron.client_ip.original",
+                TraceAttributeValue::String(original),
+            );
+        }
 
         Ok(StageOutcome::Continue)
     }
@@ -194,9 +222,7 @@ mod tests {
             Some("x-forwarded-for"),
             &["10.0.0.1/32"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "192.0.2.1");
         assert_eq!(ctx.remote_address.unwrap().port(), 12345); // original port preserved
     }
@@ -209,9 +235,7 @@ mod tests {
             Some("x-forwarded-for"),
             &["10.0.0.1/32"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "192.0.2.1");
     }
 
@@ -223,18 +247,14 @@ mod tests {
             Some("x-forwarded-for"),
             &["10.0.0.1/32"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "2001:db8::1");
     }
 
     #[tokio::test]
     async fn skips_when_x_forwarded_for_header_missing() {
         let mut ctx = make_test_context(None, None, Some("x-forwarded-for"), &["10.0.0.1/32"]);
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         // remote_address should be unchanged
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "10.0.0.1");
     }
@@ -242,9 +262,7 @@ mod tests {
     #[tokio::test]
     async fn skips_when_directive_not_set() {
         let mut ctx = make_test_context(Some("192.0.2.1"), None, None, &[]);
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "10.0.0.1");
     }
 
@@ -256,9 +274,7 @@ mod tests {
             Some("x-forwarded-for"),
             &["10.0.0.1/32"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "10.0.0.1");
     }
 
@@ -270,9 +286,7 @@ mod tests {
             Some("x-forwarded-for"),
             &["192.168.0.0/16"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "10.0.0.1");
     }
 
@@ -284,9 +298,7 @@ mod tests {
             Some("forwarded"),
             &["10.0.0.1/32"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "192.0.2.60");
     }
 
@@ -298,9 +310,7 @@ mod tests {
             Some("forwarded"),
             &["10.0.0.1/32"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "192.0.2.60");
     }
 
@@ -312,9 +322,7 @@ mod tests {
             Some("forwarded"),
             &["10.0.0.1/32"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "2001:db8::1");
     }
 
@@ -326,18 +334,14 @@ mod tests {
             Some("forwarded"),
             &["10.0.0.1/32"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "192.0.2.60");
     }
 
     #[tokio::test]
     async fn skips_when_forwarded_header_missing() {
         let mut ctx = make_test_context(None, None, Some("forwarded"), &["10.0.0.1/32"]);
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "10.0.0.1");
     }
 
@@ -349,9 +353,7 @@ mod tests {
             Some("forwarded"),
             &["10.0.0.1/32"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "10.0.0.1");
     }
 
@@ -363,9 +365,7 @@ mod tests {
             Some("forwarded"),
             &["10.0.0.1/32"],
         );
-        let stage = ClientIpFromHeaderStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert_eq!(result, StageOutcome::Continue);
+        resolve_client_ip(&mut ctx);
         // "_hidden" is not an IP, so the stage should skip
         assert_eq!(ctx.remote_address.unwrap().ip().to_string(), "10.0.0.1");
     }
@@ -381,6 +381,7 @@ mod tests {
             &["10.0.0.0/8"],
         );
         for _ in 0..2 {
+            resolve_client_ip(&mut ctx);
             ClientIpFromHeaderStage.run(&mut ctx).await.unwrap();
             assert_eq!(ctx.remote_address, Some("192.0.2.1:12345".parse().unwrap()));
         }
