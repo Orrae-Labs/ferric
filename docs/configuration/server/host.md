@@ -177,7 +177,7 @@ At least one protocol must stay enabled.
 
 ### `timeout`
 
-`timeout <duration>` sets the pipeline execution timeout. It accepts a duration string (`30m`, `1h`, `90s`), a number of seconds, or `false` to disable.
+`timeout <duration>` sets the pipeline execution timeout. It accepts a duration string (`30m`, `1h`, `90s`), a number of seconds, or `false` to disable. Other values are configuration errors.
 
 Default: `timeout "5m"`.
 

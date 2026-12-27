@@ -381,22 +381,23 @@ impl ServerConfigurationValue {
         }
     }
 
-    /// `Number` is whole seconds (`None` when negative), `Float` is seconds
-    /// (`None` when negative, not finite, or too large for a [`Duration`]),
-    /// and `String` is parsed by [`parse_duration`] (`None` when it does not
-    /// parse). Other variants give `None`.
+    /// `Number` is whole seconds, `Float` is seconds, and `String` is parsed by
+    /// [`parse_duration`]. Gives `None` for other variants, for a value that is
+    /// negative or not finite, for one longer than [`MAX_DURATION`], and for a
+    /// string that does not parse.
     // FIXME: `None` means both "not a duration type" and "a malformed
     // duration string"; `parse_duration`'s error is dropped, so validators
     // can only print a generic message. Return a typed error instead.
     #[inline]
     #[must_use]
     pub fn as_duration(&self) -> Option<Duration> {
-        match self {
+        let duration = match self {
             Self::Number(n, _) => u64::try_from(*n).ok().map(Duration::from_secs),
             Self::Float(f, _) => Duration::try_from_secs_f64(*f).ok(),
             Self::String(s, _) => parse_duration(s).ok(),
             Self::Boolean(..) | Self::InterpolatedString(..) => None,
-        }
+        };
+        duration.filter(|duration| *duration <= MAX_DURATION)
     }
 }
 
@@ -532,7 +533,10 @@ impl<S: std::hash::BuildHasher> Variables for HashMap<String, String, S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ServerConfigurationInterpolatedStringPart, ServerConfigurationValue, Variables};
+    use super::{
+        MAX_DURATION, ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
+        Variables,
+    };
 
     struct FixedVariables;
 
@@ -573,8 +577,24 @@ mod tests {
     fn a_float_that_is_no_duration_gives_none() {
         let duration = |value| ServerConfigurationValue::Float(value, None).as_duration();
         assert_eq!(duration(1.5), Some(std::time::Duration::from_millis(1500)));
-        for value in [-1.5, 1e300, f64::NAN, f64::INFINITY] {
+        for value in [-1.5, 1e300, 1e19, f64::NAN, f64::INFINITY] {
             assert_eq!(duration(value), None, "{value}");
         }
+    }
+
+    // Requirement: a deadline that starts now never overflows.
+    #[test]
+    fn a_number_longer_than_100_years_is_no_duration() {
+        let duration = |value| ServerConfigurationValue::Number(value, None).as_duration();
+        let max = i64::try_from(MAX_DURATION.as_secs()).unwrap();
+        assert_eq!(duration(max), Some(MAX_DURATION));
+        for value in [max + 1, i64::MAX, -1] {
+            assert_eq!(duration(value), None, "{value}");
+        }
+        assert!(
+            std::time::Instant::now()
+                .checked_add(MAX_DURATION)
+                .is_some()
+        );
     }
 }

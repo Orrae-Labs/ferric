@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-/// Largest scaled duration accepted, in seconds: 2^63, half of `u64::MAX`
-/// rounded to `f64`. The margin keeps `Duration` arithmetic away from overflow.
-const MAX_SECS: f64 = 9_223_372_036_854_775_808.0;
+/// The longest duration that a configuration can hold: 100 years. A deadline is
+/// `Instant::now()` plus a duration, which panics when it overflows.
+pub const MAX_DURATION: Duration = Duration::from_hours(100 * 365 * 24);
 
 struct DurationUnit {
     suffixes: [char; 2],
@@ -48,7 +48,7 @@ fn checked_secs(
         return Err(format!("Invalid {unit} '{input}': value is negative"));
     }
     let total = value * seconds_per_unit;
-    if total > MAX_SECS {
+    if total > MAX_DURATION.as_secs_f64() {
         return Err(format!("Invalid {unit} '{input}': value is too large"));
     }
     Ok(Duration::from_secs_f64(total))
@@ -80,7 +80,7 @@ fn checked_secs(
 /// # Errors
 ///
 /// Returns a message when the number does not parse, or when it is negative,
-/// not finite, or too large for a `Duration`.
+/// not finite, or longer than [`MAX_DURATION`].
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
     let s = s.trim();
     let (number, seconds_per_unit, unit) = UNITS
@@ -166,14 +166,14 @@ mod tests {
 
     #[test]
     fn test_parse_duration_rejects_overflow() {
-        // Requirement: a value above 2^63 seconds once scaled is too large.
+        // Requirement: a value above 100 years once scaled is too large.
         assert_eq!(
             parse_duration("999999999999999999h"),
             Err("Invalid hours '999999999999999999h': value is too large".to_string())
         );
         assert_eq!(
-            parse_duration("999999999999999d"),
-            Err("Invalid days '999999999999999d': value is too large".to_string())
+            parse_duration("999999999d"),
+            Err("Invalid days '999999999d': value is too large".to_string())
         );
         assert_eq!(
             parse_duration("99999999999999999999"),
@@ -181,9 +181,15 @@ mod tests {
         );
         // The paired control: the same digits scale to an accepted value.
         assert_eq!(
-            parse_duration("999999999999999s"),
-            Ok(Duration::from_secs(999_999_999_999_999))
+            parse_duration("999999999s"),
+            Ok(Duration::from_secs(999_999_999))
         );
+    }
+
+    #[test]
+    fn test_parse_duration_accepts_100_years() {
+        assert_eq!(parse_duration("36500d"), Ok(MAX_DURATION));
+        assert!(parse_duration("36501d").is_err());
     }
 
     #[test]

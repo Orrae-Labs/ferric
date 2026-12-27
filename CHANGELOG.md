@@ -287,6 +287,7 @@
 #### Configuration
 
 - **A negative or huge decimal duration no longer stops the server**: a value such as `cors { max_age -1.5 }` passed validation and crashed the server on the first request. In other directives, such as `timeout` in `rate_limit_backend`, it crashed validation, including during a reload of a running server. Such a value now counts as an invalid duration, and an invalid `max_age` fails configuration validation.
+- **Very long durations no longer stop the server**: a duration near the largest number, such as `http { timeout 9223372036854775807 }`, passed validation and crashed the server at the first request. The longest duration is now 100 years (`36500d`), and a longer one counts as invalid. A `timeout` in the `http` block that is not a duration or `false` is now a configuration error. Ferron used the default of 5 minutes for it before.
 
 #### Abuse protection
 

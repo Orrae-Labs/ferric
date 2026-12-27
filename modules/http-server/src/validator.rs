@@ -168,6 +168,7 @@ fn validate_http_block(
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ]);
+        validate_timeout(http)?;
         // The value is sent as an `Allow` response header.
         if let Some(entry) = http
             .directives
@@ -247,6 +248,23 @@ fn validate_http_block(
         add_http_block_best_practice_diagnostics(http, ctx);
         check_unused_subdirectives!(http, sub, &mut ctx.diagnostics, ctx.scope.clone());
     });
+    Ok(())
+}
+
+/// Refuses a `timeout` that is no duration. Loading would use the default one
+/// instead.
+fn validate_timeout(http: &ServerConfigurationBlock) -> Result<(), ConfigurationValidationError> {
+    for entry in http.directives.get("timeout").into_iter().flatten() {
+        let is_usable = entry.args.first().is_some_and(|value| {
+            value.as_boolean() == Some(false) || value.as_duration().is_some()
+        });
+        if !is_usable {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `timeout` in the `http` block: expected a duration of at most 100 years, or `false`",
+            )
+            .with_span(entry_span(entry)));
+        }
+    }
     Ok(())
 }
 
@@ -585,6 +603,22 @@ mod tests {
             validate_subblocks(&block, &mut ctx).map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    // Requirement: `ferron validate` refuses a timeout that cannot be applied.
+    #[test]
+    fn unusable_timeouts_are_refused() {
+        for (timeout, valid) in [
+            ("30", true),
+            ("\"30s\"", true),
+            ("false", true),
+            ("9223372036854775807", false),
+            ("\"9000000000000000000s\"", false),
+            ("\"soon\"", false),
+        ] {
+            let block = parse(&format!("{{\ntimeout {timeout}\n}}")).global_config;
+            assert_eq!(validate_timeout(&block).is_ok(), valid, "{timeout}");
+        }
     }
 
     // Requirement: `ferron validate` refuses the block arguments that loading

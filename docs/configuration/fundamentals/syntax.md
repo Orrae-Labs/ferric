@@ -92,7 +92,7 @@ Duration values accept these suffixes:
 | `d` or `D` | Days              | `1d`, `1D`   | 1 day      |
 | (none)     | Seconds (default) | `12`         | 12 seconds |
 
-A number without a suffix counts as seconds.
+A number without a suffix counts as seconds. The longest accepted duration is 100 years (`36500d`).
 
 ### Raw strings
 
