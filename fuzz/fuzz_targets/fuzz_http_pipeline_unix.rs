@@ -5,7 +5,8 @@ use std::sync::Arc;
 use ferron_core::pipeline::Pipeline;
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
 use ferron_http_server::fuzz::{
-    ClientIpFromHeaderStage, HttpsRedirectStage, ThreeStageResolver, request_handler,
+    ClientIpFromHeaderStage, HttpTraceSettings, HttpsRedirectStage, RequestHandlerInput,
+    ThreeStageResolver, request_handler,
 };
 use ferron_observability::CompositeEventSink;
 use libfuzzer_sys::fuzz_target;
@@ -37,24 +38,26 @@ fuzz_target!(|input: &[u8]| {
     rt.block_on(async {
         let _result = request_handler(
             request,
-            &pipeline,
-            &file_pipeline,
-            &error_pipeline,
-            &resolver,
-            None,
-            None,
-            Some("/tmp/test.sock".into()),
-            Some("localhost".to_string()),
-            false, // encrypted
-            false, // http3_alt_svc
-            None,  // https_port
-            events,
-            None, // timeout_duration
-            None, // peer_identity
-            None, // tls_params
-            None, // host_control_plane_metadata
-            None, // host_control_plane_span_links
-            Arc::new(ferron_http_server::fuzz::HttpTraceSettings::default()),
+            RequestHandlerInput {
+                pipeline: &pipeline,
+                file_pipeline: &file_pipeline,
+                error_pipeline: &error_pipeline,
+                config_resolver: &resolver,
+                local_address: None,
+                remote_address: None,
+                unix_socket_path: Some("/tmp/test.sock".into()),
+                hostname: Some("localhost".to_string()),
+                encrypted: false,
+                http3_alt_svc: false,
+                https_port: None,
+                events,
+                timeout_duration: None,
+                peer_identity: None,
+                tls_params: None,
+                host_control_plane_metadata: None,
+                host_control_plane_span_links: None,
+                trace_settings: Arc::new(HttpTraceSettings::default()),
+            },
         )
         .await;
 

@@ -229,21 +229,9 @@ impl InnerOutcome {
 
 /// Values of one request that the inner handler and its helpers share.
 struct RequestScope<'a> {
-    pipeline: &'a Pipeline<HttpContext>,
-    file_pipeline: &'a Pipeline<HttpFileContext>,
-    error_pipeline: &'a Pipeline<HttpErrorContext>,
-    config_resolver: &'a ThreeStageResolver,
-    local_address: Option<SocketAddr>,
-    remote_address: Option<SocketAddr>,
-    unix_socket_path: Option<PathBuf>,
-    hostname: Option<String>,
-    encrypted: bool,
-    https_port: Option<u16>,
+    input: &'a RequestHandlerInput<'a>,
     request_trace_context: Option<&'a trace_context::TraceContext>,
     request_span_key: Option<&'a str>,
-    events: &'a CompositeEventSink,
-    timeout_duration: Option<std::time::Duration>,
-    host_control_plane_metadata: ControlPlaneMetadata,
 }
 
 impl RequestScope<'_> {
@@ -251,23 +239,23 @@ impl RequestScope<'_> {
     /// attributes.
     fn log_error(&self, message: String, error_type: &'static str, detail: Option<String>) {
         emit_error_with_trace(
-            self.events,
+            &self.input.events,
             message,
             self.request_trace_context
                 .and_then(trace_context::to_event_trace_context),
             get_error_log_attributes(
                 error_type,
                 detail,
-                self.local_address,
-                self.remote_address,
-                self.unix_socket_path.clone(),
+                self.input.local_address,
+                self.input.remote_address,
+                self.input.unix_socket_path.clone(),
             ),
         );
     }
 
     /// The built-in error page for `status`, using the global `admin_email`.
     fn builtin_error(&self, status: u16) -> Response<ResponseBody> {
-        let admin_email = self.config_resolver.global().and_then(|g| {
+        let admin_email = self.input.config_resolver.global().and_then(|g| {
             g.get_value("admin_email")
                 .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))
         });
@@ -287,15 +275,15 @@ impl RequestScope<'_> {
     )]
     async fn reject_before_routing(&self, status: u16) -> InnerOutcome {
         let response = execute_error_pipeline(
-            self.error_pipeline,
-            self.events,
+            self.input.error_pipeline,
+            &self.input.events,
             ErrorPipelineInput {
                 error_code: status,
                 headers: None,
                 configuration: LayeredConfiguration::default(),
                 trace_context: None,
                 parent_span_key: self.request_span_key,
-                control_plane_metadata: self.host_control_plane_metadata.clone(),
+                control_plane_metadata: self.input.host_control_plane_metadata.clone(),
                 variables: HashMap::default(),
             },
         )
@@ -303,6 +291,38 @@ impl RequestScope<'_> {
         .unwrap_or_else(|| self.builtin_error(status));
         InnerOutcome::early(response, false, None)
     }
+}
+
+/// What [`request_handler`] needs to know besides the request itself.
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
+pub struct RequestHandlerInput<'a> {
+    pub pipeline: &'a Pipeline<HttpContext>,
+    pub file_pipeline: &'a Pipeline<HttpFileContext>,
+    pub error_pipeline: &'a Pipeline<HttpErrorContext>,
+    pub config_resolver: &'a ThreeStageResolver,
+    pub local_address: Option<SocketAddr>,
+    pub remote_address: Option<SocketAddr>,
+    pub unix_socket_path: Option<PathBuf>,
+    pub hostname: Option<String>,
+    pub encrypted: bool,
+    /// Whether responses on encrypted connections advertise HTTP/3.
+    pub http3_alt_svc: bool,
+    pub https_port: Option<u16>,
+    pub events: CompositeEventSink,
+    pub timeout_duration: Option<std::time::Duration>,
+    /// The client certificate chain, when the client sent one.
+    pub peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
+    pub tls_params: Option<&'a ferron_tls::TlsConnectionParams>,
+    pub host_control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
+    pub host_control_plane_span_links:
+        Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
+    pub trace_settings: Arc<crate::config::HttpTraceSettings>,
 }
 
 /// Handles one HTTP request: normalizes it, resolves its configuration, runs
@@ -313,10 +333,6 @@ impl RequestScope<'_> {
 /// Returns an error when a pipeline stage aborts the request
 /// ([`HttpResponse::Abort`]); the connection handler then drops the
 /// connection instead of sending a response.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "public entry point also called by the fuzz targets outside this crate; grouping the connection values is a separate change to those callers"
-)]
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
@@ -330,26 +346,7 @@ impl RequestScope<'_> {
 )]
 pub async fn request_handler(
     mut request: HttpRequest,
-    pipeline: &Pipeline<HttpContext>,
-    file_pipeline: &Pipeline<HttpFileContext>,
-    error_pipeline: &Pipeline<HttpErrorContext>,
-    config_resolver: &ThreeStageResolver,
-    local_address: Option<SocketAddr>,
-    remote_address: Option<SocketAddr>,
-    unix_socket_path: Option<PathBuf>,
-    hostname: Option<String>,
-    encrypted: bool,
-    http3_alt_svc: bool,
-    https_port: Option<u16>,
-    events: CompositeEventSink,
-    timeout_duration: Option<std::time::Duration>,
-    peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
-    tls_params: Option<&ferron_tls::TlsConnectionParams>,
-    host_control_plane_metadata: ControlPlaneMetadata,
-    host_control_plane_span_links: Option<
-        Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>,
-    >,
-    trace_settings: Arc<crate::config::HttpTraceSettings>,
+    mut input: RequestHandlerInput<'_>,
 ) -> Result<Response<ResponseBody>, io::Error> {
     // Normalize HTTP/2 and HTTP/3 requests
     if matches!(
@@ -359,28 +356,39 @@ pub async fn request_handler(
         normalize_http2_http3_request(&mut request);
     }
 
+    let peer_identity = input.peer_identity.take();
+    let events = &input.events;
     let has_traces = events.has_trace_sinks();
-    let metadata = (!events.is_empty())
-        .then(|| RequestMetadata::capture(&request, encrypted, local_address, remote_address));
+    let metadata = (!events.is_empty()).then(|| {
+        RequestMetadata::capture(
+            &request,
+            input.encrypted,
+            input.local_address,
+            input.remote_address,
+        )
+    });
 
     // `trace` and `trace_sampling` are resolved from the global block plus the
     // matched host block before routing, so per-host settings apply here.
-    let (mut request_trace_context, external_parent) =
-        resolve_request_trace_context(&request, trace_context_policy(&trace_settings), has_traces);
+    let (mut request_trace_context, external_parent) = resolve_request_trace_context(
+        &request,
+        trace_context_policy(&input.trace_settings),
+        has_traces,
+    );
     let request_span_key = metadata
         .as_ref()
         .filter(|_| has_traces)
         .and_then(|metadata| {
             start_request_span(
-                &events,
+                events,
                 &request,
-                metadata.span_builder_attributes(tls_params, hostname.as_deref()),
+                metadata.span_builder_attributes(input.tls_params, input.hostname.as_deref()),
                 external_parent,
                 request_trace_context
                     .as_ref()
                     .and_then(to_event_trace_context),
-                convert_control_plane_span_links(host_control_plane_span_links.as_ref()),
-                host_control_plane_metadata.clone(),
+                convert_control_plane_span_links(input.host_control_plane_span_links.as_ref()),
+                input.host_control_plane_metadata.clone(),
             )
         });
 
@@ -400,7 +408,7 @@ pub async fn request_handler(
         ActiveRequestGuard::new(
             metadata.metric_attrs.clone(),
             event_trace_context.clone(),
-            &events,
+            events,
         )
     });
 
@@ -416,21 +424,9 @@ pub async fn request_handler(
     };
 
     let scope = RequestScope {
-        pipeline,
-        file_pipeline,
-        error_pipeline,
-        config_resolver,
-        local_address,
-        remote_address,
-        unix_socket_path,
-        hostname,
-        encrypted,
-        https_port,
+        input: &input,
         request_trace_context: request_trace_context.as_ref(),
         request_span_key: request_span_key.as_deref(),
-        events: &events,
-        timeout_duration,
-        host_control_plane_metadata,
     };
     let InnerOutcome {
         mut response,
@@ -441,11 +437,11 @@ pub async fn request_handler(
     if let Some(metadata) = metadata {
         // Compute duration and extract response info only when some sink may consume them.
         let completion = Completion {
-            events: &events,
+            events,
             metadata,
             report,
             request_headers,
-            remote_address,
+            remote_address: input.remote_address,
             request_span_key,
             trace_context: event_trace_context,
             duration_secs: request_timer.elapsed().as_secs_f64(),
@@ -458,8 +454,10 @@ pub async fn request_handler(
     }
 
     if let Ok(response) = &mut response {
-        let http3_alt_port = if http3_alt_svc && encrypted {
-            https_port.or_else(|| local_address.map(|la| la.port()))
+        let http3_alt_port = if input.http3_alt_svc && input.encrypted {
+            input
+                .https_port
+                .or_else(|| input.local_address.map(|la| la.port()))
         } else {
             None
         };
@@ -733,7 +731,7 @@ async fn prepare_routing_path(
         return Ok("/".into());
     }
 
-    let global_config = scope.config_resolver.global();
+    let global_config = scope.input.config_resolver.global();
     // Reject backslashes in URL (unless disabled by configuration)
     let reject_backslash = global_config
         .as_ref()
@@ -792,14 +790,14 @@ fn build_request_context(
     peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
 ) -> HttpContext {
     let mut ctx = HttpContext::default();
-    ctx.events = scope.events.clone();
+    ctx.events = scope.input.events.clone();
     ctx.configuration = LayeredConfiguration::default();
-    ctx.hostname.clone_from(&scope.hostname);
+    ctx.hostname.clone_from(&scope.input.hostname);
     ctx.routing_uri = routing_path.parse().ok();
-    ctx.encrypted = scope.encrypted;
-    ctx.local_address = scope.local_address;
-    ctx.remote_address = scope.remote_address;
-    ctx.https_port = scope.https_port;
+    ctx.encrypted = scope.input.encrypted;
+    ctx.local_address = scope.input.local_address;
+    ctx.remote_address = scope.input.remote_address;
+    ctx.https_port = scope.input.https_port;
     ctx.req = Some(request);
 
     // Attach parsed or generated trace context to the HttpContext extensions so stages/modules can access it.
@@ -822,15 +820,15 @@ fn build_request_context(
 )]
 async fn not_found_response(scope: &RequestScope<'_>, ctx: &HttpContext) -> InnerOutcome {
     if let Some(response) = execute_error_pipeline(
-        scope.error_pipeline,
-        scope.events,
+        scope.input.error_pipeline,
+        &scope.input.events,
         ErrorPipelineInput {
             error_code: 404,
             headers: None,
             configuration: LayeredConfiguration::default(),
             trace_context: None,
             parent_span_key: scope.request_span_key,
-            control_plane_metadata: scope.host_control_plane_metadata.clone(),
+            control_plane_metadata: scope.input.host_control_plane_metadata.clone(),
             variables: ctx.variables.clone(),
         },
     )
@@ -838,7 +836,7 @@ async fn not_found_response(scope: &RequestScope<'_>, ctx: &HttpContext) -> Inne
     {
         return InnerOutcome::early(response, ctx.hide_server, None);
     }
-    let admin_email = scope.config_resolver.global().and_then(|g| {
+    let admin_email = scope.input.config_resolver.global().and_then(|g| {
         g.get_value("admin_email")
             .and_then(|v| v.as_string_with_interpolations(ctx))
     });
@@ -897,9 +895,9 @@ async fn request_handler_inner(
     let is_options_star = is_options_star_request(&request);
     let mut ctx = build_request_context(request, scope, &routing_path, peer_identity);
 
-    let resolution = scope.config_resolver.resolve(
-        scope.local_address.map(|la| la.ip()),
-        scope.hostname.as_deref().unwrap_or(""),
+    let resolution = scope.input.config_resolver.resolve(
+        scope.input.local_address.map(|la| la.ip()),
+        scope.input.hostname.as_deref().unwrap_or(""),
         &routing_path,
         &ctx,
     );
@@ -1000,13 +998,13 @@ async fn run_request_pipelines(
     execute_pipeline_stages(
         ctx,
         PipelineRun {
-            pipeline: scope.pipeline,
-            file_pipeline: scope.file_pipeline,
-            events: scope.events,
+            pipeline: scope.input.pipeline,
+            file_pipeline: scope.input.file_pipeline,
+            events: &scope.input.events,
             log_prefix: "",
             path_segments: &resolution.location_path.path_segments,
             request_span_key: scope.request_span_key,
-            timeout_duration: scope.timeout_duration,
+            timeout_duration: scope.input.timeout_duration,
             control_plane_metadata: control_plane_metadata.clone(),
         },
     )
@@ -1027,9 +1025,9 @@ async fn run_request_pipelines(
     if ctx.req.is_none() {
         return;
     }
-    let Some(error_resolution) = scope.config_resolver.resolve_error_scoped(
-        scope.local_address.map(|la| la.ip()),
-        scope.hostname.as_deref().unwrap_or(""),
+    let Some(error_resolution) = scope.input.config_resolver.resolve_error_scoped(
+        scope.input.local_address.map(|la| la.ip()),
+        scope.input.hostname.as_deref().unwrap_or(""),
         routing_path,
         status,
         ctx,
@@ -1050,13 +1048,13 @@ async fn run_request_pipelines(
         execute_pipeline_stages(
             ctx,
             PipelineRun {
-                pipeline: scope.pipeline,
-                file_pipeline: scope.file_pipeline,
-                events: scope.events,
+                pipeline: scope.input.pipeline,
+                file_pipeline: scope.input.file_pipeline,
+                events: &scope.input.events,
                 log_prefix: "Error ",
                 path_segments: &resolution.location_path.path_segments,
                 request_span_key: scope.request_span_key,
-                timeout_duration: scope.timeout_duration,
+                timeout_duration: scope.input.timeout_duration,
                 control_plane_metadata,
             },
         )
@@ -1088,8 +1086,8 @@ async fn final_response(
     match ctx.res.unwrap_or(HttpResponse::BuiltinError(404, None)) {
         HttpResponse::Custom(response) => Ok(response),
         HttpResponse::BuiltinError(status, headers) => Ok(execute_error_pipeline(
-            scope.error_pipeline,
-            scope.events,
+            scope.input.error_pipeline,
+            &scope.input.events,
             ErrorPipelineInput {
                 error_code: status,
                 headers: headers.clone(),

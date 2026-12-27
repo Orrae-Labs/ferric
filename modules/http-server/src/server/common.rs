@@ -18,7 +18,7 @@ use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
 
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
-use crate::handler::request_handler;
+use crate::handler::{RequestHandlerInput, request_handler};
 pub(super) use crate::server::HttpServerConfig;
 use crate::server::tls_resolve::RadixTree;
 
@@ -418,24 +418,26 @@ pub(super) fn build_request_handler(
             let request = Request::from_parts(parts, body.boxed_unsync());
             request_handler(
                 request,
-                &state.pipeline,
-                &state.file_pipeline,
-                &state.error_pipeline,
-                &state.config_resolver,
-                state.local_address,
-                state.remote_address,
-                state.unix_socket_path.clone(),
-                hostname,
-                state.encrypted,
-                state.http3_alt_svc,
-                state.https_port,
-                request_observability,
-                state.timeout_duration,
-                state.peer_identity.clone(),
-                state.tls_params.as_ref(),
-                state.host_control_plane_metadata.clone(),
-                state.host_control_plane_span_links.clone(),
-                trace_settings,
+                RequestHandlerInput {
+                    pipeline: &state.pipeline,
+                    file_pipeline: &state.file_pipeline,
+                    error_pipeline: &state.error_pipeline,
+                    config_resolver: &state.config_resolver,
+                    local_address: state.local_address,
+                    remote_address: state.remote_address,
+                    unix_socket_path: state.unix_socket_path.clone(),
+                    hostname,
+                    encrypted: state.encrypted,
+                    http3_alt_svc: state.http3_alt_svc,
+                    https_port: state.https_port,
+                    events: request_observability,
+                    timeout_duration: state.timeout_duration,
+                    peer_identity: state.peer_identity.clone(),
+                    tls_params: state.tls_params.as_ref(),
+                    host_control_plane_metadata: state.host_control_plane_metadata.clone(),
+                    host_control_plane_span_links: state.host_control_plane_span_links.clone(),
+                    trace_settings,
+                },
             )
             .await
         })
