@@ -700,7 +700,7 @@ async fn resolve_http_file_target(
         let (reused_file, metadata) = match opened {
             Ok(opened) => opened,
             Err(error)
-                if is_not_directory_like(&error)
+                if error.kind() == io::ErrorKind::NotADirectory
                     && let Some((_, parent_segments)) = candidate_segments.split_last() =>
             {
                 candidate_segments = parent_segments;
@@ -900,19 +900,6 @@ pub(super) fn strip_matched_path_prefix(
     );
 
     stripped_path_and_query.try_into().ok()
-}
-
-#[inline]
-fn is_not_directory_like(error: &io::Error) -> bool {
-    // `ENOTDIR` on Unix, `ERROR_DIRECTORY` on Windows.
-    #[cfg(unix)]
-    let code = Some(20);
-    #[cfg(windows)]
-    let code = Some(267);
-    #[cfg(not(any(unix, windows)))]
-    let code = None;
-
-    code.is_some() && error.raw_os_error() == code
 }
 
 #[cfg(test)]
