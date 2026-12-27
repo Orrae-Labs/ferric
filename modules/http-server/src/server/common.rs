@@ -20,7 +20,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
 use crate::handler::{ConnectionSecurity, RequestHandlerInput, request_handler};
 pub(super) use crate::server::HttpServerConfig;
-use crate::server::tls_resolve::RadixTree;
+use crate::server::tls_resolve::{ClientAuthPolicy, RadixTree, TlsResolverRadixTree};
 
 const LOG_TARGET: &str = "ferron-http-server";
 type ResponseBody = UnsyncBoxBody<bytes::Bytes, io::Error>;
@@ -54,6 +54,11 @@ pub(super) struct RequestHandlerState {
     /// Pre-normalized hostname from TLS SNI (available for per-request Host header overrides).
     pub hinted_hostname: Option<String>,
     pub security: ConnectionSecurity,
+    /// For the client authentication policy of each request's host. `None`
+    /// when the listener does not serve TLS.
+    pub tls_resolver: Option<Arc<TlsResolverRadixTree>>,
+    /// What the connection's TLS handshake checked about the client.
+    pub client_auth: Arc<ClientAuthPolicy>,
     pub http3_alt_svc: bool,
     pub https_port: Option<u16>,
     pub timeout_duration: Option<std::time::Duration>,
@@ -435,6 +440,19 @@ pub(super) fn build_request_handler(
             } else {
                 request_observability.with_trace_sampler(Some(sampler))
             };
+            let host_client_auth = state.tls_resolver.as_ref().map(|tls_resolver| {
+                tls_resolver.client_auth(
+                    state.local_address.map(|addr| addr.ip()),
+                    hostname.as_deref(),
+                )
+            });
+            let misdirected = host_client_auth
+                .as_ref()
+                .is_some_and(|policy| *policy != state.client_auth);
+            // An HTTP/3 handshake never asks for a client certificate, so
+            // hosts that need one do not send clients there.
+            let http3_alt_svc = state.http3_alt_svc
+                && host_client_auth.is_none_or(|policy| *policy == ClientAuthPolicy::Disabled);
             let (parts, body) = request.into_parts();
             let request = Request::from_parts(parts, body.boxed_unsync());
             request_handler(
@@ -449,7 +467,8 @@ pub(super) fn build_request_handler(
                     unix_socket_path: state.unix_socket_path.clone(),
                     hostname,
                     security: &state.security,
-                    http3_alt_svc: state.http3_alt_svc,
+                    misdirected,
+                    http3_alt_svc,
                     https_port: state.https_port,
                     events: request_observability,
                     timeout_duration: state.timeout_duration,

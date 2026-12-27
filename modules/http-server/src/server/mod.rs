@@ -37,6 +37,7 @@ use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
 use ferron_observability::sampler::TraceSamplingConfig;
 use ferron_observability::{ObservabilityConfigExtractor, ObservabilityContext};
 use ferron_tls::TlsContext;
+use ferron_tls::config::TlsClientAuthConfig;
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -44,7 +45,7 @@ use crate::config::{
     HttpTraceSettings, ThreeStageResolver, prepare_host_config, resolve_trace_settings,
 };
 use crate::server::quic::{QuicTlsResolver, QuicTlsSniResolvers};
-use crate::server::tls_resolve::{RadixTree, TlsResolverRadixTree};
+use crate::server::tls_resolve::{HostTlsSettings, RadixTree, TlsResolverRadixTree};
 
 mod common;
 mod native_sockets;
@@ -624,7 +625,7 @@ struct TlsResolvers {
 }
 
 impl TlsResolvers {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             tcp: TlsResolverRadixTree::new(),
             quic: None,
@@ -1126,7 +1127,14 @@ impl BasicHttpModule {
                 tls_resolver_sub.get_tls_config().cert_resolver.clone(),
             );
         }
-        insert_by_host(&mut tls_resolvers.tcp, host_tls.filters, tls_resolver_sub);
+        insert_by_host(
+            &mut tls_resolvers.tcp,
+            host_tls.filters,
+            Arc::new(HostTlsSettings {
+                resolver: tls_resolver_sub,
+                client_auth: Arc::new(TlsClientAuthConfig::from_config(&children).into()),
+            }),
+        );
 
         Ok(())
     }
@@ -1578,6 +1586,147 @@ mod tests {
             assert_eq!(listener.serves_tls(), serves_tls);
             assert_eq!(listener.allows_implicit_tls(), implicit);
             assert_eq!(listener.https_port(), https_port);
+        }
+    }
+
+    struct TestTlsResolver(Arc<rustls::ServerConfig>);
+
+    impl ferron_tls::TlsResolver for TestTlsResolver {
+        fn get_tls_config(&self) -> Arc<rustls::ServerConfig> {
+            Arc::clone(&self.0)
+        }
+    }
+
+    struct TestTlsProvider;
+
+    impl ferron_core::providers::Provider<TlsContext> for TestTlsProvider {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+
+        fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
+            let config = ferron_tls::builder::server_config_builder()?
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(common::NoCertResolver));
+            ctx.resolver = Some(Arc::new(TestTlsResolver(Arc::new(config))));
+            Ok(())
+        }
+    }
+
+    // Requirement: a request may not use a host whose client authentication
+    // the handshake of its connection did not do. The policies of two names
+    // are equal exactly when one handshake is enough for both.
+    #[test]
+    fn client_auth_policy_is_that_of_the_host() {
+        let registry = ferron_core::registry::RegistryBuilder::new()
+            .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
+            .build();
+        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
+        let configuration = crate::config::testing::parse(
+            r#"
+*:443 {
+    tls {
+        provider test
+    }
+}
+
+public.example:443 {
+    tls {
+        provider test
+        client_auth false
+        client_auth_ca "/other-ca.pem"
+    }
+}
+
+admin.example:443 {
+    tls {
+        provider test
+        client_auth
+        client_auth_ca "/ca.pem"
+    }
+}
+
+admin2.example:443 {
+    tls {
+        provider test
+        client_auth true
+        client_auth_ca "/ca.pem"
+    }
+}
+
+other-ca.example:443 {
+    tls {
+        provider test
+        client_auth
+        client_auth_ca "/other-ca.pem"
+    }
+}
+
+optional.example:443 {
+    tls {
+        provider test
+        client_auth
+        client_auth_required false
+        client_auth_ca "/ca.pem"
+    }
+}
+
+*.wild.example:443 {
+    tls {
+        provider test
+        client_auth
+        client_auth_ca "/ca.pem"
+    }
+}
+
+no-tls-block.wild.example:443 {
+}
+"#,
+        );
+        let config = BasicHttpModule::build_server_config(
+            &registry,
+            &crate::config::testing::http_hosts(&configuration),
+            &configuration.global_config,
+            Listener::Tcp(TcpPort::Explicit { port: 443 }),
+        )
+        .unwrap();
+        let tls_resolver = config.tls_resolver.unwrap();
+        let ip = Some(IpAddr::V6(Ipv6Addr::LOCALHOST));
+
+        let public = tls_resolver.client_auth(ip, None);
+        let admin = tls_resolver.client_auth(ip, Some("admin.example"));
+        for (hostname, same_as_public, same_as_admin) in [
+            ("unknown.example", true, false),
+            ("public.example", true, false),
+            ("admin.example", false, true),
+            ("admin2.example", false, true),
+            ("other-ca.example", false, false),
+            ("optional.example", false, false),
+            ("a.wild.example", false, true),
+            ("no-tls-block.wild.example", false, true),
+        ] {
+            for ip in [ip, None] {
+                let policy = tls_resolver.client_auth(ip, Some(hostname));
+                assert_eq!(policy == public, same_as_public, "{hostname}");
+                assert_eq!(policy == admin, same_as_admin, "{hostname}");
+            }
+        }
+    }
+
+    struct UnusedStage;
+
+    #[async_trait::async_trait(?Send)]
+    impl ferron_core::pipeline::Stage<HttpContext> for UnusedStage {
+        fn name(&self) -> &'static str {
+            "unused"
+        }
+
+        async fn run(
+            &self,
+            _ctx: &mut HttpContext,
+        ) -> Result<ferron_core::pipeline::StageOutcome, ferron_core::pipeline::PipelineError>
+        {
+            Ok(ferron_core::pipeline::StageOutcome::Continue)
         }
     }
 }

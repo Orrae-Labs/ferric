@@ -134,6 +134,10 @@ Client certificate verification uses the same trust model as server-side TLS. Th
 
 A `client_auth_ca` file can hold multiple CA certificates. Ferron loads all of them into the trust store.
 
+Ferron chooses the TLS settings during the handshake, from the server name (SNI) that the client sends. The request then names its own host, and one connection can carry requests for several hosts. When the `client_auth` settings of the requested host differ from those that the handshake used, Ferron answers `421 Misdirected Request` and does not process the request. Browsers and other clients that support this status open a new connection for the host. This applies in both directions, and to any difference in `client_auth`, `client_auth_required` or `client_auth_ca`.
+
+HTTP/3 connections never ask for a client certificate. Requests for a host with `client_auth` get `421` over HTTP/3, and Ferron does not advertise HTTP/3 (`Alt-Svc`) in the responses of such a host.
+
 The `system` trust store includes every OS-trusted root CA. Use it only when you want to accept client certificates from any publicly trusted CA, which is rarely right for mTLS. For internal mTLS, use a private CA and point `client_auth_ca` at the CA bundle file.
 
 > [!tip]

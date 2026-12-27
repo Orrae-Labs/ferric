@@ -28,6 +28,7 @@ use super::native_sockets::{
     handle_http1_connection_zerocopy, handle_http2_connection, record_handshake_success,
     report_handshake_failure,
 };
+use super::tls_resolve::ClientAuthPolicy;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct TcpListenerOptions {
@@ -427,6 +428,7 @@ impl AcceptedTcp {
         connection_options: HttpConnectionOptions,
         connection_observability: CompositeEventSink,
         security: ConnectionSecurity,
+        client_auth: Arc<ClientAuthPolicy>,
     ) -> HttpConnection {
         HttpConnection {
             conn_addr: ConnectionAddr::Tcp {
@@ -436,6 +438,7 @@ impl AcceptedTcp {
             server_config: self.server_config,
             hinted_hostname,
             security,
+            client_auth,
             connection_options,
             connection_observability,
             shutdown_token: self.shutdown_token,
@@ -464,6 +467,7 @@ async fn serve_cleartext(socket: zincio::net::PollTcpStream, accepted: AcceptedT
                 connection_options,
                 observability,
                 ConnectionSecurity::Cleartext,
+                Arc::default(),
             );
             Box::pin(handle_http2_connection(socket, connection)).await;
         }
@@ -474,6 +478,7 @@ async fn serve_cleartext(socket: zincio::net::PollTcpStream, accepted: AcceptedT
                 connection_options,
                 observability,
                 ConnectionSecurity::Cleartext,
+                Arc::default(),
             );
             Box::pin(handle_http1_connection_zerocopy(socket, connection)).await;
         }
@@ -530,14 +535,14 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
         .server_name()
         .map(std::borrow::ToOwned::to_owned);
     let hinted_hostname = sni.as_deref().and_then(normalize_host_for_lookup);
-    let resolver = tls_resolver.lookup(Some(accepted.local_addr.ip()), sni.as_deref());
-    let Some(resolver) = resolver else {
+    let host_tls = tls_resolver.lookup(Some(accepted.local_addr.ip()), sni.as_deref());
+    let Some(host_tls) = host_tls else {
         reject_without_certificate(start_handshake, &accepted, hinted_hostname.as_deref()).await;
         return;
     };
 
     let handshake_start = Instant::now();
-    let handshake_result = resolver.handshake(start_handshake).await;
+    let handshake_result = host_tls.resolver.handshake(start_handshake).await;
     let handshake_duration = handshake_start.elapsed();
     let host = hinted_hostname
         .clone()
@@ -566,7 +571,7 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
                 host: &host,
                 duration: handshake_duration,
             };
-            report_handshake_failure(failure, &e, resolver.as_ref());
+            report_handshake_failure(failure, &e, host_tls.resolver.as_ref());
             return;
         }
     };
@@ -578,6 +583,7 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
         accepted,
         hinted_hostname,
         negotiated,
+        Arc::clone(&host_tls.client_auth),
         &tls_observability,
     )
     .await;
@@ -595,6 +601,7 @@ async fn serve_tls_stream(
     accepted: AcceptedTcp,
     hinted_hostname: Option<String>,
     negotiated: NegotiatedTls,
+    client_auth: Arc<ClientAuthPolicy>,
     tls_observability: &CompositeEventSink,
 ) {
     let connection_options = resolve_http_connection_options(
@@ -609,6 +616,7 @@ async fn serve_tls_stream(
             connection_options,
             tls_observability.clone(),
             negotiated.into(),
+            client_auth,
         );
         Box::pin(handle_http2_connection(tls_stream, connection)).await;
     } else if connection_options.protocols.http1() {
@@ -617,6 +625,7 @@ async fn serve_tls_stream(
             connection_options,
             tls_observability.clone(),
             negotiated.into(),
+            client_auth,
         );
         Box::pin(handle_http1_connection(tls_stream, connection)).await;
     } else {

@@ -332,6 +332,8 @@ async fn serve_quic_connection(
             peer_identity,
             params: None,
         },
+        // QUIC server configurations are built without client authentication.
+        client_auth: Arc::default(),
         connection_options,
         connection_observability: tls_observability,
         shutdown_token,

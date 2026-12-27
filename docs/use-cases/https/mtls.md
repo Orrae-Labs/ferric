@@ -99,6 +99,8 @@ admin.example.com:443 {
 }
 ```
 
+A client that connects to `example.com` and then requests `admin.example.com` on that connection gets `421 Misdirected Request`, because its handshake did not ask for a certificate. `admin.example.com` is not served over HTTP/3. For details, see [Client certificate authentication](/docs/configuration/security/tls#client-certificate-authentication-mtls).
+
 ## Present a client certificate to a backend
 
 Set `cert` and `key` on the upstream. Ferron presents the certificate when it connects to the HTTPS backend:

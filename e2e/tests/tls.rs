@@ -366,6 +366,165 @@ async fn test_tls_http_3() {
     container.stop().await.unwrap();
 }
 
+/// The status of an HTTP/1.1 request for `host` on a new TLS connection that
+/// names `sni`, or an error when the handshake or the connection fails.
+async fn http_1_status(port: u16, sni: &str, host: &str) -> std::io::Result<u16> {
+    let tls_config = rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
+    let mut stream = TlsConnector::from(Arc::new(tls_config))
+        .connect(ServerName::try_from(sni.to_string()).unwrap(), tcp)
+        .await?;
+    stream
+        .write_all(
+            format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await?;
+    let mut status_line = [0; 12];
+    stream.read_exact(&mut status_line).await?;
+    let status_line = String::from_utf8_lossy(&status_line);
+    Ok(status_line
+        .strip_prefix("HTTP/1.1 ")
+        .unwrap()
+        .parse()
+        .unwrap())
+}
+
+/// The statuses of HTTP/3 requests for `hosts`, all on one connection that
+/// names `sni`.
+async fn http_3_statuses(port: u16, sni: &str, hosts: &[&str]) -> Vec<u16> {
+    let mut tls_config = rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_no_client_auth();
+    tls_config.alpn_protocols = vec![b"h3".into()];
+    let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(
+        quinn::crypto::rustls::QuicClientConfig::try_from(tls_config).unwrap(),
+    )));
+    let connection = endpoint
+        .connect((Ipv4Addr::LOCALHOST, port).into(), sni)
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut driver, mut send_request) = h3::client::new(h3_quinn::Connection::new(connection))
+        .await
+        .unwrap();
+    let driver = tokio::spawn(async move {
+        std::future::poll_fn(|cx| driver.poll_close(cx)).await;
+    });
+
+    let mut statuses = Vec::new();
+    for host in hosts {
+        let request = http::Request::get(format!("https://{host}/"))
+            .body(())
+            .unwrap();
+        let mut stream = send_request.send_request(request).await.unwrap();
+        stream.finish().await.unwrap();
+        statuses.push(stream.recv_response().await.unwrap().status().as_u16());
+    }
+    driver.abort();
+    statuses
+}
+
+// The TLS handshake uses the SNI hostname and routing uses the request's host.
+// A client must not reach a `client_auth` host through the handshake of another.
+#[tokio::test]
+async fn test_client_auth_is_not_bypassed_with_another_sni() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let mut config_file = common::create_temp_file();
+    let mut cert_file = common::create_temp_file();
+    let mut key_file = common::create_temp_file();
+
+    let names = ["public.test", "public2.test", "mtls.test"];
+    let cert = rcgen::generate_simple_self_signed(names.map(String::from)).unwrap();
+    cert_file
+        .as_file_mut()
+        .write_all(cert.cert.pem().as_bytes())
+        .unwrap();
+    key_file
+        .as_file_mut()
+        .write_all(cert.signing_key.serialize_pem().as_bytes())
+        .unwrap();
+
+    config_file
+        .as_file_mut()
+        .write_all(
+            r#"
+*:80 {
+  root "/var/www/ferron"
+}
+
+public.test:443 {
+  tls "/etc/cert.pem" "/etc/key.pem"
+  root "/var/www/ferron"
+}
+
+public2.test:443 {
+  tls "/etc/cert.pem" "/etc/key.pem"
+  root "/var/www/ferron"
+}
+
+mtls.test:443 {
+  tls {
+    provider manual
+    cert "/etc/cert.pem"
+    key "/etc/key.pem"
+    client_auth
+    client_auth_ca "/etc/cert.pem"
+  }
+  root "/var/www/ferron"
+}
+"#
+            .as_bytes(),
+        )
+        .unwrap();
+
+    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+        .await
+        .unwrap();
+    let tcp_port = container
+        .get_host_port_ipv4(ContainerPort::Tcp(443))
+        .await
+        .unwrap();
+    let udp_port = container
+        .get_host_port_ipv4(ContainerPort::Udp(443))
+        .await
+        .unwrap();
+
+    for (sni, host, status) in [
+        ("public.test", "public.test", 200),
+        ("public.test", "public2.test", 200),
+        ("public.test", "mtls.test", 421),
+        ("public.test", "MTLS.test.:443", 421),
+    ] {
+        assert_eq!(
+            http_1_status(tcp_port, sni, host).await.unwrap(),
+            status,
+            "{sni} {host}"
+        );
+    }
+    http_1_status(tcp_port, "mtls.test", "mtls.test")
+        .await
+        .unwrap_err();
+
+    let hosts = ["public.test", "mtls.test", "public2.test", "mtls.test"];
+    assert_eq!(
+        http_3_statuses(udp_port, "public.test", &hosts).await,
+        [200, 421, 200, 421]
+    );
+    // An HTTP/3 handshake cannot ask for a certificate, so the host is refused.
+    assert_eq!(
+        http_3_statuses(udp_port, "mtls.test", &["mtls.test"]).await,
+        [421]
+    );
+
+    container.stop().await.unwrap();
+}
+
 async fn create_ferron_container_with_ticket_keys(
     config_file: &Path,
     cert_file: &Path,

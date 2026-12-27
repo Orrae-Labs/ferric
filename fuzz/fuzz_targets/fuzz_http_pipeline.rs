@@ -52,6 +52,7 @@ fuzz_target!(|input: &[u8]| {
                 unix_socket_path: None,
                 hostname: Some("localhost".to_string()),
                 security: &ConnectionSecurity::Cleartext,
+                misdirected: false,
                 http3_alt_svc: false,
                 https_port: None,
                 events,

@@ -132,6 +132,14 @@ impl TestServer {
         reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
     )]
     async fn get(&self, path: &str) -> (u16, Vec<String>) {
+        self.request(path, false).await
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
+    )]
+    async fn request(&self, path: &str, misdirected: bool) -> (u16, Vec<String>) {
         self.seen_paths.lock().clear();
         let request = http::Request::get(path)
             .header(http::header::HOST, "localhost")
@@ -149,6 +157,7 @@ impl TestServer {
                 unix_socket_path: None,
                 hostname: Some("localhost".to_string()),
                 security: &ConnectionSecurity::Cleartext,
+                misdirected,
                 http3_alt_svc: false,
                 https_port: None,
                 events: CompositeEventSink::new(Vec::new()),
@@ -427,5 +436,18 @@ match admin {{
     ] {
         let (status, _) = server.get(path).await;
         assert_eq!(status, 401, "{path}");
+    }
+}
+
+// Requirement: a connection whose handshake did not do the host's client
+// authentication reaches nothing of that host.
+#[tokio::test(flavor = "current_thread")]
+async fn misdirected_requests_reach_no_stage() {
+    let (_dir, root) = web_root(&["s.txt"]);
+    let server = TestServer::new(&format!("*:80 {{\n root {root}\n}}"));
+
+    assert_eq!(server.request("/s.txt", false).await.0, 200);
+    for path in ["/s.txt", "/nope", "/..%2f"] {
+        assert_eq!(server.request(path, true).await, (421, vec![]), "{path}");
     }
 }

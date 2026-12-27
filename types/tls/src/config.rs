@@ -139,7 +139,7 @@ impl TlsCryptoConfig {
 }
 
 /// Source of trusted CA certificates for client certificate verification.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TlsClientAuthCaSource {
     /// Use the system native trust store (via `rustls-native-certs`).
     SystemRoots,
@@ -150,7 +150,7 @@ pub enum TlsClientAuthCaSource {
 }
 
 /// Client authentication (mTLS) configuration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TlsClientAuthConfig {
     /// Whether client authentication is enabled.
     pub enabled: bool,

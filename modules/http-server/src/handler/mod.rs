@@ -352,6 +352,9 @@ pub struct RequestHandlerInput<'a> {
     pub unix_socket_path: Option<PathBuf>,
     pub hostname: Option<String>,
     pub security: &'a ConnectionSecurity,
+    /// Whether the host requires other client authentication than the TLS
+    /// handshake of the connection did.
+    pub misdirected: bool,
     /// Whether responses on encrypted connections advertise HTTP/3.
     pub http3_alt_svc: bool,
     pub https_port: Option<u16>,
@@ -915,6 +918,12 @@ fn options_star_response(
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn request_handler_inner(mut request: HttpRequest, scope: &RequestScope<'_>) -> InnerOutcome {
+    // Checked for every request, as HTTP/2 and keep-alive connections carry
+    // requests for several hosts.
+    if scope.input.misdirected {
+        return scope.reject_before_routing(421).await;
+    }
+
     let routing_path = match prepare_routing_path(&mut request, scope).await {
         Ok(routing_path) => routing_path,
         Err(outcome) => return *outcome,

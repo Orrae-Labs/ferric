@@ -17,6 +17,7 @@ use super::common::{
     build_request_handler, emit_error, resolve_host_control_plane_metadata,
     resolve_host_control_plane_span_links,
 };
+use super::tls_resolve::ClientAuthPolicy;
 
 // Backlog size of -1 is supported on macOS, *BSD and Windows (Winsock)
 #[cfg(any(
@@ -280,6 +281,8 @@ pub(super) struct HttpConnection {
     /// Hostname from TLS SNI, normalized for lookups.
     pub hinted_hostname: Option<String>,
     pub security: ConnectionSecurity,
+    /// What the TLS handshake checked about the client.
+    pub client_auth: Arc<ClientAuthPolicy>,
     pub connection_options: HttpConnectionOptions,
     pub connection_observability: CompositeEventSink,
     /// Cancelled when the listener shuts down.
@@ -351,6 +354,7 @@ impl HttpConnection {
             server_config,
             hinted_hostname,
             security,
+            client_auth,
             connection_options,
             connection_observability,
             shutdown_token,
@@ -395,6 +399,8 @@ impl HttpConnection {
             unix_socket_path,
             hinted_hostname,
             security,
+            tls_resolver: server_config.tls_resolver.clone(),
+            client_auth,
             https_port: server_config.https_port,
             http3_alt_svc,
             timeout_duration: connection_options.timeout,
