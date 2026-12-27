@@ -17,6 +17,7 @@ fn request_no_cache_enables_revalidation() {
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     let policy = parse_request_policy(&headers);
     assert!(policy.allow_store);
+    assert_eq!(policy.reason, "request-revalidation");
 }
 
 #[test]
@@ -41,6 +42,7 @@ fn public_set_cookie_is_rejected() {
     );
     let decision = evaluate_response_policy(StatusCode::OK, &headers, false, true, None, false);
     assert!(!decision.store);
+    assert_eq!(decision.reason, "public-set-cookie");
 }
 
 #[test]
@@ -243,7 +245,9 @@ fn cacheable_by_default_status_without_explicit_directive() {
     let decision = evaluate_response_policy(StatusCode::OK, &headers, false, false, None, false);
     assert!(decision.store);
     assert_eq!(decision.scope, Some(CacheScope::Public));
-    assert!(decision.ttl.is_some());
+    // The heuristic lifetime is 10% of Date minus Last-Modified, the typical
+    // fraction of RFC 9111 section 4.2.2: a tenth of 49 hours.
+    assert_eq!(decision.ttl, Some(Duration::from_mins(294)));
 }
 
 #[test]
@@ -366,10 +370,7 @@ fn litespeed_ttl_ignored_without_override() {
     );
     assert!(!decision.store);
     // Standard directives are silent, so the LS TTL must not apply
-    assert_eq!(
-        decision.ttl,
-        None // No Last-Modified, so no TTL...
-    );
+    assert_eq!(decision.reason, "zero-ttl");
 }
 
 #[test]
@@ -382,6 +383,30 @@ fn litespeed_headers_do_not_drive_scope_without_override() {
         max_age: Some(Duration::from_secs(3600)),
         ..LiteSpeedCacheControl::default()
     };
+    // 201 Created is not cacheable by default, so only a `public` taken from
+    // the LS header could make it storable.
+    let decision = evaluate_response_policy(
+        StatusCode::CREATED,
+        &headers,
+        false,
+        false,
+        Some(&ls_control),
+        false,
+    );
+    assert!(!decision.store);
+    assert_eq!(decision.reason, "not-cacheable");
+    let decision = evaluate_response_policy(
+        StatusCode::CREATED,
+        &headers,
+        false,
+        false,
+        Some(&ls_control),
+        true,
+    );
+    assert!(decision.store);
+    assert_eq!(decision.scope, Some(CacheScope::Public));
+    // 200 OK is public by default, but the LS header must not give it a
+    // lifetime.
     let decision = evaluate_response_policy(
         StatusCode::OK,
         &headers,
@@ -390,13 +415,8 @@ fn litespeed_headers_do_not_drive_scope_without_override() {
         Some(&ls_control),
         false,
     );
-    // 200 OK is not cacheable here.
     assert!(!decision.store);
-    assert_eq!(
-        decision.ttl,
-        None // No Last-Modified, so no TTL...
-    );
-    assert_ne!(decision.ttl, Some(Duration::from_secs(3600)));
+    assert_eq!(decision.reason, "zero-ttl");
 }
 
 #[test]
@@ -432,6 +452,7 @@ fn request_no_store_in_pragma_ignored() {
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-store"));
     let policy = parse_request_policy(&headers);
     assert!(policy.allow_store);
+    assert_eq!(policy.reason, "eligible");
 }
 
 #[test]
@@ -869,6 +890,7 @@ fn every_response_line_is_read() {
         false,
     );
     assert!(!decision.store);
+    assert_eq!(decision.reason, "response-no-store");
 }
 
 #[test]
@@ -977,7 +999,8 @@ fn whitespace_around_equals_makes_the_element_invalid() {
     // whitespace around "=". The element is skipped, so it gives no
     // lifetime, and the rest of the line is still read.
     let decision = decide(&response_with(&[b"public, max-age = 60"]), false);
-    assert_ne!(decision.ttl, Some(Duration::from_secs(60)));
+    assert!(!decision.store);
+    assert_eq!(decision.reason, "zero-ttl");
     let decision = decide(
         &response_with(&[b"max-age = 60, public, max-age=30"]),
         false,
@@ -1077,6 +1100,7 @@ fn malformed_revalidation_directives_still_restrict() {
     );
     let decision = decide(&headers, false);
     assert!(!decision.store);
+    assert_eq!(decision.reason, "zero-ttl");
     let decision = decide(
         &response_with(&[b"public, max-age=60, proxy-revalidate=x"]),
         false,
@@ -1123,6 +1147,7 @@ fn an_unclosed_quote_hiding_the_rest_of_the_line_prevents_storing() {
     ] {
         let decision = decide(&response_with(&[value]), false);
         assert!(!decision.store, "{}", String::from_utf8_lossy(value));
+        assert_eq!(decision.reason, "response-no-store");
     }
     // A malformed element that does not hide the rest is only skipped.
     let decision = decide(&response_with(&[b"public, max-age=600, ext = 1"]), false);
