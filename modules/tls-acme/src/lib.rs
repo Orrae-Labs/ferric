@@ -554,6 +554,8 @@ async fn run_acme_background_task(
 
     install_cached_certificates(&configs, &event_sink).await;
 
+    let accepted = AcceptedConfigs::default();
+
     // Don't spawn on-demand request loop task when config struct is empty
     if !on_demand_configs.is_empty() {
         tokio::spawn(run_on_demand_request_loop(
@@ -562,7 +564,7 @@ async fn run_acme_background_task(
             OnDemandContext {
                 on_demand_configs,
                 shared,
-                configs: configs.clone(),
+                accepted: accepted.clone(),
                 cache_writes: tokio::sync::Mutex::new(()),
                 drain: drain.clone(),
                 event_sink: event_sink.clone(),
@@ -580,6 +582,7 @@ async fn run_acme_background_task(
         // Provision certificates for all eager configs
         {
             let mut configs_guard = configs.write().await;
+            configs_guard.append(&mut accepted.lock());
             if old_config_count != configs_guard.len() {
                 old_config_count = configs_guard.len();
 
@@ -757,11 +760,17 @@ async fn install_cached_certificates(
     }
 }
 
+/// Configurations of accepted on-demand hostnames that the next provisioning
+/// cycle picks up. A cycle holds the lock of the main list until its slowest
+/// order ends, so a request that waited for that lock would block the ones after
+/// it.
+type AcceptedConfigs = Arc<parking_lot::Mutex<Vec<crate::config::AcmeConfig>>>;
+
 /// What it takes to turn an on-demand request into an ACME configuration.
 struct OnDemandContext {
     on_demand_configs: Vec<crate::config::AcmeOnDemandConfigData>,
     shared: crate::config::AcmeSharedHandles,
-    configs: Arc<RwLock<Vec<crate::config::AcmeConfig>>>,
+    accepted: AcceptedConfigs,
     /// Held while a hostname is added to the domain cache. The requests of this
     /// process would otherwise compete for the lock file and could time out.
     cache_writes: tokio::sync::Mutex<()>,
@@ -802,7 +811,7 @@ async fn handle_on_demand_request(
     let OnDemandContext {
         on_demand_configs,
         shared,
-        configs,
+        accepted,
         cache_writes,
         drain,
         event_sink,
@@ -872,7 +881,7 @@ async fn handle_on_demand_request(
         crate::on_demand::convert_on_demand_config(on_demand_data, sni_hostname.clone(), shared)
             .await;
 
-    configs.write().await.push(acme_config);
+    accepted.lock().push(acme_config);
 }
 
 /// Asks the on-demand approval endpoint whether a certificate may be issued
@@ -1474,7 +1483,7 @@ mod tests {
                 tls_alpn_01_resolvers: Arc::new(RwLock::new(Vec::new())),
                 http_01_resolvers: Arc::new(RwLock::new(Vec::new())),
             },
-            configs: Arc::new(RwLock::new(Vec::new())),
+            accepted: AcceptedConfigs::default(),
             cache_writes: tokio::sync::Mutex::new(()),
             drain: CancellationToken::new(),
             event_sink: Arc::new(CompositeEventSink::new(vec![])),
@@ -1512,10 +1521,10 @@ mod tests {
 
         for block in [&strict, &other_port, &bound, &removed] {
             request(block).await;
-            assert!(context.configs.read().await.is_empty(), "{block:?}");
+            assert!(context.accepted.lock().is_empty(), "{block:?}");
         }
         request(&wildcard).await;
-        assert_eq!(context.configs.read().await.len(), 1);
+        assert_eq!(context.accepted.lock().len(), 1);
 
         let mut names_per_block = Vec::new();
         for config in &context.on_demand_configs {
@@ -1534,7 +1543,7 @@ mod tests {
             block.clone(),
             format!("http://{address}/ask"),
         )]);
-        let configs = context.configs.clone();
+        let accepted = context.accepted.clone();
         let (tx, rx) = async_channel::bounded(8);
         for sni_hostname in [
             "slow.example.com",
@@ -1552,19 +1561,69 @@ mod tests {
             tokio::spawn(run_on_demand_request_loop(rx, RequestLog::new([]), context));
 
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while accepted.lock().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let domains: Vec<_> = accepted
+            .lock()
+            .iter()
+            .flat_map(|config| config.domains.clone())
+            .collect();
+        assert_eq!(domains, ["good.example.com"]);
+        request_loop.abort();
+    }
+
+    // Requirement: slow orders hold up a provisioning cycle, but not the
+    // approval of more hostnames than are handled at once.
+    #[tokio::test]
+    async fn on_demand_requests_do_not_wait_for_the_provisioning_cycle() {
+        let address = start_ask_endpoint().await.unwrap();
+        let block = on_demand_block("*.example.com", 443);
+        let on_demand_config = on_demand_config(block.clone(), format!("http://{address}/allow"));
+        let resolvers = on_demand_config.sni_resolver_lock.clone();
+        let shared = on_demand_context(vec![]).shared;
+        let configs = Arc::new(RwLock::new(Vec::new()));
+        let hostnames = MAX_CONCURRENT_REQUESTS + 1;
+        let (tx, rx) = async_channel::bounded(hostnames);
+        for index in 0..hostnames {
+            tx.try_send(OnDemandRequest {
+                sni_hostname: format!("host{index}.example.com"),
+                block: block.clone(),
+            })
+            .unwrap();
+        }
+
+        // The cycle cannot start while this is held, as if an order still ran.
+        let busy_cycle = configs.read().await;
+        let task = tokio::spawn(run_acme_background_task(
+            configs.clone(),
+            rx,
+            vec![on_demand_config],
+            shared,
+            Arc::default(),
+            CancellationToken::new(),
+            Arc::new(CompositeEventSink::new(vec![])),
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while resolvers.read().await.len() < hostnames {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(busy_cycle);
+
+        // The next cycle takes over the accepted hostnames.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while configs.read().await.is_empty() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
         .await
         .unwrap();
-        let domains: Vec<_> = configs
-            .read()
-            .await
-            .iter()
-            .flat_map(|config| config.domains.clone())
-            .collect();
-        assert_eq!(domains, ["good.example.com"]);
-        request_loop.abort();
+        task.abort();
     }
 }

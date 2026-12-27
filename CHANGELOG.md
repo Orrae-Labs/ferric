@@ -237,6 +237,7 @@
 - **`post_obtain_command` does not run after a failed save**: an error at the end of writing the key, such as a full disk, was ignored, and the command then ran with an incomplete key file. Ferron now logs the error and skips the command.
 - **On-demand hosts use their own approval endpoint**: with `on_demand`, a hostname that matched several host blocks on one port, such as `a.example.com` and `*.example.com`, could be approved by the endpoint of another block than its own, and certificates were shared between blocks and ports. Each host block now asks only its own `on_demand_ask` and serves only its own certificates.
 - **A key file that Ferron can't use no longer splits the saved pair**: `save` wrote the certificate before it opened the key file. If the key file could not be opened, or Ferron was not allowed to change its permissions, the new certificate was left with the old key, and a program that reads both failed at its next restart. Ferron now checks the key file first and leaves both files as they are.
+- **Slow orders no longer hold up new on-demand hostnames**: with `on_demand`, an approved hostname waited until all running certificate orders ended. Sixteen of them kept Ferron from asking the approval endpoint about further hostnames. Ferron now goes on with approvals and orders the approved certificates in the next cycle.
 
 #### Configuration migration
 
