@@ -1042,7 +1042,7 @@ mod tests {
         loader.register_per_protocol_configuration_blocks(&config, &mut registry);
 
         // Should be empty because both defaults are disabled and no explicit port
-        assert!(registry.is_empty() || registry.get("http").is_none_or(std::vec::Vec::is_empty));
+        assert_eq!(registry.get("http").map(Vec::len), Some(0));
     }
 
     #[test]
@@ -1085,7 +1085,7 @@ mod tests {
         // Should have one block for the explicit port
         let blocks = registry.get("http").expect("http key should exist");
         assert_eq!(blocks.len(), 1);
-        assert!(blocks[0].0.contains("port 9090"));
+        assert_eq!(blocks[0].0, "port 9090 host example.com");
     }
 
     #[test]
@@ -1120,6 +1120,6 @@ mod tests {
         // Should have one block for HTTP on default port 80
         let blocks = registry.get("http").expect("http key should exist");
         assert_eq!(blocks.len(), 1);
-        assert!(blocks[0].0.contains("port 80"));
+        assert_eq!(blocks[0].0, "port 80 host example.com");
     }
 }
