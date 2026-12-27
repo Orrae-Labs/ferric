@@ -75,7 +75,18 @@ impl ForwardRequest {
         let request = ctx.req.as_ref()?;
         let request_headers = request.headers().clone();
         let request_cookies = parse_cookies(&request_headers);
-        let request_policy = if config.ignore_request_cache_control {
+        let request_policy = if ctx.previous_error.is_some() {
+            // A `handle_error` block runs under other rules than the page it
+            // replaces, such as `auth_to false`, but for the same URL. It must
+            // neither get the entry of the page nor replace it.
+            RequestCachePolicy {
+                allow_store: false,
+                max_age: None,
+                min_fresh: None,
+                only_if_cached: false,
+                reason: RequestReason::ErrorHandling,
+            }
+        } else if config.ignore_request_cache_control {
             RequestCachePolicy {
                 allow_store: true,
                 max_age: None,
@@ -113,10 +124,16 @@ impl ForwardRequest {
 
     /// Whether the request may be answered from the cache at all.
     fn is_lookup_eligible(&self) -> bool {
-        matches!(&self.method, &Method::GET | &Method::HEAD)
+        !is_error_handling(&self.request_policy)
+            && matches!(&self.method, &Method::GET | &Method::HEAD)
             && !self.request_headers.contains_key(header::RANGE)
             && !self.request_headers.contains_key(header::UPGRADE)
     }
+}
+
+/// Whether the request runs again in a `handle_error` block.
+const fn is_error_handling(policy: &RequestCachePolicy) -> bool {
+    matches!(policy.reason, RequestReason::ErrorHandling)
 }
 
 /// The per-request values every forward-pass helper needs.
@@ -173,8 +190,11 @@ pub(super) async fn run_forward(
     };
 
     // With PURGE disabled the request falls through to a 405 from the
-    // downstream stages.
-    if request.method == "PURGE" && config.purge_method {
+    // downstream stages. A refused PURGE must not run in error handling.
+    if request.method == "PURGE"
+        && config.purge_method
+        && !is_error_handling(&request.request_policy)
+    {
         handle_purge_request(stage, ctx, fwd)?;
         return Ok(StageOutcome::Stop);
     }
@@ -672,6 +692,7 @@ pub(super) async fn run_inverse_handler(
 
     if response.status().is_server_error()
         && state.config.enable_stale_if_error
+        && !is_error_handling(&state.request_policy)
         && serve_stale_if_error(ctx, &state)
     {
         return Ok(());

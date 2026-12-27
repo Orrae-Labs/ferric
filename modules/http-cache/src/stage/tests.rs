@@ -1591,3 +1591,72 @@ fn the_host_and_the_path_do_not_run_together_in_the_key() {
     }
     assert!(cache_key_fingerprint(&page).starts_with("https://a.test/admin/secret q="));
 }
+
+// Requirement: a `handle_error` block runs under other rules than the page it
+// replaces, for example without its `auth_to`, so it neither reads nor changes
+// the entry of the page.
+#[test]
+fn error_handling_does_not_use_the_cache() {
+    block_on(async {
+        let public = [("cache-control", "public, max-age=60")];
+        let error_handling = |headers: &[(&'static str, &str)]| {
+            let mut ctx = cached_context("/page", headers);
+            ctx.previous_error = Some(401);
+            ctx
+        };
+        let ok = http::StatusCode::OK;
+
+        let stage = test_stage();
+        let login = || upstream_response(ok, &public, "login");
+        let page = || upstream_response(ok, &public, "page");
+        let answer = exchange(&stage, &mut error_handling(&[]), login()).await;
+        assert_eq!(answer, (true, ok, "login".to_string()));
+        // The login page was not stored for the URL.
+        let answer = exchange(&stage, &mut cached_context("/page", &[]), page()).await;
+        assert_eq!(answer, (true, ok, "page".to_string()));
+        // The stored page does not replace the login page.
+        for headers in [&[][..], &[("cache-control", "only-if-cached")][..]] {
+            let answer = exchange(&stage, &mut error_handling(headers), login()).await;
+            assert_eq!(answer, (true, ok, "login".to_string()));
+        }
+        let mut purge = error_handling(&[]);
+        purge.configuration = cache_configuration([
+            (
+                "purge_method",
+                ServerConfigurationValue::Boolean(true, None),
+            ),
+            (
+                "purge_allowed_ips",
+                ServerConfigurationValue::String("127.0.0.2".to_string(), None),
+            ),
+        ]);
+        *purge.req.as_mut().unwrap().method_mut() = http::Method::from_bytes(b"PURGE").unwrap();
+        let answer = exchange(&stage, &mut purge, login()).await;
+        assert_eq!(answer, (true, ok, "login".to_string()));
+        let answer = exchange(&stage, &mut cached_context("/page", &[]), login()).await;
+        assert_eq!(answer, (false, ok, "page".to_string()));
+    });
+}
+
+#[test]
+fn a_failed_error_handler_does_not_get_the_stale_page() {
+    block_on(async {
+        let stage = test_stage();
+        let expired = [(
+            "cache-control",
+            "public, max-age=0, stale-while-revalidate=60, stale-if-error=60",
+        )];
+        let bad_gateway = || upstream_response(http::StatusCode::BAD_GATEWAY, &[], "failed");
+        let page = upstream_response(http::StatusCode::OK, &expired, "page");
+        exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+        let mut ctx = cached_context("/page", &[]);
+        ctx.previous_error = Some(401);
+        let (_, status, body) = exchange(&stage, &mut ctx, bad_gateway()).await;
+        assert_eq!((status.as_u16(), body.as_str()), (502, "failed"));
+
+        let mut ctx = cached_context("/page", &[]);
+        let (_, status, body) = exchange(&stage, &mut ctx, bad_gateway()).await;
+        assert_eq!((status.as_u16(), body.as_str()), (200, "page"));
+    });
+}

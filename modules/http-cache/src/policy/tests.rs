@@ -16,6 +16,10 @@ fn reason_codes_are_stable() {
     for (reason, code) in [
         (RejectReason::Request(RequestReason::Eligible), "eligible"),
         (
+            RejectReason::Request(RequestReason::ErrorHandling),
+            "error-handling",
+        ),
+        (
             RejectReason::Request(RequestReason::Revalidation),
             "request-revalidation",
         ),

@@ -32,6 +32,8 @@ pub(crate) enum RequestReason {
     Eligible,
     Revalidation,
     NoStore,
+    /// The request runs again in a `handle_error` block.
+    ErrorHandling,
 }
 
 impl RequestReason {
@@ -40,13 +42,14 @@ impl RequestReason {
             Self::Eligible => "eligible",
             Self::Revalidation => "request-revalidation",
             Self::NoStore => "request-no-store",
+            Self::ErrorHandling => "error-handling",
         }
     }
 
     pub(crate) const fn requires_revalidation(self) -> bool {
         match self {
             Self::Revalidation => true,
-            Self::Eligible | Self::NoStore => false,
+            Self::Eligible | Self::NoStore | Self::ErrorHandling => false,
         }
     }
 }

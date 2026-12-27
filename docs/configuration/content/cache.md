@@ -155,6 +155,7 @@ Ferron only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - Responses with status `206`, `304`, `412` or `416` are never stored, whatever their `Cache-Control` says. They answer the range or precondition of one request.
 - Requests with a `Range` header bypass the cache.
 - Built-in error responses generated after the main pipeline are not stored.
+- Responses that a [`handle_error`](/docs/configuration/routing/url-processing) block produces are not stored, and the block never gets a stored response, because it can have other access rules than the page it replaces.
 - A `304 Not Modified` that revalidates a stored response can also end its storage. When the updated headers say `no-store` or `no-cache`, or `private` for a public entry, Ferron answers the request that caused the revalidation and drops the entry.
 
 Stored responses never keep hop-by-hop fields: `Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`, `Transfer-Encoding` and `Upgrade`, plus every field a `Connection` line names (RFC 9110 section 7.6.1). Every `Connection` line counts, and an element that is not a field name is skipped without hiding the others.
@@ -550,7 +551,7 @@ Persistence runs on a background task, so its metrics follow the writer schedule
 | `ferron.cache.zone`                      | string | Cache zone that served the request.                                                                                          |
 | `ferron.cache.key_fingerprint`           | string | Truncated cache key, up to 48 characters, without the query string. Helps diagnose misses. May include `q=<16 hex chars>`, and `h=<16 hex chars>` when the base key was truncated. |
 | `ferron.cache.detail`                    | string | Why the response was not served from or stored in the cache. Present on `miss` and `bypass`.                                  |
-| `ferron.cache.bypass_reason`             | string | Request-side reason the lookup was bypassed, such as `request-only-if-cached`.                                              |
+| `ferron.cache.bypass_reason`             | string | Request-side reason the lookup was bypassed, such as `error-handling`.                                                      |
 | `ferron.cache.coalesced`                 | bool   | Whether this request was a follower held behind a singleflight lock for the same key.                                        |
 | `ferron.cache.coalesce_wait_duration_ms` | float  | Milliseconds the follower waited for the leader. `0` for leaders and requests that did not coalesce.                          |
 
