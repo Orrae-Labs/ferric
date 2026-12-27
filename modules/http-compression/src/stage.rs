@@ -128,62 +128,77 @@ const NON_COMPRESSIBLE_MIME_TYPES: &[&str] = &[
     "video/x-ms-wmv",
 ];
 
-/// Preferred content encoding order.
-const PREFERRED_CONTENT_ENCODING: &[&str] = &["zstd", "br", "gzip", "deflate", "identity"];
+/// Declares the enum and its `ALL` list from one variant list, so a variant
+/// cannot be missing from `ALL`.
+macro_rules! content_codings {
+    ($(#[$attr:meta])* $($variant:ident),+ $(,)?) => {
+        $(#[$attr])*
+        enum ContentCoding {
+            $($variant,)+
+        }
 
-/// Compression algorithm selection.
+        impl ContentCoding {
+            const ALL: &[Self] = &[$(Self::$variant,)+];
+        }
+    };
+}
+
+content_codings! {
+    /// A content coding other than identity. The variants are in the server's
+    /// preference order.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    Zstd,
+    Brotli,
+    Gzip,
+    Deflate,
+}
+
+impl ContentCoding {
+    #[inline]
+    const fn token(self) -> &'static str {
+        match self {
+            Self::Gzip => "gzip",
+            Self::Brotli => "br",
+            Self::Deflate => "deflate",
+            Self::Zstd => "zstd",
+        }
+    }
+
+    #[inline]
+    const fn etag_suffix(self) -> &'static str {
+        match self {
+            Self::Gzip => "-dynamic-gzip",
+            Self::Brotli => "-dynamic-br",
+            Self::Deflate => "-dynamic-deflate",
+            Self::Zstd => "-dynamic-zstd",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Compression {
-    Gzip,
-    Brotli,
-    Deflate,
-    Zstd,
+    Coded(ContentCoding),
     Identity,
 }
 
 impl Compression {
-    #[inline]
-    const fn header_value(self) -> Option<&'static str> {
-        match self {
-            Self::Gzip => Some("gzip"),
-            Self::Brotli => Some("br"),
-            Self::Deflate => Some("deflate"),
-            Self::Zstd => Some("zstd"),
-            Self::Identity => None,
-        }
+    fn in_preference_order() -> impl Iterator<Item = Self> {
+        ContentCoding::ALL
+            .iter()
+            .copied()
+            .map(Self::Coded)
+            .chain(std::iter::once(Self::Identity))
     }
 
+    /// The token that names this choice in `Accept-Encoding` and in logs.
     #[inline]
-    const fn etag_suffix(self) -> Option<&'static str> {
+    const fn accept_token(self) -> &'static str {
         match self {
-            Self::Gzip => Some("-dynamic-gzip"),
-            Self::Brotli => Some("-dynamic-br"),
-            Self::Deflate => Some("-dynamic-deflate"),
-            Self::Zstd => Some("-dynamic-zstd"),
-            Self::Identity => None,
-        }
-    }
-
-    #[inline]
-    fn from_header_value(value: &str) -> Option<Self> {
-        match value {
-            "br" => Some(Self::Brotli),
-            "zstd" => Some(Self::Zstd),
-            "gzip" => Some(Self::Gzip),
-            "deflate" => Some(Self::Deflate),
-            "identity" => Some(Self::Identity),
-            _ => None,
+            Self::Coded(coding) => coding.token(),
+            Self::Identity => "identity",
         }
     }
 }
-
-/// The codings that change the body, each with its entity tag suffix.
-const ENCODED: [Compression; 4] = [
-    Compression::Zstd,
-    Compression::Brotli,
-    Compression::Gzip,
-    Compression::Deflate,
-];
 
 /// A tag from `If-None-Match` that Ferron gave an encoded response, split
 /// into the backend tag it was made from and the suffix Ferron added.
@@ -252,9 +267,12 @@ fn not_modified_response<B>(
             DeltaDecision::NoOffer | DeltaDecision::Skip(_) => None,
         }
     });
-    let preferred = delta_suffix
-        .as_deref()
-        .or_else(|| determine_compression(state.accept_encoding.as_deref()).etag_suffix());
+    let preferred = delta_suffix.as_deref().or_else(|| {
+        match determine_compression(state.accept_encoding.as_deref()) {
+            Compression::Coded(coding) => Some(coding.etag_suffix()),
+            Compression::Identity => None,
+        }
+    });
     restore_revalidated_tag(
         response.headers_mut(),
         &state.revalidated,
@@ -446,41 +464,27 @@ impl Stage<HttpContext> for DynamicCompressionStage {
         };
 
         let compression = determine_compression(state.accept_encoding.as_deref());
-        let (algorithm, etag_suffix) = match compression {
+        let body = match compression {
             Compression::Identity => {
                 // The request headers chose the identity body as much as
                 // any other, so a cache must key on them here too.
                 add_negotiation_vary(&mut parts.headers, negotiated_on);
-                ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
-                    parts, body,
-                )));
-                log_algorithm(ctx, "identity");
-                return Ok(());
+                body
             }
-            Compression::Gzip | Compression::Brotli | Compression::Deflate | Compression::Zstd => {
-                let (Some(algorithm), Some(etag_suffix)) =
-                    (compression.header_value(), compression.etag_suffix())
-                else {
-                    // Both are `None` only for `Identity`. Hand the
-                    // response back unencoded and report the broken
-                    // invariant.
-                    ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
-                        parts, body,
-                    )));
-                    return Err(PipelineError::custom(format!(
-                        "{compression:?} has no Content-Encoding token or entity-tag suffix"
-                    )));
-                };
-                (algorithm, etag_suffix)
+            Compression::Coded(coding) => {
+                prepare_encoded_parts(
+                    &mut parts,
+                    coding.etag_suffix(),
+                    coding.token(),
+                    negotiated_on,
+                );
+                compress_body(body, coding)
             }
         };
-        prepare_encoded_parts(&mut parts, etag_suffix, algorithm, negotiated_on);
-        let compressed_body = compress_body(body, compression);
         ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
-            parts,
-            compressed_body,
+            parts, body,
         )));
-        log_algorithm(ctx, algorithm);
+        log_algorithm(ctx, compression.accept_token());
 
         Ok(())
     }
@@ -538,9 +542,9 @@ fn backend_tag(tag: &EntityTag<'_>) -> Option<RevalidatedTag> {
         return None;
     }
     let opaque = tag.opaque();
-    let suffix_len = ENCODED
-        .into_iter()
-        .filter_map(Compression::etag_suffix)
+    let suffix_len = ContentCoding::ALL
+        .iter()
+        .map(|coding| coding.etag_suffix())
         .find(|suffix| opaque.ends_with(suffix.as_bytes()))
         .map_or_else(|| delta_suffix_len(opaque), |suffix| Some(suffix.len()))?;
     let (backend_opaque, suffix) = opaque.split_at(opaque.len().checked_sub(suffix_len)?);
@@ -793,24 +797,20 @@ fn determine_compression(accept_encoding: Option<&str>) -> Compression {
     };
 
     if accept_encoding == "*" {
-        for preferred_coding in PREFERRED_CONTENT_ENCODING {
-            if let Some(compression) = Compression::from_header_value(preferred_coding) {
-                return compression;
-            }
-        }
+        return Compression::in_preference_order()
+            .next()
+            .unwrap_or(Compression::Identity);
     }
 
-    for equal_weight_codings in parse_q_value_header_grouped(accept_encoding) {
-        for preferred_coding in PREFERRED_CONTENT_ENCODING {
-            if equal_weight_codings.contains(*preferred_coding)
-                && let Some(compression) = Compression::from_header_value(preferred_coding)
-            {
-                return compression;
-            }
-        }
-    }
-
-    Compression::Identity
+    // FIXME: a coding with `q=0` is not acceptable, but its group is kept, so
+    // it can still be chosen.
+    parse_q_value_header_grouped(accept_encoding)
+        .iter()
+        .find_map(|equal_weight_codings| {
+            Compression::in_preference_order()
+                .find(|preferred| equal_weight_codings.contains(preferred.accept_token()))
+        })
+        .unwrap_or(Compression::Identity)
 }
 
 /// Adds `name` to `Vary` unless the field already names it or is `*`.
@@ -851,10 +851,10 @@ fn update_vary_header(headers: &mut http::HeaderMap, name: &'static str) {
 /// Compress a response body using the specified algorithm.
 fn compress_body(
     body: UnsyncBoxBody<Bytes, std::io::Error>,
-    compression: Compression,
+    coding: ContentCoding,
 ) -> UnsyncBoxBody<Bytes, std::io::Error> {
-    match compression {
-        Compression::Brotli => encoded_body(body, |reader| {
+    match coding {
+        ContentCoding::Brotli => encoded_body(body, |reader| {
             BrotliEncoder::with_params(
                 reader,
                 EncoderParams::default()
@@ -863,20 +863,19 @@ fn compress_body(
                     .block_size(18),
             )
         }),
-        Compression::Zstd => encoded_body(body, |reader| {
+        ContentCoding::Zstd => encoded_body(body, |reader| {
             ZstdEncoder::with_quality_and_params(
                 reader,
                 Level::Precise(ZSTD_LEVEL),
                 &[CParameter::window_log(17), CParameter::hash_log(10)],
             )
         }),
-        Compression::Deflate => encoded_body(body, |reader| {
+        ContentCoding::Deflate => encoded_body(body, |reader| {
             DeflateEncoder::with_quality(reader, Level::Precise(4))
         }),
-        Compression::Gzip => encoded_body(body, |reader| {
+        ContentCoding::Gzip => encoded_body(body, |reader| {
             GzipEncoder::with_quality(reader, Level::Precise(4))
         }),
-        Compression::Identity => body,
     }
 }
 
@@ -947,6 +946,32 @@ mod tests {
                 suffixed_etag(etag.as_bytes(), "-dynamic-gzip"),
                 None,
                 "{etag}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_highest_weight_wins_and_the_server_order_breaks_ties() {
+        let zstd = Compression::Coded(ContentCoding::Zstd);
+        let brotli = Compression::Coded(ContentCoding::Brotli);
+        let gzip = Compression::Coded(ContentCoding::Gzip);
+        let deflate = Compression::Coded(ContentCoding::Deflate);
+        for (accept_encoding, expected) in [
+            (None, Compression::Identity),
+            (Some("*"), zstd),
+            (Some("identity, deflate, gzip, br, zstd"), zstd),
+            (Some("identity, deflate, gzip, br"), brotli),
+            (Some("identity, deflate, gzip"), gzip),
+            (Some("identity, deflate"), deflate),
+            (Some("zstd;q=0.5, gzip;q=0.8"), gzip),
+            (Some("identity;q=1.0, gzip;q=0.5"), Compression::Identity),
+            (Some("compress;q=1.0, gzip;q=0.5"), gzip),
+            (Some("compress"), Compression::Identity),
+        ] {
+            assert_eq!(
+                determine_compression(accept_encoding),
+                expected,
+                "{accept_encoding:?}"
             );
         }
     }
