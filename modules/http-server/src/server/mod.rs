@@ -21,6 +21,7 @@
 //! connection options are resolved identically. The `Listener` variant decides whether
 //! `tls` directives apply and whether hosts without one get implicit (ACME/local) TLS.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -41,15 +42,17 @@ use ferron_tls::config::TlsClientAuthConfig;
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::client_auth::{
+    ClientAuthPolicy, HostPolicies, HttpsPolicies, PolicyReader, PolicySource,
+};
 use crate::config::{
     HttpTraceSettings, ThreeStageResolver, prepare_host_config, resolve_trace_settings,
 };
-use crate::server::common::{CleartextHosts, ListenerSecurity};
 use crate::server::quic::{QuicCertResolvers, QuicTlsResolver};
-use crate::server::tls_resolve::{
-    ClientAuthPolicy, HostTlsSettings, RadixTree, TlsResolverRadixTree,
-};
+use crate::server::tls_resolve::{HostTlsSettings, RadixTree, TlsResolverRadixTree};
 
+#[cfg(test)]
+mod client_auth_tests;
 mod common;
 mod native_sockets;
 mod quic;
@@ -72,7 +75,11 @@ struct HttpServerConfig {
     pub error_pipeline: Arc<Pipeline<HttpErrorContext>>,
     pub global_config: Arc<ferron_core::config::ServerConfigurationBlock>,
     pub config_resolver: Arc<crate::config::ThreeStageResolver>,
-    pub listener_security: ListenerSecurity,
+    /// The TLS settings by host, or `None` for a listener without TLS.
+    pub tls_resolver: Option<Arc<TlsResolverRadixTree>>,
+    /// The stages that may answer for a host with `client_auth` on a connection
+    /// without TLS.
+    pub before_tls_pipeline: Arc<Pipeline<HttpContext>>,
     pub quic_tls_resolver: Option<Arc<QuicTlsResolver>>,
     pub http_connection_options_resolver:
         Arc<self::tls_resolve::RadixTree<common::HttpConnectionOptions>>,
@@ -647,26 +654,23 @@ fn resolve_http_connection_options(
     })
 }
 
-fn implicit_tls_applicable<T>(
-    tls_resolver: &RadixTree<Arc<T>>,
+fn implicit_tls_applicable(
+    applied: &RadixTree<usize>,
     host_config: &ServerConfigurationHostFilters,
 ) -> bool {
-    let mut arc = None;
+    let mut covered_by = None;
     let ip = host_config.ip;
     let mut host = host_config.host.as_deref();
     for _ in 0..2 {
-        let Some(new_arc) = tls_resolver.lookup(ip, host) else {
-            return arc.is_none();
+        let Some(directive) = applied.lookup(ip, host) else {
+            return covered_by.is_none();
         };
-        if let Some(arc) = &arc {
-            if !Arc::ptr_eq(arc, &new_arc) {
-                // Maybe different levels have different resolvers,
-                // like *.api.example.com and *.example.com...
-                return false;
-            }
-        } else {
-            arc = Some(new_arc);
+        if covered_by.is_some_and(|other| other != directive) {
+            // Maybe different levels have different resolvers,
+            // like *.api.example.com and *.example.com...
+            return false;
         }
+        covered_by = Some(directive);
 
         if host.is_some_and(|h| h == "*" || h.starts_with("*.")) {
             // Nested wildcards...
@@ -682,7 +686,7 @@ fn implicit_tls_applicable<T>(
         };
     }
 
-    arc.is_some()
+    covered_by.is_some()
 }
 
 /// TLS resolvers collected from the `tls` directives of a port's hosts.
@@ -690,10 +694,6 @@ struct TlsResolvers {
     tcp: TlsResolverRadixTree,
     /// Certificate resolvers of the hosts that serve HTTP/3.
     quic: Option<QuicCertResolvers>,
-    /// Whether any `tls` directive applied, so the listener serves TLS.
-    enabled: bool,
-    /// Whether any host asks for a client certificate.
-    client_auth: bool,
 }
 
 impl TlsResolvers {
@@ -701,18 +701,227 @@ impl TlsResolvers {
         Self {
             tcp: TlsResolverRadixTree::new(),
             quic: None,
-            enabled: false,
-            client_auth: false,
         }
     }
 }
 
-/// A host's values that a `tls` directive needs.
-struct HostTls<'a> {
+/// A `tls` directive that gives a host its TLS on a listener.
+struct AppliedTls<'a> {
     filters: &'a ServerConfigurationHostFilters,
-    http_connection_options: &'a common::HttpConnectionOptions,
-    /// The port given to the TLS provider.
+    host_block: &'a ServerConfigurationBlock,
+    entry: Cow<'a, ServerConfigurationDirectiveEntry>,
+    client_auth: Arc<ClientAuthPolicy>,
+}
+
+/// The policy that a `tls` directive of the host with `filters`, or of the
+/// global block, states.
+fn client_auth_of(
+    entry: &ServerConfigurationDirectiveEntry,
+    filters: Option<&ServerConfigurationHostFilters>,
+    policy_reader: &mut PolicyReader,
+) -> Arc<ClientAuthPolicy> {
+    if is_tls_disabled(entry) {
+        return Arc::default();
+    }
+    policy_reader.policy(
+        TlsClientAuthConfig::from_config(&tls_children_with_shorthand(entry)),
+        || {
+            let block = filters.map_or_else(|| "the global block".to_owned(), host_label);
+            format!(
+                "`tls` of {block} {}",
+                format_location(None, entry.span.as_ref())
+            )
+        },
+    )
+}
+
+/// The name of a host block in messages.
+fn host_label(filters: &ServerConfigurationHostFilters) -> String {
+    match (&filters.host, filters.ip) {
+        (Some(host), Some(ip)) => format!("host {host:?} on {ip}"),
+        (Some(host), None) => format!("host {host:?}"),
+        (None, Some(ip)) => format!("address {ip}"),
+        (None, None) => "the default host".to_owned(),
+    }
+}
+
+/// The `tls` directives that give each host of a listener its TLS, those of
+/// host blocks first. Without any, the listener does not serve TLS.
+///
+/// Both the TLS settings and the client authentication policies of a listener
+/// are made from this list, so they cannot differ.
+fn applied_tls<'a>(
+    registry: &ferron_core::registry::Registry,
+    hosts: &'a [HostBlock],
+    global_config: &'a ServerConfigurationBlock,
+    listener: Listener,
+    explicit_hosts: &[ServerConfigurationHostFilters],
+    policy_reader: &mut PolicyReader,
+) -> Vec<AppliedTls<'a>> {
+    let mut applied = Vec::new();
+    // The index of the directive in `applied`.
+    let mut applied_by_host = RadixTree::new();
+    // The hosts that a `tls` directive of a block with this port covers.
+    let mut explicit_tls = RadixTree::new();
+    for (filters, host_block) in hosts {
+        let listener = listener.for_host(filters, explicit_hosts);
+        if !listener.serves_tls() {
+            continue;
+        }
+        for entry in enabled_tls_entries(host_block) {
+            if listener.is_explicit() {
+                insert_by_host(&mut explicit_tls, filters, ());
+            }
+            insert_by_host(&mut applied_by_host, filters, applied.len());
+            applied.push(AppliedTls {
+                filters,
+                host_block,
+                entry: Cow::Borrowed(entry),
+                client_auth: client_auth_of(entry, Some(filters), policy_reader),
+            });
+        }
+    }
+
+    // Automatic TLS depends on the `tls` directives of every host.
+    for (filters, host_block) in hosts {
+        if !listener
+            .for_host(filters, explicit_hosts)
+            .allows_implicit_tls()
+            || host_block.has_directive("tls")
+            || explicit_tls
+                .lookup(filters.ip, filters.host.as_deref())
+                .is_some()
+            || !implicit_tls_applicable(&applied_by_host, filters)
+        {
+            continue;
+        }
+        let covered_by = applied_by_host
+            .lookup(filters.ip, filters.host.as_deref())
+            .and_then(|index| applied.get(index));
+        let asks_for_certificate =
+            covered_by.is_some_and(|applied: &AppliedTls<'_>| applied.client_auth.is_enabled());
+        for entry in implicit_tls_entries(registry, global_config, filters, asks_for_certificate) {
+            let client_auth = client_auth_of(&entry, None, policy_reader);
+            insert_by_host(&mut applied_by_host, filters, applied.len());
+            applied.push(AppliedTls {
+                filters,
+                host_block,
+                entry,
+                client_auth,
+            });
+        }
+    }
+    applied
+}
+
+/// The `tls` directives for a host without one: those of the global block when
+/// it has any, else one for the automatically selected provider, if one
+/// applies.
+///
+/// A block that covers the host and has `client_auth` also counts as the
+/// host's TLS. An automatic certificate would open the host to clients without
+/// a certificate, although nothing in the configuration says so.
+fn implicit_tls_entries<'a>(
+    registry: &ferron_core::registry::Registry,
+    global_config: &'a ServerConfigurationBlock,
+    filters: &ServerConfigurationHostFilters,
+    covered_with_client_auth: bool,
+) -> Vec<Cow<'a, ServerConfigurationDirectiveEntry>> {
+    if global_config.has_directive("tls") {
+        return enabled_tls_entries(global_config)
+            .map(Cow::Borrowed)
+            .collect();
+    }
+    if covered_with_client_auth {
+        return Vec::new();
+    }
+    let ip = filters.ip.map(|ip| ip.to_string());
+    let provider = match crate::tls_auto::select_auto_tls_provider(
+        registry,
+        filters.host.as_deref(),
+        ip.as_deref(),
+    ) {
+        crate::tls_auto::TlsAutoSelection::Local => "local",
+        crate::tls_auto::TlsAutoSelection::Acme => "acme",
+        crate::tls_auto::TlsAutoSelection::None => return Vec::new(),
+    };
+    vec![Cow::Owned(crate::tls_auto::create_synthetic_tls_directive(
+        provider,
+    ))]
+}
+
+/// The client authentication policies of the handshakes on the default HTTPS
+/// port. When that port is disabled, `host_blocks` are the hosts that would
+/// use it.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn https_policies(
+    registry: &ferron_core::registry::Registry,
+    host_blocks: &[HostBlock],
+    global_config: &ServerConfigurationBlock,
     port: u16,
+    explicit_hosts: &[ServerConfigurationHostFilters],
+) -> HttpsPolicies {
+    let hosts = merge_host_blocks(host_blocks);
+    let listener = Listener::Tcp(TcpPort::Default {
+        port,
+        https_port: Some(port),
+    });
+    let mut policies = HttpsPolicies::default();
+    for applied in applied_tls(
+        registry,
+        &hosts,
+        global_config,
+        listener,
+        explicit_hosts,
+        &mut PolicyReader::default(),
+    ) {
+        policies.insert(applied.filters, applied.client_auth);
+    }
+    policies
+}
+
+/// The client authentication policy of every host of a listener.
+fn host_policies(
+    hosts: &[HostBlock],
+    applied: &[AppliedTls<'_>],
+    listener: Listener,
+    explicit_hosts: &[ServerConfigurationHostFilters],
+    https_policies: &Arc<HttpsPolicies>,
+    policy_reader: &mut PolicyReader,
+) -> HostPolicies {
+    let listener_serves_tls = !applied.is_empty();
+    let mut policies = HostPolicies::new(Arc::clone(https_policies));
+    for (filters, host_block) in hosts {
+        let applied = applied
+            .iter()
+            .rev()
+            .find(|applied| applied.filters == filters);
+        let stated = host_block
+            .directives
+            .get("tls")
+            .and_then(|entries| entries.last());
+        let source = match (applied, stated) {
+            (Some(applied), _) => PolicySource::Stated(Arc::clone(&applied.client_auth)),
+            // Handshakes for the host are those of a less specific block.
+            (None, Some(stated)) if listener_serves_tls && is_tls_disabled(stated) => {
+                PolicySource::LessSpecificBlock
+            }
+            (None, Some(stated)) => {
+                PolicySource::Stated(client_auth_of(stated, Some(filters), policy_reader))
+            }
+            (None, None) => match listener.for_host(filters, explicit_hosts) {
+                Listener::Tcp(TcpPort::Explicit { .. }) => PolicySource::LessSpecificBlock,
+                Listener::Tcp(TcpPort::Default { .. }) => PolicySource::HttpsPort,
+                #[cfg(unix)]
+                Listener::Unix => PolicySource::HttpsPortAndLessSpecificBlock,
+            },
+        };
+        policies.insert(filters, source);
+    }
+    policies
 }
 
 /// Whether a `tls` directive turns TLS off (`tls false`).
@@ -948,95 +1157,10 @@ fn build_pipelines(
     Ok((pipeline, file_pipeline, error_pipeline))
 }
 
-/// The stages that may answer cleartext requests to a host with `client_auth`.
-/// The certificate for its HTTPS listener can depend on the ACME stage.
-const CLEARTEXT_STAGES: [&str; 3] = ["acme_http01", "client_ip_from_header", "https_redirect"];
-
-/// # Errors
-///
-/// Returns an error when no HTTP stage registry is registered.
-fn cleartext_security(
-    registry: &ferron_core::registry::Registry,
-    global_config: &ServerConfigurationBlock,
-    hosts: &[HostBlock],
-    listener: Listener,
-    explicit_hosts: &[ServerConfigurationHostFilters],
-) -> anyhow::Result<ListenerSecurity> {
-    Ok(ListenerSecurity::Cleartext(Arc::new(CleartextHosts {
-        client_auth: cleartext_client_auth(
-            registry,
-            global_config,
-            hosts,
-            listener,
-            explicit_hosts,
-        ),
-        pipeline: registry
-            .get_stage_registry::<HttpContext>()
-            .ok_or_else(|| anyhow::anyhow!("HTTP stage registry not found"))?
-            .build_matching(|stage| CLEARTEXT_STAGES.contains(&stage.name())),
-    })))
-}
-
-/// The client authentication policy that each host has on its TLS listener,
-/// for a listener that does not serve TLS. The policies are those that
-/// `build_server_config` gives the hosts on a TLS listener.
-fn cleartext_client_auth(
-    registry: &ferron_core::registry::Registry,
-    global_config: &ServerConfigurationBlock,
-    hosts: &[HostBlock],
-    listener: Listener,
-    explicit_hosts: &[ServerConfigurationHostFilters],
-) -> RadixTree<Arc<ClientAuthPolicy>> {
-    let policy_of = |entry: &ServerConfigurationDirectiveEntry| {
-        Arc::new(ClientAuthPolicy::from(TlsClientAuthConfig::from_config(
-            &tls_children_with_shorthand(entry),
-        )))
-    };
-    // `None` for a block without `tls` directives.
-    let policy_of_block = |config: &ServerConfigurationBlock| {
-        config.has_directive("tls").then(|| {
-            enabled_tls_entries(config)
-                .next_back()
-                .map_or_default(policy_of)
-        })
-    };
-
-    let mut policies = RadixTree::new();
-    let mut without_tls_directive = Vec::new();
-    for (filters, host_block) in hosts {
-        if let Some(policy) = policy_of_block(host_block) {
-            policies.insert(filters.ip, filters.host.as_deref(), policy);
-        } else if listener.for_host(filters, explicit_hosts).is_explicit() {
-            // The host is meant to be served here without TLS.
-            policies.insert(filters.ip, filters.host.as_deref(), Arc::default());
-        } else {
-            without_tls_directive.push(filters);
-        }
-    }
-
-    let global_policy = policy_of_block(global_config);
-    for filters in without_tls_directive {
-        if !implicit_tls_applicable(&policies, filters) {
-            continue;
-        }
-        let policy = global_policy.clone().or_else(|| {
-            let ip = filters.ip.map(|ip| ip.to_string());
-            match crate::tls_auto::select_auto_tls_provider(
-                registry,
-                filters.host.as_deref(),
-                ip.as_deref(),
-            ) {
-                crate::tls_auto::TlsAutoSelection::Local
-                | crate::tls_auto::TlsAutoSelection::Acme => Some(Arc::default()),
-                crate::tls_auto::TlsAutoSelection::None => None,
-            }
-        });
-        if let Some(policy) = policy {
-            policies.insert(filters.ip, filters.host.as_deref(), policy);
-        }
-    }
-    policies
-}
+/// The stages that may answer for a host with `client_auth` before the TLS
+/// handshake: the redirect to HTTPS and the ACME challenge, which the
+/// certificate of the host can depend on.
+const BEFORE_TLS_STAGES: [&str; 3] = ["acme_http01", "client_ip_from_header", "https_redirect"];
 
 /// The `trace_sampling` setting of the global `http` block.
 fn trace_sampling_config(global_config: &ServerConfigurationBlock) -> TraceSamplingConfig {
@@ -1076,12 +1200,12 @@ impl BasicHttpModule {
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         listener: Listener,
         explicit_hosts: &[ServerConfigurationHostFilters],
+        https_policies: &Arc<HttpsPolicies>,
     ) -> Result<HttpServerConfig, Box<dyn std::error::Error>> {
         let hosts = &merge_host_blocks(host_blocks);
         let mut http_connection_options_resolver = RadixTree::new();
         let mut observability_resolver = RadixTree::new();
         let mut trace_settings_resolver: RadixTree<Arc<HttpTraceSettings>> = RadixTree::new();
-        let mut tls_resolvers = TlsResolvers::new();
         let mut https_ports = RadixTree::new();
         https_ports.insert(None, None, listener.https_port());
 
@@ -1116,7 +1240,7 @@ impl BasicHttpModule {
             insert_by_host(
                 &mut http_connection_options_resolver,
                 filters,
-                http_connection_options.clone(),
+                http_connection_options,
             );
 
             // Trace settings are resolved per host because the request span is
@@ -1128,22 +1252,6 @@ impl BasicHttpModule {
             ));
             insert_by_host(&mut trace_settings_resolver, filters, trace_settings);
 
-            if listener.serves_tls() {
-                for tls_entry in enabled_tls_entries(host_block) {
-                    let host_tls = HostTls {
-                        filters,
-                        http_connection_options: &http_connection_options,
-                        port: listener.tls_port(),
-                    };
-                    Self::process_tls_directive(
-                        registry,
-                        tls_entry,
-                        &host_tls,
-                        &mut tls_resolvers,
-                    )?;
-                }
-            }
-
             register_host_observability(
                 registry,
                 (filters, host_block),
@@ -1152,17 +1260,24 @@ impl BasicHttpModule {
             )?;
         }
 
-        Self::apply_implicit_tls_to_hosts(
+        let mut policy_reader = PolicyReader::default();
+        let applied = applied_tls(
             registry,
             hosts,
             global_config,
             listener,
             explicit_hosts,
-            &mut tls_resolvers,
-        )?;
+            &mut policy_reader,
+        );
+        let tls_resolvers =
+            Self::tls_resolvers(registry, global_config, &applied, listener.tls_port())?;
 
         let (pipeline, file_pipeline, error_pipeline) =
             build_pipelines(registry, global_config, hosts)?;
+        let before_tls_pipeline = registry
+            .get_stage_registry::<HttpContext>()
+            .ok_or_else(|| anyhow::anyhow!("HTTP stage registry not found"))?
+            .build_matching(|stage| BEFORE_TLS_STAGES.contains(&stage.name()));
 
         Ok(HttpServerConfig {
             pipeline: Arc::new(pipeline),
@@ -1172,12 +1287,17 @@ impl BasicHttpModule {
             config_resolver: Arc::new(ThreeStageResolver::from_prepared_with_global(
                 prepare_host_config(host_blocks.to_vec())?,
                 Arc::clone(global_config),
+                host_policies(
+                    hosts,
+                    &applied,
+                    listener,
+                    explicit_hosts,
+                    https_policies,
+                    &mut policy_reader,
+                ),
             )),
-            listener_security: if tls_resolvers.enabled {
-                ListenerSecurity::Tls(Arc::new(tls_resolvers.tcp))
-            } else {
-                cleartext_security(registry, global_config, hosts, listener, explicit_hosts)?
-            },
+            tls_resolver: (!applied.is_empty()).then(|| Arc::new(tls_resolvers.tcp)),
+            before_tls_pipeline: Arc::new(before_tls_pipeline),
             quic_tls_resolver: tls_resolvers
                 .quic
                 .map(|quic_resolver| QuicTlsResolver::new(quic_resolver).map(Arc::new))
@@ -1187,90 +1307,44 @@ impl BasicHttpModule {
             trace_settings_resolver: Arc::new(trace_settings_resolver),
             trace_sampling: trace_sampling_config(global_config),
             proxy_protocol_enabled,
-            connection_setup_timeout: common::connection_setup_timeout(tls_resolvers.client_auth),
+            connection_setup_timeout: common::connection_setup_timeout(
+                applied
+                    .iter()
+                    .any(|applied| applied.client_auth.is_enabled()),
+            ),
             reload_token: CancellationToken::new(),
             https_ports: Arc::new(https_ports),
         })
     }
 
-    /// Applies TLS to the hosts that no `tls` directive covers. It depends on
-    /// the resolvers of every `tls` directive, so those have to be set first.
-    fn apply_implicit_tls_to_hosts(
-        registry: &Arc<ferron_core::registry::Registry>,
-        hosts: &[HostBlock],
-        global_config: &ServerConfigurationBlock,
-        listener: Listener,
-        explicit_hosts: &[ServerConfigurationHostFilters],
-        tls_resolvers: &mut TlsResolvers,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // The hosts that a `tls` directive of a block with this port covers.
-        let mut explicit_tls = RadixTree::new();
-        for (filters, host_block) in hosts {
-            if listener.for_host(filters, explicit_hosts).is_explicit()
-                && enabled_tls_entries(host_block).next().is_some()
-            {
-                insert_by_host(&mut explicit_tls, filters, ());
-            }
-        }
-        for (filters, host_block) in hosts {
-            let listener = listener.for_host(filters, explicit_hosts);
-            if listener.allows_implicit_tls()
-                && host_block.directives.get("tls").is_none()
-                && explicit_tls
-                    .lookup(filters.ip, filters.host.as_deref())
-                    .is_none()
-                && implicit_tls_applicable(&tls_resolvers.tcp, filters)
-            {
-                let http_connection_options = host_connection_options(global_config, host_block)?;
-                let host_tls = HostTls {
-                    filters,
-                    http_connection_options: &http_connection_options,
-                    port: listener.tls_port(),
-                };
-                Self::apply_implicit_tls(registry, global_config, &host_tls, tls_resolvers)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Applies TLS to a host that has no `tls` directive of its own: the
-    /// global `tls` directives when there are any, else the automatically
-    /// selected provider (ACME or local), if one applies.
-    fn apply_implicit_tls(
+    /// Runs the TLS provider of each directive in `applied`.
+    fn tls_resolvers(
         registry: &Arc<ferron_core::registry::Registry>,
         global_config: &ServerConfigurationBlock,
-        host_tls: &HostTls<'_>,
-        tls_resolvers: &mut TlsResolvers,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(tls) = global_config.directives.get("tls") {
-            for tls_entry in tls {
-                if is_tls_disabled(tls_entry) {
-                    continue;
-                }
-                Self::process_tls_directive(registry, tls_entry, host_tls, tls_resolvers)?;
-            }
-            return Ok(());
+        applied: &[AppliedTls<'_>],
+        port: u16,
+    ) -> Result<TlsResolvers, Box<dyn std::error::Error>> {
+        let mut tls_resolvers = TlsResolvers::new();
+        for applied in applied {
+            Self::apply_tls(registry, global_config, applied, port, &mut tls_resolvers)?;
         }
-
-        let hostname = host_tls.filters.host.as_deref();
-        let ip = host_tls.filters.ip.map(|ip| ip.to_string());
-        let provider =
-            match crate::tls_auto::select_auto_tls_provider(registry, hostname, ip.as_deref()) {
-                crate::tls_auto::TlsAutoSelection::Local => "local",
-                crate::tls_auto::TlsAutoSelection::Acme => "acme",
-                crate::tls_auto::TlsAutoSelection::None => return Ok(()),
-            };
-        let synthetic_tls_entry = crate::tls_auto::create_synthetic_tls_directive(provider);
-        Self::process_tls_directive(registry, &synthetic_tls_entry, host_tls, tls_resolvers)
+        Ok(tls_resolvers)
     }
 
-    fn process_tls_directive(
+    fn apply_tls(
         registry: &Arc<ferron_core::registry::Registry>,
-        tls1: &ServerConfigurationDirectiveEntry,
-        host_tls: &HostTls<'_>,
+        global_config: &ServerConfigurationBlock,
+        applied: &AppliedTls<'_>,
+        port: u16,
         tls_resolvers: &mut TlsResolvers,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        tls_resolvers.enabled = true;
+        let AppliedTls {
+            filters,
+            host_block,
+            entry: tls1,
+            client_auth,
+        } = applied;
+        let http_connection_options = host_connection_options(global_config, host_block)?;
         let children = tls_children_with_shorthand(tls1);
 
         let tls_provider_name = children
@@ -1287,12 +1361,13 @@ impl BasicHttpModule {
                     "TLS provider must be a string ({})",
                     format_location(None, tls1.span.as_ref())
                 )
-            })?;
+            })?
+            .to_owned();
 
         let Some(tls_registry) = registry.get_provider_registry::<TlsContext>() else {
             return Ok(());
         };
-        let tls_provider = tls_registry.get(tls_provider_name).ok_or_else(|| {
+        let tls_provider = tls_registry.get(&tls_provider_name).ok_or_else(|| {
             anyhow::anyhow!(
                 "TLS provider '{tls_provider_name}' not found ({})",
                 format_location(None, tls1.span.as_ref())
@@ -1300,13 +1375,13 @@ impl BasicHttpModule {
         })?;
 
         let mut tls_resolver_ctx = TlsContext {
-            config: children.clone(),
+            config: children,
             alpn: {
-                let alpn_protocols = host_tls.http_connection_options.alpn_protocols();
+                let alpn_protocols = http_connection_options.alpn_protocols();
                 (!alpn_protocols.is_empty()).then_some(alpn_protocols)
             },
-            domain: host_tls.filters.clone(),
-            port: host_tls.port,
+            domain: (*filters).clone(),
+            port,
             resolver: None,
             registry: Arc::clone(registry),
         };
@@ -1317,21 +1392,19 @@ impl BasicHttpModule {
                 format_location(None, tls1.span.as_ref())
             )
         })?;
-        if host_tls.http_connection_options.protocols.http3() {
+        if http_connection_options.protocols.http3() {
             insert_by_host(
                 tls_resolvers.quic.get_or_insert_default(),
-                host_tls.filters,
+                filters,
                 tls_resolver_sub.get_tls_config().cert_resolver.clone(),
             );
         }
-        let client_auth = TlsClientAuthConfig::from_config(&children);
-        tls_resolvers.client_auth |= client_auth.enabled;
         insert_by_host(
             &mut tls_resolvers.tcp,
-            host_tls.filters,
+            filters,
             Arc::new(HostTlsSettings {
                 resolver: tls_resolver_sub,
-                client_auth: Arc::new(client_auth.into()),
+                client_auth: Arc::clone(client_auth),
             }),
         );
 
@@ -1352,6 +1425,7 @@ impl BasicHttpModule {
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         port: TcpPort,
         explicit_hosts: &[ServerConfigurationHostFilters],
+        https_policies: &Arc<HttpsPolicies>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let config = Self::build_server_config(
             registry,
@@ -1359,6 +1433,7 @@ impl BasicHttpModule {
             global_config,
             Listener::Tcp(port),
             explicit_hosts,
+            https_policies,
         )?;
         Ok(Self {
             config: Arc::new(ArcSwap::new(Arc::new(config))),
@@ -1385,6 +1460,7 @@ impl BasicHttpModule {
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         port: TcpPort,
         explicit_hosts: &[ServerConfigurationHostFilters],
+        https_policies: &Arc<HttpsPolicies>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let new_config = Self::build_server_config(
             registry,
@@ -1392,6 +1468,7 @@ impl BasicHttpModule {
             global_config,
             Listener::Tcp(port),
             explicit_hosts,
+            https_policies,
         )?;
         let replaced_config = self.config.swap(Arc::new(new_config));
         replaced_config.reload_token.cancel();
@@ -1477,6 +1554,7 @@ impl UnixHttpModule {
         registry: &Arc<ferron_core::registry::Registry>,
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: &[HostBlock],
+        https_policies: &Arc<HttpsPolicies>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let cfg = BasicHttpModule::build_server_config(
             registry,
@@ -1484,6 +1562,7 @@ impl UnixHttpModule {
             global_config,
             Listener::Unix,
             &[],
+            https_policies,
         )?;
         Ok(Self {
             config: Arc::new(ArcSwap::new(Arc::new(cfg))),
@@ -1505,6 +1584,7 @@ impl UnixHttpModule {
         registry: &Arc<ferron_core::registry::Registry>,
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: &[HostBlock],
+        https_policies: &Arc<HttpsPolicies>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let new_cfg = BasicHttpModule::build_server_config(
             registry,
@@ -1512,6 +1592,7 @@ impl UnixHttpModule {
             global_config,
             Listener::Unix,
             &[],
+            https_policies,
         )?;
         let replaced_config = self.config.swap(Arc::new(new_cfg));
         replaced_config.reload_token.cancel();
@@ -1854,6 +1935,7 @@ explicit.example:80 {
                 ip: None,
                 host: Some("explicit.example".to_string()),
             }],
+            &Arc::default(),
         )
         .unwrap();
 
@@ -1868,7 +1950,7 @@ explicit.example:80 {
                 .lookup(Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), Some(hostname));
             assert_eq!(found.flatten(), Some(https_port), "{hostname}");
         }
-        assert!(config.listener_security.tls_resolver().is_none());
+        assert!(config.tls_resolver.is_none());
     }
 
     // Requirement: a certificate that the operator set up for a port is served
@@ -1896,9 +1978,10 @@ explicit.example:80 {
                     https_port: Some(443),
                 }),
                 &[ServerConfigurationHostFilters { ip: None, host }],
+                &Arc::default(),
             )
             .unwrap();
-            let resolver = config.listener_security.tls_resolver().unwrap();
+            let resolver = config.tls_resolver.as_ref().unwrap();
             let settings_of = |hostname: &str| resolver.lookup(None, Some(hostname));
             let app = settings_of("app.example.test").expect("the host has TLS");
             let explicit_name = explicit.replace('*', "unknown");
@@ -1916,11 +1999,22 @@ explicit.example:80 {
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
         let configuration = crate::config::testing::parse("example.test {\n root /x\n}");
         let hosts = crate::config::testing::http_hosts(&configuration);
-        let module = UnixHttpModule::new(&registry, &configuration.global_config, &hosts).unwrap();
+        let module = UnixHttpModule::new(
+            &registry,
+            &configuration.global_config,
+            &hosts,
+            &Arc::default(),
+        )
+        .unwrap();
         for reload in [false, true] {
             if reload {
                 module
-                    .reload(&registry, &configuration.global_config, &hosts)
+                    .reload(
+                        &registry,
+                        &configuration.global_config,
+                        &hosts,
+                        &Arc::default(),
+                    )
                     .unwrap();
             }
             let https_port = module
@@ -2008,13 +2102,17 @@ no-tls-block.wild.example:443 {
             &configuration.global_config,
             Listener::Tcp(TcpPort::Explicit { port: 443 }),
             &[],
+            &Arc::default(),
         )
         .unwrap();
-        let tls_resolver = config.listener_security.tls_resolver().unwrap();
+        let handshake = |ip, hostname| {
+            let tls = config.tls_resolver.as_ref().unwrap().lookup(ip, hostname);
+            Arc::clone(&tls.unwrap().client_auth)
+        };
         let ip = Some(IpAddr::V6(Ipv6Addr::LOCALHOST));
 
-        let public = tls_resolver.client_auth(ip, None);
-        let admin = tls_resolver.client_auth(ip, Some("admin.example"));
+        let public = handshake(ip, None);
+        let admin = handshake(ip, Some("admin.example"));
         for (hostname, same_as_public, same_as_admin) in [
             ("unknown.example", true, false),
             ("public.example", true, false),
@@ -2026,24 +2124,18 @@ no-tls-block.wild.example:443 {
             ("no-tls-block.wild.example", false, true),
         ] {
             for ip in [ip, None] {
-                let policy = tls_resolver.client_auth(ip, Some(hostname));
+                let policy = config.config_resolver.client_auth(ip, hostname);
+                assert_eq!(policy, handshake(ip, Some(hostname)), "{hostname}");
                 assert_eq!(policy == public, same_as_public, "{hostname}");
                 assert_eq!(policy == admin, same_as_admin, "{hostname}");
             }
         }
     }
 
-    // Requirement: the client authentication policy of a request is that of
-    // the host block that serves it, however the client writes the host. A
-    // client that finds a name for which they differ gets past the 421 check.
-    #[test]
-    fn routing_and_client_auth_use_the_same_host_block() {
-        let registry = ferron_core::registry::RegistryBuilder::new()
-            .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
-            .build();
-        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
-        // `root` names the CA of the block, so that both lookups can be compared.
-        let blocks = [
+    /// Host blocks of every kind. `root` names the CA of the block, so that the
+    /// lookups of both can be compared.
+    fn blocks_with_their_own_ca() -> String {
+        [
             "*",
             "192.0.2.1",
             "::1",
@@ -2069,17 +2161,29 @@ no-tls-block.wild.example:443 {
             )
         })
         .collect::<Vec<_>>()
-        .concat();
-        let configuration = crate::config::testing::parse(&blocks);
+        .concat()
+    }
+
+    // Requirement: the client authentication policy of a request is that of
+    // the host block that serves it, however the client writes the host. A
+    // client that finds a name for which they differ gets past the 421 check.
+    #[test]
+    fn routing_and_client_auth_use_the_same_host_block() {
+        let registry = ferron_core::registry::RegistryBuilder::new()
+            .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
+            .build();
+        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
+        let configuration = crate::config::testing::parse(&blocks_with_their_own_ca());
         let config = BasicHttpModule::build_server_config(
             &registry,
             &crate::config::testing::http_hosts(&configuration),
             &configuration.global_config,
             Listener::Tcp(TcpPort::Explicit { port: 443 }),
             &[],
+            &Arc::default(),
         )
         .unwrap();
-        let tls_resolver = config.listener_security.tls_resolver().unwrap();
+        let tls_resolver = config.tls_resolver.as_ref().unwrap();
 
         for host in [
             "",
@@ -2132,11 +2236,15 @@ no-tls-block.wild.example:443 {
                     .get_value("root", false)
                     .and_then(ServerConfigurationValue::as_str)
                     .unwrap();
-                let policy = tls_resolver.client_auth(ip, hostname.as_deref());
+                let policy = config
+                    .config_resolver
+                    .client_auth(ip, hostname.as_deref().unwrap_or_default());
                 assert!(
                     format!("{policy:?}").contains(&format!("{served_by:?}")),
                     "{host} on {ip:?} is served by {served_by}, but uses {policy:?}"
                 );
+                let handshake = tls_resolver.lookup(ip, hostname.as_deref()).unwrap();
+                assert_eq!(handshake.client_auth, policy, "{host} on {ip:?}");
             }
         }
     }
@@ -2189,6 +2297,7 @@ no-tls-block.wild.example:443 {
                 &Arc::default(),
                 Listener::Tcp(TcpPort::Explicit { port: 443 }),
                 &[],
+                &Arc::default(),
             )
             .unwrap();
             let second_wins = winner == "second";
@@ -2202,12 +2311,10 @@ no-tls-block.wild.example:443 {
             assert_eq!(connection_options.h2.max_concurrent_streams, Some(limit));
             assert_eq!(connection_options.h2.max_header_list_size, Some(1));
             assert_eq!(
-                *config
-                    .listener_security
-                    .tls_resolver()
-                    .unwrap()
-                    .client_auth(None, host)
-                    != ClientAuthPolicy::Disabled,
+                config
+                    .config_resolver
+                    .client_auth(None, "example.test")
+                    .is_enabled(),
                 second_wins
             );
 
@@ -2246,81 +2353,6 @@ no-tls-block.wild.example:443 {
         }
     }
 
-    // Requirement: a listener without TLS knows the hosts whose client
-    // certificates it cannot check, by the same rules as the HTTPS listener.
-    #[test]
-    fn cleartext_listener_knows_the_hosts_with_client_auth() {
-        const MTLS: &str = "tls {\n provider test\n client_auth\n }";
-        let registry = ferron_core::registry::RegistryBuilder::new()
-            .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
-            .build();
-        registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
-        let client_auth = |global: &str, https_port| {
-            let configuration = crate::config::testing::parse(&format!(
-                "{{\n {global}\n}}
-                 public.test {{\n tls {{\n provider test\n }}\n}}
-                 mtls.test {{\n {MTLS}\n}}
-                 *.wild.test {{\n {MTLS}\n}}
-                 inherits.wild.test {{\n root /x\n}}
-                 off.wild.test {{\n tls false\n}}
-                 explicit.wild.test {{\n root /x\n}}
-                 other.test {{\n root /x\n}}"
-            ));
-            let config = BasicHttpModule::build_server_config(
-                &registry,
-                &crate::config::testing::http_hosts(&configuration),
-                &configuration.global_config,
-                Listener::Tcp(TcpPort::Default {
-                    port: 80,
-                    https_port,
-                }),
-                &[ServerConfigurationHostFilters {
-                    ip: None,
-                    host: Some("explicit.wild.test".to_string()),
-                }],
-            )
-            .unwrap();
-            let ListenerSecurity::Cleartext(cleartext_hosts) = config.listener_security else {
-                panic!("the listener serves TLS");
-            };
-            [
-                "public.test",
-                "mtls.test",
-                "a.wild.test",
-                "*.wild.test",
-                "inherits.wild.test",
-                "off.wild.test",
-                "explicit.wild.test",
-                "other.test",
-            ]
-            .into_iter()
-            .filter(|&host| {
-                cleartext_hosts
-                    .client_auth
-                    .lookup(None, Some(host))
-                    .is_some_and(|policy| *policy != ClientAuthPolicy::Disabled)
-            })
-            .collect::<Vec<_>>()
-        };
-
-        let own = [
-            "mtls.test",
-            "a.wild.test",
-            "*.wild.test",
-            "inherits.wild.test",
-        ];
-        for https_port in [Some(443), None] {
-            assert_eq!(client_auth("", https_port), own);
-            assert_eq!(
-                client_auth(MTLS, https_port),
-                own.iter()
-                    .copied()
-                    .chain(["other.test"])
-                    .collect::<Vec<_>>()
-            );
-        }
-    }
-
     /// A server configuration with TLS, and with the PROXY protocol for TCP.
     fn tls_server_config() -> Arc<HttpServerConfig> {
         let registry = ferron_core::registry::RegistryBuilder::new()
@@ -2336,9 +2368,10 @@ no-tls-block.wild.example:443 {
             &configuration.global_config,
             Listener::Tcp(TcpPort::Explicit { port: 443 }),
             &[],
+            &Arc::default(),
         )
         .unwrap();
-        assert!(config.proxy_protocol_enabled && config.listener_security.tls_resolver().is_some());
+        assert!(config.proxy_protocol_enabled && config.tls_resolver.is_some());
         Arc::new(config)
     }
 
@@ -2361,6 +2394,7 @@ no-tls-block.wild.example:443 {
                 &configuration.global_config,
                 Listener::Tcp(TcpPort::Explicit { port: 443 }),
                 &[],
+                &Arc::default(),
             )
             .unwrap();
             assert_eq!(

@@ -6,6 +6,8 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationMatcherEx
 use ferron_http::HttpContext;
 use rustc_hash::FxHashMap;
 
+use crate::client_auth::{ClientAuthPolicy, HostPolicies};
+
 use super::super::host_map::RadixTree;
 use super::super::path::path_segments;
 use super::super::prepare::{
@@ -124,6 +126,7 @@ struct BaseResolution {
 pub struct ThreeStageResolver {
     global: Option<Arc<ServerConfigurationBlock>>,
     hosts: RadixTree<CompiledHost>,
+    client_auth: HostPolicies,
 }
 
 impl ThreeStageResolver {
@@ -136,10 +139,11 @@ impl ThreeStageResolver {
             reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
         )
     )]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             global: None,
             hosts: RadixTree::new(),
+            client_auth: HostPolicies::default(),
         }
     }
 
@@ -166,10 +170,19 @@ impl ThreeStageResolver {
     pub(crate) fn from_prepared_with_global(
         prepared: PreparedConfiguration,
         global: Arc<ServerConfigurationBlock>,
+        client_auth: HostPolicies,
     ) -> Self {
         let mut resolver = Self::from_prepared(prepared);
         resolver.global = Some(global);
+        resolver.client_auth = client_auth;
         resolver
+    }
+
+    /// The client authentication that a connection must have done for the host
+    /// blocks that [`resolve`](Self::resolve) finds for the same address and
+    /// hostname.
+    pub(crate) fn client_auth(&self, ip: Option<IpAddr>, hostname: &str) -> Arc<ClientAuthPolicy> {
+        self.client_auth.lookup(ip, Some(hostname))
     }
 
     #[inline]

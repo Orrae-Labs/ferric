@@ -32,6 +32,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty};
 use rustc_hash::FxHashMap;
 
+use crate::client_auth::ClientAuthPolicy;
 use crate::config::ThreeStageResolver;
 use crate::util::canonicalize_url::canonicalize_path;
 
@@ -290,6 +291,52 @@ impl RequestScope<'_> {
         .unwrap_or_else(|| self.builtin_error(status));
         InnerOutcome::early(response, false, None)
     }
+
+    /// The 421 response for a connection that did not do the client
+    /// authentication of the host. The log says what differs, as the client
+    /// and the operator see nothing else of the reason.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+    )]
+    async fn misdirected(
+        &self,
+        host_client_auth: &ClientAuthPolicy,
+        mismatch: ClientAuthMismatch,
+    ) -> InnerOutcome {
+        let host = self.input.hostname.as_deref().unwrap_or("");
+        let connection = match (mismatch, self.input.security) {
+            (ClientAuthMismatch::NoTls, _) | (_, ConnectionSecurity::Cleartext) => {
+                "the connection has no TLS".to_owned()
+            }
+            (ClientAuthMismatch::NoCertificate, ConnectionSecurity::Tls { .. }) => {
+                "the client sent none".to_owned()
+            }
+            (
+                ClientAuthMismatch::OtherPolicy,
+                ConnectionSecurity::Tls {
+                    server_name,
+                    client_auth,
+                    ..
+                },
+            ) => {
+                let server_name = server_name.as_ref().map_or_else(
+                    || "without a server name".to_owned(),
+                    |name| format!("for server name {name:?}"),
+                );
+                format!("the TLS handshake {server_name} asked for {client_auth}")
+            }
+        };
+        self.log_error(
+            format!(
+                "Refused a request with 421: host {host:?} asks for {host_client_auth}, but \
+                 {connection}"
+            ),
+            "client_auth_mismatch",
+            None,
+        );
+        self.reject_before_routing(421).await
+    }
 }
 
 /// How a connection is protected, and what its TLS handshake established.
@@ -304,6 +351,10 @@ impl RequestScope<'_> {
 pub enum ConnectionSecurity {
     Cleartext,
     Tls {
+        /// The SNI hostname, for log messages.
+        server_name: Option<String>,
+        /// The policy that the handshake was done with.
+        client_auth: Arc<ClientAuthPolicy>,
         /// The client certificate chain, when the client sent one.
         peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
         /// `None` for QUIC, whose handshake parameters are not read.
@@ -332,28 +383,35 @@ impl ConnectionSecurity {
             Self::Tls { params, .. } => params.as_ref(),
         }
     }
+
+    /// Whether the connection may carry requests for a host with `policy`.
+    ///
+    /// Any other policy counts as a mismatch, also when the host asks for less
+    /// than the connection. Its stages would see a client certificate that the
+    /// host does not ask for, and maybe from a CA that it does not trust.
+    fn check_client_auth(&self, policy: &ClientAuthPolicy) -> Result<(), ClientAuthMismatch> {
+        match self {
+            Self::Cleartext if policy.is_enabled() => Err(ClientAuthMismatch::NoTls),
+            Self::Tls { client_auth, .. } if **client_auth != *policy => {
+                Err(ClientAuthMismatch::OtherPolicy)
+            }
+            Self::Tls { peer_identity, .. }
+                if policy.requires_certificate() && peer_identity.is_none() =>
+            {
+                Err(ClientAuthMismatch::NoCertificate)
+            }
+            Self::Cleartext | Self::Tls { .. } => Ok(()),
+        }
+    }
 }
 
-/// Whether the host of a request may be served over its connection.
-#[derive(Clone, Copy)]
-#[cfg_attr(
-    not(feature = "fuzz"),
-    expect(
-        unreachable_pub,
-        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
-    )
-)]
-pub enum HostAccess<'a> {
-    Allowed,
-    /// The host requires other client authentication than the TLS handshake of
-    /// the connection did.
-    Misdirected,
-    /// The host authenticates its clients in the TLS handshake, but the
-    /// connection has no TLS.
-    RequiresTls {
-        /// The only stages that may answer the request.
-        cleartext_pipeline: &'a Pipeline<HttpContext>,
-    },
+/// Why a connection did not do the client authentication of a host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ClientAuthMismatch {
+    NoTls,
+    OtherPolicy,
+    /// The handshake has to refuse such a client, so this is a second check.
+    NoCertificate,
 }
 
 /// What [`request_handler`] needs to know besides the request itself.
@@ -374,8 +432,12 @@ pub struct RequestHandlerInput<'a> {
     pub unix_socket_path: Option<PathBuf>,
     pub hostname: Option<String>,
     pub security: &'a ConnectionSecurity,
-    pub host_access: HostAccess<'a>,
-    /// Whether responses on encrypted connections advertise HTTP/3.
+    /// The only stages that may answer a request without TLS to a host with
+    /// `client_auth`.
+    pub before_tls_pipeline: &'a Pipeline<HttpContext>,
+    /// Whether responses on encrypted connections advertise HTTP/3. Those of
+    /// hosts with `client_auth` never do, as an HTTP/3 handshake does not ask
+    /// for a client certificate.
     pub http3_alt_svc: bool,
     pub https_port: Option<u16>,
     pub events: CompositeEventSink,
@@ -384,6 +446,24 @@ pub struct RequestHandlerInput<'a> {
     pub host_control_plane_span_links:
         Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
     pub trace_settings: Arc<crate::config::HttpTraceSettings>,
+}
+
+impl RequestHandlerInput<'_> {
+    fn host_client_auth(&self) -> Arc<ClientAuthPolicy> {
+        self.config_resolver.client_auth(
+            self.local_address.map(|address| address.ip()),
+            self.hostname.as_deref().unwrap_or(""),
+        )
+    }
+
+    /// The port that responses advertise for HTTP/3.
+    fn http3_alt_port(&self, host_client_auth: &ClientAuthPolicy) -> Option<u16> {
+        if !self.http3_alt_svc || !self.security.is_encrypted() || host_client_auth.is_enabled() {
+            return None;
+        }
+        self.https_port
+            .or_else(|| self.local_address.map(|address| address.port()))
+    }
 }
 
 /// Handles one HTTP request: normalizes it, resolves its configuration, runs
@@ -485,6 +565,7 @@ pub async fn request_handler(
         Vec::new()
     };
 
+    let host_client_auth = input.host_client_auth();
     let scope = RequestScope {
         input: &input,
         request_trace_context: request_trace_context.as_ref(),
@@ -494,7 +575,7 @@ pub async fn request_handler(
         mut response,
         hide_server,
         report,
-    } = request_handler_inner(request, &scope).await;
+    } = request_handler_inner(request, &scope, &host_client_auth).await;
 
     if let Some(metadata) = metadata {
         // Compute duration and extract response info only when some sink may consume them.
@@ -516,13 +597,7 @@ pub async fn request_handler(
     }
 
     if let Ok(response) = &mut response {
-        let http3_alt_port = if input.http3_alt_svc && input.security.is_encrypted() {
-            input
-                .https_port
-                .or_else(|| input.local_address.map(|la| la.port()))
-        } else {
-            None
-        };
+        let http3_alt_port = input.http3_alt_port(&host_client_auth);
         add_response_headers(response, http3_alt_port, hide_server);
     }
     response
@@ -938,13 +1013,20 @@ fn options_star_response(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-async fn request_handler_inner(mut request: HttpRequest, scope: &RequestScope<'_>) -> InnerOutcome {
-    // Checked for every request, as HTTP/2 and keep-alive connections carry
-    // requests for several hosts.
-    let cleartext_pipeline = match scope.input.host_access {
-        HostAccess::Allowed => None,
-        HostAccess::Misdirected => return scope.reject_before_routing(421).await,
-        HostAccess::RequiresTls { cleartext_pipeline } => Some(cleartext_pipeline),
+async fn request_handler_inner(
+    mut request: HttpRequest,
+    scope: &RequestScope<'_>,
+    host_client_auth: &ClientAuthPolicy,
+) -> InnerOutcome {
+    // The one place that decides whether the content of the host is reachable
+    // on this connection. It runs for every request, as HTTP/2 and keep-alive
+    // connections carry requests for several hosts.
+    let has_required_tls = match scope.input.security.check_client_auth(host_client_auth) {
+        Ok(()) => true,
+        Err(ClientAuthMismatch::NoTls) => false,
+        Err(mismatch @ (ClientAuthMismatch::OtherPolicy | ClientAuthMismatch::NoCertificate)) => {
+            return scope.misdirected(host_client_auth, mismatch).await;
+        }
     };
 
     let routing_path = match prepare_routing_path(&mut request, scope).await {
@@ -977,8 +1059,8 @@ async fn request_handler_inner(mut request: HttpRequest, scope: &RequestScope<'_
         ferron_observability::control_plane::ControlPlaneConfig::from_layered(&ctx.configuration)
             .map(|cp| cp.metadata);
 
-    if let Some(cleartext_pipeline) = cleartext_pipeline {
-        return answer_without_tls(ctx, scope, cleartext_pipeline, route).await;
+    if !has_required_tls {
+        return answer_without_tls(ctx, scope, host_client_auth, route).await;
     }
 
     if is_options_star {
@@ -1027,7 +1109,7 @@ async fn request_handler_inner(mut request: HttpRequest, scope: &RequestScope<'_
 }
 
 /// Answers a cleartext request to a host that authenticates its clients in the
-/// TLS handshake: with what `cleartext_pipeline` answers, else with 421.
+/// TLS handshake: with what the stages before TLS answer, else with 421.
 /// Nothing else of the host is reachable, whatever its other stages would do
 /// before the redirect to HTTPS.
 #[expect(
@@ -1037,10 +1119,10 @@ async fn request_handler_inner(mut request: HttpRequest, scope: &RequestScope<'_
 async fn answer_without_tls(
     mut ctx: HttpContext,
     scope: &RequestScope<'_>,
-    cleartext_pipeline: &Pipeline<HttpContext>,
+    host_client_auth: &ClientAuthPolicy,
     route: Option<String>,
 ) -> InnerOutcome {
-    if let Err(error) = cleartext_pipeline.execute(&mut ctx).await {
+    if let Err(error) = scope.input.before_tls_pipeline.execute(&mut ctx).await {
         scope.log_error(
             format!("Pipeline execution error: {error}"),
             "pipeline_error",
@@ -1048,7 +1130,9 @@ async fn answer_without_tls(
         );
     }
     let Some(HttpResponse::Custom(response)) = ctx.res else {
-        return scope.reject_before_routing(421).await;
+        return scope
+            .misdirected(host_client_auth, ClientAuthMismatch::NoTls)
+            .await;
     };
     InnerOutcome {
         response: Ok(response),

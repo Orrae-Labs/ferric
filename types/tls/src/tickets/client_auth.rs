@@ -6,6 +6,8 @@ use aws_lc_rs::digest;
 use rustls::RootCertStore;
 use rustls::server::ProducesTickets;
 
+use crate::trust_anchors::TrustAnchors;
+
 /// A ticketer that accepts only the tickets of servers with the same client
 /// authentication policy.
 ///
@@ -33,32 +35,10 @@ impl ClientAuthTicketer {
         required: bool,
         roots: &RootCertStore,
     ) -> Self {
-        let mut anchors: Vec<Vec<u8>> = roots
-            .roots
-            .iter()
-            .map(|anchor| {
-                let constraints = anchor.name_constraints.as_deref().unwrap_or_default();
-                let mut encoded = Vec::new();
-                for field in [
-                    &*anchor.subject,
-                    &*anchor.subject_public_key_info,
-                    constraints,
-                ] {
-                    encoded.extend_from_slice(&field.len().to_be_bytes());
-                    encoded.extend_from_slice(field);
-                }
-                encoded
-            })
-            .collect();
-        // The order of the certificates in a CA file has no meaning.
-        anchors.sort_unstable();
-
         let mut context = digest::Context::new(&digest::SHA256);
         context.update(b"ferron client_auth");
         context.update(&[u8::from(required)]);
-        for anchor in &anchors {
-            context.update(anchor);
-        }
+        context.update(TrustAnchors::of(roots).as_ref());
         Self {
             inner,
             policy_digest: context.finish(),

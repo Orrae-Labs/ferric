@@ -29,7 +29,6 @@ use super::native_sockets::{
     handle_http1_connection_zerocopy, handle_http2_connection, record_handshake_success,
     report_handshake_failure,
 };
-use super::tls_resolve::ClientAuthPolicy;
 
 #[derive(Clone, Debug)]
 pub(in crate::server) struct UnixListenerOptions {
@@ -62,7 +61,7 @@ impl UnixListenerHandle {
     ) -> Result<Self, io::Error> {
         let std_listener = build_unix_listener(options)?;
 
-        if config.load().listener_security.tls_resolver().is_some() {
+        if config.load().tls_resolver.is_some() {
             log_info!("HTTPS server listening on unix:{}", options.path.display());
         } else {
             log_info!("HTTP server listening on unix:{}", options.path.display());
@@ -238,7 +237,6 @@ impl AcceptedUnix {
         connection_options: HttpConnectionOptions,
         connection_observability: CompositeEventSink,
         security: ConnectionSecurity,
-        client_auth: Arc<ClientAuthPolicy>,
     ) -> HttpConnection {
         HttpConnection {
             conn_addr: ConnectionAddr::Unix {
@@ -247,7 +245,6 @@ impl AcceptedUnix {
             server_config: self.server_config,
             hinted_hostname,
             security,
-            client_auth,
             connection_options,
             connection_observability,
             shutdown_token: self.shutdown_token,
@@ -275,12 +272,7 @@ pub(super) async fn serve_unix_connection(
             Some(TraceSampler::new(&accepted.server_config.trace_sampling)),
         ),
     );
-    if accepted
-        .server_config
-        .listener_security
-        .tls_resolver()
-        .is_some()
-    {
+    if accepted.server_config.tls_resolver.is_some() {
         serve_tls(socket, accepted, ip_observability).await;
     } else {
         serve_cleartext(socket, accepted, ip_observability).await;
@@ -310,7 +302,6 @@ async fn serve_cleartext(
                 connection_options,
                 ip_observability,
                 ConnectionSecurity::Cleartext,
-                Arc::default(),
             );
             Box::pin(handle_http2_connection(socket, connection)).await;
         }
@@ -320,7 +311,6 @@ async fn serve_cleartext(
                 connection_options,
                 ip_observability,
                 ConnectionSecurity::Cleartext,
-                Arc::default(),
             );
             Box::pin(handle_http1_connection_zerocopy(socket, connection)).await;
         }
@@ -352,12 +342,7 @@ async fn serve_tls(
     accepted: AcceptedUnix,
     ip_observability: CompositeEventSink,
 ) {
-    let Some(tls_resolver) = accepted
-        .server_config
-        .listener_security
-        .tls_resolver()
-        .cloned()
-    else {
+    let Some(tls_resolver) = accepted.server_config.tls_resolver.clone() else {
         return;
     };
     let start_handshake = match accepted
@@ -440,14 +425,13 @@ async fn serve_tls(
         }
     };
 
-    let negotiated = NegotiatedTls::from_connection(tls_stream.get_ref().1);
+    let negotiated = NegotiatedTls::from_connection(tls_stream.get_ref().1, &host_tls.client_auth);
     record_handshake_success(&tls_observability, &host, handshake_duration, &negotiated);
     serve_tls_stream(
         tls_stream,
         accepted,
         hinted_hostname,
         negotiated,
-        Arc::clone(&host_tls.client_auth),
         &tls_observability,
     )
     .await;
@@ -465,7 +449,6 @@ async fn serve_tls_stream(
     accepted: AcceptedUnix,
     hinted_hostname: Option<String>,
     negotiated: NegotiatedTls,
-    client_auth: Arc<ClientAuthPolicy>,
     tls_observability: &CompositeEventSink,
 ) {
     let connection_options = resolve_http_connection_options(
@@ -480,7 +463,6 @@ async fn serve_tls_stream(
             connection_options,
             tls_observability.clone(),
             negotiated.into(),
-            client_auth,
         );
         Box::pin(handle_http2_connection(tls_stream, connection)).await;
     } else if connection_options.protocols.http1() {
@@ -489,7 +471,6 @@ async fn serve_tls_stream(
             connection_options,
             tls_observability.clone(),
             negotiated.into(),
-            client_auth,
         );
         Box::pin(handle_http1_connection(tls_stream, connection)).await;
     } else {

@@ -8,7 +8,7 @@ use arc_swap::ArcSwap;
 use ferron_core::admin::ADMIN_METRICS;
 use ferron_core::pipeline::Pipeline;
 use ferron_core::providers::Provider;
-use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
+use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpRequest};
 use ferron_observability::{
     CompositeEventSink, Event, EventSink, LogAttributeValue, LogEvent, LogLevel,
     ObservabilityContext,
@@ -19,9 +19,9 @@ use http_body_util::combinators::UnsyncBoxBody;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
-use crate::handler::{ConnectionSecurity, HostAccess, RequestHandlerInput, request_handler};
+use crate::handler::{ConnectionSecurity, RequestHandlerInput, request_handler};
 pub(super) use crate::server::HttpServerConfig;
-use crate::server::tls_resolve::{ClientAuthPolicy, RadixTree, TlsResolverRadixTree};
+use crate::server::tls_resolve::RadixTree;
 
 const LOG_TARGET: &str = "ferron-http-server";
 type ResponseBody = UnsyncBoxBody<bytes::Bytes, io::Error>;
@@ -55,10 +55,7 @@ pub(super) struct RequestHandlerState {
     /// Pre-normalized hostname from TLS SNI (available for per-request Host header overrides).
     pub hinted_hostname: Option<String>,
     pub security: ConnectionSecurity,
-    /// For the client authentication policy of each request's host.
-    pub listener_security: ListenerSecurity,
-    /// What the connection's TLS handshake checked about the client.
-    pub client_auth: Arc<ClientAuthPolicy>,
+    pub before_tls_pipeline: Arc<Pipeline<HttpContext>>,
     pub http3_alt_svc: bool,
     pub https_ports: Arc<RadixTree<Option<u16>>>,
     pub timeout_duration: Option<std::time::Duration>,
@@ -70,40 +67,6 @@ pub(super) struct RequestHandlerState {
 }
 
 pub(super) type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
-
-/// How a listener protects its connections, with the client authentication
-/// policy of each host.
-#[derive(Clone)]
-pub(super) enum ListenerSecurity {
-    Tls(Arc<TlsResolverRadixTree>),
-    Cleartext(Arc<CleartextHosts>),
-}
-
-impl ListenerSecurity {
-    /// The TLS settings by host, when the listener serves TLS.
-    pub(super) const fn tls_resolver(&self) -> Option<&Arc<TlsResolverRadixTree>> {
-        match self {
-            Self::Tls(tls_resolver) => Some(tls_resolver),
-            Self::Cleartext(_) => None,
-        }
-    }
-
-    fn client_auth(&self, ip: Option<IpAddr>, hostname: Option<&str>) -> Arc<ClientAuthPolicy> {
-        match self {
-            Self::Tls(tls_resolver) => tls_resolver.client_auth(ip, hostname),
-            Self::Cleartext(hosts) => hosts.client_auth.lookup(ip, hostname).unwrap_or_default(),
-        }
-    }
-}
-
-/// What a listener without TLS needs for hosts that authenticate their clients
-/// in the TLS handshake, which it must not serve.
-pub(super) struct CleartextHosts {
-    pub client_auth: RadixTree<Arc<ClientAuthPolicy>>,
-    /// The stages that may answer for such a host: the redirect to HTTPS and
-    /// what has to work before the host has a certificate.
-    pub pipeline: Pipeline<HttpContext>,
-}
 
 type ObservabilityProviderEntry = (
     Arc<dyn Provider<ObservabilityContext>>,
@@ -455,87 +418,79 @@ pub(super) fn build_request_handler(
     move |request: Request<zincio_http::Incoming>| {
         let state = std::rc::Rc::clone(&state);
         Box::pin(async move {
-            let hostname = request_hostname_for_lookup(&request, state.hinted_hostname.as_deref());
-            // Reuse the connection-level observability sink; only re-resolve if the request
-            // Host header differs from the SNI hostname (virtual hosting on the same connection).
-            let request_observability = match hostname.as_deref() {
-                Some(host) if state.hinted_hostname.as_deref() != Some(host) => {
-                    resolve_observability_sink_normalized(
-                        &state.observability_resolver,
-                        state.local_address.map(|addr| addr.ip()),
-                        Some(host),
-                        &state.connection_observability,
-                    )
-                }
-                _ => state.connection_observability.clone(),
-            };
-            // Trace context and the request span are created before routing, so
-            // sampling and trace-header trust are looked up per request instead
-            // of per connection.
-            let trace_settings = resolve_host_trace_settings(
-                &state.trace_settings_resolver,
-                state.local_address.map(|addr| addr.ip()),
-                hostname.as_deref(),
-            );
-            let sampler = trace_settings.sampler();
-            let request_observability = if state.connection_trace_sampler.as_ref() == Some(&sampler)
-            {
-                request_observability
-            } else {
-                request_observability.with_trace_sampler(Some(sampler))
-            };
-            let host_client_auth = state.listener_security.client_auth(
-                state.local_address.map(|addr| addr.ip()),
-                hostname.as_deref(),
-            );
-            let host_access = if host_client_auth == state.client_auth {
-                HostAccess::Allowed
-            } else {
-                match &state.listener_security {
-                    ListenerSecurity::Tls(_) => HostAccess::Misdirected,
-                    ListenerSecurity::Cleartext(hosts) => HostAccess::RequiresTls {
-                        cleartext_pipeline: &hosts.pipeline,
-                    },
-                }
-            };
-            // An HTTP/3 handshake never asks for a client certificate, so
-            // hosts that need one do not send clients there.
-            let http3_alt_svc =
-                state.http3_alt_svc && *host_client_auth == ClientAuthPolicy::Disabled;
-            let https_port = state
-                .https_ports
-                .lookup(
-                    state.local_address.map(|addr| addr.ip()),
-                    hostname.as_deref(),
-                )
-                .flatten();
             let (parts, body) = request.into_parts();
-            let request = Request::from_parts(parts, body.boxed_unsync());
-            request_handler(
-                request,
-                RequestHandlerInput {
-                    pipeline: &state.pipeline,
-                    file_pipeline: &state.file_pipeline,
-                    error_pipeline: &state.error_pipeline,
-                    config_resolver: &state.config_resolver,
-                    local_address: state.local_address,
-                    remote_address: state.remote_address,
-                    unix_socket_path: state.unix_socket_path.clone(),
-                    hostname,
-                    security: &state.security,
-                    host_access,
-                    http3_alt_svc,
-                    https_port,
-                    events: request_observability,
-                    timeout_duration: state.timeout_duration,
-                    host_control_plane_metadata: state.host_control_plane_metadata.clone(),
-                    host_control_plane_span_links: state.host_control_plane_span_links.clone(),
-                    trace_settings,
-                },
-            )
-            .await
+            handle_request(&state, Request::from_parts(parts, body.boxed_unsync())).await
         })
     }
+}
+
+/// Handles one request of a connection, for the host that the request names.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
+)]
+pub(super) async fn handle_request(
+    state: &RequestHandlerState,
+    request: HttpRequest,
+) -> Result<http::Response<ResponseBody>, io::Error> {
+    let hostname = request_hostname_for_lookup(&request, state.hinted_hostname.as_deref());
+    // Reuse the connection-level observability sink; only re-resolve if the request
+    // Host header differs from the SNI hostname (virtual hosting on the same connection).
+    let request_observability = match hostname.as_deref() {
+        Some(host) if state.hinted_hostname.as_deref() != Some(host) => {
+            resolve_observability_sink_normalized(
+                &state.observability_resolver,
+                state.local_address.map(|addr| addr.ip()),
+                Some(host),
+                &state.connection_observability,
+            )
+        }
+        _ => state.connection_observability.clone(),
+    };
+    // Trace context and the request span are created before routing, so
+    // sampling and trace-header trust are looked up per request instead
+    // of per connection.
+    let trace_settings = resolve_host_trace_settings(
+        &state.trace_settings_resolver,
+        state.local_address.map(|addr| addr.ip()),
+        hostname.as_deref(),
+    );
+    let sampler = trace_settings.sampler();
+    let request_observability = if state.connection_trace_sampler.as_ref() == Some(&sampler) {
+        request_observability
+    } else {
+        request_observability.with_trace_sampler(Some(sampler))
+    };
+    let https_port = state
+        .https_ports
+        .lookup(
+            state.local_address.map(|addr| addr.ip()),
+            hostname.as_deref(),
+        )
+        .flatten();
+    request_handler(
+        request,
+        RequestHandlerInput {
+            pipeline: &state.pipeline,
+            file_pipeline: &state.file_pipeline,
+            error_pipeline: &state.error_pipeline,
+            config_resolver: &state.config_resolver,
+            local_address: state.local_address,
+            remote_address: state.remote_address,
+            unix_socket_path: state.unix_socket_path.clone(),
+            hostname,
+            security: &state.security,
+            before_tls_pipeline: &state.before_tls_pipeline,
+            http3_alt_svc: state.http3_alt_svc,
+            https_port,
+            events: request_observability,
+            timeout_duration: state.timeout_duration,
+            host_control_plane_metadata: state.host_control_plane_metadata.clone(),
+            host_control_plane_span_links: state.host_control_plane_span_links.clone(),
+            trace_settings,
+        },
+    )
+    .await
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

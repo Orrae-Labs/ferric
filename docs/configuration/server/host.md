@@ -59,7 +59,7 @@ example.com {
 
 An explicit port (for example, `example.com:8080`) starts one listener on that port only. Ferron does not add ACME TLS, so configure TLS explicitly.
 
-The `tls` directive of a block with an explicit port also covers host blocks without a port that share it, when they have no `tls` directive of their own and the block matches their name. For example, with `*:443 { tls ... }` and `example.com { ... }`, Ferron serves the certificate of `*:443` for `example.com` and doesn't request one with ACME.
+The `tls` directive of a block with an explicit port also covers host blocks without a port that share it, when they have no `tls` directive of their own and the block matches their name. For example, with `*:443 { tls ... }` and `example.com { ... }`, Ferron serves the certificate of `*:443` for `example.com` and doesn't request one with ACME. The same applies to a `*` block without a port whose `tls` has [`client_auth`](/docs/configuration/security/tls#which-client_auth-applies-to-a-host).
 
 ## HTTPS redirect
 
@@ -100,7 +100,7 @@ The connecting peer is the address of the TCP connection, or the one in the PROX
 >
 > An explicit port such as `example.com:8080` has no separate HTTPS listener, so no redirect happens. This applies to that host only: with `example.com` and `other.example:80`, Ferron still redirects `example.com`. A host with both a block without a port and one with `:80` is redirected, unless the `:80` block has a `tls` directive.
 >
-> A host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls) is never served over plain HTTP. When it isn't redirected, for example because of `https_redirect false`, Ferron answers `421 Misdirected Request`.
+> A host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), in its own `tls` directive or in the block that supplies its TLS, is never served over plain HTTP. When it isn't redirected, for example because of `https_redirect false`, Ferron answers `421 Misdirected Request`.
 >
 > The redirect target is `default_https_port` (default: `443`). Ferron omits port `443` from the URL.
 

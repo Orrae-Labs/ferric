@@ -17,7 +17,7 @@ use super::common::{
     build_request_handler, emit_error, resolve_host_control_plane_metadata,
     resolve_host_control_plane_span_links,
 };
-use super::tls_resolve::ClientAuthPolicy;
+use crate::client_auth::ClientAuthPolicy;
 
 // Backlog size of -1 is supported on macOS, *BSD and Windows (Winsock)
 #[cfg(any(
@@ -63,7 +63,7 @@ pub(super) enum ConnectionAddr {
 }
 
 impl ConnectionAddr {
-    const fn local_ip(&self) -> Option<std::net::IpAddr> {
+    pub(super) const fn local_ip(&self) -> Option<std::net::IpAddr> {
         match self {
             Self::Tcp { local_address, .. } | Self::Quic { local_address, .. } => {
                 Some(local_address.ip())
@@ -164,6 +164,8 @@ fn build_bad_request_handler(
 
 /// What a completed TLS handshake negotiated.
 pub(super) struct NegotiatedTls {
+    server_name: Option<String>,
+    client_auth: Arc<ClientAuthPolicy>,
     /// The client certificate chain, when the client sent one.
     pub(super) peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
     /// Whether ALPN selected HTTP/2.
@@ -239,8 +241,14 @@ pub(super) fn record_handshake_success(
 }
 
 impl NegotiatedTls {
-    pub(super) fn from_connection(connection: &rustls::ServerConnection) -> Self {
+    /// `client_auth` is the policy that the handshake was done with.
+    pub(super) fn from_connection(
+        connection: &rustls::ServerConnection,
+        client_auth: &Arc<ClientAuthPolicy>,
+    ) -> Self {
         Self {
+            server_name: connection.server_name().map(ToOwned::to_owned),
+            client_auth: Arc::clone(client_auth),
             peer_identity: connection
                 .peer_certificates()
                 .filter(|c| !c.is_empty())
@@ -266,6 +274,8 @@ impl NegotiatedTls {
 impl From<NegotiatedTls> for ConnectionSecurity {
     fn from(negotiated: NegotiatedTls) -> Self {
         Self::Tls {
+            server_name: negotiated.server_name,
+            client_auth: negotiated.client_auth,
             peer_identity: negotiated.peer_identity,
             params: Some(negotiated.params),
         }
@@ -281,8 +291,6 @@ pub(super) struct HttpConnection {
     /// Hostname from TLS SNI, normalized for lookups.
     pub hinted_hostname: Option<String>,
     pub security: ConnectionSecurity,
-    /// What the TLS handshake checked about the client.
-    pub client_auth: Arc<ClientAuthPolicy>,
     pub connection_options: HttpConnectionOptions,
     pub connection_observability: CompositeEventSink,
     /// Cancelled when the listener shuts down.
@@ -354,7 +362,6 @@ impl HttpConnection {
             server_config,
             hinted_hostname,
             security,
-            client_auth,
             connection_options,
             connection_observability,
             shutdown_token,
@@ -399,8 +406,7 @@ impl HttpConnection {
             unix_socket_path,
             hinted_hostname,
             security,
-            listener_security: server_config.listener_security.clone(),
-            client_auth,
+            before_tls_pipeline: Arc::clone(&server_config.before_tls_pipeline),
             https_ports: Arc::clone(&server_config.https_ports),
             http3_alt_svc,
             timeout_duration: connection_options.timeout,

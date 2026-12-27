@@ -49,6 +49,11 @@ ferron-tls = { path = "../../types/tls", features = ["observability"] }
 
 [dev-dependencies]
 ferron-config-ferronconf = { path = "../config-ferronconf" }
+rcgen = { version = "0.14.1", default-features = false, features = [
+    "crypto",
+    "aws_lc_rs",
+    "pem",
+] }
 tempfile = "3.27.0"
 
 [target.'cfg(unix)'.dependencies]

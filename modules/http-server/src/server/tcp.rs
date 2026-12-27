@@ -28,7 +28,6 @@ use super::native_sockets::{
     handle_http1_connection_zerocopy, handle_http2_connection, record_handshake_success,
     report_handshake_failure,
 };
-use super::tls_resolve::ClientAuthPolicy;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct TcpListenerOptions {
@@ -77,7 +76,7 @@ impl TcpListenerHandle {
                 options.multipath,
             )?;
 
-            if config.load().listener_security.tls_resolver().is_some() {
+            if config.load().tls_resolver.is_some() {
                 log_info!("HTTPS server listening on {}", address);
             } else {
                 log_info!("HTTP server listening on {}", address);
@@ -386,12 +385,7 @@ pub(super) async fn serve_tcp_connection(
         setup,
         http3_alt_svc,
     };
-    if accepted
-        .server_config
-        .listener_security
-        .tls_resolver()
-        .is_some()
-    {
+    if accepted.server_config.tls_resolver.is_some() {
         serve_tls(socket, accepted).await;
     } else {
         serve_cleartext(socket, accepted).await;
@@ -440,7 +434,6 @@ impl AcceptedTcp {
         connection_options: HttpConnectionOptions,
         connection_observability: CompositeEventSink,
         security: ConnectionSecurity,
-        client_auth: Arc<ClientAuthPolicy>,
     ) -> HttpConnection {
         HttpConnection {
             conn_addr: ConnectionAddr::Tcp {
@@ -450,7 +443,6 @@ impl AcceptedTcp {
             server_config: self.server_config,
             hinted_hostname,
             security,
-            client_auth,
             connection_options,
             connection_observability,
             shutdown_token: self.shutdown_token,
@@ -479,7 +471,6 @@ async fn serve_cleartext(socket: zincio::net::PollTcpStream, accepted: AcceptedT
                 connection_options,
                 observability,
                 ConnectionSecurity::Cleartext,
-                Arc::default(),
             );
             Box::pin(handle_http2_connection(socket, connection)).await;
         }
@@ -490,7 +481,6 @@ async fn serve_cleartext(socket: zincio::net::PollTcpStream, accepted: AcceptedT
                 connection_options,
                 observability,
                 ConnectionSecurity::Cleartext,
-                Arc::default(),
             );
             Box::pin(handle_http1_connection_zerocopy(socket, connection)).await;
         }
@@ -517,12 +507,7 @@ async fn serve_cleartext(socket: zincio::net::PollTcpStream, accepted: AcceptedT
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
-    let Some(tls_resolver) = accepted
-        .server_config
-        .listener_security
-        .tls_resolver()
-        .cloned()
-    else {
+    let Some(tls_resolver) = accepted.server_config.tls_resolver.clone() else {
         return;
     };
     let start_handshake = match accepted
@@ -602,14 +587,13 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
         }
     };
 
-    let negotiated = NegotiatedTls::from_connection(tls_stream.get_ref().1);
+    let negotiated = NegotiatedTls::from_connection(tls_stream.get_ref().1, &host_tls.client_auth);
     record_handshake_success(&tls_observability, &host, handshake_duration, &negotiated);
     serve_tls_stream(
         tls_stream,
         accepted,
         hinted_hostname,
         negotiated,
-        Arc::clone(&host_tls.client_auth),
         &tls_observability,
     )
     .await;
@@ -627,7 +611,6 @@ async fn serve_tls_stream(
     accepted: AcceptedTcp,
     hinted_hostname: Option<String>,
     negotiated: NegotiatedTls,
-    client_auth: Arc<ClientAuthPolicy>,
     tls_observability: &CompositeEventSink,
 ) {
     let connection_options = resolve_http_connection_options(
@@ -642,7 +625,6 @@ async fn serve_tls_stream(
             connection_options,
             tls_observability.clone(),
             negotiated.into(),
-            client_auth,
         );
         Box::pin(handle_http2_connection(tls_stream, connection)).await;
     } else if connection_options.protocols.http1() {
@@ -651,7 +633,6 @@ async fn serve_tls_stream(
             connection_options,
             tls_observability.clone(),
             negotiated.into(),
-            client_auth,
         );
         Box::pin(handle_http1_connection(tls_stream, connection)).await;
     } else {

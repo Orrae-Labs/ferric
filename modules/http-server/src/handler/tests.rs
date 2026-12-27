@@ -8,11 +8,13 @@ use ferron_core::config::ServerConfigurationValue;
 use ferron_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse};
 use ferron_observability::CompositeEventSink;
+use ferron_tls::config::TlsClientAuthConfig;
 use http::Response;
 use http_body_util::{BodyExt, Empty, Full};
 use parking_lot::Mutex;
 
-use super::{ConnectionSecurity, HostAccess, RequestHandlerInput, request_handler};
+use super::{ConnectionSecurity, RequestHandlerInput, request_handler};
+use crate::client_auth::{HostPolicies, PolicyReader, PolicySource};
 use crate::config::testing::{http_hosts, parse};
 use crate::config::{HttpTraceSettings, ThreeStageResolver, prepare_host_config};
 use crate::stages::HttpsRedirectStage;
@@ -103,6 +105,7 @@ struct TestServer {
     pipeline: Pipeline<HttpContext>,
     file_pipeline: Pipeline<HttpFileContext>,
     error_pipeline: Pipeline<HttpErrorContext>,
+    before_tls_pipeline: Pipeline<HttpContext>,
     resolver: ThreeStageResolver,
     seen_paths: Arc<Mutex<Vec<String>>>,
 }
@@ -110,6 +113,18 @@ struct TestServer {
 impl TestServer {
     fn new(config: &str) -> Self {
         let configuration = parse(config);
+        let hosts = http_hosts(&configuration);
+        let mut client_auth = HostPolicies::default();
+        for (filters, block) in &hosts {
+            let tls = block
+                .directives
+                .get("tls")
+                .and_then(|entries| entries.first()?.children.clone())
+                .unwrap_or_default();
+            let policy =
+                PolicyReader::default().policy(TlsClientAuthConfig::from_config(&tls), String::new);
+            client_auth.insert(filters, PolicySource::Stated(policy));
+        }
         let seen_paths = Arc::new(Mutex::new(Vec::new()));
         Self {
             pipeline: Pipeline::new()
@@ -118,9 +133,11 @@ impl TestServer {
                 .add_stage(Arc::new(Guard)),
             file_pipeline: Pipeline::new().add_stage(Arc::new(ServeFile)),
             error_pipeline: Pipeline::new(),
+            before_tls_pipeline: Pipeline::new().add_stage(Arc::new(HttpsRedirectStage)),
             resolver: ThreeStageResolver::from_prepared_with_global(
-                prepare_host_config(http_hosts(&configuration)).unwrap(),
+                prepare_host_config(hosts).unwrap(),
                 configuration.global_config,
+                client_auth,
             ),
             seen_paths,
         }
@@ -137,7 +154,8 @@ impl TestServer {
             .header(http::header::HOST, "localhost")
             .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
             .unwrap();
-        self.request(request, HostAccess::Allowed, None).await
+        self.request(request, &ConnectionSecurity::Cleartext, None)
+            .await
     }
 
     #[expect(
@@ -147,7 +165,7 @@ impl TestServer {
     async fn request(
         &self,
         request: HttpRequest,
-        host_access: HostAccess<'_>,
+        security: &ConnectionSecurity,
         https_port: Option<u16>,
     ) -> (u16, Vec<String>) {
         self.seen_paths.lock().clear();
@@ -162,8 +180,8 @@ impl TestServer {
                 remote_address: Some("127.0.0.1:12345".parse().unwrap()),
                 unix_socket_path: None,
                 hostname: Some("localhost".to_string()),
-                security: &ConnectionSecurity::Cleartext,
-                host_access,
+                security,
+                before_tls_pipeline: &self.before_tls_pipeline,
                 http3_alt_svc: false,
                 https_port,
                 events: CompositeEventSink::new(Vec::new()),
@@ -501,18 +519,44 @@ async fn path_conditions_agree_with_locations() {
 #[tokio::test(flavor = "current_thread")]
 async fn misdirected_requests_reach_no_stage() {
     let (_dir, root) = web_root(&["s.txt"]);
-    let server = TestServer::new(&format!("*:80 {{\n root {root}\n}}"));
+    let handshake = |peer_identity| ConnectionSecurity::Tls {
+        server_name: None,
+        client_auth: Arc::default(),
+        peer_identity,
+        params: None,
+    };
+    let server = TestServer::new(&format!(
+        "*:80 {{\n root {root}\n tls {{\n client_auth\n }}\n}}
+         localhost:80 {{\n root {root}\n tls {{\n client_auth\n }}\n}}"
+    ));
+    let certificate = vec![rustls::pki_types::CertificateDer::from(vec![1])];
+    let matching = |peer_identity| ConnectionSecurity::Tls {
+        server_name: None,
+        client_auth: server.resolver.client_auth(None, "localhost"),
+        peer_identity,
+        params: None,
+    };
 
-    assert_eq!(server.get("/s.txt").await.0, 200);
-    for path in ["/s.txt", "/nope", "/..%2f"] {
-        let request = http::Request::get(path)
-            .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
-            .unwrap();
-        assert_eq!(
-            server.request(request, HostAccess::Misdirected, None).await,
-            (421, vec![]),
-            "{path}"
-        );
+    let request = http::Request::get("/s.txt")
+        .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+        .unwrap();
+    let security = matching(Some(certificate.clone()));
+    assert_eq!(server.request(request, &security, None).await.0, 200);
+    for security in [
+        handshake(None),
+        handshake(Some(certificate)),
+        matching(None),
+    ] {
+        for path in ["/s.txt", "/nope", "/..%2f"] {
+            let request = http::Request::get(path)
+                .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+                .unwrap();
+            assert_eq!(
+                server.request(request, &security, None).await,
+                (421, vec![]),
+                "{path} {security:?}"
+            );
+        }
     }
 }
 
@@ -539,7 +583,9 @@ async fn requests_with_an_invalid_host_are_refused() {
                 .header(http::header::HOST, host)
                 .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
                 .unwrap();
-            let (actual, seen_paths) = server.request(request, HostAccess::Allowed, None).await;
+            let (actual, seen_paths) = server
+                .request(request, &ConnectionSecurity::Cleartext, None)
+                .await;
             assert_eq!(actual, status, "{version:?} {uri} {host}");
             assert_eq!(seen_paths.is_empty(), status == 400, "{version:?} {uri}");
         }
@@ -553,11 +599,12 @@ async fn requests_with_an_invalid_host_are_refused() {
 async fn hosts_with_client_auth_are_not_served_without_tls() {
     let (_dir, root) = web_root(&["s.txt"]);
     let trust = "client_ip_from_header x-forwarded-for {\n trusted_proxy 127.0.0.1\n}";
-    let redirecting = TestServer::new(&format!("*:80 {{\n root {root}\n {trust}\n}}"));
-    let not_redirecting = TestServer::new(&format!(
-        "*:80 {{\n root {root}\n {trust}\n https_redirect false\n}}"
+    let redirecting = TestServer::new(&format!(
+        "*:80 {{\n root {root}\n {trust}\n tls {{\n client_auth\n }}\n}}"
     ));
-    let cleartext_pipeline = Pipeline::new().add_stage(Arc::new(HttpsRedirectStage));
+    let not_redirecting = TestServer::new(&format!(
+        "*:80 {{\n root {root}\n {trust}\n https_redirect false\n tls {{\n client_auth\n }}\n}}"
+    ));
 
     let cases = [
         ("GET", "/s.txt", None, Some(443), 308, 421),
@@ -592,11 +639,10 @@ async fn hosts_with_client_auth_are_not_served_without_tls() {
             let request = request
                 .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
                 .unwrap();
-            let host_access = HostAccess::RequiresTls {
-                cleartext_pipeline: &cleartext_pipeline,
-            };
             assert_eq!(
-                server.request(request, host_access, https_port).await,
+                server
+                    .request(request, &ConnectionSecurity::Cleartext, https_port)
+                    .await,
                 (expected, vec![]),
                 "{method} {target}, X-Forwarded-Proto {forwarded_proto:?}, port {https_port:?}"
             );

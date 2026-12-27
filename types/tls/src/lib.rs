@@ -37,6 +37,8 @@ pub mod observability;
 pub mod on_demand;
 /// TLS session ticket key management.
 pub mod tickets;
+/// The identity of a set of trusted certificate authorities.
+pub mod trust_anchors;
 
 /// TLS connection parameters extracted after a successful handshake.
 ///

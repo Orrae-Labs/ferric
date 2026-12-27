@@ -134,11 +134,23 @@ Client certificate verification uses the same trust model as server-side TLS. Th
 
 A `client_auth_ca` file can hold multiple CA certificates. Ferron loads all of them into the trust store.
 
-Ferron chooses the TLS settings during the handshake, from the server name (SNI) that the client sends. The request then names its own host, and one connection can carry requests for several hosts. When the `client_auth` settings of the requested host differ from those that the handshake used, Ferron answers `421 Misdirected Request` and does not process the request. Browsers and other clients that support this status open a new connection for the host. This applies in both directions, and to any difference in `client_auth`, `client_auth_required` or `client_auth_ca`.
+Ferron chooses the TLS settings during the handshake, from the server name (SNI) that the client sends. The request then names its own host, and one connection can carry requests for several hosts. When the `client_auth` settings of the requested host differ from those that the handshake used, Ferron answers `421 Misdirected Request` and does not process the request. Browsers and other clients that support this status open a new connection for the host. This applies in both directions, and to any difference in `client_auth`, `client_auth_required` or `client_auth_ca`. Two `client_auth_ca` files with the same CA certificates count as equal. The error log names the host, the client certificate that it asks for, the block that says so, and what the connection did instead (`error.type` is `client_auth_mismatch`).
 
 `client_auth` needs TLS to end at Ferron, because Ferron checks the certificate in its own TLS handshake. A host with `client_auth` is never served over plain HTTP, on a TCP port or a Unix socket. Ferron redirects such requests to HTTPS as usual (see [HTTPS redirect](/docs/configuration/server/host#https-redirect)). When no redirect applies, for example with `https_redirect false` or when a [trusted proxy](/docs/configuration/server/host#behind-a-proxy-that-ends-tls) sends `X-Forwarded-Proto: https`, it answers `421`. Only ACME HTTP-01 challenges still work over plain HTTP. If a proxy in front of Ferron ends TLS, check client certificates in that proxy instead, or let it pass the TLS connection through.
 
 HTTP/3 connections never ask for a client certificate. Requests for a host with `client_auth` get `421` over HTTP/3, and Ferron does not advertise HTTP/3 (`Alt-Svc`) in the responses of such a host.
+
+### Which `client_auth` applies to a host
+
+A host block with a `tls` directive uses the `client_auth` settings in it. For other host blocks, Ferron uses the settings of the block that supplies their TLS:
+
+- A block without a port, such as `app.example.com`, uses the settings that it has on the default HTTPS port. These come from a less specific block there, such as `*` or `*:443`, or from the global block. They also count for plain HTTP. If a less specific block has `client_auth`, the host doesn't get an automatic certificate, because that would open it to clients without a certificate.
+- A block with a port, such as `app.example.com:8443`, uses those of a less specific block on the same port, such as `*:8443` or, on a default port, `*`.
+- On a `unix` socket, which serves the blocks of all ports, a less specific block for any port counts.
+
+To serve a host without a client certificate next to such a block, give it a `tls` directive of its own without `client_auth`. `tls false` does the same for plain HTTP.
+
+Blocks of one host with different ports are separate: `app.example.com:80` can be public while `app.example.com:443` has `client_auth`. This is different when the host also has a block without a port, because its directives apply on both default ports.
 
 The `system` trust store includes every OS-trusted root CA. Use it only when you want to accept client certificates from any publicly trusted CA, which is rarely right for mTLS. For internal mTLS, use a private CA and point `client_auth_ca` at the CA bundle file.
 

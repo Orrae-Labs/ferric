@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ferron_core::pipeline::Pipeline;
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
 use ferron_http_server::fuzz::{
-    ClientIpFromHeaderStage, ConnectionSecurity, HostAccess, HttpTraceSettings, HttpsRedirectStage,
+    ClientIpFromHeaderStage, ConnectionSecurity, HttpTraceSettings, HttpsRedirectStage,
     RequestHandlerInput, ThreeStageResolver, request_handler,
 };
 use ferron_observability::CompositeEventSink;
@@ -25,6 +25,7 @@ fuzz_target!(|input: &[u8]| {
     let pipeline: Pipeline<HttpContext> = Pipeline::new()
         .add_stage(Arc::new(ClientIpFromHeaderStage))
         .add_stage(Arc::new(HttpsRedirectStage));
+    let before_tls_pipeline: Pipeline<HttpContext> = Pipeline::new();
     let file_pipeline: Pipeline<HttpFileContext> = Pipeline::new();
     let error_pipeline: Pipeline<HttpErrorContext> = Pipeline::new();
     let resolver: ThreeStageResolver = ThreeStageResolver::new();
@@ -52,7 +53,7 @@ fuzz_target!(|input: &[u8]| {
                 unix_socket_path: None,
                 hostname: Some("localhost".to_string()),
                 security: &ConnectionSecurity::Cleartext,
-                host_access: HostAccess::Allowed,
+                before_tls_pipeline: &before_tls_pipeline,
                 http3_alt_svc: false,
                 https_port: None,
                 events,

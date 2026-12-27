@@ -10,9 +10,10 @@ use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
 use ferron_http::HttpContext;
 
+use crate::client_auth::HttpsPolicies;
 #[cfg(unix)]
 use crate::server::UnixHttpModule;
-use crate::server::{BasicHttpModule, TcpPort};
+use crate::server::{BasicHttpModule, TcpPort, https_policies};
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::validator::HttpConfigurationValidator;
 
@@ -200,6 +201,41 @@ fn hosts_of_all_ports(port_configs: &[ServerConfigurationPort]) -> Vec<HostBlock
         .collect()
 }
 
+/// The client authentication policies of the hosts on the default HTTPS port:
+/// all blocks without a port and those that name the port.
+///
+/// All blocks without a port count, also those that have no HTTPS listener,
+/// so that the global `tls` directive applies to them too.
+fn default_https_policies(
+    registry: &ferron_core::registry::Registry,
+    port_configs: &[ServerConfigurationPort],
+    global_config: &ServerConfigurationBlock,
+    default_https: Option<u16>,
+) -> Arc<HttpsPolicies> {
+    let port = default_https.unwrap_or(DEFAULT_HTTPS_PORT);
+    let listeners: Vec<_> = port_configs
+        .iter()
+        .filter(|port_config| port_config.port.is_none() || port_config.port == default_https)
+        .map(|port_config| PortListener {
+            port,
+            explicit: port_config.port.is_some(),
+            hosts: port_config.hosts.clone(),
+        })
+        .collect();
+    let explicit_hosts = explicit_hosts(&listeners, port);
+    let hosts: Vec<_> = merge_listeners_by_port(listeners)
+        .into_iter()
+        .flat_map(|listener| listener.hosts)
+        .collect();
+    Arc::new(https_policies(
+        registry,
+        &hosts,
+        global_config,
+        port,
+        &explicit_hosts,
+    ))
+}
+
 fn queue_nested_blocks<'a>(
     block_name: &str,
     block: &'a ServerConfigurationBlock,
@@ -215,9 +251,9 @@ fn queue_nested_blocks<'a>(
 
 #[derive(Default)]
 pub struct BasicHttpModuleLoader {
-    cache: HashMap<u16, Arc<BasicHttpModule>>,
+    pub(crate) cache: HashMap<u16, Arc<BasicHttpModule>>,
     #[cfg(unix)]
-    unix_cache: Option<Arc<UnixHttpModule>>,
+    pub(crate) unix_cache: Option<Arc<UnixHttpModule>>,
 }
 
 impl ModuleLoader for BasicHttpModuleLoader {
@@ -321,6 +357,13 @@ impl ModuleLoader for BasicHttpModuleLoader {
         let mut new_cache = HashMap::new();
         if let Some(port_configs) = config.ports.get("http") {
             let port_configs = &with_normalized_hostnames(port_configs);
+            let default_https = resolve_default_https_port(&config);
+            let https_policies = default_https_policies(
+                &registry,
+                port_configs,
+                &config.global_config,
+                default_https,
+            );
             #[cfg(unix)]
             {
                 let has_unix = config
@@ -329,7 +372,13 @@ impl ModuleLoader for BasicHttpModuleLoader {
                     .get("unix")
                     .is_some_and(|v| !v.is_empty());
                 if has_unix {
-                    self.register_unix_module(&registry, modules, &config, port_configs)?;
+                    self.register_unix_module(
+                        &registry,
+                        modules,
+                        &config,
+                        port_configs,
+                        &https_policies,
+                    )?;
                     self.cache.clear();
                     return Ok(());
                 }
@@ -337,7 +386,6 @@ impl ModuleLoader for BasicHttpModuleLoader {
             }
 
             let default_port = resolve_default_http_port(&config);
-            let default_https = resolve_default_https_port(&config);
 
             let listeners = port_listeners(&registry, port_configs, default_port, default_https);
             let explicit_hosts_by_port: HashMap<_, _> = listeners
@@ -370,6 +418,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
                         &config.global_config,
                         tcp_port,
                         explicit_hosts,
+                        &https_policies,
                     )?;
                     new_cache.insert(port, cached.clone());
                 } else {
@@ -379,6 +428,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
                         &config.global_config,
                         tcp_port,
                         explicit_hosts,
+                        &https_policies,
                     )?);
                     modules.push(http_module.clone());
                     new_cache.insert(port, http_module);
@@ -405,11 +455,12 @@ impl BasicHttpModuleLoader {
         modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: &ferron_core::config::ServerConfiguration,
         port_configs: &[ServerConfigurationPort],
+        https_policies: &Arc<HttpsPolicies>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         UnixHttpModule::validate_listeners(&config.global_config)?;
         let all_hosts = hosts_of_all_ports(port_configs);
         if let Some(cached) = self.unix_cache.take() {
-            cached.reload(registry, &config.global_config, &all_hosts)?;
+            cached.reload(registry, &config.global_config, &all_hosts, https_policies)?;
             modules.push(cached.clone());
             self.unix_cache = Some(cached);
         } else {
@@ -417,6 +468,7 @@ impl BasicHttpModuleLoader {
                 registry,
                 &config.global_config,
                 &all_hosts,
+                https_policies,
             )?);
             modules.push(unix_module.clone());
             self.unix_cache = Some(unix_module);
@@ -860,6 +912,7 @@ mod tests {
         let resolver = crate::config::ThreeStageResolver::from_prepared_with_global(
             crate::config::prepare_host_config(hosts.to_vec()).unwrap(),
             Arc::default(),
+            crate::client_auth::HostPolicies::default(),
         );
         let mut ctx = HttpContext::default();
         ctx.original_uri = Some(path.parse().unwrap());
@@ -948,6 +1001,7 @@ mod tests {
         let resolver = crate::config::ThreeStageResolver::from_prepared_with_global(
             crate::config::prepare_host_config(hosts).unwrap(),
             Arc::default(),
+            crate::client_auth::HostPolicies::default(),
         );
         let mut ctx = HttpContext::default();
         ctx.original_uri = Some(path.parse().unwrap());
