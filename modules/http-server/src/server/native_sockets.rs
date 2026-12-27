@@ -217,6 +217,9 @@ pub(super) fn report_handshake_failure(
 
 /// Records a completed handshake and counts the connection as active. The
 /// caller counts it down when the connection ends.
+///
+/// FIXME: a panic, or dropping the connection task, skips the caller's
+/// decrement and leaves the gauge one too high.
 pub(super) fn record_handshake_success(
     observability: &CompositeEventSink,
     host: &str,
