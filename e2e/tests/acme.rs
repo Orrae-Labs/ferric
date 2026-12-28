@@ -32,19 +32,7 @@ enum CsrConfig {
 
 /// A server certificate verifier that always returns a successful verification.
 #[derive(Debug)]
-pub struct NoServerVerifier;
-
-impl Default for NoServerVerifier {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl NoServerVerifier {
-    pub fn new() -> Self {
-        Self
-    }
-}
+struct NoServerVerifier;
 
 impl ServerCertVerifier for NoServerVerifier {
     fn verify_server_cert(
@@ -585,57 +573,6 @@ async fn test_acme_common(
 
     // 9. If certificate type is specified, check it
     if !matches!(csr_config, CsrConfig::Unspecified) {
-        #[derive(Debug)]
-        struct NoVerifier;
-
-        impl rustls::client::danger::ServerCertVerifier for NoVerifier {
-            fn verify_server_cert(
-                &self,
-                _end_entity: &rustls_pki_types::CertificateDer<'_>,
-                _intermediates: &[rustls_pki_types::CertificateDer<'_>],
-                _server_name: &rustls_pki_types::ServerName<'_>,
-                _ocsp_response: &[u8],
-                _now: rustls_pki_types::UnixTime,
-            ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-                Ok(rustls::client::danger::ServerCertVerified::assertion())
-            }
-
-            fn verify_tls12_signature(
-                &self,
-                _message: &[u8],
-                _cert: &rustls_pki_types::CertificateDer<'_>,
-                _dss: &rustls::DigitallySignedStruct,
-            ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
-            {
-                Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-            }
-
-            fn verify_tls13_signature(
-                &self,
-                _message: &[u8],
-                _cert: &rustls_pki_types::CertificateDer<'_>,
-                _dss: &rustls::DigitallySignedStruct,
-            ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
-            {
-                Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-            }
-
-            fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                use rustls::SignatureScheme::*;
-                vec![
-                    ECDSA_NISTP384_SHA384,
-                    ECDSA_NISTP256_SHA256,
-                    ED25519,
-                    RSA_PSS_SHA512,
-                    RSA_PSS_SHA384,
-                    RSA_PSS_SHA256,
-                    RSA_PKCS1_SHA512,
-                    RSA_PKCS1_SHA384,
-                    RSA_PKCS1_SHA256,
-                ]
-            }
-        }
-
         let tcp_socket = tokio::net::TcpStream::connect((
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
             port,
@@ -645,7 +582,7 @@ async fn test_acme_common(
         let client = tokio_rustls::client::TlsConnector::from(std::sync::Arc::new(
             rustls::ClientConfig::builder()
                 .dangerous()
-                .with_custom_certificate_verifier(std::sync::Arc::new(NoVerifier))
+                .with_custom_certificate_verifier(std::sync::Arc::new(NoServerVerifier))
                 .with_no_client_auth(),
         ))
         .connect(
@@ -1040,27 +977,8 @@ async fn test_acme_http01_shared_cache_two_nodes() {
         .await
         .unwrap();
 
-    let client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .resolve(
-            hostname,
-            std::net::SocketAddr::new(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
-                port1,
-            ),
-        )
-        .resolve(
-            hostname,
-            std::net::SocketAddr::new(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
-                port2,
-            ),
-        )
-        .build()
-        .unwrap();
-
-    // NOTE: `resolve` keeps a single override per hostname, so poll each node
-    // with its own client to avoid both checks hitting the same port.
+    // `resolve` keeps a single override per hostname, so each node has its own
+    // client.
     let client1 = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .resolve(
@@ -1083,7 +1001,6 @@ async fn test_acme_http01_shared_cache_two_nodes() {
         )
         .build()
         .unwrap();
-    drop(client);
 
     let mut success1 = false;
     let mut success2 = false;
