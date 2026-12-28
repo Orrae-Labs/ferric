@@ -126,8 +126,8 @@ The tool handles these conversions automatically:
 - `limit`, into `rate_limit`
 - `status <code>`, into `status <code>`, with a block only when the Ferron 2 directive had `url`, `regex`, `body` or `location` options
 - `block` / `allow`, kept, and copied from `*` into the named hosts, which do not get them from `*` in Ferron 3
-- `snippet` / `use`, into `snippet` / `use` preserved
-- `include`, into `include` preserved
+- `snippet` / `use`, expanded: the content of the snippet is written where it was used
+- `include`, expanded: the content of the files is written into the one output file
 
 ### Known limitations
 
