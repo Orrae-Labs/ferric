@@ -313,6 +313,7 @@
 - **`block` and `allow` read IPv4-mapped ranges as IPv4**: a range such as `::ffff:192.0.2.0/120`, or an address such as `::ffff:192.0.2.1`, matched no client, because Ferron compares the IPv4 form of the address. A client in such a `block` got in, and one in such an `allow` did not. Both forms now mean the same.
 - **Request bodies no longer use freed memory**: under some conditions, Ferron could access memory of an HTTP/1.1 or HTTP/2 request body after it was freed. A body now owns everything that it waits on.
 - **An interrupted write goes on where it stopped**: on a stream without vectored writes, an HTTP/1 response could contain some bytes twice if a new part of the body arrived while the client was slow to read. Ferron's own TCP and TLS connections use vectored writes and were not affected.
+- **Responses in thousands of small parts arrive**: the HTTP/1 response failed if more than about 340 small parts of a chunked body were ready at once. Ferron now splits them over several writes.
 
 #### HTTP basic authentication
 

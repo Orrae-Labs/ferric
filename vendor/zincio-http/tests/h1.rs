@@ -1449,3 +1449,45 @@ async fn test_chunk_during_a_blocked_flush_does_not_repeat_bytes() {
             .await;
     }
 }
+
+/// A body in thousands of small frames needs more buffers than one system call takes.
+#[test]
+fn test_many_small_frames_over_tcp() {
+    use std::io::{Read, Write};
+
+    const FRAMES: usize = 5000;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let client = std::thread::spawn(move || {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        response
+    });
+    let (stream, _) = listener.accept().unwrap();
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let stream = zincio::net::TcpStream::from_std(stream).unwrap();
+            Http1::new(stream.into_poll().unwrap(), Http1Options::new())
+                .handle(|_req| async {
+                    let frames = (0..FRAMES).map(|_| {
+                        Ok::<_, std::io::Error>(http_body::Frame::data(Bytes::from_static(b"x")))
+                    });
+                    Ok::<_, std::io::Error>(http::Response::new(http_body_util::StreamBody::new(
+                        futures_util::stream::iter(frames),
+                    )))
+                })
+                .await
+                .unwrap();
+        });
+    let response = client.join().unwrap();
+    let body = "1\r\nx\r\n".repeat(FRAMES) + "0\r\n\r\n";
+    assert!(response.ends_with(body.as_bytes()), "{} bytes", response.len());
+}

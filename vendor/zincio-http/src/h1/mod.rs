@@ -68,7 +68,6 @@ pub struct Http1<Io> {
     date_header_value_cached: Option<(String, std::time::SystemTime)>,
     cached_headers: Option<HeaderMap>,
     read_buf: BytesMut,
-    response_head_buf: Vec<u8>,
     write_buf: WriteBuf,
     connection_idle: bool,
 }
@@ -154,7 +153,6 @@ where
             date_header_value_cached: None,
             cached_headers: None,
             read_buf,
-            response_head_buf: Vec::with_capacity(1024),
             write_buf: WriteBuf::new(),
             connection_idle: false,
         }

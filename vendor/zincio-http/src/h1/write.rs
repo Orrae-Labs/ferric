@@ -1,5 +1,3 @@
-use std::io::IoSlice;
-
 use futures_util::FutureExt;
 use http::{HeaderMap, HeaderValue, Response, Version, header};
 use http_body::Body;
@@ -79,35 +77,28 @@ where
             (parts, None, false)
         };
 
-        self.response_head_buf.clear();
         let estimated_head_len = 30 + parts.headers.len() * 30; // Similar to Hyper's heuristic
-        if self.response_head_buf.capacity() < estimated_head_len {
-            self.response_head_buf
-                .reserve(estimated_head_len - self.response_head_buf.capacity());
-        }
-        let head = &mut self.response_head_buf;
-        if version == Version::HTTP_10 {
-            head.extend_from_slice(b"HTTP/1.0 ");
-        } else {
-            head.extend_from_slice(b"HTTP/1.1 ");
-        }
-        let status = parts.status;
-        head.extend_from_slice(status.as_str().as_bytes());
-        if let Some(canonical_reason) = status.canonical_reason() {
-            head.extend_from_slice(b" ");
-            head.extend_from_slice(canonical_reason.as_bytes());
-        }
-        head.extend_from_slice(b"\r\n");
-        for (name, value) in &parts.headers {
-            head.extend_from_slice(name.as_str().as_bytes());
-            head.extend_from_slice(b": ");
-            head.extend_from_slice(value.as_bytes());
+        self.write_buf.push_written(estimated_head_len, |head| {
+            if version == Version::HTTP_10 {
+                head.extend_from_slice(b"HTTP/1.0 ");
+            } else {
+                head.extend_from_slice(b"HTTP/1.1 ");
+            }
+            let status = parts.status;
+            head.extend_from_slice(status.as_str().as_bytes());
+            if let Some(canonical_reason) = status.canonical_reason() {
+                head.extend_from_slice(b" ");
+                head.extend_from_slice(canonical_reason.as_bytes());
+            }
             head.extend_from_slice(b"\r\n");
-        }
-        head.extend_from_slice(b"\r\n");
-        unsafe {
-            self.write_buf.push(IoSlice::new(head));
-        }
+            for (name, value) in &parts.headers {
+                head.extend_from_slice(name.as_str().as_bytes());
+                head.extend_from_slice(b": ");
+                head.extend_from_slice(value.as_bytes());
+                head.extend_from_slice(b"\r\n");
+            }
+            head.extend_from_slice(b"\r\n");
+        });
 
         if !chunked {
             if let Some(content_length) = parts
@@ -119,11 +110,9 @@ where
                 if let Some(zero_copy) = parts.extensions.get::<ZerocopyResponse>() {
                     if zerocopy.enabled() {
                         // Zerocopy
-                        unsafe {
-                            self.write_buf
-                                .flush(&mut self.io, self.options.enable_vectored_write)
-                                .await?
-                        };
+                        self.write_buf
+                            .flush(&mut self.io, self.options.enable_vectored_write)
+                            .await?;
                         zerocopy
                             .send(zero_copy, &mut self.io, content_length)
                             .await?;
@@ -145,11 +134,9 @@ where
                 chunk = body.frame().fuse() => chunk,
                 _ = (async {
                     if !first_chunk {
-                        let _ = unsafe {
-                            self.write_buf
+                        let _ = self.write_buf
                                 .flush(&mut self.io, self.options.enable_vectored_write)
-                                .await
-                        };
+                                .await;
                         let _ = self.io.flush().await;
                     }
                     std::future::pending::<()>().await
@@ -167,18 +154,15 @@ where
                             let chunk_size = write_chunk_size(&mut chunk_size_buf, data.len());
                             self.write_buf.push_copy(chunk_size);
                             self.write_buf.push_bytes(data);
-                            unsafe {
-                                self.write_buf.push(IoSlice::new(b"\r\n"));
-                            }
+                            self.write_buf.push_static(b"\r\n");
                         } else {
                             self.write_buf.push_bytes(data);
                         }
                         while self.write_buf.len() >= WRITE_BUF_BATCH_THRESHOLD {
-                            let bytes_written = unsafe {
-                                self.write_buf
-                                    .write(&mut self.io, self.options.enable_vectored_write)
-                                    .await?
-                            };
+                            let bytes_written = self
+                                .write_buf
+                                .write(&mut self.io, self.options.enable_vectored_write)
+                                .await?;
                             if bytes_written == 0 {
                                 return Err(std::io::ErrorKind::WriteZero.into());
                             }
@@ -187,16 +171,14 @@ where
                     Err(chunk) => {
                         if let Ok(trailers) = chunk.into_trailers() {
                             if write_trailers {
-                                unsafe {
-                                    self.write_buf.push(IoSlice::new(b"0\r\n"));
-                                    for (name, value) in &trailers {
-                                        self.write_buf.push_copy(name.as_str().as_bytes());
-                                        self.write_buf.push(IoSlice::new(b": "));
-                                        self.write_buf.push_copy(value.as_bytes());
-                                        self.write_buf.push(IoSlice::new(b"\r\n"));
-                                    }
-                                    self.write_buf.push(IoSlice::new(b"\r\n"));
+                                self.write_buf.push_static(b"0\r\n");
+                                for (name, value) in &trailers {
+                                    self.write_buf.push_copy(name.as_str().as_bytes());
+                                    self.write_buf.push_static(b": ");
+                                    self.write_buf.push_copy(value.as_bytes());
+                                    self.write_buf.push_static(b"\r\n");
                                 }
+                                self.write_buf.push_static(b"\r\n");
                                 trailers_written = true;
                             }
                             break;
@@ -206,16 +188,12 @@ where
             }
             if chunked && !trailers_written {
                 // Terminating chunk
-                unsafe {
-                    self.write_buf.push(IoSlice::new(b"0\r\n\r\n"));
-                }
+                self.write_buf.push_static(b"0\r\n\r\n");
             }
         }
-        unsafe {
-            self.write_buf
-                .flush(&mut self.io, self.options.enable_vectored_write)
-                .await?;
-        }
+        self.write_buf
+            .flush(&mut self.io, self.options.enable_vectored_write)
+            .await?;
         self.io.flush().await?;
         let reclaimed_headers = parts.headers;
         self.cached_headers = Some(reclaimed_headers);
