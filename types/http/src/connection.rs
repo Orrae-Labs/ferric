@@ -96,6 +96,17 @@ fn is_kept(option: &[u8]) -> bool {
             .is_some_and(|start| start.eq_ignore_ascii_case(FORWARDED_PREFIX))
 }
 
+/// `TypeMap` key of a module that answers a CONNECT and takes over the connection.
+///
+/// It belongs in [`HttpContext::extensions`](crate::HttpContext::extensions). The
+/// HTTP server refuses any other success, as the client would take it for an open
+/// tunnel.
+pub struct OpensTunnel;
+
+impl typemap_rev::TypeMapKey for OpensTunnel {
+    type Value = ();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

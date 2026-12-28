@@ -247,6 +247,8 @@ async fn handle_connect(
         trace_context,
     }));
 
+    ctx.extensions
+        .insert::<ferron_http::connection::OpensTunnel>(());
     ctx.res = Some(ferron_http::HttpResponse::Custom(empty_response(
         StatusCode::OK,
     )));

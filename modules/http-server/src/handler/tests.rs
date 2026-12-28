@@ -715,5 +715,6 @@ async fn connect_over_http3_is_refused() {
     let (status, stages) = server
         .request(connect(http::Version::HTTP_2), &security, None)
         .await;
-    assert_eq!((status, stages.len()), (200, 1));
+    // The page of the pipeline is no tunnel.
+    assert_eq!((status, stages.len()), (501, 1));
 }

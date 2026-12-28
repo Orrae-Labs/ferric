@@ -23,6 +23,7 @@ use bytes::Bytes;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::pipeline::Pipeline;
 use ferron_http::access_log::{CustomAccessLogField, CustomAccessLogFields};
+use ferron_http::connection::OpensTunnel;
 use ferron_http::mtls::MtlsCertificates;
 use ferron_http::variables::canonicalize_ip;
 use ferron_http::{
@@ -224,15 +225,22 @@ struct RequestReport {
 struct InnerOutcome {
     response: Result<Response<ResponseBody>, io::Error>,
     hide_server: bool,
+    /// Whether a module took over the connection of a CONNECT.
+    opens_tunnel: bool,
     report: RequestReport,
 }
 
 impl InnerOutcome {
     /// A response produced before the request reached the pipelines.
-    fn early(response: Response<ResponseBody>, hide_server: bool, route: Option<String>) -> Self {
+    fn early(
+        response: Result<Response<ResponseBody>, io::Error>,
+        hide_server: bool,
+        route: Option<String>,
+    ) -> Self {
         Self {
-            response: Ok(response),
+            response,
             hide_server,
+            opens_tunnel: false,
             report: RequestReport {
                 route,
                 ..RequestReport::default()
@@ -303,7 +311,7 @@ impl RequestScope<'_> {
         )
         .await
         .unwrap_or_else(|| self.builtin_error(status));
-        InnerOutcome::early(response, false, None)
+        InnerOutcome::early(Ok(response), false, None)
     }
 
     /// Completes the response to an extended CONNECT. The client takes every
@@ -320,15 +328,33 @@ impl RequestScope<'_> {
         let mut response = response?;
         if response.status() == http::StatusCode::SWITCHING_PROTOCOLS {
             *response.status_mut() = http::StatusCode::OK;
-        } else if response.status().is_success() {
-            self.log_error(
-                "refused extended CONNECT to a resource that opens no tunnel".to_string(),
-                "extended_connect_error",
-                None,
-            );
-            return self.reject_before_routing(501).await.response;
+            return Ok(response);
         }
-        Ok(response)
+        self.refuse_success(Ok(response)).await
+    }
+
+    /// Replaces a success, which a client takes for an open tunnel, by 501. Other
+    /// responses to a CONNECT stay as they are.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+    )]
+    async fn refuse_success(
+        &self,
+        response: Result<Response<ResponseBody>, io::Error>,
+    ) -> Result<Response<ResponseBody>, io::Error> {
+        if !response
+            .as_ref()
+            .is_ok_and(|response| response.status().is_success())
+        {
+            return response;
+        }
+        self.log_error(
+            "refused CONNECT to a resource that opens no tunnel".to_string(),
+            "connect_error",
+            None,
+        );
+        self.reject_before_routing(501).await.response
     }
 
     /// The 421 response for a connection that did not do the client
@@ -685,14 +711,18 @@ pub async fn request_handler(
         request_trace_context: request_trace_context.as_ref(),
         request_span_key: request_span_key.as_deref(),
     };
-    let is_tunnel = is_extended_connect(&request);
+    let is_connect = request.method() == http::Method::CONNECT;
+    let is_extended = is_extended_connect(&request);
     let InnerOutcome {
         mut response,
         hide_server,
+        opens_tunnel,
         report,
     } = request_handler_inner(request, &scope, request_policy.as_ref()).await;
-    if is_tunnel {
+    if is_extended {
         response = scope.answer_extended_connect(response).await;
+    } else if is_connect && !opens_tunnel {
+        response = scope.refuse_success(response).await;
     }
 
     if let Some(metadata) = metadata {
@@ -976,7 +1006,7 @@ async fn prepare_routing_path(
                 None,
             );
             return Err(Box::new(InnerOutcome::early(
-                scope.builtin_error(400),
+                Ok(scope.builtin_error(400)),
                 false,
                 None,
             )));
@@ -1087,19 +1117,19 @@ async fn not_found_response(scope: &RequestScope<'_>, ctx: &HttpContext) -> Inne
     )
     .await
     {
-        return InnerOutcome::early(response, ctx.hide_server, None);
+        return InnerOutcome::early(Ok(response), ctx.hide_server, None);
     }
     let admin_email = scope.input.config_resolver.global().and_then(|g| {
         g.get_value("admin_email")
             .and_then(|v| v.as_string_with_interpolations(ctx))
     });
     InnerOutcome::early(
-        builtin_error_response(
+        Ok(builtin_error_response(
             404,
             None,
             admin_email,
             scope.request_trace_context.map(|tc| tc.trace_id),
-        ),
+        )),
         ctx.hide_server,
         None,
     )
@@ -1215,14 +1245,8 @@ async fn request_handler_inner(
     }
 
     if is_options_star {
-        return InnerOutcome {
-            response: options_star_response(&resolution.configuration, &ctx),
-            hide_server: ctx.hide_server,
-            report: RequestReport {
-                route,
-                ..RequestReport::default()
-            },
-        };
+        let response = options_star_response(&resolution.configuration, &ctx);
+        return InnerOutcome::early(response, ctx.hide_server, route);
     }
 
     // `admin_email` is interpolated while the request is out of the context,
@@ -1251,10 +1275,12 @@ async fn request_handler_inner(
         route,
     };
     let hide_server = ctx.hide_server;
+    let opens_tunnel = ctx.extensions.contains_key::<OpensTunnel>();
     let response = final_response(ctx, scope, admin_email, &report).await;
     InnerOutcome {
         response,
         hide_server,
+        opens_tunnel,
         report,
     }
 }
@@ -1287,6 +1313,7 @@ async fn answer_without_tls(
     InnerOutcome {
         response: Ok(response),
         hide_server: ctx.hide_server,
+        opens_tunnel: false,
         report: RequestReport {
             final_remote_address: ctx.remote_address,
             route,

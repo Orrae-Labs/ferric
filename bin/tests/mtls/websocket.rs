@@ -745,6 +745,37 @@ fn a_page_is_no_tunnel() {
     assert!(edge.log().contains("opens no tunnel"), "{}", edge.log());
 }
 
+// Requirement: a plain CONNECT gets a success only if it opens a tunnel, which
+// the forward proxy does.
+#[test]
+fn only_the_forward_proxy_accepts_a_connect() {
+    let lab = Lab::new();
+    let target = http1_backend("target");
+    let forward_proxy = format!(
+        "forward_proxy {{\nallow_domains \"127.0.0.1\"\nallow_ports {}\n\
+         deny_ips \"192.0.2.0/24\"\n}}",
+        target.port()
+    );
+    for (directive, status) in [("status 200", 501), (forward_proxy.as_str(), 200)] {
+        let port = free_port();
+        let config = format!("{GLOBAL}\n*:{port} {{\nconsole_log\n{directive}\n}}\n");
+        let _edge = Ferron::start(lab.path(), "edge", port, &config);
+        let mut stream = connect(port).unwrap();
+        write!(
+            stream,
+            "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
+        )
+        .unwrap();
+        let head = read_head(&mut stream);
+        assert!(head.starts_with(&format!("http/1.1 {status} ")), "{head}");
+        if status == 200 {
+            stream.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+            let head = read_head(&mut stream);
+            assert!(head.starts_with("http/1.1 200 "), "{head}");
+        }
+    }
+}
+
 // Requirement: tunnels count toward the streams that an HTTP/2 backend allows on
 // a connection. Requests beyond them use another connection instead of waiting
 // for a tunnel to end, and streams that have ended are free again.
