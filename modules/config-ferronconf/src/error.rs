@@ -85,6 +85,10 @@ pub(crate) enum TranslationError {
     IncludeArgumentCount {
         at: SourcePosition,
     },
+    /// A pattern can only be relative to a directory with a UTF-8 name.
+    IncludeDirectory {
+        directory: PathBuf,
+    },
     IncludePattern {
         pattern: String,
         source: glob::PatternError,
@@ -148,6 +152,11 @@ impl fmt::Display for TranslationError {
                 f,
                 "Top-level include directives require exactly one string argument ({at})"
             ),
+            Self::IncludeDirectory { directory } => write!(
+                f,
+                "Relative include paths don't work in '{}', because its name is not valid UTF-8",
+                directory.display()
+            ),
             Self::IncludePattern { pattern, source } => write!(
                 f,
                 "Failed to expand top-level include path \"{pattern}\": {source}"
@@ -194,6 +203,7 @@ impl std::error::Error for TranslationError {
             Self::IncludeEntry { source, .. } => source.source(),
             Self::IncludeCycle { .. }
             | Self::IncludeArgumentCount { .. }
+            | Self::IncludeDirectory { .. }
             | Self::NotPlainString { .. }
             | Self::DuplicateMatcher { .. }
             | Self::DuplicateSnippet { .. }
@@ -216,6 +226,7 @@ impl From<TranslationError> for ConfigurationAdapterError {
             | TranslationError::ReadFile { .. }
             | TranslationError::IncludeCycle { .. }
             | TranslationError::IncludeArgumentCount { .. }
+            | TranslationError::IncludeDirectory { .. }
             | TranslationError::IncludePattern { .. }
             | TranslationError::IncludeEntry { .. }
             | TranslationError::NotPlainString { .. }

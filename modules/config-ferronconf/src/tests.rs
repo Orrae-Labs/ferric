@@ -244,6 +244,7 @@ fn cross_file_hosts(error: &TranslationError) -> &[CrossFileHost] {
         | TranslationError::Parse { .. }
         | TranslationError::IncludeCycle { .. }
         | TranslationError::IncludeArgumentCount { .. }
+        | TranslationError::IncludeDirectory { .. }
         | TranslationError::IncludePattern { .. }
         | TranslationError::IncludeEntry { .. }
         | TranslationError::NotPlainString { .. }
@@ -629,6 +630,28 @@ fn adapt_rejects_non_string_snippet_reference() {
         error.to_string(),
         format!("Snippet references must use a plain string literal ({at})")
     );
+}
+
+// Requirement: the characters in the name of the configuration directory are not
+// part of the pattern.
+#[test]
+fn adapt_includes_from_a_directory_with_pattern_characters() {
+    for name in ["ferron[prod]", "a?b", "a*"] {
+        if cfg!(windows) && !name.contains('[') {
+            continue;
+        }
+        let dir = TestDir::new();
+        // With an unescaped name, `ferron[prod]` would be this one.
+        fs::create_dir(dir.path().join("ferronp")).unwrap();
+        dir.write("ferronp/site.ferron", "{\n    wrong\n}\n");
+        fs::create_dir(dir.path().join(name)).unwrap();
+        dir.write(&format!("{name}/site.ferron"), "{\n    included\n}\n");
+        let main = dir.write(&format!("{name}/main.conf"), "include \"*.ferron\"\n");
+
+        let global = adapt_file(&main).global_config;
+        assert!(global.has_directive("included"), "{name}");
+        assert!(!global.has_directive("wrong"), "{name}");
+    }
 }
 
 #[test]

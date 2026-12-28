@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -236,15 +236,9 @@ impl SourceLoader {
         for statement in config.statements {
             match statement {
                 Statement::Directive(directive) if directive.name == "include" => {
-                    let mut include_glob = extract_top_level_include_path(&directive, &path)?;
-                    if PathBuf::from_str(&include_glob).is_ok_and(|s| !s.has_root()) {
-                        include_glob = path
-                            .parent()
-                            .unwrap_or_else(|| Path::new("."))
-                            .join(include_glob)
-                            .to_string_lossy()
-                            .to_string();
-                    }
+                    let include_path = extract_top_level_include_path(&directive, &path)?;
+                    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+                    let include_glob = absolute_pattern(directory, include_path)?;
                     let mut include_paths = match glob::glob(&include_glob) {
                         Ok(paths) => paths,
                         Err(source) => {
@@ -286,6 +280,34 @@ impl SourceLoader {
         self.include_stack.pop();
         Ok(statements)
     }
+}
+
+/// Makes the glob pattern of an `include` absolute. The names in `directory`
+/// stand for themselves, also with characters such as `[`.
+fn absolute_pattern(directory: &Path, pattern: String) -> Result<String, TranslationError> {
+    if Path::new(&pattern).has_root() {
+        return Ok(pattern);
+    }
+    let mut absolute = PathBuf::new();
+    for component in directory.components() {
+        let name =
+            component
+                .as_os_str()
+                .to_str()
+                .ok_or_else(|| TranslationError::IncludeDirectory {
+                    directory: directory.to_path_buf(),
+                })?;
+        match component {
+            Component::Normal(_) => absolute.push(glob::Pattern::escape(name)),
+            // On Windows, a prefix has a `?` that `glob` knows.
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::CurDir
+            | Component::ParentDir => absolute.push(name),
+        }
+    }
+    absolute.push(pattern);
+    Ok(absolute.to_string_lossy().into_owned())
 }
 
 fn extract_top_level_include_path(
