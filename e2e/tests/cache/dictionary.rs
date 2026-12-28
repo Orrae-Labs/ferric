@@ -133,7 +133,7 @@ fn header_text<'a>(response: &'a reqwest::Response, name: &str) -> TestResult<&'
 
 // RFC 9842 section 5 defines `dcz` as a content coding. Ferron passes it
 // through without decoding or re-encoding it. `dcb` takes the same path and
-// is covered by the unit tests in `modules/http-compression/src/stage.rs`.
+// is covered by the unit tests in `modules/http-compression/src/stage/response_tests.rs`.
 #[tokio::test]
 async fn dcz_response_from_backend_reaches_client_unchanged() -> TestResult {
     let ctx = DictionaryTestContext::new("passthrough").await?;
