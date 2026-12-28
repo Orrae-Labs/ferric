@@ -59,6 +59,7 @@ mod client_auth_suppliers;
 #[cfg(test)]
 mod client_auth_tests;
 mod common;
+mod fair_io;
 mod ignored_client_auth;
 mod native_sockets;
 mod quic;

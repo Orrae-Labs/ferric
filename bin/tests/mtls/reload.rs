@@ -345,6 +345,60 @@ fn a_reload_ends_a_connection_after_its_first_pipelined_request() {
     assert_eq!(responses.matches("page-0").count(), 1, "{responses}");
 }
 
+/// Sends `start` and then `message` without a pause, until the connection ends.
+fn keep_sending(
+    mut client: TcpStream,
+    start: &'static [u8],
+    message: &'static [u8],
+) -> std::thread::JoinHandle<()> {
+    let mut responses = client.try_clone().unwrap();
+    // Ferron waits for a client that does not read its responses.
+    std::thread::spawn(move || std::io::copy(&mut responses, &mut std::io::sink()));
+    std::thread::spawn(move || {
+        let messages = message.repeat(4096);
+        let _ended = client.write_all(start);
+        while client.write_all(&messages).is_ok() {}
+    })
+}
+
+// Requirement: a client that sends without a pause does not take the only
+// thread from the other clients, and a reload ends its connection.
+#[test]
+fn a_client_that_never_pauses_leaves_time_for_others() {
+    // The preface and SETTINGS, and a PRIORITY frame for stream 1.
+    const HTTP2_START: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
+    const HTTP2_FRAME: &[u8] = b"\0\0\x05\x02\0\0\0\0\x01\0\0\0\0\0";
+    const HTTP1_REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let lab = Lab::new();
+    // Without `io_uring` support, Ferron uses `epoll` twice.
+    for runtime in ["cpu_affinity 0", "cpu_affinity 0\nio_uring true"] {
+        let (port, http2_port) = (free_port(), free_port());
+        let config = |page: &str| {
+            let http2 = page_config(http2_port, page);
+            tcp_config(port, page).replacen("cpu_affinity 0", runtime, 1)
+                + &http2.replacen("status", "http {\nprotocols h2c\n}\nstatus", 1)
+        };
+        let ferron = Ferron::start(lab.path(), "edge", port, &config("page-0"));
+        let is_served = |page: &str| get(port, "localhost", &[]).text.contains(page);
+
+        let busy = keep_sending(connect(port).unwrap(), b"", HTTP1_REQUEST);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(is_served("page-0"));
+        assert!(!busy.is_finished());
+        ferron.reload_with(&config("page-1"));
+        wait_until("the HTTP/1 connection ends", || busy.is_finished());
+        wait_until("the reload is done", || is_served("page-1"));
+
+        let busy = keep_sending(connect(http2_port).unwrap(), HTTP2_START, HTTP2_FRAME);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(is_served("page-1"));
+        assert!(!busy.is_finished());
+        ferron.reload_with(&config("page-2"));
+        wait_until("the HTTP/2 connection ends", || busy.is_finished());
+        wait_until("the reload is done", || is_served("page-2"));
+    }
+}
+
 #[test]
 fn a_port_that_cannot_be_bound_refuses_the_reload() {
     let lab = Lab::new();

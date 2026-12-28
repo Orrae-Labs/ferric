@@ -18,6 +18,7 @@ use super::common::{
     build_request_handler, emit_error, resolve_host_control_plane_metadata,
     resolve_host_control_plane_span_links,
 };
+use super::fair_io::{FairIo, Socket};
 use crate::client_auth::ClientAuthPolicy;
 
 // Backlog size of -1 is supported on macOS, *BSD and Windows (Winsock)
@@ -625,10 +626,11 @@ fn connection_error_attrs(
 #[inline]
 pub(super) async fn handle_http1_connection<S>(socket: S, connection: HttpConnection)
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+    S: Socket + tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
     let graceful_shutdown = CancellationToken::new();
     let (handler_state, driver) = connection.into_parts();
+    let socket = FairIo::new(socket);
     let connection_future = Http1::new(socket, build_http1_options(&driver.connection_options))
         .graceful_shutdown_token(graceful_shutdown.clone())
         .handle_with_error_fn(
@@ -655,7 +657,7 @@ where
 #[inline]
 pub(super) async fn handle_http1_connection_zerocopy<S>(socket: S, connection: HttpConnection)
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+    S: Socket + tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
     handle_http1_connection(socket, connection).await;
 }
@@ -669,7 +671,8 @@ where
 #[inline]
 pub(super) async fn handle_http1_connection_zerocopy<S>(socket: S, connection: HttpConnection)
 where
-    for<'a> S: tokio::io::AsyncRead
+    for<'a> S: Socket
+        + tokio::io::AsyncRead
         + tokio::io::AsyncWrite
         + zincio::io::AsInnerRawHandle<'a>
         + Unpin
@@ -677,9 +680,10 @@ where
 {
     let graceful_shutdown = CancellationToken::new();
     let (handler_state, driver) = connection.into_parts();
+    let socket = FairIo::new(socket);
     let connection_future = Http1::new(socket, build_http1_options(&driver.connection_options))
         .graceful_shutdown_token(graceful_shutdown.clone())
-        .zerocopy()
+        .zerocopy_by_io()
         .handle_with_error_fn(
             build_request_handler(handler_state.clone()),
             build_bad_request_handler(handler_state.clone()),
@@ -702,12 +706,13 @@ where
 #[inline]
 pub(super) async fn handle_http2_connection<S>(socket: S, connection: HttpConnection)
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+    S: Socket + tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
     let graceful_shutdown = CancellationToken::new();
     let (handler_state, driver) = connection.into_parts();
     let stream_error_observability = handler_state.connection_observability.clone();
     let stream_error_addr = driver.conn_addr.clone();
+    let socket = FairIo::new(socket);
     let connection_future = Http2::new(socket, build_http2_options(&driver.connection_options))
         .graceful_shutdown_token(graceful_shutdown.clone())
         .stream_error_callback(move |error: std::io::Error| {
