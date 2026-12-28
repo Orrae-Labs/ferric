@@ -17,8 +17,8 @@ use crate::types::health::{
     UpstreamHealthCheckConfig,
 };
 use crate::types::upstream::{
-    ConnectionSetup, MtlsCredentials, ProxyHeader, ResolvedUpstream, ServerVerification, Upstream,
-    UpstreamProtocol,
+    ConnectTarget, ConnectionSetup, MtlsCredentials, ProxyHeader, ResolvedUpstream,
+    ServerVerification, Upstream, UpstreamProtocol,
 };
 
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -717,17 +717,11 @@ type AggregatedProbeResults =
 
 fn upstream_description(upstream: &Upstream) -> String {
     match upstream {
-        Upstream::Static(cfg) => cfg.unix_socket.as_ref().map_or_else(
-            || {
-                if !cfg.logical_dns && !crate::types::upstream::is_ip_literal_or_localhost(&cfg.url)
-                {
-                    format!("StrictDns({})", cfg.url)
-                } else {
-                    format!("Static({})", cfg.url)
-                }
-            },
-            |sock| format!("StaticUnix({sock} => {})", cfg.url),
-        ),
+        Upstream::Static(cfg) => match &cfg.target {
+            ConnectTarget::UnixSocket { path, .. } => format!("StaticUnix({path} => {})", cfg.url),
+            ConnectTarget::LogicalDns | ConnectTarget::Literal => format!("Static({})", cfg.url),
+            ConnectTarget::StrictDns { .. } => format!("StrictDns({})", cfg.url),
+        },
         Upstream::Srv(cfg) => format!("SRV({})", cfg.srv_name),
     }
 }
@@ -1428,9 +1422,7 @@ mod tests {
         settings.health_check.interval = INTERVAL;
         let upstream = Upstream::Static(crate::types::upstream::StaticUpstream {
             url: target.proxy_to,
-            unix_socket: None,
-            logical_dns: false,
-            dns_servers: Vec::new(),
+            target: ConnectTarget::Literal,
             inner: target.inner,
         });
 

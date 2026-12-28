@@ -176,16 +176,56 @@ pub(crate) enum ProxyHeader {
 )]
 pub(crate) struct StaticUpstream {
     pub url: String,
-    pub unix_socket: Option<String>,
-    /// Use logical DNS mode (`ToSocketAddrs` at connect time, one backend).
-    ///
-    /// When false (default) and the URL contains a hostname, A/AAAA records
-    /// are resolved via Hickory and each IP becomes a distinct backend
-    /// (strict DNS mode).
-    pub logical_dns: bool,
-    /// Custom DNS servers for strict DNS resolution (empty = system resolver).
-    pub dns_servers: Vec<std::net::IpAddr>,
+    pub target: ConnectTarget,
     pub inner: UpstreamInner,
+}
+
+/// What Ferron connects to for the URL of an `upstream`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ConnectTarget {
+    UnixSocket {
+        path: String,
+        // FIXME: a Unix socket needs no DNS lookup, but `logical_dns` still
+        // makes its metrics report `logical_dns` instead of `static`.
+        is_logical_dns_set: bool,
+    },
+    /// The host is looked up for each connection, and is one backend.
+    LogicalDns,
+    /// The host is an IP address or localhost.
+    Literal,
+    /// Each A and AAAA record of the host is a backend of its own.
+    StrictDns {
+        /// Empty for the system resolver.
+        dns_servers: Vec<std::net::IpAddr>,
+    },
+}
+
+impl ConnectTarget {
+    /// `dns_servers` has no effect unless the host needs strict DNS.
+    pub(crate) fn new(
+        url: &str,
+        unix_socket: Option<String>,
+        is_logical_dns_set: bool,
+        dns_servers: Vec<std::net::IpAddr>,
+    ) -> Self {
+        if let Some(path) = unix_socket {
+            return Self::UnixSocket {
+                path,
+                is_logical_dns_set,
+            };
+        }
+        if is_logical_dns_set {
+            Self::LogicalDns
+        } else if is_ip_literal_or_localhost(url) {
+            Self::Literal
+        } else {
+            Self::StrictDns { dns_servers }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -236,27 +276,30 @@ impl Upstream {
     #[inline]
     pub(crate) async fn resolve(self) -> Vec<Arc<ResolvedUpstream>> {
         match self {
-            Self::Static(cfg) => {
-                let needs_dns = !cfg.logical_dns
-                    && cfg.unix_socket.is_none()
-                    && !is_ip_literal_or_localhost(&cfg.url);
-
-                if needs_dns {
-                    super::strict_dns::resolve_strict_dns(cfg).await
-                } else {
-                    let dns_status = if cfg.logical_dns {
-                        DnsResolutionStatus::LogicalDns
-                    } else {
-                        DnsResolutionStatus::NotApplicable
-                    };
-                    vec![Arc::new(ResolvedUpstream {
-                        proxy_to: cfg.url,
-                        connect_to: None,
-                        proxy_unix: cfg.unix_socket,
-                        inner: cfg.inner,
-                        dns_status,
-                    })]
-                }
+            Self::Static(StaticUpstream { url, target, inner }) => {
+                let (proxy_unix, dns_status) = match target {
+                    ConnectTarget::StrictDns { dns_servers } => {
+                        return super::strict_dns::resolve_strict_dns(url, dns_servers, inner)
+                            .await;
+                    }
+                    ConnectTarget::UnixSocket {
+                        path,
+                        is_logical_dns_set: true,
+                    } => (Some(path), DnsResolutionStatus::LogicalDns),
+                    ConnectTarget::UnixSocket {
+                        path,
+                        is_logical_dns_set: false,
+                    } => (Some(path), DnsResolutionStatus::NotApplicable),
+                    ConnectTarget::LogicalDns => (None, DnsResolutionStatus::LogicalDns),
+                    ConnectTarget::Literal => (None, DnsResolutionStatus::NotApplicable),
+                };
+                vec![Arc::new(ResolvedUpstream {
+                    proxy_to: url,
+                    connect_to: None,
+                    proxy_unix,
+                    inner,
+                    dns_status,
+                })]
             }
             Self::Srv(srv_data) => super::srv::resolve_srv(srv_data).await,
         }
@@ -278,11 +321,7 @@ pub(crate) fn uses_tls(url: &str) -> bool {
 /// Returns true if the URL host is an IP literal (IPv4 or IPv6) or localhost.
 #[inline]
 #[must_use]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn is_ip_literal_or_localhost(url: &str) -> bool {
+fn is_ip_literal_or_localhost(url: &str) -> bool {
     let host = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))
@@ -386,6 +425,36 @@ impl Eq for CaBundle {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: a Unix socket is used whatever the URL says, `logical_dns`
+    // leaves the lookup to the connection, and only another hostname gets a
+    // strict DNS lookup.
+    #[test]
+    fn the_options_and_the_host_decide_what_to_connect_to() {
+        let dns_servers = vec![std::net::IpAddr::from([192, 0, 2, 53])];
+        let target = |url, unix_socket: Option<&str>, is_logical_dns_set| {
+            let unix_socket = unix_socket.map(str::to_owned);
+            ConnectTarget::new(url, unix_socket, is_logical_dns_set, dns_servers.clone())
+        };
+
+        for url in ["http://backend", "http://192.0.2.1"] {
+            std::assert_matches!(
+                target(url, Some("/run/app.sock"), false),
+                ConnectTarget::UnixSocket { path, .. } if path == "/run/app.sock"
+            );
+            assert_eq!(target(url, None, true), ConnectTarget::LogicalDns);
+        }
+        assert_eq!(
+            target("http://192.0.2.1", None, false),
+            ConnectTarget::Literal
+        );
+        assert_eq!(
+            target("http://backend", None, false),
+            ConnectTarget::StrictDns {
+                dns_servers: dns_servers.clone()
+            }
+        );
+    }
 
     #[test]
     fn addresses_need_no_dns_lookup() {

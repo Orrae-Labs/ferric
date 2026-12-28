@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::dns_cache::{LookupOutcome, STRICT_DNS};
 use super::dns_resolver::{ADDRESSES, Answer};
-use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, StaticUpstream};
+use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, UpstreamInner};
 
 /// The path part of `url` (everything after the authority), with a leading `/`
 /// per segment, or an empty string when there is none.
@@ -26,19 +26,20 @@ fn url_path(url: &str) -> String {
     })
 }
 
-/// The backends of `cfg`: one for each address of its host.
+/// One backend for each address of the host of `url`.
 fn backends(
-    cfg: &StaticUpstream,
+    url: &str,
+    inner: &UpstreamInner,
     hostname: &str,
     port: u16,
     addresses: Vec<IpAddr>,
 ) -> Vec<Arc<ResolvedUpstream>> {
-    let scheme = if cfg.url.starts_with("https://") {
+    let scheme = if url.starts_with("https://") {
         "https"
     } else {
         "http"
     };
-    let path = url_path(&cfg.url);
+    let path = url_path(url);
     addresses
         .into_iter()
         .map(|ip| {
@@ -46,7 +47,7 @@ fn backends(
                 proxy_to: format!("{scheme}://{hostname}:{port}{path}"),
                 connect_to: Some(SocketAddr::new(ip, port)),
                 proxy_unix: None,
-                inner: cfg.inner.clone(),
+                inner: inner.clone(),
                 dns_status: DnsResolutionStatus::Resolved,
             })
         })
@@ -126,21 +127,23 @@ async fn look_up_addresses(
     answer.into_outcome()
 }
 
-/// Resolve A/AAAA records for the hostname in `StaticUpstream`.
-///
-/// Returns one `ResolvedUpstream` per resolved IP address. The hostname and
-/// port are extracted from `cfg.url`.
+/// Looks up the A and AAAA records of the host of `url`, and returns one
+/// backend for each address.
 ///
 /// Results are cached based on the minimum TTL from the DNS response.
 #[inline]
-pub(super) async fn resolve_strict_dns(cfg: StaticUpstream) -> Vec<Arc<ResolvedUpstream>> {
-    let Some((hostname, port)) = parse_host_port(&cfg.url) else {
+pub(super) async fn resolve_strict_dns(
+    url: String,
+    dns_servers: Vec<IpAddr>,
+    inner: UpstreamInner,
+) -> Vec<Arc<ResolvedUpstream>> {
+    let Some((hostname, port)) = parse_host_port(&url) else {
         return Vec::new();
     };
 
-    let key = (hostname.clone(), port, cfg.dns_servers.clone());
+    let key = (hostname.clone(), port, dns_servers.clone());
     if let Some(addresses) = STRICT_DNS.cached(&key) {
-        return backends(&cfg, &hostname, port, addresses);
+        return backends(&url, &inner, &hostname, port, addresses);
     }
 
     let Some((runtime, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
@@ -151,9 +154,9 @@ pub(super) async fn resolve_strict_dns(cfg: StaticUpstream) -> Vec<Arc<ResolvedU
         return Vec::new();
     };
 
-    let lookup = look_up_addresses(event_sink, hostname.clone(), cfg.dns_servers.clone());
+    let lookup = look_up_addresses(event_sink, hostname.clone(), dns_servers);
     let addresses = STRICT_DNS.look_up(&runtime, key, lookup).await;
-    backends(&cfg, &hostname, port, addresses)
+    backends(&url, &inner, &hostname, port, addresses)
 }
 
 /// Extract hostname and port from a URL string.
@@ -199,23 +202,15 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use crate::types::upstream::UpstreamInner;
-
-    fn upstream(url: &str, weight: u32) -> StaticUpstream {
-        StaticUpstream {
-            url: url.to_owned(),
-            unix_socket: None,
-            logical_dns: false,
-            dns_servers: Vec::new(),
-            inner: UpstreamInner {
-                weight,
-                mtls: None,
-                priority: 0,
-                connection_timeout: None,
-                idle_timeout: Duration::from_secs(60),
-                limit: None,
-                settings: Arc::default(),
-            },
+    fn options(weight: u32) -> UpstreamInner {
+        UpstreamInner {
+            weight,
+            mtls: None,
+            priority: 0,
+            connection_timeout: None,
+            idle_timeout: Duration::from_secs(60),
+            limit: None,
+            settings: Arc::default(),
         }
     }
 
@@ -231,7 +226,7 @@ mod tests {
             ("https://shared.example:8443/a", 1),
             ("http://shared.example:8443/b/c", 7),
         ] {
-            let backends = resolve_strict_dns(upstream(url, weight)).await;
+            let backends = resolve_strict_dns(url.to_owned(), Vec::new(), options(weight)).await;
             assert_eq!(backends.len(), addresses.len());
             for (backend, address) in backends.iter().zip(&addresses) {
                 assert_eq!(backend.proxy_to, url);

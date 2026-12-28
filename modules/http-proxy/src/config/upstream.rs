@@ -14,7 +14,7 @@ use super::{
 use crate::types::health::UpstreamHealthCheckConfig;
 use crate::types::srv::srv_scheme;
 use crate::types::upstream::{
-    BackendSettings, MtlsCredentials, StaticUpstream, Upstream, UpstreamInner,
+    BackendSettings, ConnectTarget, MtlsCredentials, StaticUpstream, Upstream, UpstreamInner,
 };
 use crate::types::upstream::{SrvUpstream, uses_tls};
 
@@ -139,13 +139,8 @@ impl CommonUpstreamOptions {
 /// A backend from `proxy <url>`, which gets the defaults of an `upstream` block.
 pub(super) fn upstream_from_url(url: String) -> Upstream {
     let (inner, dns_servers) = CommonUpstreamOptions::new().into_parts(None);
-    Upstream::Static(StaticUpstream {
-        url,
-        unix_socket: None,
-        logical_dns: false,
-        dns_servers,
-        inner,
-    })
+    let target = ConnectTarget::new(&url, None, false, dns_servers);
+    Upstream::Static(StaticUpstream { url, target, inner })
 }
 
 /// Parses an `upstream` entry and appends it to `cfg.upstreams`.
@@ -194,13 +189,9 @@ pub(super) fn parse_upstream_entry(
         return Err(format!("`cert` needs an upstream with an `https://` URL, not `{url}`").into());
     }
     let (inner, dns_servers) = options.into_parts(mtls);
-    cfg.upstreams.push(Upstream::Static(StaticUpstream {
-        url,
-        unix_socket,
-        logical_dns,
-        dns_servers,
-        inner,
-    }));
+    let target = ConnectTarget::new(&url, unix_socket, logical_dns, dns_servers);
+    cfg.upstreams
+        .push(Upstream::Static(StaticUpstream { url, target, inner }));
 
     Ok(())
 }
