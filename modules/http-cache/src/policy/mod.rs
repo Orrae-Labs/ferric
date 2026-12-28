@@ -797,13 +797,21 @@ fn response_date(headers: &HeaderMap) -> SystemTime {
         .unwrap_or_else(SystemTime::now)
 }
 
+/// The freshness lifetime from `Expires`. An invalid date, such as `0`, means
+/// already expired (RFC 9111 section 5.3).
 #[inline]
 fn expires_delta(headers: &HeaderMap) -> Option<Duration> {
-    let expires = headers.get(header::EXPIRES)?.to_str().ok()?;
-    let expires_at = httpdate::parse_http_date(expires).ok()?;
-    let date = response_date(headers);
+    let expires = headers.get(header::EXPIRES)?;
+    let expires_at = expires
+        .to_str()
+        .ok()
+        .and_then(|value| httpdate::parse_http_date(value).ok());
 
-    Some(expires_at.duration_since(date).unwrap_or(Duration::ZERO))
+    Some(
+        expires_at
+            .and_then(|expires_at| expires_at.duration_since(response_date(headers)).ok())
+            .unwrap_or(Duration::ZERO),
+    )
 }
 
 fn last_modified_delta(headers: &HeaderMap) -> Option<Duration> {

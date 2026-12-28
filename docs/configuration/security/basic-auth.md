@@ -22,6 +22,7 @@ The `basic_auth` directive protects a host or location with HTTP Basic Authentic
 
 - Values less than `1` are treated as `1`.
 - When Ferron reaches the limit, up to 1024 further authentication requests wait for a free slot. Ferron answers any more with `503 Service Unavailable` and `Retry-After: 5` without checking the password. This doesn't count as a failed login.
+- If a password check can't be completed because of a fault in the server, Ferron answers with `500 Internal Server Error`, logs an error and records the result `error`. This doesn't count as a failed login either.
 - A low limit queues authentication under load and increases latency.
 - `false` removes the limit. Set it only when you understand the resource impact.
 
@@ -175,7 +176,7 @@ Basic Auth credentials travel in the `Authorization` header as base64, which is 
 
 | Field                     | Type   | Description                                    |
 | ------------------------- | ------ | ---------------------------------------------- |
-| `ferron.basicauth.result` | string | Auth outcome: `skip`, `failure`, `overloaded`, or `success`. |
+| `ferron.basicauth.result` | string | Auth outcome: `skip`, `failure`, `overloaded`, `error`, or `success`. |
 
 ### Trace spans
 
@@ -183,7 +184,7 @@ The authentication stage sets these attributes on its `ferron.stage.basicauth` s
 
 | Attribute                 | Type   | Description                                                                     |
 | ------------------------- | ------ | ------------------------------------------------------------------------------- |
-| `ferron.basicauth.result` | string | Authentication result: `success`, `failure`, `overloaded`, or `skip`.                         |
+| `ferron.basicauth.result` | string | Authentication result: `success`, `failure`, `overloaded`, `error`, or `skip`.                         |
 | `user.name`               | string | The authenticated username, on success.                                         |
 | `error.type`              | string | Set to `auth_failed` on authentication failure, enabling trace UI highlighting. |
 

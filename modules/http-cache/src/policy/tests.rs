@@ -1363,3 +1363,26 @@ fn only_section_3_5_directives_permit_answering_an_authorized_request() {
         );
     }
 }
+
+// Requirement: RFC 9111 section 5.3: an invalid date, especially `0`, means
+// already expired, so an old `Last-Modified` gives no heuristic lifetime.
+#[test]
+fn an_invalid_expires_means_already_expired() {
+    for expires in [&b"0"[..], b"-1", b"", b"tomorrow", b"\xff"] {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::LAST_MODIFIED,
+            HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT"),
+        );
+        headers.insert(header::EXPIRES, HeaderValue::from_bytes(expires).unwrap());
+        let terms = store_terms(evaluate_response_policy(
+            StatusCode::OK,
+            &headers,
+            false,
+            false,
+            None,
+            false,
+        ));
+        assert_eq!(terms.freshness.ttl, Duration::ZERO, "{expires:?}");
+    }
+}
