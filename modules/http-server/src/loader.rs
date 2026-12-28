@@ -435,32 +435,34 @@ impl ModuleLoader for BasicHttpModuleLoader {
             Vec<(String, &'a ferron_core::config::ServerConfigurationBlock)>,
         >,
     ) {
-        let default_port = resolve_default_http_port(config);
+        // Hosts without a port can be on either default port. All of them count,
+        // as only the registry tells which ones get a certificate.
+        let default_port =
+            resolve_default_http_port(config).or_else(|| resolve_default_https_port(config));
         let mut blocks = Vec::new();
         let mut pending_blocks = VecDeque::new();
         if let Some(ports) = config.ports.get("http") {
             for port in ports {
-                let effective_port = port.port.or(default_port);
-                let Some(effective_port) = effective_port else {
-                    // FIXME: with `default_http_port false` and the default HTTPS port
-                    // enabled, these hosts can get an HTTPS listener but are not validated.
-                    continue;
+                let listener = match port.port.or(default_port) {
+                    Some(port) => format!("port {port}"),
+                    #[cfg(unix)]
+                    None if uses_unix_sockets(config) => "unix".to_owned(),
+                    // Nothing serves these hosts.
+                    None => continue,
                 };
 
                 for (filters, host) in &port.hosts {
                     let block_name = match (&filters.host, &filters.ip) {
                         (Some(hostname), Some(ip)) => {
-                            format!("port {effective_port} host {hostname} ip {ip}")
+                            format!("{listener} host {hostname} ip {ip}")
                         }
                         (Some(hostname), None) => {
-                            format!("port {effective_port} host {hostname}")
+                            format!("{listener} host {hostname}")
                         }
                         (None, Some(ip)) => {
-                            format!("port {effective_port} ip {ip}")
+                            format!("{listener} ip {ip}")
                         }
-                        (None, None) => {
-                            format!("port {effective_port}")
-                        }
+                        (None, None) => listener.clone(),
                     };
                     queue_nested_blocks(&block_name, host, &mut pending_blocks);
                     blocks.push((block_name, host));
@@ -1616,6 +1618,53 @@ example.test:80 {
                 "port 8080 host a.test location if",
             ]
         );
+    }
+
+    // Requirement: every host that a listener serves is validated.
+    #[test]
+    fn hosts_without_a_port_register_when_something_serves_them() {
+        let off = || ServerConfigurationValue::Boolean(false, None);
+        let socket = || ServerConfigurationValue::String("/run/a.sock".to_owned(), None);
+        for (settings, expected) in [
+            (
+                vec![("default_http_port", off())],
+                Some("port 443 host a.test"),
+            ),
+            (
+                vec![("default_https_port", off())],
+                Some("port 80 host a.test"),
+            ),
+            (
+                vec![
+                    ("default_http_port", off()),
+                    ("default_https_port", off()),
+                    ("unix", socket()),
+                ],
+                cfg!(unix).then_some("unix host a.test"),
+            ),
+        ] {
+            let directives = settings.into_iter().map(|(name, value)| {
+                let entry = ServerConfigurationDirectiveEntry {
+                    args: vec![value],
+                    ..Default::default()
+                };
+                (name.to_owned(), vec![entry])
+            });
+            let port = ServerConfigurationPort {
+                port: None,
+                hosts: vec![make_host_block(Some("a.test"), FxHashMap::default())],
+            };
+            let ports = BTreeMap::from([("http".to_owned(), vec![port])]);
+            let config = make_config_with_directives(directives.collect(), ports);
+            let mut registry = HashMap::new();
+            BasicHttpModuleLoader::default()
+                .register_per_protocol_configuration_blocks(&config, &mut registry);
+            let names: Vec<_> = registry["http"]
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect();
+            assert_eq!(names, Vec::from_iter(expected));
+        }
     }
 
     #[test]

@@ -814,6 +814,71 @@ fn a_unix_socket_of_another_program_is_left_alone() {
     });
 }
 
+/// Whether `ferron validate` accepts `config`, and what it prints.
+fn validate(lab: &Lab, config: &str) -> (bool, String) {
+    let path = lab.path().join("validated.conf");
+    std::fs::write(&path, config).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ferron"))
+        .args(["validate", "--config"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&text).into_owned();
+    (output.status.success(), text)
+}
+
+// Requirement: `ferron validate`, startup and reload check a host that only the
+// default HTTPS port serves, as any other host.
+#[test]
+fn hosts_without_an_http_port_are_validated() {
+    let lab = Lab::new();
+    let port = free_port();
+    let config = |tls: &str, directives: &str| {
+        let ports = format!("{{\ndefault_http_port false\ndefault_https_port {port}");
+        format!(
+            "{}\nlocalhost {{\ntls {{\nprovider manual\ncert \"{}\"\nkey \"{}\"\n{tls}\n}}\n\
+             status 200\n{directives}\n}}\n",
+            GLOBAL.replacen('{', &ports, 1),
+            lab.server.cert.display(),
+            lab.server.key.display(),
+        )
+    };
+    let good = config("", "");
+    let (is_valid, output) = validate(&lab, &good);
+    assert!(is_valid, "{output}");
+    let ferron = Ferron::start(lab.path(), "https-only", port, &good);
+    for (refusals, (tls, directives, message)) in (1..).zip([
+        ("", "index /index.php", "`index`"),
+        (
+            "",
+            "client_ip_from_header x-forwarded-for {\ntrusted_proxy 10.0.0.300\n}",
+            "10.0.0.300",
+        ),
+        ("client_auth", "", "`client_auth_ca`"),
+        (
+            "",
+            "basic_auth {\nusers {\nalice plaintext\n}\n}",
+            "must be a hashed value",
+        ),
+        ("", "location /a {\nindex /index.php\n}", "`index`"),
+    ]) {
+        let config = config(tls, directives);
+        let (is_valid, output) = validate(&lab, &config);
+        assert!(!is_valid && output.contains(message), "{output}");
+        let log = Ferron::refused(lab.path(), "refused", &config);
+        assert!(log.contains(message), "{log}");
+        refuse_reload(&ferron, &config, refusals);
+        let roots = lab.ca.roots();
+        assert_eq!(
+            get_tls(port, &roots, None, "localhost", &[])
+                .unwrap()
+                .status,
+            200
+        );
+    }
+}
+
 /// A `ferron daemon` process, stopped on drop.
 struct Daemon {
     pid: String,
