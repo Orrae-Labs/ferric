@@ -30,6 +30,8 @@ use zincio_http::{
 };
 
 const LARGE_TOTAL: usize = 256 * 1024 * 1024;
+/// With tiny windows, a small part of that lasts as long as the small requests.
+const LARGE_TOTAL_TINY: usize = 32 * 1024 * 1024;
 const LARGE_CHUNK: usize = 64 * 1024;
 
 async fn loopback_pair(tiny: bool) -> (Endpoint, Endpoint, quinn::Connection, quinn::Connection) {
@@ -125,12 +127,12 @@ where
     (thread, result_rx)
 }
 
-fn large_body() -> BoxBody<Bytes, Infallible> {
+fn large_body(total: usize) -> BoxBody<Bytes, Infallible> {
     // A *streaming* large body, chunked like a file being read off disk. This
     // exercises the real `poll_send_data` path (repeated yields) rather than a
     // single buffered `Full`, which is what a `.mp4` served from disk does.
     let chunk = LARGE_CHUNK;
-    let chunks = (0..(LARGE_TOTAL / chunk))
+    let chunks = (0..(total / chunk))
         .map(move |_| Ok::<_, Infallible>(Frame::data(Bytes::from(vec![0u8; chunk]))));
     StreamBody::new(futures_util::stream::iter(chunks)).boxed()
 }
@@ -156,10 +158,14 @@ async fn run_scenario_inner(tiny: bool, cancel_large: bool) {
     tokio::time::timeout(Duration::from_secs(60), async {
         let (_server_ep, _client_ep, client_conn, server_conn) = loopback_pair(tiny).await;
         let cancel = CancellationToken::new();
-        let handler = |req: Request<Incoming>| async move {
+        let total = if tiny { LARGE_TOTAL_TINY } else { LARGE_TOTAL };
+        let handler = move |req: Request<Incoming>| async move {
             let is_large = req.uri().path() == "/large";
-            let body: BoxBody<Bytes, Infallible> =
-                if is_large { large_body() } else { small_body() };
+            let body: BoxBody<Bytes, Infallible> = if is_large {
+                large_body(total)
+            } else {
+                small_body()
+            };
             Ok::<_, Infallible>(
                 Response::builder()
                     .status(StatusCode::OK)
