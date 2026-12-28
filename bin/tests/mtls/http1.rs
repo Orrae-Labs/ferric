@@ -212,3 +212,52 @@ fn a_response_to_head_has_no_body() {
         assert!(rest.ends_with("\r\n\r\nthe file"), "{path}: {text}");
     }
 }
+
+// Requirement: RFC 9112 section 9.6. A client gets the whole response although something from it is
+// still unread when Ferron ends the connection.
+#[test]
+fn a_last_response_arrives_whole() {
+    const SIZE: usize = 16 << 20;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file.bin"), vec![b'x'; SIZE]).unwrap();
+    let port = free_port();
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\nroot \"{}\"\nlocation \"/no\" {{\nstatus 403\n}}\n}}\n",
+        dir.path().display()
+    );
+    let _server = Ferron::start(dir.path(), "http1", port, &config);
+
+    // An empty line after the request, as some clients send it
+    let mut stream = connect(port).unwrap();
+    stream
+        .write_all(b"GET /file.bin HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    stream.write_all(b"\r\n").unwrap();
+    let mut response = Vec::new();
+    let mut part = vec![0; 1 << 16];
+    loop {
+        let read = stream.read(&mut part).unwrap();
+        if read == 0 {
+            break;
+        }
+        response.extend_from_slice(&part[..read]);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(response.len() > SIZE, "{} bytes", response.len());
+
+    // A client that reads nothing before it has sent the whole body
+    let mut stream = connect(port).unwrap();
+    stream
+        .write_all(
+            format!("POST /no HTTP/1.1\r\nHost: a\r\nContent-Length: {SIZE}\r\n\r\n").as_bytes(),
+        )
+        .unwrap();
+    for part in vec![b'x'; SIZE].chunks(1 << 20) {
+        stream.write_all(part).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
+}

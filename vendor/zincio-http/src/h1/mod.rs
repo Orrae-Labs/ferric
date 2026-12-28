@@ -42,8 +42,6 @@ const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 const WRITE_BUF_BATCH_THRESHOLD: usize = 16384;
 /// How much of a request body that nobody wants is dropped to keep the connection.
 const MAX_DISCARDED_BODY: usize = 1 << 16;
-/// How much input is dropped so that the client gets the last response.
-const MAX_DISCARDED_AT_CLOSE: usize = 1 << 20;
 
 /// How a connection ends.
 enum ConnectionEnd {
@@ -295,22 +293,36 @@ where
     /// Ends the connection in stages, so that the client gets everything that was sent
     /// (RFC 9112 section 9.6).
     async fn close(&mut self, is_client_sending: bool) {
-        let is_client_sending = is_client_sending || !self.read_buf.is_empty();
+        let must_wait =
+            is_client_sending || !self.read_buf.is_empty() || self.has_unread_input().await;
         let closed = async {
             self.io.shutdown().await?;
-            let mut left = MAX_DISCARDED_AT_CLOSE;
-            while is_client_sending && self.options.close_timeout.is_some() && left > 0 {
-                self.read_buf.clear();
-                let discarded = fill_buf(&mut self.io, &mut self.read_buf).await?;
-                if discarded == 0 {
-                    break;
+            if must_wait && self.options.close_timeout.is_some() {
+                loop {
+                    self.read_buf.clear();
+                    if fill_buf(&mut self.io, &mut self.read_buf).await? == 0 {
+                        break;
+                    }
                 }
-                left = left.saturating_sub(discarded);
             }
             Ok(())
         };
         // The response is out, so there is nothing left to do for a client that is gone.
         let _gone = within(self.options.close_timeout, closed).await;
+    }
+
+    /// Whether something has arrived that nobody has read. If the stream is closed then, the
+    /// system may drop what the client has not received yet.
+    async fn has_unread_input(&mut self) -> bool {
+        let mut filled = pin!(fill_buf(&mut self.io, &mut self.read_buf));
+        // A stream can be ready and still give way to other connections once.
+        for _ in 0..2 {
+            let polled = poll_fn(|cx| Poll::Ready(filled.as_mut().poll(cx))).await;
+            if let Poll::Ready(filled) = polled {
+                return filled.is_ok_and(|filled| filled > 0);
+            }
+        }
+        false
     }
 
     #[inline]

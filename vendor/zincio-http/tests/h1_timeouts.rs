@@ -184,7 +184,8 @@ fn a_client_that_is_still_sending_gets_the_answer() {
     let (stream, _) = listener.accept().unwrap();
     run(async move {
         let stream = zincio::net::TcpStream::from_std(stream).unwrap();
-        Http1::new(stream.into_poll().unwrap(), Http1Options::new())
+        let options = Http1Options::new().close_timeout(Some(Duration::from_secs(2)));
+        Http1::new(stream.into_poll().unwrap(), options)
             .handle(|_request| async {
                 let mut response = Response::new(Full::new(Bytes::from_static(b"too large")));
                 *response.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
