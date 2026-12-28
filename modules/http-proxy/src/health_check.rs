@@ -1088,6 +1088,8 @@ mod tests {
             ..Default::default()
         };
 
+        let is_healthy = || is_upstream_healthy(&state_map, &backend("http://localhost:8080"));
+
         let fail_result = vec![(
             backend("http://localhost:8080"),
             ProbeResult {
@@ -1114,6 +1116,8 @@ mod tests {
             false,
         );
 
+        assert!(!is_healthy(), "two failures in a row");
+
         let success_result = vec![(
             backend("http://localhost:8080"),
             ProbeResult {
@@ -1132,6 +1136,7 @@ mod tests {
             &event_sink,
             false,
         );
+        assert!(!is_healthy(), "one pass of the two required");
         process_probe_result(
             &backend("http://localhost:8080"),
             &config,
@@ -1141,8 +1146,8 @@ mod tests {
             false,
         );
 
+        assert!(is_healthy(), "two passes in a row");
         let state = state_map.get(&backend("http://localhost:8080")).unwrap();
-        assert!(state.is_healthy);
         assert_eq!(state.consecutive_pass_count, 0);
         assert_eq!(state.consecutive_fail_count, 0);
     }
