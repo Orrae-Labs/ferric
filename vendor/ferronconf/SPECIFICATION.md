@@ -122,6 +122,7 @@ http api.example.com {
 - IPv6 addresses must be enclosed in square brackets. Nothing else can be in them.
 - Commas between host patterns are not tokens. The token after one is marked, because a comma ends a host pattern: `a, b` are two hosts, and `a b` is the host `b` with the protocol `a`. In `a b c`, `c` is another host.
 - Without a comma, the end of a line ends the statement. A directive without a block, such as `include /etc/ferron/a.conf`, can stand on the line before a host block.
+- A directive with only a name before a host block is an error, also with comments between them, because it could be a host whose comma is missing. A semicolon after the name makes it a directive. A comma after the name of a directive is an error too.
 - A comment may stand after or before a comma of the list. It becomes a comment before the host block.
 
 ### 4.3 Global blocks

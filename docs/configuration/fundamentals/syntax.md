@@ -142,14 +142,7 @@ example.com {
 
 ## Comments
 
-Comments start with `#` and run to the end of the line. Multiline comments are not supported, so start every line with `#`. A comment can also follow a statement, a `{` or a `}` on the same line. In a list of hosts, a comment can follow the comma of a host:
-
-```ferron
-example.com, # main site
-www.example.com {
-    root /var/www/html
-}
-```
+Comments start with `#` and run to the end of the line. Multiline comments are not supported, so start every line with `#`. A comment can also follow a statement, a `{` or a `}` on the same line.
 
 ## Host blocks
 
@@ -164,6 +157,17 @@ Host blocks appear only at the top level. These selectors are supported:
 - `tcp *:5432`: host of another protocol, for a server with a module that serves `tcp`
 - `*:8080`: explicit port for the entire server
 - `*`: wildcard for the entire server at the default ports
+
+A block can be for several hosts, with commas between them. If the list goes on in the next line, the line before it ends with the comma, or with a comment after the comma:
+
+```ferron
+example.com, # main site
+www.example.com {
+    root /var/www/html
+}
+```
+
+Ferron refuses a name that stands alone on a line before a host block, because it looks like a host without its comma. If it is a directive without a value, write a semicolon after it.
 
 The protocol defaults to `http`, which also covers HTTPS. Ferron refuses a host block with a protocol that no module serves. A `*` can only be a whole label of a name, so `www*.example.org` is refused as well. An HTTP host block without a port uses port `80`.
 

@@ -595,6 +595,7 @@
 - **Variables without quotes**: `{{ a b }}` was read as the variable `a.b`, and `{{ }}` as one without a name. Both are errors now.
 - **Host named `true` or `false`**: `http true { }` is the host `true` with the protocol `http`, not two hosts.
 - **Text on the line after an operator**: In a `match` block, text without quotes on the line after its operator is an error. It was read as a variable there, but as text on the line of the operator.
+- **A host without its comma is an error**: when the comma after `localhost` was missing in a list of hosts that goes on in the next line, Ferron read `localhost` as a directive and `example.com { ... }` as a block for `example.com` alone. `localhost` then ran without the settings of the block, such as its access rules, and only `ferron validate` mentioned an unknown directive. A name that stands alone before a host block is now a syntax error that says to add the comma, and so is a comma directly after the name of a directive. **Check your configuration**: a top-level directive without a value needs a semicolon when a host block follows.
 
 #### Abuse protection
 

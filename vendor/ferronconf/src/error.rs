@@ -42,6 +42,14 @@ pub enum ParseErrorKind {
     TextAfterDirectiveName {
         name: String,
     },
+    /// Only the hosts of a block are a list with commas.
+    CommaAfterDirectiveName {
+        name: String,
+    },
+    /// The name is a directive without a value, or a host without a comma after it.
+    NameBeforeHostBlock {
+        name: String,
+    },
     ValuesNotSeparated,
     HostsNotSeparated,
     BracketAfterNumber,
@@ -111,6 +119,14 @@ impl fmt::Display for ParseErrorKind {
             Self::TextAfterDirectiveName { name } => {
                 write!(f, "Unexpected text after the name `{name}`")
             }
+            Self::CommaAfterDirectiveName { name } => write!(
+                f,
+                "Unexpected comma after the name `{name}`. Hosts in a list need a block after the last one, and a comma at the end of each line before it"
+            ),
+            Self::NameBeforeHostBlock { name } => write!(
+                f,
+                "`{name}` stands alone before a host block. If it is a host of this block, add a comma after it: `{name},`. If it is a directive, add a semicolon: `{name};`"
+            ),
             Self::ValuesNotSeparated => f.write_str("Values must be separated by whitespace"),
             Self::HostsNotSeparated => f.write_str("Hosts must be separated by commas"),
             Self::BracketAfterNumber => {

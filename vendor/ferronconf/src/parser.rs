@@ -104,11 +104,14 @@ impl Parser {
         }
     }
 
-    fn skip_semicolons(&mut self) {
+    /// Returns whether there was a semicolon.
+    fn skip_semicolons(&mut self) -> bool {
+        let count = self.tokens.len();
         while self
             .take_if(|token| token.kind == TokenKind::Semicolon)
             .is_some()
         {}
+        self.tokens.len() < count
     }
 
     fn take_comment(&mut self) -> Option<Statement> {
@@ -119,8 +122,11 @@ impl Parser {
     /// Reads the statements up to the token `end`, which stays.
     fn parse_statements(&mut self, end: TokenKind) -> Result<StatementList, ParseError> {
         let mut list = StatementList::default();
+        let mut possible_host = None;
         loop {
-            self.skip_semicolons();
+            if self.skip_semicolons() {
+                possible_host = None;
+            }
             if self.check(end) {
                 return Ok(list);
             }
@@ -136,7 +142,13 @@ impl Parser {
 
             let is_top_level = end == TokenKind::Eof;
             let mut statement = self.parse_statement(is_top_level, &mut list.statements)?;
-            self.skip_semicolons();
+            if matches!(statement, Statement::HostBlock(_))
+                && let Some(error) = possible_host
+            {
+                return Err(error);
+            }
+            let is_ended = self.skip_semicolons();
+            possible_host = missing_comma(&statement).filter(|_| !is_ended);
             if let Some(comment) = self.take_if(|token| token.kind == TokenKind::TrailingComment) {
                 set_trailing_comment(&mut statement, comment.lexeme.clone());
                 list.trailing_comments
@@ -310,6 +322,11 @@ impl Parser {
         let next = self.peek();
         if is_adjacent(next, TokenKind::StringBare) {
             return Err(ParseErrorKind::TextAfterDirectiveName { name: name.lexeme }.at(next.span));
+        }
+        if next.had_comma && can_start_value(next.kind) {
+            return Err(
+                ParseErrorKind::CommaAfterDirectiveName { name: name.lexeme }.at(name.span),
+            );
         }
 
         let mut args = Vec::new();
@@ -627,6 +644,21 @@ fn set_trailing_comment(statement: &mut Statement, comment: String) {
         // Only the list that has the statement keeps it.
         Statement::GlobalBlock(_) | Statement::Comment(..) => {}
     }
+}
+
+/// The error for a directive before a host block, if it could be a host of this block: it has
+/// no value and no block, as in `localhost` on the line before `example.com {`.
+fn missing_comma(statement: &Statement) -> Option<ParseError> {
+    let Statement::Directive(directive) = statement else {
+        return None;
+    };
+    let has_only_name = directive.args.is_empty() && directive.block.is_none();
+    has_only_name.then(|| {
+        ParseErrorKind::NameBeforeHostBlock {
+            name: directive.name.clone(),
+        }
+        .at(directive.span)
+    })
 }
 
 const fn is_comment(token: &Token) -> bool {

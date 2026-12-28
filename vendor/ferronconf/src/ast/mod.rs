@@ -46,15 +46,33 @@ pub enum Statement {
 }
 
 impl Statement {
-    /// Whether a semicolon has to be written between this statement and `next`. Without it, a
-    /// directive would take the block after it.
+    /// Whether a semicolon has to be written between this statement and those `following` it.
+    /// Without it, a directive would take a global block after it, and its name could be a host
+    /// of a host block after it.
     #[must_use]
-    pub const fn needs_semicolon_before(&self, next: &Self) -> bool {
-        matches!(
-            (self, next),
-            (Self::Directive(directive), Self::GlobalBlock(_))
-                if directive.block.is_none() && directive.trailing_comment.is_none()
-        )
+    pub fn needs_semicolon_before<'a>(
+        &self,
+        following: impl IntoIterator<Item = &'a Self>,
+    ) -> bool {
+        let Self::Directive(directive) = self else {
+            return false;
+        };
+        let mut following = following.into_iter().peekable();
+        let is_before_global_block = matches!(following.peek(), Some(Self::GlobalBlock(_)));
+        let mut next = following.skip_while(|statement| matches!(statement, Self::Comment(..)));
+        directive.block.is_none()
+            && (is_before_global_block && directive.trailing_comment.is_none()
+                || directive.args.is_empty() && matches!(next.next(), Some(Self::HostBlock(_))))
+    }
+
+    fn trailing_comment(&self) -> Option<&str> {
+        match self {
+            Self::Directive(directive) => directive.trailing_comment.as_deref(),
+            Self::HostBlock(block) => block.trailing_comment.as_deref(),
+            Self::MatchBlock(block) => block.trailing_comment.as_deref(),
+            Self::SnippetBlock(block) => block.trailing_comment.as_deref(),
+            Self::GlobalBlock(_) | Self::Comment(..) => None,
+        }
     }
 }
 

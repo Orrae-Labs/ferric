@@ -34,14 +34,6 @@ fn format_config(config: &Config, config_fmt: &FormatConfig) -> String {
     format_config_with_analysis(config, config_fmt, None)
 }
 
-/// Puts a semicolon at the end of the last line if the statement needs one before `next`.
-fn separate_from_next(statement: &Statement, next: &Statement, output: &mut String) {
-    if statement.needs_semicolon_before(next) && output.ends_with('\n') {
-        output.pop();
-        output.push_str(";\n");
-    }
-}
-
 struct Formatter<'a> {
     config: &'a FormatConfig,
     source: Option<&'a SourceAnalysis<'a>>,
@@ -70,10 +62,8 @@ impl<'a> Formatter<'a> {
                     output.push('\n');
                 }
             }
-            self.format_statement(stmt, output, &config.trailing_comments, i);
-            if let Some(next) = config.statements.get(i + 1) {
-                separate_from_next(stmt, next, output);
-            }
+            let has_semicolon = stmt.needs_semicolon_before(config.statements.iter().skip(i + 1));
+            self.format_statement(stmt, output, &config.trailing_comments, i, has_semicolon);
         }
         if !self.config.trailing_newline && output.ends_with('\n') {
             output.pop();
@@ -86,9 +76,12 @@ impl<'a> Formatter<'a> {
         output: &mut String,
         trailing_comments: &std::collections::HashMap<usize, String>,
         idx: usize,
+        has_semicolon: bool,
     ) {
         match stmt {
-            Statement::Directive(d) => self.format_directive(d, output, trailing_comments, idx),
+            Statement::Directive(d) => {
+                self.format_directive(d, output, trailing_comments, idx, has_semicolon);
+            }
             Statement::HostBlock(h) => self.format_host_block(h, output, trailing_comments, idx),
             Statement::MatchBlock(m) => self.format_match_block(m, output, trailing_comments, idx),
             Statement::GlobalBlock(b) => {
@@ -111,6 +104,7 @@ impl<'a> Formatter<'a> {
         output: &mut String,
         trailing_comments: &std::collections::HashMap<usize, String>,
         idx: usize,
+        has_semicolon: bool,
     ) {
         let gaps_with_continuations = self.find_directive_continuation_gaps(d);
 
@@ -134,6 +128,9 @@ impl<'a> Formatter<'a> {
             self.depth -= 1;
             output.push_str(&self.indent());
             output.push('}');
+        }
+        if has_semicolon {
+            output.push(';');
         }
         Self::format_trailing_comment(trailing_comments, idx, output);
         output.push('\n');
@@ -261,10 +258,9 @@ impl<'a> Formatter<'a> {
                     output.push('\n');
                 }
             }
-            self.format_statement(stmt, output, &block.trailing_comments, i);
-            if let Some((_, next)) = statements.get(position + 1) {
-                separate_from_next(stmt, next, output);
-            }
+            let following = statements.iter().skip(position + 1).map(|(_, next)| *next);
+            let has_semicolon = stmt.needs_semicolon_before(following);
+            self.format_statement(stmt, output, &block.trailing_comments, i, has_semicolon);
         }
     }
 
@@ -790,6 +786,13 @@ mod tests {
     #[test]
     fn a_block_after_a_directive_stays_its_own_statement() {
         let input = "a 1;\n{\n    b 2;\n    {\n        c 3\n    }\n}\n";
+        let config = Config::from_str(input).unwrap();
+        assert_eq!(format_config(&config, &default_config()), input);
+    }
+
+    #[test]
+    fn a_name_before_a_host_block_keeps_its_semicolon() {
+        let input = "a; # Comment\n# Host\nexample.com {\n}\nb;\n*.example {\n}\n";
         let config = Config::from_str(input).unwrap();
         assert_eq!(format_config(&config, &default_config()), input);
     }

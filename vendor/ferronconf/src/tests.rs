@@ -1,4 +1,5 @@
 use crate::MAX_BLOCK_DEPTH;
+use crate::ParseErrorKind;
 use crate::ast::*;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
@@ -2083,7 +2084,7 @@ fn comments_between_the_hosts_of_a_list() {
 // Requirement: a comment without a comma ends a directive before a host block.
 #[test]
 fn a_comment_after_a_directive_is_not_in_a_list_of_hosts() {
-    let config = Config::from_str("log # on\na.test {\n}\n").unwrap();
+    let config = Config::from_str("log true # on\na.test {\n}\n").unwrap();
     assert_eq!(config.find_directives("log").len(), 1);
     let host_blocks = config.find_host_blocks();
     assert_eq!(host_blocks[0].get_host_patterns(), ["a.test"]);
@@ -2439,7 +2440,7 @@ fn a_directive_is_not_a_host_of_the_block_on_the_next_line() {
         "include /etc/ferron/a.conf",
         "include conf.d/a.conf",
         "include a.conf b.conf # comment",
-        "enabled",
+        "enabled;",
         "enabled true",
         "number 5",
     ] {
@@ -2460,6 +2461,47 @@ fn a_directive_is_not_a_host_of_the_block_on_the_next_line() {
         hosts.find_host_blocks()[0].get_host_patterns(),
         ["a.example", "b.example", "c.example"]
     );
+}
+
+// Requirement: a host whose comma is missing never loses the settings of its block without an
+// error.
+#[test]
+fn a_name_alone_before_a_host_block_is_refused() {
+    for text in [
+        "localhost\nexample.com { }",
+        "localhost\n\n# Main site\nexample.com { }",
+        "localhost # local\n*:8080 { }",
+        "a 1\nlocalhost\n[::1] { }",
+        "localhost\nhttp example.com { }",
+    ] {
+        let error = Config::from_str(text).unwrap_err();
+        let kind = ParseErrorKind::NameBeforeHostBlock {
+            name: "localhost".to_string(),
+        };
+        assert_eq!(error.kind, kind, "{text}");
+        assert!(error.to_string().contains("`localhost,`"), "{error}");
+    }
+    for text in ["localhost, a.example\nexample.com { }", "root, /srv"] {
+        let error = Config::from_str(text).unwrap_err();
+        assert!(
+            matches!(error.kind, ParseErrorKind::CommaAfterDirectiveName { .. }),
+            "{error}"
+        );
+    }
+    for (text, hosts) in [
+        ("localhost,\nexample.com { }", 2),
+        ("enabled;\nexample.com { }", 1),
+        ("enabled # comment\n; example.com { }", 1),
+        ("enabled; # comment\n# comment\nexample.com { }", 1),
+        ("enabled\nmatch a { }\nexample.com { }", 1),
+        ("enabled\n\"a\" { b }\nexample.com { }", 1),
+    ] {
+        let config = Config::from_str(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(config.find_host_blocks()[0].hosts.len(), hosts, "{text}");
+        let written = config.to_string();
+        let read_back = Config::from_str(&written).unwrap_or_else(|e| panic!("{written}: {e}"));
+        assert_eq!(values_of(&read_back), values_of(&config), "{written}");
+    }
 }
 
 // Requirement: a variable without quotes is the one that is written there, or an error.
