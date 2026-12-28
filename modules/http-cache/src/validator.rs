@@ -286,6 +286,38 @@ fn validate_header_list_directives(
         validate_header_name_list(entries, "ignore")?;
     }
 
+    for entry in block.directives.get("vary_cookies").into_iter().flatten() {
+        validate_cookie_names(entry, "vary_cookies")?;
+    }
+
+    Ok(())
+}
+
+/// A name that no cookie can have would leave the cookie out of the cache key, so
+/// that clients with different values share a response.
+fn validate_cookie_names(
+    entry: &ServerConfigurationDirectiveEntry,
+    directive: &str,
+) -> Result<(), ConfigurationValidationError> {
+    let invalid = |reason: &str| {
+        Err(
+            ConfigurationValidationError::from(format!("Invalid `{directive}` - {reason}"))
+                .with_span(entry_span(entry)),
+        )
+    };
+    if entry.args.is_empty() {
+        return invalid("expected at least one cookie name");
+    }
+    for arg in &entry.args {
+        let Some(name) = arg.as_str() else {
+            return invalid("expected string values");
+        };
+        if name.is_empty()
+            || name.contains(|c: char| c.is_whitespace() || c.is_control() || "=;,".contains(c))
+        {
+            return invalid(&format!("`{}` is not a cookie name", name.escape_debug()));
+        }
+    }
     Ok(())
 }
 
@@ -670,4 +702,81 @@ fn validate_global_zone_block(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ferron_core::config::validator::ConfigurationValidatorContext;
+    use rustc_hash::FxHashMap;
+
+    use super::*;
+
+    fn string(value: &str) -> ServerConfigurationValue {
+        ServerConfigurationValue::String(value.to_string(), None)
+    }
+
+    fn block(
+        name: &str,
+        args: Vec<ServerConfigurationValue>,
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: Arc::new(FxHashMap::from_iter([(
+                name.to_string(),
+                vec![ServerConfigurationDirectiveEntry {
+                    args,
+                    children,
+                    span: None,
+                }],
+            )])),
+            matchers: FxHashMap::default(),
+            span: None,
+        }
+    }
+
+    /// Validates a `cache` block with `children`. Returns the number of warnings.
+    fn validate(children: ServerConfigurationBlock) -> Result<usize, String> {
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        HttpCacheConfigurationValidator
+            .validate_block(&block("cache", vec![], Some(children)), &mut ctx)
+            .map_err(|error| error.to_string())?;
+        Ok(ctx.diagnostics.len())
+    }
+
+    // Requirement: every cookie name in `vary_cookies` becomes part of the
+    // cache key, so one that cannot is refused.
+    #[test]
+    fn unusable_vary_cookies_are_refused() {
+        for args in [
+            vec![],
+            vec![string("")],
+            vec![string("  ")],
+            vec![
+                string("lang"),
+                ServerConfigurationValue::Boolean(true, None),
+            ],
+            vec![string("lang=en")],
+            vec![string("lang;theme")],
+            vec![string("lang\n")],
+        ] {
+            let error = validate(block("vary_cookies", args.clone(), None)).unwrap_err();
+            assert!(error.contains("`vary_cookies`"), "{args:?}: {error}");
+        }
+        assert_eq!(
+            validate(block(
+                "vary_cookies",
+                vec![string("lang"), string("prefs[theme]")],
+                None
+            )),
+            Ok(0)
+        );
+    }
 }
