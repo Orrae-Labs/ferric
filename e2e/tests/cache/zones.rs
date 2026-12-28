@@ -346,7 +346,6 @@ async fn test_cache_zone_named_shared() {
 
     let client = reqwest::Client::new();
 
-    // host-a: miss then hit
     let resp = client
         .get(format!("http://localhost:{}/page.txt", port))
         .header("Host", "host-a.example.com")
@@ -385,7 +384,7 @@ async fn test_cache_zone_named_shared() {
         "host-a second request should hit, got: {cache_status}"
     );
 
-    // host-b: miss then hit (same named zone, different cache key)
+    // host-b shares the named zone but has its own cache key.
     let resp = client
         .get(format!("http://localhost:{}/page.txt", port))
         .header("Host", "host-b.example.com")
@@ -476,7 +475,6 @@ async fn test_cache_zone_per_host_default() {
 
     let client = reqwest::Client::new();
 
-    // host-a: miss then hit
     let resp = client
         .get(format!("http://localhost:{}/item.txt", port))
         .header("Host", "host-a.example.com")
@@ -504,7 +502,7 @@ async fn test_cache_zone_per_host_default() {
         "host-a expected hit, got: {cache_status}"
     );
 
-    // host-b: miss then hit (separate per-host zone)
+    // host-b has its own per-host zone.
     let resp = client
         .get(format!("http://localhost:{}/item.txt", port))
         .header("Host", "host-b.example.com")

@@ -1256,7 +1256,6 @@ async fn test_cache_vary_cookies_multiple() {
     container.stop().await.unwrap();
 }
 
-// Helper to create a backend container for cache revalidation tests.
 async fn create_backend_container(
     network: &str,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
@@ -1412,7 +1411,6 @@ async fn test_cache_etag_revalidation_304() {
         .unwrap()
         .to_string();
     assert_eq!(cache_status, "hit");
-    // The Cache-Status header should indicate revalidation
     let cache_status_header = resp
         .headers()
         .get("Cache-Status")
