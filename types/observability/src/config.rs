@@ -16,13 +16,7 @@ pub fn transform_observability_alias(
     directive_name: &str,
     directive: &ServerConfigurationDirectiveEntry,
 ) -> Result<Option<ServerConfigurationBlock>, Box<dyn std::error::Error>> {
-    // Check if the directive is disabled
-    if directive
-        .args
-        .first()
-        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
-        .is_some_and(|b| !b)
-    {
+    if !directive.get_flag() {
         return Ok(None);
     }
 
@@ -154,17 +148,10 @@ impl<'a> ObservabilityConfigExtractor<'a> {
 
         if let Some(observability_directives) = self.config.directives.get("observability") {
             for directive in observability_directives {
-                // Check if enabled
-                if directive
-                    .args
-                    .first()
-                    .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
-                    .is_some_and(|b| !b)
-                {
+                if !directive.get_flag() {
                     continue;
                 }
 
-                // Use children if present, otherwise create empty block
                 if let Some(children) = &directive.children {
                     blocks.push(children.clone());
                 } else {

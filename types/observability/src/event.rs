@@ -120,6 +120,18 @@ pub enum TraceAttributeValue {
     F64(f64),
 }
 
+impl TraceAttributeValue {
+    /// The text of a string value, and `None` for a value of another type.
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(text) => Some(text),
+            Self::StaticStr(text) => Some(text),
+            Self::Bool(_) | Self::I64(_) | Self::F64(_) => None,
+        }
+    }
+}
+
 /// W3C trace context attached to an event.
 ///
 /// Carries trace and span IDs as raw byte arrays (not hex-encoded) for

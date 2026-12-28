@@ -198,40 +198,26 @@ fn attribute_based_sample(
     default_action: AttributeBasedDefaultAction,
     builder_attributes: &[(&str, &TraceAttributeValue)],
 ) -> bool {
-    if rules.is_empty() {
-        return matches!(default_action, AttributeBasedDefaultAction::Sample);
-    }
-
     let matched = rules.iter().any(|rule| {
         builder_attributes.iter().any(|(key, value)| {
             if *key != rule.attribute.as_str() {
                 return false;
             }
             match &rule.matcher {
-                AttributeMatcher::Exact(expected) => match value {
-                    TraceAttributeValue::String(s) => s == expected,
-                    TraceAttributeValue::StaticStr(s) => *s == expected.as_str(),
-                    TraceAttributeValue::Bool(_)
-                    | TraceAttributeValue::I64(_)
-                    | TraceAttributeValue::F64(_) => false,
-                },
-                AttributeMatcher::Prefix(prefix) => match value {
-                    TraceAttributeValue::String(s) => s.starts_with(prefix.as_str()),
-                    TraceAttributeValue::StaticStr(s) => s.starts_with(prefix.as_str()),
-                    TraceAttributeValue::Bool(_)
-                    | TraceAttributeValue::I64(_)
-                    | TraceAttributeValue::F64(_) => false,
-                },
+                AttributeMatcher::Exact(expected) => value.as_str() == Some(expected),
+                AttributeMatcher::Prefix(prefix) => value
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(prefix.as_str())),
                 AttributeMatcher::Exists => true,
             }
         })
     });
 
-    if matched {
-        true
-    } else {
-        matches!(default_action, AttributeBasedDefaultAction::Sample)
-    }
+    matched
+        || match default_action {
+            AttributeBasedDefaultAction::Sample => true,
+            AttributeBasedDefaultAction::Drop => false,
+        }
 }
 
 /// Parse the `trace_sampling` directive from an HTTP config block.
