@@ -168,37 +168,21 @@ async fn test_http_auth_too_many_attempts() {
         .unwrap();
     let client = reqwest::Client::new();
 
-    let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
-        .basic_auth("test", Some("wrong_password"))
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
-
-    // 2 more attempts should fail before lockout
-    client
-        .get(format!("http://localhost:{}/test.txt", port))
-        .basic_auth("test", Some("wrong_password"))
-        .send()
-        .await
-        .unwrap();
-    client
-        .get(format!("http://localhost:{}/test.txt", port))
-        .basic_auth("test", Some("wrong_password"))
-        .send()
-        .await
-        .unwrap();
-
-    // 4th attempt should fail before lockout
-    let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
-        .basic_auth("test", Some("wrong_password"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    // Requirement: after `max_attempts` failures, the next attempt is answered with 429.
+    for expected_status in [
+        reqwest::StatusCode::UNAUTHORIZED,
+        reqwest::StatusCode::UNAUTHORIZED,
+        reqwest::StatusCode::UNAUTHORIZED,
+        reqwest::StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        let response = client
+            .get(format!("http://localhost:{}/test.txt", port))
+            .basic_auth("test", Some("wrong_password"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected_status);
+    }
 
     container.stop().await.unwrap();
 }

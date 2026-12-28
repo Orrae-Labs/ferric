@@ -113,18 +113,20 @@ fn edge_host(host: &str, file: Option<&str>) -> String {
     )
 }
 
-/// Starts Ferron as `name` with the configuration file and certificates in
-/// `dir`.
-async fn start_ferron(dir: &Path, config: &str, name: String) -> ContainerAsync<GenericImage> {
+async fn start_ferron(
+    dir: &Path,
+    config_file_name: &str,
+    container_name: String,
+) -> ContainerAsync<GenericImage> {
     crate::common::build_ferron_image()
         .await
         .unwrap()
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::seconds(2))
         .with_network(NETWORK)
-        .with_container_name(name)
+        .with_container_name(container_name)
         .with_mount(Mount::bind_mount(
-            dir.join(config).to_string_lossy(),
+            dir.join(config_file_name).to_string_lossy(),
             "/etc/ferron.conf",
         ))
         .with_mount(Mount::bind_mount(dir.to_string_lossy(), "/etc/mtls"))
