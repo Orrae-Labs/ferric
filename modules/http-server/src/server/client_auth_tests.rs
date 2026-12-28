@@ -1525,7 +1525,7 @@ impl Generated {
         ];
         let first_requested = choose(requested.len());
         Self {
-            global: tls[[0, 0, 0, 0, 2, 4, 6, 8][choose(8)]],
+            global: tls[[0, 0, 0, 0, 2, 4, 6, 6, 8][choose(9)]],
             socket: cfg!(unix) && choose(6) == 0,
             http,
             https,
@@ -1641,6 +1641,151 @@ impl Generated {
         }
         needs
     }
+}
+
+/// The answers to plain HTTP requests for `host` on `port`, one for each local
+/// address, with the address.
+fn plain_answers(listeners: &Listeners, port: u16, host: &str) -> Vec<(Option<IpAddr>, Answer)> {
+    let client = Client {
+        certificate: false,
+        forwarded_https: false,
+    };
+    let Some(listener) = listeners.iter().find(|(other, _)| *other == Some(port)) else {
+        return Vec::new();
+    };
+    connections(listener, &[], client)
+        .into_iter()
+        .filter(|(_, security)| matches!(security, ConnectionSecurity::Cleartext))
+        .map(|(address, security)| {
+            let ip = address.local_ip();
+            let answer = answers(&listener.1, address, security, client, &[host]).remove(0);
+            (ip, answer)
+        })
+        .collect()
+}
+
+/// Whether a handshake for `host` on `port` finds a certificate.
+fn has_tls_on(listeners: &Listeners, port: u16, ip: Option<IpAddr>, host: &str) -> bool {
+    listeners
+        .iter()
+        .filter(|(other, _)| *other == Some(port))
+        .filter_map(|(_, config)| config.tls_resolver.as_ref())
+        .any(|resolver| resolver.lookup(ip, Some(host)).is_some())
+}
+
+// Requirement: `tls false` turns the redirect to HTTPS off only for hosts that
+// no other block serves over TLS. Otherwise, content that is served with a
+// client certificate would be open on the HTTP port.
+#[test]
+fn a_host_that_another_block_serves_over_tls_keeps_its_redirect() {
+    let mtls = tls(REQUIRED);
+    let open = tls("");
+    let app = "app.example.test";
+    let off = "{\n tls false\n}\n";
+    let own = format!("{app} {{\n root content\n}}\n");
+    let own_off = format!("{app} {{\n tls false\n root content\n}}\n");
+    let mut checked = 0;
+    for config in [
+        format!("{off}*:443 {{\n {mtls}\n}}\n{own}"),
+        format!("*:443 {{\n {mtls}\n}}\n{own_off}"),
+        format!("*.example.test {{\n {mtls}\n}}\n{own_off}"),
+        format!("{off}*:443 {{\n {open}\n}}\n{own}"),
+        format!("*.example.test {{\n {open}\n}}\n{own_off}"),
+        format!("{off}* {{\n {mtls}\n}}\n{own}"),
+        format!("{off}*.example.test:443 {{\n {mtls}\n}}\n*.example.test {{\n root content\n}}\n"),
+        format!("{BOUND_IP} {{\n {open}\n}}\n{own_off}"),
+        format!("{{\n {open}\n}}\n* {{\n root other\n}}\n{own_off}"),
+    ] {
+        if let Some(error) = validation_error(&config) {
+            assert!(error.contains("client_auth"), "{error}\n{config}");
+            continue;
+        }
+        for automatic in [false, true] {
+            let listeners = listeners(&registry(automatic), &config);
+            for (ip, answer) in plain_answers(&listeners, 80, app) {
+                let expected = if has_tls_on(&listeners, 443, ip, app) {
+                    checked += 1;
+                    308
+                } else {
+                    200
+                };
+                assert_eq!(answer.status, expected, "{ip:?} {answer:?}\n{config}");
+            }
+        }
+    }
+    assert!(checked >= 20, "{checked}");
+
+    // Nothing else serves these over TLS.
+    for config in [
+        own_off.clone(),
+        format!("{off}{own}"),
+        format!("other.test {{\n {mtls}\n}}\n{own_off}"),
+    ] {
+        assert_eq!(validation_error(&config), None, "{config}");
+        let listeners = listeners(&registry(true), &config);
+        let answers = plain_answers(&listeners, 80, app);
+        assert_eq!(answers.len(), 2);
+        for (_, answer) in answers {
+            assert_eq!(answer.status, 200, "{answer:?}\n{config}");
+        }
+    }
+}
+
+// Requirement: on the default HTTP port, a host that has TLS on the HTTPS port
+// is redirected, whatever turns TLS off. It gets neither content nor a 421.
+#[test]
+fn hosts_with_tls_are_redirected_in_every_configuration() {
+    let mut redirected = 0;
+    let mut turned_off = 0;
+    for seed in 0..1200 {
+        let mut generated = Generated::new(seed);
+        if seed % 2 == 0 {
+            generated.global = GeneratedTls::Off;
+        }
+        let (Some(http), Some(https)) = (generated.http, generated.https) else {
+            continue;
+        };
+        // A block that names the HTTP port is for plain HTTP.
+        if generated.socket
+            || generated
+                .blocks
+                .iter()
+                .any(|block| block.port == Some(http))
+        {
+            continue;
+        }
+        let config = generated.config().replace(" https_redirect false\n", "");
+        if validation_error(&config).is_some() {
+            continue;
+        }
+        let is_off = generated.global == GeneratedTls::Off
+            || generated
+                .blocks
+                .iter()
+                .any(|block| block.tls == GeneratedTls::Off);
+        for automatic in [false, true] {
+            let Ok(listeners) = load(&registry(automatic), &config) else {
+                continue;
+            };
+            for host in &generated.requested {
+                for (ip, answer) in plain_answers(&listeners, http, host) {
+                    assert_ne!(answer.status, 421, "seed {seed}: {host}\n{config}");
+                    if answer.status != 404 && has_tls_on(&listeners, https, ip, host) {
+                        assert_eq!(
+                            answer.status, 308,
+                            "seed {seed}: {host} on {ip:?} {answer:?}\n{config}"
+                        );
+                        redirected += 1;
+                        turned_off += usize::from(is_off);
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        redirected >= 300 && turned_off >= 150,
+        "{redirected} {turned_off}"
+    );
 }
 
 // Requirement: no accepted configuration serves the content of a host that any

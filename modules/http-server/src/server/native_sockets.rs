@@ -407,7 +407,7 @@ impl HttpConnection {
             hinted_hostname,
             security,
             before_tls_pipeline: Arc::clone(&server_config.before_tls_pipeline),
-            https_ports: Arc::clone(&server_config.https_ports),
+            https_redirects: Arc::clone(&server_config.https_redirects),
             listener_port: server_config.port,
             http3_alt_svc,
             timeout_duration: connection_options.timeout,

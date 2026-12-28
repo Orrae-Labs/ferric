@@ -7,7 +7,6 @@ use ferron_core::config::validator::{
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
-    ServerConfigurationValue,
 };
 use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
 use ferron_core::loader::ModuleLoader;
@@ -19,7 +18,8 @@ use crate::client_auth::HttpsPolicies;
 use crate::server::UnixHttpModule;
 use crate::server::{
     BasicHttpModule, BlockMerging, CheckedListener, Listener, PendingReload, SupplierCheck,
-    TcpPort, check_merged_client_auth, check_tls_is_used, https_policies,
+    TcpPort, add_hosts_with_tls, check_merged_client_auth, check_tls_is_used, https_policies,
+    turns_tls_off,
 };
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::validator::HttpConfigurationValidator;
@@ -162,18 +162,6 @@ fn port_listeners(
     listeners
 }
 
-/// Whether the `tls` directives of a block turn TLS off. `None` without any.
-fn turns_tls_off(block: &ServerConfigurationBlock) -> Option<bool> {
-    let entries = block.directives.get("tls")?;
-    Some(entries.iter().all(|entry| {
-        entry
-            .args
-            .first()
-            .and_then(ServerConfigurationValue::as_boolean)
-            == Some(false)
-    }))
-}
-
 /// As [`turns_tls_off`], for all blocks of a host. The last one with a `tls`
 /// directive counts.
 fn host_turns_tls_off(
@@ -187,12 +175,9 @@ fn host_turns_tls_off(
         .find_map(|(_, block)| turns_tls_off(block))
 }
 
-/// Applies `tls false` to the hosts without a port. They are served over plain
-/// HTTP only, so no request is redirected to HTTPS, and the default HTTPS port
-/// is not opened for them. Without this, a port that no host has TLS on would
-/// serve them in clear text.
-///
-/// A host with a block for the HTTPS port as well keeps both.
+/// Keeps hosts with `tls false` off the default HTTPS port when no host has TLS
+/// there, because the port would serve them in clear text. Hosts with a block
+/// that names the port stay.
 fn apply_disabled_tls(
     listeners: &mut Vec<MergedListener>,
     named_https_hosts: &[ServerConfigurationHostFilters],
@@ -204,31 +189,18 @@ fn apply_disabled_tls(
         let TcpPort::Default { port, .. } = listener.port else {
             return true;
         };
-        let plain_hosts: Vec<_> = listener
-            .hosts
-            .iter()
-            .map(|(filters, _)| filters)
-            .filter(|filters| {
-                !named_https_hosts.contains(filters)
-                    && !listener.explicit_hosts.contains(filters)
-                    && host_turns_tls_off(&listener.hosts, filters).unwrap_or(is_off_globally)
-            })
-            .cloned()
-            .collect();
         if default_https != Some(port) {
-            // Hosts with a named port are not redirected.
-            listener.explicit_hosts.extend(plain_hosts);
             return true;
         }
-        let has_tls = listener.hosts.iter().any(|(filters, _)| {
-            // Only hosts without a named port get TLS without a directive.
-            !host_turns_tls_off(&listener.hosts, filters)
+        // Only hosts without a named port get TLS without a directive.
+        let is_plain = |filters: &ServerConfigurationHostFilters| {
+            host_turns_tls_off(&listener.hosts, filters)
                 .unwrap_or_else(|| is_off_globally || listener.explicit_hosts.contains(filters))
-        });
-        if !has_tls {
+        };
+        if listener.hosts.iter().all(|(filters, _)| is_plain(filters)) {
             listener
                 .hosts
-                .retain(|(filters, _)| !plain_hosts.contains(filters));
+                .retain(|(filters, _)| named_https_hosts.contains(filters));
         }
         !listener.hosts.is_empty()
     });
@@ -360,13 +332,22 @@ fn default_https_policies(
         .into_iter()
         .flat_map(|listener| listener.hosts)
         .collect();
-    Arc::new(https_policies(
-        registry,
-        &hosts,
-        global_config,
-        port,
-        &explicit_hosts,
-    ))
+    let mut policies = https_policies(registry, &hosts, global_config, port, &explicit_hosts);
+    if default_https.is_some() {
+        let listeners =
+            merged_listeners(registry, port_configs, global_config, None, default_https);
+        for listener in listeners.iter().filter(|other| other.port.number() == port) {
+            add_hosts_with_tls(
+                &mut policies,
+                registry,
+                &listener.hosts,
+                global_config,
+                listener.port,
+                &listener.explicit_hosts,
+            );
+        }
+    }
+    Arc::new(policies)
 }
 
 /// Whether the global `unix` directive replaces the TCP listeners.
@@ -1365,29 +1346,28 @@ example.test:80 {
         assert_eq!(ports, [(80, false), (8080, true)]);
     }
 
-    // Requirement: `tls false` never makes the HTTPS port serve clear text, and
-    // plain HTTP requests to such a host are not redirected to HTTPS.
+    // Requirement: `tls false` never makes the HTTPS port serve clear text.
     #[test]
-    fn tls_false_opens_no_https_port_and_redirects_nothing() {
+    fn tls_false_opens_no_https_port() {
         let cert = "tls \"/c.pem\" \"/k.pem\"";
         for (config, expected) in [
-            ("a.test {\n tls false\n}", "80: a.test(no https)"),
+            ("a.test {\n tls false\n}", "80: a.test"),
             (
                 "{\n tls false\n}\na.test {\n tls false\n}\nb.test {\n}",
-                "80: a.test(no https) b.test(no https)",
+                "80: a.test b.test",
             ),
             (
                 &format!("a.test {{\n tls false\n}}\nb.test {{\n {cert}\n}}"),
-                "80: a.test(no https) b.test | 443: a.test b.test",
+                "80: a.test b.test | 443: a.test b.test",
             ),
             // A block that names the port asks for it.
             (
                 "a.test {\n tls false\n}\nb.test:443 {\n}",
-                "80: a.test(no https) | 443: b.test(no https)",
+                "80: a.test | 443: b.test(named)",
             ),
             (
                 &format!("a.test {{\n tls false\n}}\na.test:443 {{\n {cert}\n}}"),
-                "80: a.test | 443: a.test(no https) a.test(no https)",
+                "80: a.test | 443: a.test(named) a.test(named)",
             ),
         ] {
             let config = crate::config::testing::parse(config);
@@ -1405,7 +1385,7 @@ example.test:80 {
                     .iter()
                     .map(|(filters, _)| {
                         let named = listener.explicit_hosts.contains(filters);
-                        let suffix = if named { "(no https)" } else { "" };
+                        let suffix = if named { "(named)" } else { "" };
                         format!("{}{suffix}", filters.host.as_deref().unwrap_or("*"))
                     })
                     .collect();

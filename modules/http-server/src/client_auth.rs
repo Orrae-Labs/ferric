@@ -185,9 +185,16 @@ pub(crate) struct HttpsPolicies {
     hosts: RadixTree<Arc<ClientAuthPolicy>>,
     /// Whether some host asks for a client certificate.
     has_client_auth: bool,
+    /// The hosts that the HTTPS listener has TLS for. `hosts` also has blocks
+    /// that are not on this listener.
+    served: RadixTree<()>,
 }
 
 impl HttpsPolicies {
+    pub(crate) fn insert_served(&mut self, filters: &ServerConfigurationHostFilters) {
+        self.served.insert(filters.ip, filters.host.as_deref(), ());
+    }
+
     pub(crate) fn insert(
         &mut self,
         filters: &ServerConfigurationHostFilters,
@@ -196,6 +203,11 @@ impl HttpsPolicies {
         self.has_client_auth |= policy.is_enabled();
         self.hosts
             .insert(filters.ip, filters.host.as_deref(), policy);
+    }
+
+    /// Whether some block gives `hostname` its TLS on the default HTTPS port.
+    pub(crate) fn has_tls(&self, ip: Option<IpAddr>, hostname: Option<&str>) -> bool {
+        self.served.lookup(ip, hostname).is_some()
     }
 }
 

@@ -132,12 +132,12 @@ struct HttpServerConfig {
     /// connections gracefully.
     pub reload_token: CancellationToken,
     /// The HTTPS port of each host, for HTTP-to-HTTPS redirects and URL
-    /// generation. `None` if HTTPS is disabled.
+    /// generation.
     ///
     /// Hosts that name the port of this listener and hosts that name none can
     /// share it, and only the latter have an HTTPS listener of their own.
     /// The port that plain HTTP requests are redirected to, for each host.
-    pub https_ports: Arc<self::tls_resolve::RadixTree<Option<u16>>>,
+    pub https_redirects: Arc<HttpsRedirects>,
     /// The port that the listener accepts connections on, or `None` for Unix
     /// sockets. The PROXY protocol does not change it.
     pub port: Option<u16>,
@@ -937,6 +937,31 @@ pub(crate) fn https_policies(
     policies
 }
 
+/// Notes in `policies` which hosts the HTTPS `listener` has TLS for.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn add_hosts_with_tls(
+    policies: &mut HttpsPolicies,
+    registry: Option<&ferron_core::registry::Registry>,
+    host_blocks: &[HostBlock],
+    global_config: &ServerConfigurationBlock,
+    port: TcpPort,
+    explicit_hosts: &[ServerConfigurationHostFilters],
+) {
+    for applied in applied_tls(
+        registry,
+        &merge_host_blocks(host_blocks),
+        global_config,
+        Listener::Tcp(port),
+        explicit_hosts,
+        &mut PolicyReader::default(),
+    ) {
+        policies.insert_served(applied.filters);
+    }
+}
+
 /// The client authentication policy of every host of a listener.
 fn host_policies(
     hosts: &[HostBlock],
@@ -976,6 +1001,74 @@ fn host_policies(
         policies.insert(filters, source);
     }
     policies
+}
+
+/// The HTTPS port that plain HTTP requests are redirected to, if there is one.
+#[derive(Clone, Copy)]
+enum RedirectPort {
+    Always(Option<u16>),
+    /// The host has `tls false`. The port only counts for names and addresses
+    /// that another block serves over TLS there. Without the redirect, content
+    /// that is protected there could be read over plain HTTP.
+    IfServedOverTls(Option<u16>),
+}
+
+impl RedirectPort {
+    /// The port for a host block without the directives of other hosts.
+    fn new(
+        listener: Listener,
+        host_block: &ServerConfigurationBlock,
+        global_config: &ServerConfigurationBlock,
+    ) -> Self {
+        let is_off = turns_tls_off(host_block).or_else(|| turns_tls_off(global_config));
+        if is_off == Some(true) {
+            Self::IfServedOverTls(listener.https_port())
+        } else {
+            Self::Always(listener.https_port())
+        }
+    }
+}
+
+/// Where each host of a listener redirects plain HTTP requests to.
+#[expect(
+    unreachable_pub,
+    reason = "a field of the configuration that the `fuzz` facade makes public has this type"
+)]
+pub struct HttpsRedirects {
+    ports: RadixTree<RedirectPort>,
+    https_policies: Arc<HttpsPolicies>,
+}
+
+impl HttpsRedirects {
+    /// Hosts without a block get the port of the listener.
+    fn new(listener: Listener, https_policies: &Arc<HttpsPolicies>) -> Self {
+        let mut ports = RadixTree::new();
+        ports.insert(None, None, RedirectPort::Always(listener.https_port()));
+        Self {
+            ports,
+            https_policies: Arc::clone(https_policies),
+        }
+    }
+
+    /// The HTTPS port for a request to `hostname` on a connection to `ip`.
+    fn port_for(&self, ip: Option<IpAddr>, hostname: Option<&str>) -> Option<u16> {
+        match self.ports.lookup(ip, hostname)? {
+            RedirectPort::Always(port) => port,
+            RedirectPort::IfServedOverTls(port) => {
+                port.filter(|_| self.https_policies.has_tls(ip, hostname))
+            }
+        }
+    }
+}
+
+/// Whether the `tls` directives of a block turn TLS off. `None` without any.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn turns_tls_off(block: &ServerConfigurationBlock) -> Option<bool> {
+    let entries = block.directives.get("tls")?;
+    Some(entries.iter().all(is_tls_disabled))
 }
 
 /// Whether a `tls` directive turns TLS off (`tls false`).
@@ -1285,8 +1378,7 @@ impl BasicHttpModule {
         let mut http_connection_options_resolver = RadixTree::new();
         let mut observability_resolver = RadixTree::new();
         let mut trace_settings_resolver: RadixTree<Arc<HttpTraceSettings>> = RadixTree::new();
-        let mut https_ports = RadixTree::new();
-        https_ports.insert(None, None, listener.https_port());
+        let mut https_redirects = HttpsRedirects::new(listener, https_policies);
 
         // Global trace settings act as the fallback for every host. Each host
         // below re-resolves the settings with its own block layered on top, so
@@ -1310,7 +1402,11 @@ impl BasicHttpModule {
 
         for (filters, host_block) in hosts {
             let listener = listener.for_host(filters, explicit_hosts);
-            insert_by_host(&mut https_ports, filters, listener.https_port());
+            insert_by_host(
+                &mut https_redirects.ports,
+                filters,
+                RedirectPort::new(listener, host_block, global_config),
+            );
 
             let http_connection_options = host_connection_options(global_config, host_block)?;
             if filters.host.is_none() && filters.ip.is_none() {
@@ -1392,7 +1488,7 @@ impl BasicHttpModule {
                     .any(|applied| applied.client_auth.is_enabled()),
             ),
             reload_token: CancellationToken::new(),
-            https_ports: Arc::new(https_ports),
+            https_redirects: Arc::new(https_redirects),
             port: listener.port(),
         })
     }
@@ -2146,9 +2242,9 @@ explicit.example:80 {
             ("unknown.example", Some(443)),
         ] {
             let found = config
-                .https_ports
-                .lookup(Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), Some(hostname));
-            assert_eq!(found, Some(https_port), "{hostname}");
+                .https_redirects
+                .port_for(Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), Some(hostname));
+            assert_eq!(found, https_port, "{hostname}");
         }
         assert!(config.tls_resolver.is_none());
     }
@@ -2221,9 +2317,9 @@ explicit.example:80 {
             let https_port = module
                 .config
                 .load()
-                .https_ports
-                .lookup(None, Some("example.test"));
-            assert_eq!(https_port, Some(None), "after a reload: {reload}");
+                .https_redirects
+                .port_for(None, Some("example.test"));
+            assert_eq!(https_port, None, "after a reload: {reload}");
         }
     }
 

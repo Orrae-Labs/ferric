@@ -57,7 +57,7 @@ pub(super) struct RequestHandlerState {
     pub security: ConnectionSecurity,
     pub before_tls_pipeline: Arc<Pipeline<HttpContext>>,
     pub http3_alt_svc: bool,
-    pub https_ports: Arc<RadixTree<Option<u16>>>,
+    pub https_redirects: Arc<super::HttpsRedirects>,
     pub listener_port: Option<u16>,
     pub timeout_duration: Option<std::time::Duration>,
     /// Host-level control plane metadata (used as fallback for pre-resolution events).
@@ -451,13 +451,10 @@ pub(super) async fn handle_request(
     } else {
         request_observability.with_trace_sampler(Some(sampler))
     };
-    let https_port = state
-        .https_ports
-        .lookup(
-            state.local_address.map(|addr| addr.ip()),
-            hostname.as_deref(),
-        )
-        .flatten();
+    let https_port = state.https_redirects.port_for(
+        state.local_address.map(|addr| addr.ip()),
+        hostname.as_deref(),
+    );
     request_handler(
         request,
         RequestHandlerInput {
