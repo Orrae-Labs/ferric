@@ -53,6 +53,31 @@ impl fmt::Display for PatternError {
 
 impl std::error::Error for PatternError {}
 
+/// Pattern text in which every byte is `*` or passes
+/// [`is_plain_pattern_byte`].
+struct PatternText(String);
+
+impl PatternText {
+    fn new(text: String) -> Result<Self, PatternError> {
+        text.bytes()
+            .position(|byte| byte != b'*' && !is_plain_pattern_byte(byte))
+            .map_or(Ok(Self(text)), |offset| {
+                Err(PatternError::UnsupportedByte { offset })
+            })
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "every byte the constructor accepts is a valid header byte, and `http` has no infallible conversion from checked text"
+    )]
+    fn use_as_dictionary(&self) -> HeaderValue {
+        // The text holds no `"` or `\`, so it needs no escaping inside a
+        // structured-field String.
+        HeaderValue::from_str(&format!("match=\"{}\"", self.0))
+            .expect("pattern text is visible ASCII")
+    }
+}
+
 impl MatchPattern {
     /// Builds the pattern for a request path such as `/js/app.3f9a1c2b.js`,
     /// giving `/js/app.*.js`.
@@ -72,27 +97,18 @@ impl MatchPattern {
         let (directory, file_name) = path.split_at_checked(last_slash + 1)?;
         let versioned = VersionedName::parse(file_name)?;
         let pattern = format!("{directory}{}*{}", versioned.prefix(), versioned.suffix());
-        let literal_parts_are_plain = [directory, versioned.prefix(), versioned.suffix()]
-            .iter()
-            .all(|part| part.bytes().all(is_plain_pattern_byte));
-        if !literal_parts_are_plain {
+        let version_is_the_only_wildcard = pattern.matches('*').count() == 1;
+        if !version_is_the_only_wildcard {
             return None;
         }
-        Self::from_checked(pattern)
+        PatternText::new(pattern).ok().map(Self::from_text)
     }
 
-    /// The pattern with its header value. Every byte of `pattern` is `*`
-    /// or passes `is_plain_pattern_byte`, all visible ASCII, so the value
-    /// is a valid header value; `every_pattern_byte_is_a_header_byte`
-    /// checks that for all 256 bytes.
-    fn from_checked(pattern: String) -> Option<Self> {
-        // The pattern holds no `"` or `\`, so it needs no escaping inside a
-        // structured-field String.
-        let use_as_dictionary = HeaderValue::from_str(&format!("match=\"{pattern}\"")).ok()?;
-        Some(Self {
-            pattern,
-            use_as_dictionary,
-        })
+    fn from_text(text: PatternText) -> Self {
+        Self {
+            use_as_dictionary: text.use_as_dictionary(),
+            pattern: text.0,
+        }
     }
 
     /// Parses a configured pattern such as `/articles/*`.
@@ -108,16 +124,7 @@ impl MatchPattern {
         if text.starts_with("//") {
             return Err(PatternError::NetworkPath);
         }
-        text.bytes()
-            .position(|byte| byte != b'*' && !is_plain_pattern_byte(byte))
-            .map_or_else(
-                || {
-                    // Not reached: see `from_checked`.
-                    Self::from_checked(text.to_owned())
-                        .ok_or(PatternError::UnsupportedByte { offset: 0 })
-                },
-                |offset| Err(PatternError::UnsupportedByte { offset }),
-            )
+        PatternText::new(text.to_owned()).map(Self::from_text)
     }
 
     /// True when `path`, the percent-encoded path of a request URL,
@@ -219,6 +226,8 @@ mod tests {
             "/js:x/app.3f9a1c2b.js",
             "/js(1)/app.3f9a1c2b.js",
             "/js*/app.3f9a1c2b.js",
+            "/js/app*.3f9a1c2b.js",
+            "/js/app.3f9a1c2b.min*.js",
             "/js\"/app.3f9a1c2b.js",
             "/js\\/app.3f9a1c2b.js",
             "/j s/app.3f9a1c2b.js",
@@ -399,8 +408,8 @@ mod tests {
 
     #[test]
     fn every_pattern_byte_is_a_header_byte() {
-        // `from_checked` relies on this: no byte a pattern may hold makes
-        // the header value invalid.
+        // `PatternText::use_as_dictionary` relies on this: no byte a pattern
+        // may hold makes the header value invalid.
         for byte in 0..=u8::MAX {
             if byte == b'*' || is_plain_pattern_byte(byte) {
                 assert!(HeaderValue::from_bytes(&[byte]).is_ok(), "{byte:#04x}");
