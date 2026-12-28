@@ -709,6 +709,9 @@ async fn send_via_wrapper(
     let response = match wrapper.send_request(request).await {
         Ok(resp) => {
             let elapsed = start.elapsed().as_secs_f64();
+            metrics.backend_latency_secs = body_cloned
+                .sent_at(start)
+                .map(|sent_at| sent_at.elapsed().as_secs_f64());
             metrics.upstream_time_secs = elapsed;
             metrics.ttfb_secs = elapsed;
             resp

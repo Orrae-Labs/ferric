@@ -15,6 +15,16 @@ use crate::connections::{PoolKey, PooledConnection, Readiness};
 use crate::types::error::ProxyError;
 use crate::types::upstream::ResolvedUpstream;
 
+/// How far a request body has gone to the backend.
+#[derive(Clone, Copy, Debug)]
+enum UploadProgress {
+    /// Nobody has asked for the body, or the request has none.
+    NotStarted,
+    Sending,
+    /// The backend has had the whole request since then.
+    Sent(std::time::Instant),
+}
+
 struct ProxyBodyInner {
     inner: UnsyncBoxBody<Bytes, std::io::Error>,
     recycleable: bool,
@@ -23,6 +33,7 @@ struct ProxyBodyInner {
     missing: Option<u64>,
     /// Whether the client broke the body off.
     is_broken_off: bool,
+    progress: UploadProgress,
 }
 
 #[derive(Clone)]
@@ -53,8 +64,24 @@ impl ProxyBody {
             inner: body,
             recycleable: true,
             is_broken_off: false,
+            progress: UploadProgress::NotStarted,
         })));
         Self { inner }
+    }
+
+    /// Since when the backend has had the whole request, so that the time it
+    /// takes from then on is its own. `None` if part of the body is still
+    /// missing, because the client then decides how long the request takes.
+    pub(crate) fn sent_at(
+        &self,
+        headers_sent_at: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        let progress = self.inner.lock().as_ref()?.progress;
+        match progress {
+            UploadProgress::NotStarted => Some(headers_sent_at),
+            UploadProgress::Sending => None,
+            UploadProgress::Sent(at) => Some(at.max(headers_sent_at)),
+        }
     }
 
     /// Whether the body had an error or ended before its declared length. The
@@ -90,6 +117,9 @@ impl hyper::body::Body for ProxyBody {
     ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
         let mut guard = self.inner.lock();
         if let Some(inner) = guard.as_mut() {
+            // HTTP/2 needs the end of the stream as well, and asks again after
+            // all of the declared length has come.
+            inner.progress = UploadProgress::Sending;
             let ready_inner =
                 std::task::ready!(std::pin::Pin::new(&mut inner.inner).poll_frame(cx));
             inner.recycleable = false; // Let's not "recycle" partially-consumed request bodies...
@@ -102,6 +132,16 @@ impl hyper::body::Body for ProxyBody {
                 }
                 Some(Err(_)) => inner.is_broken_off = true,
                 None => inner.is_broken_off |= inner.missing.is_some_and(|missing| missing > 0),
+            }
+            let is_sent = match &ready_inner {
+                Some(Ok(frame)) => {
+                    frame.is_trailers() || inner.missing == Some(0) || inner.inner.is_end_stream()
+                }
+                Some(Err(_)) => false,
+                None => true,
+            };
+            if is_sent {
+                inner.progress = UploadProgress::Sent(std::time::Instant::now());
             }
             Poll::Ready(ready_inner)
         } else {
@@ -1226,5 +1266,48 @@ mod tests {
             endless_upload,
         );
         assert_eq!(reused, [false, false]);
+    }
+
+    // Requirement: the time that a client takes for its upload is not the time
+    // that the backend takes for the request.
+    #[test]
+    fn the_time_of_the_backend_starts_when_it_has_the_whole_request() {
+        use futures_util::StreamExt as _;
+        use http_body_util::BodyExt as _;
+        use hyper::body::Body as _;
+
+        let start = std::time::Instant::now();
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        let data = || Ok(Frame::data(Bytes::from_static(b"abc")));
+        let trailers = || Ok(Frame::trailers(http::HeaderMap::new()));
+        let failure = || Err(std::io::Error::other("the client is gone"));
+        let unfinished = |frames: Vec<Result<Frame<Bytes>, std::io::Error>>| {
+            let frames = futures_util::stream::iter(frames).chain(futures_util::stream::pending());
+            http_body_util::StreamBody::new(frames).boxed_unsync()
+        };
+        let finished = |frames: Vec<Result<Frame<Bytes>, std::io::Error>>| {
+            http_body_util::StreamBody::new(futures_util::stream::iter(frames)).boxed_unsync()
+        };
+        // The body, its declared length, how often hyper asks for it, and
+        // whether the backend has the whole request by then.
+        for (body, length, polls, is_sent) in [
+            (unfinished(vec![]), None, 0, true),
+            (unfinished(vec![]), Some(3), 1, false),
+            (unfinished(vec![data()]), Some(3), 1, true),
+            (unfinished(vec![data()]), Some(3), 2, false),
+            (unfinished(vec![data()]), Some(6), 1, false),
+            (unfinished(vec![data()]), None, 1, false),
+            (unfinished(vec![data(), trailers()]), None, 2, true),
+            (finished(vec![data()]), None, 2, true),
+            (finished(vec![failure()]), None, 1, false),
+        ] {
+            let mut body = ProxyBody::with_length(body, length);
+            for _ in 0..polls {
+                let _frame = std::pin::Pin::new(&mut body).poll_frame(&mut context);
+            }
+            let sent_at = body.sent_at(start);
+            assert_eq!(sent_at.is_some(), is_sent, "{length:?} {polls}");
+            assert_eq!(sent_at == Some(start), polls == 0, "{length:?} {polls}");
+        }
     }
 }

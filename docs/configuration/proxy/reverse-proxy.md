@@ -639,6 +639,8 @@ A request that fails because of the client, for example because the client break
 
 By default, only transport failures count. Set `record_5xx true` to count upstream `5xx` responses. Set `latency_threshold` to count slow responses.
 
+`latency_threshold` and the `p2c_ewma` algorithm use the time from the end of the request to the response headers. The time that a client takes to send its body or to read the response does not count. If a backend answers before the client has sent the whole body, Ferron records no latency for the request.
+
 Circuit breaking does not retry upstream `5xx` responses. It only changes which backends are eligible for future requests.
 
 > [!note]

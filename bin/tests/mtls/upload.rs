@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::support::{Ferron, Response, connect, exchange, free_port, get, wait_until};
+use super::support::{Ferron, Response, connect, exchange, free_port, get, get_path, wait_until};
 use super::{GLOBAL, Lab, assert_ok, upstream};
 
 const BREAKER: &str = "circuit_breaker {\nmax_fails 3\nopen_duration \"1h\"\n}\n";
@@ -110,21 +110,13 @@ fn break_off_http1(
     exchange(stream, "")
 }
 
-fn http2_frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
-    let length = u8::try_from(payload.len()).unwrap();
-    let mut frame = vec![0, 0, length, kind, flags, 0, 0, 0, stream];
-    frame.extend(payload);
-    frame
-}
+const END_STREAM: u8 = 1;
 
-/// Sends the start of an upload over HTTP/2, and cancels the stream. The
-/// connection stays open until the result is dropped.
-fn cancel_http2(port: u16, wait_for_backend: impl FnOnce()) -> TcpStream {
+/// Starts an upload over HTTP/2 with the first `start` of its 10 bytes.
+fn start_http2(port: u16, start: &[u8]) -> TcpStream {
     const HEADERS: u8 = 1;
-    const RST_STREAM: u8 = 3;
     const SETTINGS: u8 = 4;
     const END_HEADERS: u8 = 4;
-    const CANCEL: [u8; 4] = [0, 0, 0, 8];
 
     // POST, http, /, then `:authority` and `content-length` as literals.
     let mut fields = vec![0x83, 0x86, 0x84, 0x41, 11];
@@ -139,10 +131,27 @@ fn cancel_http2(port: u16, wait_for_backend: impl FnOnce()) -> TcpStream {
     for frame in [
         http2_frame(SETTINGS, 0, 0, &[]),
         http2_frame(HEADERS, END_HEADERS, 1, &fields),
-        http2_frame(0, 0, 1, b"abc"),
+        http2_frame(0, 0, 1, start),
     ] {
         stream.write_all(&frame).unwrap();
     }
+    stream
+}
+
+fn http2_frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
+    let length = u8::try_from(payload.len()).unwrap();
+    let mut frame = vec![0, 0, length, kind, flags, 0, 0, 0, stream];
+    frame.extend(payload);
+    frame
+}
+
+/// Sends the start of an upload over HTTP/2, and cancels the stream. The
+/// connection stays open until the result is dropped.
+fn cancel_http2(port: u16, wait_for_backend: impl FnOnce()) -> TcpStream {
+    const RST_STREAM: u8 = 3;
+    const CANCEL: [u8; 4] = [0, 0, 0, 8];
+
+    let mut stream = start_http2(port, b"abc");
     wait_for_backend();
     stream
         .write_all(&http2_frame(RST_STREAM, 0, 1, &CANCEL))
@@ -150,13 +159,11 @@ fn cancel_http2(port: u16, wait_for_backend: impl FnOnce()) -> TcpStream {
     stream
 }
 
-// Requirement: clients cannot take a healthy backend away from the others.
-#[test]
-fn uploads_that_clients_break_off_do_not_open_the_circuit() {
-    let lab = Lab::new();
-    let backend = Backend::start(Upload::Read);
+/// The settings to reach `backend` over HTTP/1.1, and over HTTP/2 through
+/// another Ferron.
+fn over_both_protocols(lab: &Lab, backend: &Backend) -> (String, String, Ferron) {
     let cleartext = format!("upstream \"http://{}\"", backend.address);
-    let (middle_port, _middle) = lab.backend(&format!("proxy {{\n{BREAKER}{cleartext}\n}}"));
+    let (middle_port, middle) = lab.backend(&format!("proxy {{\n{BREAKER}{cleartext}\n}}"));
     let http2 = format!(
         "http2_only true\n{}",
         upstream(
@@ -166,6 +173,134 @@ fn uploads_that_clients_break_off_do_not_open_the_circuit() {
             "",
         )
     );
+    (cleartext, http2, middle)
+}
+
+const LATENCY_BREAKER: &str = "algorithm p2c_ewma\n\
+     circuit_breaker {\nmax_fails 1\nopen_duration \"1h\"\nlatency_threshold \"0.5s\"\n}\n";
+
+/// Longer than the latency threshold.
+const PAUSE: Duration = Duration::from_millis(900);
+
+// Requirement: slow clients cannot make a fast backend look slow.
+#[test]
+fn slow_clients_do_not_count_as_latency_of_the_backend() {
+    let lab = Lab::new();
+    let backend = Backend::start(Upload::Read);
+    let (cleartext, http2, _middle) = over_both_protocols(&lab, &backend);
+    for proxy in [cleartext, http2] {
+        let metrics = free_port();
+        let proxy = format!("{LATENCY_BREAKER}{proxy}");
+        let (http1, http2) = (free_port(), free_port());
+        let observability = format!(
+            "observability {{\nprovider prometheus\nendpoint_listen \"127.0.0.1:{metrics}\"\n}}"
+        );
+        let config = format!(
+            "{GLOBAL}\n*:{http1} {{\n{observability}\nproxy {{\n{proxy}\n}}\n}}\n\
+             *:{http2} {{\nconsole_log\nhttp {{\nprotocols h2c\n}}\nproxy {{\n{proxy}\n}}\n}}\n"
+        );
+        let edge = Ferron::start(lab.path(), "edge", http1, &config);
+
+        // HTTP/1.1, with a declared length and without one.
+        for (start, end) in [
+            (POST, "defghij"),
+            (CHUNKED_POST, "7\r\ndefghij\r\n0\r\n\r\n"),
+        ] {
+            let mut stream = connect(http1).unwrap();
+            stream.write_all(start.as_bytes()).unwrap();
+            std::thread::sleep(PAUSE);
+            assert_eq!(exchange(stream, end).unwrap().status, 200);
+        }
+        // The answer comes before the end of the stream.
+        for start in [&b"abc"[..], b"abcdefghij"] {
+            let mut stream = start_http2(http2, start);
+            std::thread::sleep(PAUSE);
+            let end = http2_frame(0, END_STREAM, 1, &b"abcdefghij"[start.len()..]);
+            stream.write_all(&end).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(edge.log().matches("\"POST / HTTP/2.0\" 200").count(), 2);
+        assert_ok(&get(http1, "app.example", &[]), "ok");
+
+        let text = get_path(metrics, "/metrics").unwrap().text;
+        let latency: f64 = text
+            .lines()
+            .find(|line| line.starts_with("ferron_proxy_lb_ewma_latency{"))
+            .and_then(|line| line.rsplit(' ').next()?.parse().ok())
+            .unwrap();
+        assert!(latency < 0.1, "{latency}");
+    }
+}
+
+// Requirement: the backend cannot look slow because of a client that reads the
+// response slowly.
+#[test]
+fn a_slow_reader_does_not_count_as_latency_of_the_backend() {
+    let lab = Lab::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let body = vec![b'x'; 32 * 1024 * 1024];
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                head.extend(byte);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+    let (port, _http2_port, _edge) = edge(
+        &lab,
+        &format!("{LATENCY_BREAKER}upstream \"http://{address}\""),
+    );
+    for _ in 0..2 {
+        let mut stream = connect(port).unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: app.example\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        std::thread::sleep(PAUSE);
+        assert_eq!(exchange(stream, "").unwrap().status, 200);
+    }
+}
+
+#[test]
+fn a_slow_answer_to_an_upload_counts_as_latency_of_the_backend() {
+    let lab = Lab::new();
+    let backend = Backend::start(Upload::Slow(PAUSE));
+    let (cleartext, http2, _middle) = over_both_protocols(&lab, &backend);
+    for proxy in [cleartext, http2] {
+        let (port, _http2_port, _edge) = edge(&lab, &format!("{LATENCY_BREAKER}{proxy}"));
+        let request = format!("{POST}defghij");
+        let response = exchange(connect(port).unwrap(), &request).unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(get(port, "app.example", &[]).status, 503);
+    }
+    // The same without a body.
+    let (port, _http2_port, _edge) = edge(
+        &lab,
+        &format!("{LATENCY_BREAKER}upstream \"http://{}\"", backend.address),
+    );
+    assert_eq!(
+        [(); 2].map(|()| get(port, "app.example", &[]).status),
+        [200, 503]
+    );
+}
+
+// Requirement: clients cannot take a healthy backend away from the others.
+#[test]
+fn uploads_that_clients_break_off_do_not_open_the_circuit() {
+    let lab = Lab::new();
+    let backend = Backend::start(Upload::Read);
+    let (cleartext, http2, _middle) = over_both_protocols(&lab, &backend);
     let mut uploads = 0;
     for proxy in [cleartext, http2] {
         let (http1_port, http2_port, edge) = edge(&lab, &format!("{BREAKER}{proxy}"));

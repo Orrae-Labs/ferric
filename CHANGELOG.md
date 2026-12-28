@@ -200,6 +200,7 @@
 - **`dns_servers` accepts a comma at the end**: Ferron refused a value such as `"192.0.2.1,"`, because of the empty entry after the comma. It now skips empty entries. It still refuses a value with commas but no address.
 - **A reload always replaces the certificate files of requests**: if the path of `cert`, `key` or `ca` contained a request variable, and a request read the files while a reload took place, Ferron could keep the old files and use them after the reload. It now keeps only files that were read after it.
 - **More headers with the client address are safe from `Connection`**: behind a proxy that passes on the `Connection` header of its client, a client could name `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` or `Fastly-Client-IP` there, and Ferron removed the header that the proxy had set. Ferron now ignores these names in `Connection`, like `X-Forwarded-For`.
+- **Slow uploads no longer count as latency of the backend**: Ferron measured the response time of a backend from the start of the request, so it included the time that the client took to send its body. With `latency_threshold`, slow uploads could open the circuit of a fast backend for everyone, and `p2c_ewma` sent fewer requests to it. Both now use the time from the end of the request. If a backend answers before that, Ferron records no latency.
 
 #### Forward proxy
 

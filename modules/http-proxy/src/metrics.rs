@@ -62,6 +62,9 @@ pub struct ProxyMetrics {
     pub pool_waits: u64,
     pub pool_wait_time_secs: f64,
     pub upstream_time_secs: f64,
+    /// The time from the end of the request to the response headers. `None` if
+    /// the backend answered before the client had sent the whole request.
+    pub backend_latency_secs: Option<f64>,
     pub status_code: Option<u16>,
     pub excluded_circuit_open: Vec<Arc<types::upstream::ResolvedUpstream>>,
     pub excluded_already_tried: Vec<Arc<types::upstream::ResolvedUpstream>>,
@@ -99,6 +102,7 @@ impl ProxyMetrics {
             pool_waits: 0,
             pool_wait_time_secs: 0.0,
             upstream_time_secs: 0.0,
+            backend_latency_secs: None,
             status_code: None,
             excluded_circuit_open: Vec::new(),
             excluded_already_tried: Vec::new(),

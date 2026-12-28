@@ -314,7 +314,7 @@ impl BackendAttempts<'_, '_> {
                 upstream,
                 admission,
                 status,
-                Some(metrics.upstream_time_secs),
+                metrics.backend_latency_secs,
             );
             if changed {
                 self.backend_set
@@ -322,14 +322,14 @@ impl BackendAttempts<'_, '_> {
             }
         }
 
-        if metrics.upstream_time_secs > 0.0
+        if let Some(latency_secs) = metrics.backend_latency_secs
             && let (LoadBalancerAlgorithmInner::P2cEwma(ewma_params), Some(ewma_state)) =
                 (scope.shared.algorithm, scope.shared.ewma_state)
         {
             crate::upstream::lb::p2c_ewma::update_ewma(
                 ewma_state,
                 upstream,
-                metrics.upstream_time_secs,
+                latency_secs,
                 ewma_params,
             );
         }
