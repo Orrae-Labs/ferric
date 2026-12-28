@@ -260,6 +260,7 @@
 - **Brute-force durations are checked, and a client can be locked out again**: a very large `lockout_duration` crashed the server at the first lockout, and an unreadable, zero or negative `lockout_duration` or `window` was silently replaced by the default. Both must now be from 1 second to 100 years, otherwise the configuration is rejected. When `window` is longer than `lockout_duration`, failures after an expired lockout could fail to start a new one; they now count from zero and lock the client again.
 - **Parallel guesses no longer get past the lockout**: Ferron checked the lockout only when a request arrived, so a client could send many passwords at once and have all of them tested, however low `max_attempts` was. The lockout is now checked again before and after each password check, and every request of a locked client gets the same `429`.
 - **The queue for password checks is limited**: requests over `basic_auth_concurrency` waited without a limit, so a flood of logins kept every request in memory and made each user wait for all requests before theirs. At most 1024 requests now wait. Ferron answers more with `503 Service Unavailable` and `Retry-After`, and reports them as `overloaded`.
+- **A `window` longer than the uptime no longer turns off the lockout**: on platforms whose clock starts at boot, such as Windows, every failed attempt was discarded as long as `window` was longer than the uptime of the machine, so no client was locked out. The attempts now count.
 
 #### Observability
 

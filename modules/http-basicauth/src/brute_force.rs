@@ -62,8 +62,7 @@ impl AttemptTracker {
     }
 
     fn prune_attempts(&mut self, now: Instant, window: Duration) {
-        let cutoff = window_start(now, window);
-        self.attempts.retain(|&t| t >= cutoff);
+        self.attempts.retain(|&t| is_within(t, now, window));
     }
 
     fn is_locked(&self, now: Instant) -> bool {
@@ -99,16 +98,14 @@ impl AttemptTracker {
 
     /// Whether dropping this tracker would lose a lockout or a counted attempt.
     fn is_needed(&self, now: Instant, window: Duration) -> bool {
-        let cutoff = window_start(now, window);
-        self.is_locked(now) || self.attempts.iter().any(|&t| t >= cutoff)
+        self.is_locked(now) || self.attempts.iter().any(|&t| is_within(t, now, window))
     }
 }
 
-// FIXME: on platforms where `Instant` cannot go below its epoch (Windows), a
-// window longer than the uptime makes this `now`, which discards every earlier
-// attempt, so no IP is locked out until the uptime exceeds the window.
-fn window_start(now: Instant, window: Duration) -> Instant {
-    now.checked_sub(window).unwrap_or(now)
+/// Compares ages, because the start of a window longer than the uptime may not be
+/// representable as an `Instant`.
+fn is_within(attempt: Instant, now: Instant, window: Duration) -> bool {
+    now.saturating_duration_since(attempt) <= window
 }
 
 #[expect(
@@ -370,6 +367,22 @@ mod tests {
         assert!(!engine.record_failure(ip, now));
         assert!(engine.record_failure(ip, now + Duration::from_secs(1)));
         assert!(engine.is_locked(ip, now + Duration::from_hours(24)));
+    }
+
+    // Requirement: an attempt counts if the clock cannot go back by the whole
+    // window, for example on Windows soon after boot.
+    #[test]
+    fn attempts_count_if_the_window_starts_before_the_clock() {
+        let window = Duration::MAX;
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        assert_eq!(later.checked_sub(window), None);
+
+        let mut tracker = AttemptTracker::new();
+        assert!(!tracker.record_failure(start, 2, window));
+        assert!(tracker.is_needed(later, window));
+        tracker.prune_attempts(later, window);
+        assert!(tracker.record_failure(later, 2, Duration::from_secs(60)));
     }
 
     // Requests that passed `is_locked` before the lockout can fail after it.
