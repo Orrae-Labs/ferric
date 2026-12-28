@@ -287,14 +287,6 @@ async fn test_circuit_breaker_various_5xx_codes() {
         .write_all(
             br#"
 *:80 {
-  match READY {
-    request.uri.path == "/__ready"
-  }
-
-  if READY {
-    status 204
-  }
-
   proxy {
     upstream "http://backend:3000"
     upstream "http://fallback:3000"
