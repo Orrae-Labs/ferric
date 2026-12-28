@@ -17,7 +17,7 @@ use testcontainers::{
 };
 
 use crate::client::{assert_dictionary_vary, client, decode, get, get_h3, header, hex, script};
-use crate::common;
+use e2e::common;
 
 /// The backend route that answers with the value of the `x-page` header.
 const PAGE_PATH: &str = "/echo-header?name=x-page";

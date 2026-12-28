@@ -19,7 +19,7 @@ use testcontainers::{
 };
 
 use crate::client::{assert_dictionary_vary, client, decode, get, get_h3, header, hex, script};
-use crate::common;
+use e2e::common;
 
 const OLD_NAME: &str = "app.0c1d2e3f.js";
 const NEW_NAME: &str = "app.3f9a1c2b.js";

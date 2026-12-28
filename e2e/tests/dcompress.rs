@@ -6,7 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-mod common;
+use e2e::common;
 
 #[tokio::test]
 async fn test_dynamic_compression_gzip() {

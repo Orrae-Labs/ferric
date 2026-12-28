@@ -6,7 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-mod common;
+use e2e::common;
 
 struct ForwardProxyTestContext {
     _backend: ContainerAsync<GenericImage>,

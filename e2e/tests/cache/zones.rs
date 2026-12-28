@@ -7,13 +7,13 @@ use testcontainers::{
 };
 
 use super::is_cache_hit;
-use crate::common;
+use e2e::common;
 
 async fn create_ferron_container(
     config_file: &Path,
     mounts: &[(&Path, &str)],
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     let mut container = ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(

@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use crate::common;
+use e2e::common;
 
 #[tokio::test]
 async fn test_error_page_custom_404() {

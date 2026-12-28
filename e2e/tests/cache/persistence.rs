@@ -7,14 +7,14 @@ use testcontainers::{
 };
 
 use super::is_cache_hit;
-use crate::common;
+use e2e::common;
 
 async fn create_persist_container(
     webroot_dir: &Path,
     persist_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -74,7 +74,7 @@ async fn test_cache_persistence_survives_restart() {
             .await
             .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "persist-v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "persist-v1".as_bytes()).unwrap();
 
     let client = reqwest::Client::new();
     let port = container

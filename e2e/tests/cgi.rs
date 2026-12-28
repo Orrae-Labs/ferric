@@ -9,13 +9,13 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-mod common;
+use e2e::common;
 
 async fn create_cgi_container(
     network: &str,
     cgi_bin_dir: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let cgi_image = self::common::build_cgi_image().await?;
+    let cgi_image = common::build_cgi_image().await?;
     cgi_image
         .with_wait_for(WaitFor::Exit(ExitWaitStrategy::new()))
         .with_network(network)
@@ -32,7 +32,7 @@ async fn create_ferron_container(
     cgi_bin_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(

@@ -1,7 +1,7 @@
 use std::io::Write;
 
-use crate::common;
 use crate::create_ferron_container;
+use e2e::common;
 
 /// Send a raw HTTP request to the given address and return the status code.
 /// Used for tests that need precise control over URL encoding that reqwest

@@ -10,7 +10,7 @@ async fn create_ferron_container(
     webroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = crate::common::build_ferron_image().await?;
+    let ferron_image = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -33,10 +33,10 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_redirecting() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
     config_file
         .as_file_mut()
@@ -54,7 +54,7 @@ async fn test_redirecting() {
         )
         .unwrap();
 
-    crate::common::write_file(webroot_dir.path().join("basic.txt"), b"test content").unwrap();
+    e2e::common::write_file(webroot_dir.path().join("basic.txt"), b"test content").unwrap();
 
     let container = create_ferron_container(webroot_dir.path(), config_file.path())
         .await
@@ -86,13 +86,13 @@ async fn test_redirecting() {
 
 #[tokio::test]
 async fn test_trailing_slash_redirect_disabled() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
-    crate::common::create_dir(webroot_dir.path().join("subdir")).unwrap();
-    crate::common::write_file(
+    e2e::common::create_dir(webroot_dir.path().join("subdir")).unwrap();
+    e2e::common::write_file(
         webroot_dir.path().join("subdir/index.html"),
         b"index file content",
     )
@@ -147,13 +147,13 @@ async fn test_trailing_slash_redirect_disabled() {
 
 #[tokio::test]
 async fn test_trailing_slash_redirect_noindex() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
-    crate::common::create_dir(webroot_dir.path().join("subdir")).unwrap();
-    crate::common::write_file(
+    e2e::common::create_dir(webroot_dir.path().join("subdir")).unwrap();
+    e2e::common::write_file(
         webroot_dir.path().join("subdir/index.html"),
         b"index file content",
     )
@@ -201,12 +201,12 @@ async fn test_trailing_slash_redirect_noindex() {
 
 #[tokio::test]
 async fn test_trailing_slash_redirect_index() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
-    crate::common::create_dir(webroot_dir.path().join("subdir")).unwrap();
+    e2e::common::create_dir(webroot_dir.path().join("subdir")).unwrap();
 
     config_file
         .as_file_mut()

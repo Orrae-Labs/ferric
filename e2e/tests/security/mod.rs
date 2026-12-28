@@ -6,8 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-#[path = "../common/mod.rs"]
-mod common;
+use e2e::common;
 
 mod abuseban;
 mod client_ip;
@@ -23,7 +22,7 @@ pub(crate) async fn create_ferron_container(
     webroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(

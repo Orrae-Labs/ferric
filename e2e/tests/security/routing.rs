@@ -6,7 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-use crate::common;
+use e2e::common;
 
 #[tokio::test]
 async fn test_routing_bypass() {

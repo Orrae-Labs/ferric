@@ -14,8 +14,8 @@ pub struct TestFiles {
 }
 
 pub fn create_test_files() -> TestFiles {
-    let webroot = crate::common::create_temp_dir();
-    let config = crate::common::create_temp_file();
+    let webroot = e2e::common::create_temp_dir();
+    let config = e2e::common::create_temp_file();
     TestFiles { webroot, config }
 }
 
@@ -24,7 +24,7 @@ pub async fn create_ferron_container(
     webroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = crate::common::build_ferron_image().await?;
+    let ferron_image = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -51,7 +51,7 @@ pub async fn create_otlp_container(
     let mut attempts = 0;
     loop {
         attempts += 1;
-        let otlp_image = crate::common::build_otlp_image().await?;
+        let otlp_image = e2e::common::build_otlp_image().await?;
         let start_res = otlp_image
             .with_exposed_port(ContainerPort::Tcp(4318))
             .with_exposed_port(ContainerPort::Tcp(4317))

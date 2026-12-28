@@ -4,7 +4,7 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use crate::common;
+use e2e::common;
 
 #[tokio::test]
 async fn test_error_page_cascading() {

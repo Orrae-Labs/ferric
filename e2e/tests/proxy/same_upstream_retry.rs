@@ -8,7 +8,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-use crate::common;
+use e2e::common;
 
 async fn create_backend_container(
     network: &str,
@@ -16,7 +16,7 @@ async fn create_backend_container(
     backend_name: &str,
     unstable_fails: u32,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let backend_image = self::common::build_backend_image().await?;
+    let backend_image = common::build_backend_image().await?;
     backend_image
         .with_exposed_port(ContainerPort::Tcp(3000))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -36,7 +36,7 @@ async fn create_ferron_container(
     network: &str,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -58,7 +58,7 @@ async fn create_ferron_container(
 async fn test_same_upstream_retry_default_succeeds() {
     common::ensure_crypto_provider();
 
-    let mut config_file = self::common::create_temp_file();
+    let mut config_file = common::create_temp_file();
 
     let network = "e2e-test-same-retry-default";
 
@@ -108,7 +108,7 @@ async fn test_same_upstream_retry_default_succeeds() {
 async fn test_same_upstream_retry_disabled_fails() {
     common::ensure_crypto_provider();
 
-    let mut config_file = self::common::create_temp_file();
+    let mut config_file = common::create_temp_file();
 
     let network = "e2e-test-same-retry-disabled";
 
@@ -156,7 +156,7 @@ async fn test_same_upstream_retry_disabled_fails() {
 async fn test_same_upstream_retry_two_recovers() {
     common::ensure_crypto_provider();
 
-    let mut config_file = self::common::create_temp_file();
+    let mut config_file = common::create_temp_file();
 
     let network = "e2e-test-same-retry-two";
 
@@ -206,7 +206,7 @@ async fn test_same_upstream_retry_two_recovers() {
 async fn test_same_upstream_retry_non_idempotent_no_retry() {
     common::ensure_crypto_provider();
 
-    let mut config_file = self::common::create_temp_file();
+    let mut config_file = common::create_temp_file();
 
     let network = "e2e-test-same-retry-post";
 

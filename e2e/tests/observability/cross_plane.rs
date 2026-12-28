@@ -6,10 +6,10 @@ use crate::otlp_setup::{create_ferron_container, create_otlp_container, poll_rec
 
 #[tokio::test]
 async fn test_control_plane_global_metadata_in_traces() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
     config_file
         .as_file_mut()
@@ -37,7 +37,7 @@ async fn test_control_plane_global_metadata_in_traces() {
         )
         .unwrap();
 
-    crate::common::write_file(webroot_dir.path().join("index.html"), b"<h1>hello</h1>").unwrap();
+    e2e::common::write_file(webroot_dir.path().join("index.html"), b"<h1>hello</h1>").unwrap();
 
     let network = "e2e-test-cross-plane";
     let otlp = create_otlp_container(network).await.unwrap();
@@ -81,10 +81,10 @@ async fn test_control_plane_global_metadata_in_traces() {
 
 #[tokio::test]
 async fn test_control_plane_per_host_metadata_precedence() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
     // Global sets org_id to "global", host example.com overrides to "host-specific"
     config_file
@@ -120,7 +120,7 @@ example.com:80 {
         )
         .unwrap();
 
-    crate::common::write_file(webroot_dir.path().join("index.html"), b"<h1>hello</h1>").unwrap();
+    e2e::common::write_file(webroot_dir.path().join("index.html"), b"<h1>hello</h1>").unwrap();
 
     let network = "e2e-test-cross-plane-host";
     let otlp = create_otlp_container(network).await.unwrap();
@@ -163,10 +163,10 @@ example.com:80 {
 
 #[tokio::test]
 async fn test_control_plane_span_links_in_traces() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
     config_file
         .as_file_mut()
@@ -195,7 +195,7 @@ async fn test_control_plane_span_links_in_traces() {
         )
         .unwrap();
 
-    crate::common::write_file(webroot_dir.path().join("index.html"), b"<h1>hello</h1>").unwrap();
+    e2e::common::write_file(webroot_dir.path().join("index.html"), b"<h1>hello</h1>").unwrap();
 
     let network = "e2e-test-cross-plane-links";
     let otlp = create_otlp_container(network).await.unwrap();

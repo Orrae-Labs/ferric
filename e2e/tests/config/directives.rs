@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use crate::common;
+use e2e::common;
 
 #[tokio::test]
 async fn test_host_configuration() {

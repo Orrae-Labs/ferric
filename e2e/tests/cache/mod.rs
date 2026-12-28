@@ -6,8 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-#[path = "../common/mod.rs"]
-mod common;
+use e2e::common;
 
 mod dictionary;
 mod lscache;
@@ -38,7 +37,7 @@ async fn create_ferron_container(
     webroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -84,7 +83,7 @@ async fn test_cache_hit() {
         .await
         .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
     let response = reqwest::get(format!(
         "http://localhost:{}/test.txt",
         container
@@ -102,7 +101,7 @@ async fn test_cache_hit() {
     );
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
     let response = reqwest::get(format!(
         "http://localhost:{}/test.txt",
         container
@@ -154,7 +153,7 @@ async fn test_private_scope_requires_identity_not_ip() {
 
     // Two clients on the same public IP with no identifying cookie must not
     // share private data...
-    self::common::write_file(webroot_dir.path().join("private.txt"), "one".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("private.txt"), "one".as_bytes()).unwrap();
     let first = reqwest::get(format!("{base_url}private.txt"))
         .await
         .unwrap();
@@ -165,7 +164,7 @@ async fn test_private_scope_requires_identity_not_ip() {
     );
     assert_eq!(&*first.bytes().await.unwrap(), b"one");
 
-    self::common::write_file(webroot_dir.path().join("private.txt"), "two".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("private.txt"), "two".as_bytes()).unwrap();
     let second = reqwest::get(format!("{base_url}private.txt"))
         .await
         .unwrap();
@@ -204,7 +203,7 @@ async fn test_cache_expiry() {
         .await
         .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
     let response = reqwest::get(format!(
         "http://localhost:{}/test.txt",
         container
@@ -224,7 +223,7 @@ async fn test_cache_expiry() {
 
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
     let response = reqwest::get(format!(
         "http://localhost:{}/test.txt",
         container
@@ -270,7 +269,7 @@ async fn test_cache_only_if_cached() {
         .await
         .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
     let client = reqwest::Client::new();
     let url = format!(
         "http://localhost:{}/test.txt",
@@ -340,7 +339,7 @@ async fn test_cache_request_max_age_revalidates() {
         .await
         .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
     let client = reqwest::Client::new();
     let url = format!(
         "http://localhost:{}/test.txt",
@@ -357,7 +356,7 @@ async fn test_cache_request_max_age_revalidates() {
     // max-age=0 forces revalidation while the stored entry is still fresh.
     // Sleep so the rewritten file gets a new Last-Modified timestamp.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
     let response = client
         .get(&url)
         .header("Cache-Control", "max-age=0")
@@ -401,8 +400,8 @@ async fn test_cache_request_no_store() {
         .await
         .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("cached.txt"), "v1".as_bytes()).unwrap();
-    self::common::write_file(webroot_dir.path().join("fresh.txt"), "f1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("cached.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("fresh.txt"), "f1".as_bytes()).unwrap();
     let client = reqwest::Client::new();
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
@@ -510,7 +509,7 @@ async fn test_cache_purge_authorization() {
         .await
         .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
     let client = reqwest::Client::new();
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
@@ -617,7 +616,7 @@ async fn test_cache_purge_scoped_to_requesting_host() {
         .await
         .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
     let client = reqwest::Client::new();
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
@@ -671,7 +670,7 @@ async fn test_cache_is_separate_per_listener() {
     for (name, text) in [("open", "open page"), ("protected", "protected page")] {
         let root = webroot_dir.path().join(name);
         std::fs::create_dir(&root).unwrap();
-        self::common::write_file(root.join("page.txt"), text.as_bytes()).unwrap();
+        common::write_file(root.join("page.txt"), text.as_bytes()).unwrap();
     }
     let mut config_file = common::create_temp_file();
     config_file
@@ -701,7 +700,7 @@ async fn test_cache_is_separate_per_listener() {
         )
         .unwrap();
 
-    let container = self::common::build_ferron_image()
+    let container = common::build_ferron_image()
         .await
         .unwrap()
         .with_exposed_port(ContainerPort::Tcp(80))
@@ -769,7 +768,7 @@ async fn test_cache_is_separate_per_if_branch() {
     for name in ["desktop", "mobile"] {
         let root = webroot_dir.path().join(name);
         std::fs::create_dir(&root).unwrap();
-        self::common::write_file(root.join("page.txt"), name.as_bytes()).unwrap();
+        common::write_file(root.join("page.txt"), name.as_bytes()).unwrap();
     }
     let mut config_file = common::create_temp_file();
     config_file
@@ -875,7 +874,7 @@ async fn test_cache_propagation_purge_requires_shared_secret() {
         .await
         .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
     let client = reqwest::Client::new();
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
@@ -966,7 +965,7 @@ async fn test_cache_vary() {
         .await
         .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
     let response = reqwest::Client::new()
         .get(format!(
             "http://localhost:{}/test.txt",
@@ -987,7 +986,7 @@ async fn test_cache_vary() {
     );
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
     let response = reqwest::Client::new()
         .get(format!(
             "http://localhost:{}/test.txt",
@@ -1064,7 +1063,7 @@ async fn test_cache_vary_cookies() {
             .unwrap()
     );
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
 
     let response = client
         .get(format!("{}/test.txt", base_url))
@@ -1091,7 +1090,7 @@ async fn test_cache_vary_cookies() {
     assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
 
     let response = client
         .get(format!("{}/test.txt", base_url))
@@ -1107,7 +1106,7 @@ async fn test_cache_vary_cookies() {
     );
     assert_eq!(&*response.bytes().await.unwrap(), b"v2");
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v3".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v3".as_bytes()).unwrap();
     let response = client
         .get(format!("{}/test.txt", base_url))
         .send()
@@ -1172,7 +1171,7 @@ async fn test_cache_vary_cookies_multiple() {
             .unwrap()
     );
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
 
     let response = client
         .get(format!("{}/test.txt", base_url))
@@ -1199,7 +1198,7 @@ async fn test_cache_vary_cookies_multiple() {
     assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
     let response = client
         .get(format!("{}/test.txt", base_url))
         .header("Cookie", "lang=en; theme=light")
@@ -1214,7 +1213,7 @@ async fn test_cache_vary_cookies_multiple() {
     );
     assert_eq!(&*response.bytes().await.unwrap(), b"v2");
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), "v3".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), "v3".as_bytes()).unwrap();
     let response = client
         .get(format!("{}/test.txt", base_url))
         .header("Cookie", "lang=fr; theme=dark")
@@ -1246,7 +1245,7 @@ async fn test_cache_vary_cookies_multiple() {
 async fn create_backend_container(
     network: &str,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let backend_image = self::common::build_backend_image().await?;
+    let backend_image = common::build_backend_image().await?;
     backend_image
         .with_exposed_port(ContainerPort::Tcp(3000))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -1290,7 +1289,7 @@ impl CacheRevalidationTestContext {
             )
             .unwrap();
 
-        let ferron_image = self::common::build_ferron_image().await.unwrap();
+        let ferron_image = common::build_ferron_image().await.unwrap();
         let ferron = ferron_image
             .with_exposed_port(ContainerPort::Tcp(80))
             .with_wait_for(WaitFor::Http(Box::new(

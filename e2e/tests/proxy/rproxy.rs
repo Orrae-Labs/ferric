@@ -11,7 +11,7 @@ use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 async fn create_otlp_container(
     network: &str,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let otlp_image = crate::common::build_otlp_image().await?;
+    let otlp_image = e2e::common::build_otlp_image().await?;
     otlp_image
         .with_exposed_port(ContainerPort::Tcp(4318))
         .with_wait_for(WaitFor::seconds(2))
@@ -28,7 +28,7 @@ async fn create_backend_container(
     backend_name: &str,
     unstable_fails: u32,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let backend_image = crate::common::build_backend_image().await?;
+    let backend_image = e2e::common::build_backend_image().await?;
     backend_image
         .with_exposed_port(ContainerPort::Tcp(3000))
         .with_exposed_port(ContainerPort::Tcp(3001))
@@ -53,7 +53,7 @@ async fn create_ferron_container(
     network: &str,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = crate::common::build_ferron_image().await?;
+    let ferron_image = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(8889)) // Prometheus endpoint
@@ -128,10 +128,10 @@ struct RProxyTestContext {
 
 impl RProxyTestContext {
     async fn new(test_name: &str) -> Self {
-        crate::common::ensure_crypto_provider();
+        e2e::common::ensure_crypto_provider();
 
-        let cert_dir = crate::common::create_temp_dir();
-        let mut config_file = crate::common::create_temp_file();
+        let cert_dir = e2e::common::create_temp_dir();
+        let mut config_file = e2e::common::create_temp_file();
 
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         std::fs::write(cert_dir.path().join("server.crt"), cert.cert.pem()).unwrap();
@@ -215,10 +215,10 @@ struct CircuitBreakerTestContext {
 
 impl CircuitBreakerTestContext {
     async fn new(test_name: &str, config: &[u8], backends: &[(&str, &str, u32)]) -> Self {
-        crate::common::ensure_crypto_provider();
+        e2e::common::ensure_crypto_provider();
 
-        let cert_dir = crate::common::create_temp_dir();
-        let mut config_file = crate::common::create_temp_file();
+        let cert_dir = e2e::common::create_temp_dir();
+        let mut config_file = e2e::common::create_temp_file();
 
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         std::fs::write(cert_dir.path().join("server.crt"), cert.cert.pem()).unwrap();
@@ -604,10 +604,10 @@ async fn test_circuit_breaker_half_open_recovery() {
 
 #[tokio::test]
 async fn test_proxy_http2_only() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let cert_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let cert_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     std::fs::write(cert_dir.path().join("server.crt"), cert.cert.pem()).unwrap();
@@ -660,10 +660,10 @@ async fn test_proxy_http2_only() {
 
 #[tokio::test]
 async fn test_proxy_keepalive_metrics() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let cert_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let cert_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     std::fs::write(cert_dir.path().join("server.crt"), cert.cert.pem()).unwrap();

@@ -10,7 +10,7 @@ async fn create_ferron_container(
     webroot_dir: &std::path::Path,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = crate::common::build_ferron_image().await?;
+    let ferron_image = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -32,13 +32,13 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_header_add_custom() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
+    let webroot_dir = e2e::common::create_temp_dir();
 
     std::fs::write(webroot_dir.path().join("index.html"), b"hello").unwrap();
 
-    let mut config_file = crate::common::create_temp_file();
+    let mut config_file = e2e::common::create_temp_file();
 
     config_file
         .as_file_mut()
@@ -87,13 +87,13 @@ async fn test_header_add_custom() {
 
 #[tokio::test]
 async fn test_header_add_then_remove() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
+    let webroot_dir = e2e::common::create_temp_dir();
 
     std::fs::write(webroot_dir.path().join("index.html"), b"hello").unwrap();
 
-    let mut config_file = crate::common::create_temp_file();
+    let mut config_file = e2e::common::create_temp_file();
 
     config_file
         .as_file_mut()
@@ -139,13 +139,13 @@ async fn test_header_add_then_remove() {
 
 #[tokio::test]
 async fn test_header_replace() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
+    let webroot_dir = e2e::common::create_temp_dir();
 
     std::fs::write(webroot_dir.path().join("index.html"), b"hello").unwrap();
 
-    let mut config_file = crate::common::create_temp_file();
+    let mut config_file = e2e::common::create_temp_file();
 
     config_file
         .as_file_mut()

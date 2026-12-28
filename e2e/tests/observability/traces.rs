@@ -8,7 +8,7 @@ use crate::otlp_setup::{
 
 #[tokio::test]
 async fn test_otlp_traces_exported() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
     let mut files = create_test_files();
     files
@@ -32,7 +32,7 @@ async fn test_otlp_traces_exported() {
         )
         .unwrap();
 
-    crate::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
+    e2e::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
 
     let network = "e2e-test-otlp-traces";
 
@@ -104,7 +104,7 @@ fn spans_for_service<'a>(
 
 #[tokio::test]
 async fn test_per_host_trace_sampling_always_off() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
     let mut files = create_test_files();
     files
@@ -144,8 +144,8 @@ unsampled.example.com:80 {
         )
         .unwrap();
 
-    crate::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
-    crate::common::write_file(files.webroot.path().join("control.txt"), b"hello").unwrap();
+    e2e::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
+    e2e::common::write_file(files.webroot.path().join("control.txt"), b"hello").unwrap();
 
     let network = "e2e-test-otlp-traces-per-host";
 

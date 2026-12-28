@@ -2,7 +2,9 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use crate::{common, create_ferron_container};
+use e2e::common;
+
+use crate::create_ferron_container;
 
 #[tokio::test]
 async fn test_rate_limiting_basic() {

@@ -1,4 +1,4 @@
-mod common;
+use e2e::common;
 
 #[derive(Debug, PartialEq, Eq)]
 enum RequestOutcome {

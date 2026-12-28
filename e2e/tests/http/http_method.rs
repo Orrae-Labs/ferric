@@ -8,12 +8,12 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-use crate::common;
+use e2e::common;
 
 async fn create_backend_container(
     network: &str,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let backend_image = self::common::build_backend_image().await?;
+    let backend_image = common::build_backend_image().await?;
     backend_image
         .with_exposed_port(ContainerPort::Tcp(3000))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -31,7 +31,7 @@ async fn create_ferron_container(
     network: &str,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -53,7 +53,7 @@ async fn create_ferron_container(
 async fn test_method_get() {
     common::ensure_crypto_provider();
 
-    let mut config_file = self::common::create_temp_file();
+    let mut config_file = common::create_temp_file();
 
     let network = "e2e-test-method-get";
 
@@ -96,7 +96,7 @@ async fn test_method_get() {
 async fn test_method_head() {
     common::ensure_crypto_provider();
 
-    let mut config_file = self::common::create_temp_file();
+    let mut config_file = common::create_temp_file();
 
     let network = "e2e-test-method-head";
 
@@ -143,7 +143,7 @@ async fn test_method_head() {
 async fn test_method_post() {
     common::ensure_crypto_provider();
 
-    let mut config_file = self::common::create_temp_file();
+    let mut config_file = common::create_temp_file();
 
     let network = "e2e-test-method-post";
 
@@ -187,7 +187,7 @@ async fn test_method_post() {
 async fn test_method_options() {
     common::ensure_crypto_provider();
 
-    let mut config_file = self::common::create_temp_file();
+    let mut config_file = common::create_temp_file();
 
     let network = "e2e-test-method-options";
 

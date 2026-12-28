@@ -3,10 +3,10 @@ use testcontainers::core::ContainerPort;
 
 #[tokio::test]
 async fn test_string_replacement() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
     config_file
         .as_file_mut()
@@ -22,9 +22,9 @@ async fn test_string_replacement() {
         )
         .unwrap();
 
-    crate::common::write_file(webroot_dir.path().join("test.txt"), b"Hello, World!").unwrap();
+    e2e::common::write_file(webroot_dir.path().join("test.txt"), b"Hello, World!").unwrap();
 
-    let container = crate::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 

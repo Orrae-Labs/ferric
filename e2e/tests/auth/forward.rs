@@ -9,7 +9,7 @@ use testcontainers::{
 async fn create_auth_backend_container(
     network: &str,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let auth_backend_image = crate::common::build_auth_backend_image().await?;
+    let auth_backend_image = e2e::common::build_auth_backend_image().await?;
     auth_backend_image
         .with_exposed_port(ContainerPort::Tcp(9090))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -28,7 +28,7 @@ async fn create_ferron_container(
     webroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = crate::common::build_ferron_image().await?;
+    let ferron_image = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -61,17 +61,16 @@ struct FAuthTestContext {
 
 impl FAuthTestContext {
     async fn new(test_name: &str, config: &str) -> Self {
-        crate::common::ensure_crypto_provider();
+        e2e::common::ensure_crypto_provider();
 
-        let webroot_dir = crate::common::create_temp_dir();
-        let mut config_file = crate::common::create_temp_file();
+        let webroot_dir = e2e::common::create_temp_dir();
+        let mut config_file = e2e::common::create_temp_file();
 
         let network = format!("e2e-test-fauth-{}", test_name);
 
         let auth_backend = create_auth_backend_container(&network).await.unwrap();
 
-        crate::common::write_file(webroot_dir.path().join("index.html"), b"Authenticated!")
-            .unwrap();
+        e2e::common::write_file(webroot_dir.path().join("index.html"), b"Authenticated!").unwrap();
 
         config_file
             .as_file_mut()
@@ -356,14 +355,14 @@ async fn test_fauth_request_header_replace() {
 
 #[tokio::test]
 async fn test_fauth_connection_refused() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
     let network = "e2e-test-fauth-conn-refused";
 
-    crate::common::write_file(webroot_dir.path().join("index.html"), b"test").unwrap();
+    e2e::common::write_file(webroot_dir.path().join("index.html"), b"test").unwrap();
 
     config_file
         .as_file_mut()

@@ -1,6 +1,6 @@
 use testcontainers::core::ContainerPort;
 
-use crate::common;
+use e2e::common;
 
 #[tokio::test]
 async fn test_abuse_protection_does_not_block_normal_traffic() {

@@ -6,7 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-use crate::common;
+use e2e::common;
 
 async fn create_ferron_container(
     webroot_dir: &std::path::Path,

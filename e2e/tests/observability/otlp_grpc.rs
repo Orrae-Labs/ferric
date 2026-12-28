@@ -8,7 +8,7 @@ use crate::otlp_setup::{
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_otlp_grpc_exported() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
     let mut files = create_test_files();
     files

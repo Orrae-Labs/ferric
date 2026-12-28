@@ -12,7 +12,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-mod common;
+use e2e::common;
 
 const WRITABLE_CACHE: &str = "/var/cache/ferron-acme";
 
@@ -133,7 +133,7 @@ async fn create_ferron_container(
     alias: &str,
     resolv_conf: Option<&Path>,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     let mut builder = ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(443))
@@ -168,7 +168,7 @@ async fn create_bind9_container(
     bind9_config_file: &Path,
     zones_dir: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let bind9_image = self::common::build_bind9_image().await?;
+    let bind9_image = common::build_bind9_image().await?;
     bind9_image
         .with_exposed_port(ContainerPort::Tcp(53))
         .with_exposed_port(ContainerPort::Udp(53))
@@ -412,12 +412,12 @@ async fn test_acme_common(
 ) -> String {
     common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let cert_dir = crate::common::create_temp_dir();
-    let cache_dir = crate::common::create_temp_dir();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let cert_dir = e2e::common::create_temp_dir();
+    let cache_dir = e2e::common::create_temp_dir();
 
-    let mut ferron_config = crate::common::create_temp_file();
-    let mut pebble_config = crate::common::create_temp_file();
+    let mut ferron_config = e2e::common::create_temp_file();
+    let mut pebble_config = e2e::common::create_temp_file();
 
     let (cert, key) = match csr_config {
         CsrConfig::Unspecified | CsrConfig::EcdsaP384 => {
@@ -526,7 +526,7 @@ async fn test_acme_common(
         )
         .unwrap();
 
-    self::common::write_file(
+    common::write_file(
         webroot_dir.path().join("index.html"),
         b"Ferron is installed successfully!",
     )
@@ -755,12 +755,12 @@ async fn test_acme_dns01_ondemand() {
 async fn test_acme_fallback_provider() {
     common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let cert_dir = crate::common::create_temp_dir();
-    let cache_dir = crate::common::create_temp_dir();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let cert_dir = e2e::common::create_temp_dir();
+    let cache_dir = e2e::common::create_temp_dir();
 
-    let mut ferron_config = crate::common::create_temp_file();
-    let mut pebble_config = crate::common::create_temp_file();
+    let mut ferron_config = e2e::common::create_temp_file();
+    let mut pebble_config = e2e::common::create_temp_file();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     std::fs::write(cert_dir.path().join("ca.crt"), cert.cert.pem()).unwrap();
@@ -821,7 +821,7 @@ ferron-fallback {
         )
         .unwrap();
 
-    self::common::write_file(
+    common::write_file(
         webroot_dir.path().join("index.html"),
         b"Ferron is installed successfully!",
     )
@@ -863,12 +863,12 @@ async fn test_acme_http01_shared_cache_two_nodes() {
     common::ensure_crypto_provider();
 
     let hostname = "ferron-shared";
-    let webroot_dir = self::common::create_temp_dir();
-    let cert_dir = self::common::create_temp_dir();
+    let webroot_dir = common::create_temp_dir();
+    let cert_dir = common::create_temp_dir();
     // Single shared cache dir bind-mounted into both Ferron containers.
-    let cache_dir = self::common::create_temp_dir();
-    let mut ferron_config = self::common::create_temp_file();
-    let mut pebble_config = self::common::create_temp_file();
+    let cache_dir = common::create_temp_dir();
+    let mut ferron_config = common::create_temp_file();
+    let mut pebble_config = common::create_temp_file();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     std::fs::write(cert_dir.path().join("ca.crt"), cert.cert.pem()).unwrap();
@@ -922,7 +922,7 @@ async fn test_acme_http01_shared_cache_two_nodes() {
         )
         .unwrap();
 
-    self::common::write_file(
+    common::write_file(
         webroot_dir.path().join("index.html"),
         b"Ferron is installed successfully!",
     )

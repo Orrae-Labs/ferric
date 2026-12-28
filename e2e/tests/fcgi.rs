@@ -7,7 +7,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-mod common;
+use e2e::common;
 
 async fn create_php_fpm_container(
     network: &str,
@@ -30,7 +30,7 @@ async fn create_fcgiwrap_container(
     network: &str,
     wwwroot_dir: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let fcgiwrap_image = self::common::build_fcgiwrap_image().await?;
+    let fcgiwrap_image = common::build_fcgiwrap_image().await?;
     fcgiwrap_image
         .with_exposed_port(ContainerPort::Tcp(9000))
         .with_wait_for(WaitFor::seconds(2))
@@ -49,7 +49,7 @@ async fn create_ferron_container(
     wwwroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -78,7 +78,7 @@ async fn test_fcgi_php_hello_world() {
 
     let mut config_file = common::create_temp_file();
 
-    self::common::write_file(
+    common::write_file(
         wwwroot_dir.path().join("index.php"),
         br#"<?php
 echo "Hello, World!";
@@ -132,8 +132,8 @@ async fn test_fcgiwrap_cgi_hello_world() {
 
     let mut config_file = common::create_temp_file();
 
-    let _ = self::common::create_dir(wwwroot_dir.path().join("cgi-bin"));
-    self::common::write_file(
+    let _ = common::create_dir(wwwroot_dir.path().join("cgi-bin"));
+    common::write_file(
         wwwroot_dir.path().join("cgi-bin/index.cgi"),
         br#"#!/bin/sh
 echo "Content-Type: text/plain"
@@ -205,7 +205,7 @@ async fn test_fcgi_backend_reset_midrequest() {
     let mut config_file = common::create_temp_file();
 
     // Long-running PHP script so we can kill the backend mid-request
-    self::common::write_file(
+    common::write_file(
         wwwroot_dir.path().join("index.php"),
         br#"<?php
 sleep(10);

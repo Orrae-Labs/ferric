@@ -14,7 +14,7 @@ async fn create_backend_grpc_container(
     network: &str,
     cert_dir: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let backend_grpc_image: GenericImage = crate::common::build_backend_grpc_image().await?;
+    let backend_grpc_image: GenericImage = e2e::common::build_backend_grpc_image().await?;
     backend_grpc_image
         .with_exposed_port(ContainerPort::Tcp(50051))
         .with_wait_for(WaitFor::seconds(3)) // Fixed wait duration, since the gRPC server is HTTP/2-only
@@ -33,7 +33,7 @@ async fn create_ferron_container(
     config_file: &Path,
     cert_dir: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image: GenericImage = crate::common::build_ferron_image().await?;
+    let ferron_image: GenericImage = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(443))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -75,8 +75,8 @@ struct GRpcRProxyTestContext {
 
 impl GRpcRProxyTestContext {
     async fn new(test_name: &str, config_content: &[u8]) -> Self {
-        let cert_dir = crate::common::create_temp_dir();
-        let mut config_file = crate::common::create_temp_file();
+        let cert_dir = e2e::common::create_temp_dir();
+        let mut config_file = e2e::common::create_temp_file();
 
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         std::fs::write(cert_dir.path().join("server.crt"), cert.cert.pem()).unwrap();
@@ -162,7 +162,7 @@ async fn call_say_hello(
 
 #[tokio::test]
 async fn test_grpc_reverse_proxy_basic() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
     let config = br#"
 {
@@ -198,7 +198,7 @@ async fn test_grpc_reverse_proxy_basic() {
 
 #[tokio::test]
 async fn test_grpc_multiple_requests() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
     let config = br#"
 {

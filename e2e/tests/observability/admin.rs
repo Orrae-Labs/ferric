@@ -11,7 +11,7 @@ async fn create_ferron_container(
     webroot_dir: &std::path::Path,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = crate::common::build_ferron_image().await?;
+    let ferron_image = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(8081))
@@ -35,10 +35,10 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_admin_status_and_config() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
 
     config_file
         .as_file_mut()
@@ -60,7 +60,7 @@ async fn test_admin_status_and_config() {
         )
         .unwrap();
 
-    crate::common::write_file(webroot_dir.path().join("index.html"), b"ok").unwrap();
+    e2e::common::write_file(webroot_dir.path().join("index.html"), b"ok").unwrap();
 
     let container = create_ferron_container(webroot_dir.path(), config_file.path())
         .await

@@ -10,14 +10,14 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-mod common;
+use e2e::common;
 
 async fn create_ferron_container(
     webroot_dir: &Path,
     webroot_dir2: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -62,8 +62,8 @@ async fn test_config_reload() {
         )
         .unwrap();
 
-    self::common::write_file(webroot_dir.path().join("test.txt"), b"before reload").unwrap();
-    self::common::write_file(webroot_dir2.path().join("test.txt"), b"after reload").unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"before reload").unwrap();
+    common::write_file(webroot_dir2.path().join("test.txt"), b"after reload").unwrap();
 
     let container =
         create_ferron_container(webroot_dir.path(), webroot_dir2.path(), config_file.path())

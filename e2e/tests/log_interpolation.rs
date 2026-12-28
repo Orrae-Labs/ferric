@@ -6,7 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-mod common;
+use e2e::common;
 
 async fn create_ferron_container_with_env(
     webroot_dir: &Path,
@@ -14,7 +14,7 @@ async fn create_ferron_container_with_env(
     log_dir: &Path,
     env_vars: Vec<(&str, &str)>,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     let mut image = ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(

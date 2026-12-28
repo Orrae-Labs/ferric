@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::time::Duration;
 
-mod common;
+use e2e::common;
 
 #[tokio::test]
 async fn test_early_hints_h1() {

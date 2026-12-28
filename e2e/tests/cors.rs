@@ -6,7 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-mod common;
+use e2e::common;
 
 struct CorsTestContext {
     _container: ContainerAsync<GenericImage>,
@@ -29,7 +29,7 @@ impl CorsTestContext {
         config_file.as_file_mut().write_all(config_body).unwrap();
         config_file.flush().unwrap();
 
-        let ferron_image = self::common::build_ferron_image().await.unwrap();
+        let ferron_image = common::build_ferron_image().await.unwrap();
         let container = ferron_image
             .with_exposed_port(ContainerPort::Tcp(80))
             .with_wait_for(WaitFor::Http(Box::new(

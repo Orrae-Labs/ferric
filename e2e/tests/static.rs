@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 
 use testcontainers::{ContainerAsync, GenericImage, core::ContainerPort};
 
-mod common;
+use e2e::common;
 
 struct StaticTestContext {
     _container: ContainerAsync<GenericImage>,

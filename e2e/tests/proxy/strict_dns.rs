@@ -11,7 +11,7 @@ async fn create_backend_container(
     hostname: &str,
     backend_name: &str,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let backend_image = crate::common::build_backend_image().await?;
+    let backend_image = e2e::common::build_backend_image().await?;
     backend_image
         .with_exposed_port(ContainerPort::Tcp(3000))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -31,7 +31,7 @@ async fn create_bind9_container(
     bind9_config_file: &std::path::Path,
     zones_dir: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let bind9_image = crate::common::build_bind9_image().await?;
+    let bind9_image = e2e::common::build_bind9_image().await?;
     bind9_image
         .with_exposed_port(ContainerPort::Tcp(53))
         .with_exposed_port(ContainerPort::Udp(53))
@@ -54,7 +54,7 @@ async fn create_ferron_container(
     config_file: &std::path::Path,
     resolv_conf: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = crate::common::build_ferron_image().await?;
+    let ferron_image = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -78,12 +78,12 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_proxy_strict_dns_resolution() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let zones_dir = crate::common::create_temp_dir();
-    let mut bind9_config = crate::common::create_temp_file();
-    let mut ferron_config = crate::common::create_temp_file();
-    let mut resolv_conf = crate::common::create_temp_file();
+    let zones_dir = e2e::common::create_temp_dir();
+    let mut bind9_config = e2e::common::create_temp_file();
+    let mut ferron_config = e2e::common::create_temp_file();
+    let mut resolv_conf = e2e::common::create_temp_file();
 
     let network = "e2e-test-proxy-strict-dns";
 
@@ -197,12 +197,12 @@ backend.dns.test. IN A {backend_ip}
 
 #[tokio::test]
 async fn test_proxy_strict_dns_logical_dns_opt_out() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let zones_dir = crate::common::create_temp_dir();
-    let mut bind9_config = crate::common::create_temp_file();
-    let mut ferron_config = crate::common::create_temp_file();
-    let mut resolv_conf = crate::common::create_temp_file();
+    let zones_dir = e2e::common::create_temp_dir();
+    let mut bind9_config = e2e::common::create_temp_file();
+    let mut ferron_config = e2e::common::create_temp_file();
+    let mut resolv_conf = e2e::common::create_temp_file();
 
     let network = "e2e-test-proxy-logical-dns";
 

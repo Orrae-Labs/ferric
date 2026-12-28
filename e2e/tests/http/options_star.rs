@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::common;
+use e2e::common;
 
 /// Raw TCP is required because `reqwest` normalizes URLs and cannot send the
 /// asterisk-form request target.

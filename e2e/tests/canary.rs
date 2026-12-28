@@ -10,7 +10,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-mod common;
+use e2e::common;
 
 const RELOADED_HEADER: &str = "x-config-reloaded";
 

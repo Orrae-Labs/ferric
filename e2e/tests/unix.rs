@@ -6,7 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-mod common;
+use e2e::common;
 
 async fn exec_curl_unix(
     container: &ContainerAsync<GenericImage>,

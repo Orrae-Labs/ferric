@@ -84,8 +84,8 @@ fn write_identity(
     }
     let key = KeyPair::generate().unwrap();
     let cert = params.signed_by(&key, issuer).unwrap();
-    crate::common::write_file(dir.join(format!("{file}.crt")), cert.pem().as_bytes()).unwrap();
-    crate::common::write_file(
+    e2e::common::write_file(dir.join(format!("{file}.crt")), cert.pem().as_bytes()).unwrap();
+    e2e::common::write_file(
         dir.join(format!("{file}.key")),
         key.serialize_pem().as_bytes(),
     )
@@ -118,7 +118,7 @@ async fn start_ferron(
     config_file_name: &str,
     container_name: String,
 ) -> ContainerAsync<GenericImage> {
-    crate::common::build_ferron_image()
+    e2e::common::build_ferron_image()
         .await
         .unwrap()
         .with_exposed_port(ContainerPort::Tcp(80))
@@ -137,13 +137,13 @@ async fn start_ferron(
 
 #[tokio::test]
 async fn test_proxy_mtls_to_ferron_backend() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let dir = crate::common::create_temp_dir();
+    let dir = e2e::common::create_temp_dir();
     let dir = dir.path();
     let (ca, ca_pem) = authority("backend-ca");
     let (other_ca, _) = authority("other-ca");
-    crate::common::write_file(dir.join("ca.crt"), ca_pem.as_bytes()).unwrap();
+    e2e::common::write_file(dir.join("ca.crt"), ca_pem.as_bytes()).unwrap();
     write_identity(dir, "server", "server", &ca, Validity::Current);
     write_identity(dir, "edge", "edge", &ca, Validity::Current);
     write_identity(dir, "other", "edge", &other_ca, Validity::Current);
@@ -156,12 +156,12 @@ async fn test_proxy_mtls_to_ferron_backend() {
         "client.test:80 {\n status 200 {\n body \"ip=<{{remote.ip}}>\"\n }\n}\n".to_string(),
     ]
     .concat();
-    crate::common::write_file(dir.join("edge.conf"), edge_config.as_bytes()).unwrap();
+    e2e::common::write_file(dir.join("edge.conf"), edge_config.as_bytes()).unwrap();
 
     let edge_name = format!("e2e-proxy-mtls-edge-{}", std::process::id());
     let edge = start_ferron(dir, "edge.conf", edge_name).await;
     let backend_config = backend_config(edge.get_bridge_ip_address().await.unwrap());
-    crate::common::write_file(dir.join("backend.conf"), backend_config.as_bytes()).unwrap();
+    e2e::common::write_file(dir.join("backend.conf"), backend_config.as_bytes()).unwrap();
     let backend = start_ferron(dir, "backend.conf", backend_name()).await;
     let port = edge
         .get_host_port_ipv4(ContainerPort::Tcp(80))

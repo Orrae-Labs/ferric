@@ -11,7 +11,7 @@ async fn create_ferron_container_proxy(
     hostname: &str,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = crate::common::build_ferron_image().await?;
+    let ferron_image = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::seconds(3))
@@ -27,10 +27,10 @@ async fn create_ferron_container_proxy(
 
 #[tokio::test]
 async fn test_proxy_header_end_to_end() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
-    let mut config_a = crate::common::create_temp_file();
-    let mut config_b = crate::common::create_temp_file();
+    let mut config_a = e2e::common::create_temp_file();
+    let mut config_b = e2e::common::create_temp_file();
 
     let network = "e2e-test-proxy-header-e2e";
 

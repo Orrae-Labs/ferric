@@ -7,7 +7,7 @@ use testcontainers::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::common;
+use e2e::common;
 
 /// Ferron and a backend on an isolated Docker network, reached over raw TCP.
 struct ForwardProxySecurityContext {

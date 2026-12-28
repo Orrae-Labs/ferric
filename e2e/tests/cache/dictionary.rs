@@ -11,7 +11,7 @@ use testcontainers::{
 };
 
 use super::is_cache_hit;
-use crate::common;
+use e2e::common;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 

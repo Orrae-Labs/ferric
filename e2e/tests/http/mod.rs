@@ -1,6 +1,3 @@
-#[path = "../common/mod.rs"]
-mod common;
-
 mod body;
 mod http_method;
 mod keepalive;

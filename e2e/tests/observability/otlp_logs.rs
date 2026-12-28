@@ -8,7 +8,7 @@ use crate::otlp_setup::{
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_otlp_logs_exported() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
     let mut files = create_test_files();
     files
@@ -32,7 +32,7 @@ async fn test_otlp_logs_exported() {
         )
         .unwrap();
 
-    crate::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
+    e2e::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
 
     let network = "e2e-test-otlp-logs";
     let otlp = create_otlp_container(network).await.unwrap();

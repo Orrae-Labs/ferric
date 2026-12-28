@@ -14,9 +14,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-use crate::common::build_ocsp_image;
-
-mod common;
+use e2e::common::{self, build_ocsp_image};
 
 use rasn::der;
 use rasn_ocsp::{BasicOcspResponse, OcspResponse};
@@ -142,7 +140,7 @@ async fn create_ferron_container(
     cert_file: &Path,
     key_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(443))

@@ -1,6 +1,3 @@
-#[path = "../common/mod.rs"]
-mod common;
-
 mod affinity;
 mod circuit_half_open_timeout;
 mod circuit_latency;

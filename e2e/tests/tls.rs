@@ -1,4 +1,4 @@
-mod common;
+use e2e::common;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::{io::Write, path::Path, sync::Arc};
@@ -80,7 +80,7 @@ async fn create_ferron_container(
     cert_file: &Path,
     key_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(443))
@@ -744,7 +744,7 @@ async fn create_ferron_container_with_ticket_keys(
     key_file: &Path,
     ticket_key_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = self::common::build_ferron_image().await?;
+    let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(443))

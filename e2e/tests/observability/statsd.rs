@@ -10,7 +10,7 @@ use crate::otlp_setup::{create_ferron_container, create_test_files, poll_receive
 async fn create_statsd_container(
     network: &str,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let statsd_image = crate::common::build_statsd_image().await?;
+    let statsd_image = e2e::common::build_statsd_image().await?;
     statsd_image
         .with_exposed_port(ContainerPort::Tcp(8080))
         // Short fixed wait; the test polls the /received endpoint for datagrams.
@@ -49,7 +49,7 @@ async fn wait_for_datagram(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_statsd_metrics_emitted_datadog() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
     let mut files = create_test_files();
     files
@@ -71,7 +71,7 @@ async fn test_statsd_metrics_emitted_datadog() {
         )
         .unwrap();
 
-    crate::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
+    e2e::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
 
     let network = "e2e-test-statsd-datadog";
     let statsd = create_statsd_container(network).await.unwrap();
@@ -131,7 +131,7 @@ async fn test_statsd_metrics_emitted_datadog() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_statsd_vanilla_mode() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
     let mut files = create_test_files();
     files
@@ -151,7 +151,7 @@ async fn test_statsd_vanilla_mode() {
         )
         .unwrap();
 
-    crate::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
+    e2e::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
 
     let network = "e2e-test-statsd-vanilla";
     let statsd = create_statsd_container(network).await.unwrap();
@@ -207,7 +207,7 @@ async fn test_statsd_vanilla_mode() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_statsd_baggage_promotion() {
-    crate::common::ensure_crypto_provider();
+    e2e::common::ensure_crypto_provider();
 
     let mut files = create_test_files();
     files
@@ -241,7 +241,7 @@ async fn test_statsd_baggage_promotion() {
         )
         .unwrap();
 
-    crate::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
+    e2e::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
 
     let network = "e2e-test-statsd-baggage";
     let statsd = create_statsd_container(network).await.unwrap();
