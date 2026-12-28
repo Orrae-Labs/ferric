@@ -500,6 +500,10 @@ impl<'a> TrialGuard<'a> {
 impl Drop for TrialGuard<'_> {
     #[inline]
     fn drop(&mut self) {
+        match self.admission {
+            Admission::Trial(_) => {}
+            Admission::Unchecked | Admission::Closed(_) => return,
+        }
         let was_held = self
             .circuits
             .get(self.upstream)
