@@ -581,6 +581,9 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
                 }
                 return;
             }
+            if err.is_orderly_close() {
+                return;
+            }
             // A connection-scoped protocol violation (a malformed frame,
             // an invalid frame sequence, or a QPACK error): force the
             // connection to close with the matching H3 code.
@@ -627,10 +630,13 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
         }
         Ok(Served::Aborted) => {}
         Ok(Served::Tunnel(tunnel)) => {
-            if let Err(error) = tunnel.run(&stream).await {
+            if let Err(error) = tunnel.run(&stream).await
+                && !error.is_orderly_close()
+            {
                 report(stream_error_callback.as_ref(), stream_id, &error);
             }
         }
+        Err(Interruption::Cancelled(error)) if error.is_orderly_close() => {}
         Err(error) => {
             report(stream_error_callback.as_ref(), stream_id, &error);
             cancel(&stream).await;
@@ -1104,16 +1110,16 @@ where
 
             // Bring up the control plane (control stream plus QPACK
             // encoder/decoder streams) and write the initial SETTINGS.
-            std::future::poll_fn(|cx| -> Poll<Result<(), std::io::Error>> {
-                ready!(
-                    controls
-                        .poll_init(&mut conn, cx)
-                        .map_err(h3_control_error_to_io)
-                )?;
-                ready!(controls.poll_flush(cx).map_err(h3_control_error_to_io))?;
-                Poll::Ready(Ok(()))
+            let brought_up = std::future::poll_fn(|cx| {
+                ready!(controls.poll_init(&mut conn, cx))?;
+                controls.poll_flush(cx)
             })
-            .await?;
+            .await;
+            match brought_up {
+                Ok(()) => {}
+                Err(error) if error.is_orderly_close() => return Ok(()),
+                Err(error) => return Err(h3_control_error_to_io(error)),
+            }
 
             std::future::poll_fn(|cx| {
                 loop {
@@ -1202,6 +1208,9 @@ where
                     if !control_dead {
                         match controls.poll_flush(cx) {
                             Poll::Ready(Ok(())) => {}
+                            Poll::Ready(Err(err)) if err.is_orderly_close() => {
+                                return Poll::Ready(outcome.take().unwrap_or(Ok(())));
+                            }
                             Poll::Ready(Err(err)) => {
                                 if shutdown {
                                     control_dead = true;
@@ -1231,6 +1240,9 @@ where
                                 }
                                 Poll::Ready(Ok(Some(_))) => {}
                                 Poll::Ready(Ok(None)) => {}
+                                Poll::Ready(Err(err)) if err.is_orderly_close() => {
+                                    return Poll::Ready(outcome.take().unwrap_or(Ok(())));
+                                }
                                 Poll::Ready(Err(err)) => {
                                     if shutdown && err.is_teardown() {
                                         control_dead = true;
@@ -1359,6 +1371,9 @@ where
                             // The connection closed: nothing left to do.
                             Poll::Ready(Ok(None)) => {
                                 return Poll::Ready(Ok(()));
+                            }
+                            Poll::Ready(Err(err)) if err.is_orderly_close() => {
+                                return Poll::Ready(outcome.take().unwrap_or(Ok(())));
                             }
                             Poll::Ready(Err(err)) => {
                                 return Poll::Ready(Err(h3_transport_error_to_io(err)));

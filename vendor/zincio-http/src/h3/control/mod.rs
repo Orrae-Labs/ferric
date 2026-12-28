@@ -112,6 +112,11 @@ impl ControlError {
 }
 
 impl ControlError {
+    /// Whether the peer closed the connection without an error.
+    pub(crate) fn is_orderly_close(&self) -> bool {
+        matches!(self, Self::Transport(error) if error.is_orderly_close())
+    }
+
     /// Whether the peer only took its critical streams down, which a client
     /// may do once the connection shuts down.
     #[inline]

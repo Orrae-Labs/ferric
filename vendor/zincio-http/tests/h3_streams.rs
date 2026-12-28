@@ -895,6 +895,52 @@ async fn an_open_unknown_stream_does_not_block_the_control_stream() {
     .await;
 }
 
+// Requirement: a client may close the connection at any time. It is an error
+// only if the client says so; an unknown code stands for H3_NO_ERROR (RFC 9114
+// Sections 5.3 and 8.1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_without_an_error_is_not_an_error() {
+    within(async {
+        for (code, is_error) in [
+            (0x0100_u32, false),
+            (0, false),
+            (0x21, false),
+            (0x0102, true),
+            (0x0200, true),
+        ] {
+            for request in [None, Some(GET), Some(POST)] {
+                let (started_tx, started) = kanal::bounded_async::<()>(1);
+                let pair = Pair::new(Http3Options::new(), move |_| {
+                    let started_tx = started_tx.clone();
+                    Box::pin(async move {
+                        started_tx.send(()).await.unwrap();
+                        std::future::pending().await
+                    })
+                })
+                .await;
+                let _control = pair.settings().await;
+                let _server_control = pair.server_uni(0x00).await;
+                let _open = match &request {
+                    Some(fields) => {
+                        let open = pair.open(fields).await;
+                        started.recv().await.unwrap();
+                        Some(open)
+                    }
+                    None => None,
+                };
+                pair.client.close(code.into(), b"");
+                let served = pair.served.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(
+                    served.is_err(),
+                    is_error,
+                    "{code:#x} {request:?} {served:?}"
+                );
+            }
+        }
+    })
+    .await;
+}
+
 // Requirement: a client that takes nothing of a response for the write timeout
 // loses that stream only, with H3_REQUEST_CANCELLED. A slow client, a handler
 // that has nothing to send, and a tunnel don't end.

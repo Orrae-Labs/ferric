@@ -70,24 +70,17 @@ impl Tunnel {
     ///
     /// Returns the failure of the sending side, which the application also
     /// gets from its next write.
-    pub(super) async fn run(self, stream: &SharedRequest) -> Result<(), io::Error> {
+    pub(super) async fn run(self, stream: &SharedRequest) -> Result<(), StreamError> {
         let Self { mut output, closed } = self;
         let result = send_output(stream, &mut output).await;
-        let reported = match &result {
-            Ok(()) => {
-                // Completes the shutdown.
-                drop(output);
-                Ok(())
-            }
-            Err(error) => {
-                let reported = h3_stream_error_to_io(error.clone());
-                output.fail(h3_stream_error_to_io(error.clone()));
-                Err(reported)
-            }
-        };
+        match &result {
+            // Completes the shutdown.
+            Ok(()) => drop(output),
+            Err(error) => output.fail(h3_stream_error_to_io(error.clone())),
+        }
         // An error is the drop of the sender: nothing is ever sent.
         let _dropped = closed.await;
-        reported
+        result
     }
 }
 

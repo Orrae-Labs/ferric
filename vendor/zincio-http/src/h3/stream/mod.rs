@@ -99,6 +99,11 @@ impl StreamError {
         }
     }
 
+    /// Whether the peer closed the connection without an error.
+    pub(crate) fn is_orderly_close(&self) -> bool {
+        matches!(self, Self::Transport(error) if error.is_orderly_close())
+    }
+
     /// Whether the failure is stream-scoped (a reset or stop-sending from
     /// the peer), rather than a connection error.
     #[inline]

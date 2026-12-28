@@ -43,6 +43,25 @@ pub enum TransportError {
     Other,
 }
 
+impl TransportError {
+    /// Whether the peer just closed the connection, and reported no error:
+    /// with `H3_NO_ERROR`, or a code that stands for it because it is unknown
+    /// (RFC 9114 Section 8.1).
+    pub(crate) fn is_orderly_close(&self) -> bool {
+        match self {
+            Self::Closed { code } => {
+                !matches!(code, 0x0200..=0x0202)
+                    && H3Error::from_code(*code).is_none_or(|error| error == H3Error::NoError)
+            }
+            Self::Transport
+            | Self::Timeout
+            | Self::Reset { .. }
+            | Self::Stopped { .. }
+            | Self::Other => false,
+        }
+    }
+}
+
 impl fmt::Display for TransportError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
