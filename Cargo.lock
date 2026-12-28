@@ -1276,6 +1276,7 @@ dependencies = [
  "rasn-pkix",
  "rustc-hash",
  "rustls-pki-types",
+ "tempfile",
  "typemap_rev",
  "urlencoding",
  "windows",

@@ -568,58 +568,39 @@ mod tests {
         assert_eq!(pool.entries.keys().collect::<Vec<_>>(), [&key(usize::MAX)]);
     }
 
+    // Requirement: eviction from a full pool removes the expired handles and
+    // keeps every other one.
     #[test]
     fn pool_eviction_removes_expired() {
+        let dir = tempfile::tempdir().unwrap();
         let mut pool = FdPool::new();
-
-        let dir = std::env::temp_dir().join("ferron-pool-evict-test");
-        std::fs::create_dir_all(&dir).unwrap();
-
-        // Fill pool to capacity with non-expired handles
-        for i in 0..FD_CACHE_MAX_ENTRIES_PREEMPTIVE {
-            let file_path = dir.join(format!("file_{i}.txt"));
-            std::fs::write(&file_path, format!("content {i}")).unwrap();
-            let file = std::fs::File::open(&file_path).unwrap();
-            let std_file = zincio::fs::File::from_std(file).unwrap();
+        let mut add = |name: String, pooled_at: Instant| {
+            let path = dir.path().join(name);
+            let file = std::fs::File::create_new(&path).unwrap();
+            let key = (path, SymlinkMode::default());
             pool.entries
-                .entry((file_path, SymlinkMode::default()))
+                .entry(key.clone())
                 .or_default()
                 .handles
                 .push(PooledHandle {
-                    file: std_file,
-                    pooled_at: Instant::now(),
+                    file: zincio::fs::File::from_std(file).unwrap(),
+                    pooled_at,
                 });
+            key
+        };
+
+        // Handles from the future stay recent, however slow the host is.
+        let recent = Instant::now() + Duration::from_hours(1);
+        for i in 0..FD_CACHE_MAX_ENTRIES_PREEMPTIVE {
+            add(format!("file_{i}.txt"), recent);
         }
+        let expired = Instant::now().checked_sub(FD_CACHE_TTL).unwrap();
+        let expired_key = add("expired.txt".to_string(), expired);
+        assert_eq!(pool.total_handles(), FD_CACHE_MAX_ENTRIES_PREEMPTIVE + 1);
 
-        let expired_path = dir.join("expired.txt");
-        std::fs::write(&expired_path, b"expired").unwrap();
-        let file = std::fs::File::open(&expired_path).unwrap();
-        let std_file = zincio::fs::File::from_std(file).unwrap();
-        pool.entries
-            .entry((expired_path.clone(), SymlinkMode::default()))
-            .or_default()
-            .handles
-            .push(PooledHandle {
-                file: std_file,
-                pooled_at: Instant::now().checked_sub(Duration::from_secs(1)).unwrap(), // expired
-            });
-
-        // Pool is now over capacity; eviction should remove the expired handle
         pool.evict_if_full();
-        assert!(pool.total_handles() <= FD_CACHE_MAX_ENTRIES_PREEMPTIVE);
 
-        assert!(
-            !pool
-                .entries
-                .contains_key(&(expired_path.clone(), SymlinkMode::default()))
-                || pool
-                    .entries
-                    .get(&(expired_path, SymlinkMode::default()))
-                    .unwrap()
-                    .handles
-                    .is_empty()
-        );
-
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(pool.total_handles(), FD_CACHE_MAX_ENTRIES_PREEMPTIVE);
+        assert!(!pool.entries.contains_key(&expired_key));
     }
 }
