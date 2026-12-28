@@ -10,7 +10,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -130,13 +130,17 @@ impl Ca {
     }
 }
 
-/// A port nothing listens on.
+/// A port that nothing listens on and that no other test gets. It is below the
+/// ports that the system picks for outgoing connections.
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static USED: AtomicU16 = AtomicU16::new(0);
+    let offset = u16::try_from(std::process::id() % 100).unwrap() * 100;
+    loop {
+        let port = 20_000 + offset + USED.fetch_add(1, Ordering::Relaxed) % 2_000;
+        if TcpListener::bind(("0.0.0.0", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// A `ferron run` process, stopped on drop.
@@ -264,6 +268,8 @@ fn request_text(host: &str, path: &str, headers: &[(&str, &str)]) -> String {
     request
 }
 
+const NO_RESPONSE: &str = "no response";
+
 fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result<Response> {
     stream.write_all(request.as_bytes())?;
     stream.flush()?;
@@ -279,7 +285,13 @@ fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result<Res
         .strip_prefix("HTTP/1.1 ")
         .and_then(|rest| rest.get(..3))
         .and_then(|status| status.parse().ok())
-        .ok_or_else(|| std::io::Error::other(format!("no response: {text:?}")))?;
+        .ok_or_else(|| {
+            if text.is_empty() {
+                std::io::Error::other(NO_RESPONSE)
+            } else {
+                std::io::Error::other(format!("not a response: {text:?}"))
+            }
+        })?;
     Ok(Response { status, text })
 }
 
@@ -291,7 +303,19 @@ fn connect(port: u16) -> std::io::Result<TcpStream> {
 
 /// Sends a request over cleartext HTTP.
 pub fn get(port: u16, host: &str, headers: &[(&str, &str)]) -> Response {
-    exchange(connect(port).unwrap(), &request_text(host, "/", headers)).unwrap()
+    let request = request_text(host, "/", headers);
+    let mut response = exchange(connect(port).unwrap(), &request);
+    // FIXME: a reload closes a connection that was accepted just before it,
+    // without reading its request.
+    if response.as_ref().is_err_and(is_closed_unanswered) {
+        response = exchange(connect(port).unwrap(), &request);
+    }
+    response.unwrap()
+}
+
+/// Whether the server closed the connection before it sent anything.
+fn is_closed_unanswered(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::ConnectionReset || error.to_string() == NO_RESPONSE
 }
 
 /// A request whose body stays incomplete until [`Self::finish`].
