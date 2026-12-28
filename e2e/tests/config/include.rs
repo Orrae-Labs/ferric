@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::{io::Write, path::Path};
 
 use testcontainers::{
     GenericImage, ImageExt,
@@ -9,9 +9,9 @@ use testcontainers::{
 use e2e::common;
 
 async fn create_ferron_container(
-    webroot_dir: &std::path::Path,
-    config_file: &std::path::Path,
-    extra_file: Option<&std::path::Path>,
+    webroot_dir: &Path,
+    config_file: &Path,
+    extra_files: &[(&Path, &str)],
 ) -> Result<testcontainers::ContainerAsync<GenericImage>, testcontainers::TestcontainersError> {
     let ferron_image = common::build_ferron_image().await?;
     let mut image = ferron_image
@@ -30,10 +30,10 @@ async fn create_ferron_container(
             "/etc/ferron.conf",
         ));
 
-    if let Some(extra) = extra_file {
+    for (host_path, container_path) in extra_files {
         image = image.with_mount(Mount::bind_mount(
-            extra.to_string_lossy(),
-            "/etc/extra.conf",
+            host_path.to_string_lossy(),
+            *container_path,
         ));
     }
 
@@ -73,7 +73,7 @@ async fn test_include_extra_config() {
     let container = create_ferron_container(
         webroot_dir.path(),
         config_file.path(),
-        Some(extra_file.path()),
+        &[(extra_file.path(), "/etc/extra.conf")],
     )
     .await
     .expect("Failed to create container");
@@ -145,33 +145,16 @@ async fn test_include_glob_pattern() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let ferron_image = common::build_ferron_image().await.unwrap();
-    let container = ferron_image
-        .with_exposed_port(ContainerPort::Tcp(80))
-        .with_wait_for(WaitFor::Http(Box::new(
-            HttpWaitStrategy::new("/")
-                .with_port(ContainerPort::Tcp(80))
-                .with_response_matcher(|_| true),
-        )))
-        .with_mount(Mount::bind_mount(
-            webroot_dir.path().to_string_lossy(),
-            "/var/www/ferron",
-        ))
-        .with_mount(Mount::bind_mount(
-            config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
-        ))
-        .with_mount(Mount::bind_mount(
-            extra_a.path().to_string_lossy(),
-            "/etc/extra_a.conf",
-        ))
-        .with_mount(Mount::bind_mount(
-            extra_b.path().to_string_lossy(),
-            "/etc/extra_b.conf",
-        ))
-        .start()
-        .await
-        .unwrap();
+    let container = create_ferron_container(
+        webroot_dir.path(),
+        config_file.path(),
+        &[
+            (extra_a.path(), "/etc/extra_a.conf"),
+            (extra_b.path(), "/etc/extra_b.conf"),
+        ],
+    )
+    .await
+    .unwrap();
 
     let port = container
         .get_host_port_ipv4(80)
@@ -241,33 +224,16 @@ include "/etc/extra_b.conf"
         .unwrap();
     config_file.flush().unwrap();
 
-    let ferron_image = common::build_ferron_image().await.unwrap();
-    let container = ferron_image
-        .with_exposed_port(ContainerPort::Tcp(80))
-        .with_wait_for(WaitFor::Http(Box::new(
-            HttpWaitStrategy::new("/")
-                .with_port(ContainerPort::Tcp(80))
-                .with_response_matcher(|_| true),
-        )))
-        .with_mount(Mount::bind_mount(
-            webroot_dir.path().to_string_lossy(),
-            "/var/www/ferron",
-        ))
-        .with_mount(Mount::bind_mount(
-            config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
-        ))
-        .with_mount(Mount::bind_mount(
-            extra_a.path().to_string_lossy(),
-            "/etc/extra_a.conf",
-        ))
-        .with_mount(Mount::bind_mount(
-            extra_b.path().to_string_lossy(),
-            "/etc/extra_b.conf",
-        ))
-        .start()
-        .await
-        .unwrap();
+    let container = create_ferron_container(
+        webroot_dir.path(),
+        config_file.path(),
+        &[
+            (extra_a.path(), "/etc/extra_a.conf"),
+            (extra_b.path(), "/etc/extra_b.conf"),
+        ],
+    )
+    .await
+    .unwrap();
 
     let port = container
         .get_host_port_ipv4(80)
