@@ -2,6 +2,8 @@ use std::sync::{Arc, OnceLock};
 
 use ferron_core::runtime::Runtime;
 
+use crate::types::dns_resolver::DnsResolver;
+
 /// Global accessor for the secondary Tokio runtime handle.
 ///
 /// Populated during `ReverseProxyModule::start()` by spawning a task
@@ -19,9 +21,7 @@ static SECONDARY_RUNTIME_HANDLE: OnceLock<(
 /// connection pools. The key is a sorted `Vec<IpAddr>` so that different
 /// orderings of the same servers share one resolver.
 static RESOLVER_CACHE: OnceLock<
-    parking_lot::RwLock<
-        rustc_hash::FxHashMap<Vec<std::net::IpAddr>, Arc<hickory_resolver::TokioResolver>>,
-    >,
+    parking_lot::RwLock<rustc_hash::FxHashMap<Vec<std::net::IpAddr>, Arc<DnsResolver>>>,
 > = OnceLock::new();
 
 /// Returns the secondary runtime handle if it has been captured.
@@ -92,12 +92,7 @@ pub(crate) fn get_secondary_runtime_handle(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn get_or_create_resolver(
-    dns_servers: &[std::net::IpAddr],
-) -> Option<Arc<hickory_resolver::TokioResolver>> {
-    use hickory_resolver::TokioResolver;
-    use hickory_resolver::config::{NameServerConfig, ResolverConfig};
-
+pub(crate) fn get_or_create_resolver(dns_servers: &[std::net::IpAddr]) -> Option<Arc<DnsResolver>> {
     let mut key = dns_servers.to_vec();
     key.sort();
 
@@ -109,30 +104,7 @@ pub(crate) fn get_or_create_resolver(
     }
 
     // Slow path: build resolver and insert into cache
-    let resolver_result = if dns_servers.is_empty() {
-        TokioResolver::builder_tokio()
-            .unwrap_or_else(|_| {
-                TokioResolver::builder_with_config(
-                    ResolverConfig::default(),
-                    hickory_resolver::net::runtime::TokioRuntimeProvider::new(),
-                )
-            })
-            .build()
-    } else {
-        let mut resolver_config = ResolverConfig::default();
-        for server in dns_servers {
-            resolver_config.add_name_server(NameServerConfig::udp(*server));
-        }
-        TokioResolver::builder_with_config(
-            resolver_config,
-            hickory_resolver::net::runtime::TokioRuntimeProvider::new(),
-        )
-        .build()
-    };
-
-    let Ok(resolver) = resolver_result else {
-        return None;
-    };
+    let resolver = DnsResolver::new(dns_servers).ok()?;
     let resolver = Arc::new(resolver);
 
     let cache = RESOLVER_CACHE.get_or_init(Default::default);

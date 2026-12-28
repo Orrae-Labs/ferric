@@ -8,6 +8,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use super::dns_cache::{LookupOutcome, STRICT_DNS};
+use super::dns_resolver::ADDRESSES;
 use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, StaticUpstream};
 
 /// The path part of `url` (everything after the authority), with a leading `/`
@@ -52,7 +53,7 @@ fn backends(
         .collect()
 }
 
-/// Logs that the A and AAAA lookup of `hostname` failed.
+/// Logs that the A or AAAA lookup of `hostname` failed.
 fn log_lookup_error(
     event_sink: &ferron_observability::CompositeEventSink,
     hostname: &str,
@@ -66,7 +67,12 @@ fn log_lookup_error(
             format!("DNS lookup failed for {hostname}: {error}"),
             "DNS lookup failed",
         ),
-        LookupOutcome::Found { .. } | LookupOutcome::NoRecords => (
+        LookupOutcome::Found { .. } => (
+            ferron_observability::LogLevel::Debug,
+            format!("DNS answered only one of A and AAAA for {hostname}: {error}"),
+            "DNS lookup failed partly",
+        ),
+        LookupOutcome::NoRecords => (
             ferron_observability::LogLevel::Debug,
             format!("No A/AAAA records for {hostname}: {error}"),
             "No A/AAAA records",
@@ -113,21 +119,11 @@ async fn look_up_addresses(
         return LookupOutcome::Failed;
     };
 
-    match resolver.lookup_ip(hostname.clone()).await {
-        Ok(lookup) => {
-            let ttl = lookup
-                .valid_until()
-                .saturating_duration_since(std::time::Instant::now());
-            let mut records: Vec<IpAddr> = lookup.iter().collect();
-            records.sort_unstable();
-            LookupOutcome::Found { records, ttl }
-        }
-        Err(e) => {
-            let outcome = LookupOutcome::from(&e);
-            log_lookup_error(&event_sink, &hostname, &outcome, &e);
-            outcome
-        }
+    let (outcome, error) = resolver.look_up(&hostname, ADDRESSES).await;
+    if let Some(error) = error {
+        log_lookup_error(&event_sink, &hostname, &outcome, &error);
     }
+    outcome
 }
 
 /// Resolve A/AAAA records for the hostname in `StaticUpstream`.

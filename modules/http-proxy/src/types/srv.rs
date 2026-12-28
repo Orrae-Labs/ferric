@@ -4,6 +4,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use super::dns_cache::{LookupOutcome, SRV, SrvTarget};
+use super::dns_resolver::TARGETS;
 use super::upstream::{DnsResolutionStatus, ResolvedUpstream, SrvUpstream, UpstreamInner};
 
 /// The scheme of the backends behind `srv_name`, from its service label.
@@ -88,59 +89,29 @@ async fn look_up_targets(
         return LookupOutcome::Failed;
     };
 
-    // Perform SRV lookup
-    let srv_records = match resolver.srv_lookup(&srv_name).await {
-        Ok(records) => records,
-        Err(e) => {
-            event_sink.emit(ferron_observability::Event::Log(
-                ferron_observability::LogEvent {
-                    level: ferron_observability::LogLevel::Warn,
-                    message: format!("SRV lookup failed for {srv_name}: {e}"),
-                    summary: "SRV lookup failed".into(),
-                    target: crate::LOG_TARGET,
-                    attributes: vec![
-                        (
-                            "dns.name",
-                            ferron_observability::LogAttributeValue::String(srv_name.clone()),
-                        ),
-                        (
-                            "error.message",
-                            ferron_observability::LogAttributeValue::String(e.to_string()),
-                        ),
-                    ],
-                    trace_context: None,
-                },
-            ));
-            return LookupOutcome::from(&e);
-        }
-    };
-
-    // Calculate TTL for SRV records
-    let ttl = srv_records
-        .valid_until()
-        .saturating_duration_since(std::time::Instant::now());
-
-    let mut targets: Vec<SrvTarget> = srv_records
-        .answers()
-        .iter()
-        .filter_map(|record| {
-            let hickory_proto::rr::RData::SRV(srv) = &record.data else {
-                return None;
-            };
-            Some(SrvTarget {
-                host: srv.target.to_string().trim_end_matches('.').to_owned(),
-                port: srv.port,
-                priority: srv.priority,
-                weight: srv.weight,
-            })
-        })
-        .collect();
-    targets.sort_unstable();
-
-    LookupOutcome::Found {
-        records: targets,
-        ttl,
+    let (outcome, error) = resolver.look_up(&srv_name, TARGETS).await;
+    if let Some(e) = error {
+        event_sink.emit(ferron_observability::Event::Log(
+            ferron_observability::LogEvent {
+                level: ferron_observability::LogLevel::Warn,
+                message: format!("SRV lookup failed for {srv_name}: {e}"),
+                summary: "SRV lookup failed".into(),
+                target: crate::LOG_TARGET,
+                attributes: vec![
+                    (
+                        "dns.name",
+                        ferron_observability::LogAttributeValue::String(srv_name),
+                    ),
+                    (
+                        "error.message",
+                        ferron_observability::LogAttributeValue::String(e.to_string()),
+                    ),
+                ],
+                trace_context: None,
+            },
+        ));
     }
+    outcome
 }
 
 #[cfg(test)]

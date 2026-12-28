@@ -433,6 +433,8 @@ Ferron keeps the answers for `upstream` hostnames and `srv` names for the TTL th
 | The name does not exist or has no records             | Requests get a `502 Bad Gateway`. Ferron looks the name up again after 5 seconds at the earliest.                                   |
 | No usable answer, such as a timeout or a server error | Ferron keeps the last known records for up to 24 hours after their TTL, and tries again every 30 seconds. It logs a warning. Without known records, requests get a `502 Bad Gateway`, and the next lookup follows after 5 seconds at the earliest. |
 
+For one hostname, Ferron asks for A and AAAA records, and also tries the search domains of `/etc/resolv.conf` if the name does not end with a dot. The name counts as gone only if the DNS server says so to all of these questions. If only the A or only the AAAA lookup fails, Ferron uses the new records of the other one together with the last known records of the failed one.
+
 A slow DNS server delays requests by at most 1.8 seconds if Ferron still has the last known records. The lookup goes on in the background.
 
 An old address can belong to another service by the time Ferron uses it. If that matters to you, use `https://` upstreams: Ferron then checks the certificate of the backend on every new connection.

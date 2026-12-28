@@ -77,27 +77,30 @@ pub(crate) static DNS_CACHE_MISSES: std::sync::atomic::AtomicU64 =
 #[derive(Debug)]
 pub(super) enum LookupOutcome<T> {
     /// The records, and how long they may be cached.
-    Found { records: Vec<T>, ttl: Duration },
+    Found {
+        records: Vec<T>,
+        ttl: Duration,
+        /// Matches the records that a failed query would have given. The last
+        /// known ones stay in use.
+        unanswered: Vec<fn(&T) -> bool>,
+    },
     /// The DNS server says that there are no such records.
     NoRecords,
     /// The DNS server could not be reached or could not answer.
     Failed,
 }
 
-impl<T> From<&NetError> for LookupOutcome<T> {
-    fn from(error: &NetError) -> Self {
-        // The resolver also reports SERVFAIL and similar codes as no records.
-        if let NetError::Dns(DnsError::NoRecordsFound(no_records)) = error
-            && matches!(
+/// Whether `error` is an answer that there are no such records.
+pub(super) const fn is_no_records(error: &NetError) -> bool {
+    // The resolver also reports SERVFAIL and similar codes as no records.
+    matches!(
+        error,
+        NetError::Dns(DnsError::NoRecordsFound(no_records))
+            if matches!(
                 no_records.response_code,
                 ResponseCode::NoError | ResponseCode::NXDomain
             )
-        {
-            Self::NoRecords
-        } else {
-            Self::Failed
-        }
-    }
+    )
 }
 
 struct Entry<T> {
@@ -252,10 +255,23 @@ where
         let mut entry = self.entries.entry(key).or_insert_with(|| Entry::empty(now));
         entry.lookup = None;
         match outcome {
-            LookupOutcome::Found { records, ttl } => {
+            LookupOutcome::Found {
+                mut records,
+                ttl,
+                unanswered,
+            } => {
+                let mut kept = entry.use_stale(now).unwrap_or_default();
+                kept.retain(|record| unanswered.iter().any(|matches| matches(record)));
+                entry.use_until = now + ttl;
+                if kept.is_empty() {
+                    entry.expires_at = entry.use_until;
+                } else {
+                    // `expires_at` stays, since it limits how long the last
+                    // known records can be used.
+                    entry.use_until = entry.use_until.min(now + STALE_RECHECK);
+                    records.append(&mut kept);
+                }
                 entry.records = records;
-                entry.expires_at = now + ttl;
-                entry.use_until = entry.expires_at;
             }
             LookupOutcome::Failed if entry.use_stale(now).is_some() => {}
             LookupOutcome::NoRecords | LookupOutcome::Failed => {
@@ -302,7 +318,15 @@ where
     /// Stores an answer without a lookup.
     #[cfg(test)]
     pub(super) fn insert(&self, key: K, records: Vec<T>, ttl: Duration) {
-        self.finish(key, LookupOutcome::Found { records, ttl });
+        let unanswered = Vec::new();
+        self.finish(
+            key,
+            LookupOutcome::Found {
+                records,
+                ttl,
+                unanswered,
+            },
+        );
     }
 }
 
@@ -386,6 +410,7 @@ mod tests {
         LookupOutcome::Found {
             records: vec![record],
             ttl: TTL,
+            unanswered: Vec::new(),
         }
     }
 
@@ -489,6 +514,31 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn only_the_records_of_a_failed_query_stay_in_use() {
+        let cache = Arc::<TestCache>::default();
+        cache.insert("name", vec![1, 2, 100], TTL);
+        let partly_found = || LookupOutcome::Found {
+            records: vec![3],
+            ttl: 10 * TTL,
+            unanswered: vec![|record| *record >= 100],
+        };
+        tokio::time::advance(TTL).await;
+        assert_eq!(
+            request(&cache, Duration::ZERO, partly_found()).await,
+            [3, 100]
+        );
+        // The failed query is tried again before the TTL of the other ends.
+        tokio::time::advance(STALE_RECHECK).await;
+        assert_eq!(request(&cache, Duration::ZERO, found(4)).await, [4]);
+
+        cache.insert("name", vec![1, 100], TTL);
+        tokio::time::advance(MAX_STALE + TTL).await;
+        assert_eq!(request(&cache, Duration::ZERO, partly_found()).await, [3]);
+        tokio::time::advance(STALE_RECHECK).await;
+        assert_eq!(request(&cache, Duration::ZERO, found(4)).await, [3]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn expired_records_are_dropped_after_a_day() {
         let cache = Arc::<TestCache>::default();
         cache.insert("name", vec![1], TTL);
@@ -551,21 +601,18 @@ mod tests {
 
     #[test]
     fn only_an_answer_from_the_dns_server_counts_as_no_records() {
-        let outcome = |code| {
-            let mut no_records =
+        let no_records = |code| {
+            let mut error =
                 hickory_resolver::net::NoRecords::new(hickory_proto::op::Query::default(), code);
-            no_records.negative_ttl = Some(60);
-            LookupOutcome::<u8>::from(&NetError::from(DnsError::NoRecordsFound(no_records)))
+            error.negative_ttl = Some(60);
+            is_no_records(&NetError::from(DnsError::NoRecordsFound(error)))
         };
         for code in [ResponseCode::NXDomain, ResponseCode::NoError] {
-            assert!(matches!(outcome(code), LookupOutcome::NoRecords), "{code}");
+            assert!(no_records(code), "{code}");
         }
         for code in [ResponseCode::ServFail, ResponseCode::Refused] {
-            assert!(matches!(outcome(code), LookupOutcome::Failed), "{code}");
+            assert!(!no_records(code), "{code}");
         }
-        assert!(matches!(
-            LookupOutcome::<u8>::from(&NetError::Timeout),
-            LookupOutcome::Failed
-        ));
+        assert!(!is_no_records(&NetError::Timeout));
     }
 }

@@ -1,0 +1,370 @@
+//! DNS lookups that tell a missing record from a failed query.
+//!
+//! Hickory tries several names for one hostname (the search domains of
+//! `resolv.conf`) and, for addresses, two record types. When none has a record,
+//! it returns the error of just one query. A cached "no such record" for one of
+//! them would then hide that the DNS server did not answer the others, and
+//! working backends would be dropped. So each query is made on its own here.
+
+use std::net::IpAddr;
+use std::time::Instant;
+
+use futures_util::future::join_all;
+use hickory_proto::rr::{Name, RData, RecordType};
+use hickory_resolver::TokioResolver;
+use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
+use hickory_resolver::lookup::Lookup;
+use hickory_resolver::net::NetError;
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::proto::rr::IntoName;
+
+use super::dns_cache::{LookupOutcome, SrvTarget, is_no_records};
+
+/// One record type of a lookup.
+pub(super) struct RecordQuery<T: 'static> {
+    record_type: RecordType,
+    /// The value of a record, if it is of this type.
+    read: fn(&RData) -> Option<T>,
+    /// Whether a value comes from this record type.
+    matches: fn(&T) -> bool,
+}
+
+/// The A and AAAA records of a host.
+pub(super) const ADDRESSES: &[RecordQuery<IpAddr>] = &[
+    RecordQuery {
+        record_type: RecordType::A,
+        read: RData::ip_addr,
+        matches: IpAddr::is_ipv4,
+    },
+    RecordQuery {
+        record_type: RecordType::AAAA,
+        read: RData::ip_addr,
+        matches: IpAddr::is_ipv6,
+    },
+];
+
+/// The SRV records of a service.
+pub(super) const TARGETS: &[RecordQuery<SrvTarget>] = &[RecordQuery {
+    record_type: RecordType::SRV,
+    read: |data| {
+        let RData::SRV(srv) = data else {
+            return None;
+        };
+        Some(SrvTarget {
+            host: srv.target.to_string().trim_end_matches('.').to_owned(),
+            port: srv.port,
+            priority: srv.priority,
+            weight: srv.weight,
+        })
+    },
+    matches: |_| true,
+}];
+
+/// A resolver for one list of DNS servers.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct DnsResolver {
+    resolver: TokioResolver,
+    /// The domains to append to a name that is not fully qualified.
+    search: Vec<Name>,
+    /// Names with more labels than this are tried as they are first.
+    ndots: usize,
+}
+
+impl DnsResolver {
+    /// Uses `dns_servers`, or the system configuration if the list is empty.
+    pub(crate) fn new(dns_servers: &[IpAddr]) -> Result<Self, NetError> {
+        let (config, options) = if dns_servers.is_empty() {
+            hickory_resolver::system_conf::read_system_conf().unwrap_or_default()
+        } else {
+            let mut config = ResolverConfig::default();
+            for server in dns_servers {
+                config.add_name_server(NameServerConfig::udp(*server));
+            }
+            (config, ResolverOpts::default())
+        };
+        Self::with_config(config, options)
+    }
+
+    fn with_config(config: ResolverConfig, options: ResolverOpts) -> Result<Self, NetError> {
+        let search = config
+            .domain()
+            .into_iter()
+            .chain(config.search())
+            .cloned()
+            .collect();
+        let ndots = options.ndots;
+        let resolver = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+            .with_options(options)
+            .build()?;
+        Ok(Self {
+            resolver,
+            search,
+            ndots,
+        })
+    }
+
+    /// The fully qualified names that `host` can stand for, in the order in
+    /// which to try them.
+    fn names(&self, host: &str) -> Result<Vec<Name>, NetError> {
+        let name = host.into_name()?;
+        if name.is_fqdn() {
+            return Ok(vec![name]);
+        }
+        let mut as_given = name.clone();
+        as_given.set_fqdn(true);
+        // A name that gets too long with a search domain cannot exist.
+        let mut names: Vec<Name> = self
+            .search
+            .iter()
+            .filter_map(|domain| name.clone().append_domain(domain).ok())
+            .collect();
+        if usize::from(name.num_labels()) > self.ndots || name.is_localhost() {
+            names.insert(0, as_given);
+        } else {
+            names.push(as_given);
+        }
+        let mut seen = std::collections::HashSet::new();
+        names.retain(|name| seen.insert(name.clone()));
+        Ok(names)
+    }
+
+    /// Looks up the records of `host`.
+    ///
+    /// The first name with records counts. There are no records only if the DNS
+    /// server says so for every name and record type, as with `getaddrinfo` in
+    /// glibc. The error is the one to report.
+    pub(super) async fn look_up<T>(
+        &self,
+        host: &str,
+        queries: &[RecordQuery<T>],
+    ) -> (LookupOutcome<T>, Option<NetError>) {
+        let names = match self.names(host) {
+            Ok(names) => names,
+            Err(error) => return (LookupOutcome::Failed, Some(error)),
+        };
+        let mut failure = None;
+        let mut no_records = None;
+        for name in names {
+            let answers = join_all(
+                queries
+                    .iter()
+                    .map(|query| self.resolver.lookup(name.clone(), query.record_type)),
+            )
+            .await;
+            match merge(queries, answers) {
+                (outcome @ LookupOutcome::Found { .. }, error) => return (outcome, error),
+                (LookupOutcome::Failed, error) => failure = Some(error),
+                (LookupOutcome::NoRecords, error) => no_records = error,
+            }
+        }
+        failure.map_or((LookupOutcome::NoRecords, no_records), |error| {
+            (LookupOutcome::Failed, error)
+        })
+    }
+}
+
+/// Combines the answers to `queries` for one name.
+fn merge<T>(
+    queries: &[RecordQuery<T>],
+    answers: Vec<Result<Lookup, NetError>>,
+) -> (LookupOutcome<T>, Option<NetError>) {
+    let mut records = Vec::new();
+    let mut valid_until: Option<Instant> = None;
+    let mut unanswered = Vec::new();
+    let mut failure = None;
+    let mut no_records = None;
+    for (query, answer) in queries.iter().zip(answers) {
+        match answer {
+            Ok(lookup) => {
+                let count = records.len();
+                records.extend(
+                    lookup
+                        .answers()
+                        .iter()
+                        .filter_map(|record| (query.read)(&record.data)),
+                );
+                if records.len() > count {
+                    let end = lookup.valid_until();
+                    valid_until = Some(valid_until.map_or(end, |until| until.min(end)));
+                }
+            }
+            Err(error) if is_no_records(&error) => no_records = Some(error),
+            Err(error) => {
+                unanswered.push(query.matches);
+                failure = Some(error);
+            }
+        }
+    }
+    if let Some(valid_until) = valid_until {
+        let ttl = valid_until.saturating_duration_since(Instant::now());
+        let found = LookupOutcome::Found {
+            records,
+            ttl,
+            unanswered,
+        };
+        (found, failure)
+    } else if failure.is_some() {
+        (LookupOutcome::Failed, failure)
+    } else {
+        (LookupOutcome::NoRecords, no_records)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    use hickory_proto::op::{Message, ResponseCode};
+    use hickory_proto::rr::Record;
+
+    /// What the test DNS server says about one name and record type.
+    #[derive(Clone)]
+    enum Reply {
+        Records(Vec<RData>),
+        Code(ResponseCode),
+    }
+
+    const A: RecordType = RecordType::A;
+    const AAAA: RecordType = RecordType::AAAA;
+    const SRV: RecordType = RecordType::SRV;
+    const MISSING: Reply = Reply::Code(ResponseCode::NXDomain);
+    const EMPTY: Reply = Reply::Records(Vec::new());
+    const BROKEN: Reply = Reply::Code(ResponseCode::ServFail);
+
+    fn v4() -> Reply {
+        Reply::Records(vec![RData::A(Ipv4Addr::new(192, 0, 2, 1).into())])
+    }
+
+    fn v6() -> Reply {
+        Reply::Records(vec![RData::AAAA(Ipv6Addr::LOCALHOST.into())])
+    }
+
+    /// A resolver with the search domain `search.test` for a DNS server that
+    /// gives `replies`, and says that any other name does not exist.
+    async fn resolver(replies: Vec<(&'static str, RecordType, Reply)>) -> DnsResolver {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address: SocketAddr = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = [0; 1500];
+            loop {
+                let (length, client) = socket.recv_from(&mut buffer).await.unwrap();
+                let mut message = Message::from_vec(&buffer[..length])
+                    .unwrap()
+                    .into_response();
+                let query = message.queries[0].clone();
+                let name = query.name().to_ascii().to_ascii_lowercase();
+                let reply = replies
+                    .iter()
+                    .find(|(n, t, _)| *n == name && *t == query.query_type())
+                    .map_or(MISSING, |(_, _, reply)| reply.clone());
+                match reply {
+                    Reply::Records(records) => {
+                        for data in records {
+                            message.add_answer(Record::from_rdata(query.name().clone(), 60, data));
+                        }
+                    }
+                    Reply::Code(code) => message.metadata.response_code = code,
+                }
+                let _sent = socket.send_to(&message.to_vec().unwrap(), client).await;
+            }
+        });
+        let mut server = NameServerConfig::udp(address.ip());
+        server.connections[0].port = address.port();
+        let mut config = ResolverConfig::from_name_servers(vec![server]);
+        config.add_search(Name::from_ascii("search.test.").unwrap());
+        DnsResolver::with_config(config, ResolverOpts::default()).unwrap()
+    }
+
+    /// The addresses of `backend.test`, or `None` if the lookup failed.
+    async fn addresses(replies: Vec<(&'static str, RecordType, Reply)>) -> Option<Vec<IpAddr>> {
+        let resolver = resolver(replies).await;
+        match resolver.look_up("backend.test", ADDRESSES).await.0 {
+            LookupOutcome::Found { records, .. } => Some(records),
+            LookupOutcome::NoRecords => Some(Vec::new()),
+            LookupOutcome::Failed => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_is_gone_only_if_every_query_says_so() {
+        // Requirement: a query that failed is not hidden by the answer to
+        // another one, whether that is for the other record type or for a name
+        // from the search list.
+        let name = "backend.test.";
+        let none = Some(Vec::new());
+        assert_eq!(addresses(vec![]).await, none);
+        assert_eq!(
+            addresses(vec![(name, A, EMPTY), (name, AAAA, EMPTY)]).await,
+            none
+        );
+        for (a, aaaa) in [(BROKEN, EMPTY), (EMPTY, BROKEN), (BROKEN, BROKEN)] {
+            assert_eq!(
+                addresses(vec![(name, A, a), (name, AAAA, aaaa)]).await,
+                None
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_with_records_counts_even_if_the_other_query_failed() {
+        let name = "backend.test.";
+        for (a, aaaa, expected) in [
+            (v4(), v6(), vec!["192.0.2.1", "::1"]),
+            (v4(), EMPTY, vec!["192.0.2.1"]),
+            (v4(), BROKEN, vec!["192.0.2.1"]),
+            (BROKEN, v6(), vec!["::1"]),
+        ] {
+            let expected: Vec<IpAddr> = expected.iter().map(|ip| ip.parse().unwrap()).collect();
+            let found = addresses(vec![(name, A, a), (name, AAAA, aaaa)]).await;
+            assert_eq!(found, Some(expected));
+        }
+
+        let resolver = resolver(vec![(name, A, v4()), (name, AAAA, BROKEN)]).await;
+        let (outcome, error) = resolver.look_up("backend.test", ADDRESSES).await;
+        assert!(error.is_some());
+        let LookupOutcome::Found { unanswered, .. } = outcome else {
+            panic!("no records: {outcome:?}");
+        };
+        let missed = |ip: &str| {
+            unanswered
+                .iter()
+                .any(|matches| matches(&ip.parse().unwrap()))
+        };
+        assert!(missed("::1"));
+        assert!(!missed("192.0.2.1"));
+    }
+
+    #[tokio::test]
+    async fn an_srv_name_is_gone_only_if_every_name_is() {
+        let name = "_http._tcp.backend.test.";
+        let broken = resolver(vec![(name, SRV, BROKEN)]).await;
+        let (outcome, _) = broken.look_up("_http._tcp.backend.test", TARGETS).await;
+        assert!(matches!(outcome, LookupOutcome::Failed), "{outcome:?}");
+        let gone = resolver(vec![]).await;
+        let (outcome, _) = gone.look_up("_http._tcp.backend.test", TARGETS).await;
+        assert!(matches!(outcome, LookupOutcome::NoRecords), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn names_are_tried_in_the_order_of_the_search_list() {
+        let resolver = resolver(vec![]).await;
+        for (host, names) in [
+            ("a.b", vec!["a.b.", "a.b.search.test."]),
+            ("a", vec!["a.search.test.", "a."]),
+            ("localhost", vec!["localhost.", "localhost.search.test."]),
+            ("a.", vec!["a."]),
+        ] {
+            let tried: Vec<String> = resolver
+                .names(host)
+                .unwrap()
+                .iter()
+                .map(Name::to_ascii)
+                .collect();
+            assert_eq!(tried, names, "{host}");
+        }
+    }
+}
