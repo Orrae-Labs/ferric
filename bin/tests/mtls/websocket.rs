@@ -702,6 +702,21 @@ fn an_upgrade_that_the_backend_cannot_do_is_a_clear_502() {
     }
 }
 
+// Requirement: a backend that never says whether it does extended CONNECT holds
+// an attempt for ten seconds at most, also without a `connection_timeout`.
+#[test]
+fn an_upgrade_does_not_wait_forever_for_the_settings() {
+    let lab = Lab::new();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = silent.local_addr().unwrap();
+    let (port, _edge) = lab.edge(&format!(
+        "http2_only true\nmax_retries_per_upstream 0\n\
+         upstream \"http://{address}\" {{\nconnection_timeout false\n}}"
+    ));
+    let (head, _stream) = websocket(port, "/chat");
+    assert!(head.starts_with("http/1.1 504 "), "{head}");
+}
+
 // Requirement: tunnels count toward the streams that an HTTP/2 backend allows on
 // a connection. Requests beyond them use another connection instead of waiting
 // for a tunnel to end, and streams that have ended are free again.

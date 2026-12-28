@@ -39,6 +39,11 @@ const MAX_DRAINED_BYTES: u64 = 256 * 1024;
 /// counts toward the limits of the pool until then.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How long an upgrade waits for the settings of an HTTP/2 backend if the
+/// `connection_timeout` is off. Without a limit, a backend that never sends them
+/// would hold the request forever.
+const SETTINGS_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The backend a pooled send targets, and how to reach it.
 pub(super) struct PoolTarget<'a> {
     pub config: &'a ProxyConfig,
@@ -875,11 +880,12 @@ async fn does_extended_connect(
     wrapper: &mut SendRequestWrapper,
     target: &PoolTarget<'_>,
 ) -> Result<bool, ProxyError> {
-    let settings = wrapper.does_extended_connect();
-    let Some(limit) = target.upstream.inner.connection_timeout else {
-        return Ok(settings.await);
-    };
-    zincio::time::timeout(limit, settings)
+    let limit = target
+        .upstream
+        .inner
+        .connection_timeout
+        .unwrap_or(SETTINGS_TIMEOUT);
+    zincio::time::timeout(limit, wrapper.does_extended_connect())
         .await
         .map_err(|_| ProxyError::ConnectionTimeoutElapsed)
 }

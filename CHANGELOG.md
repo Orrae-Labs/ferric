@@ -222,6 +222,7 @@
 - **A request without its body does not affect the next one**: if a request declared a body that was not there, Ferron sent only its header and used the connection to the backend again. Ferron now ends that connection, and answers with `400`.
 - **Tunnels do not hold up other requests to an HTTP/2 backend**: open WebSocket tunnels and long responses count toward the number of streams that the backend allows on a connection. Requests beyond that number waited until a stream ended. Ferron now sends them on another connection.
 - **A failed upgrade keeps the connection to an HTTP/2 backend**: if a client asked for a WebSocket with a wrong key, or the backend did not accept the upgrade, Ferron closed the connection that other requests share. It now stays open.
+- **An upgrade does not wait forever for an HTTP/2 backend**: with `connection_timeout false`, a WebSocket request waited without a limit for the settings of the backend. Each attempt now waits at most 10 seconds.
 - **`connection_timeout` works as documented**: Ferron refused `connection_timeout false`, and warned that it does not know the directive in an `srv` block. Both are now accepted.
 
 #### Forward proxy
