@@ -30,6 +30,8 @@ impl ConfigurationValidator for AdminConfigurationValidator {
 
                 ferron_core::validate_nested!(admin, used(sub), listen, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
 
+                validate_single_listen(admin)?;
+
                 ferron_core::validate_nested!(admin, used(sub), auth_token, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
 
                 ferron_core::validate_nested!(admin, used(sub), health, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
@@ -47,6 +49,20 @@ impl ConfigurationValidator for AdminConfigurationValidator {
 
         Ok(())
     }
+}
+
+fn validate_single_listen(
+    admin: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    let entries = admin.directives.get("listen");
+    entries
+        .and_then(|entries| entries.get(1))
+        .map_or(Ok(()), |second| {
+            Err(ConfigurationValidationError::from(
+                "Invalid directive 'listen': the admin API listens on one address, so only one `listen` is allowed in `admin`",
+            )
+            .with_span(entry_span(second)))
+        })
 }
 
 fn validate_auth_token(

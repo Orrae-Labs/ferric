@@ -211,4 +211,27 @@ mod tests {
         assert!(error.contains("only one `admin` block"), "{error}");
         assert_eq!(validate(&with_token), Ok(()));
     }
+
+    // Requirement: the admin API listens on one address, and does not ignore another one.
+    #[test]
+    fn a_second_listen_is_refused() {
+        let text = |value: &str| ServerConfigurationValue::String(value.to_string(), None);
+        let first = ("listen", text("127.0.0.1:8081"));
+        let mut config = admin(vec![], std::slice::from_ref(&first));
+        assert_eq!(validate(&config), Ok(()));
+        let children = std::sync::Arc::make_mut(&mut config.directives)
+            .get_mut("admin")
+            .and_then(|entries| entries[0].children.as_mut())
+            .unwrap();
+        std::sync::Arc::make_mut(&mut children.directives)
+            .get_mut("listen")
+            .unwrap()
+            .push(ServerConfigurationDirectiveEntry {
+                args: vec![text("0.0.0.0:8081")],
+                children: None,
+                span: None,
+            });
+        let error = validate(&config).unwrap_err();
+        assert!(error.contains("only one `listen`"), "{error}");
+    }
 }

@@ -49,6 +49,7 @@ impl crate::config::validator::ConfigurationValidator for BuiltinConfigurationVa
             validate_directive!(config, used_directives, tcp, no_args, {
                 let mut sub = std::collections::HashSet::new();
                 validate_nested!(tcp, used(sub), listen, args(*) => [ServerConfigurationValue::String(_, _)]);
+                validate_listen_addresses(tcp)?;
                 validate_nested!(tcp, used(sub), send_buf, args(1) => [ServerConfigurationValue::Number(_, _)]);
                 validate_nested!(tcp, used(sub), recv_buf, args(1) => [ServerConfigurationValue::Number(_, _)]);
                 validate_nested!(tcp, used(sub), backlog, args(1) => [ServerConfigurationValue::Number(_, _)]);
@@ -82,6 +83,21 @@ impl crate::config::validator::ConfigurationValidator for BuiltinConfigurationVa
 
         Ok(())
     }
+}
+
+/// Refuses a `listen` without an address, which would open the ports on every address.
+fn validate_listen_addresses(
+    tcp: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    let mut entries = tcp.directives.get("listen").into_iter().flatten();
+    entries
+        .find(|entry| entry.args.is_empty())
+        .map_or(Ok(()), |entry| {
+            Err(ConfigurationValidationError::from(
+                "Invalid directive 'listen': expected at least one address, such as `listen 127.0.0.1`",
+            )
+            .with_span(entry_span(entry)))
+        })
 }
 
 /// Checks that each `control_plane.metadata` entry has one string value.
@@ -436,4 +452,58 @@ fn validate_unix_directives(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::validator::{ConfigurationValidator, ConfigurationValidatorContext};
+
+    fn entry(
+        args: &[&str],
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args: args
+                .iter()
+                .map(|&text| ServerConfigurationValue::String(text.to_owned(), None))
+                .collect(),
+            children,
+            span: None,
+        }
+    }
+
+    fn block(
+        name: &str,
+        entries: Vec<ServerConfigurationDirectiveEntry>,
+    ) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: std::sync::Arc::new(std::iter::once((name.to_owned(), entries)).collect()),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    // Requirement: a `listen` that names no address does not open the ports on all of them.
+    #[test]
+    fn listen_needs_an_address() {
+        let validate = |listens: &[&[&str]]| {
+            let listens = listens.iter().map(|args| entry(args, None)).collect();
+            let config = block("tcp", vec![entry(&[], Some(block("listen", listens)))]);
+            let mut ctx = ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: true,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            BuiltinConfigurationValidator
+                .validate_block(&config, &mut ctx)
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(validate(&[&["127.0.0.1"], &["127.0.0.2", "::1"]]), Ok(()));
+        for listens in [&[&[][..]][..], &[&["127.0.0.1"], &[]]] {
+            let error = validate(listens).unwrap_err();
+            assert!(error.contains("at least one address"), "{error}");
+        }
+    }
 }

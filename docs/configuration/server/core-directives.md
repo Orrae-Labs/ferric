@@ -114,7 +114,7 @@ Default: all available CPU cores.
 
 The global `tcp` block holds these directives. There can be only one, so put all of them in it.
 
-`listen <address: string>` sets the bind addresses for TCP listeners. It accepts IP addresses or full socket addresses. A socket address must use the same port that Ferron starts. To change the default HTTP ports, use `default_http_port` and `default_https_port` instead.
+`listen <address: string>...` sets the bind addresses for TCP listeners. It accepts one or more IP addresses or full socket addresses. If `listen` is there several times, Ferron listens on the addresses of all of them. A socket address must use the same port that Ferron starts. To change the default HTTP ports, use `default_http_port` and `default_https_port` instead.
 
 Default: `[::]:<http-port>`.
 
@@ -212,7 +212,7 @@ The `admin` block configures the built-in administration endpoints. Use only one
 
 | Directive     | Arguments            | Default            | Description                                                             |
 | ------------- | -------------------- | ------------------ | ----------------------------------------------------------------------- |
-| `listen`      | `<address: string>`  | `127.0.0.1:8081`   | Socket address for the admin HTTP listener.                             |
+| `listen`      | `<address: string>`  | `127.0.0.1:8081`   | Socket address for the admin HTTP listener. Only one is allowed.        |
 | `auth_token`  | `<token: string>`    | none               | Bearer token. Clients send `Authorization: Bearer <token>`.             |
 | `health`      | `[bool]`             | `true`             | Enables `GET /health`.                                                  |
 | `status`      | `[bool]`             | `true`             | Enables `GET /status`.                                                  |

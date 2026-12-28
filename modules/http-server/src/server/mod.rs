@@ -418,47 +418,51 @@ fn resolve_tcp_buffer_size(
     })?))
 }
 
+/// The addresses of all `listen` directives, without repeated ones, or every address if there is
+/// no such directive.
+fn resolve_tcp_addresses(
+    tcp_config: Option<&ServerConfigurationBlock>,
+    port: u16,
+) -> anyhow::Result<Vec<SocketAddr>> {
+    let mut addresses = Vec::new();
+    let entries = tcp_config.and_then(|config| config.directives.get("listen"));
+    for value in entries.into_iter().flatten().flat_map(|entry| &entry.args) {
+        let listen = value
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("tcp.listen must be a string"))?;
+        let address = if let Ok(address) = listen.parse::<SocketAddr>() {
+            if address.port() != port {
+                anyhow::bail!(
+                    "tcp.listen address port {} does not match the configured HTTP port {}",
+                    address.port(),
+                    port
+                );
+            }
+            address
+        } else {
+            SocketAddr::new(
+                listen
+                    .parse::<IpAddr>()
+                    .map_err(|_| anyhow::anyhow!("Invalid tcp.listen address '{listen}'"))?,
+                port,
+            )
+        };
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    if addresses.is_empty() {
+        addresses.push(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port));
+    }
+    Ok(addresses)
+}
+
 fn resolve_tcp_listener_options(
     global_config: &ServerConfigurationBlock,
     port: u16,
 ) -> anyhow::Result<tcp::TcpListenerOptions> {
     let tcp_config = tcp_config(global_config);
-    let address = match tcp_config
-        .and_then(|config| config.directives.get("listen"))
-        .and_then(|e| e.last())
-        .filter(|e| !e.args.is_empty())
-        .map(|e| &e.args)
-    {
-        Some(value) => {
-            let mut listen_vec = Vec::with_capacity(value.len());
-            for value_one in value {
-                let listen = value_one
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("tcp.listen must be a string"))?;
-
-                let listen_one = if let Ok(address) = listen.parse::<SocketAddr>() {
-                    if address.port() != port {
-                        anyhow::bail!(
-                            "tcp.listen address port {} does not match the configured HTTP port {}",
-                            address.port(),
-                            port
-                        );
-                    }
-                    address
-                } else {
-                    SocketAddr::new(
-                        listen.parse::<IpAddr>().map_err(|_| {
-                            anyhow::anyhow!("Invalid tcp.listen address '{listen}'")
-                        })?,
-                        port,
-                    )
-                };
-                listen_vec.push(listen_one);
-            }
-            listen_vec
-        }
-        None => vec![SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port)],
-    };
+    let address = resolve_tcp_addresses(tcp_config, port)?;
 
     let multipath = tcp_config.is_some_and(|config| config.get_flag("multipath"));
 
@@ -1977,6 +1981,39 @@ mod tests {
 
     fn num(value: i64) -> ServerConfigurationValue {
         ServerConfigurationValue::Number(value, None)
+    }
+
+    // Requirement: Ferron listens on the addresses of every `listen`, whether they are in one
+    // directive or in several.
+    #[test]
+    fn repeated_listen_directives_add_up() {
+        let addresses = |listens: &[&[&str]]| {
+            let entries = listens
+                .iter()
+                .flat_map(|listen| {
+                    entry(
+                        listen.iter().map(|address| str_value(address)).collect(),
+                        None,
+                    )
+                })
+                .collect();
+            let tcp = block(vec![("listen", entries)]);
+            let global = block(vec![("tcp", entry(Vec::new(), Some(tcp)))]);
+            let options = resolve_tcp_listener_options(&global, 8080).unwrap();
+            options
+                .address
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        let both = ["127.0.0.1:8080", "127.0.0.2:8080"];
+        assert_eq!(addresses(&[&["127.0.0.1", "127.0.0.2"]]), both);
+        assert_eq!(addresses(&[&["127.0.0.1"], &["127.0.0.2"]]), both);
+        assert_eq!(
+            addresses(&[&["127.0.0.1"], &["127.0.0.2", "127.0.0.1:8080"]]),
+            both
+        );
+        assert_eq!(addresses(&[]), ["[::]:8080"]);
     }
 
     #[test]
