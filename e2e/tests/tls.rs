@@ -329,11 +329,7 @@ async fn test_tls_http_3() {
 
     let (mut driver, mut send_request) = h3::client::new(quinn_conn).await.unwrap();
 
-    let drive = async move {
-        Err::<(), h3::error::ConnectionError>(
-            std::future::poll_fn(|cx| driver.poll_close(cx)).await,
-        )
-    };
+    let drive = async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await };
 
     let request = async move {
         let req = http::Request::builder()
@@ -350,13 +346,9 @@ async fn test_tls_http_3() {
         Ok::<_, StreamError>(())
     };
 
-    let (req_res, drive_res) = tokio::join!(request, drive);
+    let (req_res, close_reason) = tokio::join!(request, drive);
     req_res.unwrap();
-    if let Err(e) = &drive_res
-        && !e.is_h3_no_error()
-    {
-        drive_res.unwrap();
-    }
+    assert!(close_reason.is_h3_no_error(), "{close_reason}");
 
     client_endpoint.wait_idle().await;
 
