@@ -120,7 +120,8 @@ impl CgiBuilder {
             wwwroot.to_string_lossy().to_string(),
         );
         let (path_info, path_translated) = path_info.map_or_default(|path_info| {
-            let path_translated = script_path.join(path_info);
+            // An absolute path would replace the document root.
+            let path_translated = wwwroot.join(path_info.trim_start_matches('/'));
             (
                 format!("/{path_info}"),
                 path_translated.to_string_lossy().to_string(),
@@ -295,6 +296,20 @@ mod tests {
         }
     }
 
+    // Requirement: a client cannot make `PATH_TRANSLATED` name a path outside the document root.
+    #[test]
+    fn a_translated_path_stays_in_the_document_root() {
+        let environment = CgiBuilder::new()
+            .script_path(
+                Path::new("/srv/a.php"),
+                Path::new("/srv"),
+                Some("/etc/passwd"),
+            )
+            .inner;
+        assert_eq!(environment["PATH_INFO"], "//etc/passwd");
+        assert_eq!(environment["PATH_TRANSLATED"], "/srv/etc/passwd");
+    }
+
     #[test]
     fn the_script_path_sets_the_path_variables() {
         let builder = |path_info| {
@@ -305,7 +320,7 @@ mod tests {
         let with_path_info = builder(Some("b/c"));
         assert_eq!(with_path_info["SCRIPT_NAME"], "/a.php");
         assert_eq!(with_path_info["PATH_INFO"], "/b/c");
-        assert_eq!(with_path_info["PATH_TRANSLATED"], "/srv/a.php/b/c");
+        assert_eq!(with_path_info["PATH_TRANSLATED"], "/srv/b/c");
         let without_path_info = builder(None);
         assert_eq!(without_path_info["PATH_INFO"], "");
         assert_eq!(without_path_info["PATH_TRANSLATED"], "");

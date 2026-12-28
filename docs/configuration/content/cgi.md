@@ -177,6 +177,7 @@ Ferron sets these CGI environment variables automatically.
 | `REQUEST_URI`     | Original request URI.                                              |
 | `QUERY_STRING`    | Query string, empty when there is none.                            |
 | `PATH_INFO`       | Path info extracted from the request.                              |
+| `PATH_TRANSLATED` | Path info as a path in the document root. |
 | `SCRIPT_NAME`     | Script path relative to the document root.                         |
 | `AUTH_TYPE`       | Authentication type from the `Authorization` header, such as `Basic` or `Bearer`. |
 | `REMOTE_USER`     | Authenticated username, when available.                            |
