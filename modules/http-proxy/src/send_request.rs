@@ -672,19 +672,18 @@ impl Drop for TruncatedTracker {
             MetricEvent, UnsignedOrFloat,
         };
 
-        if !self
-            .state
-            .truncated
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
+        if !self.is_truncated() {
             return;
         }
+        // Only a declared length can mark the body as truncated.
+        let Some(expected) = self.state.expected_length else {
+            return;
+        };
 
         let bytes = self
             .state
             .bytes_received
             .load(std::sync::atomic::Ordering::Relaxed);
-        let expected = self.state.expected_length.unwrap_or(0);
 
         self.events.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.upstream.response_truncated",
