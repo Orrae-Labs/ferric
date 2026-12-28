@@ -18,6 +18,9 @@ const AUTH_TO: [&str; 3] = ["auth_to", "auth_to_copy", "auth_to_no_verification"
 /// The directives for CGI. Only `cgi` turns it on.
 const CGI: [&str; 4] = ["cgi", "cgi_environment", "cgi_extension", "cgi_interpreter"];
 
+/// The address lists, which other code writes.
+const ADDRESS_LISTS: [&str; 2] = ["allow", "block"];
+
 const TRUST_X_FORWARDED_FOR: &str = "trust_x_forwarded_for";
 
 /// What a block gets from the blocks around it.
@@ -46,6 +49,12 @@ impl Inherited {
         statements: &mut Vec<Statement>,
         diagnostics: &mut MigrationDiagnostics,
     ) {
+        if self.take(&ADDRESS_LISTS, nodes) && self.allows_nobody() {
+            diagnostics.report(
+                "`allow #null` together with a `block` refused every client in Ferron 2. In \
+                 Ferron 3, only the addresses in `block` are refused.",
+            );
+        }
         if self.take(&AUTH_TO, nodes) {
             self.write_auth_to(statements);
         }
@@ -81,6 +90,16 @@ impl Inherited {
         self.all(name).last().is_some_and(|node| {
             first_value(node).is_none_or(|value| matches!(value, kdlite::dom::Value::Bool(true)))
         })
+    }
+
+    /// Whether an `allow` without addresses counts. In Ferron 2, it did only next to
+    /// a `block`.
+    fn allows_nobody(&self) -> bool {
+        let has_address = |name| {
+            let mut entries = self.all(name).iter().flat_map(|node| &node.entries);
+            entries.any(|entry| text(&entry.value).is_some())
+        };
+        !self.all("allow").is_empty() && !has_address("allow") && has_address("block")
     }
 
     fn write_auth_to(&mut self, statements: &mut Vec<Statement>) {

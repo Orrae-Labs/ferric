@@ -397,6 +397,7 @@
 - **CGI stays off**: `ferron-kdl2ferron` wrote `cgi_extension`, `cgi_interpreter` and `cgi_environment` as a `cgi` block, which turns CGI on in Ferron 3, also where Ferron 2 had no `cgi` or `cgi #false`. Only `cgi` turns it on now, and each host has the settings that it got from `*` or `globals` in Ferron 2.
 - **What `*` turns off stays off**: with `directory_listing`, `forward_proxy` or `trust_x_forwarded_for` on in `globals` and off in `*`, the output of `ferron-kdl2ferron` had them on for named hosts, which use `globals` but not `*` in Ferron 3. `trust_x_forwarded_for #false` was dropped everywhere, so the addresses that `block` and `allow` compare could come from the client. Named hosts now get these settings from `*`, as in Ferron 2.
 - **Address conditions hold for the right clients**: `ferron-kdl2ferron` wrote `is_remote_ip`, `is_forwarded_for` and their negations as a search for words. A CIDR range or `::1` matched no client, and a list without an address matched every client. The conditions now hold as in Ferron 2, for ranges and IPv6 addresses, too, and a warning names a range that can't be written. A warning also says that `is_forwarded_for` no longer looks at the client's own address for a request without `X-Forwarded-For`.
+- **A warning for `allow #null` with `block`**: Ferron 2 refused every client then. `ferron-kdl2ferron` left the `allow` out without a warning, although only the addresses in `block` are refused in Ferron 3. The tool now says so.
 
 #### Configuration formatter
 

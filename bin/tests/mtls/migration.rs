@@ -686,6 +686,19 @@ fn address_lists_of_every_host_apply_to_named_hosts_after_a_migration() {
             .any(|warning| warning.starts_with("The addresses in an `allow` directive of an outer")),
         "{warnings:?}"
     );
+    for kdl in [
+        "app.test {\nallow #null\nblock \"192.0.2.1\"\n}\n",
+        "* {\nblock \"192.0.2.1\"\n}\napp.test {\nallow #null\n}\n",
+    ] {
+        let Conversion { warnings, .. } = convert(&lab, kdl);
+        assert!(
+            warnings[0].starts_with("`allow #null` together"),
+            "{warnings:?}"
+        );
+    }
+    let alone = convert(&lab, "app.test {\nallow #null\n}\n");
+    assert_eq!(alone.warnings, Vec::<String>::new());
+
     let kdl = "*:1 {\nblock \"192.0.2.1\"\n}\nlocalhost:PORT,localhost:1 {\nstatus 200\n}\n";
     let Conversion { warnings, .. } = convert(&lab, &kdl.replace("PORT", "2"));
     assert!(
