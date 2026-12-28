@@ -8,8 +8,6 @@ use testcontainers::{
 
 mod common;
 
-/// Set up a Ferron container with forward proxy configuration and a backend
-/// container on the same Docker network.
 struct ForwardProxyTestContext {
     _backend: ContainerAsync<GenericImage>,
     ferron: ContainerAsync<GenericImage>,

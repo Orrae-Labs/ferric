@@ -298,7 +298,7 @@ async fn test_canary_ferron_sets_sticky_cookie() {
     assert_eq!(key.len(), 32);
     assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
 
-    // A second fresh client gets a different random key.
+    // A second request without a cookie gets a different random key.
     let second_cookie = client
         .get(format!("http://localhost:{}/", port))
         .send()

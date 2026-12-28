@@ -14,7 +14,6 @@ use testcontainers::{
 
 mod common;
 
-/// Configuration for DNS-01 challenge testing with BIND 9.
 #[derive(Debug, Clone)]
 struct DnsConfig {
     key_name: String,
@@ -22,7 +21,6 @@ struct DnsConfig {
     domains: Vec<String>,
 }
 
-/// Configuration for CSR key type.
 #[derive(Debug, Clone, Copy)]
 enum CsrConfig {
     Unspecified,
@@ -30,7 +28,6 @@ enum CsrConfig {
     Ecdsa,
 }
 
-/// A server certificate verifier that always returns a successful verification.
 #[derive(Debug)]
 struct NoServerVerifier;
 
@@ -176,19 +173,13 @@ async fn create_bind9_container(
         .await
 }
 
-/// Generates a TSIG key suitable for RFC 2136 dynamic DNS updates.
-/// Returns (key_name, key_secret_base64)
-pub fn generate_tsig_key(key_name: &str) -> (String, String) {
+fn generate_tsig_secret_base64() -> String {
     let mut key_bytes = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut key_bytes);
 
-    let key_secret = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key_bytes);
-
-    (key_name.to_string(), key_secret)
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key_bytes)
 }
 
-/// Generates a BIND 9 named.conf configuration for DNS-01 challenge testing.
-/// Takes a list of domains to serve and forwarders for recursive lookups.
 pub fn generate_bind9_named_conf_tmpl(
     domains: &[&str],
     tsig_key_name: &str,
@@ -206,7 +197,6 @@ pub fn generate_bind9_named_conf_tmpl(
         tsig_key_name, tsig_key_secret
     ));
 
-    // Main options block
     conf.push_str(
         r#"options {
     directory "/var/lib/bind";
@@ -230,7 +220,6 @@ pub fn generate_bind9_named_conf_tmpl(
 "#,
     );
 
-    // Logging configuration
     conf.push_str(
         r#"logging {
     channel default_debug {
@@ -251,7 +240,6 @@ pub fn generate_bind9_named_conf_tmpl(
 "#,
     );
 
-    // Zone definitions for each domain
     for domain in domains {
         conf.push_str(&format!(
             r#"zone "{}" {{
@@ -278,8 +266,6 @@ pub fn generate_bind9_named_conf_tmpl(
     conf
 }
 
-/// Generates a BIND 9 zone file for a domain.
-/// Includes SOA, NS, and A records with support for dynamic updates.
 pub fn generate_bind9_zone_file(domain: &str) -> String {
     format!(
         r#"$TTL 300
@@ -300,15 +286,12 @@ pub fn generate_bind9_zone_file(domain: &str) -> String {
     )
 }
 
-/// Generates a custom /etc/resolv.conf for a test container.
-/// Points to the BIND 9 DNS server (via docker host IP) and optionally adds forwarders.
 pub fn generate_custom_resolv_conf(
     bind9_container_ip: &IpAddr,
     search_domains: Option<&[&str]>,
 ) -> String {
     let mut conf = String::new();
 
-    // Primary nameserver pointing to BIND 9
     conf.push_str(&format!("nameserver {}\n", bind9_container_ip));
 
     if let Some(domains) = search_domains
@@ -344,7 +327,6 @@ async fn test_acme_common(
     let mut bind9_config = dns_config.is_some().then(crate::common::create_temp_file);
     let mut resolv_conf = dns_config.is_some().then(crate::common::create_temp_file);
 
-    // 1. Generate CA for Pebble
     let (cert, key) = match csr_config {
         CsrConfig::Unspecified => {
             let cert_key =
@@ -380,7 +362,6 @@ async fn test_acme_common(
     std::fs::write(cert_dir.path().join("ca.crt"), cert.pem()).unwrap();
     std::fs::write(cert_dir.path().join("ca.key"), key.serialize_pem()).unwrap();
 
-    // 2. Write Pebble config
     pebble_config
         .as_file_mut()
         .write_all(
@@ -403,7 +384,6 @@ async fn test_acme_common(
         )
         .unwrap();
 
-    // 3. Setup BIND 9 if DNS-01 challenge
     if let Some(ref dns_cfg) = dns_config {
         let bind9_conf_tmpl = generate_bind9_named_conf_tmpl(
             &dns_cfg
@@ -432,7 +412,6 @@ async fn test_acme_common(
         }
     }
 
-    // 4. Write Ferron config
     let dns_provider_config = if let Some(ref dns_cfg) = dns_config {
         format!(
             r#"    dns {{
@@ -487,7 +466,6 @@ async fn test_acme_common(
 
     let network = format!("e2e-test-ferronacme-{}", hostname);
 
-    // 5. Start BIND 9 if DNS-01 challenge
     let _bind9 = if dns_config.is_some() {
         let container = create_bind9_container(
             &network,
@@ -511,7 +489,6 @@ async fn test_acme_common(
         None
     };
 
-    // 6. Start Pebble
     let _pebble = create_pebble_container(
         &network,
         pebble_config.path(),
@@ -521,7 +498,6 @@ async fn test_acme_common(
     .await
     .unwrap();
 
-    // 7. Start Ferron
     let ferron = create_ferron_container(
         &network,
         webroot_dir.path(),
@@ -533,7 +509,6 @@ async fn test_acme_common(
     .await
     .unwrap();
 
-    // 8. Wait for certificate issuance and verify
     let port = ferron
         .get_host_port_ipv4(ContainerPort::Tcp(443))
         .await
@@ -571,7 +546,6 @@ async fn test_acme_common(
         "Failed to connect to Ferron via HTTPS with auto-obtained certificate"
     );
 
-    // 9. If certificate type is specified, check it
     if !matches!(csr_config, CsrConfig::Unspecified) {
         let tcp_socket = tokio::net::TcpStream::connect((
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
@@ -691,10 +665,9 @@ async fn test_acme_http01_ondemand() {
 
 #[tokio::test]
 async fn test_acme_dns01_basic() {
-    let (key_name, key_secret) = generate_tsig_key("ferron-test-key");
     let dns_config = DnsConfig {
-        key_name,
-        key_secret,
+        key_name: "ferron-test-key".to_string(),
+        key_secret: generate_tsig_secret_base64(),
         domains: vec!["ferron-dns01".to_string()],
     };
     test_acme_common(
@@ -709,10 +682,9 @@ async fn test_acme_dns01_basic() {
 
 #[tokio::test]
 async fn test_acme_dns01_ondemand() {
-    let (key_name, key_secret) = generate_tsig_key("ferron-test-key-ondemand");
     let dns_config = DnsConfig {
-        key_name,
-        key_secret,
+        key_name: "ferron-test-key-ondemand".to_string(),
+        key_secret: generate_tsig_secret_base64(),
         domains: vec!["ferron-dns01-ondemand".to_string()],
     };
     test_acme_common(
@@ -736,7 +708,6 @@ async fn test_acme_fallback_provider() {
     let mut ferron_config = crate::common::create_temp_file();
     let mut pebble_config = crate::common::create_temp_file();
 
-    // 1. Generate CA for Pebble
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     std::fs::write(cert_dir.path().join("ca.crt"), cert.cert.pem()).unwrap();
     std::fs::write(
@@ -745,7 +716,6 @@ async fn test_acme_fallback_provider() {
     )
     .unwrap();
 
-    // 2. Write Pebble config
     pebble_config
         .as_file_mut()
         .write_all(
@@ -768,7 +738,6 @@ async fn test_acme_fallback_provider() {
         )
         .unwrap();
 
-    // 3. Write Ferron config with fallback providers
     // The primary provider points to a non-existent host (will fail).
     // The fallback provider points to Pebble (will succeed).
     ferron_config
@@ -806,12 +775,10 @@ ferron-fallback {
 
     let network = "e2e-test-ferronacme-fallback";
 
-    // 4. Start Pebble
     let _pebble = create_pebble_container(network, pebble_config.path(), cert_dir.path(), None)
         .await
         .unwrap();
 
-    // 5. Start Ferron
     let ferron = create_ferron_container(
         network,
         webroot_dir.path(),
@@ -823,7 +790,6 @@ ferron-fallback {
     .await
     .unwrap();
 
-    // 6. Wait for certificate issuance and verify
     let port = ferron
         .get_host_port_ipv4(ContainerPort::Tcp(443))
         .await
@@ -841,7 +807,6 @@ ferron-fallback {
         .build()
         .unwrap();
 
-    // Poll until success, the fallback provider should be used after the primary fails
     let mut success = false;
     for _ in 0..100 {
         if let Ok(response) = client
@@ -877,7 +842,6 @@ async fn test_acme_http01_shared_cache_two_nodes() {
     let mut ferron_config = self::common::create_temp_file();
     let mut pebble_config = self::common::create_temp_file();
 
-    // 1. Generate CA for Pebble
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     std::fs::write(cert_dir.path().join("ca.crt"), cert.cert.pem()).unwrap();
     std::fs::write(
@@ -886,7 +850,6 @@ async fn test_acme_http01_shared_cache_two_nodes() {
     )
     .unwrap();
 
-    // 2. Write Pebble config
     pebble_config
         .as_file_mut()
         .write_all(
@@ -909,7 +872,6 @@ async fn test_acme_http01_shared_cache_two_nodes() {
         )
         .unwrap();
 
-    // 3. Write Ferron config (both nodes use the identical config + cache path)
     ferron_config
         .as_file_mut()
         .write_all(
@@ -940,12 +902,10 @@ async fn test_acme_http01_shared_cache_two_nodes() {
 
     let network = "e2e-test-ferronacme-shared";
 
-    // 4. Start Pebble
     let _pebble = create_pebble_container(network, pebble_config.path(), cert_dir.path(), None)
         .await
         .unwrap();
 
-    // 5. Start both Ferron nodes with the same alias and the shared cache dir
     let ferron1 = create_ferron_container(
         network,
         webroot_dir.path(),
@@ -967,7 +927,6 @@ async fn test_acme_http01_shared_cache_two_nodes() {
     .await
     .unwrap();
 
-    // 6. Wait until both nodes serve HTTPS with the issued certificate
     let port1 = ferron1
         .get_host_port_ipv4(ContainerPort::Tcp(443))
         .await
@@ -1035,7 +994,6 @@ async fn test_acme_http01_shared_cache_two_nodes() {
          (node1: {success1}, node2: {success2})"
     );
 
-    // 7. Exactly one certificate file: no duplicate orders across nodes.
     // Lock release is async after issuance, so allow a grace period.
     let mut cert_files = Vec::new();
     let mut lock_files = Vec::new();
