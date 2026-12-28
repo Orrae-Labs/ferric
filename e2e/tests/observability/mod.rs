@@ -66,8 +66,11 @@ async fn create_otlp_container(
         let start_res = otlp_image
             .with_exposed_port(ContainerPort::Tcp(4318))
             .with_exposed_port(ContainerPort::Tcp(4317))
-            // short fixed wait; test will poll the mock collector endpoint for received payloads
-            .with_wait_for(WaitFor::seconds(2))
+            .with_wait_for(WaitFor::Http(Box::new(
+                HttpWaitStrategy::new("/ready")
+                    .with_port(ContainerPort::Tcp(4318))
+                    .with_expected_status_code(reqwest::StatusCode::OK),
+            )))
             .with_network(network)
             .with_hostname("otlp")
             .start()

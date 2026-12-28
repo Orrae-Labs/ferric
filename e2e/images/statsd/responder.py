@@ -19,10 +19,14 @@ _lock = threading.Lock()
 UDP_PORT = 8125
 
 
-def udp_listener():
+def bind_udp():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("0.0.0.0", UDP_PORT))
+    return sock
+
+
+def udp_listener(sock):
     while True:
         data, _ = sock.recvfrom(65535)
         with _lock:
@@ -49,5 +53,7 @@ def clear():
 
 
 if __name__ == "__main__":
-    threading.Thread(target=udp_listener, daemon=True).start()
+    # The UDP port is bound before HTTP listens, so `/ready` covers both.
+    udp_socket = bind_udp()
+    threading.Thread(target=udp_listener, args=(udp_socket,), daemon=True).start()
     app.run(host="0.0.0.0", port=8080)

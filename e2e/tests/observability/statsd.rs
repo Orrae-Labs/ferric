@@ -1,7 +1,8 @@
 use std::io::Write;
 
 use testcontainers::{
-    ContainerAsync, GenericImage, ImageExt, TestcontainersError, core::ContainerPort,
+    ContainerAsync, GenericImage, ImageExt, TestcontainersError,
+    core::{ContainerPort, WaitFor, wait::HttpWaitStrategy},
     runners::AsyncRunner,
 };
 
@@ -13,8 +14,11 @@ async fn create_statsd_container(
     let statsd_image = e2e::common::build_statsd_image().await?;
     statsd_image
         .with_exposed_port(ContainerPort::Tcp(8080))
-        // Short fixed wait; the test polls the /received endpoint for datagrams.
-        .with_wait_for(testcontainers::core::WaitFor::seconds(2))
+        .with_wait_for(WaitFor::Http(Box::new(
+            HttpWaitStrategy::new("/ready")
+                .with_port(ContainerPort::Tcp(8080))
+                .with_expected_status_code(reqwest::StatusCode::OK),
+        )))
         .with_network(network)
         .with_hostname("statsd")
         .start()

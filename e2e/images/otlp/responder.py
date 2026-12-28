@@ -438,7 +438,7 @@ class _LogsServicer(logs_service_pb2_grpc.LogsServiceServicer):
         return logs_service_pb2.ExportLogsServiceResponse()
 
 
-def serve_grpc():
+def start_grpc():
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
     trace_service_pb2_grpc.add_TraceServiceServicer_to_server(_TraceServicer(), server)
     metrics_service_pb2_grpc.add_MetricsServiceServicer_to_server(
@@ -447,9 +447,11 @@ def serve_grpc():
     logs_service_pb2_grpc.add_LogsServiceServicer_to_server(_LogsServicer(), server)
     server.add_insecure_port("0.0.0.0:4317")
     server.start()
-    server.wait_for_termination()
+    return server
 
 
 if __name__ == "__main__":
-    threading.Thread(target=serve_grpc, daemon=True).start()
+    # gRPC listens before HTTP does, so `/ready` covers both. The server stops once nothing refers
+    # to it, so it needs a name.
+    grpc_server = start_grpc()
     app.run(host="0.0.0.0", port=4318, threaded=True)
