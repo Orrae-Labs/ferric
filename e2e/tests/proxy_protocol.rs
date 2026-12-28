@@ -289,7 +289,6 @@ async fn test_proxy_protocol_malformed_rejected() {
         .await;
     }
 
-    // Now send garbage instead of a valid PROXY header
     let mut stream = TcpStream::connect(("127.0.0.1", ferron_port))
         .await
         .expect("connect failed");

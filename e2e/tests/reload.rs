@@ -85,7 +85,6 @@ async fn test_config_reload() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "before reload");
 
-    // Truncate the configuration file
     config_file.as_file_mut().seek(SeekFrom::Start(0)).unwrap();
     config_file.as_file_mut().set_len(0).unwrap();
 

@@ -73,7 +73,6 @@ impl ServerCertVerifier for NoServerVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        // Extend the list when necessary
         vec![
             ECDSA_NISTP384_SHA384,
             ECDSA_NISTP256_SHA256,
@@ -299,7 +298,7 @@ async fn test_tls_http_3() {
     let port = container
         .get_host_port_ipv4(ContainerPort::Udp(443))
         .await
-        .unwrap(); // QUIC uses UDP
+        .unwrap();
 
     let mut tls_config = rustls::ClientConfig::builder()
         .dangerous()
@@ -374,7 +373,6 @@ async fn http_1_status(port: u16, sni: &str, host: &str) -> std::io::Result<u16>
     http_1_status_with(tls_config, port, sni, host).await
 }
 
-/// Like [`http_1_status`], for a client with this TLS configuration.
 async fn http_1_status_with(
     tls_config: rustls::ClientConfig,
     port: u16,
@@ -834,7 +832,6 @@ fn decrypt_ticket(ticket: &[u8], aes_key: &[u8; 32], hmac_key: &[u8; 32]) -> Opt
     mac.update(&ticket[..ticket.len() - 32]);
     mac.verify_slice(hmac_val).ok()?;
 
-    // Decrypt AES-256-CBC
     let decryptor = Decryptor::<aes::Aes256>::new(aes_key.into(), iv.into());
     let mut buf = ciphertext.to_vec();
     let decrypted = decryptor.decrypt_padded::<Pkcs7>(&mut buf).ok()?;

@@ -83,7 +83,6 @@ async fn test_cors_preflight_wildcard_origin() {
 
     let ctx = CorsTestContext::new(config).await;
 
-    // Preflight request
     let resp = ctx
         .client
         .request(
