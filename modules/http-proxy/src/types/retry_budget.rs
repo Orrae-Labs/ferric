@@ -13,16 +13,35 @@ use ferron_core::cast::u64_to_f64;
 use parking_lot::Mutex;
 
 #[derive(Debug)]
+struct Bucket {
+    /// Has fractions, as a refill can add less than one token.
+    tokens: f64,
+    last_refill: Instant,
+}
+
+impl Bucket {
+    /// `refill_rate` is in tokens per second.
+    #[inline]
+    fn refill(&mut self, refill_rate: f64, capacity: u64) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_refill).as_secs_f64();
+        if elapsed > 0.0 && refill_rate > 0.0 {
+            let refilled = elapsed * refill_rate;
+            self.tokens = (self.tokens + refilled).min(u64_to_f64(capacity));
+            self.last_refill = now;
+        }
+    }
+}
+
+#[derive(Debug)]
 struct RetryBudgetState {
-    /// Has fractions, as the refill adds less than one token at a time.
-    tokens: Mutex<f64>,
+    bucket: Mutex<Bucket>,
     /// The most tokens that the bucket holds, and what it starts with.
     capacity: u64,
     /// Tokens added per second, on top of those of answered requests.
     refill_rate: f64,
     /// The most retries, as a share of the answered requests.
     max_retry_rate: f64,
-    last_refill: Mutex<Instant>,
     /// Counts the requests that a backend answered, whatever the status.
     total_requests: AtomicU64,
     total_retries: AtomicU64,
@@ -32,11 +51,13 @@ impl RetryBudgetState {
     #[inline]
     fn new(capacity: u64, refill_rate: f64, max_retry_rate: f64) -> Self {
         Self {
-            tokens: Mutex::new(u64_to_f64(capacity)),
+            bucket: Mutex::new(Bucket {
+                tokens: u64_to_f64(capacity),
+                last_refill: Instant::now(),
+            }),
             capacity,
             refill_rate,
             max_retry_rate: max_retry_rate.clamp(0.0, 1.0),
-            last_refill: Mutex::new(Instant::now()),
             total_requests: AtomicU64::new(0),
             total_retries: AtomicU64::new(0),
         }
@@ -69,11 +90,11 @@ impl RetryBudgetState {
             return false;
         }
 
-        let mut tokens = self.tokens.lock();
-        self.refill(&mut tokens);
+        let mut bucket = self.bucket.lock();
+        bucket.refill(self.refill_rate, self.capacity);
 
-        if *tokens >= 1.0 {
-            *tokens -= 1.0;
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
             true
         } else {
             false
@@ -85,9 +106,9 @@ impl RetryBudgetState {
     fn record_request(&self) {
         self.total_requests.fetch_add(1, Ordering::Relaxed);
 
-        let mut tokens = self.tokens.lock();
-        self.refill(&mut tokens);
-        *tokens = (*tokens + 1.0).min(u64_to_f64(self.capacity));
+        let mut bucket = self.bucket.lock();
+        bucket.refill(self.refill_rate, self.capacity);
+        bucket.tokens = (bucket.tokens + 1.0).min(u64_to_f64(self.capacity));
     }
 
     #[inline]
@@ -97,9 +118,9 @@ impl RetryBudgetState {
 
     #[inline]
     fn available_tokens(&self) -> f64 {
-        let mut tokens = self.tokens.lock();
-        self.refill(&mut tokens);
-        *tokens
+        let mut bucket = self.bucket.lock();
+        bucket.refill(self.refill_rate, self.capacity);
+        bucket.tokens
     }
 
     /// Get the current retry rate (retries / total requests).
@@ -132,18 +153,6 @@ impl RetryBudgetState {
             needed / self.refill_rate
         } else {
             5.0
-        }
-    }
-
-    #[inline]
-    fn refill(&self, tokens: &mut f64) {
-        let mut last_refill = self.last_refill.lock();
-        let now = Instant::now();
-        let elapsed = now.duration_since(*last_refill).as_secs_f64();
-        if elapsed > 0.0 && self.refill_rate > 0.0 {
-            let new_tokens = elapsed * self.refill_rate;
-            *tokens = (*tokens + new_tokens).min(u64_to_f64(self.capacity));
-            *last_refill = now;
         }
     }
 }
