@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 
+use crate::access::{Access, ServerAccess, translate_address_status};
 use crate::client_certificates;
 use crate::host_tls;
 use crate::read_kdl::read_kdl_file;
@@ -40,12 +41,33 @@ pub(crate) fn translate(
     snippets: &mut HashMap<String, kdlite::dom::Document<'static>>,
     diagnostics: &mut MigrationDiagnostics,
 ) -> Result<ferronconf::Config, anyhow::Error> {
+    let mut blocks = Vec::new();
+    collect_blocks(doc, snippets, &mut blocks)?;
+    let mut server = ServerAccess::default();
+    for (name, children) in &blocks {
+        server.add(name, children);
+    }
+
     let mut config = ferronconf::Config {
         trailing_comments: HashMap::new(),
         blank_lines_before: HashMap::new(),
         statements: vec![],
     };
+    for (name, children) in blocks {
+        let (nodes, outer) = server.host(&name, children.nodes, diagnostics);
+        let block = process_block(&nodes, &outer, diagnostics)?;
+        config.statements.push(server_block(&name, block));
+    }
+    Ok(config)
+}
 
+/// Adds the blocks of `doc`, and of the files and snippets that it uses, to
+/// `blocks`, with the snippets in them expanded.
+fn collect_blocks(
+    doc: &kdlite::dom::Document<'static>,
+    snippets: &mut HashMap<String, kdlite::dom::Document<'static>>,
+    blocks: &mut Vec<(String, kdlite::dom::Document<'static>)>,
+) -> Result<(), anyhow::Error> {
     for node in &doc.nodes {
         match node.name() {
             "include" => {
@@ -62,9 +84,7 @@ pub(crate) fn translate(
                             .as_path(),
                     )
                     .map_err(|e| anyhow::anyhow!("can't parse kdl file: {e}"))?;
-                    config
-                        .statements
-                        .extend(translate(&kdl_document, snippets, diagnostics)?.statements);
+                    collect_blocks(&kdl_document, snippets, blocks)?;
                 }
             }
             "snippet" => {
@@ -84,65 +104,90 @@ pub(crate) fn translate(
                     .and_then(|e| kdl_str(&e.value))
                     .ok_or_else(|| anyhow::anyhow!("snippet node must have a value"))?;
                 if let Some(snippet) = snippets.get(value).cloned() {
-                    config
-                        .statements
-                        .extend(translate(&snippet, snippets, diagnostics)?.statements);
+                    collect_blocks(&snippet, snippets, blocks)?;
                 } else {
                     return Err(anyhow::anyhow!("snippet not found: {value}"));
                 }
             }
             block_scope => {
-                let block = process_block(
-                    node.children
-                        .as_ref()
-                        .ok_or_else(|| anyhow::anyhow!("block node must have children"))?,
-                    snippets,
-                    diagnostics,
-                )?;
-
-                let stmt = if block_scope == "globals" {
-                    ferronconf::Statement::GlobalBlock(block)
-                } else {
-                    ferronconf::Statement::HostBlock(ferronconf::HostBlock {
-                        trailing_comment: None,
-                        hosts: block_scope
-                            .split(',')
-                            .map(|scope| {
-                                let host_port = scope.rsplit_once(':').and_then(|(host, port)| {
-                                    port.parse::<u16>().ok().map(|port| (host, port))
-                                });
-                                ferronconf::HostPattern {
-                                    labels: {
-                                        let host = host_port.map_or(scope, |(host, _)| host);
-                                        if host == "*" || host.is_empty() {
-                                            ferronconf::HostLabels::Wildcard
-                                        } else if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-                                            ferronconf::HostLabels::IpAddr(ip)
-                                        } else {
-                                            ferronconf::HostLabels::Hostname(
-                                                host.trim_matches('.')
-                                                    .split('.')
-                                                    .map(ToString::to_string)
-                                                    .collect::<Vec<_>>(),
-                                            )
-                                        }
-                                    },
-                                    port: host_port.map(|(_, port)| port),
-                                    protocol: None, // Implicit default "http"
-                                    span: ferronconf::Span { line: 0, column: 0 },
-                                }
-                            })
-                            .collect::<Vec<_>>(),
-                        block,
-                        span: ferronconf::Span { line: 0, column: 0 },
-                    })
-                };
-                config.statements.push(stmt);
+                let children = node
+                    .children
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("block node must have children"))?;
+                let children = expand_uses(children, snippets)?;
+                blocks.push((block_scope.to_owned(), children));
             }
         }
     }
+    Ok(())
+}
 
-    Ok(config)
+/// Puts the content of the snippets in place of the `use` directives.
+fn expand_uses(
+    doc: &kdlite::dom::Document<'static>,
+    snippets: &HashMap<String, kdlite::dom::Document<'static>>,
+) -> Result<kdlite::dom::Document<'static>, anyhow::Error> {
+    let mut expanded = kdlite::dom::Document::default();
+    for node in &doc.nodes {
+        if node.name() == "use" {
+            let value = node
+                .entries
+                .first()
+                .and_then(|e| kdl_str(&e.value))
+                .ok_or_else(|| anyhow::anyhow!("use directive must have a snippet name"))?;
+            let snippet = snippets
+                .get(value)
+                .ok_or_else(|| anyhow::anyhow!("snippet not found: {value}"))?;
+            expanded.nodes.extend(expand_uses(snippet, snippets)?.nodes);
+        } else {
+            let mut node = node.clone();
+            if let Some(children) = &node.children {
+                node.children = Some(expand_uses(children, snippets)?);
+            }
+            expanded.nodes.push(node);
+        }
+    }
+    Ok(expanded)
+}
+
+fn server_block(block_scope: &str, block: ferronconf::Block) -> ferronconf::Statement {
+    if block_scope == "globals" {
+        ferronconf::Statement::GlobalBlock(block)
+    } else {
+        ferronconf::Statement::HostBlock(ferronconf::HostBlock {
+            trailing_comment: None,
+            hosts: block_scope
+                .split(',')
+                .map(|scope| {
+                    let host_port = scope
+                        .rsplit_once(':')
+                        .and_then(|(host, port)| port.parse::<u16>().ok().map(|port| (host, port)));
+                    ferronconf::HostPattern {
+                        labels: {
+                            let host = host_port.map_or(scope, |(host, _)| host);
+                            if host == "*" || host.is_empty() {
+                                ferronconf::HostLabels::Wildcard
+                            } else if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                                ferronconf::HostLabels::IpAddr(ip)
+                            } else {
+                                ferronconf::HostLabels::Hostname(
+                                    host.trim_matches('.')
+                                        .split('.')
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>(),
+                                )
+                            }
+                        },
+                        port: host_port.map(|(_, port)| port),
+                        protocol: None, // Implicit default "http"
+                        span: ferronconf::Span { line: 0, column: 0 },
+                    }
+                })
+                .collect::<Vec<_>>(),
+            block,
+            span: ferronconf::Span { line: 0, column: 0 },
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -169,7 +214,12 @@ impl DirectiveTranslator {
 
 /// State shared by the directive translators while one block is processed.
 struct BlockContext<'ctx> {
-    snippets: &'ctx HashMap<String, kdlite::dom::Document<'static>>,
+    /// The directives of the block.
+    nodes: &'ctx [kdlite::dom::Node<'static>],
+    /// The access settings around the block.
+    outer: &'ctx Access,
+    /// The access settings for the blocks in it.
+    access: Access,
     diagnostics: &'ctx mut MigrationDiagnostics,
     statements: Vec<ferronconf::Statement>,
     /// Blocks such as `basic_auth` that several directives add to. Sorted, so
@@ -245,14 +295,18 @@ pub(crate) fn empty_block() -> ferronconf::Block {
 }
 
 fn process_block(
-    block: &kdlite::dom::Document<'static>,
-    snippets: &HashMap<String, kdlite::dom::Document<'static>>,
+    nodes: &[kdlite::dom::Node<'static>],
+    outer: &Access,
     diagnostics: &mut MigrationDiagnostics,
 ) -> Result<ferronconf::Block, anyhow::Error> {
+    let mut statements = Vec::new();
+    let access = outer.enter(nodes, &mut statements, diagnostics);
     let mut ctx = BlockContext {
-        snippets,
+        nodes,
+        outer,
+        access,
         diagnostics,
-        statements: Vec::new(),
+        statements,
         nested_directives: BTreeMap::new(),
         date_format: None,
         observability_log: empty_block(),
@@ -260,13 +314,12 @@ fn process_block(
         observability_otlp: empty_block(),
     };
 
-    for node in &block.nodes {
+    for node in nodes {
         let name = node.name();
         let translator = tls_directive_translator(name)
             .or_else(|| backend_directive_translator(name))
             .or_else(|| proxy_directive_translator(name))
             .or_else(|| conditional_directive_translator(name))
-            .or_else(|| snippet_directive_translator(name))
             .or_else(|| http_protocol_directive_translator(name))
             .or_else(|| networking_directive_translator(name))
             .or_else(|| routing_directive_translator(name));
@@ -416,7 +469,7 @@ fn backend_directive_translator(name: &str) -> Option<DirectiveTranslator> {
         "fcgi_environment" => DirectiveTranslator::Infallible(translate_fcgi_environment),
         "trust_x_forwarded_for" => DirectiveTranslator::Infallible(translate_trust_x_forwarded_for),
         "status" => DirectiveTranslator::Fallible(translate_status),
-        "user" => DirectiveTranslator::Infallible(translate_user),
+        "user" => DirectiveTranslator::Infallible(|_, _| {}), // `Access::enter` writes it
         "block" => DirectiveTranslator::Infallible(translate_block),
         "allow" => DirectiveTranslator::Infallible(translate_allow),
         "abort" => DirectiveTranslator::Infallible(translate_abort),
@@ -489,7 +542,7 @@ fn proxy_directive_translator(name: &str) -> Option<DirectiveTranslator> {
         "proxy_concurrent_conns" | "auth_to_concurrent_conns" => {
             DirectiveTranslator::Infallible(translate_concurrent_conns)
         }
-        "forward_proxy_auth" => DirectiveTranslator::Infallible(translate_forward_proxy_auth),
+        "forward_proxy_auth" => DirectiveTranslator::Infallible(|_, _| {}), // `Access::enter` writes it
         "root" => DirectiveTranslator::Infallible(translate_root),
         "etag" | "compressed" | "precompressed" | "directory_listing" | "dynamic_compressed" => {
             DirectiveTranslator::Infallible(translate_static_file_flags)
@@ -519,14 +572,6 @@ fn conditional_directive_translator(name: &str) -> Option<DirectiveTranslator> {
         "error_config" => DirectiveTranslator::Fallible(translate_error_config),
         "condition" => DirectiveTranslator::Fallible(translate_condition),
         "location" => DirectiveTranslator::Fallible(translate_location),
-        _ => return None,
-    };
-    Some(translator)
-}
-
-fn snippet_directive_translator(name: &str) -> Option<DirectiveTranslator> {
-    let translator: DirectiveTranslator = match name {
-        "use" => DirectiveTranslator::Fallible(translate_use),
         _ => return None,
     };
     Some(translator)
@@ -1597,9 +1642,10 @@ fn translate_status(
     ctx: &mut BlockContext<'_>,
 ) -> Result<(), anyhow::Error> {
     let BlockContext {
+        nodes,
+        outer,
         statements,
         diagnostics,
-        nested_directives,
         ..
     } = ctx;
     let code = node
@@ -1607,9 +1653,9 @@ fn translate_status(
         .first()
         .and_then(|e| kdl_i64(&e.value))
         .ok_or_else(|| anyhow::anyhow!("status code must be an integer"))?;
-    if code == 401 {
-        translate_basic_auth_status(node, diagnostics, nested_directives);
-    } else {
+    let is_written = translate_address_status(node, nodes, outer, statements, diagnostics);
+    // `Access::enter` writes the logins.
+    if code != 401 && !is_written {
         let status_block = status_options_block(node, diagnostics);
         statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
             trailing_comment: None,
@@ -1624,57 +1670,6 @@ fn translate_status(
         }));
     }
     Ok(())
-}
-
-/// Reports a Ferron 2 `status 401` (HTTP basic authentication) directive as
-/// needing manual conversion, and carries its `realm` and `brute_protection`
-/// properties into the host's `basic_auth` block, where `user` puts the users.
-fn translate_basic_auth_status(
-    node: &kdlite::dom::Node<'static>,
-    diagnostics: &mut MigrationDiagnostics,
-    nested_directives: &mut BTreeMap<String, ferronconf::Block>,
-) {
-    diagnostics.todo("Manual review recommended for 'status 401' (Basic Auth). Ferron 3 uses a different approach for authentication.");
-    diagnostics.warn("Directive 'status 401' was detected but automatic conversion is incomplete. Manual configuration is required.");
-    let mut options = Vec::new();
-    for entry in node.entries.iter().skip(1) {
-        let directive = match (entry.key(), &entry.value) {
-            (Some("realm"), kdlite::dom::Value::String(realm)) => (
-                "realm",
-                ferronconf::Value::String(
-                    realm.to_string(),
-                    ferronconf::Span { line: 0, column: 0 },
-                ),
-            ),
-            // Brute-force protection is on by default in Ferron 3, which
-            // takes a settings block or `false`, so only `false` is written.
-            (Some("brute_protection"), kdlite::dom::Value::Bool(false)) => (
-                "brute_force_protection",
-                ferronconf::Value::Boolean(false, ferronconf::Span { line: 0, column: 0 }),
-            ),
-            _ => continue,
-        };
-        options.push(ferronconf::Statement::Directive(ferronconf::Directive {
-            trailing_comment: None,
-            name: directive.0.to_string(),
-            args: vec![directive.1],
-            block: None,
-            span: ferronconf::Span { line: 0, column: 0 },
-        }));
-    }
-    if options.is_empty() {
-        return;
-    }
-    nested_directives
-        .entry("basic_auth".to_string())
-        .or_insert_with(|| ferronconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
-            statements: vec![],
-            span: ferronconf::Span { line: 0, column: 0 },
-        })
-        .statements
-        .extend(options);
 }
 
 fn status_options_block(
@@ -1768,52 +1763,6 @@ fn status_options_block(
     }
 
     status_block
-}
-
-fn translate_user(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext {
-        nested_directives, ..
-    } = ctx;
-    let name = node
-        .entries
-        .first()
-        .and_then(|e| kdl_str(&e.value).map(str::to_string));
-    let hash = node
-        .entries
-        .get(1)
-        .and_then(|e| kdl_str(&e.value).map(str::to_string));
-    if let (Some(name), Some(hash)) = (name, hash) {
-        nested_directives
-            .entry("basic_auth".to_string())
-            .or_insert_with(|| ferronconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
-                statements: vec![],
-                span: ferronconf::Span { line: 0, column: 0 },
-            })
-            .statements
-            .push(ferronconf::Statement::Directive(ferronconf::Directive {
-                trailing_comment: None,
-                name: "users".to_string(),
-                args: vec![],
-                block: Some(ferronconf::Block {
-                    trailing_comments: HashMap::new(),
-                    blank_lines_before: HashMap::new(),
-                    statements: vec![ferronconf::Statement::Directive(ferronconf::Directive {
-                        trailing_comment: None,
-                        name,
-                        args: vec![ferronconf::Value::String(
-                            hash,
-                            ferronconf::Span { line: 0, column: 0 },
-                        )],
-                        block: None,
-                        span: ferronconf::Span { line: 0, column: 0 },
-                    })],
-                    span: ferronconf::Span { line: 0, column: 0 },
-                }),
-                span: ferronconf::Span { line: 0, column: 0 },
-            }));
-    }
 }
 
 fn translate_block(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
@@ -3040,41 +2989,6 @@ fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut Block
     }
 }
 
-fn translate_forward_proxy_auth(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext { statements, .. } = ctx;
-    let mut auth_block = ferronconf::Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
-        statements: vec![],
-        span: ferronconf::Span { line: 0, column: 0 },
-    };
-    for entry in node.entries.iter().skip(1) {
-        if let Some(key) = entry.key()
-            && let kdlite::dom::Value::String(s) = &entry.value
-        {
-            auth_block
-                .statements
-                .push(ferronconf::Statement::Directive(ferronconf::Directive {
-                    trailing_comment: None,
-                    name: key.to_string(),
-                    args: vec![ferronconf::Value::String(
-                        s.to_string(),
-                        ferronconf::Span { line: 0, column: 0 },
-                    )],
-                    block: None,
-                    span: ferronconf::Span { line: 0, column: 0 },
-                }));
-        }
-    }
-    statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-        trailing_comment: None,
-        name: "basic_auth".to_string(),
-        args: vec![],
-        block: Some(auth_block),
-        span: ferronconf::Span { line: 0, column: 0 },
-    }));
-}
-
 fn translate_root(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         statements,
@@ -3452,7 +3366,7 @@ fn translate_if(
 ) -> Result<(), anyhow::Error> {
     let BlockContext {
         statements,
-        snippets,
+        access,
         diagnostics,
         ..
     } = ctx;
@@ -3469,10 +3383,12 @@ fn translate_if(
             ferronconf::Span { line: 0, column: 0 },
         )],
         block: Some(process_block(
-            node.children
+            &node
+                .children
                 .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("if block must have children"))?,
-            snippets,
+                .ok_or_else(|| anyhow::anyhow!("if block must have children"))?
+                .nodes,
+            access,
             diagnostics,
         )?),
         span: ferronconf::Span { line: 0, column: 0 },
@@ -3486,7 +3402,7 @@ fn translate_if_not(
 ) -> Result<(), anyhow::Error> {
     let BlockContext {
         statements,
-        snippets,
+        access,
         diagnostics,
         ..
     } = ctx;
@@ -3503,10 +3419,12 @@ fn translate_if_not(
             ferronconf::Span { line: 0, column: 0 },
         )],
         block: Some(process_block(
-            node.children
+            &node
+                .children
                 .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("if_not block must have children"))?,
-            snippets,
+                .ok_or_else(|| anyhow::anyhow!("if_not block must have children"))?
+                .nodes,
+            access,
             diagnostics,
         )?),
         span: ferronconf::Span { line: 0, column: 0 },
@@ -3520,7 +3438,7 @@ fn translate_error_config(
 ) -> Result<(), anyhow::Error> {
     let BlockContext {
         statements,
-        snippets,
+        access,
         diagnostics,
         ..
     } = ctx;
@@ -3544,10 +3462,12 @@ fn translate_error_config(
             })
             .collect(),
         block: Some(process_block(
-            node.children
+            &node
+                .children
                 .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("error_config block must have children"))?,
-            snippets,
+                .ok_or_else(|| anyhow::anyhow!("error_config block must have children"))?
+                .nodes,
+            access,
             diagnostics,
         )?),
         span: ferronconf::Span { line: 0, column: 0 },
@@ -3561,7 +3481,6 @@ fn translate_condition(
 ) -> Result<(), anyhow::Error> {
     let BlockContext {
         statements,
-        snippets,
         diagnostics,
         ..
     } = ctx;
@@ -3572,22 +3491,8 @@ fn translate_condition(
         .ok_or_else(|| anyhow::anyhow!("condition must be a string name"))?;
     let mut ferron3_conditions: Vec<ferronconf::MatcherExpression> = vec![];
     if let Some(children) = &node.children {
-        let mut nodes = children.nodes.iter().collect::<VecDeque<_>>();
-        while let Some(child) = nodes.pop_front() {
-            if child.name() == "use" {
-                let snippet_name = child
-                    .entries
-                    .first()
-                    .and_then(|e| kdl_str(&e.value))
-                    .ok_or_else(|| anyhow::anyhow!("use directive must have a snippet name"))?;
-                if let Some(snippet) = snippets.get(snippet_name) {
-                    let mut expanded_nodes = snippet.nodes.iter().collect::<VecDeque<_>>();
-                    expanded_nodes.extend(nodes);
-                    nodes = expanded_nodes;
-                } else {
-                    return Err(anyhow::anyhow!("snippet not found: {snippet_name}"));
-                }
-            } else if let Some(expression) = translate_subcondition(child, diagnostics)? {
+        for child in &children.nodes {
+            if let Some(expression) = translate_subcondition(child, diagnostics)? {
                 ferron3_conditions.push(expression);
             }
         }
@@ -3805,7 +3710,7 @@ fn translate_location(
 ) -> Result<(), anyhow::Error> {
     let BlockContext {
         statements,
-        snippets,
+        access,
         diagnostics,
         ..
     } = ctx;
@@ -3829,10 +3734,12 @@ fn translate_location(
                 ferronconf::Span { line: 0, column: 0 },
             )],
             block: Some(process_block(
-                node.children
+                &node
+                    .children
                     .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("location block must have children"))?,
-                snippets,
+                    .ok_or_else(|| anyhow::anyhow!("location block must have children"))?
+                    .nodes,
+                access,
                 diagnostics,
             )?),
             span: ferronconf::Span { line: 0, column: 0 },
@@ -3871,37 +3778,16 @@ fn translate_location(
                 ferronconf::Span { line: 0, column: 0 },
             )],
             block: Some(process_block(
-                node.children
+                &node
+                    .children
                     .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("location block must have children"))?,
-                snippets,
+                    .ok_or_else(|| anyhow::anyhow!("location block must have children"))?
+                    .nodes,
+                access,
                 diagnostics,
             )?),
             span: ferronconf::Span { line: 0, column: 0 },
         }));
-    }
-    Ok(())
-}
-
-fn translate_use(
-    node: &kdlite::dom::Node<'static>,
-    ctx: &mut BlockContext<'_>,
-) -> Result<(), anyhow::Error> {
-    let BlockContext {
-        statements,
-        snippets,
-        diagnostics,
-        ..
-    } = ctx;
-    let value = node
-        .entries
-        .first()
-        .and_then(|e| kdl_str(&e.value))
-        .ok_or_else(|| anyhow::anyhow!("snippet node must have a value"))?;
-    if let Some(snippet) = snippets.get(value) {
-        statements.extend(process_block(snippet, snippets, diagnostics)?.statements);
-    } else {
-        return Err(anyhow::anyhow!("snippet not found: {value}"));
     }
     Ok(())
 }
@@ -4753,7 +4639,7 @@ mod tests {
         let output = translate_source("example.com {\n  proxy\n}\n");
         assert!(output.contains("proxy {"), "{output}");
         let output = translate_source("example.com {\n  forward_proxy_auth\n}\n");
-        assert!(output.contains("basic_auth {"), "{output}");
+        assert!(output.contains("forward_proxy false"), "{output}");
     }
 
     #[test]

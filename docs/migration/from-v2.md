@@ -120,7 +120,8 @@ The tool handles these conversions automatically:
 - `location` blocks, into `location` blocks (without `remove_base`)
 - `proxy` directives, into `proxy { upstream ... }` blocks
 - `proxy_request_header`, into `request_header` with `+`/`-` prefix
-- `user` directives, into `basic_auth { users { ... } }`
+- `user` with `status 401` or `forward_proxy_auth`, into `basic_auth { users { ... } }` with only the users that the directive accepts
+- `status 403` with `allowed` or `not_allowed`, into `allow` or `block`
 - `limit`, into `rate_limit`
 - `status <code>`, into `status <code>`, with a block only when the Ferron 2 directive had `url`, `regex`, `body` or `location` options
 - `block` / `allow`, into preserved as-is
@@ -135,7 +136,8 @@ The migration tool gives you a starting point, not a perfect conversion. Keep th
 2. **Match names**: generated `match` block names can be verbose. Rename them for clarity.
 3. **Complex `log_format`**: custom log format strings may need a manual review of the placeholder names.
 4. **`fcgi_php`**: the directive stays the same but may need adjustment for the FastCGI setup.
-5. **Rego subconditions**: Rego-based conditions are not migrated. Rewrite them with standard match expressions.
+5. **Logins and address lists**: Ferron 3 adds up the users of nested `basic_auth` blocks and the addresses of nested `allow` directives, and it sends the content of `status` before it asks for a login. It also has no login that is only for the forward proxy. If this changes who gets access, the tool prints a warning that names the directive, and writes it as a `TODO` comment.
+6. **Rego subconditions**: Rego-based conditions are not migrated. Rewrite them with standard match expressions.
 
 ## What has changed
 

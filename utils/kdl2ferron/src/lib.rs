@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod access;
 mod client_certificates;
 mod host_tls;
 mod read_kdl;

@@ -1,0 +1,925 @@
+//! Logins and address lists, which Ferron 2 sets with properties of `status` and
+//! Ferron 3 with `basic_auth`, `block` and `allow`.
+//!
+//! In Ferron 2, the nearest block with a directive replaces the outer ones. In
+//! Ferron 3, the users and addresses of all blocks add up, and a named host does
+//! not get them from `*`. What would let more clients in is reported.
+
+use std::collections::HashSet;
+use std::net::IpAddr;
+
+use ferronconf::{
+    Block, Directive, MatchBlock, MatcherExpression, Operand, Operator, Span, Statement, Value,
+};
+use kdlite::dom::{Document, Node};
+
+use crate::translate::{MigrationDiagnostics, empty_block};
+
+const NOWHERE: Span = Span { line: 0, column: 0 };
+
+/// Directives that this module writes as others, which a named host does not get
+/// from `*` in Ferron 3.
+const LOST_IN_NAMED_HOSTS: [&str; 2] = ["forward_proxy_auth", "status"];
+
+#[derive(Clone)]
+struct User {
+    name: String,
+    hash: String,
+}
+
+/// A `status 401` or `forward_proxy_auth` directive.
+#[derive(Clone)]
+struct Login {
+    kind: LoginKind,
+    /// The names in `users`, if only these may log in.
+    only: Option<Vec<String>>,
+    realm: Option<String>,
+    has_brute_force_protection: bool,
+    /// The requests that need a login. All, if this is empty.
+    filters: Vec<Filter>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoginKind {
+    Status,
+    ForwardProxy,
+}
+
+/// The `url` or `regex` of a `status` directive.
+#[derive(Clone, PartialEq, Eq)]
+enum Filter {
+    Url(String),
+    Regex(String),
+}
+
+/// What a block gets from the blocks around it.
+#[derive(Clone, Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct Access {
+    /// The `user` directives that count in Ferron 2.
+    users: Vec<User>,
+    logins: Vec<Login>,
+    /// Users that can log in with the `basic_auth` of an outer block in Ferron 3.
+    admitted: HashSet<String>,
+    /// Addresses in the `allow` of an outer block in Ferron 3.
+    allowed: Vec<String>,
+}
+
+/// What the `basic_auth` and `allow` in a block, and in the blocks in it, accept.
+#[derive(Default)]
+struct Accepted {
+    users: HashSet<String>,
+    addresses: HashSet<String>,
+}
+
+/// A block that is for some of the requests of the block around it.
+#[derive(PartialEq, Eq)]
+enum Scope {
+    If(String),
+    IfNot(String),
+    Location { path: String, is_simulated: bool },
+}
+
+/// The settings for the whole server.
+#[derive(Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ServerAccess {
+    globals: Vec<Node<'static>>,
+    /// The content of `*` and `*:port` blocks.
+    every_host: Vec<(Option<u16>, Vec<Node<'static>>)>,
+    has_login_in_host: bool,
+}
+
+impl ServerAccess {
+    pub(crate) fn add(&mut self, name: &str, children: &Document<'static>) {
+        let nodes = &children.nodes;
+        if name == "globals" {
+            self.globals.extend(nodes.iter().cloned());
+            return;
+        }
+        self.has_login_in_host |= has_login(nodes);
+        for port in name.split(',').filter_map(every_host_port) {
+            self.every_host.push((port, nodes.clone()));
+        }
+    }
+
+    /// The nodes of the block `name`, with those from `*` that Ferron 3 would not
+    /// use for it, and the settings around it.
+    pub(crate) fn host(
+        &self,
+        name: &str,
+        mut nodes: Vec<Node<'static>>,
+        diagnostics: &mut MigrationDiagnostics,
+    ) -> (Vec<Node<'static>>, Access) {
+        let mut access = Access::default();
+        if name == "globals" {
+            // The users are for the hosts that ask for a login.
+            if self.has_login_in_host && logins(&nodes).is_empty() {
+                nodes.retain(|node| node.name() != "user");
+            }
+            return (nodes, access);
+        }
+        let globals = logins(&self.globals);
+        access.users = users(&self.globals);
+        if !globals.is_empty() || !self.has_login_in_host {
+            access.admitted = accepted_users(&globals, &access.users);
+        }
+        access.logins = globals;
+        access.allowed = allowed_addresses(&self.globals);
+
+        let mut ports: Vec<Option<u16>> = name.split(',').map(port_of).collect();
+        ports.dedup();
+        let is_every_host = name.split(',').any(|name| every_host_port(name).is_some());
+        // Ferron 2 looked into `*:port` first, then into `*`.
+        let layers_for = |port: Option<u16>| {
+            let of_port = self
+                .every_host
+                .iter()
+                .filter(move |(other, _)| *other == port);
+            let of_all = self.every_host.iter().filter(|(other, _)| other.is_none());
+            [
+                of_port.flat_map(|(_, nodes)| nodes).collect::<Vec<_>>(),
+                of_all.flat_map(|(_, nodes)| nodes).collect::<Vec<_>>(),
+            ]
+        };
+        let own: HashSet<String> = nodes.iter().map(|node| node.name().to_owned()).collect();
+        let inherited = |directive: &str, port: Option<u16>| -> Vec<Node<'static>> {
+            layers_for(port)
+                .into_iter()
+                .map(|layer| {
+                    let layer = layer.into_iter().filter(|node| node.name() == directive);
+                    layer.cloned().collect::<Vec<_>>()
+                })
+                .find(|found| !found.is_empty())
+                .unwrap_or_default()
+        };
+        let first_port = ports.first().copied().flatten();
+        let from_every_host = inherited("user", first_port);
+        if !from_every_host.is_empty() {
+            access.users = users(&from_every_host);
+        }
+        if is_every_host && ports == [None] {
+            if self.has_login_in_host && !has_login(&nodes) && access.logins.is_empty() {
+                nodes.retain(|node| node.name() != "user");
+            }
+            return (nodes, access);
+        }
+        for directive in LOST_IN_NAMED_HOSTS {
+            if own.contains(directive) {
+                continue;
+            }
+            let found = inherited(directive, first_port);
+            if ports
+                .iter()
+                .any(|port| inherited(directive, *port) != found)
+            {
+                report(
+                    diagnostics,
+                    &format!(
+                        "The hosts `{name}` get different `{directive}` settings from `*` in \
+                         Ferron 2. All of them now have those of the first one. Review the access \
+                         to these hosts."
+                    ),
+                );
+            }
+            // Ferron 3 uses any other `status` of `*` for named hosts.
+            nodes.extend(found.into_iter().filter(|node| {
+                directive != "status" || login(node).is_some() || has_address_list(node)
+            }));
+        }
+        (nodes, access)
+    }
+}
+
+impl Access {
+    /// Writes the logins of a block with these `nodes`, and returns the settings
+    /// for the blocks in it.
+    pub(crate) fn enter(
+        &self,
+        nodes: &[Node<'static>],
+        statements: &mut Vec<Statement>,
+        diagnostics: &mut MigrationDiagnostics,
+    ) -> Self {
+        let (inner, _) = self.write(nodes, statements, diagnostics);
+        inner.report_overlaps(nodes, diagnostics);
+        inner
+    }
+
+    /// Reports the blocks in `nodes` that a request can be for at the same time,
+    /// and that accept different clients. Ferron 2 used only the last one.
+    fn report_overlaps(&self, nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnostics) {
+        let scopes: Vec<_> = nodes
+            .iter()
+            .filter_map(|node| {
+                let scope = Scope::of(node)?;
+                Some((scope, self.accepted_in(&node.children.as_ref()?.nodes)))
+            })
+            .collect();
+        for (index, (scope, accepted)) in scopes.iter().enumerate() {
+            for (other_scope, other) in scopes.iter().skip(index + 1) {
+                if !scope.can_overlap(other_scope) {
+                    continue;
+                }
+                let differs = |one: &HashSet<String>, two: &HashSet<String>| {
+                    !one.is_empty() && !two.is_empty() && one != two
+                };
+                let what = if differs(&accepted.users, &other.users) {
+                    "Every configured user"
+                } else if differs(&accepted.addresses, &other.addresses) {
+                    "Every address in an `allow`"
+                } else {
+                    continue;
+                };
+                report(
+                    diagnostics,
+                    &format!(
+                        "{what} of the blocks {scope} and {other_scope} is accepted for a request \
+                         that both are for, as Ferron 3 adds them up."
+                    ),
+                );
+            }
+        }
+    }
+
+    fn accepted_in(&self, nodes: &[Node<'static>]) -> Accepted {
+        // The conversion of the block itself reports what is lost in it.
+        let (inner, mut accepted) =
+            self.write(nodes, &mut Vec::new(), &mut MigrationDiagnostics::new());
+        for node in nodes {
+            if let Some(children) = Scope::of(node).and(node.children.as_ref()) {
+                let nested = inner.accepted_in(&children.nodes);
+                accepted.users.extend(nested.users);
+                accepted.addresses.extend(nested.addresses);
+            }
+        }
+        accepted
+    }
+
+    fn write(
+        &self,
+        nodes: &[Node<'static>],
+        statements: &mut Vec<Statement>,
+        diagnostics: &mut MigrationDiagnostics,
+    ) -> (Self, Accepted) {
+        let mut inner = self.clone();
+        let mut accepted = Accepted::default();
+        let own_users = users(nodes);
+        let has_own_users = !own_users.is_empty();
+        if has_own_users {
+            inner.users = own_users;
+        }
+        let own_logins = logins(nodes);
+        let replaces = |kind: LoginKind| match kind {
+            LoginKind::Status => nodes.iter().any(|node| node.name() == "status"),
+            LoginKind::ForwardProxy => nodes.iter().any(|node| node.name() == "forward_proxy_auth"),
+        };
+        let lost = inner.logins.iter().find(|login| replaces(login.kind));
+        if let Some(lost) = lost.filter(|_| own_logins.is_empty()) {
+            report(
+                diagnostics,
+                &format!(
+                    "Ferron 3 asks for the login of `{}` in all inner blocks, also in one that has \
+                     no login in Ferron 2.",
+                    lost.source()
+                ),
+            );
+        }
+        inner.logins.retain(|login| !replaces(login.kind));
+        inner.logins.extend(own_logins.iter().cloned());
+
+        if !own_logins.is_empty() || (has_own_users && !inner.logins.is_empty()) {
+            let logins = inner.logins.clone();
+            let users = inner.users.clone();
+            write_logins(&logins, &users, &self.admitted, statements, diagnostics);
+            accepted.users = accepted_users(&logins, &users);
+        } else if has_own_users && !has_login(nodes) {
+            // Ferron 2 did not use these users. Whoever wrote them expects a login.
+            report(
+                diagnostics,
+                "There is no `status 401` for the `user` directives of a block. Ferron 3 asks for \
+                 a login for everything in this block. Remove the `basic_auth` if this is wrong.",
+            );
+            statements.push(basic_auth(
+                &inner.users.iter().collect::<Vec<_>>(),
+                None,
+                true,
+            ));
+            accepted.users = accepted_users(&[], &inner.users);
+        }
+
+        report_public_content(nodes, diagnostics);
+
+        let own_allowed = allowed_addresses(nodes);
+        if !own_allowed.is_empty() {
+            if self
+                .allowed
+                .iter()
+                .any(|address| !own_allowed.contains(address))
+            {
+                report(
+                    diagnostics,
+                    "The addresses in an `allow` directive of an outer block are accepted in an \
+                     inner block with an `allow` of its own, too. In Ferron 2, only those of the \
+                     inner block were.",
+                );
+            }
+            accepted.addresses.extend(own_allowed.iter().cloned());
+            inner.allowed.extend(own_allowed);
+        }
+        inner.admitted.extend(accepted.users.iter().cloned());
+        (inner, accepted)
+    }
+}
+
+impl Scope {
+    fn of(node: &Node<'static>) -> Option<Self> {
+        let name = first_value(node).and_then(text)?;
+        match node.name() {
+            "if" => Some(Self::If(name)),
+            "if_not" => Some(Self::IfNot(name)),
+            "location" => Some(Self::Location {
+                path: name.trim_end_matches('/').to_owned(),
+                is_simulated: !matches!(
+                    property(node, "remove_base"),
+                    Some(kdlite::dom::Value::Bool(true))
+                ),
+            }),
+            _ => None,
+        }
+    }
+
+    fn can_overlap(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::If(name), Self::IfNot(other)) | (Self::IfNot(name), Self::If(other)) => {
+                name != other
+            }
+            (
+                Self::Location { path, is_simulated },
+                Self::Location {
+                    path: other,
+                    is_simulated: is_other_simulated,
+                },
+            ) => {
+                // Ferron 3 uses only one `location` for a request.
+                (*is_simulated || *is_other_simulated)
+                    && (is_below(path, other) || is_below(other, path))
+            }
+            (Self::If(_) | Self::IfNot(_) | Self::Location { .. }, _) => true,
+        }
+    }
+}
+
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::If(name) => write!(f, "`if \"{name}\"`"),
+            Self::IfNot(name) => write!(f, "`if_not \"{name}\"`"),
+            Self::Location { path, .. } => write!(f, "`location \"{path}\"`"),
+        }
+    }
+}
+
+fn is_below(path: &str, base: &str) -> bool {
+    path.strip_prefix(base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The names of the `users` that can log in with the `basic_auth` for `logins`.
+fn accepted_users(logins: &[Login], users: &[User]) -> HashSet<String> {
+    let is_accepted =
+        |user: &&User| logins.is_empty() || logins.iter().any(|login| login.accepts(&user.name));
+    let users = users.iter().filter(is_accepted);
+    users.map(|user| user.name.clone()).collect()
+}
+
+impl Login {
+    fn accepts(&self, name: &str) -> bool {
+        let only = self.only.as_ref();
+        only.is_none_or(|names| names.iter().any(|other| other == name))
+    }
+
+    /// The directive in the Ferron 2 configuration.
+    fn source(&self) -> String {
+        let name = match self.kind {
+            LoginKind::Status => "status 401",
+            LoginKind::ForwardProxy => "forward_proxy_auth",
+        };
+        let users = self.only.as_ref();
+        let users = users.map(|names| format!(" users=\"{}\"", names.join(",")));
+        format!("{name}{}", users.unwrap_or_default())
+    }
+}
+
+fn report(diagnostics: &mut MigrationDiagnostics, message: &str) {
+    diagnostics.warn(message);
+    diagnostics.todo(message);
+}
+
+/// The port of `*` or `*:port`, or `None` for another host.
+#[expect(
+    clippy::option_option,
+    reason = "the outer level is whether this is `*`, the inner one whether it has a port"
+)]
+fn every_host_port(name: &str) -> Option<Option<u16>> {
+    let port = port_of(name);
+    let host = match port {
+        Some(_) => name.rsplit_once(':').map_or(name, |(host, _)| host),
+        None => name,
+    };
+    (host == "*" || host.is_empty()).then_some(port)
+}
+
+fn port_of(name: &str) -> Option<u16> {
+    // An IPv6 address without a port has colons, too.
+    if name.parse::<IpAddr>().is_ok() {
+        return None;
+    }
+    name.rsplit_once(':')?.1.parse().ok()
+}
+
+fn text(value: &kdlite::dom::Value<'_>) -> Option<String> {
+    match value {
+        kdlite::dom::Value::String(text) => Some(text.to_string()),
+        kdlite::dom::Value::Integer(_)
+        | kdlite::dom::Value::Float(_)
+        | kdlite::dom::Value::Bool(_)
+        | kdlite::dom::Value::Null => None,
+    }
+}
+
+fn property<'node>(
+    node: &'node Node<'static>,
+    name: &str,
+) -> Option<&'node kdlite::dom::Value<'static>> {
+    let mut entries = node
+        .entries
+        .iter()
+        .filter(|entry| entry.key() == Some(name));
+    entries.next_back().map(|entry| &entry.value)
+}
+
+fn text_property(node: &Node<'static>, name: &str) -> Option<String> {
+    property(node, name).and_then(text)
+}
+
+fn users(nodes: &[Node<'static>]) -> Vec<User> {
+    let directives = nodes.iter().filter(|node| node.name() == "user");
+    directives
+        .filter_map(|node| {
+            let mut values = node.entries.iter().filter_map(|entry| text(&entry.value));
+            Some(User {
+                name: values.next()?,
+                hash: values.next()?,
+            })
+        })
+        .collect()
+}
+
+fn logins(nodes: &[Node<'static>]) -> Vec<Login> {
+    nodes.iter().filter_map(login).collect()
+}
+
+fn first_value<'node>(node: &'node Node<'static>) -> Option<&'node kdlite::dom::Value<'static>> {
+    let mut values = node.entries.iter().filter(|entry| entry.key().is_none());
+    values.next().map(|entry| &entry.value)
+}
+
+fn login(node: &Node<'static>) -> Option<Login> {
+    let kind = match (node.name(), first_value(node)) {
+        ("status", Some(kdlite::dom::Value::Integer(401))) => LoginKind::Status,
+        ("forward_proxy_auth", None | Some(kdlite::dom::Value::Bool(true))) => {
+            LoginKind::ForwardProxy
+        }
+        _ => return None,
+    };
+    let names = text_property(node, "users");
+    Some(Login {
+        kind,
+        only: names.map(|names| names.split(',').map(str::to_owned).collect()),
+        realm: text_property(node, "realm"),
+        has_brute_force_protection: !matches!(
+            property(node, "brute_protection"),
+            Some(kdlite::dom::Value::Bool(false))
+        ),
+        filters: match kind {
+            LoginKind::Status => filters(node),
+            LoginKind::ForwardProxy => Vec::new(),
+        },
+    })
+}
+
+/// Whether the block with these `nodes`, or a block in it, asks for a login.
+fn has_login(nodes: &[Node<'static>]) -> bool {
+    nodes.iter().any(|node| {
+        let children = Scope::of(node).and(node.children.as_ref());
+        login(node).is_some() || children.is_some_and(|children| has_login(&children.nodes))
+    })
+}
+
+/// The `url` and `regex` of a `status` directive. Either is enough in Ferron 2.
+fn filters(node: &Node<'static>) -> Vec<Filter> {
+    let url = text_property(node, "url").map(Filter::Url);
+    let regex = text_property(node, "regex").map(Filter::Regex);
+    url.into_iter().chain(regex).collect()
+}
+
+/// Writes `match` blocks for the requests that one of the `filters` is for, and
+/// returns their names.
+fn write_matchers(filters: &[Filter], statements: &mut Vec<Statement>) -> Vec<String> {
+    let mut names = Vec::new();
+    for filter in filters {
+        // Ferron 2 had resolved `..` when it looked at the regular expression, and
+        // the path can have a query there. Only `request.uri` has the query, and
+        // only `request.uri.path` is resolved.
+        let (variables, pattern, op): (&[&[&str]], _, _) = match filter {
+            Filter::Url(url) => (
+                &[&["request", "uri", "path"]],
+                percent_decoded(url),
+                Operator::Eq,
+            ),
+            Filter::Regex(regex) => (
+                &[&["request", "uri", "path"], &["request", "uri"]],
+                regex.clone(),
+                Operator::Regex,
+            ),
+        };
+        for variable in variables {
+            let name = format!("ferron2__status_{:x}", rand::random::<u64>());
+            let variable = variable.iter().map(ToString::to_string).collect();
+            statements.push(Statement::MatchBlock(MatchBlock {
+                trailing_comment: None,
+                matcher: name.clone(),
+                expr: vec![MatcherExpression {
+                    left: Operand::Identifier(variable, NOWHERE),
+                    right: Operand::String(pattern.clone(), NOWHERE),
+                    op: op.clone(),
+                    span: NOWHERE,
+                }],
+                span: NOWHERE,
+            }));
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Ferron 3 compares the decoded path.
+fn percent_decoded(url: &str) -> String {
+    let mut bytes = Vec::with_capacity(url.len());
+    let mut rest = url.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        let hex = tail.split_at_checked(2).filter(|_| byte == b'%');
+        let decoded = hex.and_then(|(hex, tail)| {
+            let hex = std::str::from_utf8(hex).ok()?;
+            Some((u8::from_str_radix(hex, 16).ok()?, tail))
+        });
+        let (byte, tail) = decoded.unwrap_or((byte, tail));
+        bytes.push(byte);
+        rest = tail;
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| url.to_owned())
+}
+
+/// Puts `content` into an `if` (or `if_not`) block for each of the `matchers`.
+fn conditional(name: &str, matcher: &str, content: Vec<Statement>) -> Statement {
+    let mut block = empty_block();
+    block.statements = content;
+    directive(
+        name,
+        vec![Value::String(matcher.to_owned(), NOWHERE)],
+        Some(block),
+    )
+}
+
+fn directive(name: &str, args: Vec<Value>, block: Option<Block>) -> Statement {
+    Statement::Directive(Directive {
+        trailing_comment: None,
+        name: name.to_owned(),
+        args,
+        block,
+        span: NOWHERE,
+    })
+}
+
+fn string(value: &str) -> Value {
+    Value::String(value.to_owned(), NOWHERE)
+}
+
+fn basic_auth(users: &[&User], realm: Option<&str>, has_brute_force_protection: bool) -> Statement {
+    let mut block = empty_block();
+    if let Some(realm) = realm {
+        let realm = directive("realm", vec![string(realm)], None);
+        block.statements.push(realm);
+    }
+    // It is on by default in Ferron 3.
+    if !has_brute_force_protection {
+        let off = vec![Value::Boolean(false, NOWHERE)];
+        block
+            .statements
+            .push(directive("brute_force_protection", off, None));
+    }
+    let mut list = empty_block();
+    let entries = users.iter();
+    list.statements = entries
+        .map(|user| directive(&user.name, vec![string(&user.hash)], None))
+        .collect();
+    block
+        .statements
+        .push(directive("users", Vec::new(), Some(list)));
+    directive("basic_auth", Vec::new(), Some(block))
+}
+
+/// The `basic_auth` for `login`, or what refuses the requests if nobody can log
+/// in: Ferron 3 needs a user in each `basic_auth`.
+fn login_statements(
+    login: &Login,
+    users: &[&User],
+    diagnostics: &mut MigrationDiagnostics,
+) -> Vec<Statement> {
+    if !users.is_empty() {
+        let realm = login.realm.as_deref();
+        return vec![basic_auth(users, realm, login.has_brute_force_protection)];
+    }
+    let consequence = match login.kind {
+        LoginKind::Status => "Ferron 3 refuses all these requests with the status 401",
+        LoginKind::ForwardProxy => "The forward proxy is off",
+    };
+    report(
+        diagnostics,
+        &format!(
+            "Nobody can log in for `{}`: there is no `user` directive for it in the \
+             configuration. {consequence}.",
+            login.source()
+        ),
+    );
+    // Without this, the forward proxy could answer before the `status`.
+    let off = vec![Value::Boolean(false, NOWHERE)];
+    let mut statements = vec![directive("forward_proxy", off, None)];
+    if login.kind == LoginKind::Status {
+        let code = vec![Value::Integer(401, NOWHERE)];
+        statements.push(directive("status", code, None));
+    }
+    statements
+}
+
+/// Writes a `basic_auth` for each of the `logins`. In Ferron 2, a request that
+/// several of them are for needs a user that all of them accept.
+fn write_logins(
+    logins: &[Login],
+    users: &[User],
+    admitted: &HashSet<String>,
+    statements: &mut Vec<Statement>,
+    diagnostics: &mut MigrationDiagnostics,
+) {
+    let (general, filtered): (Vec<&Login>, Vec<&Login>) =
+        logins.iter().partition(|login| login.filters.is_empty());
+    let for_all: Vec<&User> = users
+        .iter()
+        .filter(|user| general.iter().all(|login| login.accepts(&user.name)))
+        .collect();
+    let names = |users: &[&User]| -> HashSet<String> {
+        users.iter().map(|user| user.name.clone()).collect()
+    };
+
+    // The matchers of the requests with fewer users than the others.
+    let mut exceptions = Vec::new();
+    let mut accepted = Vec::new();
+    for login in filtered {
+        let own: Vec<&User> = for_all
+            .iter()
+            .copied()
+            .filter(|user| login.accepts(&user.name))
+            .collect();
+        if !general.is_empty() && own.len() == for_all.len() {
+            continue;
+        }
+        let content = login_statements(login, &own, diagnostics);
+        let matchers = write_matchers(&login.filters, statements);
+        for matcher in &matchers {
+            statements.push(conditional("if", matcher, content.clone()));
+        }
+        exceptions.extend(matchers);
+        accepted.push((login, names(&own)));
+    }
+    // A `status 401` is for all requests, `forward_proxy_auth` only for some.
+    let strictest = general
+        .iter()
+        .min_by_key(|login| (login.kind != LoginKind::Status, login.only.is_none()));
+    if let Some(strictest) = strictest {
+        let for_proxy = general
+            .iter()
+            .filter(|login| login.kind == LoginKind::ForwardProxy);
+        for login in for_proxy.filter(|_| !for_all.is_empty()) {
+            report(
+                diagnostics,
+                &format!(
+                    "`{}` became `basic_auth`, which asks for a login for ordinary requests, too, \
+                     not only for those to the forward proxy.",
+                    login.source()
+                ),
+            );
+        }
+        let content = login_statements(strictest, &for_all, diagnostics);
+        // Ferron 3 adds up the users of all blocks for a request.
+        let content = exceptions.iter().fold(content, |content, matcher| {
+            vec![conditional("if_not", matcher, content)]
+        });
+        statements.extend(content);
+        accepted.push((strictest, names(&for_all)));
+    }
+
+    for (login, names) in &accepted {
+        if admitted.iter().any(|name| !names.contains(name)) {
+            report_extra_users(login, "an outer block", diagnostics);
+        }
+    }
+    let is_one_url = |login: &Login| matches!(login.filters.as_slice(), [Filter::Url(_)]);
+    let with_filters: Vec<_> = accepted
+        .iter()
+        .filter(|(login, _)| !login.filters.is_empty())
+        .collect();
+    for (index, (login, names)) in with_filters.iter().enumerate() {
+        let others = with_filters.iter().skip(index + 1);
+        let can_overlap = |other: &Login| {
+            !(is_one_url(login) && is_one_url(other)) || login.filters == other.filters
+        };
+        if others
+            .into_iter()
+            .any(|(other, others)| can_overlap(other) && others != names)
+        {
+            report_extra_users(login, "another `status 401` for the same path", diagnostics);
+        }
+    }
+}
+
+/// Reports the content of `status` directives after a `status 401`. Ferron 2 went
+/// through them in order. Ferron 3 looks at `status` before it asks for a login.
+fn report_public_content(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnostics) {
+    let mut statuses = nodes
+        .iter()
+        .filter(|node| node.name() == "status")
+        .skip_while(|node| login(node).is_none());
+    let Some(login) = statuses.next().and_then(login) else {
+        return;
+    };
+    for node in statuses {
+        let Some(kdlite::dom::Value::Integer(code)) = first_value(node) else {
+            continue;
+        };
+        let has_content = property(node, "body").is_some() || property(node, "location").is_some();
+        if *code != 401 && (*code < 400 || has_content) {
+            report(
+                diagnostics,
+                &format!(
+                    "Ferron 3 answers with `status {code}` before it asks for the login of `{}`. In \
+                     Ferron 2, only clients that had logged in got it.",
+                    login.source()
+                ),
+            );
+        }
+    }
+}
+
+fn report_extra_users(login: &Login, place: &str, diagnostics: &mut MigrationDiagnostics) {
+    report(
+        diagnostics,
+        &format!(
+            "Every configured user of {place} is accepted for `{}`, too, as Ferron 3 adds up the \
+             users of all `basic_auth` blocks for a request.",
+            login.source()
+        ),
+    );
+}
+
+/// The addresses of `allow` directives, and of `status 403 allowed=` ones that
+/// become `allow`.
+fn allowed_addresses(nodes: &[Node<'static>]) -> Vec<String> {
+    let mut addresses = Vec::new();
+    for node in nodes {
+        match node.name() {
+            "allow" => addresses.extend(node.entries.iter().filter_map(|entry| text(&entry.value))),
+            "status" if becomes_allow(node, nodes) => {
+                addresses.extend(address_list(node, "allowed").unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+    addresses
+}
+
+fn has_address_list(node: &Node<'static>) -> bool {
+    property(node, "allowed").is_some() || property(node, "not_allowed").is_some()
+}
+
+/// The addresses in a property of `status`. Ferron 2 ignored invalid ones.
+fn address_list(node: &Node<'static>, name: &str) -> Option<Vec<String>> {
+    let list = text_property(node, name)?;
+    let addresses = list.split(',').filter_map(|address| {
+        // Ferron 2 took only the IPv6 address for this name.
+        if address == "localhost" {
+            return Some("::1".to_owned());
+        }
+        let (ip, prefix) = match address.split_once('/') {
+            Some((ip, prefix)) => (ip, Some(prefix)),
+            None => (address, None),
+        };
+        let is_valid = ip.parse::<IpAddr>().is_ok()
+            && prefix.is_none_or(|prefix| prefix.parse::<u8>().is_ok());
+        is_valid.then(|| address.to_owned())
+    });
+    Some(addresses.collect())
+}
+
+fn is_403(node: &Node<'static>) -> bool {
+    node.name() == "status" && matches!(first_value(node), Some(kdlite::dom::Value::Integer(403)))
+}
+
+/// Whether an `allow` has the same effect as this `status`. All `allow`
+/// directives for a request add up, so there can be only one.
+fn becomes_allow(node: &Node<'static>, nodes: &[Node<'static>]) -> bool {
+    let is_allow = |node: &&Node<'static>| {
+        node.name() == "allow" || (is_403(node) && property(node, "allowed").is_some())
+    };
+    is_403(node)
+        && property(node, "not_allowed").is_none()
+        && address_list(node, "allowed").is_some_and(|addresses| !addresses.is_empty())
+        && nodes.iter().filter(is_allow).count() == 1
+}
+
+/// Translates a `status` with `allowed` or `not_allowed`. Returns `false` if it has
+/// to be written as a `status` for all addresses.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn translate_address_status(
+    node: &Node<'static>,
+    nodes: &[Node<'static>],
+    outer: &Access,
+    statements: &mut Vec<Statement>,
+    diagnostics: &mut MigrationDiagnostics,
+) -> bool {
+    if !has_address_list(node) {
+        return false;
+    }
+    let code = match first_value(node) {
+        Some(kdlite::dom::Value::Integer(code)) => code.to_string(),
+        _ => String::new(),
+    };
+    if code == "401" {
+        report(
+            diagnostics,
+            "`allowed` and `not_allowed` of `status 401` were left out: Ferron 3 asks clients from \
+             all addresses for a login.",
+        );
+        return false;
+    }
+    let (name, addresses) = if becomes_allow(node, nodes) && outer.allowed.is_empty() {
+        ("allow", address_list(node, "allowed"))
+    } else if is_403(node) && property(node, "not_allowed").is_some() {
+        if property(node, "allowed").is_some() {
+            report(
+                diagnostics,
+                "`status 403` with `allowed` and `not_allowed` became `block`: Ferron 3 refuses all \
+                 addresses in `not_allowed`, also those in `allowed`.",
+            );
+        }
+        ("block", address_list(node, "not_allowed"))
+    } else {
+        report(
+            diagnostics,
+            &format!(
+                "`allowed` and `not_allowed` of `status {code}` were left out: Ferron 3 sends this \
+                 status to clients from all addresses."
+            ),
+        );
+        return false;
+    };
+    if property(node, "body").is_some() {
+        report(
+            diagnostics,
+            &format!("The `body` of a `status 403` that became `{name}` was left out."),
+        );
+    }
+    let addresses: Vec<Value> = addresses.iter().flatten().map(|a| string(a)).collect();
+    if addresses.is_empty() {
+        // Ferron 2 did not use this `status` for any client.
+        return true;
+    }
+    let filters = filters(node);
+    let content = directive(name, addresses, None);
+    if filters.is_empty() {
+        statements.push(content);
+        return true;
+    }
+    for matcher in write_matchers(&filters, statements) {
+        statements.push(conditional("if", &matcher, vec![content.clone()]));
+    }
+    true
+}

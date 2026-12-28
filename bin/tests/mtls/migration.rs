@@ -4,7 +4,7 @@ use std::process::Command;
 
 use ferron_kdl2ferron::{Conversion, convert_file};
 
-use crate::support::{Ca, Ferron, Identity, free_port, get_tls};
+use crate::support::{Ca, Ferron, Identity, connect, exchange, free_port, get_tls};
 use crate::{GLOBAL, Lab};
 
 fn convert(lab: &Lab, kdl: &str) -> Conversion {
@@ -254,4 +254,222 @@ fn automatic_tls_flags_without_a_value_are_on_after_a_migration() {
         assert_valid(&lab, &config);
         assert!(config.contains(expected), "{config}");
     }
+}
+
+/// The hash of the password `fake`.
+const HASH: &str =
+    "$pbkdf2-sha256$600000$qeYaak0VoUEgPTiMip6vZw$n5YRg40xhu3Pl3FQ2lZ1GfhG9YSPVZM0b7iODMzWtM0";
+const ALICE: Option<&str> = Some("Authorization: Basic YWxpY2U6ZmFrZQ==");
+const BOB: Option<&str> = Some("Authorization: Basic Ym9iOmZha2U=");
+
+/// Sends each request to the converted configuration, in which `PORT`, `ALICE`
+/// and `BOB` stand for the port and for two `user` directives. Returns the
+/// warnings.
+fn check_requests(lab: &Lab, kdl: &str, requests: &[(&str, Option<&str>, u16)]) -> Vec<String> {
+    let port = free_port();
+    let kdl = kdl
+        .replace("PORT", &port.to_string())
+        .replace("ALICE", &format!("user \"alice\" \"{HASH}\""))
+        .replace("BOB", &format!("user \"bob\" \"{HASH}\""));
+    let Conversion { config, warnings } = convert(lab, &kdl);
+    assert_valid(lab, &config);
+    let config = format!("{GLOBAL}\n{config}");
+    let _ferron = Ferron::start(lab.path(), &format!("access-{port}"), port, &config);
+    for (target, login, expected) in requests {
+        let login = login
+            .map(|login| format!("{login}\r\n"))
+            .unwrap_or_default();
+        let request =
+            format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{login}\r\n");
+        let status = exchange(connect(port).unwrap(), &request).unwrap().status;
+        assert_eq!(status, *expected, "{target} {login}\n{config}");
+    }
+    warnings
+}
+
+// Requirement: the users that a `status 401` of Ferron 2 lists are the only ones
+// that can log in after a migration, or a warning names the directive.
+#[test]
+fn only_the_listed_users_can_log_in_after_a_migration() {
+    let lab = Lab::new();
+    let all = [("/", None, 401), ("/", ALICE, 404), ("/", BOB, 401)];
+    for kdl in [
+        "localhost:PORT {\nstatus 401 users=\"alice\"\nALICE\nBOB\n}\n",
+        "globals {\nALICE\nBOB\n}\nlocalhost:PORT {\nstatus 401 users=\"alice\"\n}\n",
+        "* {\nALICE\nBOB\n}\nlocalhost:PORT {\nstatus 401 users=\"alice\"\n}\n",
+        "* {\nALICE\nBOB\nstatus 401 users=\"alice\"\n}\nlocalhost:PORT {\n}\n",
+        "snippet \"people\" {\nALICE\nBOB\n}\nlocalhost:PORT {\nstatus 401 users=\"alice\"\nuse \"people\"\n}\n",
+    ] {
+        let warnings = check_requests(&lab, kdl, &all);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // Nobody can log in.
+    let nobody = "localhost:PORT {\nstatus 401 users=\"carol\"\nALICE\nBOB\n}\n";
+    let warnings = check_requests(
+        &lab,
+        nobody,
+        &all.map(|(path, login, _)| (path, login, 401)),
+    );
+    assert!(
+        warnings[0].contains("`status 401 users=\"carol\"`"),
+        "{warnings:?}"
+    );
+
+    // Ferron 3 adds up the users of nested blocks.
+    let nested = "localhost:PORT {\nstatus 401\nALICE\nBOB\nlocation \"/a\" {\nstatus 401 users=\"alice\"\n}\n}\n";
+    let warnings = check_requests(&lab, nested, &[("/a", None, 401), ("/a", ALICE, 404)]);
+    let expected =
+        "Every configured user of an outer block is accepted for `status 401 users=\"alice\"`";
+    assert!(warnings[0].starts_with(expected), "{warnings:?}");
+    let siblings = "localhost:PORT {\nALICE\nBOB\nlocation \"/a\" {\nstatus 401 users=\"alice\"\n}\nlocation \"/a/b\" {\nstatus 401 users=\"bob\"\n}\n}\n";
+    let warnings = check_requests(&lab, siblings, &[("/a", BOB, 401), ("/a/b", None, 401)]);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("`location \"/a\"` and `location \"/a/b\"`")),
+        "{warnings:?}"
+    );
+}
+
+// Requirement: a warning names the content that needed a login in Ferron 2 and
+// does not need one in Ferron 3.
+#[test]
+fn content_that_loses_its_login_in_a_migration_is_reported() {
+    let lab = Lab::new();
+    let kdl = "localhost:PORT {\nALICE\nstatus 401\nstatus 200 body=\"x\"\n}\n";
+    let warnings = check_requests(&lab, kdl, &[("/", None, 200)]);
+    assert!(
+        warnings[0].starts_with("Ferron 3 answers with `status 200` before it asks for the login"),
+        "{warnings:?}"
+    );
+    // Ferron 2 did not ask for a login first here, and a refusal needs none.
+    for statuses in [
+        "status 200 url=\"/x\"\nstatus 401",
+        "status 401\nstatus 403 url=\"/x\"",
+    ] {
+        let kdl = format!("localhost:PORT {{\nALICE\n{statuses}\n}}\n");
+        let warnings = check_requests(&lab, &kdl, &[("/", None, 401), ("/", ALICE, 404)]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+}
+
+// Requirement: a `status 401` for some paths asks for a login there, and only
+// there, after a migration.
+#[test]
+fn logins_for_some_paths_stay_so_after_a_migration() {
+    let lab = Lab::new();
+    let warnings = check_requests(
+        &lab,
+        "localhost:PORT {\nALICE\nBOB\nstatus 401 url=\"/one\" users=\"alice\"\nstatus 401 regex=\"^/two(/|$)|[?]key=\"\n}\n",
+        &[
+            ("/", None, 404),
+            ("/one", None, 401),
+            ("/one", ALICE, 404),
+            ("/one/more", None, 404),
+            ("/two/x", None, 401),
+            ("/x/../two", None, 401),
+            ("/three?key=1", None, 401),
+            ("/two", BOB, 404),
+        ],
+    );
+    let expected = "Every configured user of another `status 401` for the same path is accepted for \
+                    `status 401 users=\"alice\"`";
+    assert!(warnings[0].starts_with(expected), "{warnings:?}");
+
+    // A list for one path, and all users elsewhere.
+    let warnings = check_requests(
+        &lab,
+        "localhost:PORT {\nALICE\nBOB\nstatus 401 url=\"/one\" users=\"alice\"\nstatus 401\n}\n",
+        &[
+            ("/one", ALICE, 404),
+            ("/one", BOB, 401),
+            ("/", None, 401),
+            ("/", BOB, 404),
+        ],
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+// Requirement: the address lists of a `status 403` keep their effect after a
+// migration, and a warning names each list that Ferron 3 cannot have.
+#[test]
+fn address_lists_of_a_status_work_after_a_migration() {
+    let lab = Lab::new();
+    for (status, path, expected) in [
+        ("status 403 allowed=\"127.0.0.0/8\"", "/", 200),
+        ("status 403 allowed=\"192.0.2.1\"", "/", 403),
+        ("status 403 not_allowed=\"127.0.0.1\"", "/", 403),
+        (
+            "status 403 not_allowed=\"192.0.2.1,192.0.2.128/25\"",
+            "/",
+            200,
+        ),
+        ("status 403 url=\"/x\" allowed=\"192.0.2.1\"", "/x", 403),
+        ("status 403 url=\"/x\" allowed=\"192.0.2.1\"", "/", 200),
+        (
+            "status 403 regex=\"^/x\" not_allowed=\"127.0.0.1\"",
+            "/xy",
+            403,
+        ),
+    ] {
+        let kdl = format!("localhost:PORT {{\n{status}\nstatus 200\n}}\n");
+        let warnings = check_requests(&lab, &kdl, &[(path, None, expected)]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+    for (directives, expected, warning) in [
+        (
+            "status 401 allowed=\"127.0.0.1\"\nALICE",
+            401,
+            "`allowed` and `not_allowed` of `status 401` were left out",
+        ),
+        (
+            "status 404 allowed=\"127.0.0.1\"",
+            404,
+            "`allowed` and `not_allowed` of `status 404` were left out",
+        ),
+        (
+            "status 403 allowed=\"127.0.0.1\"\nstatus 403 url=\"/x\" allowed=\"192.0.2.1\"",
+            403,
+            "`allowed` and `not_allowed` of `status 403` were left out",
+        ),
+        (
+            "status 403 allowed=\"127.0.0.1\" not_allowed=\"127.0.0.0/8\"",
+            403,
+            "`status 403` with `allowed` and `not_allowed` became `block`",
+        ),
+    ] {
+        let kdl = format!("localhost:PORT {{\n{directives}\n}}\n");
+        let warnings = check_requests(&lab, &kdl, &[("/", None, expected)]);
+        assert!(warnings[0].starts_with(warning), "{warnings:?}");
+    }
+}
+
+// Requirement: a forward proxy that asked for a login is not open to everyone
+// after a migration.
+#[test]
+fn forward_proxies_stay_closed_after_a_migration() {
+    let lab = Lab::new();
+    let through_proxy = "http://127.0.0.1:9/";
+    let open = "forward_proxy {\nallow_domains \"127.0.0.1\"\nallow_ports 9\n}";
+    let kdl = format!(
+        "*:PORT {{\n{open}\nforward_proxy_auth users=\"alice\" realm=\"Proxy\"\nALICE\nBOB\n}}\n"
+    );
+    let refused = [(through_proxy, None, 401), (through_proxy, BOB, 401)];
+    let warnings = check_requests(&lab, &kdl, &refused);
+    assert!(
+        warnings[0].starts_with("`forward_proxy_auth users=\"alice\"` became `basic_auth`"),
+        "{warnings:?}"
+    );
+
+    for login in ["forward_proxy_auth", "status 401"] {
+        let kdl = format!("*:PORT {{\n{open}\n{login}\n}}\n");
+        let status = if login == "status 401" { 401 } else { 404 };
+        let warnings = check_requests(&lab, &kdl, &[(through_proxy, None, status)]);
+        let expected = format!("Nobody can log in for `{login}`");
+        assert!(warnings[0].starts_with(&expected), "{warnings:?}");
+    }
+    let off = "localhost:PORT {\nforward_proxy_auth #false\nstatus 200\n}\n";
+    let warnings = check_requests(&lab, off, &[("/", None, 200)]);
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
