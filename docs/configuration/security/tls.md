@@ -150,6 +150,8 @@ A host block with a `tls` directive uses the `client_auth` settings in it. For o
 - A block with a port, such as `app.example.com:8443`, uses those of a less specific block on the same port, such as `*:8443`, `192.0.2.2:8443` or, on a default port, `*`.
 - On a `unix` socket, which serves the blocks of all ports, a less specific block for any port counts.
 
+A request must satisfy the settings of the hostname that it names and those of the block that answers it. They differ when the hostname has a block for the HTTPS port only. With `*:443 { tls { ... client_auth } }`, `* { root /srv/www }` and a public `www.example.com:443`, plain HTTP requests for `www.example.com` are answered by `*`, so they are redirected to HTTPS or get `421`, like those for any other hostname. To serve the host over plain HTTP too, give it a block of its own there, such as `www.example.com:80`. [`mtls.cn`](/docs/configuration/fundamentals/conditionals#client-certificate-name) and the [cache](/docs/configuration/content/cache#client-certificates) only use the certificate if the answering block asks for the same one as the hostname. The log message for `421` names the answering block.
+
 When several blocks could supply the TLS of a host without a `tls` directive, they must not take away its client authentication. Ferron refuses the configuration if the host would lose the `client_auth` of a block that covers it on every address, such as `*`, `*:443`, a wildcard name or the global block, on any address or port. The error names all such hosts and the blocks that differ. For example, a block for an IP address without `client_auth` would replace the one of `*:443` for every named host on that address:
 
 ```ferron

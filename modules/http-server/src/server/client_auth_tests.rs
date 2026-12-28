@@ -1189,6 +1189,393 @@ fn a_host_does_not_lose_the_client_auth_of_a_block_that_covers_it() {
     assert!(accepted >= 100 && refused >= 100, "{accepted} {refused}");
 }
 
+/// What clients with and without a certificate get for `host` on each listener,
+/// with each of `forwarded_https`.
+fn served(
+    listeners: &Listeners,
+    host: &str,
+    names: &[&str],
+    forwarded_https: &[bool],
+) -> Vec<Served> {
+    let mut served = Vec::new();
+    let clients = [false, true].into_iter().flat_map(|certificate| {
+        forwarded_https
+            .iter()
+            .map(move |&https| (certificate, https))
+    });
+    for (certificate, forwarded_https) in clients {
+        let client = Client {
+            certificate,
+            forwarded_https,
+        };
+        for listener in listeners {
+            for (address, security) in connections(listener, names, client) {
+                let asked = match &security {
+                    ConnectionSecurity::Cleartext => String::new(),
+                    ConnectionSecurity::Tls { client_auth, .. } => client_auth.to_string(),
+                };
+                let answer = answers(&listener.1, address, security, client, &[host]).remove(0);
+                if answer.status == 200 {
+                    served.push(Served {
+                        port: listener.0,
+                        content: answer.content,
+                        asked,
+                        is_known: answer.identity == "known",
+                        certificate,
+                    });
+                }
+            }
+        }
+    }
+    served
+}
+
+#[derive(Debug)]
+struct Served {
+    port: Option<u16>,
+    content: String,
+    asked: String,
+    is_known: bool,
+    certificate: bool,
+}
+
+fn trusting_proxy(global: &str) -> String {
+    format!(
+        "{{\n {global}\n client_ip_from_header x-forwarded-for {{\n trusted_proxy {PROXY_IP}\n }}\n}}\n"
+    )
+}
+
+// Requirement: a public block on the HTTPS port says nothing about the content
+// of a less specific block, which answers for the same name on the default HTTP
+// port. The content keeps its own client authentication, and the public block
+// stays reachable.
+#[test]
+fn a_public_name_does_not_open_the_content_of_another_block() {
+    let mtls = tls(REQUIRED);
+    let open = tls("");
+    let public = "public.example.test";
+    let mut protected_was_served = 0;
+    for content in ["*", "*.example.test"] {
+        for (global, supplier) in [
+            ("", format!("*:443 {{\n {mtls}\n}}")),
+            ("", format!("{content}:443 {{\n {mtls}\n}}")),
+            (mtls.as_str(), String::new()),
+        ] {
+            for redirect in [false, true] {
+                for plain in ["", "public.example.test:80 {\n root plain\n}"] {
+                    for socket in [false, cfg!(unix)] {
+                        let socket_directive = if socket { "unix \"/run/x.sock\"" } else { "" };
+                        let config = format!(
+                            "{}{supplier}\n{content} {{\n https_redirect {redirect}\n root protected\n}}
+                             {public}:443 {{\n {open}\n root public\n}}\n{plain}",
+                            trusting_proxy(&format!("{global}\n {socket_directive}")),
+                        );
+                        assert_eq!(validation_error(&config), None, "{config}");
+                        for automatic in [false, true] {
+                            let listeners = listeners(&registry(automatic), &config);
+                            let names = [public, "x.example.test"];
+                            let public_answers = served(&listeners, public, &names, &[false, true]);
+                            let other_answers =
+                                served(&listeners, "x.example.test", &names, &[false, true]);
+                            for answer in public_answers.iter().chain(&other_answers) {
+                                let is_protected = answer.content == "protected";
+                                assert!(
+                                    !is_protected || answer.asked.contains("/ca.pem"),
+                                    "{answer:?}\n{config}"
+                                );
+                                let is_public = ["public", "plain"].contains(&&*answer.content);
+                                assert!(!(answer.is_known && is_public), "{answer:?}\n{config}");
+                                assert!(answer.is_known || !is_protected, "{answer:?}\n{config}");
+                                protected_was_served += usize::from(is_protected);
+                            }
+                            // A socket merges both public blocks.
+                            let is_reachable = |port, content| {
+                                public_answers.iter().any(|answer| {
+                                    !answer.certificate
+                                        && answer.port == port
+                                        && (socket || answer.content == content)
+                                })
+                            };
+                            let https = (!socket).then_some(443);
+                            assert!(
+                                is_reachable(https, "public"),
+                                "{public_answers:?}\n{config}"
+                            );
+                            if !plain.is_empty() && !socket {
+                                assert!(
+                                    is_reachable(Some(80), "plain"),
+                                    "{public_answers:?}\n{config}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(protected_was_served > 0);
+}
+
+// Requirement: content knows the client certificate only if both the requested
+// host and the block that answers ask for it on the connection.
+#[test]
+fn a_block_that_asks_for_no_certificate_does_not_see_it() {
+    let mtls = tls(REQUIRED);
+    for (config, host, is_known) in [
+        // `*` answers on port 80, where another host serves TLS.
+        (
+            format!(
+                "tls80.test:80 {{\n {mtls}\n root tls80\n}}
+                 mtls.test:443 {{\n {mtls}\n}}\n * {{\n root default\n}}"
+            ),
+            "mtls.test",
+            false,
+        ),
+        // The block for the address supplies the TLS of the host.
+        (
+            format!("{BOUND_IP}:80 {{\n {mtls}\n}}\n app.test:80 {{\n root app\n}}"),
+            "app.test",
+            true,
+        ),
+    ] {
+        let config = format!("{}{config}", trusting_proxy(""));
+        assert_eq!(validation_error(&config), None, "{config}");
+        let listeners = listeners(&registry(false), &config);
+        let answers: Vec<_> = served(&listeners, host, &["tls80.test", host], &[true])
+            .into_iter()
+            .filter(|answer| answer.port == Some(80) && answer.asked.contains("/ca.pem"))
+            .collect();
+        assert!(!answers.is_empty(), "{config}");
+        for answer in answers {
+            assert_eq!(answer.is_known, is_known, "{answer:?}\n{config}");
+        }
+    }
+}
+
+/// A host block of a generated configuration, with its index as the content.
+#[derive(Clone, Copy, Debug)]
+struct GeneratedBlock {
+    host: &'static str,
+    port: Option<u16>,
+    tls: GeneratedTls,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GeneratedTls {
+    None,
+    Off,
+    Public,
+    Certificate(&'static str),
+}
+
+impl GeneratedTls {
+    fn directive(self) -> String {
+        match self {
+            Self::None => String::new(),
+            Self::Off => "tls false".to_owned(),
+            Self::Public => tls(""),
+            Self::Certificate(ca) => tls(&format!("client_auth\n client_auth_ca {ca:?}")),
+        }
+    }
+}
+
+struct Generated {
+    global: GeneratedTls,
+    socket: bool,
+    blocks: Vec<GeneratedBlock>,
+}
+
+/// How specific a block of `host` is for `name`, or `None` if it is for others.
+/// Blocks for an address are left out, as they supply no TLS on every address.
+fn specificity(host: &str, name: &str) -> Option<usize> {
+    let is_match = match host {
+        "*" => true,
+        BOUND_IP => false,
+        _ => host.strip_prefix('*').map_or(host == name, |suffix| {
+            name.strip_prefix('*').unwrap_or(name).ends_with(suffix)
+        }),
+    };
+    is_match.then_some(if host == "*" { 0 } else { host.len() })
+}
+
+impl Generated {
+    /// Pseudorandom, but the same for the same `seed`.
+    fn new(seed: u64) -> Self {
+        let mut state = seed.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut choose = |count: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 33).unwrap() % count
+        };
+        let tls = [
+            GeneratedTls::None,
+            GeneratedTls::None,
+            GeneratedTls::Certificate("/ca.pem"),
+            GeneratedTls::Public,
+            GeneratedTls::Off,
+            GeneratedTls::Certificate("/other-ca.pem"),
+        ];
+        let hosts = [
+            "*",
+            "*",
+            "*.example.test",
+            "a.example.test",
+            "a.example.test",
+            BOUND_IP,
+        ];
+        let ports = [None, None, Some(443), Some(443), Some(80), Some(8443)];
+        // Content whose TLS comes from another block, if from any.
+        let content = GeneratedBlock {
+            host: hosts[choose(3)],
+            port: None,
+            tls: GeneratedTls::None,
+        };
+        Self {
+            global: tls[[0, 0, 0, 2, 3][choose(5)]],
+            socket: cfg!(unix) && choose(5) == 0,
+            blocks: std::iter::once(content)
+                .chain((0..2 + choose(3)).map(|_| GeneratedBlock {
+                    host: hosts[choose(hosts.len())],
+                    port: ports[choose(ports.len())],
+                    tls: tls[choose(tls.len())],
+                }))
+                .collect(),
+        }
+    }
+
+    fn without_global(&self) -> Self {
+        Self {
+            global: GeneratedTls::None,
+            socket: self.socket,
+            blocks: self.blocks.clone(),
+        }
+    }
+
+    fn config(&self) -> String {
+        let socket = if self.socket {
+            "unix \"/run/x.sock\""
+        } else {
+            ""
+        };
+        let mut config = trusting_proxy(&format!("{}\n {socket}", self.global.directive()));
+        for (index, block) in self.blocks.iter().enumerate() {
+            let port = block
+                .port
+                .map_or_else(String::new, |port| format!(":{port}"));
+            writeln!(
+                config,
+                "{}{port} {{\n {}\n https_redirect false\n root \"{index}\"\n}}",
+                block.host,
+                block.tls.directive()
+            )
+            .unwrap();
+        }
+        config
+    }
+
+    /// The `tls` directive that a host without one gets on `is_port`: that of
+    /// the most specific block that covers it on every address.
+    fn supplied(&self, name: &str, is_port: impl Fn(Option<u16>) -> bool) -> GeneratedTls {
+        self.blocks
+            .iter()
+            .filter(|block| is_port(block.port) && block.tls != GeneratedTls::None)
+            .filter_map(|block| Some((specificity(block.host, name)?, block.tls)))
+            .max_by_key(|(specificity, _)| *specificity)
+            .map_or(self.global, |(_, tls)| tls)
+    }
+
+    /// The CA whose certificates the content of `block` needs on the port of
+    /// `listener`, by the rules in the documentation and not by the code that is
+    /// tested. A `tls` directive for port 80 counts only there.
+    fn authority(&self, block: &GeneratedBlock, listener: Option<u16>) -> Option<&'static str> {
+        let is_default = |port| matches!(port, None | Some(80 | 443));
+        let mut same_host = self.blocks.iter().filter(|other| other.host == block.host);
+        let has_no_port = self.socket
+            || same_host
+                .clone()
+                .any(|other| other.port.is_none() && is_default(block.port));
+        let own = same_host.find(|other| {
+            other.tls != GeneratedTls::None
+                && (self.socket
+                    || other.port == block.port
+                    || (has_no_port
+                        && (matches!(other.port, None | Some(443)) || other.port == listener)))
+        });
+        let name = if block.host == BOUND_IP {
+            "*"
+        } else {
+            block.host
+        };
+        let on_https = |port| matches!(port, None | Some(443));
+        let tls = own.map_or_else(
+            || {
+                if has_no_port {
+                    return self.supplied(name, on_https);
+                }
+                // Only `tls` directives of host blocks count on a named port.
+                let on_port = |port: Option<u16>| {
+                    port == block.port || (port.is_none() && is_default(block.port))
+                };
+                self.without_global().supplied(name, on_port)
+            },
+            |own| own.tls,
+        );
+        match tls {
+            GeneratedTls::Certificate(ca) => Some(ca),
+            GeneratedTls::None | GeneratedTls::Off | GeneratedTls::Public => None,
+        }
+    }
+}
+
+// Requirement: whatever blocks a configuration has, it is refused, or the
+// content of a block that needs a client certificate is served only on
+// connections that asked for one of the same CA.
+#[test]
+fn no_accepted_configuration_opens_protected_content() {
+    let mut accepted = 0;
+    let mut protected = 0;
+    for seed in 0..600 {
+        let generated = Generated::new(seed);
+        let config = generated.config();
+        if validation_error(&config).is_some() {
+            continue;
+        }
+        let without_global = generated.without_global();
+        for automatic in [false, true] {
+            // Without ACME, a configuration can still be refused here.
+            let Ok(listeners) = load(&registry(automatic), &config) else {
+                continue;
+            };
+            accepted += 1;
+            for host in ["a.example.test", "b.example.test", "other.test"] {
+                for answer in served(&listeners, host, &["a.example.test"], &[true]) {
+                    let index: usize = answer.content.parse().unwrap();
+                    let block = &generated.blocks[index];
+                    // The global `tls` directive is for blocks without a port.
+                    let settings = if block.port == Some(443) {
+                        &without_global
+                    } else {
+                        &generated
+                    };
+                    let Some(ca) = settings.authority(block, answer.port) else {
+                        continue;
+                    };
+                    assert!(
+                        answer.asked.contains(&format!("{ca:?}")),
+                        "seed {seed}: {host} {answer:?}\n{config}"
+                    );
+                    protected += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        accepted >= 300 && protected >= 300,
+        "{accepted} {protected}"
+    );
+}
+
 /// Configurations in which the TLS of a host can come from blocks that ask for
 /// different certificates, with the names of the blocks in the error.
 fn hosts_with_different_suppliers() -> Vec<(String, Vec<&'static str>)> {

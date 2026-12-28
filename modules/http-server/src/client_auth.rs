@@ -181,7 +181,11 @@ impl PolicyReader {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct HttpsPolicies(RadixTree<Arc<ClientAuthPolicy>>);
+pub(crate) struct HttpsPolicies {
+    hosts: RadixTree<Arc<ClientAuthPolicy>>,
+    /// Whether some host asks for a client certificate.
+    has_client_auth: bool,
+}
 
 impl HttpsPolicies {
     pub(crate) fn insert(
@@ -189,7 +193,9 @@ impl HttpsPolicies {
         filters: &ServerConfigurationHostFilters,
         policy: Arc<ClientAuthPolicy>,
     ) {
-        self.0.insert(filters.ip, filters.host.as_deref(), policy);
+        self.has_client_auth |= policy.is_enabled();
+        self.hosts
+            .insert(filters.ip, filters.host.as_deref(), policy);
     }
 }
 
@@ -213,6 +219,65 @@ pub(crate) enum PolicySource {
     HttpsPortAndLessSpecificBlock,
 }
 
+/// A host block of a listener.
+struct PolicyBlock {
+    filters: Arc<ServerConfigurationHostFilters>,
+    source: PolicySource,
+}
+
+/// What a request must satisfy to get the content of the block that answers it.
+///
+/// The name in the request can have a more specific block on the default HTTPS
+/// port than on the listener. Its policy then says nothing about the content,
+/// which is that of a less specific block, so both policies count.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RequestPolicy {
+    /// The policy of the hostname in the request.
+    requested: Arc<ClientAuthPolicy>,
+    /// `None` if no host of the listener asks for a client certificate.
+    answering: Option<AnsweringBlock>,
+}
+
+/// The most specific host block for a request.
+struct AnsweringBlock {
+    filters: Arc<ServerConfigurationHostFilters>,
+    /// The policy of the block, whatever the request names.
+    policy: Arc<ClientAuthPolicy>,
+    /// Whether the block has the requested policy on the address of the
+    /// connection, where the block for the address can supply its TLS.
+    agrees_on_address: bool,
+}
+
+impl RequestPolicy {
+    /// The policies that a connection has to satisfy, all of them.
+    pub(crate) fn policies(&self) -> impl Iterator<Item = &ClientAuthPolicy> {
+        let answering = self.answering.as_ref().map(|block| &*block.policy);
+        std::iter::once(&*self.requested).chain(answering)
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.policies().any(ClientAuthPolicy::is_enabled)
+    }
+
+    /// Whether the content may depend on who the client is: only if both the
+    /// requested host and the block that answers ask for the same certificate.
+    pub(crate) fn may_see_identity(&self) -> bool {
+        self.requested.is_enabled()
+            && self
+                .answering
+                .as_ref()
+                .is_some_and(|block| block.agrees_on_address)
+    }
+
+    /// The host block that answers, unless no host asks for a certificate.
+    pub(crate) fn answering_block(&self) -> Option<&ServerConfigurationHostFilters> {
+        self.answering.as_ref().map(|block| &*block.filters)
+    }
+}
+
 /// The client authentication policy of every host of a listener.
 #[derive(Default)]
 #[expect(
@@ -220,14 +285,17 @@ pub(crate) enum PolicySource {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct HostPolicies {
-    sources: RadixTree<PolicySource>,
+    blocks: RadixTree<PolicyBlock>,
     https: Arc<HttpsPolicies>,
+    /// Whether some block asks for a client certificate.
+    has_client_auth: bool,
 }
 
 impl HostPolicies {
-    pub(crate) const fn new(https: Arc<HttpsPolicies>) -> Self {
+    pub(crate) fn new(https: Arc<HttpsPolicies>) -> Self {
         Self {
-            sources: RadixTree::new(),
+            blocks: RadixTree::new(),
+            has_client_auth: https.has_client_auth,
             https,
         }
     }
@@ -237,12 +305,44 @@ impl HostPolicies {
         filters: &ServerConfigurationHostFilters,
         source: PolicySource,
     ) {
-        self.sources
-            .insert(filters.ip, filters.host.as_deref(), source);
+        if let PolicySource::Stated(policy) = &source {
+            self.has_client_auth |= policy.is_enabled();
+        }
+        let block = PolicyBlock {
+            filters: Arc::new(filters.clone()),
+            source,
+        };
+        self.blocks
+            .insert(filters.ip, filters.host.as_deref(), block);
+    }
+
+    /// What a request for `hostname` on a connection to `ip` must satisfy, or
+    /// `None` if there is no host block for it.
+    pub(crate) fn for_request(&self, ip: Option<IpAddr>, hostname: &str) -> Option<RequestPolicy> {
+        let requested = self.lookup(ip, Some(hostname))?;
+        let mut answering = None;
+        if self.has_client_auth {
+            self.blocks
+                .for_each_match(ip, Some(hostname), |block| answering = Some(block));
+        }
+        let answering = answering.map(|PolicyBlock { filters, .. }| {
+            let policy_on = |ip| self.lookup(ip, filters.host.as_deref()).unwrap_or_default();
+            AnsweringBlock {
+                filters: Arc::clone(filters),
+                policy: policy_on(filters.ip),
+                agrees_on_address: policy_on(ip) == requested,
+            }
+        });
+        Some(RequestPolicy {
+            requested,
+            answering,
+        })
     }
 
     /// The policy of the host blocks that routing finds for `ip` and
-    /// `hostname`, or `None` if there is no such block.
+    /// `hostname`, or `None` if there is no such block. For a hostname with a
+    /// block on the default HTTPS port only, this is not the policy of the
+    /// content: see [`Self::for_request`].
     pub(crate) fn lookup(
         &self,
         ip: Option<IpAddr>,
@@ -251,15 +351,15 @@ impl HostPolicies {
         let https = std::cell::OnceCell::new();
         let https = || {
             https
-                .get_or_init(|| self.https.0.lookup(ip, hostname))
+                .get_or_init(|| self.https.hosts.lookup(ip, hostname))
                 .clone()
         };
         let mut has_block = false;
         let mut policy: Option<Arc<ClientAuthPolicy>> = None;
-        self.sources.for_each_match(ip, hostname, |source| {
+        self.blocks.for_each_match(ip, hostname, |block| {
             has_block = true;
             let less_specific = policy.take();
-            policy = match source {
+            policy = match &block.source {
                 PolicySource::Stated(policy) => Some(Arc::clone(policy)),
                 PolicySource::LessSpecificBlock => less_specific,
                 PolicySource::HttpsPort => https().or(less_specific),

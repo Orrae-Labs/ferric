@@ -32,8 +32,9 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty};
 use rustc_hash::FxHashMap;
 
-use crate::client_auth::ClientAuthPolicy;
+use crate::client_auth::{ClientAuthPolicy, RequestPolicy};
 use crate::config::ThreeStageResolver;
+use crate::server::host_label;
 use crate::stages::resolve_client_ip;
 use crate::util::canonicalize_url::canonicalize_path;
 
@@ -302,12 +303,16 @@ impl RequestScope<'_> {
     )]
     async fn misdirected(
         &self,
-        host_client_auth: Option<&ClientAuthPolicy>,
-        mismatch: ClientAuthMismatch,
+        request_policy: Option<&RequestPolicy>,
+        refusal: &Refusal<'_>,
     ) -> InnerOutcome {
-        let host_client_auth = host_client_auth.unwrap_or(&ClientAuthPolicy::Disabled);
         let host = self.input.hostname.as_deref().unwrap_or("");
-        let connection = match (mismatch, self.input.security) {
+        let answering = request_policy
+            .and_then(RequestPolicy::answering_block)
+            .map_or_else(String::new, |filters| {
+                format!(" (answered by the block for {})", host_label(filters))
+            });
+        let connection = match (refusal.mismatch, self.input.security) {
             (ClientAuthMismatch::NoTls, _) | (_, ConnectionSecurity::Cleartext) => {
                 "the connection has no TLS".to_owned()
             }
@@ -334,8 +339,8 @@ impl RequestScope<'_> {
         };
         self.log_error(
             format!(
-                "Refused a request with 421: host {host:?} asks for {}, but {connection}",
-                with_origin(host_client_auth)
+                "Refused a request with 421: host {host:?}{answering} asks for {}, but {connection}",
+                with_origin(refusal.policy)
             ),
             "client_auth_mismatch",
             None,
@@ -385,19 +390,21 @@ impl ConnectionSecurity {
 
     /// The client certificate chain, as far as a host with `policy` may see it.
     ///
-    /// A host that asks for no certificate gets none. The one on the connection
-    /// was checked against the CA of another host, so it says nothing about who
-    /// the client is for this host.
-    const fn identity_for(
+    /// A host that asks for no certificate gets none, and neither does a block
+    /// that answers for another host and asks for none itself. The certificate
+    /// on the connection was checked against the CA of another host then, so it
+    /// says nothing about who the client is for this one.
+    fn identity_for(
         &self,
-        policy: Option<&ClientAuthPolicy>,
+        policy: Option<&RequestPolicy>,
     ) -> Option<&Vec<rustls::pki_types::CertificateDer<'static>>> {
-        match (self, policy) {
-            (Self::Tls { peer_identity, .. }, Some(ClientAuthPolicy::Enabled(_))) => {
+        match self {
+            Self::Tls { peer_identity, .. }
+                if policy.is_some_and(RequestPolicy::may_see_identity) =>
+            {
                 peer_identity.as_ref()
             }
-            (Self::Tls { .. }, Some(ClientAuthPolicy::Disabled) | None)
-            | (Self::Cleartext, Some(_) | None) => None,
+            Self::Tls { .. } | Self::Cleartext => None,
         }
     }
 
@@ -408,16 +415,31 @@ impl ConnectionSecurity {
         }
     }
 
+    /// Whether the connection satisfies every policy that a request has to.
+    fn check_client_auth<'p>(&self, policy: Option<&'p RequestPolicy>) -> Result<(), Refusal<'p>> {
+        let check = |policy: Option<&'p ClientAuthPolicy>| {
+            self.check_policy(policy).map_err(|mismatch| Refusal {
+                policy: policy.unwrap_or(&ClientAuthPolicy::Disabled),
+                mismatch,
+            })
+        };
+        policy.map_or_else(
+            || check(None),
+            |request| {
+                request
+                    .policies()
+                    .try_for_each(|policy| check(Some(policy)))
+            },
+        )
+    }
+
     /// Whether the connection may carry requests for a host with `policy`.
     ///
     /// A host that asks for no certificate accepts every connection, so that a
     /// load balancer can reuse the one that it authenticated for another host.
     /// Every other policy has to be the one of the handshake. `None` is a host
     /// without a known policy, for which a client certificate never counts.
-    fn check_client_auth(
-        &self,
-        policy: Option<&ClientAuthPolicy>,
-    ) -> Result<(), ClientAuthMismatch> {
+    fn check_policy(&self, policy: Option<&ClientAuthPolicy>) -> Result<(), ClientAuthMismatch> {
         match (self, policy) {
             (Self::Cleartext, Some(ClientAuthPolicy::Enabled(_))) => Err(ClientAuthMismatch::NoTls),
             (Self::Cleartext, Some(ClientAuthPolicy::Disabled) | None)
@@ -447,6 +469,12 @@ impl ConnectionSecurity {
             }
         }
     }
+}
+
+/// The policy that a connection does not satisfy, and why.
+struct Refusal<'p> {
+    policy: &'p ClientAuthPolicy,
+    mismatch: ClientAuthMismatch,
 }
 
 /// Why a connection did not do the client authentication of a host.
@@ -497,18 +525,18 @@ pub struct RequestHandlerInput<'a> {
 }
 
 impl RequestHandlerInput<'_> {
-    fn host_client_auth(&self) -> Option<Arc<ClientAuthPolicy>> {
-        self.config_resolver.client_auth(
+    fn request_policy(&self) -> Option<RequestPolicy> {
+        self.config_resolver.request_policy(
             self.local_address.map(|address| address.ip()),
             self.hostname.as_deref().unwrap_or(""),
         )
     }
 
     /// The port that responses advertise for HTTP/3.
-    fn http3_alt_port(&self, host_client_auth: Option<&ClientAuthPolicy>) -> Option<u16> {
+    fn http3_alt_port(&self, request_policy: Option<&RequestPolicy>) -> Option<u16> {
         if !self.http3_alt_svc
             || !self.security.is_encrypted()
-            || host_client_auth.is_some_and(ClientAuthPolicy::is_enabled)
+            || request_policy.is_some_and(RequestPolicy::is_enabled)
         {
             return None;
         }
@@ -615,7 +643,7 @@ pub async fn request_handler(
         Vec::new()
     };
 
-    let host_client_auth = input.host_client_auth();
+    let request_policy = input.request_policy();
     let scope = RequestScope {
         input: &input,
         request_trace_context: request_trace_context.as_ref(),
@@ -625,7 +653,7 @@ pub async fn request_handler(
         mut response,
         hide_server,
         report,
-    } = request_handler_inner(request, &scope, host_client_auth.as_deref()).await;
+    } = request_handler_inner(request, &scope, request_policy.as_ref()).await;
 
     if let Some(metadata) = metadata {
         // Compute duration and extract response info only when some sink may consume them.
@@ -647,7 +675,7 @@ pub async fn request_handler(
     }
 
     if let Ok(response) = &mut response {
-        let http3_alt_port = input.http3_alt_port(host_client_auth.as_deref());
+        let http3_alt_port = input.http3_alt_port(request_policy.as_ref());
         add_response_headers(response, http3_alt_port, hide_server);
     }
     response
@@ -968,7 +996,7 @@ async fn prepare_routing_path(
 fn build_request_context(
     request: HttpRequest,
     scope: &RequestScope<'_>,
-    host_client_auth: Option<&ClientAuthPolicy>,
+    request_policy: Option<&RequestPolicy>,
     routing_path: &str,
 ) -> HttpContext {
     let mut ctx = HttpContext::default();
@@ -990,7 +1018,7 @@ fn build_request_context(
     }
 
     // Attach mTLS certificates so stages/modules can access them.
-    if let Some(peer_identity) = scope.input.security.identity_for(host_client_auth) {
+    if let Some(peer_identity) = scope.input.security.identity_for(request_policy) {
         ctx.insert::<MtlsCertificates>(MtlsCertificates(peer_identity.clone()));
     }
     ctx
@@ -1068,17 +1096,19 @@ fn options_star_response(
 async fn request_handler_inner(
     mut request: HttpRequest,
     scope: &RequestScope<'_>,
-    host_client_auth: Option<&ClientAuthPolicy>,
+    request_policy: Option<&RequestPolicy>,
 ) -> InnerOutcome {
     // The one place that decides whether the content of the host is reachable
     // on this connection. It runs for every request, as HTTP/2 and keep-alive
     // connections carry requests for several hosts.
-    let has_required_tls = match scope.input.security.check_client_auth(host_client_auth) {
-        Ok(()) => true,
-        Err(ClientAuthMismatch::NoTls) => false,
-        Err(mismatch @ (ClientAuthMismatch::OtherPolicy | ClientAuthMismatch::NoCertificate)) => {
-            return scope.misdirected(host_client_auth, mismatch).await;
-        }
+    let needs_tls = match scope.input.security.check_client_auth(request_policy) {
+        Ok(()) => None,
+        Err(refusal) => match refusal.mismatch {
+            ClientAuthMismatch::NoTls => Some(refusal),
+            ClientAuthMismatch::OtherPolicy | ClientAuthMismatch::NoCertificate => {
+                return scope.misdirected(request_policy, &refusal).await;
+            }
+        },
     };
 
     let routing_path = match prepare_routing_path(&mut request, scope).await {
@@ -1087,7 +1117,7 @@ async fn request_handler_inner(
     };
 
     let is_options_star = is_options_star_request(&request);
-    let mut ctx = build_request_context(request, scope, host_client_auth, &routing_path);
+    let mut ctx = build_request_context(request, scope, request_policy, &routing_path);
 
     let local_ip = scope.input.local_address.map(|la| la.ip());
     let hostname = scope.input.hostname.as_deref().unwrap_or("");
@@ -1122,8 +1152,8 @@ async fn request_handler_inner(
         ferron_observability::control_plane::ControlPlaneConfig::from_layered(&ctx.configuration)
             .map(|cp| cp.metadata);
 
-    if !has_required_tls {
-        return answer_without_tls(ctx, scope, host_client_auth, route).await;
+    if let Some(refusal) = needs_tls {
+        return answer_without_tls(ctx, scope, request_policy, &refusal, route).await;
     }
 
     if is_options_star {
@@ -1182,7 +1212,8 @@ async fn request_handler_inner(
 async fn answer_without_tls(
     mut ctx: HttpContext,
     scope: &RequestScope<'_>,
-    host_client_auth: Option<&ClientAuthPolicy>,
+    request_policy: Option<&RequestPolicy>,
+    refusal: &Refusal<'_>,
     route: Option<String>,
 ) -> InnerOutcome {
     if let Err(error) = scope.input.before_tls_pipeline.execute(&mut ctx).await {
@@ -1193,9 +1224,7 @@ async fn answer_without_tls(
         );
     }
     let Some(HttpResponse::Custom(response)) = ctx.res else {
-        return scope
-            .misdirected(host_client_auth, ClientAuthMismatch::NoTls)
-            .await;
+        return scope.misdirected(request_policy, refusal).await;
     };
     InnerOutcome {
         response: Ok(response),

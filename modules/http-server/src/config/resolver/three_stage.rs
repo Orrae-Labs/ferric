@@ -7,7 +7,9 @@ use ferron_http::HttpContext;
 use ferron_http::configuration_id::ConfigurationId;
 use rustc_hash::FxHashMap;
 
-use crate::client_auth::{ClientAuthPolicy, HostPolicies};
+#[cfg(test)]
+use crate::client_auth::ClientAuthPolicy;
+use crate::client_auth::{HostPolicies, RequestPolicy};
 
 use super::super::host_map::RadixTree;
 use super::super::path::path_segments;
@@ -232,6 +234,16 @@ impl ThreeStageResolver {
     /// The client authentication that a connection must have done for the host
     /// blocks that [`resolve`](Self::resolve) finds for the same address and
     /// hostname.
+    pub(crate) fn request_policy(
+        &self,
+        ip: Option<IpAddr>,
+        hostname: &str,
+    ) -> Option<RequestPolicy> {
+        self.client_auth.for_request(ip, hostname)
+    }
+
+    /// The policy of the requested name alone.
+    #[cfg(test)]
     pub(crate) fn client_auth(
         &self,
         ip: Option<IpAddr>,
