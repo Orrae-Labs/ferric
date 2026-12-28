@@ -112,13 +112,85 @@ impl AsyncRead for FcgiOutput {
     }
 }
 
+/// How much of the body of a request is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyState {
+    Untouched,
+    /// The body has ended without any data.
+    Empty,
+    /// Some data is sent, or reading it failed.
+    Consumed,
+}
+
+/// Whether a request can be sent again after the application may have started to work on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Repeat {
+    /// The method is idempotent (RFC 9110 section 9.2.2).
+    Allowed,
+    /// The application could do something twice.
+    Forbidden,
+}
+
+/// A request in the form that an application gets.
+pub struct PreparedRequest<B> {
+    params: Bytes,
+    body: CgiRequest<B>,
+    body_state: BodyState,
+    repeat: Repeat,
+}
+
+impl<B> PreparedRequest<B>
+where
+    B: Body,
+    B::Data: AsRef<[u8]> + Send + 'static,
+    B::Error: Into<Error>,
+{
+    /// Turns the request into variables and a body.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a variable is too long for `FastCGI`.
+    pub fn new(request: http::Request<B>, builder: CgiBuilder) -> Result<Self, Error> {
+        let repeat = if request.method().is_idempotent() {
+            Repeat::Allowed
+        } else {
+            Repeat::Forbidden
+        };
+        let (environment, body) = builder.build(request);
+        Ok(Self {
+            params: encode_params(&environment)?.freeze(),
+            body,
+            body_state: BodyState::Untouched,
+            repeat,
+        })
+    }
+}
+
+/// Why a request got no response.
+pub enum SendError<B> {
+    /// The connection was closed before any output, and the request can be sent again on another
+    /// connection. Either nothing of it was sent, or its method is idempotent and its body is
+    /// still complete.
+    Unanswered(PreparedRequest<B>),
+    Failed(Error),
+}
+
 /// A request on its way to the [`Connection`].
 struct SentRequest<B> {
-    params: BytesMut,
-    body: CgiRequest<B>,
+    request: PreparedRequest<B>,
+    /// Takes the request back if it can be sent again.
+    unanswered: oneshot::Sender<PreparedRequest<B>>,
     stdout: mpsc::Sender<Output>,
     stderr: mpsc::Sender<Output>,
     finished: oneshot::Receiver<()>,
+}
+
+impl<B> SentRequest<B> {
+    /// Gives the request back before its reader notices that the output is missing.
+    fn give_back(self) {
+        // Fails only when nobody waits for the response any more.
+        self.unanswered.send(self.request).ok();
+    }
 }
 
 /// Closes the connection when dropped, unless [`ResponseGuard::finish`] was called, so that
@@ -167,36 +239,34 @@ where
     /// response.
     pub async fn send_request(
         &self,
-        request: http::Request<B>,
-        builder: CgiBuilder,
+        request: PreparedRequest<B>,
         read_stderr: impl FnOnce(FcgiOutput),
-    ) -> Result<FcgiResponse, Error> {
-        let (environment, body) = builder.build(request);
+    ) -> Result<FcgiResponse, SendError<B>> {
         let (stdout, output) = FcgiOutput::new(OnClose::Fail);
         let (stderr, errors) = FcgiOutput::new(OnClose::End);
         let (sender, finished) = oneshot::channel();
         let guard = ResponseGuard {
             finished: Some(sender),
         };
+        let (unanswered, mut given_back) = oneshot::channel();
         let request = SentRequest {
-            params: encode_params(&environment)?,
-            body,
+            request,
+            unanswered,
             stdout,
             stderr,
             finished,
         };
         self.is_idle.store(false, Ordering::Release);
-        if self.requests.send(request).await.is_err() {
-            return Err(Error::new(
-                ErrorKind::NotConnected,
-                "the connection to the application is closed",
-            ));
+        if let Err(mpsc::error::SendError(unsent)) = self.requests.send(request).await {
+            return Err(SendError::Unanswered(unsent.request));
         }
         read_stderr(errors);
-        Ok(FcgiResponse {
-            response: convert_to_http_response(output).await?,
-            guard,
-        })
+        match convert_to_http_response(output).await {
+            Ok(response) => Ok(FcgiResponse { response, guard }),
+            Err(error) => Err(given_back
+                .try_recv()
+                .map_or_else(|_kept| SendError::Failed(error), SendError::Unanswered)),
+        }
     }
 
     /// Whether the connection is open and the application is done with the last request.
@@ -253,35 +323,81 @@ where
 {
     /// Serves requests until one fails, the application closes the connection or nobody can
     /// send requests any more. Dropping the future closes the connection.
-    pub async fn run(mut self) {
-        let (reader, mut writer) = tokio::io::split(self.io);
-        let first = RequestId::Odd;
-        let mut records = FramedRead::new(reader, RecordDecoder { request_id: first });
-        // Without a request, output belongs to nobody and must not become the response to the
-        // next one. This includes a part of a record.
-        while records.read_buffer().is_empty() {
-            let mut unexpected = [0];
-            let request = tokio::select! {
-                biased;
-                _end_or_output = records.get_mut().read(&mut unexpected) => return,
-                request = self.requests.recv() => request,
-            };
-            let Some(request) = request else { return };
-            let failure = request.stdout.clone();
-            if let Err(error) =
-                exchange(&mut records, &mut writer, self.after_request, request).await
-            {
-                // Without space for it, the reader gets an error for the missing end.
-                failure.try_send(Output::Failed(error)).ok();
-                return;
-            }
-            if self.after_request == AfterRequest::Close {
-                return;
-            }
-            let decoder = records.decoder_mut();
-            decoder.request_id = decoder.request_id.next();
-            self.is_idle.store(true, Ordering::Release);
+    pub async fn run(self) {
+        let mut requests = self.requests;
+        serve(self.io, self.after_request, &mut requests, &self.is_idle).await;
+        // A request can arrive just when the connection ends.
+        requests.close();
+        while let Some(request) = requests.recv().await {
+            request.give_back();
         }
+    }
+}
+
+/// Serves requests until the connection cannot take another one.
+async fn serve<Io, B>(
+    io: Io,
+    after_request: AfterRequest,
+    requests: &mut mpsc::Receiver<SentRequest<B>>,
+    is_idle: &AtomicBool,
+) where
+    Io: AsyncRead + AsyncWrite,
+    B: Body,
+    B::Data: AsRef<[u8]> + Send + 'static,
+    B::Error: Into<Error>,
+{
+    let (reader, mut writer) = tokio::io::split(io);
+    let first = RequestId::Odd;
+    let mut records = FramedRead::new(reader, RecordDecoder { request_id: first });
+    // Without a request, output belongs to nobody and must not become the response to the
+    // next one. This includes a part of a record.
+    while records.read_buffer().is_empty() {
+        let mut unexpected = [0];
+        let request = tokio::select! {
+            biased;
+            _end_or_output = records.get_mut().read(&mut unexpected) => return,
+            request = requests.recv() => request,
+        };
+        let Some(mut request) = request else { return };
+        match exchange(&mut records, &mut writer, after_request, &mut request).await {
+            Ok(()) => {}
+            Err(ExchangeError::Unanswered(error)) => {
+                let prepared = &request.request;
+                match (prepared.repeat, prepared.body_state) {
+                    (Repeat::Allowed, BodyState::Untouched | BodyState::Empty) => {
+                        request.give_back();
+                    }
+                    (Repeat::Forbidden, _) | (_, BodyState::Consumed) => {
+                        request.stdout.try_send(Output::Failed(error)).ok();
+                    }
+                }
+                return;
+            }
+            Err(ExchangeError::Failed(error)) => {
+                // Without space for it, the reader gets an error for the missing end.
+                request.stdout.try_send(Output::Failed(error)).ok();
+                return;
+            }
+        }
+        if after_request == AfterRequest::Close {
+            return;
+        }
+        let decoder = records.decoder_mut();
+        decoder.request_id = decoder.request_id.next();
+        is_idle.store(true, Ordering::Release);
+    }
+}
+
+/// Why a connection cannot be used after a request.
+enum ExchangeError {
+    /// The connection was closed before any output.
+    Unanswered(Error),
+    Failed(Error),
+}
+
+impl From<Error> for ExchangeError {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
     }
 }
 
@@ -312,8 +428,8 @@ async fn exchange<R, W, B>(
     records: &mut FramedRead<R, RecordDecoder>,
     writer: &mut W,
     after_request: AfterRequest,
-    request: SentRequest<B>,
-) -> Result<(), Error>
+    sent: &mut SentRequest<B>,
+) -> Result<(), ExchangeError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -323,15 +439,9 @@ where
 {
     // Both run at the same time, because an application can answer while it reads.
     let request_id = records.decoder().request_id;
-    let mut sending = std::pin::pin!(upload(
-        writer,
-        request_id,
-        after_request,
-        request.params,
-        request.body
-    ));
-    let mut receiving = std::pin::pin!(download(records, request.stdout, request.stderr));
-    let mut finished = request.finished;
+    let mut sending = std::pin::pin!(upload(writer, request_id, after_request, &mut sent.request));
+    let mut receiving = std::pin::pin!(download(records, &sent.stdout, &sent.stderr));
+    let finished = &mut sent.finished;
     let mut upload = Upload::Running;
     let mut is_response_complete = false;
     loop {
@@ -344,12 +454,12 @@ where
                     Err(UploadError::BrokenOff(error)) => return Err(Error::new(
                         error.kind(),
                         format!("the upload broke off: {error}"),
-                    )),
+                    ).into()),
                 };
             }
-            result = &mut finished, if !is_response_complete => {
+            result = &mut *finished, if !is_response_complete => {
                 if result.is_err() {
-                    return Err(Error::other("the client is gone"));
+                    return Err(Error::other("the client is gone").into());
                 }
                 is_response_complete = true;
             }
@@ -360,7 +470,8 @@ where
                     // The application would take the rest for the next request.
                     Upload::Running | Upload::Refused => Err(Error::other(
                         "the application ended the request before the end of the upload",
-                    )),
+                    )
+                    .into()),
                 };
             }
         }
@@ -378,8 +489,7 @@ async fn upload<W, B>(
     writer: &mut W,
     request_id: RequestId,
     after_request: AfterRequest,
-    params: BytesMut,
-    mut body: CgiRequest<B>,
+    request: &mut PreparedRequest<B>,
 ) -> Result<(), UploadError>
 where
     W: AsyncWrite + Unpin,
@@ -391,12 +501,18 @@ where
     let mut buffer = BytesMut::new();
     let begin = [0, RESPONDER, after_request.flags(), 0, 0, 0, 0, 0];
     append_records(&mut buffer, request_id, Sent::BeginRequest, &begin);
-    append_records(&mut buffer, request_id, Sent::Params, &params);
+    append_records(&mut buffer, request_id, Sent::Params, &request.params);
     append_empty_record(&mut buffer, request_id, Sent::Params);
-    drop(params);
     send(writer, &mut buffer).await?;
 
-    while let Some(data) = body.next().await {
+    while request.body_state != BodyState::Empty {
+        let Some(data) = request.body.next().await else {
+            if request.body_state == BodyState::Untouched {
+                request.body_state = BodyState::Empty;
+            }
+            break;
+        };
+        request.body_state = BodyState::Consumed;
         match data {
             Ok(data) => append_records(&mut buffer, request_id, Sent::Stdin, &data),
             Err(error) => {
@@ -433,17 +549,36 @@ where
 /// request.
 async fn download<R>(
     records: &mut FramedRead<R, RecordDecoder>,
-    stdout: mpsc::Sender<Output>,
-    stderr: mpsc::Sender<Output>,
-) -> Result<(), Error>
+    stdout: &mpsc::Sender<Output>,
+    stderr: &mpsc::Sender<Output>,
+) -> Result<(), ExchangeError>
 where
     R: AsyncRead + Unpin,
 {
     // `None` after the end, or when nobody reads the output any more.
     let mut stdout = Some(stdout);
     let mut stderr = Some(stderr);
-    while let Some(record) = records.next().await {
-        match record? {
+    let mut has_output = false;
+    loop {
+        let record = match records.next().await {
+            Some(Ok(record)) => record,
+            end => {
+                let error = end.and_then(Result::err).unwrap_or_else(|| {
+                    Error::new(
+                        ErrorKind::UnexpectedEof,
+                        "the application closed the connection before the end of the request",
+                    )
+                });
+                has_output |= !records.read_buffer().is_empty();
+                return Err(if has_output {
+                    ExchangeError::Failed(error)
+                } else {
+                    ExchangeError::Unanswered(error)
+                });
+            }
+        };
+        has_output = true;
+        match record {
             Received::Stdout(data) => pass_on(&mut stdout, data).await,
             Received::Stderr(data) => pass_on(&mut stderr, data).await,
             Received::EndRequest(ProtocolStatus::Complete) => {
@@ -451,21 +586,17 @@ where
                 return Ok(());
             }
             Received::EndRequest(ProtocolStatus::Refused(reason)) => {
-                return Err(Error::other(format!(
-                    "the application refused the request: {reason}"
-                )));
+                return Err(
+                    Error::other(format!("the application refused the request: {reason}")).into(),
+                );
             }
             Received::Other => {}
         }
     }
-    Err(Error::new(
-        ErrorKind::UnexpectedEof,
-        "the application closed the connection before the end of the request",
-    ))
 }
 
 /// Passes a part of a stream on. An empty part ends the stream.
-async fn pass_on(stream: &mut Option<mpsc::Sender<Output>>, data: Bytes) {
+async fn pass_on(stream: &mut Option<&mpsc::Sender<Output>>, data: Bytes) {
     let Some(sender) = stream else { return };
     let is_end = !data.has_remaining();
     let output = if is_end {

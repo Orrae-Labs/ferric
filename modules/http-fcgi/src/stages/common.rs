@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use cegla_fcgi::client::{FcgiResponse, read_error_output};
+use cegla_fcgi::client::{FcgiResponse, PreparedRequest, SendError, read_error_output};
 use ferron_core::pipeline::{PipelineError, StageOutcome};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
@@ -17,9 +17,9 @@ use http::Response;
 use http_body_util::BodyExt;
 use tokio::io::AsyncRead;
 
-use crate::ProxyBody;
-use crate::client::{ClientError, FcgiClient};
+use crate::client::{ClientError, FcgiClient, TakenConnection, reconnect};
 use crate::util::TrackedBody;
+use crate::{ConnpoolItem, ProxyBody};
 
 /// Unit of the request counters, kept out of the stages because a literal `{request}` next to a
 /// `request` binding looks like a missed format argument.
@@ -151,6 +151,12 @@ pub(super) async fn execute(
     Ok(StageOutcome::Stop)
 }
 
+/// Why there is no response of the application.
+enum NoResponse {
+    Connect(ClientError),
+    Send(String),
+}
+
 /// Takes a pooled connection, sends the request on it and wraps the response body so the
 /// connection goes back to the pool (or is closed, without keepalive) when the body ends.
 ///
@@ -164,10 +170,6 @@ pub(super) async fn execute(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
 )]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "`conn_item` moves into the response's `TrackedBody`, which returns it to the pool when the body ends; the lint does not see the move"
-)]
 async fn send_request(
     client: &FcgiClient,
     http: &mut HttpContext,
@@ -176,36 +178,25 @@ async fn send_request(
     request: HttpRequest,
     env_builder: cegla_fcgi::client::CgiBuilder,
 ) -> Result<Option<Response<ProxyBody>>, PipelineError> {
-    let mut conn_item = match client
-        .get_connection(backend_url, backend.keepalive, backend.local_limit)
-        .await
-    {
-        Ok(conn) => conn,
-        Err(ClientError::ServiceUnavailable(err)) => {
+    let is_head = request.method() == http::Method::HEAD;
+    let request = PreparedRequest::new(request, env_builder)
+        .map_err(|error| PipelineError::custom(error.to_string()))?;
+    let result = send_with_retry(client, &http.events, backend_url, backend, request).await;
+    let (mut conn_item, FcgiResponse { response, guard }) = match result {
+        Ok(answered) => answered,
+        Err(NoResponse::Connect(ClientError::ServiceUnavailable(err))) => {
             respond_service_unavailable(http, &err, backend_url);
             return Ok(None);
         }
-        Err(
+        Err(NoResponse::Connect(
             err @ (ClientError::InvalidUrl(_)
             | ClientError::MissingHost
             | ClientError::MissingPort
             | ClientError::UnsupportedScheme
             | ClientError::Connect(_)),
-        ) => return Err(PipelineError::custom(err.to_string())),
+        )) => return Err(PipelineError::custom(err.to_string())),
+        Err(NoResponse::Send(message)) => return Err(PipelineError::custom(message)),
     };
-
-    let is_head = request.method() == http::Method::HEAD;
-    let conn = conn_item
-        .inner()
-        .as_ref()
-        .ok_or_else(|| PipelineError::custom("FastCGI connection is not available"))?;
-    let events = http.events.clone();
-    let FcgiResponse { response, guard } = conn
-        .send_request(request, env_builder, |stderr| {
-            spawn_stderr_logger(events, stderr);
-        })
-        .await
-        .map_err(|e| PipelineError::custom(e.to_string()))?;
     if !backend.keepalive {
         conn_item.inner_mut().take();
     }
@@ -216,6 +207,76 @@ async fn send_request(
         parts,
         TrackedBody::new(body, guard, length, conn_item).boxed_unsync(),
     )))
+}
+
+/// Sends the request on a pooled connection. An application may close an idle connection at any
+/// time, so the request goes to a new connection once if a used one gives it back.
+///
+/// # Errors
+///
+/// Returns an error when connecting fails, and when the application sends no valid response.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+)]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the connection goes to the caller with the response; the lint does not see the move"
+)]
+async fn send_with_retry(
+    client: &FcgiClient,
+    events: &CompositeEventSink,
+    backend_url: &str,
+    backend: &Backend<'_>,
+    request: PreparedRequest<ProxyBody>,
+) -> Result<(ConnpoolItem, FcgiResponse), NoResponse> {
+    let taken = client
+        .get_connection(backend_url, backend.keepalive, backend.local_limit)
+        .await
+        .map_err(NoResponse::Connect)?;
+    let (mut item, request) = match taken {
+        TakenConnection::New(item) => (item, request),
+        TakenConnection::Reused(mut item) => match send_once(&item, events, request).await {
+            Ok(response) => return Ok((item, response)),
+            Err(SendError::Failed(error)) => return Err(NoResponse::Send(error.to_string())),
+            Err(SendError::Unanswered(request)) => {
+                reconnect(&mut item, backend_url, backend.keepalive)
+                    .await
+                    .map_err(NoResponse::Connect)?;
+                (item, request)
+            }
+        },
+    };
+    match send_once(&item, events, request).await {
+        Ok(response) => Ok((item, response)),
+        Err(SendError::Failed(error)) => Err(NoResponse::Send(error.to_string())),
+        Err(SendError::Unanswered(_request)) => {
+            item.inner_mut().take();
+            Err(NoResponse::Send(
+                "the application closed a new connection without an answer".to_string(),
+            ))
+        }
+    }
+}
+
+/// Sends the request on the connection of the pool item, and logs the error output.
+///
+/// # Errors
+///
+/// Returns an error when the application sends no valid response.
+async fn send_once(
+    item: &ConnpoolItem,
+    events: &CompositeEventSink,
+    request: PreparedRequest<ProxyBody>,
+) -> Result<FcgiResponse, SendError<ProxyBody>> {
+    let Some(connection) = item.inner() else {
+        return Err(SendError::Unanswered(request));
+    };
+    connection
+        .send_request(request, |stderr| {
+            spawn_stderr_logger(events.clone(), stderr);
+        })
+        .await
 }
 
 /// How much of a response body the server reads, or `None` if it reads to the end.

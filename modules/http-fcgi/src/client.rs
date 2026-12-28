@@ -103,6 +103,35 @@ fn is_service_unavailable(err: &std::io::Error) -> bool {
     )
 }
 
+/// A connection for a request.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum TakenConnection {
+    New(ConnpoolItem),
+    /// The application may close it at any time, because it had no request for a while.
+    Reused(ConnpoolItem),
+}
+
+/// Replaces the connection of a pool item by a new one.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn reconnect(
+    item: &mut ConnpoolItem,
+    url: &str,
+    keep_alive: bool,
+) -> Result<(), ClientError> {
+    *item.inner_mut() = Some(establish_connection(url, keep_alive).await?);
+    Ok(())
+}
+
 /// The connections of one configuration, with its limits.
 struct FcgiPool {
     connections: connpool::Pool<String, SendRequest<ProxyBody>>,
@@ -180,7 +209,7 @@ impl FcgiClient {
         url: &str,
         keep_alive: bool,
         local_limit: Option<usize>,
-    ) -> Result<ConnpoolItem, ClientError> {
+    ) -> Result<TakenConnection, ClientError> {
         let pool = Arc::clone(&self.pool.lock());
         let local_limit_index = pool.local_limit_index(url, local_limit);
         let mut item = pool
@@ -188,11 +217,11 @@ impl FcgiClient {
             .pull_with_wait_local_limit(url.to_string(), local_limit_index)
             .await;
         if item.inner().as_ref().is_some_and(SendRequest::is_idle) {
-            return Ok(item);
+            return Ok(TakenConnection::Reused(item));
         }
 
-        *item.inner_mut() = Some(establish_connection(url, keep_alive).await?);
-        Ok(item)
+        reconnect(&mut item, url, keep_alive).await?;
+        Ok(TakenConnection::New(item))
     }
 }
 

@@ -532,6 +532,107 @@ fn late_output_does_not_reach_the_next_request() {
     application.join().unwrap();
 }
 
+/// What an application does with the second request on a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closes {
+    /// Closes the connection before it gets the request.
+    WhileIdle,
+    /// Closes the connection after it has read the variables.
+    Unanswered,
+    /// Closes the connection after a part of a response.
+    Answering,
+}
+
+// Requirement: RFC 9110 section 9.2.2. A request goes to a new connection if the application
+// closed the idle one before the request arrived. A request that the application may have seen is
+// sent again only if its method is idempotent, and never after a part of a response or the body.
+#[test]
+fn a_request_survives_a_closed_idle_connection() {
+    for (closes, method, content, is_repeated) in [
+        (Closes::WhileIdle, http::Method::GET, "", true),
+        (Closes::WhileIdle, http::Method::POST, "body", true),
+        (Closes::Unanswered, http::Method::GET, "", true),
+        (Closes::Unanswered, http::Method::PUT, "", true),
+        (Closes::Unanswered, http::Method::PUT, "body", false),
+        (Closes::Unanswered, http::Method::POST, "", false),
+        (Closes::Answering, http::Method::GET, "", false),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::new(&listener);
+        let application = std::thread::spawn(move || {
+            let mut application = Application::accept(&listener);
+            application.read_params().unwrap();
+            application.read_body();
+            application.send(STDOUT, b"Status: 200\n\nfirst");
+            application.end_request();
+            if closes != Closes::WhileIdle {
+                application.read_params().unwrap();
+                application.read_body();
+            }
+            if closes == Closes::Answering {
+                application.send(STDOUT, b"Status");
+            }
+            drop(application);
+
+            listener.set_nonblocking(!is_repeated).unwrap();
+            if !is_repeated {
+                std::thread::sleep(Duration::from_millis(500));
+                assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+                return;
+            }
+            let mut application = Application::accept(&listener);
+            application.read_params().unwrap();
+            assert_eq!(application.read_body(), content.as_bytes());
+            application.send(STDOUT, b"Status: 200\n\nsecond");
+            application.end_request();
+        });
+        let mut second = upload(if content.is_empty() {
+            Vec::new()
+        } else {
+            vec![Ok(content.as_bytes())]
+        });
+        *second.method_mut() = method.clone();
+        let result = run(async move {
+            let response = server.answer(upload(Vec::new())).await.unwrap();
+            response.into_body().collect().await.unwrap();
+            // The runtime does not get to see that the application closes the connection.
+            std::thread::sleep(Duration::from_millis(200));
+            let response = server.answer(second).await.ok()?;
+            Some(response.into_body().collect().await.unwrap().to_bytes())
+        });
+        application.join().unwrap();
+        let expected = is_repeated.then(|| Bytes::from_static(b"second"));
+        assert_eq!(result, expected, "{closes:?} {method} {content:?}");
+    }
+}
+
+// Requirement: a request is repeated only once.
+#[test]
+fn an_application_that_always_closes_gets_a_request_twice() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server::new(&listener);
+    let application = std::thread::spawn(move || {
+        let mut application = Application::accept(&listener);
+        application.read_params().unwrap();
+        application.read_body();
+        application.send(STDOUT, b"Status: 200\n\n");
+        application.end_request();
+        application.read_params().unwrap();
+        drop(application);
+        Application::accept(&listener).read_params().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        listener.set_nonblocking(true).unwrap();
+        listener.accept().unwrap_err().kind()
+    });
+    run(async move {
+        let response = server.answer(upload(Vec::new())).await.unwrap();
+        response.into_body().collect().await.unwrap();
+        zincio::time::sleep(Duration::from_millis(200)).await;
+        assert!(server.answer(upload(Vec::new())).await.is_err());
+    });
+    assert_eq!(application.join().unwrap(), ErrorKind::WouldBlock);
+}
+
 // Requirement: when the client is gone, the application is told to stop, and what it still
 // sends is never the answer to another request.
 #[test]
