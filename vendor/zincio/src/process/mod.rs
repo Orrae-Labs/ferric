@@ -985,6 +985,42 @@ mod tests {
             .to_string())
     }
 
+    // Requirement: `wait` returns when the child exits and not before, and a child that is
+    // dropped leaves no zombie, with each driver.
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn a_child_that_exits_later_is_reaped() {
+        use std::time::{Duration, Instant};
+
+        const RUN_TIME: Duration = Duration::from_millis(200);
+
+        for driver in [AnyDriver::new_mio(), AnyDriver::new_uring()] {
+            let runtime = Runtime::new(driver.expect("driver should initialize"));
+            runtime.block_on(async {
+                let mut command = Command::new("sleep");
+                command.arg("0.2");
+                let start = Instant::now();
+                let mut waited = command.spawn().unwrap();
+                let dropped = command.spawn().unwrap();
+                let dropped_pid = dropped.id();
+                drop(dropped);
+                assert!(waited.wait().await.unwrap().success());
+                assert!(start.elapsed() >= RUN_TIME);
+
+                let is_left = || std::path::Path::new(&format!("/proc/{dropped_pid}")).exists();
+                while is_left() {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(10),
+                        "a zombie is left"
+                    );
+                    let mut other = Command::new("true").spawn().unwrap();
+                    assert!(other.wait().await.unwrap().success());
+                }
+            });
+        }
+    }
+
     #[cfg_attr(miri, ignore)]
     #[test]
     fn command_spawn_stdio_roundtrip() {
