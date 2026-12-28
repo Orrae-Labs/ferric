@@ -9,6 +9,7 @@ use ferron_http::field_list::{append_list_element, elements_of_lines, token_list
 use http::header::{HeaderName, HeaderValue};
 use http::{Request, Uri, Version};
 
+use super::ext_connect::{Handshake, tunnel_protocol};
 use crate::config::ProxyConfig;
 use crate::send_request::{ProxyBody, empty_body};
 use crate::types::error::ProxyError;
@@ -100,7 +101,7 @@ fn strip_aliases(headers: &mut http::HeaderMap, config: &ProxyConfig) {
 ///
 /// Requests on a connection that a backend switched to HTTP/2 would pass
 /// through a tunnel, where Ferron applies no rules to them.
-fn upgrade_protocols(headers: &http::HeaderMap) -> Option<HeaderValue> {
+pub(super) fn upgrade_protocols(headers: &http::HeaderMap) -> Option<HeaderValue> {
     let is_token = |name: &[u8]| HeaderName::from_bytes(name).is_ok();
     let protocols = elements_of_lines(headers.get_all(http::header::UPGRADE))
         .into_iter()
@@ -162,7 +163,7 @@ fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, extended_connect: boo
 
 /// Whether the header fields say that the request has no body (RFC 9112,
 /// section 6.3). In HTTP/2 and HTTP/3 only the end of the stream says so.
-fn declares_no_body(version: Version, headers: &http::HeaderMap) -> bool {
+pub(super) fn declares_no_body(version: Version, headers: &http::HeaderMap) -> bool {
     match version {
         Version::HTTP_09 | Version::HTTP_10 | Version::HTTP_11 => {
             !headers.contains_key(http::header::TRANSFER_ENCODING)
@@ -175,13 +176,14 @@ fn declares_no_body(version: Version, headers: &http::HeaderMap) -> bool {
     }
 }
 
-/// Construct proxy request with header transformations.
+/// Construct proxy request with header transformations. The [`Handshake`]
+/// completes the response, if the request is an upgrade.
 pub(super) fn construct_proxy_request(
     ctx: &mut HttpContext,
     config: &ProxyConfig,
     proxy_request_url: &Uri,
     extended_connect: bool,
-) -> Result<Request<ProxyBody>, ProxyError> {
+) -> Result<(Request<ProxyBody>, Handshake), ProxyError> {
     let req_ref = ctx.req.as_ref().ok_or(ProxyError::NoRequest)?;
 
     let final_uri = build_request_uri(
@@ -231,20 +233,27 @@ pub(super) fn construct_proxy_request(
         parts.headers.append(name, hv);
     }
 
+    let tunnel_protocol = tunnel_protocol(&parts.method, parts.version, &parts.headers);
     strip_hop_by_hop_headers(&mut parts.headers, extended_connect);
 
-    if extended_connect
-        && let Some(upgraded) = parts
-            .headers
-            .remove(http::header::UPGRADE)
-            .as_ref()
-            .and_then(|hv| hv.to_str().ok())
-    {
-        // Convert to HTTP/1.x upgrade to HTTP/2 extended CONNECT
-        parts
-            .extensions
-            .insert(hyper::ext::Protocol::from(upgraded));
-        parts.method = http::Method::CONNECT;
+    let handshake = match tunnel_protocol {
+        Some(protocol) if extended_connect => {
+            parts
+                .extensions
+                .insert(hyper::ext::Protocol::from(protocol.to_str()?));
+            parts.method = http::Method::CONNECT;
+            parts.uri = tunnel_uri(proxy_request_url, &parts)?;
+            Handshake::to_extended_connect(protocol, parts.version, &mut parts.headers)?
+        }
+        // Also if the protocol was not forwarded, because the client would take
+        // an ordinary response for an open tunnel.
+        Some(_) | None if parts.extensions.get::<zincio_http::Protocol>().is_some() => {
+            Handshake::to_http1_upgrade(&mut parts.headers)?
+        }
+        Some(_) | None => Handshake::PassedOn,
+    };
+    if extended_connect {
+        parts.headers.remove(http::header::UPGRADE);
     }
 
     let client_ip = ctx.remote_address.map(|a| a.ip());
@@ -297,10 +306,19 @@ pub(super) fn construct_proxy_request(
         .headers
         .get(http::header::CONTENT_LENGTH)
         .and_then(|length| length.to_str().ok()?.parse().ok());
-    Ok(Request::from_parts(
-        parts,
-        ProxyBody::with_length(body, length),
-    ))
+    let request = Request::from_parts(parts, ProxyBody::with_length(body, length));
+    Ok((request, handshake))
+}
+
+/// The target of an extended CONNECT, which needs a scheme and an authority
+/// (RFC 8441 section 4).
+fn tunnel_uri(backend: &Uri, request: &http::request::Parts) -> Result<Uri, ProxyError> {
+    let mut target = backend.clone().into_parts();
+    target.path_and_query = request.uri.path_and_query().cloned();
+    if let Some(host) = request.headers.get(http::header::HOST) {
+        target.authority = Some(http::uri::Authority::try_from(host.as_bytes())?);
+    }
+    Uri::from_parts(target).map_err(ProxyError::InvalidTunnelTarget)
 }
 
 #[inline]

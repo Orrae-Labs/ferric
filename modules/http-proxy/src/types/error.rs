@@ -33,6 +33,16 @@ pub(crate) enum ProxyError {
     NoRequest,
     InvalidRequestUri(http::uri::InvalidUri),
     InvalidRequestHeader(http::header::InvalidHeaderValue),
+    UnreadableRequestHeader(http::header::ToStrError),
+    InvalidTunnelTarget(http::uri::InvalidUriParts),
+    /// A WebSocket client over HTTP/1.1 did not send one valid
+    /// `Sec-WebSocket-Key`.
+    InvalidWebSocketKey,
+    /// The HTTP/2 backend does not announce extended CONNECT.
+    ExtendedConnectUnsupported,
+    /// The backend answered an upgrade with this status, which an HTTP/2 or
+    /// HTTP/3 client would take for an open tunnel.
+    UpgradeNotAccepted(StatusCode),
     /// The pooled item holds no connection.
     NoConnectionToSendOn,
     SendRequestFailed {
@@ -129,6 +139,21 @@ impl fmt::Display for ProxyError {
             Self::NoRequest => f.write_str("Request construct failed: no request in context"),
             Self::InvalidRequestUri(error) => write!(f, "Request construct failed: {error}"),
             Self::InvalidRequestHeader(error) => write!(f, "Request construct failed: {error}"),
+            Self::UnreadableRequestHeader(error) => {
+                write!(f, "Request construct failed: {error}")
+            }
+            Self::InvalidTunnelTarget(error) => write!(f, "Request construct failed: {error}"),
+            Self::InvalidWebSocketKey => {
+                f.write_str("the client did not send one valid `Sec-WebSocket-Key`")
+            }
+            Self::ExtendedConnectUnsupported => f.write_str(
+                "the backend does not support upgrades such as WebSocket over HTTP/2 (extended CONNECT, RFC 8441)",
+            ),
+            Self::UpgradeNotAccepted(status) => write!(
+                f,
+                "the backend answered an upgrade with status {} but did not accept it",
+                status.as_u16()
+            ),
             Self::NoConnectionToSendOn => {
                 f.write_str("Send request failed: send_request wrapper empty")
             }
@@ -160,7 +185,12 @@ impl StdError for ProxyError {
             Self::HttpHandshakeFailed(error) => error.source(),
             Self::InvalidRequestUri(error) => error.source(),
             Self::InvalidRequestHeader(error) => error.source(),
-            Self::UpstreamUrlWithoutHost
+            Self::UnreadableRequestHeader(error) => error.source(),
+            Self::InvalidTunnelTarget(error) => error.source(),
+            Self::InvalidWebSocketKey
+            | Self::ExtendedConnectUnsupported
+            | Self::UpgradeNotAccepted(_)
+            | Self::UpstreamUrlWithoutHost
             | Self::ConnectionTimeoutElapsed
             | Self::NoRequest
             | Self::NoConnectionToSendOn
@@ -182,6 +212,13 @@ impl From<http::uri::InvalidUri> for ProxyError {
     #[inline]
     fn from(error: http::uri::InvalidUri) -> Self {
         Self::InvalidRequestUri(error)
+    }
+}
+
+impl From<http::header::ToStrError> for ProxyError {
+    #[inline]
+    fn from(error: http::header::ToStrError) -> Self {
+        Self::UnreadableRequestHeader(error)
     }
 }
 
@@ -215,14 +252,20 @@ impl ProxyError {
             | Self::NoRequest
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
+            | Self::UnreadableRequestHeader(_)
+            | Self::InvalidTunnelTarget(_)
+            | Self::InvalidWebSocketKey
+            | Self::ExtendedConnectUnsupported
+            | Self::UpgradeNotAccepted(_)
             | Self::NoConnectionToSendOn
             | Self::SendRequestFailed { .. }
             | Self::RequestBodyBrokenOff(_) => false,
         }
     }
 
-    /// Whether the request failed because of itself. That says nothing about
-    /// the backend, and another backend cannot help.
+    /// Whether the request failed because of itself, or because it asks for an
+    /// upgrade that the backend does not do. That says nothing about the health
+    /// of the backend, and Ferron tries no other one.
     #[inline]
     #[must_use]
     pub(crate) const fn is_request_at_fault(&self) -> bool {
@@ -230,6 +273,11 @@ impl ProxyError {
             Self::NoRequest
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
+            | Self::UnreadableRequestHeader(_)
+            | Self::InvalidTunnelTarget(_)
+            | Self::InvalidWebSocketKey
+            | Self::ExtendedConnectUnsupported
+            | Self::UpgradeNotAccepted(_)
             | Self::RequestBodyBrokenOff(_) => true,
             Self::InvalidUpstreamUrl { .. }
             | Self::UpstreamUrlWithoutHost
@@ -271,6 +319,11 @@ impl ProxyError {
             | Self::NoRequest
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
+            | Self::UnreadableRequestHeader(_)
+            | Self::InvalidTunnelTarget(_)
+            | Self::InvalidWebSocketKey
+            | Self::ExtendedConnectUnsupported
+            | Self::UpgradeNotAccepted(_)
             | Self::RequestBodyBrokenOff(_)
             | Self::NoFreeConnection(_) => false,
         }
@@ -303,9 +356,14 @@ impl ProxyError {
             }
             Self::BuildProxyHeader(_) | Self::WriteProxyHeader(_) => "proxy_protocol_write_failed",
             Self::HttpHandshakeFailed(_) => "hyper_error",
-            Self::NoRequest | Self::InvalidRequestUri(_) | Self::InvalidRequestHeader(_) => {
-                "request_construct_error"
-            }
+            Self::NoRequest
+            | Self::InvalidRequestUri(_)
+            | Self::InvalidRequestHeader(_)
+            | Self::UnreadableRequestHeader(_)
+            | Self::InvalidTunnelTarget(_) => "request_construct_error",
+            Self::InvalidWebSocketKey => "invalid_websocket_key",
+            Self::ExtendedConnectUnsupported => "extended_connect_unsupported",
+            Self::UpgradeNotAccepted(_) => "upgrade_not_accepted",
             Self::NoConnectionToSendOn | Self::SendRequestFailed { .. } => "send_request_error",
             Self::RequestBodyBrokenOff(_) => "request_body_error",
             Self::NoFreeConnection(_) => "no_free_connection",
@@ -328,9 +386,16 @@ impl ProxyError {
                 "Reverse proxy: PROXY protocol write failed"
             }
             Self::HttpHandshakeFailed(_) => "Reverse proxy: hyper client error",
-            Self::NoRequest | Self::InvalidRequestUri(_) | Self::InvalidRequestHeader(_) => {
-                "Reverse proxy: request construction failed"
+            Self::NoRequest
+            | Self::InvalidRequestUri(_)
+            | Self::InvalidRequestHeader(_)
+            | Self::UnreadableRequestHeader(_)
+            | Self::InvalidTunnelTarget(_) => "Reverse proxy: request construction failed",
+            Self::InvalidWebSocketKey => "Reverse proxy: invalid WebSocket key",
+            Self::ExtendedConnectUnsupported => {
+                "Reverse proxy: backend does not support upgrades over HTTP/2"
             }
+            Self::UpgradeNotAccepted(_) => "Reverse proxy: backend did not accept the upgrade",
             Self::NoConnectionToSendOn | Self::SendRequestFailed { .. } => {
                 "Reverse proxy: sending request failed"
             }
@@ -350,7 +415,7 @@ impl ProxyError {
             Self::ConnectTimedOut(_) | Self::ConnectionTimeoutElapsed => {
                 StatusCode::GATEWAY_TIMEOUT
             }
-            Self::RequestBodyBrokenOff(_) => StatusCode::BAD_REQUEST,
+            Self::RequestBodyBrokenOff(_) | Self::InvalidWebSocketKey => StatusCode::BAD_REQUEST,
             Self::InvalidUpstreamUrl { .. }
             | Self::UpstreamUrlWithoutHost
             | Self::ConnectFailed(_)
@@ -363,6 +428,10 @@ impl ProxyError {
             | Self::NoRequest
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
+            | Self::UnreadableRequestHeader(_)
+            | Self::InvalidTunnelTarget(_)
+            | Self::ExtendedConnectUnsupported
+            | Self::UpgradeNotAccepted(_)
             | Self::NoConnectionToSendOn
             | Self::SendRequestFailed { .. } => StatusCode::BAD_GATEWAY,
         }

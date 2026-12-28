@@ -11,7 +11,7 @@ example.com {
 }
 ```
 
-Ferron supports WebSocket upgrades without extra configuration.
+Ferron supports WebSocket upgrades from HTTP/1.1 clients without extra configuration. Browsers use HTTP/1.1 for WebSocket unless a server offers it over HTTP/2.
 
 > [!tip]
 > If you get `502 Bad Gateway` or `504 Gateway Timeout`, check that the upstream is reachable. Also check `connection_timeout` and the circuit breaker settings.

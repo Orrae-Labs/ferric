@@ -604,6 +604,18 @@ Ferron does not forward the headers that are only for one connection, such as `K
 
 Ferron forwards an upgrade to any protocol except another version of HTTP, such as `h2c`. The rules of Ferron would not apply to requests inside such a connection. The request itself goes to the backend without `Upgrade` and `HTTP2-Settings`. To use HTTP/2 to a backend, set `http2` or `http2_only`.
 
+Upgrades, such as WebSocket, work between all versions that the client and the backend can use:
+
+| Client   | How the client asks                                                                                            | HTTP/1.1 backend                                                                | HTTP/2 backend              |
+| -------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------- |
+| HTTP/1.1 | `Connection: upgrade`                                                                                          | Passed on                                                                       | Extended CONNECT (RFC 8441) |
+| HTTP/2   | Extended CONNECT, if [`h2_enable_connect_protocol`](/docs/configuration/server/host#http2-and-http3-tuning) is set | `Connection: upgrade`, with a `Sec-WebSocket-Key` from Ferron for WebSocket     | Extended CONNECT            |
+| HTTP/3   | Not supported. Ferron answers with `501`                                                                       | -                                                                               | -                           |
+
+- An HTTP/2 backend has to announce extended CONNECT. If it does not, Ferron opens an HTTP/1.1 connection for the upgrade, provided that the upstream uses `https://` and `http2`. With `http2_only`, or with `http2` and an `http://` upstream, the client gets `502`, and the log says that the backend does not support upgrades over HTTP/2. This does not count as a failure of the backend.
+- An HTTP/2 backend does not get the `Sec-WebSocket-Key` of the client. Ferron computes the `Sec-WebSocket-Accept` for an HTTP/1.1 client, and answers `400` if the client sent no valid key.
+- An open tunnel does not count toward `limit`. The `timeout` of the `http` block and a reload do not end it.
+
 `request_header` changes request headers before Ferron forwards the request. It supports three forms:
 
 | Form                           | Effect                                                    |

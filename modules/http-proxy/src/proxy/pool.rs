@@ -24,12 +24,13 @@ use crate::send_net_io::SendTcpStreamPoll;
 use crate::send_net_io::SendUnixStreamPoll;
 use crate::send_request::{
     BodyTrackingState, ContentLengthTrackingBody, PoolReturnInfo, SendRequestWrapper, TrackedBody,
-    TruncatedTracker, http1_handshake, http2_handshake,
+    TruncatedTracker, empty_body, http1_handshake, http2_handshake,
 };
 use crate::types::error::{ConnectFailure, ProxyError, Transport};
 use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProtocol};
 
-use super::ext_connect::{ExtendedConnectRequestBody, handle_extended_connect};
+use super::client_tunnel::ClientTunnel;
+use super::ext_connect::tunnel_protocol;
 
 /// How much of the body of a replaced error response is read.
 const MAX_DRAINED_BYTES: u64 = 256 * 1024;
@@ -51,14 +52,31 @@ pub(super) struct PoolTarget<'a> {
     pub idle_timeout: Duration,
     /// Whether the backend is reached over TLS.
     pub is_https: bool,
+    /// Whether to use HTTP/1.1, whatever the backend prefers.
+    pub http1_only: bool,
 }
 
 impl PoolTarget<'_> {
+    fn protocol(&self) -> UpstreamProtocol {
+        if self.http1_only {
+            UpstreamProtocol::Http1
+        } else {
+            self.upstream.inner.settings.connection.protocol()
+        }
+    }
+
+    /// Whether the backend can be asked for HTTP/1.1 if it does no upgrades
+    /// over HTTP/2. Without TLS, nothing says whether it speaks both.
+    pub(super) fn can_fall_back_to_http1(&self) -> bool {
+        self.is_https && self.protocol() == UpstreamProtocol::PreferHttp2
+    }
+
     /// The key of the connections that this request can use.
     fn key(&self) -> PoolKey {
         PoolKey {
             upstream: Arc::clone(&self.upstream),
             client_ip: self.client_ip,
+            http1_only: self.http1_only,
             generation: self.config.generation,
         }
     }
@@ -371,6 +389,20 @@ fn server_name(host: &str) -> Result<ServerName<'static>, ProxyError> {
     })
 }
 
+/// Whether a TLS handshake failed because the backend has none of the protocols
+/// that ALPN offers.
+fn is_protocol_refused(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<rustls::Error>())
+        .is_some_and(|error| {
+            matches!(
+                error,
+                rustls::Error::AlertReceived(rustls::AlertDescription::NoApplicationProtocol)
+            )
+        })
+}
+
 /// Shared PROXY-header / TLS / HTTP dispatch sequence for both TCP and Unix
 /// upstream connections. The stream and drop-guard types are erased into the
 /// generic parameters `S` and `G`.
@@ -411,7 +443,7 @@ where
     }
 
     let connection = &target.upstream.inner.settings.connection;
-    let protocol = connection.protocol();
+    let protocol = target.protocol();
     if target.is_https {
         let tls_config = cached_tls_config(
             protocol,
@@ -434,6 +466,9 @@ where
                 s
             }
             Err(e) => {
+                if target.http1_only && is_protocol_refused(&e) {
+                    return Err(ProxyError::ExtendedConnectUnsupported);
+                }
                 metrics.tls_handshake_failures += 1;
                 ctx.events.emit(ferron_observability::Event::Log(
                     ferron_observability::LogEvent {
@@ -706,24 +741,22 @@ async fn send_via_wrapper(
 ) -> Result<ferron_http::HttpResponse, ProxyError> {
     let config = target.config;
     let extended_connect = wrapper.extended_connect();
+    let is_tunnel = extended_connect
+        && ctx.req.as_ref().is_some_and(|request| {
+            tunnel_protocol(request.method(), request.version(), request.headers()).is_some()
+        });
+    if is_tunnel && !does_extended_connect(&mut wrapper, target).await? {
+        give_back(item, wrapper, enable_keepalive);
+        return Err(ProxyError::ExtendedConnectUnsupported);
+    }
     let parts = ctx.req.as_ref().map(clone_parts);
-    let mut request = crate::proxy::request::construct_proxy_request(
+    let (request, handshake) = crate::proxy::request::construct_proxy_request(
         ctx,
         config,
         target.proxy_url,
         extended_connect,
     )?;
-    let extended_connect_request = extended_connect
-        && request.method() == http::Method::CONNECT
-        && request.extensions().get::<hyper::ext::Protocol>().is_some();
-    let (body_cloned, ext_req_data) = if extended_connect_request {
-        let (tx, body) = ExtendedConnectRequestBody::new();
-        let mut proxy_body = crate::send_request::ProxyBody::new(body.boxed_unsync());
-        std::mem::swap(&mut proxy_body, request.body_mut());
-        (proxy_body, Some(tx))
-    } else {
-        (request.body().clone(), None)
-    };
+    let body_cloned = request.body().clone();
     let extensions = request.extensions().clone();
     let is_head = request.method() == http::Method::HEAD;
 
@@ -761,85 +794,94 @@ async fn send_via_wrapper(
 
     let (mut parts, body) = response.into_parts();
 
-    match (extended_connect_request && status == http::StatusCode::OK)
-        .then_some(ext_req_data)
-        .flatten()
-    {
-        Some(ext_req_data) => {
-            handle_extended_connect(body, ext_req_data, extensions, ctx, item);
+    if !handshake.finish(&mut parts)? {
+        let expected_length = declared_length(&parts, is_head);
+        return Ok(build_tracked_response(
+            ctx,
+            target,
+            wrapper,
+            item,
+            (parts, body, expected_length),
+            tracked_connection,
+            enable_keepalive,
+        ));
+    }
 
-            crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
+    let response_upgrade = http::Response::from_parts(parts.clone(), ());
+    handle_upgrade(response_upgrade, extensions, ctx, &target.upstream);
+    if wrapper.multiplexable() {
+        // The tunnel is one stream of a connection that others can use.
+        give_back(item, wrapper, enable_keepalive);
+    } else {
+        drop(item);
+    }
 
-            Ok(ferron_http::HttpResponse::Custom(
-                http::Response::from_parts(
-                    parts,
-                    http_body_util::Empty::new()
-                        .map_err(std::io::Error::other)
-                        .boxed_unsync(),
-                ),
-            ))
-        }
-        _ => {
-            if status == http::StatusCode::SWITCHING_PROTOCOLS {
-                let response_upgrade = http::Response::from_parts(parts.clone(), ());
-                handle_upgrade(response_upgrade, extensions, ctx, item);
+    crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
 
-                crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
+    Ok(ferron_http::HttpResponse::Custom(
+        http::Response::from_parts(parts, empty_body()),
+    ))
+}
 
-                Ok(ferron_http::HttpResponse::Custom(
-                    http::Response::from_parts(
-                        parts,
-                        body.map_err(std::io::Error::other).boxed_unsync(),
-                    ),
-                ))
-            } else {
-                let expected_length = declared_length(&parts, is_head);
-                Ok(build_tracked_response(
-                    ctx,
-                    target,
-                    wrapper,
-                    item,
-                    (parts, body, expected_length),
-                    tracked_connection,
-                    enable_keepalive,
-                ))
-            }
-        }
+/// Whether the backend does upgrades over this HTTP/2 connection. A new one
+/// first has to wait for the settings of the backend.
+///
+/// # Errors
+///
+/// Returns [`ProxyError::ConnectionTimeoutElapsed`] if they do not come in time.
+#[expect(
+    clippy::future_not_send,
+    reason = "the connection and the timer belong to the thread of the request"
+)]
+async fn does_extended_connect(
+    wrapper: &mut SendRequestWrapper,
+    target: &PoolTarget<'_>,
+) -> Result<bool, ProxyError> {
+    let settings = wrapper.does_extended_connect();
+    let Some(limit) = target.upstream.inner.connection_timeout else {
+        return Ok(settings.await);
+    };
+    zincio::time::timeout(limit, settings)
+        .await
+        .map_err(|_| ProxyError::ConnectionTimeoutElapsed)
+}
+
+/// Gives the slot of a request back, with its connection if that can be used
+/// again. Requests that are still on the connection go on.
+fn give_back(item: PooledConnection, wrapper: SendRequestWrapper, keepalive: bool) {
+    if keepalive && !wrapper.is_closed() {
+        drop(PoolReturnInfo::from_item(item, wrapper));
     }
 }
 
-/// Handle HTTP 101 Switching Protocols (WebSocket upgrades).
+/// Connects the client and the backend after an accepted upgrade, such as
+/// WebSocket, in a task of its own.
 fn handle_upgrade(
     resp_for_upgrade: http::Response<()>,
     req_extensions: http::Extensions,
     ctx: &HttpContext,
-    mut item: PooledConnection,
+    backend: &ResolvedUpstream,
 ) {
     let mut upgrade_request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
     *upgrade_request.extensions_mut() = req_extensions;
+    let is_extended_connect = upgrade_request
+        .extensions()
+        .get::<zincio_http::Protocol>()
+        .is_some();
 
     let events = ctx.events.clone();
-    let upstream = item.key().map(|k| &*k.upstream);
     let trace_context = current_event_trace_context(ctx);
     let mut upstream_attrs = Vec::with_capacity(2);
-    if let Some(backend) = upstream {
+    upstream_attrs.push((
+        "ferron.proxy.backend_url",
+        ferron_observability::LogAttributeValue::String(backend.proxy_to.clone()),
+    ));
+    if let Some(ref unix_path) = backend.proxy_unix {
         upstream_attrs.push((
-            "ferron.proxy.backend_url",
-            ferron_observability::LogAttributeValue::String(backend.proxy_to.clone()),
+            "ferron.proxy.backend_unix_path",
+            ferron_observability::LogAttributeValue::String(unix_path.clone()),
         ));
-        if let Some(ref unix_path) = backend.proxy_unix {
-            upstream_attrs.push((
-                "ferron.proxy.backend_unix_path",
-                ferron_observability::LogAttributeValue::String(unix_path.clone()),
-            ));
-        }
     }
-
-    // Take the inner value to prevent Drop from returning the connection to pool.
-    // For upgrade connections, we don't return them to the pool
-    // (upgrade connections are long-lived, not pooled).
-    // Letting item drop naturally decrements the outstanding counter.
-    let _wrapper = item.inner_mut().take();
 
     let upgrade_future = zincio_http::prepare_upgrade(&mut upgrade_request);
     zincio::spawn_detached(async move {
@@ -850,10 +892,14 @@ fn handle_upgrade(
                         Some(upgraded_client) => {
                             let mut backend = ZincioIo::new(upgraded_backend);
                             let mut client = upgraded_client;
-
-                            if let Err(e) =
+                            let copied = if is_extended_connect {
+                                let mut client = ClientTunnel::new(client);
                                 tokio::io::copy_bidirectional(&mut backend, &mut client).await
-                            {
+                            } else {
+                                tokio::io::copy_bidirectional(&mut backend, &mut client).await
+                            };
+
+                            if let Err(e) = copied {
                                 let mut upstream_attrs = upstream_attrs;
                                 upstream_attrs.push((
                                     "error.message",

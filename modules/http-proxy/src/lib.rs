@@ -2,6 +2,7 @@
 mod config;
 mod connections;
 mod directives;
+mod first_settings;
 mod health_check;
 mod metrics;
 mod per_config;

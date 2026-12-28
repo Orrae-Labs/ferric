@@ -1,173 +1,385 @@
-//! Handling logic for extended CONNECT (HTTP/2, HTTP/3) requests.
+//! Upgrades between clients and backends that ask for them in different ways:
+//! with `Connection: upgrade` in HTTP/1.1, and with extended CONNECT in HTTP/2
+//! (RFC 8441) and HTTP/3 (RFC 9220).
+//!
+//! The HTTP server turns an extended CONNECT of a client into an upgrade, so
+//! that every module sees the same kind of request.
 
-use std::future::Future;
+use base64::Engine as _;
+use ferron_http::connection::has_connection_option;
+use http::header::{HeaderMap, HeaderName, HeaderValue};
+use http::{Method, StatusCode, Version};
 
-use ferron_http::{HttpContext, trace_context::current_event_trace_context};
-use futures_util::TryStreamExt;
-use http_body_util::{BodyExt, combinators::UnsyncBoxBody};
+use super::request::{declares_no_body, upgrade_protocols};
+use crate::types::error::ProxyError;
 
-use crate::connections::PooledConnection;
+const SEC_WEBSOCKET_KEY: HeaderName = HeaderName::from_static("sec-websocket-key");
+const SEC_WEBSOCKET_ACCEPT: HeaderName = HeaderName::from_static("sec-websocket-accept");
 
-pub(super) struct ExtendedConnectRequestBody {
-    rx: tokio::sync::oneshot::Receiver<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
-    inner: Option<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
-}
+/// The length of the random value in `Sec-WebSocket-Key` (RFC 6455 section 4.1).
+const WEBSOCKET_NONCE_LENGTH: usize = 16;
 
-impl ExtendedConnectRequestBody {
-    #[inline]
-    #[must_use]
-    pub(super) fn new() -> (
-        tokio::sync::oneshot::Sender<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
-        Self,
-    ) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let body = Self { rx, inner: None };
-        (tx, body)
-    }
-}
-
-impl hyper::body::Body for ExtendedConnectRequestBody {
-    type Data = bytes::Bytes;
-    type Error = std::io::Error;
-
-    fn poll_frame(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
-        let this = self.get_mut();
-        loop {
-            if let Some(inner) = this.inner.as_mut() {
-                return std::pin::Pin::new(inner).poll_frame(cx);
-            }
-
-            match std::pin::Pin::new(&mut this.rx).poll(cx) {
-                std::task::Poll::Ready(Ok(body)) => {
-                    this.inner = Some(body);
-                }
-                std::task::Poll::Ready(Err(_)) => {
-                    return std::task::Poll::Ready(Some(Err(std::io::Error::new(
-                        std::io::ErrorKind::BrokenPipe,
-                        "upgraded request stream error",
-                    ))));
-                }
-                std::task::Poll::Pending => {
-                    return std::task::Poll::Pending;
-                }
-            }
-        }
-    }
-
-    fn size_hint(&self) -> hyper::body::SizeHint {
-        self.inner
-            .as_ref()
-            .map_or_default(hyper::body::Body::size_hint)
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner
-            .as_ref()
-            .is_some_and(hyper::body::Body::is_end_stream)
-    }
-}
-
-/// Handle HTTP/2 extended CONNECT (RFC 8441) upgrade. This is similar to `handle_upgrade`.
+/// The protocol of the tunnel that an HTTP/2 backend is asked for, if the
+/// request is an upgrade.
 ///
-/// The tunnel runs in a detached task; failures there are logged, not returned.
-pub(super) fn handle_extended_connect(
-    backend_response_body: hyper::body::Incoming,
-    request_body_sender: tokio::sync::oneshot::Sender<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
-    req_extensions: http::Extensions,
-    ctx: &HttpContext,
-    mut item: PooledConnection,
-) {
-    let mut upgrade_request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
-    *upgrade_request.extensions_mut() = req_extensions;
+/// An extended CONNECT has no body and names one protocol only. An upgrade is
+/// an offer that the server can ignore (RFC 9110 section 7.8), so a request
+/// that cannot be converted goes to the backend without it.
+pub(super) fn tunnel_protocol(
+    method: &Method,
+    version: Version,
+    headers: &HeaderMap,
+) -> Option<HeaderValue> {
+    let has_no_body = match version {
+        Version::HTTP_11 => declares_no_body(version, headers),
+        // The server turns an extended CONNECT into this. What follows the
+        // header fields belongs to the tunnel.
+        Version::HTTP_2 | Version::HTTP_3 => true,
+        // HTTP/1.0 has no upgrades.
+        _ => false,
+    };
+    if *method != Method::GET || !has_no_body || !has_connection_option(headers, "upgrade") {
+        return None;
+    }
+    let protocols = upgrade_protocols(headers)?;
+    let mut protocols = protocols.as_bytes().split(|&byte| byte == b',');
+    let first = protocols.next()?;
+    let protocol = std::iter::once(first)
+        .chain(protocols)
+        .map(<[u8]>::trim_ascii)
+        .find(|protocol| is_websocket(protocol))
+        .unwrap_or_else(|| first.trim_ascii());
+    HeaderValue::from_bytes(protocol).ok()
+}
 
-    let events = ctx.events.clone();
-    let upstream = item.key().map(|k| &*k.upstream);
-    let trace_context = current_event_trace_context(ctx);
-    let mut upstream_attrs = Vec::with_capacity(2);
-    if let Some(backend) = upstream {
-        upstream_attrs.push((
-            "ferron.proxy.backend_url",
-            ferron_observability::LogAttributeValue::String(backend.proxy_to.clone()),
-        ));
-        if let Some(ref unix_path) = backend.proxy_unix {
-            upstream_attrs.push((
-                "ferron.proxy.backend_unix_path",
-                ferron_observability::LogAttributeValue::String(unix_path.clone()),
-            ));
+const fn is_websocket(protocol: &[u8]) -> bool {
+    protocol.eq_ignore_ascii_case(b"websocket")
+}
+
+/// The value of `Sec-WebSocket-Accept` for a `Sec-WebSocket-Key` (RFC 6455
+/// section 4.2.2).
+fn websocket_accept(key: &HeaderValue) -> Result<HeaderValue, ProxyError> {
+    let mut context = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    context.update(key.as_bytes());
+    context.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    let accept = base64::engine::general_purpose::STANDARD.encode(context.finish());
+    Ok(HeaderValue::from_str(&accept)?)
+}
+
+/// The one valid `Sec-WebSocket-Key` of a client.
+fn websocket_key(headers: &HeaderMap) -> Result<&HeaderValue, ProxyError> {
+    let mut keys = headers.get_all(SEC_WEBSOCKET_KEY).iter();
+    keys.next()
+        .filter(|key| {
+            keys.next().is_none()
+                && base64::engine::general_purpose::STANDARD
+                    .decode(key)
+                    .is_ok_and(|nonce| nonce.len() == WEBSOCKET_NONCE_LENGTH)
+        })
+        .ok_or(ProxyError::InvalidWebSocketKey)
+}
+
+/// What the proxy has to do itself for the handshake of an upgrade, because
+/// the client and the backend do it in different ways.
+#[derive(Debug)]
+pub(super) enum Handshake {
+    /// The request is no upgrade, or the backend answers an HTTP/1.1 client in
+    /// its own way.
+    PassedOn,
+    /// The backend gets an extended CONNECT, and so did the server.
+    ExtendedConnect,
+    /// The backend gets an extended CONNECT for an HTTP/1.1 client.
+    AnswerClient {
+        protocol: HeaderValue,
+        websocket_accept: Option<HeaderValue>,
+    },
+    /// The backend gets an HTTP/1.1 upgrade for an extended CONNECT.
+    CheckBackend {
+        websocket_accept: Option<HeaderValue>,
+    },
+}
+
+impl Handshake {
+    /// Converts a request with the version of the client for an HTTP/2 backend.
+    /// The key is only for HTTP/1.1 (RFC 8441 section 5).
+    pub(super) fn to_extended_connect(
+        protocol: HeaderValue,
+        version: Version,
+        headers: &mut HeaderMap,
+    ) -> Result<Self, ProxyError> {
+        let handshake = if version == Version::HTTP_11 {
+            let websocket_accept = is_websocket(protocol.as_bytes())
+                .then(|| websocket_accept(websocket_key(headers)?))
+                .transpose()?;
+            Self::AnswerClient {
+                protocol,
+                websocket_accept,
+            }
+        } else {
+            Self::ExtendedConnect
+        };
+        headers.remove(SEC_WEBSOCKET_KEY);
+        Ok(handshake)
+    }
+
+    /// Completes an upgrade for an HTTP/1.1 backend. The client of an extended
+    /// CONNECT sends no key.
+    pub(super) fn to_http1_upgrade(headers: &mut HeaderMap) -> Result<Self, ProxyError> {
+        let is_websocket = headers
+            .get(http::header::UPGRADE)
+            .is_some_and(|protocol| is_websocket(protocol.as_bytes()));
+        let websocket_accept = if is_websocket {
+            let nonce: [u8; WEBSOCKET_NONCE_LENGTH] = rand::random();
+            let key = base64::engine::general_purpose::STANDARD.encode(nonce);
+            let key = HeaderValue::from_str(&key)?;
+            let accept = websocket_accept(&key)?;
+            headers.insert(SEC_WEBSOCKET_KEY, key);
+            Some(accept)
+        } else {
+            None
+        };
+        Ok(Self::CheckBackend { websocket_accept })
+    }
+
+    /// Whether the backend accepted the upgrade. The response then gets the
+    /// form that the client expects.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProxyError::UpgradeNotAccepted`] if the client could take the
+    /// response for an accepted upgrade, but the backend did not accept it.
+    pub(super) fn finish(self, response: &mut http::response::Parts) -> Result<bool, ProxyError> {
+        let status = response.status;
+        let refused = Err(ProxyError::UpgradeNotAccepted(status));
+        match self {
+            Self::PassedOn => return Ok(status == StatusCode::SWITCHING_PROTOCOLS),
+            Self::ExtendedConnect | Self::AnswerClient { .. } if status != StatusCode::OK => {
+                // Only a tunnel is a success (RFC 9110 section 9.3.6).
+                return if status.is_success() {
+                    refused
+                } else {
+                    Ok(false)
+                };
+            }
+            Self::ExtendedConnect => {}
+            Self::AnswerClient {
+                protocol,
+                websocket_accept,
+            } => {
+                response.status = StatusCode::SWITCHING_PROTOCOLS;
+                response.headers.insert(http::header::UPGRADE, protocol);
+                if let Some(accept) = websocket_accept {
+                    response.headers.insert(SEC_WEBSOCKET_ACCEPT, accept);
+                }
+            }
+            Self::CheckBackend { websocket_accept } => {
+                if status != StatusCode::SWITCHING_PROTOCOLS {
+                    return if status.is_success() {
+                        refused
+                    } else {
+                        Ok(false)
+                    };
+                }
+                // The client has not seen the key, so only the proxy can check.
+                if websocket_accept.is_some()
+                    && response.headers.get(SEC_WEBSOCKET_ACCEPT) != websocket_accept.as_ref()
+                {
+                    return refused;
+                }
+                response.status = StatusCode::OK;
+                response.headers.remove(http::header::UPGRADE);
+                response.headers.remove(SEC_WEBSOCKET_ACCEPT);
+            }
+        }
+        // A tunnel has no length (RFC 9110 section 9.3.6).
+        response.headers.remove(http::header::CONTENT_LENGTH);
+        response.headers.remove(http::header::TRANSFER_ENCODING);
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+    const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+
+    fn headers(fields: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for &(name, value) in fields {
+            headers.append(name, HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    fn response(status: u16, fields: &[(&'static str, &'static str)]) -> http::response::Parts {
+        let mut response = http::Response::new(());
+        *response.status_mut() = StatusCode::from_u16(status).unwrap();
+        *response.headers_mut() = headers(fields);
+        response.into_parts().0
+    }
+
+    // Requirement: an extended CONNECT names one protocol and has no body. A
+    // request that cannot become one stays an ordinary request.
+    #[test]
+    fn only_a_request_without_a_body_becomes_a_tunnel() {
+        let upgrade = ("connection", "Upgrade");
+        for (method, version, fields, protocol) in [
+            (
+                Method::GET,
+                Version::HTTP_11,
+                &[upgrade, ("upgrade", "websocket")][..],
+                Some("websocket"),
+            ),
+            (
+                Method::GET,
+                Version::HTTP_2,
+                &[upgrade, ("upgrade", "websocket")],
+                Some("websocket"),
+            ),
+            (
+                Method::GET,
+                Version::HTTP_11,
+                &[upgrade, ("upgrade", "a, WebSocket, b")],
+                Some("WebSocket"),
+            ),
+            (
+                Method::GET,
+                Version::HTTP_11,
+                &[upgrade, ("upgrade", "h2c, a, b")],
+                Some("a"),
+            ),
+            (
+                Method::GET,
+                Version::HTTP_11,
+                &[upgrade, ("upgrade", "h2c")],
+                None,
+            ),
+            (
+                Method::GET,
+                Version::HTTP_11,
+                &[("upgrade", "websocket")],
+                None,
+            ),
+            (
+                Method::GET,
+                Version::HTTP_10,
+                &[upgrade, ("upgrade", "websocket")],
+                None,
+            ),
+            (
+                Method::POST,
+                Version::HTTP_11,
+                &[upgrade, ("upgrade", "websocket")],
+                None,
+            ),
+            (
+                Method::GET,
+                Version::HTTP_11,
+                &[upgrade, ("upgrade", "websocket"), ("content-length", "1")],
+                None,
+            ),
+        ] {
+            let found = tunnel_protocol(&method, version, &headers(fields));
+            assert_eq!(
+                found.as_ref().map(|found| found.to_str().unwrap()),
+                protocol,
+                "{method} {version:?} {fields:?}"
+            );
         }
     }
 
-    // FIXME: `try_send_with_pool` has already taken the connection out of `item`,
-    // so this is always `None`. An HTTP/2 connection is dropped after an extended
-    // CONNECT instead of going back to the pool.
-    let wrapper = item.inner_mut().take();
+    // Requirement: the proxy answers the key of an HTTP/1.1 client itself, and
+    // the backend does not get it (RFC 8441 section 5). The values are those of
+    // RFC 6455 section 1.3.
+    #[test]
+    fn an_http1_client_gets_the_answer_to_its_key() {
+        let mut request = headers(&[("sec-websocket-key", KEY)]);
+        let handshake = Handshake::to_extended_connect(
+            HeaderValue::from_static("websocket"),
+            Version::HTTP_11,
+            &mut request,
+        )
+        .unwrap();
+        assert!(request.is_empty());
 
-    let upgrade_future = zincio_http::prepare_upgrade(&mut upgrade_request);
-    zincio::spawn_detached(async move {
-        let _return_info = wrapper
-            .filter(super::super::send_request::SendRequestWrapper::multiplexable)
-            .map(|srw| crate::send_request::PoolReturnInfo::from_item(item, srw));
-        if let Some(upgraded_future) = upgrade_future {
-            match upgraded_future.await {
-                Some(upgraded_client) => {
-                    let mut backend_reader = tokio_util::io::StreamReader::new(
-                        backend_response_body
-                            .into_data_stream()
-                            .map_err(std::io::Error::other),
-                    );
-                    let (client_reader, mut client_writer) = tokio::io::split(upgraded_client);
-                    let request_body = http_body_util::StreamBody::new(
-                        tokio_util::io::ReaderStream::new(client_reader)
-                            .map_ok(hyper::body::Frame::data),
-                    )
-                    .boxed_unsync();
+        let mut answer = response(
+            200,
+            &[("content-length", "0"), ("sec-websocket-protocol", "a")],
+        );
+        assert!(handshake.finish(&mut answer).unwrap());
+        assert_eq!(answer.status, 101);
+        assert_eq!(
+            answer.headers,
+            headers(&[
+                ("sec-websocket-protocol", "a"),
+                ("upgrade", "websocket"),
+                ("sec-websocket-accept", ACCEPT),
+            ])
+        );
+    }
 
-                    let upgrade_fut = async {
-                        request_body_sender.send(request_body).map_err(|_| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::BrokenPipe,
-                                "upgraded request stream error",
-                            )
-                        })?;
-                        tokio::io::copy(&mut backend_reader, &mut client_writer).await
-                    };
-
-                    if let Err(e) = upgrade_fut.await {
-                        let mut upstream_attrs = upstream_attrs;
-                        upstream_attrs.push((
-                            "error.message",
-                            ferron_observability::LogAttributeValue::String(e.to_string()),
-                        ));
-                        events.emit(ferron_observability::Event::Log(
-                            ferron_observability::LogEvent {
-                                level: ferron_observability::LogLevel::Warn,
-                                message: format!(
-                                    "Reverse proxy: HTTP upgrade tunneling failed: {e}"
-                                ),
-                                summary: "Reverse proxy: HTTP upgrade tunneling failed".into(),
-                                target: "ferron-http-proxy",
-                                attributes: upstream_attrs,
-                                trace_context,
-                            },
-                        ));
-                    }
-                }
-                None => {
-                    events.emit(ferron_observability::Event::Log(
-                        ferron_observability::LogEvent {
-                            level: ferron_observability::LogLevel::Warn,
-                            message: "Reverse proxy: backend HTTP upgrade failed".to_string(),
-                            summary: "Reverse proxy: backend HTTP upgrade failed".into(),
-                            target: "ferron-http-proxy",
-                            attributes: upstream_attrs,
-                            trace_context,
-                        },
-                    ));
-                }
-            }
+    #[test]
+    fn a_websocket_needs_one_valid_key() {
+        let key = ("sec-websocket-key", KEY);
+        for fields in [
+            &[][..],
+            &[key, key],
+            &[("sec-websocket-key", "")],
+            &[("sec-websocket-key", "dGhl")],
+            &[("sec-websocket-key", "not base64, but 24 bytes")],
+        ] {
+            let error = Handshake::to_extended_connect(
+                HeaderValue::from_static("websocket"),
+                Version::HTTP_11,
+                &mut headers(fields),
+            )
+            .unwrap_err();
+            assert_eq!(error.http_status(), 400, "{fields:?}");
         }
-    });
+    }
+
+    // Requirement: the client of an extended CONNECT takes every 2xx for an open
+    // tunnel, so it only gets one if the backend has switched protocols.
+    #[test]
+    fn only_an_accepted_upgrade_is_a_success_for_http2_clients() {
+        let websocket = || {
+            let mut request = headers(&[("upgrade", "websocket")]);
+            let handshake = Handshake::to_http1_upgrade(&mut request).unwrap();
+            let accept = websocket_accept(websocket_key(&request).unwrap()).unwrap();
+            (handshake, accept)
+        };
+
+        let (handshake, accept) = websocket();
+        let mut answer = response(101, &[("upgrade", "websocket")]);
+        answer.headers.insert(SEC_WEBSOCKET_ACCEPT, accept);
+        assert!(handshake.finish(&mut answer).unwrap());
+        assert_eq!((answer.status.as_u16(), answer.headers.len()), (200, 0));
+
+        for (status, fields) in [
+            (101, &[][..]),
+            (101, &[("sec-websocket-accept", ACCEPT)]),
+            (200, &[]),
+            (204, &[]),
+        ] {
+            let error = websocket()
+                .0
+                .finish(&mut response(status, fields))
+                .unwrap_err();
+            assert_eq!(error.http_status(), 502, "{status} {fields:?}");
+        }
+        assert!(!websocket().0.finish(&mut response(403, &[])).unwrap());
+
+        assert!(
+            Handshake::ExtendedConnect
+                .finish(&mut response(204, &[]))
+                .is_err()
+        );
+        assert!(
+            !Handshake::ExtendedConnect
+                .finish(&mut response(404, &[]))
+                .unwrap()
+        );
+    }
 }

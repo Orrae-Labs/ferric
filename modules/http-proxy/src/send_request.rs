@@ -11,9 +11,11 @@ use hyper::body::Incoming;
 use hyper::client::conn::TrySendError;
 use hyper::{Request, Response};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::watch;
 use zincio_hyper::ZincioIo;
 
 use crate::connections::{PoolKey, PooledConnection, Readiness};
+use crate::first_settings::FirstSettings;
 use crate::types::error::ProxyError;
 use crate::types::upstream::ResolvedUpstream;
 
@@ -59,12 +61,6 @@ pub(crate) struct ProxyBody {
 }
 
 impl ProxyBody {
-    #[inline]
-    #[must_use]
-    pub(crate) fn new(body: UnsyncBoxBody<Bytes, std::io::Error>) -> Self {
-        Self::with_length(body, None)
-    }
-
     /// A body whose sender declared `length`, if any.
     #[inline]
     #[must_use]
@@ -209,7 +205,12 @@ fn is_refused_stream(error: &hyper::Error) -> bool {
 
 enum SendRequestInner {
     Http1(hyper::client::conn::http1::SendRequest<ProxyBody>),
-    Http2(hyper::client::conn::http2::SendRequest<ProxyBody>),
+    Http2 {
+        sender: hyper::client::conn::http2::SendRequest<ProxyBody>,
+        /// Whether the backend does extended CONNECT. `None` before its
+        /// settings have come.
+        extended_connect: watch::Receiver<Option<bool>>,
+    },
 }
 
 impl SendRequestInner {
@@ -217,7 +218,7 @@ impl SendRequestInner {
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), hyper::Error>> {
         match self {
             Self::Http1(s) => s.poll_ready(cx),
-            Self::Http2(s) => s.poll_ready(cx),
+            Self::Http2 { sender, .. } => sender.poll_ready(cx),
         }
     }
 }
@@ -255,12 +256,16 @@ impl SendRequestWrapper {
 
     #[inline]
     fn http2(
-        inner: hyper::client::conn::http2::SendRequest<ProxyBody>,
+        sender: hyper::client::conn::http2::SendRequest<ProxyBody>,
+        extended_connect: watch::Receiver<Option<bool>>,
         failure: ConnectionFailure,
     ) -> Self {
         Self {
             failure,
-            inner: Some(SendRequestInner::Http2(inner)),
+            inner: Some(SendRequestInner::Http2 {
+                sender,
+                extended_connect,
+            }),
             last_used: std::time::Instant::now(),
         }
     }
@@ -280,7 +285,7 @@ impl SendRequestWrapper {
     pub(crate) fn is_closed(&self) -> bool {
         match &self.inner {
             Some(SendRequestInner::Http1(inner)) => inner.is_closed(),
-            Some(SendRequestInner::Http2(inner)) => inner.is_closed(),
+            Some(SendRequestInner::Http2 { sender, .. }) => sender.is_closed(),
             None => true,
         }
     }
@@ -293,7 +298,7 @@ impl SendRequestWrapper {
         }
         let is_ready = match &self.inner {
             Some(SendRequestInner::Http1(s)) => s.is_ready(),
-            Some(SendRequestInner::Http2(s)) => s.is_ready(),
+            Some(SendRequestInner::Http2 { sender, .. }) => sender.is_ready(),
             None => false,
         };
         if !is_ready {
@@ -341,9 +346,15 @@ impl SendRequestWrapper {
                 inner.try_send_request(req).await,
                 SendRequestInner::Http1(inner),
             ),
-            Some(SendRequestInner::Http2(mut inner)) => (
-                inner.try_send_request(req).await,
-                SendRequestInner::Http2(inner),
+            Some(SendRequestInner::Http2 {
+                mut sender,
+                extended_connect,
+            }) => (
+                sender.try_send_request(req).await,
+                SendRequestInner::Http2 {
+                    sender,
+                    extended_connect,
+                },
             ),
             None => return Err(ProxyError::NoConnectionToSendOn),
         };
@@ -366,14 +377,29 @@ impl SendRequestWrapper {
     #[inline]
     #[must_use]
     pub(crate) const fn multiplexable(&self) -> bool {
-        matches!(&self.inner, Some(SendRequestInner::Http2(_)))
+        matches!(&self.inner, Some(SendRequestInner::Http2 { .. }))
+    }
+
+    /// Whether the backend announces extended CONNECT, once its settings have
+    /// come. If the connection ends before that, sending on it tells why.
+    pub(crate) async fn does_extended_connect(&mut self) -> bool {
+        let Some(SendRequestInner::Http2 {
+            extended_connect, ..
+        }) = &mut self.inner
+        else {
+            return false;
+        };
+        match extended_connect.wait_for(Option::is_some).await {
+            Ok(known) => *known == Some(true),
+            Err(_ended) => true,
+        }
     }
 
     /// Check if the connection would utilize extended CONNECT instead of HTTP upgrade.
     #[inline]
     #[must_use]
     pub(crate) const fn extended_connect(&self) -> bool {
-        matches!(&self.inner, Some(SendRequestInner::Http2(_)))
+        matches!(&self.inner, Some(SendRequestInner::Http2 { .. }))
     }
 }
 
@@ -434,6 +460,7 @@ where
     I: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     G: 'static,
 {
+    let (io, extended_connect) = FirstSettings::watch(io);
     let io = ZincioIo::new(io);
     let executor = zincio_hyper::ZincioExecutor;
     let (sender, conn) = hyper::client::conn::http2::handshake(executor, io).await?;
@@ -446,7 +473,7 @@ where
         }
         drop(drop_guard);
     });
-    Ok(SendRequestWrapper::http2(sender, failure))
+    Ok(SendRequestWrapper::http2(sender, extended_connect, failure))
 }
 
 /// Information needed to return a connection back to the thread-local pool.
@@ -1100,6 +1127,7 @@ mod tests {
             .pull(PoolKey {
                 upstream: Arc::clone(upstream),
                 client_ip: None,
+                http1_only: false,
                 generation: crate::connections::current_generation(),
             })
             .await;
@@ -1113,7 +1141,7 @@ mod tests {
         let request = Request::builder()
             .method("POST")
             .header("host", "backend")
-            .body(ProxyBody::new(body))
+            .body(ProxyBody::with_length(body, None))
             .unwrap();
         let response = wrapper.send_request(request).await.unwrap();
         let mut body = TrackedBody::new(
@@ -1416,7 +1444,7 @@ mod tests {
     fn post() -> (Request<ProxyBody>, ProxyBody) {
         use http_body_util::BodyExt as _;
         let body = http_body_util::Full::new(Bytes::from_static(b"hello"));
-        let body = ProxyBody::new(body.map_err(std::io::Error::other).boxed_unsync());
+        let body = ProxyBody::with_length(body.map_err(std::io::Error::other).boxed_unsync(), None);
         let request = Request::post("http://backend/").body(body.clone()).unwrap();
         (request, body)
     }

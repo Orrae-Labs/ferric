@@ -43,6 +43,9 @@ pub(crate) struct PoolKey {
     pub upstream: Arc<ResolvedUpstream>,
     /// The client address in the PROXY protocol header, if one is sent.
     pub client_ip: Option<IpAddr>,
+    /// Whether the connection is only for HTTP/1.1, whatever the backend
+    /// prefers. Upgrades need that if it cannot do them over HTTP/2.
+    pub http1_only: bool,
     /// The configuration load that the connection belongs to.
     pub generation: u64,
 }
@@ -391,6 +394,7 @@ mod tests {
         PoolKey {
             upstream: Arc::clone(upstream),
             client_ip: None,
+            http1_only: false,
             generation: current_generation(),
         }
     }

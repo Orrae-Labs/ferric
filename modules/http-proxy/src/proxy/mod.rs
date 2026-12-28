@@ -1,6 +1,7 @@
 //! Core proxy logic: request transformation, TLS, connection establishment, and forwarding.
 
 mod affinity;
+mod client_tunnel;
 mod connect;
 mod ext_connect;
 mod pool;
@@ -515,7 +516,7 @@ async fn send_to_backend(
                 url: selected.upstream.proxy_to.clone(),
                 error,
             })?;
-    let target = pool::PoolTarget {
+    let mut target = pool::PoolTarget {
         config,
         cm: shared.cm,
         upstream: selected.upstream.clone(),
@@ -525,6 +526,7 @@ async fn send_to_backend(
             .and_then(|_| ctx.remote_address.map(|a| a.ip())),
         idle_timeout: selected.upstream.inner.idle_timeout,
         is_https: proxy_request_url.scheme_str() == Some("https"),
+        http1_only: false,
     };
 
     // Same-upstream retry loop: retry the selected backend on transport failure
@@ -558,6 +560,12 @@ async fn send_to_backend(
                     && ctx.req.is_some() =>
             {
                 choice = ConnectionChoice::New;
+            }
+            // Nothing was sent yet, so this is no retry either.
+            Err(ProxyError::ExtendedConnectUnsupported)
+                if target.can_fall_back_to_http1() && ctx.req.is_some() =>
+            {
+                target.http1_only = true;
             }
             Err(e) => match attempts.handle_failure(ctx, &e) {
                 AfterFailure::RetrySameBackend => {

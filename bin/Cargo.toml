@@ -10,10 +10,14 @@ ferron-entrypoint = { path = "../entrypoint", features = ["profile-default"] }
 winresource = "0.1.19"
 
 [target.'cfg(unix)'.dev-dependencies]
+aws-lc-rs = { version = "1", features = ["bindgen"] }
+base64 = "0.23"
 bytes = "1"
 ferron-kdl2ferron = { path = "../utils/kdl2ferron" }
 ferron-tls = { path = "../types/tls" }
 h2 = "0.4"
+h3 = "0.0.8"
+h3-quinn = "0.0.10"
 http = "1"
 parking_lot = "0.12"
 rcgen = { version = "0.14.1", default-features = false, features = [
@@ -26,7 +30,12 @@ rustls = { version = "0.23", default-features = false, features = [
     "aws_lc_rs",
 ] }
 tempfile = "3.27.0"
-tokio = { version = "1", default-features = false, features = ["net", "rt"] }
+tokio = { version = "1", default-features = false, features = [
+    "net",
+    "rt",
+    "time",
+] }
+tokio-rustls = { version = "0.26", default-features = false }
 
 [features]
 fips = ["ferron-entrypoint/fips"]
