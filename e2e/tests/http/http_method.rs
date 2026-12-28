@@ -229,6 +229,7 @@ async fn test_method_options() {
         "OPTIONS should be handled, got {}",
         response.status()
     );
+    assert_eq!(response.text().await.unwrap(), "OPTIONS");
 
     ferron.stop().await.unwrap();
 }
