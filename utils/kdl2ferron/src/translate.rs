@@ -4119,7 +4119,7 @@ fn translate_listen_ip(
     let BlockContext {
         nested_directives, ..
     } = ctx;
-    let timeout = node
+    let listen_ip = node
         .entries
         .first()
         .and_then(|e| kdl_str(&e.value).map(str::to_string))
@@ -4137,7 +4137,7 @@ fn translate_listen_ip(
             trailing_comment: None,
             name: "listen_ip".to_string(),
             args: vec![ferronconf::Value::String(
-                timeout,
+                listen_ip,
                 ferronconf::Span { line: 0, column: 0 },
             )],
             block: None,
@@ -4184,7 +4184,7 @@ fn translate_tcp_send_buffer(
     let BlockContext {
         nested_directives, ..
     } = ctx;
-    let default_http_port = node
+    let buffer_size = node
         .entries
         .first()
         .and_then(|e| kdl_i64(&e.value))
@@ -4202,7 +4202,7 @@ fn translate_tcp_send_buffer(
             trailing_comment: None,
             name: "send_buf".to_string(),
             args: vec![ferronconf::Value::Integer(
-                default_http_port,
+                buffer_size,
                 ferronconf::Span { line: 0, column: 0 },
             )],
             block: None,
@@ -4219,7 +4219,7 @@ fn translate_tcp_recv_buffer(
     let BlockContext {
         nested_directives, ..
     } = ctx;
-    let default_http_port = node
+    let buffer_size = node
         .entries
         .first()
         .and_then(|e| kdl_i64(&e.value))
@@ -4237,7 +4237,7 @@ fn translate_tcp_recv_buffer(
             trailing_comment: None,
             name: "recv_buf".to_string(),
             args: vec![ferronconf::Value::Integer(
-                default_http_port,
+                buffer_size,
                 ferronconf::Span { line: 0, column: 0 },
             )],
             block: None,
