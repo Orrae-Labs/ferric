@@ -336,6 +336,7 @@
 - **Ferron refuses tunnels over HTTP/3**: a `CONNECT` or an upgrade such as WebSocket over HTTP/3 opened a tunnel that did not end correctly. Ferron now answers `501` and logs it, and no longer announces extended CONNECT over HTTP/3. `h3_enable_connect_protocol` has no effect for now. Tunnels over HTTP/1.1 and HTTP/2 work, and clients use those if HTTP/3 does not offer them
 - **Requests without a clear end are refused**: Ferron now answers `400` and closes the connection, before any module runs, if a request has more than one `Content-Length`, one that is not a plain decimal number, `Content-Length` together with `Transfer-Encoding`, or `Transfer-Encoding` in HTTP/1.0 (RFC 9112 section 6). `Transfer-Encoding` with anything but `chunked` gets `501`. The log names the reason.
 - **Large files arrive intact on FreeBSD**: over plain HTTP/1.1, Ferron sent files with `sendfile`. If one call did not send the whole file, the next one started at the beginning of the file again, so the client got wrong content. Ferron now reads and writes files itself on FreeBSD, as with HTTPS. This takes more CPU time. Linux still uses `sendfile`.
+- **WebSockets over HTTP/2 deliver all their data**: a message could stay in Ferron until something else happened on the tunnel, if the client was slow to read. The last data before the end of a tunnel could be lost.
 
 #### HTTP basic authentication
 

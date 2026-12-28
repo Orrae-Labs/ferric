@@ -7,7 +7,10 @@ use std::{
 use bytes::{Buf, Bytes};
 use tokio::io::{AsyncWrite, ReadBuf};
 
-use crate::channel::{PollReceiver, SendSlot};
+use crate::{
+    channel::{PollReceiver, SendSlot},
+    upgrade_channel::{UpgradeOutput, UpgradeWriter, upgrade_channel},
+};
 
 /// Wraps request stream in read and write halves for an
 /// upgraded connection.
@@ -23,20 +26,17 @@ pub(super) fn pair(
     reset_rx: kanal::AsyncReceiver<u32>,
     wake_tx: kanal::AsyncSender<()>,
 ) -> (H2Upgraded, UpgradedSendStreamTask) {
-    let (tx, rx) = kanal::bounded_async(1);
-    let (error_tx, error_rx) = oneshot::async_channel();
-
+    let (writer, output) = upgrade_channel();
     (
         H2Upgraded {
-            send_stream: UpgradedSendStreamBridge { tx, error_rx },
+            writer,
             messages: PollReceiver::Idle(inner_rx),
             buf: Bytes::new(),
         },
         UpgradedSendStreamTask {
             outbound: Box::pin(SendSlot::new(inner_tx)),
-            writes: PollReceiver::Idle(rx),
-            error_tx: Some(error_tx),
-            reset_rx,
+            output: Some(output),
+            reset: PollReceiver::Idle(reset_rx),
             wake_tx,
             end: false,
         },
@@ -45,7 +45,7 @@ pub(super) fn pair(
 
 /// The read half of an upgraded stream.
 pub(super) struct H2Upgraded {
-    send_stream: UpgradedSendStreamBridge,
+    writer: UpgradeWriter,
     messages: PollReceiver<super::stream::BodyMsg>,
     buf: Bytes,
 }
@@ -85,38 +85,14 @@ impl tokio::io::AsyncRead for H2Upgraded {
     }
 }
 
-struct UpgradedSendStreamBridge {
-    tx: kanal::AsyncSender<Box<[u8]>>,
-    error_rx: oneshot::AsyncReceiver<std::io::Error>,
-}
-
 impl AsyncWrite for H2Upgraded {
     #[inline]
     fn poll_write(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<Result<usize, std::io::Error>> {
-        if buf.is_empty() {
-            return Poll::Ready(Ok(0));
-        }
-
-        let n = buf.len();
-        match std::pin::pin!(self.send_stream.tx.send(buf.into())).poll(cx) {
-            Poll::Ready(Ok(())) => return Poll::Ready(Ok(n)),
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(_task_dropped)) => {
-                // If the task dropped, check whether it did so with an error;
-                // otherwise it is a broken pipe.
-            }
-        };
-        match Pin::new(&mut self.send_stream.error_rx).poll(cx) {
-            Poll::Ready(Ok(reason)) => Poll::Ready(Err(std::io::Error::other(reason))),
-            Poll::Ready(Err(_task_dropped)) => {
-                Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
-            }
-            Poll::Pending => Poll::Pending,
-        }
+        self.get_mut().writer.poll_write(cx, buf)
     }
 
     #[inline]
@@ -126,26 +102,21 @@ impl AsyncWrite for H2Upgraded {
 
     #[inline]
     fn poll_shutdown(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), std::io::Error>> {
-        let _ = self.send_stream.tx.close();
-        match Pin::new(&mut self.send_stream.error_rx).poll(cx) {
-            Poll::Ready(Ok(reason)) => Poll::Ready(Err(std::io::Error::other(reason))),
-            Poll::Ready(Err(_task_dropped)) => Poll::Ready(Ok(())),
-            Poll::Pending => Poll::Pending,
-        }
+        self.get_mut().writer.poll_shutdown(cx)
     }
 }
 
 /// Drives the send half of an upgraded stream: forwards the consumer's
-/// writes from the kanal bridge onto the request stream and finishes it
+/// writes from the channel onto the request stream and finishes it
 /// when the consumer closes, propagating any stream error back.
 pub(super) struct UpgradedSendStreamTask {
     outbound: Pin<Box<SendSlot<super::stream::StreamMsg>>>,
-    writes: PollReceiver<Box<[u8]>>,
-    error_tx: Option<oneshot::Sender<std::io::Error>>,
-    reset_rx: kanal::AsyncReceiver<u32>,
+    /// `None` once the task has ended.
+    output: Option<UpgradeOutput>,
+    reset: PollReceiver<u32>,
     wake_tx: kanal::AsyncSender<()>,
     end: bool,
 }
@@ -184,22 +155,22 @@ impl UpgradedSendStreamTask {
                 return Poll::Ready(Ok(()));
             }
 
-            match std::pin::pin!(this.reset_rx.recv()).poll(cx) {
-                Poll::Ready(_) => {
-                    return Poll::Ready(Err(std::io::Error::new(
-                        std::io::ErrorKind::BrokenPipe,
-                        "request stream reset",
-                    )));
-                }
-                Poll::Pending => {}
+            if this.reset.poll_recv(cx).is_ready() {
+                return Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "request stream reset",
+                )));
             }
 
-            match this.writes.poll_recv(cx) {
+            let Some(output) = &mut this.output else {
+                return Poll::Ready(Ok(()));
+            };
+            match output.poll_recv(cx) {
                 Poll::Ready(Some(data)) => {
                     this.outbound
                         .as_mut()
                         .start_send(super::stream::StreamMsg::Data {
-                            data: Bytes::from_owner(data),
+                            data,
                             end_stream: false,
                         });
                 }
@@ -229,10 +200,11 @@ impl Future for UpgradedSendStreamTask {
     #[inline]
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         match self.as_mut().tick(cx) {
-            Poll::Ready(Ok(())) => Poll::Ready(()),
-            Poll::Ready(Err(err)) => {
-                if let Some(tx) = self.error_tx.take() {
-                    let _ = tx.send(err);
+            Poll::Ready(result) => {
+                if let Some(output) = self.output.take()
+                    && let Err(error) = result
+                {
+                    output.fail(error);
                 }
                 Poll::Ready(())
             }
