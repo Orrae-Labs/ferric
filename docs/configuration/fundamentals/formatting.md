@@ -18,7 +18,7 @@ description: "Using ferron-fmt to format, check, and style Ferron configuration 
 - Trailing newline: optional.
 - Directive sorting: optional alphabetical order within blocks.
 - Comments: inline and trailing comments are preserved. A comment on the line of a `{` moves to the next line, and one between hosts or inside a `match` block moves before the block.
-- Quoting: bare strings when possible, double-quoted when necessary. Text in a `match` block is always in quotes, because a name without them can be a variable.
+- Quoting: bare strings when possible, double-quoted when necessary. Text in a `match` block is always in quotes, because a name without them can be a variable. A top-level directive with a block keeps the quotes of its values, because `log access { ... }` is a block for the host `access`.
 - Raw strings: `r"..."` syntax is preserved for strings that were originally raw.
 - Line continuations: `\` at end of line stays at the same position.
 

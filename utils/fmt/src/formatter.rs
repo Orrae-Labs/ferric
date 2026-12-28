@@ -118,7 +118,17 @@ impl<'a> Formatter<'a> {
             } else {
                 output.push(' ');
             }
-            self.format_value(arg, output);
+            match arg {
+                // Without quotes, `tls manual {` would be the host `manual`.
+                Value::String(s, span) if self.depth == 0 && d.block.is_some() => {
+                    self.format_quoted_string(s, *span, output);
+                }
+                Value::String(..)
+                | Value::Integer(..)
+                | Value::Float(..)
+                | Value::Boolean(..)
+                | Value::InterpolatedString(..) => self.format_value(arg, output),
+            }
         }
 
         if let Some(block) = &d.block {
@@ -519,6 +529,19 @@ mod tests {
         let config = Config::from_str(input).unwrap();
         let output = format_config(&config, &default_config());
         assert_eq!(output, "{\n    default_http_port 8080\n}\n");
+    }
+
+    // Requirement: a top-level directive with a block does not become a host block.
+    #[test]
+    fn a_top_level_directive_with_a_block_keeps_its_quotes() {
+        let input =
+            "log \"access\" r\"b\" {\n    format json\n    a \"b\" {\n    }\n}\nroot \"/b\"\n";
+        let config = Config::from_str(input).unwrap();
+        let analysis = crate::source_analysis::analyze_input(input);
+        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
+        let expected = "log \"access\" r\"b\" {\n    format json\n    a b {\n    }\n}\nroot /b\n";
+        assert_eq!(output, expected);
+        assert!(crate::tree::reads_back_as(&output, config));
     }
 
     // Requirement: a text in a condition stays a text, also if it could be a name or a number.
@@ -961,7 +984,7 @@ example.com:443 {
         let config = Config::from_str(source).unwrap();
         let analysis = crate::source_analysis::analyze_input(source);
         let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
-        assert!(output.starts_with("proxy http://a:1 {\n"), "{output}");
+        assert!(output.starts_with("proxy \"http://a:1\" {\n"), "{output}");
         assert!(output.contains("upstream x \\\n"), "{output}");
     }
 
