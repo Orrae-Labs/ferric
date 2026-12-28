@@ -33,10 +33,10 @@ Stages run in a fixed partial order. The list below shows the typical sequence f
 4. Canary assignment. It sets `canary.*` variables.
 5. Variable setting (`set_var`).
 6. Map evaluation (`map`). Maps can use variables from steps 4 and 5.
-7. Response control (`status`, `abort`, `allow`, `block`).
+7. Response control (`abort`, `allow`, `block`, and `status` rules that deny or redirect).
 8. URL rewriting (`rewrite`). Rules can use variables from steps 4 through 6. Rules see the stripped path.
 9. Request body buffering (`buffer`).
-10. Abuse protection, rate limiting, and authentication (`basic_auth`, forwarded auth).
+10. Abuse protection, rate limiting, authentication (`basic_auth`, forwarded auth), and then `status` rules that give content and `early_hints`.
 11. Cache lookup.
 12. Compression dictionary URLs (`compression_dictionary`), over HTTPS.
 13. Content stages. Only one responds. Ferron tries forward proxy, reverse proxy, CGI, FastCGI, SCGI, static files, directory listings, and error pages in constraint order.

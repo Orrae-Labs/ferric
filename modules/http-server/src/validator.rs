@@ -557,9 +557,53 @@ fn validate_subblocks(
                 .map_err(|e| prepare_error(&e, handle_error_block))?;
             handle_error_codes(handle_error_block)
                 .map_err(|e| prepare_error(&e, handle_error_block))?;
+            warn_about_public_error_blocks(children, ctx);
         }
     }
     Ok(())
+}
+
+/// Reports `basic_auth false` and `auth_to false` in a `handle_error` block that can answer with
+/// more than a `status`. The request runs again under such a block, so every handler of the host
+/// answers it without a login.
+fn warn_about_public_error_blocks(
+    block: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+) {
+    let entries = |name| block.directives.get(name).into_iter().flatten();
+    let answers_every_path = entries("status").any(|status| {
+        status.children.as_ref().is_none_or(|options| {
+            !options.directives.contains_key("url") && !options.directives.contains_key("regex")
+        })
+    });
+    if answers_every_path {
+        return;
+    }
+    for name in ["basic_auth", "auth_to"] {
+        let is_off = |entry: &&ServerConfigurationDirectiveEntry| {
+            matches!(
+                entry.args.first(),
+                Some(ServerConfigurationValue::Boolean(false, _))
+            )
+        };
+        let Some(off) = entries(name).find(is_off) else {
+            continue;
+        };
+        if entries(name).all(|entry| is_off(&entry)) {
+            ctx.diagnostics.push(ctx.create_diagnostic(
+                ConfigurationValidatorDiagnosticKind::SecurityWarning,
+                format!(
+                    "`{name} false` in a `handle_error` block without a `status` for every path; after such an error, Ferron answers the original request without this login, also with files and applications. Add a `status` without `url` and `regex`, or remove `{name} false`"
+                ),
+                entry_span(off),
+            ));
+        }
+    }
+    for directive in ["location", "if", "if_not"] {
+        for nested in entries(directive).filter_map(|entry| entry.children.as_ref()) {
+            warn_about_public_error_blocks(nested, ctx);
+        }
+    }
 }
 
 fn first_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool> {
@@ -725,6 +769,32 @@ mod tests {
                 let is_reported = messages.iter().any(|m| m.contains("`!~`"));
                 assert_eq!(is_reported, warned, "{directive} {condition}: {messages:?}");
             }
+        }
+    }
+
+    // Requirement: `ferron validate` tells when a `handle_error` block makes the content of a
+    // host with a login public.
+    #[test]
+    fn an_error_block_without_a_login_is_reported() {
+        let one_path = "status 401 {\nurl /login\nbody x\n}";
+        for (block, warned) in [
+            ("basic_auth false", true),
+            ("auth_to false", true),
+            (&*format!("basic_auth false\n{one_path}"), true),
+            ("basic_auth false\nstatus 401 {\nregex \"^/a\"\n}", true),
+            ("location /a {\nbasic_auth false\n}", true),
+            ("basic_auth false\nstatus 401 {\nbody x\n}", false),
+            (&*format!("{one_path}\nstatus 401\nbasic_auth false"), false),
+            ("status 401\nlocation /a {\nauth_to false\n}", false),
+            ("auth_to false\nauth_to \"http://auth/\"", false),
+            (one_path, false),
+        ] {
+            let messages = warnings(&format!(
+                "example.com:80 {{\nhandle_error 401 {{\n{block}\n}}\n}}"
+            ))
+            .unwrap();
+            let is_reported = messages.iter().any(|m| m.contains("`handle_error`"));
+            assert_eq!(is_reported, warned, "{block}: {messages:?}");
         }
     }
 

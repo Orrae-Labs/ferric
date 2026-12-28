@@ -41,6 +41,8 @@ With several `auth_to` blocks, a request must pass all of them. Ferron asks the 
 
 A host or `location` also uses the `auth_to` backends of its outer scopes, after its own. Only `auth_to false` stops this: it turns off the backends of the outer scopes, but not those of its own or an inner scope. Use it for a path that everyone can request, such as a health check.
 
+An `if` or `if_not` block takes precedence over the `location` blocks next to it, and over the `if` and `if_not` blocks before it. So `auth_to false` in an `if` also turns off their backends for the requests that it matches. Put it in the `location` that should be public instead.
+
 ### Backend URL
 
 Pass the backend URL as an argument or in a nested `url` directive:

@@ -75,7 +75,16 @@ example.com {
 }
 ```
 
-Use `basic_auth false` in the same way. A `status` with a `body` in a `handle_error` block needs it too, if clients without a login must see that page.
+Use `basic_auth false` in the same way.
+
+To show your own page to clients without a login, use [`error_page 401`](/docs/configuration/content/static-files). It keeps the `WWW-Authenticate` header, which a browser needs to ask for a password.
+
+> [!warning]
+> Do not use `basic_auth false` or `auth_to false` in a `handle_error` block for this. Ferron handles the request again under that block, so each path that no `status` in it answers becomes public. A `status 401` there also has no `WWW-Authenticate` header. `ferron validate` and `ferron doctor` report such a block unless it has a `status` without `url` and `regex`.
+
+### `status`, bans and rate limits
+
+The content of a `status` also comes after [`abuse_protection`](/docs/configuration/content/abuse-ban) and [`rate_limit`](/docs/configuration/content/rate-limit). A banned client gets a `403` instead, and a client over the limit a `429`. If a monitoring system polls a health check, allow for that in `rate_limit`, and add its address to the `allowlist` of `abuse_protection`. Denials and redirects come before both.
 
 ## Abort a connection
 

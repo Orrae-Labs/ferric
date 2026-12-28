@@ -69,6 +69,8 @@ example.com {
 }
 ```
 
+An `if` or `if_not` block takes precedence over the `location` blocks next to it, and over the `if` and `if_not` blocks before it. So `basic_auth false` in an `if` also turns off their logins for the requests that it matches. Put it in the `location` that should be public instead.
+
 > [!note]
 > A named host does not inherit `basic_auth` from the wildcard `*` host. It still inherits from global defaults. A `location` block inherits `basic_auth` from its own host.
 
