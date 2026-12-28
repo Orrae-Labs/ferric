@@ -70,7 +70,7 @@ A `rotation_interval` that is not a duration, or that uses a variable that is no
 
 ## Key file format
 
-The file size must be a multiple of 80 bytes. Ferron reads at most the first 5 keys and logs a warning when the file has more. Each 80-byte record contains:
+The file size must be a multiple of 80 bytes. Ferron reads at most the first 5 keys and logs a warning when the file has more. It skips a record whose name, AES key or HMAC key is all zeros, also with a warning. Each 80-byte record contains:
 
 - 16 bytes: key name
 - 32 bytes: AES-256 key for encryption and decryption

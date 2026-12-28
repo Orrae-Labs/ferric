@@ -330,8 +330,9 @@ pub fn validate_ticket_keys_file(filename: &str) -> std::io::Result<usize> {
     Ok(num_keys)
 }
 
-/// The first [`MAX_TICKET_KEYS`] keys of a key file, not counting records with
-/// an all-zero name, which are skipped.
+/// The first [`MAX_TICKET_KEYS`] keys of a key file. Records whose name, AES key
+/// or HMAC key is all zeros are not random, so they are skipped with a warning
+/// and do not count.
 ///
 /// The result is key material: never log it.
 ///
@@ -373,14 +374,21 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKey>> {
         );
     }
 
-    let keys: Vec<TicketKey> = data
+    let mut keys: Vec<TicketKey> = data
         .as_chunks::<TICKET_KEY_RECORD_SIZE>()
         .0
         .iter()
         .map(parse_ticket_key_record)
-        .filter(|key| key.key_name.iter().any(|&byte| byte != 0))
-        .take(MAX_TICKET_KEYS)
         .collect();
+    keys.retain(TicketKey::is_filled);
+    let skipped = num_keys - keys.len();
+    if skipped > 0 {
+        ferron_core::log_warn!(
+            "Skipped {skipped} of {num_keys} TLS session ticket keys in {filename}, because their \
+             name, AES key or HMAC key is all zeros. Replace them with random keys"
+        );
+    }
+    keys.truncate(MAX_TICKET_KEYS);
 
     if keys.is_empty() {
         return Err(std::io::Error::new(
@@ -414,6 +422,14 @@ pub struct TicketKey {
 }
 
 impl TicketKey {
+    /// Whether no part of the record is all zeros, as in a file that was
+    /// allocated but not written.
+    fn is_filled(&self) -> bool {
+        [&self.key_name[..], &self.aes_key, &self.hmac_key]
+            .into_iter()
+            .all(|part| part.iter().any(|&byte| byte != 0))
+    }
+
     /// The same value for the same keys. Only for comparisons within one
     /// process.
     fn hash_all(keys: &[Self]) -> u64 {

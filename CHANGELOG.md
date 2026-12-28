@@ -368,6 +368,7 @@
 - **Session tickets are valid for at most 7 days**: with `ticket_keys` without `auto_rotate`, or with a long `rotation_interval`, Ferron sent clients a ticket lifetime of up to 136 years, but RFC 8446 forbids more than 7 days, and a client may treat such a ticket as invalid.
 - **`ticket_keys false` turns the key file off**: Ferron ignored `false` in `ticket_keys false { file ... }` and still read the session ticket keys from the file, and rotated them with `auto_rotate`. It now uses random keys in memory, as without the directive.
 - **An unreadable session ticket `rotation_interval` is refused**: a value that isn't a duration, such as `12x`, and any value with a variable, such as `{{env.INTERVAL}}`, passed validation, and Ferron used 12 hours instead. The value of a variable now counts, and startup, reload and `ferron validate` refuse a `rotation_interval` that isn't a duration.
+- **Zeroed session ticket keys are not used**: Ferron accepted a `ticket_keys` record with a name but an all-zero AES or HMAC key, so tickets could be encrypted with a key that everyone knows. It also skipped a record with an all-zero name without a message. It now skips records with any all-zero part and logs a warning. If no key is left, it uses random keys in memory.
 
 #### Admin API and Prometheus endpoint
 

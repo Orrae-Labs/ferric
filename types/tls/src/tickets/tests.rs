@@ -267,22 +267,6 @@ fn a_partial_record_is_refused_on_load() {
 }
 
 #[test]
-fn records_with_an_all_zero_name_are_skipped() {
-    let mut unnamed = generate_valid_key_record();
-    unnamed[..16].fill(0);
-    let named = generate_valid_key_record();
-
-    let file = create_temp_key_file(&[unnamed, named].concat());
-    let keys = load_ticket_keys(file.path().to_str().unwrap()).unwrap();
-    assert_eq!(keys.len(), 1);
-    assert_eq!(keys[0].key_name, named[..16]);
-
-    let file = create_temp_key_file(&unnamed);
-    let err = load_ticket_keys(file.path().to_str().unwrap()).unwrap_err();
-    assert_eq!(err.to_string(), "No valid ticket keys found in file");
-}
-
-#[test]
 fn test_parse_record_valid() {
     let record = generate_valid_key_record();
     let key = parse_ticket_key_record(&record);
@@ -837,5 +821,26 @@ fn an_unreadable_rotation_interval_is_refused() {
             .unwrap()
             .unwrap();
         assert_eq!(keys.rotation_interval, Some(Duration::from_hours(hours)));
+    }
+}
+
+// Requirement: a record with a zeroed secret is not a random key, and anyone
+// could make or read its tickets.
+#[test]
+fn records_with_an_all_zero_part_are_skipped() {
+    let valid = generate_valid_key_record();
+    for part in [0..16, 16..48, 48..80] {
+        let mut zeroed = generate_valid_key_record();
+        zeroed[part.clone()].fill(0);
+
+        let file = create_temp_key_file(&[zeroed, valid].concat());
+        let keys = load_ticket_keys(file.path().to_str().unwrap()).unwrap();
+        assert_eq!(keys.len(), 1, "{part:?}");
+        assert_eq!(keys[0].aes_key, valid[16..48], "{part:?}");
+        assert_eq!(keys[0].hmac_key, valid[48..80], "{part:?}");
+
+        let file = create_temp_key_file(&zeroed);
+        let err = load_ticket_keys(file.path().to_str().unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), "No valid ticket keys found in file");
     }
 }
