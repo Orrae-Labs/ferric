@@ -804,3 +804,31 @@ async fn a_cancelled_request_drops_its_handler_and_body() {
         }
     }
 }
+
+// Requirement: a unidirectional stream that ends before its type, or that has
+// an unknown type, is no error, whether it is finished or reset (RFC 9114
+// Section 6.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_and_unused_streams_do_not_close_the_connection() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |_| Box::pin(async { respond("ok") })).await;
+        // The first byte of a two byte type, and a reserved type with data.
+        for content in [&[][..], &[0x40], &[0x21, 0x00]] {
+            for reset in [false, true] {
+                let mut stream = pair.client.open_uni().await.unwrap();
+                stream.write_all(content).await.unwrap();
+                // Lets the server read what there is before the end.
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if reset {
+                    stream.reset(0x0100u32.into()).unwrap();
+                } else {
+                    stream.finish().unwrap();
+                }
+            }
+        }
+        let _control = pair.settings().await;
+        assert_eq!(pair.get().await.1, b"ok");
+        pair.stop().await;
+    })
+    .await;
+}

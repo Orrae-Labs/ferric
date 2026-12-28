@@ -619,12 +619,13 @@ impl ControlStreams {
             // time; when it ends, the next poll accepts the peer's next
             // stream.
             if let Some(stream) = self.in_discard.as_mut() {
-                match stream.poll_recv(cx).map_err(ControlError::from)? {
-                    Poll::Ready(Some(_)) => progressed = true,
-                    Poll::Ready(None) => {
+                match stream.poll_recv(cx) {
+                    Poll::Ready(Ok(Some(_))) => progressed = true,
+                    Poll::Ready(Ok(None) | Err(TransportError::Reset { .. })) => {
                         self.in_discard = None;
                         progressed = true;
                     }
+                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err.into())),
                     Poll::Pending => {}
                 }
             }
@@ -643,15 +644,15 @@ impl ControlStreams {
         loop {
             let chunk = {
                 let pending = self.pending_uni.as_mut().expect("pending uni stream");
-                match pending.stream.poll_recv(cx).map_err(ControlError::from)? {
-                    Poll::Ready(Some(chunk)) => chunk,
-                    Poll::Ready(None) => {
-                        // The stream ended without a complete type: an
-                        // unknown stream type (RFC 9114 Section 6.2).
+                match ready!(pending.stream.poll_recv(cx)) {
+                    Ok(Some(chunk)) => chunk,
+                    // The stream ended or was reset before its type, which
+                    // is no error (RFC 9114 Section 6.2).
+                    Ok(None) | Err(TransportError::Reset { .. }) => {
                         self.pending_uni = None;
-                        return Poll::Ready(Err(ControlError::StreamCreation));
+                        return Poll::Ready(Ok(()));
                     }
-                    Poll::Pending => return Poll::Pending,
+                    Err(err) => return Poll::Ready(Err(err.into())),
                 }
             };
             self.pending_uni

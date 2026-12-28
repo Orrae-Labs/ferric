@@ -436,6 +436,7 @@
 - **HTTP/3 connections keep nothing for finished requests**: for each request that ended without its last part being read, Ferron kept a record until the connection closed. It now releases it with the request, tells the client to stop sending a body that nobody reads (`H3_NO_ERROR`), and acknowledges compressed headers at once.
 - **Cancelled HTTP/3 requests stop their work**: when a client cancelled a request over HTTP/3 or its connection ended, Ferron went on with the request, for example with the request to the backend, until it wrote to the client the next time. It now stops at once.
 - **HTTP/3 accepts every valid length encoding**: Ferron closed an HTTP/3 connection with `H3_FRAME_ERROR` when a client wrote a frame type or length with more bytes than necessary, which QUIC allows.
+- **HTTP/3 tolerates streams that a client opens and drops**: Ferron closed an HTTP/3 connection when the client ended or reset a unidirectional stream before its type arrived, or reset a stream of an unknown type. Such streams are now ignored.
 
 #### HTTP basic authentication
 
