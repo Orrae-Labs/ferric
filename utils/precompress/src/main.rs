@@ -142,7 +142,6 @@ const NON_COMPRESSIBLE_EXTENSIONS: &[&str] = &[
     "zst",
 ];
 
-/// Parses the command-line arguments
 fn parse_arguments() -> ArgMatches {
     Command::new(crate_name!())
         .version(crate_version!())
@@ -193,7 +192,6 @@ fn parse_arguments() -> ArgMatches {
         .get_matches()
 }
 
-/// Obtains the paths of the assets
 fn get_paths(assets_pathbuf: &PathBuf) -> Result<Vec<PathBuf>, std::io::Error> {
     if assets_pathbuf.is_dir() {
         let entries = std::fs::read_dir(assets_pathbuf)?;
@@ -236,7 +234,6 @@ fn get_paths(assets_pathbuf: &PathBuf) -> Result<Vec<PathBuf>, std::io::Error> {
     }
 }
 
-/// Compresses an asset using gzip
 fn compress_asset_gzip(path: &PathBuf) -> Result<(), std::io::Error> {
     let compressed_path = path.with_extension(
         path.extension()
@@ -251,7 +248,6 @@ fn compress_asset_gzip(path: &PathBuf) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// Compresses an asset using deflate
 fn compress_asset_deflate(path: &PathBuf) -> Result<(), std::io::Error> {
     let compressed_path = path.with_extension(
         path.extension()
@@ -267,7 +263,6 @@ fn compress_asset_deflate(path: &PathBuf) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// Compresses an asset using Brotli
 fn compress_asset_brotli(path: &PathBuf) -> Result<(), std::io::Error> {
     let compressed_path = path.with_extension(
         path.extension()
@@ -284,7 +279,6 @@ fn compress_asset_brotli(path: &PathBuf) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// Compresses an asset using Zstandard
 fn compress_asset_zstd(path: &PathBuf) -> Result<(), std::io::Error> {
     let compressed_path = path.with_extension(
         path.extension()
@@ -393,7 +387,6 @@ fn write_delta_reports(path: &Path, reports: &[DeltaReport]) -> std::io::Result<
     Ok(())
 }
 
-/// Size of the precompressed sidecar of `path` with extension `ext`.
 fn sidecar_len(path: &Path, ext: &str) -> Result<usize, CompressError> {
     let sidecar = path.with_extension(
         path.extension()
@@ -550,7 +543,6 @@ fn run_check(paths: &[(PathBuf, std::sync::Arc<DictionarySources>)]) -> Result<u
     Ok(problem_count)
 }
 
-/// The command-line options `main` needs.
 struct Options {
     assets: Vec<PathBuf>,
     num_threads: usize,
@@ -698,8 +690,6 @@ fn main() {
     };
     let indexes = indexes.as_ref();
 
-    // Use multithreading with rayon for better CPU utilization,
-    // so the assets get compressed faster.
     thread_pool.scope(move |scope| {
         let mut progress = Some(std::io::stdout().lock());
         for (path, sources) in paths {
