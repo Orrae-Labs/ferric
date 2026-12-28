@@ -151,6 +151,34 @@ fn no_verification_tls_config() -> Result<Arc<ClientConfig>, rustls::Error> {
     ))
 }
 
+/// The TLS client config that trusts the CA certificates of the operating system.
+///
+/// It is made for the first backend that needs it, so that certificates that cannot
+/// be used affect only the hosts with such a backend. The next connection tries again
+/// after an error.
+#[derive(Default)]
+struct VerifiedTlsConfig(Mutex<Option<Arc<ClientConfig>>>);
+
+impl VerifiedTlsConfig {
+    /// # Errors
+    ///
+    /// Returns an error when no CA certificate of the operating system can be used.
+    fn get(&self) -> Result<Arc<ClientConfig>, Box<dyn std::error::Error + Send + Sync>> {
+        let mut config = self.0.lock();
+        if let Some(config) = &*config {
+            return Ok(Arc::clone(config));
+        }
+        let new = Arc::new(
+            ferron_tls::builder::client_config_builder()?
+                .with_root_certificates(ferron_tls::config::default_server_roots()?)
+                .with_no_client_auth(),
+        );
+        *config = Some(Arc::clone(&new));
+        drop(config);
+        Ok(new)
+    }
+}
+
 /// How an HTTP connection runs over an established stream.
 enum Transport {
     Plain,
@@ -166,12 +194,12 @@ impl Transport {
     fn tls(
         host: String,
         no_verification: bool,
-        verified_config: Arc<ClientConfig>,
-    ) -> Result<Self, rustls::Error> {
+        verified_config: &VerifiedTlsConfig,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let config = if no_verification {
             no_verification_tls_config()?
         } else {
-            verified_config
+            verified_config.get()?
         };
         Ok(Self::Tls { host, config })
     }
@@ -209,7 +237,7 @@ where
 async fn establish_connection(
     url: &str,
     no_verification: bool,
-    tls_config: Arc<ClientConfig>,
+    tls_config: &VerifiedTlsConfig,
 ) -> Result<ConnpoolItemInner, Box<dyn std::error::Error + Send + Sync>> {
     let uri: Uri = url.parse()?;
     let https = uri.scheme_str() == Some("https");
@@ -280,28 +308,15 @@ pub(crate) struct ForwardedAuthClient {
     /// Replaced when a configuration is loaded, because the limits of a pool cannot change.
     /// Clones of the client share it.
     pool: Arc<Mutex<Arc<AuthPool>>>,
-    tls_config: Arc<ClientConfig>,
+    tls_config: Arc<VerifiedTlsConfig>,
     idle_timeout: Option<Duration>,
 }
 
 impl ForwardedAuthClient {
-    #[expect(
-        clippy::expect_used,
-        reason = "the aws-lc-rs default provider supports TLS 1.2 and 1.3, so selecting the safe default protocol versions cannot fail"
-    )]
     pub(crate) fn new(global_limit: Option<usize>) -> Self {
-        let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let tls_config = Arc::new(
-            ferron_tls::builder::client_config_builder()
-                .expect("failed to initialize Rustls client builder")
-                .with_root_certificates(root_store)
-                .with_no_client_auth(),
-        );
-
         Self {
             pool: Arc::new(Mutex::new(Arc::new(AuthPool::new(global_limit)))),
-            tls_config,
+            tls_config: Arc::default(),
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
         }
     }
@@ -359,7 +374,7 @@ impl ForwardedAuthClient {
                             .ok_or_else(|| anyhow::anyhow!("missing host"))?
                             .to_owned(),
                         key.no_verification,
-                        self.tls_config.clone(),
+                        &self.tls_config,
                     )?
                 } else {
                     Transport::Plain
@@ -370,7 +385,7 @@ impl ForwardedAuthClient {
                 })
             }
         } else {
-            establish_connection(url, key.no_verification, self.tls_config.clone()).await
+            establish_connection(url, key.no_verification, &self.tls_config).await
         }
     }
 

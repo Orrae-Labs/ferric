@@ -310,6 +310,44 @@ fn a_broken_system_certificate_does_not_drop_the_others() {
     assert_eq!(warnings.count(), 1, "{log}");
 }
 
+// Requirement: the backend of `auth_to` can have a certificate from a CA of the
+// operating system, and no other CA takes its place if there is none to use.
+#[test]
+fn forwarded_authentication_trusts_the_system_certificates() {
+    let lab = Lab::new();
+    let server = lab.ca.server();
+    let backend_port = free_port();
+    let backend = format!(
+        "{GLOBAL}\n*:{backend_port} {{\ntls {{\nprovider manual\ncert \"{}\"\nkey \"{}\"\n}}\nstatus 200\n}}\n",
+        server.cert.display(),
+        server.key.display(),
+    );
+    let _backend = Ferron::start(lab.path(), "backend", backend_port, &backend);
+
+    let roots = lab.path().join("roots");
+    let empty = lab.path().join("empty");
+    std::fs::create_dir(&roots).unwrap();
+    std::fs::create_dir(&empty).unwrap();
+    let site = lab.path().join("site");
+    std::fs::create_dir(&site).unwrap();
+    std::fs::write(site.join("index.html"), "page").unwrap();
+    std::fs::copy(&lab.ca.cert, roots.join("backend-ca.crt")).unwrap();
+    for (roots, status) in [(&roots, 200), (&empty, 500)] {
+        let port = free_port();
+        let config = format!(
+            "{GLOBAL}\n*:{port} {{\nauth_to \"https://localhost:{backend_port}\"\nroot \"{}\"\n}}\n",
+            site.display(),
+        );
+        let edge = Ferron::start_with_roots(lab.path(), "edge", port, &config, Some(roots));
+        assert_eq!(
+            get(port, "app.example", &[]).status,
+            status,
+            "{}",
+            edge.log()
+        );
+    }
+}
+
 #[test]
 fn connections_are_not_shared_between_different_tls_settings() {
     let lab = Lab::new();

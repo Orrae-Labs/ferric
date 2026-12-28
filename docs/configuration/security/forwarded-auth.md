@@ -27,7 +27,7 @@ example.com {
 | `unix`             | `<path>`      | Connect to the backend through a Unix domain socket instead of TCP.                             | TCP                     |
 | `limit`            | `<number>`    | Maximum concurrent connections to this backend, at least 1.                                     | No limit (per upstream) |
 | `idle_timeout`     | `<duration>`  | Keep-alive idle timeout. Connections idle longer than this expire from the pool.                | `60s`                   |
-| `no_verification`  | `[bool]`      | Skip TLS certificate verification for HTTPS backends.                                           | `false`                 |
+| `no_verification`  | `[bool]`      | Skip TLS certificate verification for HTTPS backends. Without it, Ferron trusts the CA certificates of the operating system, or those of Mozilla if the system has no store. | `false`                 |
 | `request_header`   | see below     | Add, replace, or remove a request header sent to the auth backend. Repeat for more headers.     | none                    |
 | `copy`             | `<string>...` | Headers to copy from the auth response to the original request. Supports multiple headers.      | none                    |
 | `last`             | `[bool]`      | Whether this is the last backend in the chain (no further verification).                        | `false`                 |

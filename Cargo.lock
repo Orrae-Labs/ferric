@@ -1473,7 +1473,6 @@ dependencies = [
  "rustls",
  "tokio",
  "tokio-rustls",
- "webpki-roots",
  "zincio",
  "zincio-hyper",
 ]
