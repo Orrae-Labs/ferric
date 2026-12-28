@@ -395,7 +395,7 @@ example.com {
 ### 8.1 Parse errors
 
 The reference parser reports errors with:
-- **Message** - description of the error
+- **Kind** - what is wrong; its text names tokens as they are written
 - **Span** - line and column position where the error occurred
 
 ### 8.2 Validation rules

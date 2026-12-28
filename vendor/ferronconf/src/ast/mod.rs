@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::str::FromStr;
 
+use crate::error::ParseError;
 use crate::lexer::{Lexer, Span};
-use crate::parser::{ParseError, Parser};
+use crate::parser::Parser;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {

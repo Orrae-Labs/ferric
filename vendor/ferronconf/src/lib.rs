@@ -21,6 +21,7 @@
 //! ```
 
 mod ast;
+mod error;
 mod lexer;
 mod parser;
 #[cfg(test)]
@@ -30,5 +31,6 @@ pub use ast::{
     Block, Config, Directive, HostBlock, HostLabels, HostPattern, MatchBlock, MatcherExpression,
     Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
-pub use lexer::{Lexer, LexerError, Span, Token, TokenKind};
-pub use parser::{MAX_BLOCK_DEPTH, ParseError};
+pub use error::{ParseError, ParseErrorKind};
+pub use lexer::{Lexer, Span, Token, TokenKind};
+pub use parser::MAX_BLOCK_DEPTH;

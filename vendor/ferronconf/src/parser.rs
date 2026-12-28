@@ -7,46 +7,13 @@ use crate::ast::{
     Block, Config, Directive, HostBlock, HostLabels, HostPattern, MatchBlock, MatcherExpression,
     Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
-use crate::lexer::{LexerError, Span, Token, TokenKind};
+use crate::error::{ParseError, ParseErrorKind};
+use crate::lexer::{Span, Token, TokenKind};
 
 /// How deep blocks can be nested.
 ///
 /// The parser, and each reader of its result, needs stack space for every level.
 pub const MAX_BLOCK_DEPTH: usize = 100;
-
-#[derive(Debug, Clone)]
-pub struct ParseError {
-    pub message: String,
-    pub span: Span,
-}
-
-impl std::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Parse error at line {}, column {}: {}",
-            self.span.line, self.span.column, self.message
-        )
-    }
-}
-
-impl std::error::Error for ParseError {}
-
-impl From<LexerError> for ParseError {
-    fn from(error: LexerError) -> Self {
-        Self {
-            message: error.message,
-            span: error.span,
-        }
-    }
-}
-
-fn error<T>(message: impl Into<String>, span: Span) -> Result<T, ParseError> {
-    Err(ParseError {
-        message: message.into(),
-        span,
-    })
-}
 
 enum ParsedNumber {
     Integer(i64),
@@ -124,10 +91,11 @@ impl Parser {
         if token.kind == kind {
             Ok(token)
         } else {
-            error(
-                format!("Expected {kind:?}, got {:?}", token.kind),
-                token.span,
-            )
+            Err(ParseErrorKind::UnexpectedToken {
+                expected: kind,
+                found: token.kind,
+            }
+            .at(token.span))
         }
     }
 
@@ -189,7 +157,11 @@ impl Parser {
             TokenKind::Identifier => Ok(Statement::Directive(self.parse_directive()?)),
             TokenKind::LBrace => Ok(Statement::GlobalBlock(self.parse_block()?)),
             TokenKind::Snippet => Ok(Statement::SnippetBlock(self.parse_snippet_block()?)),
-            TokenKind::Eof => error("Unexpected end of file, expected '}'", span),
+            TokenKind::Eof => Err(ParseErrorKind::UnexpectedToken {
+                expected: TokenKind::RBrace,
+                found: kind,
+            }
+            .at(span)),
             TokenKind::Number
             | TokenKind::StringQuoted
             | TokenKind::StringRaw
@@ -203,22 +175,16 @@ impl Parser {
             | TokenKind::InterpStart
             | TokenKind::InterpEnd
             | TokenKind::Comment
-            | TokenKind::TrailingComment => error(
-                format!(
-                    "Unexpected token {kind:?}, expected 'match', 'identifier', '[', '@', 'number' or '*'"
-                ),
-                span,
-            ),
+            | TokenKind::TrailingComment => {
+                Err(ParseErrorKind::ExpectedStatement { found: kind }.at(span))
+            }
         }
     }
 
     fn parse_block(&mut self) -> Result<Block, ParseError> {
         let span = self.expect(TokenKind::LBrace)?.span;
         if self.depth == MAX_BLOCK_DEPTH {
-            return error(
-                format!("Blocks are nested deeper than {MAX_BLOCK_DEPTH} levels"),
-                span,
-            );
+            return Err(ParseErrorKind::BlocksTooDeep.at(span));
         }
         self.depth += 1;
         let list = self.parse_statements(TokenKind::RBrace)?;
@@ -289,7 +255,7 @@ impl Parser {
         } else if token.kind == TokenKind::StringBare && token.lexeme == "in" {
             Ok(Operator::In)
         } else {
-            error("Invalid operator", token.span)
+            Err(ParseErrorKind::ExpectedOperator { found: token.kind }.at(token.span))
         }
     }
 
@@ -324,7 +290,7 @@ impl Parser {
             | TokenKind::InterpEnd
             | TokenKind::Comment
             | TokenKind::TrailingComment
-            | TokenKind::Eof => error("Invalid operand", span),
+            | TokenKind::Eof => Err(ParseErrorKind::ExpectedOperand { found: token.kind }.at(span)),
         }
     }
 
@@ -332,17 +298,14 @@ impl Parser {
         let name = self.expect(TokenKind::Identifier)?;
         let next = self.peek();
         if is_adjacent(next, TokenKind::StringBare) {
-            return error(
-                format!("Unexpected text after the name `{}`", name.lexeme),
-                next.span,
-            );
+            return Err(ParseErrorKind::TextAfterDirectiveName { name: name.lexeme }.at(next.span));
         }
 
         let mut args = Vec::new();
         while can_start_value(self.peek().kind) {
             let next = self.peek();
             if !args.is_empty() && !next.had_whitespace {
-                return error("Values must be separated by whitespace", next.span);
+                return Err(ParseErrorKind::ValuesNotSeparated.at(next.span));
             }
             args.push(self.parse_value()?);
         }
@@ -401,7 +364,7 @@ impl Parser {
             | TokenKind::InterpEnd
             | TokenKind::Comment
             | TokenKind::TrailingComment
-            | TokenKind::Eof => error("Invalid value", span),
+            | TokenKind::Eof => Err(ParseErrorKind::ExpectedValue { found: token.kind }.at(span)),
         }
     }
 
@@ -417,7 +380,9 @@ impl Parser {
             } else if token.kind == TokenKind::StringBare {
                 path.extend(split_path(&token.lexeme));
             } else {
-                return error("Invalid interpolation", token.span);
+                return Err(
+                    ParseErrorKind::ExpectedVariableName { found: token.kind }.at(token.span)
+                );
             }
         }
     }
@@ -427,10 +392,7 @@ impl Parser {
         let span = number.span;
         let next = self.peek();
         if is_adjacent(next, TokenKind::LBracket) {
-            return error(
-                "Invalid bare string: a number cannot be directly followed by '[' without whitespace",
-                span,
-            );
+            return Err(ParseErrorKind::BracketAfterNumber.at(span));
         }
         if is_dotted_rest(next) && fraction_digits(next).is_none() {
             let mut text = number.lexeme;
@@ -450,14 +412,14 @@ impl Parser {
         let Some(fraction) = self.take_if(|token| fraction_digits(token).is_some()) else {
             return match integer.lexeme.parse() {
                 Ok(number) => Ok(ParsedNumber::Integer(number)),
-                Err(_) => error("Invalid number", integer.span),
+                Err(_) => Err(ParseErrorKind::InvalidNumber.at(integer.span)),
             };
         };
         match format!("{}{}", integer.lexeme, fraction.lexeme).parse::<f64>() {
             Ok(number) if number.is_finite() && fraction.lexeme != "." => {
                 Ok(ParsedNumber::Float(number))
             }
-            Ok(_) | Err(_) => error("Invalid number", integer.span),
+            Ok(_) | Err(_) => Err(ParseErrorKind::InvalidNumber.at(integer.span)),
         }
     }
 
@@ -493,7 +455,7 @@ impl Parser {
                 return Ok(text);
             }
             if !is_adjacent_text(&token) {
-                return error("Expected ']' after the text in brackets", token.span);
+                return Err(ParseErrorKind::UnterminatedBracket.at(token.span));
             }
             text.push_str(&token.lexeme);
         }
@@ -505,7 +467,7 @@ impl Parser {
         while hosts.is_empty() || can_start_host(self.peek().kind) {
             let next = self.peek();
             if !hosts.is_empty() && !next.had_whitespace && !next.had_comma {
-                return error("Hosts must be separated by commas", next.span);
+                return Err(ParseErrorKind::HostsNotSeparated.at(next.span));
             }
             hosts.push(self.parse_host_pattern()?);
             while let Some(comment) = self.take_comment() {
@@ -564,7 +526,7 @@ impl Parser {
     fn parse_host_name(&mut self) -> Result<(Vec<String>, Option<u16>), ParseError> {
         let first = self.take();
         if !can_start_host(first.kind) || first.lexeme.starts_with(['.', ':']) {
-            return error("Invalid host label", first.span);
+            return Err(ParseErrorKind::InvalidHost.at(first.span));
         }
         let mut text = first.lexeme;
         // The lexer splits a host behind its first label, and behind digits at its start.
@@ -581,7 +543,7 @@ impl Parser {
     fn parse_ipv6_host(&mut self) -> Result<(HostLabels, Option<u16>), ParseError> {
         let span = self.expect(TokenKind::LBracket)?.span;
         let Ok(address) = self.parse_bracket_content()?.parse::<Ipv6Addr>() else {
-            return error("Invalid IPv6 address", span);
+            return Err(ParseErrorKind::InvalidIpv6Address.at(span));
         };
         let port = self.take_if(|token| {
             is_adjacent(token, TokenKind::StringBare) || is_adjacent(token, TokenKind::Number)
@@ -589,7 +551,7 @@ impl Parser {
         let port = match port {
             Some(token) => match token.lexeme.strip_prefix(':') {
                 Some(port) => Some(parse_port(port, token.span)?),
-                None => return error("Invalid port number", token.span),
+                None => return Err(ParseErrorKind::InvalidPort.at(token.span)),
             },
             None => None,
         };
@@ -713,7 +675,7 @@ fn split_path(text: &str) -> impl Iterator<Item = String> {
 fn parse_port(text: &str, span: Span) -> Result<u16, ParseError> {
     match text.parse() {
         Ok(port) => Ok(port),
-        Err(_) => error("Invalid port number", span),
+        Err(_) => Err(ParseErrorKind::InvalidPort.at(span)),
     }
 }
 
@@ -728,14 +690,14 @@ fn host_labels(labels: Vec<String>, span: Span) -> Result<HostLabels, ParseError
                 .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
     };
     if !labels.iter().all(is_label) {
-        return error("Invalid host label", span);
+        return Err(ParseErrorKind::InvalidHost.at(span));
     }
     if let [a, b, c, d] = labels.as_slice() {
         if let (Ok(a), Ok(b), Ok(c), Ok(d)) = (a.parse(), b.parse(), c.parse(), d.parse()) {
             return Ok(HostLabels::IpAddr(IpAddr::V4(Ipv4Addr::new(a, b, c, d))));
         }
         if labels.concat().chars().all(|c| c.is_ascii_digit()) {
-            return error("Invalid IPv4 address", span);
+            return Err(ParseErrorKind::InvalidIpv4Address.at(span));
         }
     }
     Ok(HostLabels::Hostname(labels))
@@ -747,10 +709,7 @@ fn split_interpolated_string(text: &str, span: Span) -> Result<Vec<StringPart>, 
     let mut rest = text;
     while let Some((literal, variable)) = rest.split_once("{{") {
         let Some((path, after)) = variable.split_once("}}") else {
-            return error(
-                format!("Expected {{ ... }} pair, got \"{{{{{variable}\""),
-                span,
-            );
+            return Err(ParseErrorKind::UnterminatedVariable(format!("{{{{{variable}")).at(span));
         };
         if !literal.is_empty() {
             parts.push(StringPart::Literal(literal.to_string()));

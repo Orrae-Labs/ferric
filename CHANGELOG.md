@@ -587,6 +587,7 @@
 - **Semicolon before a host block**: `include conf.d/a.conf; example.com { }` on one line is accepted. The semicolon was taken for a part of the host list, which was then an error.
 - **Comments after a brace**: A comment on the same line as a `{`, after a semicolon, or behind an expression of a `match` block no longer makes the file invalid.
 - **Host names that start with a digit**: `1and1.example { }` was read as the host `and1.example` with the protocol `1`, and then refused or left out. It is one host now. Names with characters that a host cannot have, such as `www*.example.com` or `a/b`, are an error with their position.
+- **Syntax errors**: A syntax error names what stands in the file, for example `Expected '{', got ';'`, and not the internal name of the token.
 
 #### Abuse protection
 

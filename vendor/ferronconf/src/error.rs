@@ -1,0 +1,147 @@
+use std::fmt;
+
+use crate::lexer::{Span, TokenKind};
+use crate::parser::MAX_BLOCK_DEPTH;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    pub kind: ParseErrorKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParseErrorKind {
+    UnexpectedCharacter(char),
+    UnterminatedString,
+    /// The character after the backslash, unless the file ends there.
+    InvalidEscapeSequence(Option<char>),
+    UnexpectedToken {
+        expected: TokenKind,
+        found: TokenKind,
+    },
+    /// No statement starts with this token.
+    ExpectedStatement {
+        found: TokenKind,
+    },
+    ExpectedOperator {
+        found: TokenKind,
+    },
+    ExpectedOperand {
+        found: TokenKind,
+    },
+    ExpectedValue {
+        found: TokenKind,
+    },
+    ExpectedVariableName {
+        found: TokenKind,
+    },
+    BlocksTooDeep,
+    TextAfterDirectiveName {
+        name: String,
+    },
+    ValuesNotSeparated,
+    HostsNotSeparated,
+    BracketAfterNumber,
+    UnterminatedBracket,
+    /// The text from the `{{` on.
+    UnterminatedVariable(String),
+    InvalidNumber,
+    InvalidHost,
+    InvalidIpv4Address,
+    InvalidIpv6Address,
+    InvalidPort,
+}
+
+impl ParseErrorKind {
+    pub(crate) const fn at(self, span: Span) -> ParseError {
+        ParseError { kind: self, span }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Parse error at line {}, column {}: {}",
+            self.span.line, self.span.column, self.kind
+        )
+    }
+}
+
+impl fmt::Display for ParseErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnexpectedCharacter(character) => {
+                write!(f, "Unexpected character {character:?}")
+            }
+            Self::UnterminatedString => f.write_str("The string has no closing quote"),
+            Self::InvalidEscapeSequence(Some(character)) => {
+                write!(f, "Invalid escape sequence \\{character}")
+            }
+            Self::InvalidEscapeSequence(None) => {
+                f.write_str("Invalid escape sequence at end of file")
+            }
+            Self::UnexpectedToken { expected, found } => {
+                write!(f, "Expected {expected}, got {found}")
+            }
+            Self::ExpectedStatement { found } => {
+                write!(f, "Expected a directive or a block, got {found}")
+            }
+            Self::ExpectedOperator { found } => {
+                write!(f, "Expected an operator (==, !=, ~, !~ or in), got {found}")
+            }
+            Self::ExpectedOperand { found } => {
+                write!(f, "Expected a variable, text or a number, got {found}")
+            }
+            Self::ExpectedValue { found } => write!(f, "Expected a value, got {found}"),
+            Self::ExpectedVariableName { found } => {
+                write!(f, "Expected the name of a variable and '}}}}', got {found}")
+            }
+            Self::BlocksTooDeep => {
+                write!(f, "Blocks are nested deeper than {MAX_BLOCK_DEPTH} levels")
+            }
+            Self::TextAfterDirectiveName { name } => {
+                write!(f, "Unexpected text after the name `{name}`")
+            }
+            Self::ValuesNotSeparated => f.write_str("Values must be separated by whitespace"),
+            Self::HostsNotSeparated => f.write_str("Hosts must be separated by commas"),
+            Self::BracketAfterNumber => {
+                f.write_str("A number can't be followed by '[' without whitespace")
+            }
+            Self::UnterminatedBracket => f.write_str("Expected ']' after the text in brackets"),
+            Self::UnterminatedVariable(text) => write!(f, "Expected '}}}}' after {text:?}"),
+            Self::InvalidNumber => f.write_str("Invalid number"),
+            Self::InvalidHost => f.write_str("Invalid host name"),
+            Self::InvalidIpv4Address => f.write_str("Invalid IPv4 address"),
+            Self::InvalidIpv6Address => f.write_str("Invalid IPv6 address"),
+            Self::InvalidPort => f.write_str("Invalid port number"),
+        }
+    }
+}
+
+impl fmt::Display for TokenKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Identifier => f.write_str("a name"),
+            Self::Number => f.write_str("a number"),
+            Self::StringQuoted | Self::StringRaw => f.write_str("a string"),
+            Self::StringBare => f.write_str("text without quotes"),
+            Self::Boolean => f.write_str("a boolean"),
+            Self::LBrace => f.write_str("'{'"),
+            Self::RBrace => f.write_str("'}'"),
+            Self::LBracket => f.write_str("'['"),
+            Self::RBracket => f.write_str("']'"),
+            Self::Semicolon => f.write_str("';'"),
+            Self::Operator(operator) => write!(f, "'{}'", operator.as_str()),
+            Self::Match => f.write_str("'match'"),
+            Self::Snippet => f.write_str("'snippet'"),
+            Self::InterpStart => f.write_str("'{{'"),
+            Self::InterpEnd => f.write_str("'}}'"),
+            Self::Comment | Self::TrailingComment => f.write_str("a comment"),
+            Self::Eof => f.write_str("the end of the file"),
+        }
+    }
+}

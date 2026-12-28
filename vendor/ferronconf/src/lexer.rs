@@ -3,6 +3,7 @@
 use std::str::Chars;
 
 use crate::ast::Operator;
+use crate::error::{ParseError, ParseErrorKind};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum TokenKind {
@@ -66,24 +67,6 @@ pub struct Token {
     /// How many blank lines are before this token.
     pub blank_lines: usize,
 }
-
-#[derive(Debug, Clone)]
-pub struct LexerError {
-    pub message: String,
-    pub span: Span,
-}
-
-impl std::fmt::Display for LexerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Lexer error at line {}, column {}: {}",
-            self.span.line, self.span.column, self.message
-        )
-    }
-}
-
-impl std::error::Error for LexerError {}
 
 #[derive(Clone)]
 struct Cursor<'a> {
@@ -171,7 +154,7 @@ impl<'a> Lexer<'a> {
     ///
     /// Returns an error for a character that no token starts with, an unknown escape sequence,
     /// and a string without an end. The lexer can't go on after an error.
-    pub fn next_token(&mut self) -> Result<Option<Token>, LexerError> {
+    pub fn next_token(&mut self) -> Result<Option<Token>, ParseError> {
         loop {
             let gap = self.skip_whitespace();
             let span = self.cursor.position;
@@ -264,7 +247,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// Reads the token that starts with `first`, which is the next character.
-    fn read_token(&mut self, first: char, gap: &Gap) -> Result<(TokenKind, String), LexerError> {
+    fn read_token(&mut self, first: char, gap: &Gap) -> Result<(TokenKind, String), ParseError> {
         let span = self.cursor.position;
         let second = self.cursor.peek_second();
 
@@ -313,20 +296,17 @@ impl<'a> Lexer<'a> {
             };
             return Ok((kind, name));
         }
-        Err(LexerError {
-            message: format!("Unexpected character {first:?}"),
-            span,
-        })
+        Err(ParseErrorKind::UnexpectedCharacter(first).at(span))
     }
 
     /// Reads a string from its opening quote on. `start` is the position for errors.
-    fn read_quoted_string(&mut self, start: Span) -> Result<String, LexerError> {
+    fn read_quoted_string(&mut self, start: Span) -> Result<String, ParseError> {
         self.cursor.advance();
         let mut text = String::new();
         loop {
             let span = self.cursor.position;
             match self.cursor.advance() {
-                None => return Err(unterminated_string(start)),
+                None => return Err(ParseErrorKind::UnterminatedString.at(start)),
                 Some('"') => return Ok(text),
                 Some('\\') => text.push(self.read_escaped_character(span)?),
                 Some(character) => text.push(character),
@@ -335,38 +315,24 @@ impl<'a> Lexer<'a> {
     }
 
     /// Reads what follows the backslash at `span`.
-    fn read_escaped_character(&mut self, span: Span) -> Result<char, LexerError> {
+    fn read_escaped_character(&mut self, span: Span) -> Result<char, ParseError> {
         match self.cursor.advance() {
             Some('n') => Ok('\n'),
             Some('r') => Ok('\r'),
             Some('t') => Ok('\t'),
             Some(character @ ('\\' | '"')) => Ok(character),
-            Some(other) => Err(LexerError {
-                message: format!("Invalid escape sequence \\{other}"),
-                span,
-            }),
-            None => Err(LexerError {
-                message: "Invalid escape sequence at end of file".into(),
-                span,
-            }),
+            other => Err(ParseErrorKind::InvalidEscapeSequence(other).at(span)),
         }
     }
 
     /// Reads a raw string from its opening quote on. `start` is the position for errors.
-    fn read_raw_string(&mut self, start: Span) -> Result<String, LexerError> {
+    fn read_raw_string(&mut self, start: Span) -> Result<String, ParseError> {
         self.cursor.advance();
         let text = self.cursor.take_while(|c| c != '"');
         match self.cursor.advance() {
             Some(_quote) => Ok(text),
-            None => Err(unterminated_string(start)),
+            None => Err(ParseErrorKind::UnterminatedString.at(start)),
         }
-    }
-}
-
-fn unterminated_string(start: Span) -> LexerError {
-    LexerError {
-        message: "The string has no closing quote".into(),
-        span: start,
     }
 }
 
