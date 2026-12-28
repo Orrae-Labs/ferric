@@ -58,6 +58,8 @@
 //! ```
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(any(feature = "h1", feature = "h2", feature = "h3"))]
+mod channel;
 mod early_hints;
 mod ext;
 #[cfg(feature = "h1")]

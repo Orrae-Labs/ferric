@@ -175,8 +175,7 @@ impl Body for H3Body {
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<BodyFrame<Self::Data>, Self::Error>>> {
-        // Safety: H3Body is Unpin (all fields are Unpin), so we can get &mut Self.
-        let this = unsafe { self.get_unchecked_mut() };
+        let this = self.get_mut();
 
         if !this.data_done {
             loop {

@@ -1,5 +1,4 @@
 use std::{
-    future::Future,
     mem::MaybeUninit,
     pin::Pin,
     str::FromStr,
@@ -13,10 +12,9 @@ use std::{
 use bytes::Buf;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri, Version};
 use http_body::Body;
-use kanal::AsyncReceiver;
 use memchr::memmem;
 
-use crate::{Incoming, h1::Http1};
+use crate::{Incoming, channel::PollReceiver, h1::Http1};
 
 /// Coordinates `100 Continue` between the request-body consumer and the
 /// socket reader.
@@ -387,8 +385,7 @@ where
             let send_continue_body = is_100_continue.then(|| Arc::new(ContinueSignal::default()));
 
             let request_body = Http1Body {
-                inner: body_rx,
-                inner_fut: None,
+                frames: PollReceiver::Idle(body_rx),
                 send_continue_body: send_continue_body.clone(),
             };
             let mut request = Request::new(Incoming::H1(request_body));
@@ -436,19 +433,8 @@ where
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(crate) struct Http1Body {
-    inner: AsyncReceiver<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>,
-    inner_fut: Option<
-        Pin<
-            Box<
-                kanal::ReceiveFuture<
-                    'static,
-                    Result<http_body::Frame<bytes::Bytes>, std::io::Error>,
-                >,
-            >,
-        >,
-    >,
+    frames: PollReceiver<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>,
     send_continue_body: Option<Arc<ContinueSignal>>,
 }
 
@@ -462,45 +448,12 @@ impl Body for Http1Body {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
-        loop {
-            if let Some(inner_fut) = &mut this.inner_fut {
-                match Pin::new(inner_fut).poll(cx) {
-                    Poll::Ready(Ok(Ok(frame))) => {
-                        this.inner_fut.take();
-                        return Poll::Ready(Some(Ok(frame)));
-                    }
-                    Poll::Ready(Ok(Err(e))) => {
-                        this.inner_fut.take();
-                        return Poll::Ready(Some(Err(e)));
-                    }
-                    Poll::Ready(Err(_)) => {
-                        this.inner_fut.take();
-                        return Poll::Ready(None);
-                    }
-                    Poll::Pending => {
-                        if let Some(signal) = this.send_continue_body.as_ref() {
-                            signal.request();
-                        }
-                        return Poll::Pending;
-                    }
-                }
-            }
-
-            let fut = this.inner.recv();
-            // SAFETY: inner_fut lives as long as inner after storing in struct
-            let fut = unsafe {
-                std::mem::transmute::<
-                    kanal::ReceiveFuture<
-                        '_,
-                        Result<http_body::Frame<bytes::Bytes>, std::io::Error>,
-                    >,
-                    kanal::ReceiveFuture<
-                        'static,
-                        Result<http_body::Frame<bytes::Bytes>, std::io::Error>,
-                    >,
-                >(fut)
-            };
-            this.inner_fut = Some(Box::pin(fut));
+        let frame = this.frames.poll_recv(cx);
+        if frame.is_pending()
+            && let Some(signal) = this.send_continue_body.as_ref()
+        {
+            signal.request();
         }
+        frame
     }
 }

@@ -39,6 +39,7 @@ use pin_project_lite::pin_project;
 
 use super::hpack::Header;
 use crate::Protocol;
+use crate::channel::{PollReceiver, SendSlot};
 use crate::early_hints::EarlyHintsReceiver;
 
 /// Messages the connection task sends to a stream task: request body
@@ -217,8 +218,7 @@ impl StreamEntry {
 /// the driver can emit `100 Continue` on first demand (RFC 9113
 /// Section 8.1.1).
 pub(crate) struct H2Body {
-    inner: kanal::AsyncReceiver<BodyMsg>,
-    inner_fut: Option<Pin<Box<kanal::ReceiveFuture<'static, BodyMsg>>>>,
+    messages: PollReceiver<BodyMsg>,
     send_continue_body: Option<Arc<AtomicBool>>,
     ended: bool,
 }
@@ -230,8 +230,7 @@ impl H2Body {
         send_continue_body: Option<Arc<AtomicBool>>,
     ) -> Self {
         H2Body {
-            inner: rx,
-            inner_fut: None,
+            messages: PollReceiver::Idle(rx),
             send_continue_body,
             ended: false,
         }
@@ -251,47 +250,23 @@ impl Body for H2Body {
         if this.ended {
             return Poll::Ready(None);
         }
-        loop {
-            if let Some(inner_fut) = &mut this.inner_fut {
-                match Pin::new(inner_fut).poll(cx) {
-                    Poll::Ready(Ok(BodyMsg::Data(data))) => {
-                        this.inner_fut.take();
-                        return Poll::Ready(Some(Ok(Frame::data(data))));
-                    }
-                    Poll::Ready(Ok(BodyMsg::Trailers(trailers))) => {
-                        this.inner_fut.take();
-                        return Poll::Ready(Some(Ok(Frame::trailers(trailers))));
-                    }
-                    Poll::Ready(Ok(BodyMsg::EndStream)) => {
-                        this.ended = true;
-                        this.inner_fut.take();
-                        return Poll::Ready(None);
-                    }
-                    Poll::Ready(Err(_)) => {
-                        // The connection dropped the stream (reset, closed,
-                        // connection gone).
-                        this.ended = true;
-                        this.inner_fut.take();
-                        return Poll::Ready(None);
-                    }
-                    Poll::Pending => {
-                        if let Some(scb) = this.send_continue_body.as_ref() {
-                            scb.store(true, Ordering::Relaxed);
-                        }
-                        return Poll::Pending;
-                    }
-                }
+        match this.messages.poll_recv(cx) {
+            Poll::Ready(Some(BodyMsg::Data(data))) => Poll::Ready(Some(Ok(Frame::data(data)))),
+            Poll::Ready(Some(BodyMsg::Trailers(trailers))) => {
+                Poll::Ready(Some(Ok(Frame::trailers(trailers))))
             }
-
-            let fut = this.inner.recv();
-            // SAFETY: inner_fut lives as long as inner after storing in struct
-            let fut = unsafe {
-                std::mem::transmute::<
-                    kanal::ReceiveFuture<'_, BodyMsg>,
-                    kanal::ReceiveFuture<'static, BodyMsg>,
-                >(fut)
-            };
-            this.inner_fut = Some(Box::pin(fut));
+            // Without `EndStream`, the connection dropped the stream (reset, closed,
+            // connection gone).
+            Poll::Ready(Some(BodyMsg::EndStream) | None) => {
+                this.ended = true;
+                Poll::Ready(None)
+            }
+            Poll::Pending => {
+                if let Some(scb) = this.send_continue_body.as_ref() {
+                    scb.store(true, Ordering::Relaxed);
+                }
+                Poll::Pending
+            }
         }
     }
 }

@@ -311,6 +311,7 @@
 - **Trailing slash redirects lead to the right URL**: the redirect for a directory lost the prefix of the matched `location`, so `/docs/sub` went to `/sub/`. It also decoded the path: a directory with a space in its name got no redirect, an encoded `?` or `#` cut the path off, and a path such as `/%2F%2Fname` could send the client to another host. The redirect now goes to the requested URL with a slash at the end.
 - **`rewrite` looks for files only below the root**: on Windows, a request path such as `/C:/Windows/win.ini` made the `file` and `directory` options look at that file instead of one in `root`, and with `url_sanitize false`, `..` did so on every system. A client could learn from the answer whether a file exists. Such a path now counts as not found.
 - **`block` and `allow` read IPv4-mapped ranges as IPv4**: a range such as `::ffff:192.0.2.0/120`, or an address such as `::ffff:192.0.2.1`, matched no client, because Ferron compares the IPv4 form of the address. A client in such a `block` got in, and one in such an `allow` did not. Both forms now mean the same.
+- **Request bodies no longer use freed memory**: under some conditions, Ferron could access memory of an HTTP/1.1 or HTTP/2 request body after it was freed. A body now owns everything that it waits on.
 
 #### HTTP basic authentication
 

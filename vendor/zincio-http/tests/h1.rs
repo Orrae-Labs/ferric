@@ -1322,3 +1322,74 @@ async fn test_upgrade_downcast_gives_back_the_stream_and_what_was_read() {
         })
         .await
 }
+
+/// A body future owns its channel: dropping the body while it waits for a chunk that the
+/// peer never finishes must not touch a channel that is gone.
+#[tokio::test]
+async fn test_body_dropped_while_waiting_for_an_unfinished_chunk() {
+    tokio::task::LocalSet::new()
+        .run_until(async move {
+            let (mut client_io, server_io) = tokio::io::duplex(4096);
+            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server_task = tokio::task::spawn_local(server.handle(|req| async {
+                req.into_body()
+                    .collect()
+                    .await
+                    .map_err(std::io::Error::other)?;
+                Ok::<_, std::io::Error>(http::Response::new(Empty::<Bytes>::new()))
+            }));
+
+            client_io
+                .write_all(
+                    b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab",
+                )
+                .await
+                .unwrap();
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            drop(client_io);
+
+            let error = server_task.await.unwrap().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        })
+        .await
+}
+
+/// `Incoming` is `Unpin`, so a handler may move a body between two polls.
+#[tokio::test]
+async fn test_body_moved_between_polls() {
+    tokio::task::LocalSet::new()
+        .run_until(async move {
+            let (mut client_io, server_io) = tokio::io::duplex(4096);
+            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let (waiting_tx, waiting_rx) = tokio::sync::oneshot::channel();
+            let waiting_tx = std::cell::RefCell::new(Some(waiting_tx));
+            let server_task = tokio::task::spawn_local(server.handle(move |req| {
+                let waiting_tx = waiting_tx.borrow_mut().take();
+                async move {
+                    let mut body = Box::new(req.into_body());
+                    assert!(futures_util::poll!(body.frame()).is_pending());
+                    let moved = *body;
+                    waiting_tx.unwrap().send(()).unwrap();
+                    let collected = Box::new(moved).collect().await?.to_bytes();
+                    Ok::<_, std::io::Error>(http::Response::new(Full::new(collected)))
+                }
+            }));
+
+            client_io
+                .write_all(
+                    b"POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 5\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            waiting_rx.await.unwrap();
+            client_io.write_all(b"moved").await.unwrap();
+
+            let mut response = Vec::new();
+            client_io.read_to_end(&mut response).await.unwrap();
+            assert!(response.ends_with(b"\r\n\r\nmoved"));
+            server_task.await.unwrap().unwrap();
+        })
+        .await
+}

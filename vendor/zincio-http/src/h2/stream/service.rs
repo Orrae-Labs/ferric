@@ -23,14 +23,13 @@ pin_project! {
     /// every exit path it first enqueues [`StreamMsg::Closed`], so the
     /// connection can drop its per-stream state.
     pub(crate) struct StreamDriver<Fut, ResB> {
-        msg_tx: kanal::AsyncSender<StreamMsg>,
+        #[pin]
+        outbound: SendSlot<StreamMsg>,
         reset_rx: kanal::AsyncReceiver<u32>,
         // Pokes the connection's drive loop when a message lands in
         // the channel, so responses are delivered even while the peer
         // idles.
         wake_tx: kanal::AsyncSender<()>,
-        #[pin]
-        msg_tx_fut: Option<kanal::SendFuture<'static, StreamMsg>>,
         queue: VecDeque<StreamMsg>,
         // Set once the terminal StreamMsg::Closed lands in the queue;
         // the task only drains from then on.
@@ -97,10 +96,9 @@ impl<Fut, ResB> StreamDriver<Fut, ResB> {
         )>,
     ) -> Self {
         Self {
-            msg_tx,
+            outbound: SendSlot::new(msg_tx),
             reset_rx,
             wake_tx,
-            msg_tx_fut: None,
             // Grows on demand; steady state holds only a few messages.
             queue: VecDeque::new(),
             done: false,
@@ -135,38 +133,19 @@ where
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
         loop {
-            if let Some(msg_tx_fut) = this.msg_tx_fut.as_mut().as_pin_mut() {
-                match msg_tx_fut.poll(cx) {
-                    Poll::Ready(Ok(_)) => {
-                        // SAFETY: Pin is re-borrowed here
-                        let uckm = unsafe { this.msg_tx_fut.as_mut().get_unchecked_mut() };
-                        uckm.take();
-                        let _ = this.wake_tx.try_send(());
-                    }
-                    Poll::Ready(Err(_)) => {
-                        // SAFETY: Pin is re-borrowed here
-                        let uckm = unsafe { this.msg_tx_fut.as_mut().get_unchecked_mut() };
-                        uckm.take();
-                        return Poll::Ready(());
-                    }
-                    Poll::Pending => return Poll::Pending,
+            match this.outbound.as_mut().poll_sent(cx) {
+                Poll::Ready(Some(Ok(()))) => {
+                    let _ = this.wake_tx.try_send(());
                 }
+                Poll::Ready(Some(Err(_))) => return Poll::Ready(()),
+                Poll::Ready(None) => {}
+                Poll::Pending => return Poll::Pending,
             }
             // Drain the outbound queue first: the states are only
             // driven again once the queue is empty, so a completed
             // response or body frame is never re-read.
             if let Some(msg) = this.queue.pop_front() {
-                let msg_tx_fut = this.msg_tx.send(msg);
-                // SAFETY: msg_tx_fut lives as long as msg_tx after storing in struct
-                let msg_tx_fut = unsafe {
-                    std::mem::transmute::<
-                        kanal::SendFuture<'_, StreamMsg>,
-                        kanal::SendFuture<'static, StreamMsg>,
-                    >(msg_tx_fut)
-                };
-                // SAFETY: Pin is re-borrowed here
-                let uckm = unsafe { this.msg_tx_fut.as_mut().get_unchecked_mut() };
-                *uckm = Some(msg_tx_fut);
+                this.outbound.as_mut().start_send(msg);
                 continue;
             }
             if *this.done {
@@ -188,9 +167,8 @@ where
                     upgrade,
                 } => {
                     match Self::poll_service(
-                        this.msg_tx,
+                        this.outbound.as_mut(),
                         this.wake_tx,
-                        this.msg_tx_fut.as_mut(),
                         this.reset_rx,
                         response_fut,
                         early_hints_rx,
@@ -236,8 +214,7 @@ where
                     first_frame,
                 } => {
                     match Self::poll_body(
-                        this.msg_tx,
-                        this.msg_tx_fut.as_mut(),
+                        this.outbound.as_mut(),
                         this.reset_rx,
                         this.wake_tx,
                         headers,
@@ -277,9 +254,8 @@ where
     #[allow(clippy::too_many_arguments)]
     #[inline]
     fn poll_service(
-        msg_tx: &mut kanal::AsyncSender<StreamMsg>,
+        mut outbound: Pin<&mut SendSlot<StreamMsg>>,
         wake_tx: &kanal::AsyncSender<()>,
-        mut msg_tx_fut: Pin<&mut Option<kanal::SendFuture<'static, StreamMsg>>>,
         reset_rx: &mut kanal::AsyncReceiver<u32>,
         mut response_fut: Pin<&mut Fut>,
         mut early_hints_rx: Pin<&mut EarlyHintsReceiver>,
@@ -305,7 +281,7 @@ where
                     if upgraded.load(Ordering::Relaxed) {
                         let (upgraded, task) = super::super::upgrade::pair(
                             recv_stream,
-                            msg_tx.clone(),
+                            outbound.sender().clone(),
                             reset_rx.clone(),
                             wake_tx.clone(),
                         );
@@ -335,8 +311,7 @@ where
                         let (parts, _) = interim.into_parts();
 
                         match Self::send(
-                            msg_tx,
-                            msg_tx_fut.as_mut(),
+                            outbound.as_mut(),
                             wake_tx,
                             StreamMsg::Informational { parts },
                             cx,
@@ -363,8 +338,7 @@ where
                 }
                 if response_is_end_stream || extended_connect {
                     match Self::send(
-                        msg_tx,
-                        msg_tx_fut.as_mut(),
+                        outbound.as_mut(),
                         wake_tx,
                         StreamMsg::Headers {
                             parts,
@@ -396,8 +370,7 @@ where
                 *interim.status_mut() = StatusCode::CONTINUE;
                 let (parts, _) = interim.into_parts();
                 match Self::send(
-                    msg_tx,
-                    msg_tx_fut.as_mut(),
+                    outbound.as_mut(),
                     wake_tx,
                     StreamMsg::Informational { parts },
                     cx,
@@ -416,8 +389,7 @@ where
                         *interim.headers_mut() = headers;
                         let (parts, _) = interim.into_parts();
                         match Self::send(
-                            msg_tx,
-                            msg_tx_fut.as_mut(),
+                            outbound.as_mut(),
                             wake_tx,
                             StreamMsg::Informational { parts },
                             cx,
@@ -448,59 +420,29 @@ where
     /// means the message was delivered or the connection is gone.
     #[inline]
     fn send(
-        msg_tx: &mut kanal::AsyncSender<StreamMsg>,
-        mut msg_tx_fut: Pin<&mut Option<kanal::SendFuture<'static, StreamMsg>>>,
+        mut outbound: Pin<&mut SendSlot<StreamMsg>>,
         wake_tx: &kanal::AsyncSender<()>,
         msg: StreamMsg,
         cx: &mut Context<'_>,
     ) -> Poll<()> {
-        if let Some(msg_tx_fut2) = msg_tx_fut.as_mut().as_pin_mut() {
-            match msg_tx_fut2.poll(cx) {
-                Poll::Ready(Ok(_)) => {
-                    // SAFETY: Pin is re-borrowed here
-                    let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                    uckm.take();
-                    let _ = wake_tx.try_send(());
-                }
-                Poll::Ready(Err(_)) => {
-                    return Poll::Ready(());
-                }
-                Poll::Pending => return Poll::Pending,
+        match outbound.as_mut().poll_sent(cx) {
+            Poll::Ready(Some(Ok(()))) => {
+                let _ = wake_tx.try_send(());
             }
+            Poll::Ready(Some(Err(_))) => return Poll::Ready(()),
+            Poll::Ready(None) => {}
+            Poll::Pending => return Poll::Pending,
         }
 
-        let msg_tx_fut2 = msg_tx.send(msg);
-        // SAFETY: msg_tx_fut lives as long as msg_tx after storing in struct
-        let msg_tx_fut2 = unsafe {
-            std::mem::transmute::<
-                kanal::SendFuture<'_, StreamMsg>,
-                kanal::SendFuture<'static, StreamMsg>,
-            >(msg_tx_fut2)
-        };
-        // SAFETY: Pin is re-borrowed here
-        let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-        *uckm = Some(msg_tx_fut2);
-
-        if let Some(msg_tx_fut2) = msg_tx_fut.as_mut().as_pin_mut() {
-            match msg_tx_fut2.poll(cx) {
-                Poll::Ready(Ok(_)) => {
-                    // SAFETY: Pin is re-borrowed here
-                    let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                    uckm.take();
-                    let _ = wake_tx.try_send(());
-                    return Poll::Ready(());
-                }
-                Poll::Ready(Err(_)) => {
-                    // SAFETY: Pin is re-borrowed here
-                    let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                    uckm.take();
-                    return Poll::Ready(());
-                }
-                Poll::Pending => return Poll::Pending,
+        outbound.as_mut().start_send(msg);
+        match outbound.poll_sent(cx) {
+            Poll::Ready(Some(Ok(()))) => {
+                let _ = wake_tx.try_send(());
+                Poll::Ready(())
             }
+            Poll::Ready(Some(Err(_)) | None) => Poll::Ready(()),
+            Poll::Pending => Poll::Pending,
         }
-
-        Poll::Pending
     }
 
     /// Pipes the response body to the connection: DATA frames, then an
@@ -509,8 +451,7 @@ where
     #[allow(clippy::too_many_arguments)]
     #[inline]
     fn poll_body(
-        msg_tx: &mut kanal::AsyncSender<StreamMsg>,
-        mut msg_tx_fut: Pin<&mut Option<kanal::SendFuture<'static, StreamMsg>>>,
+        mut outbound: Pin<&mut SendSlot<StreamMsg>>,
         reset_rx: &mut kanal::AsyncReceiver<u32>,
         wake_tx: &kanal::AsyncSender<()>,
         headers: &mut Option<http::response::Parts>,
@@ -521,28 +462,19 @@ where
     ) -> Poll<()> {
         let mut flush = false;
         loop {
-            if let Some(msg_tx_fut2) = msg_tx_fut.as_mut().as_pin_mut() {
-                match msg_tx_fut2.poll(cx) {
-                    Poll::Ready(Ok(_)) => {
-                        // SAFETY: Pin is re-borrowed here
-                        let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                        uckm.take();
-                        if !*end {
-                            flush = true;
-                        }
+            match outbound.as_mut().poll_sent(cx) {
+                Poll::Ready(Some(Ok(()))) => {
+                    if !*end {
+                        flush = true;
                     }
-                    Poll::Ready(Err(_)) => {
-                        // SAFETY: Pin is re-borrowed here
-                        let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                        uckm.take();
-                        return Poll::Ready(());
+                }
+                Poll::Ready(Some(Err(_))) => return Poll::Ready(()),
+                Poll::Ready(None) => {}
+                Poll::Pending => {
+                    if flush {
+                        let _ = wake_tx.try_send(());
                     }
-                    Poll::Pending => {
-                        if flush {
-                            let _ = wake_tx.try_send(());
-                        }
-                        return Poll::Pending;
-                    }
+                    return Poll::Pending;
                 }
             }
 
@@ -568,17 +500,7 @@ where
                             end_stream: false,
                         };
 
-                        let msg_tx_fut2 = msg_tx.send(msg);
-                        // SAFETY: msg_tx_fut lives as long as msg_tx after storing in struct
-                        let msg_tx_fut2 = unsafe {
-                            std::mem::transmute::<
-                                kanal::SendFuture<'_, StreamMsg>,
-                                kanal::SendFuture<'static, StreamMsg>,
-                            >(msg_tx_fut2)
-                        };
-                        // SAFETY: Pin is re-borrowed here
-                        let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                        *uckm = Some(msg_tx_fut2);
+                        outbound.as_mut().start_send(msg);
 
                         continue;
                     }
@@ -594,31 +516,13 @@ where
 
                             let msg = StreamMsg::Data { data, end_stream };
 
-                            let msg_tx_fut2 = msg_tx.send(msg);
-                            // SAFETY: msg_tx_fut lives as long as msg_tx after storing in struct
-                            let msg_tx_fut2 = unsafe {
-                                std::mem::transmute::<
-                                    kanal::SendFuture<'_, StreamMsg>,
-                                    kanal::SendFuture<'static, StreamMsg>,
-                                >(msg_tx_fut2)
-                            };
-                            // SAFETY: Pin is re-borrowed here
-                            let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                            *uckm = Some(msg_tx_fut2);
+                            outbound.as_mut().start_send(msg);
                         }
                         Err(frame) => match frame.into_trailers() {
                             Ok(trailers) => {
-                                let msg_tx_fut2 = msg_tx.send(StreamMsg::Trailers { trailers });
-                                // SAFETY: msg_tx_fut lives as long as msg_tx after storing in struct
-                                let msg_tx_fut2 = unsafe {
-                                    std::mem::transmute::<
-                                        kanal::SendFuture<'_, StreamMsg>,
-                                        kanal::SendFuture<'static, StreamMsg>,
-                                    >(msg_tx_fut2)
-                                };
-                                // SAFETY: Pin is re-borrowed here
-                                let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                                *uckm = Some(msg_tx_fut2);
+                                outbound
+                                    .as_mut()
+                                    .start_send(StreamMsg::Trailers { trailers });
                                 *end = true;
                             }
                             Err(_) => return Poll::Ready(()),
@@ -629,17 +533,7 @@ where
                     let msg = StreamMsg::Reset {
                         error_code: crate::h2::error::Reason::InternalError.code(),
                     };
-                    let msg_tx_fut2 = msg_tx.send(msg);
-                    // SAFETY: msg_tx_fut lives as long as msg_tx after storing in struct
-                    let msg_tx_fut2 = unsafe {
-                        std::mem::transmute::<
-                            kanal::SendFuture<'_, StreamMsg>,
-                            kanal::SendFuture<'static, StreamMsg>,
-                        >(msg_tx_fut2)
-                    };
-                    // SAFETY: Pin is re-borrowed here
-                    let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                    *uckm = Some(msg_tx_fut2);
+                    outbound.as_mut().start_send(msg);
                     *end = true;
                 }
                 Poll::Ready(None) => {
@@ -649,17 +543,7 @@ where
                             end_stream: true,
                         };
 
-                        let msg_tx_fut2 = msg_tx.send(msg);
-                        // SAFETY: msg_tx_fut lives as long as msg_tx after storing in struct
-                        let msg_tx_fut2 = unsafe {
-                            std::mem::transmute::<
-                                kanal::SendFuture<'_, StreamMsg>,
-                                kanal::SendFuture<'static, StreamMsg>,
-                            >(msg_tx_fut2)
-                        };
-                        // SAFETY: Pin is re-borrowed here
-                        let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                        *uckm = Some(msg_tx_fut2);
+                        outbound.as_mut().start_send(msg);
                         *end = true;
 
                         continue;
@@ -671,17 +555,7 @@ where
                         data: Bytes::new(),
                         end_stream: true,
                     };
-                    let msg_tx_fut2 = msg_tx.send(msg);
-                    // SAFETY: msg_tx_fut lives as long as msg_tx after storing in struct
-                    let msg_tx_fut2 = unsafe {
-                        std::mem::transmute::<
-                            kanal::SendFuture<'_, StreamMsg>,
-                            kanal::SendFuture<'static, StreamMsg>,
-                        >(msg_tx_fut2)
-                    };
-                    // SAFETY: Pin is re-borrowed here
-                    let uckm = unsafe { msg_tx_fut.as_mut().get_unchecked_mut() };
-                    *uckm = Some(msg_tx_fut2);
+                    outbound.as_mut().start_send(msg);
                     *end = true;
                 }
                 Poll::Pending => {

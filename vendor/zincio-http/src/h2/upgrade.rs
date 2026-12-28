@@ -5,8 +5,9 @@ use std::{
 };
 
 use bytes::{Buf, Bytes};
-use futures_util::StreamExt;
 use tokio::io::{AsyncWrite, ReadBuf};
+
+use crate::channel::{PollReceiver, SendSlot};
 
 /// Wraps request stream in read and write halves for an
 /// upgraded connection.
@@ -28,15 +29,12 @@ pub(super) fn pair(
     (
         H2Upgraded {
             send_stream: UpgradedSendStreamBridge { tx, error_rx },
-            inner: inner_rx,
-            inner_fut: None,
+            messages: PollReceiver::Idle(inner_rx),
             buf: Bytes::new(),
         },
         UpgradedSendStreamTask {
-            inner: inner_tx,
-            inner_fut: None,
-            rx,
-            rx_fut: None,
+            outbound: Box::pin(SendSlot::new(inner_tx)),
+            writes: PollReceiver::Idle(rx),
             error_tx: Some(error_tx),
             reset_rx,
             wake_tx,
@@ -48,8 +46,7 @@ pub(super) fn pair(
 /// The read half of an upgraded stream.
 pub(super) struct H2Upgraded {
     send_stream: UpgradedSendStreamBridge,
-    inner_fut: Option<kanal::ReceiveStream<'static, super::stream::BodyMsg>>,
-    inner: kanal::AsyncReceiver<super::stream::BodyMsg>,
+    messages: PollReceiver<super::stream::BodyMsg>,
     buf: Bytes,
 }
 
@@ -64,45 +61,19 @@ impl tokio::io::AsyncRead for H2Upgraded {
         // drain whatever the stream still holds as raw bytes.
         if self.buf.is_empty() {
             self.buf = loop {
-                let fut = if let Some(fut) = &mut self.inner_fut {
-                    fut
-                } else {
-                    let stream = self.inner.stream();
-                    // SAFETY: inner_fut lives as long as inner, which is owned by self.
-                    // The stream is not moved out of inner, so it is safe to extend its
-                    // lifetime to 'static.
-                    let stream = unsafe {
-                        std::mem::transmute::<
-                            kanal::ReceiveStream<'_, super::stream::BodyMsg>,
-                            kanal::ReceiveStream<'static, super::stream::BodyMsg>,
-                        >(stream)
-                    };
-                    self.inner_fut = Some(stream);
-                    self.inner_fut.as_mut().expect("inner_fut is Some")
-                };
-                match fut.poll_next_unpin(cx) {
-                    Poll::Ready(None) | Poll::Ready(Some(super::stream::BodyMsg::EndStream)) => {
-                        self.inner_fut = None;
+                match self.messages.poll_recv(cx) {
+                    Poll::Ready(None | Some(super::stream::BodyMsg::EndStream)) => {
                         return Poll::Ready(Ok(()));
                     }
                     Poll::Ready(Some(super::stream::BodyMsg::Data(buf)))
-                        if !buf.has_remaining() =>
-                    {
-                        self.inner_fut = None;
-                        continue;
-                    }
-                    Poll::Ready(Some(super::stream::BodyMsg::Data(mut buf))) => {
-                        self.inner_fut = None;
-                        break buf.copy_to_bytes(buf.remaining());
-                    }
+                        if !buf.has_remaining() => {}
+                    Poll::Ready(Some(super::stream::BodyMsg::Data(buf))) => break buf,
                     Poll::Ready(Some(super::stream::BodyMsg::Trailers(_))) => {
-                        self.inner_fut = None;
                         return Poll::Ready(Err(std::io::Error::new(
                             std::io::ErrorKind::BrokenPipe,
                             "client sent unexpected trailers",
                         )));
                     }
-
                     Poll::Pending => return Poll::Pending,
                 }
             };
@@ -171,11 +142,8 @@ impl AsyncWrite for H2Upgraded {
 /// writes from the kanal bridge onto the request stream and finishes it
 /// when the consumer closes, propagating any stream error back.
 pub(super) struct UpgradedSendStreamTask {
-    inner_fut: Option<Pin<Box<kanal::SendFuture<'static, super::stream::StreamMsg>>>>,
-    inner: kanal::AsyncSender<super::stream::StreamMsg>,
-    #[allow(clippy::type_complexity)]
-    rx_fut: Option<Pin<Box<kanal::ReceiveFuture<'static, Box<[u8]>>>>>,
-    rx: kanal::AsyncReceiver<Box<[u8]>>,
+    outbound: Pin<Box<SendSlot<super::stream::StreamMsg>>>,
+    writes: PollReceiver<Box<[u8]>>,
     error_tx: Option<oneshot::Sender<std::io::Error>>,
     reset_rx: kanal::AsyncReceiver<u32>,
     wake_tx: kanal::AsyncSender<()>,
@@ -191,26 +159,24 @@ impl UpgradedSendStreamTask {
         // Manual `select()` over the in-flight send future and the consumer's
         // write channel, so the task lives no longer than necessary.
         loop {
-            if let Some(mut fut) = this.inner_fut.take() {
-                match fut.as_mut().poll(cx) {
-                    Poll::Ready(Ok(())) => {
-                        if !this.end {
-                            flush = true;
-                        }
+            match this.outbound.as_mut().poll_sent(cx) {
+                Poll::Ready(Some(Ok(()))) => {
+                    if !this.end {
+                        flush = true;
                     }
-                    Poll::Ready(Err(_)) => {
-                        return Poll::Ready(Err(std::io::Error::new(
-                            std::io::ErrorKind::BrokenPipe,
-                            "request stream closed",
-                        )));
+                }
+                Poll::Ready(Some(Err(_))) => {
+                    return Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "request stream closed",
+                    )));
+                }
+                Poll::Ready(None) => {}
+                Poll::Pending => {
+                    if flush {
+                        let _ = this.wake_tx.try_send(());
                     }
-                    Poll::Pending => {
-                        this.inner_fut = Some(fut);
-                        if flush {
-                            let _ = this.wake_tx.try_send(());
-                        }
-                        return Poll::Pending;
-                    }
+                    return Poll::Pending;
                 }
             }
 
@@ -228,55 +194,22 @@ impl UpgradedSendStreamTask {
                 Poll::Pending => {}
             }
 
-            let rx_fut = if let Some(fut) = &mut this.rx_fut {
-                fut
-            } else {
-                let fut = this.rx.recv();
-                // SAFETY: rx_fut lives as long as rx, which is owned by self.
-                // The stream is not moved out of rx, so it is safe to extend its
-                // lifetime to 'static.
-                let fut = unsafe {
-                    std::mem::transmute::<
-                        kanal::ReceiveFuture<'_, Box<[u8]>>,
-                        kanal::ReceiveFuture<'static, Box<[u8]>>,
-                    >(fut)
-                };
-                this.rx_fut = Some(Box::pin(fut));
-                this.rx_fut.as_mut().expect("rx_fut is Some")
-            };
-
-            match std::pin::pin!(rx_fut).poll(cx) {
-                Poll::Ready(Ok(cursor)) => {
-                    this.rx_fut = None;
-                    let msg = super::stream::StreamMsg::Data {
-                        data: Bytes::from_owner(cursor),
-                        end_stream: false,
-                    };
-                    let inner_fut = this.inner.send(msg);
-                    // SAFETY: inner_fut lives as long as inner after storing in struct
-                    let inner_fut = unsafe {
-                        std::mem::transmute::<
-                            kanal::SendFuture<'_, super::stream::StreamMsg>,
-                            kanal::SendFuture<'static, super::stream::StreamMsg>,
-                        >(inner_fut)
-                    };
-                    this.inner_fut = Some(Box::pin(inner_fut));
+            match this.writes.poll_recv(cx) {
+                Poll::Ready(Some(data)) => {
+                    this.outbound
+                        .as_mut()
+                        .start_send(super::stream::StreamMsg::Data {
+                            data: Bytes::from_owner(data),
+                            end_stream: false,
+                        });
                 }
-                Poll::Ready(Err(_)) => {
-                    this.rx_fut = None;
-                    let msg = super::stream::StreamMsg::Data {
-                        data: Bytes::new(),
-                        end_stream: true,
-                    };
-                    let inner_fut = this.inner.send(msg);
-                    // SAFETY: inner_fut lives as long as inner after storing in struct
-                    let inner_fut = unsafe {
-                        std::mem::transmute::<
-                            kanal::SendFuture<'_, super::stream::StreamMsg>,
-                            kanal::SendFuture<'static, super::stream::StreamMsg>,
-                        >(inner_fut)
-                    };
-                    this.inner_fut = Some(Box::pin(inner_fut));
+                Poll::Ready(None) => {
+                    this.outbound
+                        .as_mut()
+                        .start_send(super::stream::StreamMsg::Data {
+                            data: Bytes::new(),
+                            end_stream: true,
+                        });
                     this.end = true;
                 }
                 Poll::Pending => {
