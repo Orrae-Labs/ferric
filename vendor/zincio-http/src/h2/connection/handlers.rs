@@ -358,6 +358,21 @@ where
         self.mark_closed(stream_id, closed);
     }
 
+    /// Forgets a stream whose response is complete. If the request is not, the
+    /// peer is told to stop sending it (RFC 9113 Section 8.1).
+    #[inline]
+    fn retire_stream(&mut self, stream_id: u32) {
+        if self
+            .streams
+            .get(&stream_id)
+            .is_some_and(|entry| !entry.remote_ended)
+        {
+            self.writer
+                .write_reset(&mut self.out, stream_id, Reason::NoError.code());
+        }
+        self.close_stream(stream_id);
+    }
+
     /// Whether the peer never opened this stream (RFC 9113 Section 5.1.1).
     #[inline]
     const fn is_idle(&self, stream_id: u32) -> bool {
@@ -751,7 +766,7 @@ where
                             }
                         };
                         if retire {
-                            self.close_stream(stream_id);
+                            self.retire_stream(stream_id);
                             return;
                         }
                         continue;
@@ -799,7 +814,7 @@ where
                     }
                 };
                 if retire {
-                    self.close_stream(stream_id);
+                    self.retire_stream(stream_id);
                     return;
                 }
             } else if !limited {
@@ -899,7 +914,7 @@ where
                             }
                         };
                         if retire {
-                            self.close_stream(stream_id);
+                            self.retire_stream(stream_id);
                             return;
                         }
                         continue;
@@ -957,7 +972,7 @@ where
                     }
                 };
                 if retire {
-                    self.close_stream(stream_id);
+                    self.retire_stream(stream_id);
                     return;
                 }
             } else if !limited {
@@ -1138,7 +1153,7 @@ where
                 };
                 entry.task_done = true;
                 if entry.local_ended {
-                    self.close_stream(stream_id);
+                    self.retire_stream(stream_id);
                 }
             }
         }

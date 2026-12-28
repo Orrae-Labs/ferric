@@ -242,3 +242,42 @@ fn a_body_that_the_client_cuts_off_is_an_error() {
         );
     });
 }
+
+/// Sends `data` until the server asks to stop, and returns its reason.
+async fn send_until_reset(stream: &mut h2::SendStream<Bytes>, data: Bytes) -> Option<h2::Reason> {
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(reason) = stream.poll_reset(cx) {
+            return std::task::Poll::Ready(reason.ok());
+        }
+        stream.reserve_capacity(data.len());
+        if let std::task::Poll::Ready(Some(Ok(capacity))) = stream.poll_capacity(cx) {
+            let chunk = data.slice(..capacity.min(data.len()));
+            if stream.send_data(chunk, false).is_ok() {
+                cx.waker().wake_by_ref();
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+#[test]
+fn an_early_response_arrives_and_ends_the_upload() {
+    // RFC 9113 Section 8.1: a server that responds before the request is
+    // complete may ask the client to stop with NO_ERROR.
+    run(async {
+        let (mut client, _release) = connect(Http2Options::default()).await;
+        for round in 0..20 {
+            let (response, mut body) = post(&mut client, "/early");
+            let reason = within("the reset", send_until_reset(&mut body, pattern(50_000))).await;
+            assert_eq!(reason, Some(h2::Reason::NO_ERROR), "{round}");
+            assert_eq!(within("the response", body_of(response)).await, b"early");
+        }
+        // The connection still has all of its window.
+        let upload = pattern(2 * CONNECTION_WINDOW);
+        let (response, mut body) = post(&mut client, "/");
+        let sent = within("an upload", send_what_fits(&mut body, upload.clone())).await;
+        assert_eq!(sent, upload.len());
+        assert!(within("its response", body_of(response)).await == upload);
+    });
+}
