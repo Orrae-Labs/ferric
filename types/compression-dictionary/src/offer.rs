@@ -358,7 +358,7 @@ mod tests {
         for (request, reason) in cases {
             assert_eq!(offer(request, true), Some(Err(reason)), "{request:?}");
         }
-        assert!(matches!(offer(&valid, true), Some(Ok(_))));
+        std::assert_matches!(offer(&valid, true), Some(Ok(_)));
     }
 
     #[test]
