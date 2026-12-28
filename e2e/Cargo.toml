@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 build = "build.rs"
 
+# FIXME: this package is outside the root workspace and has no `[lints]` table, so clippy checks it
+# with the default lints only. With the table of the root `Cargo.toml` it reports several hundred
+# findings.
+
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.32.0", features = ["fs"] }
 
