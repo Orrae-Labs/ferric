@@ -202,12 +202,12 @@ async fn test_trailing_slash_redirect_index() {
 // `location`, and keeps its escapes.
 #[tokio::test]
 async fn test_trailing_slash_redirect_in_location() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    e2e::common::ensure_crypto_provider();
 
-    let webroot_dir = crate::common::create_temp_dir();
-    let mut config_file = crate::common::create_temp_file();
+    let webroot_dir = e2e::common::create_temp_dir();
+    let mut config_file = e2e::common::create_temp_file();
     for name in ["sub", "my dir"] {
-        crate::common::create_dir(webroot_dir.path().join(name)).unwrap();
+        e2e::common::create_dir(webroot_dir.path().join(name)).unwrap();
     }
     config_file
         .as_file_mut()
@@ -223,7 +223,7 @@ async fn test_trailing_slash_redirect_in_location() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container.get_host_port_ipv4(80).await.unwrap();
