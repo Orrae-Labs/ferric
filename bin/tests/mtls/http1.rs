@@ -184,3 +184,31 @@ fn a_tls_connection_ends_with_a_closure_alert_only_after_a_complete_response() {
         );
     }
 }
+
+// Requirement: RFC 9110 section 9.3.2. A response to HEAD has no body, also if it is an error page
+// from a file, so the next response on the connection stays in its place.
+#[test]
+fn a_response_to_head_has_no_body() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("page.html"), "the error page").unwrap();
+    std::fs::write(dir.path().join("file.txt"), "the file").unwrap();
+    let port = free_port();
+    let root = dir.path().display();
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\nroot \"{root}\"\nerror_page 404 \"{root}/page.html\"\n}}\n"
+    );
+    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    for path in ["/missing", "/file.txt"] {
+        let mut stream = connect(port).unwrap();
+        let request = format!(
+            "HEAD {path} HTTP/1.1\r\nHost: a\r\n\r\n\
+             GET /file.txt HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        let (_, rest) = text.split_once("\r\n\r\n").unwrap();
+        assert!(rest.starts_with("HTTP/1.1 200 "), "{path}: {text}");
+        assert!(rest.ends_with("\r\n\r\nthe file"), "{path}: {text}");
+    }
+}

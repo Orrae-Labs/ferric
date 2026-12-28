@@ -341,6 +341,7 @@
 - **HTTP/1 responses don't wait for a request body that nobody reads**: if a request is answered without its body, the response goes out at once with `Connection: close`, unless the rest of the body has already arrived. This also covers clients that wait for `100 Continue`.
 - **Time limits for HTTP/1 bodies**: Ferron answers `408` or closes the connection if a client stops in the middle of a request body for 60 seconds, and closes the connection if a client takes nothing of a response for 5 minutes. Slow transfers that keep moving are not affected.
 - **HTTP/1 connections end in order**: over TLS, Ferron now sends the closure alert after the last response, so that clients can tell a complete response from one that broke off. If the client is still sending when Ferron ends the connection, Ferron reads and drops up to 1 MiB for at most 2 seconds, so that the client gets the response (RFC 9112 section 9.6).
+- **Responses to `HEAD` never carry a file**: over plain HTTP/1, a response that is sent from a file, such as an error page, now ends with its header section if the request method is `HEAD` (RFC 9110 section 9.3.2).
 
 #### HTTP basic authentication
 

@@ -111,6 +111,7 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
         });
 
         if self.has_zerocopy
+            && body.is_some()
             && !chunked
             && let Some(content_length) = parts
                 .headers

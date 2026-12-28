@@ -1185,6 +1185,50 @@ mod zerocopy {
             .await
     }
 
+    // Requirement: RFC 9110 section 9.3.2. A response to HEAD has no body, also if it would come
+    // from a file.
+    #[tokio::test]
+    async fn a_response_to_head_does_not_send_the_file() {
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                let (mut client, server) = tokio::io::duplex(1 << 16);
+                let sent = Rc::new(Cell::new(0));
+                let io = SelfSending {
+                    io: server,
+                    sent: Rc::clone(&sent),
+                };
+                let options = Http1Options::new()
+                    .without_timeouts()
+                    .send_date_header(false);
+                let server = Http1::new(io, options).zerocopy_by_io();
+                let served = tokio::task::spawn_local(server.handle(|_request| async {
+                    let mut response = http::Response::builder()
+                        .header(http::header::CONTENT_LENGTH, "11")
+                        .body(Full::new(bytes::Bytes::new()))?;
+                    install_zerocopy_fd(&mut response, file_with(b"from a file"));
+                    Ok::<_, http::Error>(response)
+                }));
+                client
+                    .write_all(
+                        b"HEAD / HTTP/1.1\r\nHost: a\r\n\r\n\
+                          GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                let mut text = String::new();
+                client.read_to_string(&mut text).await.unwrap();
+                assert_eq!(
+                    text,
+                    "HTTP/1.1 200 OK\r\ncontent-length: 11\r\n\r\n\
+                     HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\n\
+                     from a file"
+                );
+                assert_eq!(sent.get(), 11);
+                served.await.unwrap().unwrap();
+            })
+            .await
+    }
+
     /// zincio's emulated sendfile, on a real socket: the file's bytes after the head.
     #[test]
     fn sendfile_sends_an_owned_descriptor_on_a_socket() {
