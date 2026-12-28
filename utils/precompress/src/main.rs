@@ -534,11 +534,17 @@ fn run_check(paths: &[(PathBuf, std::sync::Arc<DictionarySources>)]) -> Result<u
 
 struct Options {
     assets: Vec<PathBuf>,
-    num_threads: usize,
     previous: Option<PathBuf>,
-    build_dictionaries: bool,
-    check: bool,
     max_dictionaries: usize,
+    mode: Mode,
+}
+
+enum Mode {
+    Check,
+    Compress {
+        num_threads: usize,
+        build_dictionaries: bool,
+    },
 }
 
 /// An argument that clap requires or gives a default, but did not return.
@@ -574,13 +580,19 @@ fn read_options(args: &ArgMatches) -> Result<Options, MissingArgument> {
     let max_dictionaries = *args
         .get_one::<usize>("max_dictionaries")
         .ok_or(MissingArgument::MaxDictionaries)?;
+    let mode = if args.get_flag("check") {
+        Mode::Check
+    } else {
+        Mode::Compress {
+            num_threads,
+            build_dictionaries: args.get_flag("dictionaries") || previous.is_some(),
+        }
+    };
     Ok(Options {
         assets,
-        num_threads,
-        build_dictionaries: args.get_flag("dictionaries") || previous.is_some(),
         previous,
-        check: args.get_flag("check"),
         max_dictionaries,
+        mode,
     })
 }
 
@@ -682,24 +694,23 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let Options {
-        num_threads,
-        build_dictionaries,
-        check,
-        ..
-    } = options;
-
-    if check {
-        match run_check(&paths) {
-            Ok(0) => return ExitCode::SUCCESS,
-            Ok(problem_count) => {
-                eprintln!("{problem_count} dictionary delta problem(s) found");
+    let (num_threads, build_dictionaries) = match options.mode {
+        Mode::Check => {
+            match run_check(&paths) {
+                Ok(0) => return ExitCode::SUCCESS,
+                Ok(problem_count) => {
+                    eprintln!("{problem_count} dictionary delta problem(s) found");
+                }
+                Err(CheckError::Delta(err)) => eprintln!("Error checking deltas: {err}"),
+                Err(CheckError::Report(err)) => eprintln!("Error writing the check report: {err}"),
             }
-            Err(CheckError::Delta(err)) => eprintln!("Error checking deltas: {err}"),
-            Err(CheckError::Report(err)) => eprintln!("Error writing the check report: {err}"),
+            return ExitCode::FAILURE;
         }
-        return ExitCode::FAILURE;
-    }
+        Mode::Compress {
+            num_threads,
+            build_dictionaries,
+        } => (num_threads, build_dictionaries),
+    };
 
     let thread_pool = match rayon::ThreadPoolBuilder::new()
         .num_threads(num_threads)
@@ -875,11 +886,9 @@ mod tests {
         let missing = directory.path().join("missing");
         let list = collect_paths(&Options {
             assets: vec![missing.clone()],
-            num_threads: 1,
             previous: None,
-            build_dictionaries: false,
-            check: false,
             max_dictionaries: 3,
+            mode: Mode::Check,
         })
         .expect_err("refused");
         assert_eq!(
