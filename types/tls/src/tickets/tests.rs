@@ -764,6 +764,37 @@ fn a_rotation_is_put_off_while_the_key_file_is_locked() {
     assert_eq!(load_ticket_keys(path).unwrap().len(), 2);
 }
 
+// Requirement: the operator learns once that a lock which nobody releases keeps
+// the keys from being rotated. Ferron does not rotate them without the lock.
+#[test]
+fn a_rotation_that_is_put_off_for_long_is_reported_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stale.keys");
+    let path = path.to_str().unwrap();
+    let keys = [create_test_ticket_key()];
+    persist_ticket_keys(path, &keys).unwrap();
+    let rotator =
+        TicketKeyRotator::new(&keys, Some(Duration::from_secs(100)), path.to_owned(), 3).unwrap();
+    rotator.state.write().current_since = 0;
+    let use_at = |seconds| {
+        let now = UnixTime::since_unix_epoch(Duration::from_secs(seconds));
+        assert!(rotator.maybe_roll(now).is_some());
+        let delay = rotator.rotating.lock();
+        delay.as_ref().map(|delay| (delay.since, delay.is_reported))
+    };
+
+    let lock = lock_key_file(path).unwrap();
+    // A server without connections notices late, which is no reason to warn.
+    assert_eq!(use_at(1000), Some((1000, false)));
+    assert_eq!(use_at(1100), Some((1000, false)));
+    assert_eq!(use_at(1101), Some((1000, true)));
+    assert_eq!(use_at(5000), Some((1000, true)));
+    assert_eq!(load_ticket_keys(path).unwrap().len(), 1);
+    drop(lock);
+    assert_eq!(use_at(5001), None);
+    assert_eq!(load_ticket_keys(path).unwrap().len(), 2);
+}
+
 // Requirement: other servers and tools that use the target of a symbolic link
 // get the new keys, and the link stays.
 #[cfg(unix)]

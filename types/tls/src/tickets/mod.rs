@@ -673,6 +673,31 @@ impl std::error::Error for TicketKeyError {
     }
 }
 
+/// A rotation that is due while another instance holds the lock on the key file.
+#[derive(Debug)]
+struct Delay {
+    /// When the rotation was first put off, as Unix time in seconds.
+    since: u64,
+    is_reported: bool,
+}
+
+impl Delay {
+    /// Logs a warning, once, when the rotation has waited for more than another
+    /// `interval`. A lock is held for much less, unless its owner hangs or a
+    /// file server has kept the lock of a server that is gone.
+    fn report_if_long(&mut self, now: u64, interval: u32, key_file: &str) {
+        if self.is_reported || now <= self.since.saturating_add(u64::from(interval)) {
+            return;
+        }
+        self.is_reported = true;
+        ferron_core::log_warn!(
+            "The TLS session ticket keys have not been rotated for more than two intervals, \
+             because another process holds the lock on the file next to {key_file} with `.lock` \
+             at the end. Until it releases the lock, the old keys stay in use"
+        );
+    }
+}
+
 /// What a rotation did.
 #[derive(Debug)]
 enum Rotation {
@@ -729,8 +754,9 @@ impl Rotation {
 pub struct TicketKeyRotator {
     state: RwLock<TicketRotatorState>,
     /// Held by the thread that rotates, from the check of the interval until
-    /// the key file and `state` have the new key.
-    rotating: Mutex<()>,
+    /// the key file and `state` have the new key. The content is about the
+    /// rotation that is put off, if there is one.
+    rotating: Mutex<Option<Delay>>,
     /// In seconds. `None`: the keys are not rotated.
     rotation_interval: Option<u32>,
     key_file: String,
@@ -779,7 +805,7 @@ impl TicketKeyRotator {
 
         Ok(Self {
             state: RwLock::new(state),
-            rotating: Mutex::new(()),
+            rotating: Mutex::new(None),
             rotation_interval: lifetime,
             key_file,
             max_keys,
@@ -805,10 +831,24 @@ impl TicketKeyRotator {
 
         // Other threads go on with the current keys, rather than wait for the
         // disk or replace the key that this one writes to the file.
-        if let Some(_rotating) = self.rotating.try_lock() {
+        if let Some(mut delay) = self.rotating.try_lock() {
             let is_due = self.is_rotation_due(&self.state.read(), now);
-            if is_due {
-                self.rotate(now)?.log(&self.key_file);
+            if is_due && let Some(interval) = self.rotation_interval {
+                let rotation = self.rotate(now)?;
+                match rotation {
+                    Rotation::PutOff => delay
+                        .get_or_insert(Delay {
+                            since: now,
+                            is_reported: false,
+                        })
+                        .report_if_long(now, interval, &self.key_file),
+                    done @ (Rotation::Reloaded
+                    | Rotation::Saved { .. }
+                    | Rotation::InMemoryOnly(_)) => {
+                        *delay = None;
+                        done.log(&self.key_file);
+                    }
+                }
             }
         }
         Some(self.state.read())
