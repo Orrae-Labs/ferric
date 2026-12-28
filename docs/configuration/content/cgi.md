@@ -161,6 +161,17 @@ Ferron sets these CGI environment variables automatically.
 
 An `environment` directive overrides an automatically set variable with the same name, except `GATEWAY_INTERFACE`, `QUERY_STRING`, `REQUEST_METHOD` and `SERVER_PROTOCOL`. It also replaces the variable of a request header: with `environment HTTP_X_FOO "value"`, a client can't change `HTTP_X_FOO` with an `X-Foo` header.
 
+## Disconnected clients
+
+When the client goes away before the response is complete, Ferron stops the script: it sends `SIGTERM`, and `SIGKILL` if the script still runs after 3 seconds. On Windows, Ferron ends the process at once. Only the script itself is stopped, not other processes that it started. A script whose response is complete can go on running.
+
+How soon Ferron notices depends on the protocol:
+
+- With HTTP/2, within about a second.
+- With HTTP/1.1, only after the script has sent about 16 KB more, or closes its output. A script that sends nothing more keeps running, so give scripts a time limit of their own if clients can start long ones.
+
+To finish work regardless of the client, complete the response first, or start a separate process for the work.
+
 ## Trace context injection
 
 When the request has a trace context, Ferron injects W3C Trace Context headers into the CGI request and maps them to CGI variables.

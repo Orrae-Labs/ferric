@@ -1,6 +1,10 @@
 use std::error::Error;
 use std::path::PathBuf;
+
+use bytes::Buf;
 use zincio::fs;
+
+use crate::process::{ClientCheck, ResponseGuard};
 
 #[cfg(unix)]
 #[expect(
@@ -98,20 +102,28 @@ pub(crate) async fn get_executable(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct SendWrapBody<B> {
-    inner: send_wrapper::SendWrapper<std::pin::Pin<Box<B>>>,
+pub(crate) struct CgiBody<B> {
+    inner: send_wrapper::SendWrapper<(std::pin::Pin<Box<B>>, ClientCheck)>,
+    guard: ResponseGuard,
+    /// Bytes until the announced end, which the server doesn't read past.
+    remaining: Option<u64>,
 }
 
-impl<B> SendWrapBody<B> {
+impl<B> CgiBody<B> {
     #[inline]
-    pub(crate) fn new(inner: B) -> Self {
+    pub(crate) fn new(inner: B, mut guard: ResponseGuard, content_length: Option<u64>) -> Self {
+        if content_length == Some(0) {
+            guard.finish();
+        }
         Self {
-            inner: send_wrapper::SendWrapper::new(Box::pin(inner)),
+            inner: send_wrapper::SendWrapper::new((Box::pin(inner), ClientCheck::new())),
+            guard,
+            remaining: content_length,
         }
     }
 }
 
-impl<B> http_body::Body for SendWrapBody<B>
+impl<B> http_body::Body for CgiBody<B>
 where
     B: http_body::Body + 'static,
 {
@@ -123,6 +135,23 @@ where
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        self.inner.as_mut().poll_frame(cx)
+        let (body, client_check) = &mut *self.inner;
+        let polled = body.as_mut().poll_frame(cx);
+        match &polled {
+            std::task::Poll::Ready(None) => self.guard.finish(),
+            std::task::Poll::Ready(Some(Ok(frame))) => {
+                if let (Some(remaining), Some(data)) = (self.remaining, frame.data_ref()) {
+                    let length = u64::try_from(data.remaining()).unwrap_or(u64::MAX);
+                    let remaining = remaining.saturating_sub(length);
+                    self.remaining = Some(remaining);
+                    if remaining == 0 {
+                        self.guard.finish();
+                    }
+                }
+            }
+            std::task::Poll::Ready(Some(Err(_))) => {}
+            std::task::Poll::Pending => client_check.schedule(cx),
+        }
+        polled
     }
 }

@@ -11,21 +11,24 @@ ferron-observability = { path = "../../types/observability" }
 http = "1"
 http-body-util = "0.1"
 bytes = "1"
-zincio = { version = "0.2.22", features = ["fs"] }
+zincio = { version = "0.2.22", features = ["fs", "process", "time"] }
 anyhow = "1.0.102"
 memchr = "2.8.0"
 cegla-cgi = { version = "0.2.1", features = ["client"] }
-zincio-cegla = { version = "0.2.3", features = ["cgi-client"] }
 http-body = "1.0.1"
 send_wrapper = "0.6.0"
-tokio = "1.52.1"
+tokio = { version = "1.52.1", features = ["io-util", "sync"] }
 rustc-hash = "2.1"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", features = ["signal"] }
 
 [target.'cfg(not(unix))'.dependencies]
 shlex = "2.0.1"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+tokio = { version = "1.52.1", features = ["macros"] }
 
 [lints]
 workspace = true

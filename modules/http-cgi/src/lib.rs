@@ -7,6 +7,7 @@ use ferron_http::{HttpContext, HttpFileContext};
 use crate::stages::{CgiInjectStage, CgiStage};
 
 mod config;
+mod process;
 mod stages;
 mod util;
 mod validator;

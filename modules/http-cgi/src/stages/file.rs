@@ -13,10 +13,10 @@ use ferron_observability::{
 use http::Response;
 use http_body_util::BodyExt;
 use tokio::io::AsyncReadExt;
-use zincio_cegla::ZincioCgiRuntime;
 
 use crate::config::{CgiConfiguration, InterpreterSetting};
-use crate::util::{SendWrapBody, get_executable};
+use crate::process::{CgiRuntime, with_client_check};
+use crate::util::{CgiBody, get_executable};
 
 fn default_interpreter(extension: &str) -> Option<&'static [&'static str]> {
     match extension {
@@ -99,22 +99,44 @@ impl Stage<HttpFileContext> for CgiStage {
         let cmd = std::ffi::OsStr::new(executable_name);
         let args: Vec<_> = executable_args.iter().map(std::ffi::OsStr::new).collect();
 
+        let is_head = request.method() == http::Method::HEAD;
+        // Stops the program if the client leaves, here or while the response is sent.
+        let (runtime, mut guard) = CgiRuntime::new();
+
         // The CGI client future is large, so it lives on the heap instead of in this stage's future.
-        let (response, stderr, exit_code_option) = Box::pin(cegla_cgi::client::execute_cgi(
-            request,
-            ZincioCgiRuntime,
-            cmd,
-            &args,
-            env_builder,
-            Some(execute_dir_pathbuf),
-        ))
-        .await
-        .map_err(|e| PipelineError::custom(e.to_string()))?;
+        let (response, stderr, exit_code_option) =
+            with_client_check(Box::pin(cegla_cgi::client::execute_cgi(
+                request,
+                runtime,
+                cmd,
+                &args,
+                env_builder,
+                Some(execute_dir_pathbuf),
+            )))
+            .await
+            .map_err(|e| PipelineError::custom(e.to_string()))?;
 
         let process_duration = process_start.elapsed().as_secs_f64();
 
         let (parts, body) = response.into_parts();
-        let response = Response::from_parts(parts, SendWrapBody::new(body).boxed_unsync());
+        if is_head
+            || matches!(
+                parts.status,
+                http::StatusCode::NO_CONTENT | http::StatusCode::NOT_MODIFIED
+            )
+        {
+            // The server drops the body of these responses although the client is still there.
+            guard.finish();
+        }
+        let content_length = parts
+            .headers
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok());
+        let response = Response::from_parts(
+            parts,
+            CgiBody::new(body, guard, content_length).boxed_unsync(),
+        );
 
         if let Some(exit_code) = exit_code_option.filter(|code| !code.success()) {
             let exit_code_str = exit_code_label(exit_code);
@@ -503,9 +525,13 @@ mod tests {
         assert_eq!(default_interpreter(".vbs"), expected(&["cscript"]));
     }
 
-    /// Runs a CGI program that prints its variables and returns its output.
+    /// A request for a CGI program with the given text, in a new document root.
     #[cfg(unix)]
-    fn variables_received(headers: &[(&'static str, &str)]) -> String {
+    fn program_request(
+        program: &str,
+        method: http::Method,
+        headers: &[(&'static str, &str)],
+    ) -> (tempfile::TempDir, super::HttpFileContext) {
         use std::os::unix::fs::PermissionsExt;
         use std::sync::Arc;
 
@@ -519,11 +545,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let script = root.path().join("cgi-bin/env.cgi");
         std::fs::create_dir(root.path().join("cgi-bin")).unwrap();
-        std::fs::write(
-            &script,
-            "#!/bin/sh\nprintf 'Content-Type: text/plain\\n\\n'\nenv\n",
-        )
-        .unwrap();
+        std::fs::write(&script, program).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let mut request = http::Request::new(
@@ -531,6 +553,7 @@ mod tests {
                 .map_err(|never: std::convert::Infallible| match never {})
                 .boxed_unsync(),
         );
+        *request.method_mut() = method;
         for (name, value) in headers {
             request.headers_mut().append(*name, value.parse().unwrap());
         }
@@ -574,23 +597,216 @@ mod tests {
                 ..Default::default()
             }));
         ctx.file_root = root.path().to_path_buf();
-        ctx.file_path.clone_from(&script);
+        ctx.file_path = script;
+        (root, ctx)
+    }
+
+    /// Runs the program of a request until it answers.
+    #[cfg(unix)]
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio futures belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn start(
+        ctx: &mut super::HttpFileContext,
+    ) -> http::Response<http_body_util::combinators::UnsyncBoxBody<bytes::Bytes, std::io::Error>>
+    {
+        use super::*;
+
+        ctx.file = Some(
+            ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                .await
+                .unwrap(),
+        );
+        CgiStage.run(ctx).await.unwrap();
+        let Some(HttpResponse::Custom(response)) = ctx.http.res.take() else {
+            panic!("the program did not answer");
+        };
+        response
+    }
+
+    /// Runs a CGI program that prints its variables and returns its output.
+    #[cfg(unix)]
+    fn variables_received(headers: &[(&'static str, &str)]) -> String {
+        use http_body_util::BodyExt;
+
+        let (_root, mut ctx) = program_request(
+            "#!/bin/sh\nprintf 'Content-Type: text/plain\\n\\n'\nenv\n",
+            http::Method::GET,
+            headers,
+        );
         zincio::RuntimeBuilder::new()
+            .enable_timer(true)
             .build()
             .unwrap()
             .block_on(async move {
-                ctx.file = Some(
-                    ferron_http::file_descriptor::ReusedFile::open(&script)
-                        .await
-                        .unwrap(),
-                );
-                CgiStage.run(&mut ctx).await.unwrap();
-                let Some(HttpResponse::Custom(response)) = ctx.http.res.take() else {
-                    panic!("the program did not answer");
-                };
-                let body = response.into_body().collect().await.unwrap().to_bytes();
+                let body = start(&mut ctx).await.into_body();
+                let body = body.collect().await.unwrap().to_bytes();
                 String::from_utf8(body.to_vec()).unwrap()
             })
+    }
+
+    /// Waits up to 10 seconds for the program to write a file with this name.
+    #[cfg(unix)]
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio futures belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn wait_for(root: &tempfile::TempDir, name: &str) -> bool {
+        for _ in 0..200 {
+            if root.path().join("cgi-bin").join(name).exists() {
+                return true;
+            }
+            zincio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    // Requirement: a program ends when the client is gone, before or during
+    // the response.
+    #[cfg(unix)]
+    #[test]
+    fn an_abandoned_program_is_stopped() {
+        use super::*;
+
+        const RUN: &str = "trap 'touch stopped; exit' TERM\ntouch started\n\
+                           while :; do sleep 0.1; done\n";
+        for (output, answers) in [
+            ("", false),
+            ("printf 'Content-Type: text/plain\\n\\nfirst'\n", true),
+        ] {
+            let program = format!("#!/bin/sh\n{output}{RUN}");
+            let (root, mut ctx) = program_request(&program, http::Method::GET, &[]);
+            zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    if answers {
+                        let mut body = start(&mut ctx).await.into_body();
+                        body.frame().await.unwrap().unwrap();
+                        assert!(wait_for(&root, "started").await);
+                        assert!(!root.path().join("cgi-bin/stopped").exists());
+                    } else {
+                        let answer = std::pin::pin!(start(&mut ctx));
+                        let started = std::pin::pin!(wait_for(&root, "started"));
+                        tokio::select! {
+                            _ = answer => panic!("the program does not answer"),
+                            is_started = started => assert!(is_started),
+                        }
+                    }
+                    assert!(wait_for(&root, "stopped").await, "{program}");
+                });
+        }
+    }
+
+    // Requirement: the server gets to notice that the client is gone while
+    // the program is quiet, before or during the response.
+    #[cfg(unix)]
+    #[test]
+    fn a_request_is_polled_while_its_program_is_quiet() {
+        use super::*;
+
+        for output in ["", "printf 'Content-Type: text/plain\\n\\nfirst'\n"] {
+            let program = format!("#!/bin/sh\n{output}exec sleep 30\n");
+            let (_root, mut ctx) = program_request(&program, http::Method::GET, &[]);
+            let polls = zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let polls = std::cell::Cell::new(0);
+                    let mut request = std::pin::pin!(async {
+                        let mut body = start(&mut ctx).await.into_body();
+                        body.frame().await.unwrap().unwrap();
+                        body.frame().await.unwrap().unwrap();
+                    });
+                    let counted = std::future::poll_fn(|cx| {
+                        polls.set(polls.get() + 1);
+                        request.as_mut().poll(cx)
+                    });
+                    tokio::select! {
+                        () = counted => panic!("the program is quiet"),
+                        () = async {
+                            // Leaves out what happens while the program starts.
+                            zincio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                            polls.set(0);
+                            zincio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                        } => {}
+                    }
+                    polls.get()
+                });
+            assert!(polls >= 2, "{polls} polls");
+        }
+    }
+
+    // Requirement: a program that ignores the request to exit is killed.
+    #[cfg(unix)]
+    #[test]
+    fn an_abandoned_program_cannot_refuse_to_stop() {
+        use nix::sys::signal::kill;
+        use nix::unistd::Pid;
+
+        let (root, mut ctx) = program_request(
+            "#!/bin/sh\ntrap '' TERM\necho $$ > id.new\nmv id.new id\n\
+             printf 'Content-Type: text/plain\\n\\n'\nwhile :; do sleep 0.1; done\n",
+            http::Method::GET,
+            &[],
+        );
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let response = start(&mut ctx).await;
+                assert!(wait_for(&root, "id").await);
+                let id = std::fs::read_to_string(root.path().join("cgi-bin/id")).unwrap();
+                let id = Pid::from_raw(id.trim().parse().unwrap());
+                assert_eq!(kill(id, None), Ok(()));
+                drop(response);
+                for _ in 0..200 {
+                    if kill(id, None).is_err() {
+                        return;
+                    }
+                    zincio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                panic!("the program still runs");
+            });
+    }
+
+    // Requirement: a program can go on after a complete response, also when
+    // the server drops the body without reading to its end.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_can_finish_after_its_response() {
+        use super::*;
+
+        for (method, head, reads_body) in [
+            (http::Method::GET, "Content-Length: 5", true),
+            (http::Method::GET, "Status: 204 No Content", false),
+            (http::Method::HEAD, "Content-Type: text/plain", false),
+        ] {
+            let body = if reads_body { "first" } else { "" };
+            let program =
+                format!("#!/bin/sh\nprintf '{head}\\n\\n{body}'\nsleep 0.5\ntouch finished\n");
+            let (root, mut ctx) = program_request(&program, method, &[]);
+            zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let mut response = start(&mut ctx).await;
+                    if reads_body {
+                        let mut length = 0;
+                        while length < 5 {
+                            let frame = response.body_mut().frame().await.unwrap().unwrap();
+                            length += frame.data_ref().map_or(0, bytes::Bytes::len);
+                        }
+                    }
+                    drop(response);
+                    assert!(wait_for(&root, "finished").await, "{program}");
+                });
+        }
     }
 
     #[cfg(unix)]

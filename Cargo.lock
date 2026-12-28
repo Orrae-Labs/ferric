@@ -1412,13 +1412,13 @@ dependencies = [
  "http-body",
  "http-body-util",
  "memchr",
+ "nix",
  "rustc-hash",
  "send_wrapper",
  "shlex",
  "tempfile",
  "tokio",
  "zincio",
- "zincio-cegla",
 ]
 
 [[package]]
@@ -6051,7 +6051,6 @@ version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8f25c5c4e33bb5ff9248f43d9354cf7cbaaa520316556f41273ebc8ecd1e4d4"
 dependencies = [
- "cegla-cgi",
  "cegla-scgi",
  "zincio",
 ]
