@@ -21,6 +21,13 @@ struct DnsConfig {
     domains: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+enum Challenge {
+    Http01,
+    TlsAlpn01,
+    Dns01(DnsConfig),
+}
+
 #[derive(Debug, Clone, Copy)]
 enum CsrConfig {
     Unspecified,
@@ -308,6 +315,64 @@ pub fn generate_custom_resolv_conf(
     conf
 }
 
+/// The BIND 9 container and the files that it and the other containers mount,
+/// which are dropped after it.
+struct DnsFixture {
+    _container: ContainerAsync<GenericImage>,
+    _bind9_config: tempfile::NamedTempFile,
+    resolv_conf: tempfile::NamedTempFile,
+    _zones_dir: tempfile::TempDir,
+}
+
+impl DnsFixture {
+    async fn start(network: &str, dns_config: &DnsConfig) -> Self {
+        let zones_dir = common::create_temp_dir();
+        let mut bind9_config = common::create_temp_file();
+        let mut resolv_conf = common::create_temp_file();
+
+        let domains: Vec<&str> = dns_config.domains.iter().map(String::as_str).collect();
+        bind9_config
+            .as_file_mut()
+            .write_all(
+                generate_bind9_named_conf_tmpl(
+                    &domains,
+                    &dns_config.key_name,
+                    &dns_config.key_secret,
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        for domain in domains {
+            common::write_file(
+                zones_dir.path().join(format!("db.{domain}")),
+                generate_bind9_zone_file(domain).as_bytes(),
+            )
+            .unwrap();
+        }
+
+        let container = create_bind9_container(network, bind9_config.path(), zones_dir.path())
+            .await
+            .unwrap();
+        resolv_conf
+            .as_file_mut()
+            .write_all(
+                generate_custom_resolv_conf(
+                    &container.get_bridge_ip_address().await.unwrap(),
+                    None,
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+
+        Self {
+            _container: container,
+            _bind9_config: bind9_config,
+            resolv_conf,
+            _zones_dir: zones_dir,
+        }
+    }
+}
+
 async fn wait_for_https(hostname: &str, port: u16, attempts: usize) -> bool {
     let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
@@ -332,10 +397,9 @@ async fn wait_for_https(hostname: &str, port: u16, attempts: usize) -> bool {
 }
 
 async fn test_acme_common(
-    challenge_type: &str,
+    challenge: Challenge,
     hostname: &str,
     extra_host_config: &str,
-    dns_config: Option<DnsConfig>,
     csr_config: CsrConfig,
 ) {
     common::ensure_crypto_provider();
@@ -343,12 +407,9 @@ async fn test_acme_common(
     let webroot_dir = crate::common::create_temp_dir();
     let cert_dir = crate::common::create_temp_dir();
     let cache_dir = crate::common::create_temp_dir();
-    let zones_dir = crate::common::create_temp_dir();
 
     let mut ferron_config = crate::common::create_temp_file();
     let mut pebble_config = crate::common::create_temp_file();
-    let mut bind9_config = dns_config.is_some().then(crate::common::create_temp_file);
-    let mut resolv_conf = dns_config.is_some().then(crate::common::create_temp_file);
 
     let (cert, key) = match csr_config {
         CsrConfig::Unspecified => {
@@ -407,47 +468,22 @@ async fn test_acme_common(
         )
         .unwrap();
 
-    if let Some(ref dns_cfg) = dns_config {
-        let bind9_conf_tmpl = generate_bind9_named_conf_tmpl(
-            &dns_cfg
-                .domains
-                .iter()
-                .map(|d| d.as_str())
-                .collect::<Vec<_>>(),
-            &dns_cfg.key_name,
-            &dns_cfg.key_secret,
-        );
-
-        if let Some(ref mut bind9_file) = bind9_config {
-            bind9_file
-                .as_file_mut()
-                .write_all(bind9_conf_tmpl.as_bytes())
-                .unwrap();
-        }
-
-        for domain in &dns_cfg.domains {
-            let zone_file = generate_bind9_zone_file(domain);
-            self::common::write_file(
-                zones_dir.path().join(format!("db.{}", domain)),
-                zone_file.as_bytes(),
-            )
-            .unwrap();
-        }
-    }
-
-    let dns_provider_config = if let Some(ref dns_cfg) = dns_config {
-        format!(
-            r#"    dns {{
+    let (challenge_type, dns_provider_config) = match &challenge {
+        Challenge::Http01 => ("http-01", String::new()),
+        Challenge::TlsAlpn01 => ("tls-alpn-01", String::new()),
+        Challenge::Dns01(dns_config) => (
+            "dns-01",
+            format!(
+                r#"    dns {{
       provider rfc2136
       server "udp://bind9:53"
       key_name "{}"
       key_secret "{}"
       key_algorithm "HMAC-SHA256"
     }}"#,
-            dns_cfg.key_name, dns_cfg.key_secret
-        )
-    } else {
-        String::new()
+                dns_config.key_name, dns_config.key_secret
+            ),
+        ),
     };
 
     let csr_ferron_config = match csr_config {
@@ -489,34 +525,16 @@ async fn test_acme_common(
 
     let network = format!("e2e-test-ferronacme-{}", hostname);
 
-    let _bind9 = if dns_config.is_some() {
-        let container = create_bind9_container(
-            &network,
-            bind9_config.as_ref().unwrap().path(),
-            zones_dir.path(),
-        )
-        .await
-        .unwrap();
-
-        let custom_resolv =
-            generate_custom_resolv_conf(&container.get_bridge_ip_address().await.unwrap(), None);
-
-        if let Some(ref mut resolv_file) = resolv_conf {
-            resolv_file
-                .as_file_mut()
-                .write_all(custom_resolv.as_bytes())
-                .unwrap();
-        }
-        Some(container)
-    } else {
-        None
+    let dns = match &challenge {
+        Challenge::Http01 | Challenge::TlsAlpn01 => None,
+        Challenge::Dns01(dns_config) => Some(DnsFixture::start(&network, dns_config).await),
     };
 
     let _pebble = create_pebble_container(
         &network,
         pebble_config.path(),
         cert_dir.path(),
-        resolv_conf.as_ref().map(|f| f.path()),
+        dns.as_ref().map(|dns| dns.resolv_conf.path()),
     )
     .await
     .unwrap();
@@ -527,7 +545,7 @@ async fn test_acme_common(
         ferron_config.path(),
         cache_dir.path(),
         hostname,
-        resolv_conf.as_ref().map(|f| f.path()),
+        dns.as_ref().map(|dns| dns.resolv_conf.path()),
     )
     .await
     .unwrap();
@@ -596,26 +614,37 @@ async fn test_acme_common(
 
 #[tokio::test]
 async fn test_acme_http01() {
-    test_acme_common("http-01", "ferron-http01", "", None, CsrConfig::Unspecified).await;
+    test_acme_common(
+        Challenge::Http01,
+        "ferron-http01",
+        "",
+        CsrConfig::Unspecified,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn test_acme_http01_rsa() {
-    test_acme_common("http-01", "ferron-http01-rsa", "", None, CsrConfig::Rsa).await;
+    test_acme_common(Challenge::Http01, "ferron-http01-rsa", "", CsrConfig::Rsa).await;
 }
 
 #[tokio::test]
 async fn test_acme_http01_ecdsa() {
-    test_acme_common("http-01", "ferron-http01-ecdsa", "", None, CsrConfig::Ecdsa).await;
+    test_acme_common(
+        Challenge::Http01,
+        "ferron-http01-ecdsa",
+        "",
+        CsrConfig::Ecdsa,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn test_acme_tls_alpn_01() {
     test_acme_common(
-        "tls-alpn-01",
+        Challenge::TlsAlpn01,
         "ferron-tlsalpn01",
         "",
-        None,
         CsrConfig::Unspecified,
     )
     .await;
@@ -626,10 +655,9 @@ async fn test_acme_broken_cache() {
     // We attempt to use a directory that is likely not writable by the user running Ferron in the container.
     // Since Ferron typically runs as a non-root user (e.g. nobody or ferron), /root/cache should be inaccessible.
     test_acme_common(
-        "http-01",
+        Challenge::Http01,
         "ferron-brokencache",
         "cache \"/root/cache\"",
-        None,
         CsrConfig::Unspecified,
     )
     .await;
@@ -638,10 +666,9 @@ async fn test_acme_broken_cache() {
 #[tokio::test]
 async fn test_acme_ondemand() {
     test_acme_common(
-        "tls-alpn-01",
+        Challenge::TlsAlpn01,
         "ferron-ondemand",
         "on_demand",
-        None,
         CsrConfig::Unspecified,
     )
     .await;
@@ -650,10 +677,9 @@ async fn test_acme_ondemand() {
 #[tokio::test]
 async fn test_acme_http01_ondemand() {
     test_acme_common(
-        "http-01",
+        Challenge::Http01,
         "ferron-http01-ondemand",
         "on_demand",
-        None,
         CsrConfig::Unspecified,
     )
     .await;
@@ -667,10 +693,9 @@ async fn test_acme_dns01_basic() {
         domains: vec!["ferron-dns01".to_string()],
     };
     test_acme_common(
-        "dns-01",
+        Challenge::Dns01(dns_config),
         "ferron-dns01",
         "",
-        Some(dns_config),
         CsrConfig::Unspecified,
     )
     .await;
@@ -684,10 +709,9 @@ async fn test_acme_dns01_ondemand() {
         domains: vec!["ferron-dns01-ondemand".to_string()],
     };
     test_acme_common(
-        "dns-01",
+        Challenge::Dns01(dns_config),
         "ferron-dns01-ondemand",
         "on_demand",
-        Some(dns_config),
         CsrConfig::Unspecified,
     )
     .await;
