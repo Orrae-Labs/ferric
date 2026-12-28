@@ -247,7 +247,8 @@ where
                     upgrade,
                 } => {
                     match Self::poll_service(
-                        this.outbound.as_mut(),
+                        this.outbound.as_ref().get_ref().sender(),
+                        this.queue,
                         this.wake_tx,
                         response_fut,
                         early_hints_rx,
@@ -269,6 +270,8 @@ where
                         ServicePoll::Failed => this.queue.push_back(StreamMsg::Reset {
                             error_code: crate::h2::error::Reason::InternalError.code(),
                         }),
+                        // What it has to say goes out before it is polled again.
+                        ServicePoll::Pending if !this.queue.is_empty() => continue,
                         ServicePoll::Pending => return Poll::Pending,
                         ServicePoll::Body(body) => {
                             let headers = headers.take();
@@ -329,12 +332,14 @@ where
     ResE: std::error::Error + 'static,
 {
     /// Polls the service state: the response future, the
-    /// `100 Continue` trigger and early hints. Returns only with the
-    /// outbound channel drained.
+    /// `100 Continue` trigger and early hints. Messages go into `queue`,
+    /// never straight into the channel: that can be full, and the response
+    /// future must not be polled again to find out.
     #[allow(clippy::too_many_arguments)]
     #[inline]
     fn poll_service(
-        mut outbound: Pin<&mut SendSlot<StreamMsg>>,
+        msg_tx: &kanal::AsyncSender<StreamMsg>,
+        queue: &mut VecDeque<StreamMsg>,
         wake_tx: &kanal::AsyncSender<()>,
         mut response_fut: Pin<&mut Fut>,
         mut early_hints_rx: Pin<&mut EarlyHintsReceiver>,
@@ -359,7 +364,7 @@ where
                 if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade.take() {
                     if upgraded.load(Ordering::Relaxed) {
                         let (io, tunnel) =
-                            Tunnel::new(recv_stream, outbound.sender().clone(), wake_tx.clone());
+                            Tunnel::new(recv_stream, msg_tx.clone(), wake_tx.clone());
                         let _ = upgrade_tx.send(crate::Upgraded::new(io, None));
                         return ServicePoll::Upgrade(Box::new(tunnel));
                     }
@@ -385,15 +390,7 @@ where
                         *interim.status_mut() = StatusCode::CONTINUE;
                         let (parts, _) = interim.into_parts();
 
-                        match Self::send(
-                            outbound.as_mut(),
-                            wake_tx,
-                            StreamMsg::Informational { parts },
-                            cx,
-                        ) {
-                            Poll::Ready(()) => {}
-                            Poll::Pending => return ServicePoll::Pending,
-                        }
+                        queue.push_back(StreamMsg::Informational { parts });
                     }
                     *continue_sent = true;
                 }
@@ -412,18 +409,10 @@ where
                     parts.status = StatusCode::OK;
                 }
                 if response_is_end_stream || extended_connect {
-                    match Self::send(
-                        outbound.as_mut(),
-                        wake_tx,
-                        StreamMsg::Headers {
-                            parts,
-                            end_stream: response_is_end_stream,
-                        },
-                        cx,
-                    ) {
-                        Poll::Ready(()) => {}
-                        Poll::Pending => return ServicePoll::Pending,
-                    }
+                    queue.push_back(StreamMsg::Headers {
+                        parts,
+                        end_stream: response_is_end_stream,
+                    });
                 } else {
                     *headers = Some(parts);
                 }
@@ -440,15 +429,7 @@ where
                 let mut interim = Response::new(());
                 *interim.status_mut() = StatusCode::CONTINUE;
                 let (parts, _) = interim.into_parts();
-                match Self::send(
-                    outbound.as_mut(),
-                    wake_tx,
-                    StreamMsg::Informational { parts },
-                    cx,
-                ) {
-                    Poll::Ready(()) => {}
-                    Poll::Pending => return ServicePoll::Pending,
-                }
+                queue.push_back(StreamMsg::Informational { parts });
                 *continue_sent = true;
                 continue;
             }
@@ -459,15 +440,7 @@ where
                         *interim.status_mut() = StatusCode::EARLY_HINTS;
                         *interim.headers_mut() = headers;
                         let (parts, _) = interim.into_parts();
-                        match Self::send(
-                            outbound.as_mut(),
-                            wake_tx,
-                            StreamMsg::Informational { parts },
-                            cx,
-                        ) {
-                            Poll::Ready(()) => {}
-                            Poll::Pending => return ServicePoll::Pending,
-                        }
+                        queue.push_back(StreamMsg::Informational { parts });
                         // The write itself happens later on the
                         // connection task; enqueueing is the failure
                         // surface that matters here.
@@ -482,37 +455,6 @@ where
                 }
             }
             return ServicePoll::Pending;
-        }
-    }
-
-    /// Enqueues one outbound message, parking until the channel has
-    /// room. `Pending` means the sender is parked (by `poll_ready` it
-    /// will be woken when the connection task drains); `Ready(())`
-    /// means the message was delivered or the connection is gone.
-    #[inline]
-    fn send(
-        mut outbound: Pin<&mut SendSlot<StreamMsg>>,
-        wake_tx: &kanal::AsyncSender<()>,
-        msg: StreamMsg,
-        cx: &mut Context<'_>,
-    ) -> Poll<()> {
-        match outbound.as_mut().poll_sent(cx) {
-            Poll::Ready(Some(Ok(()))) => {
-                let _ = wake_tx.try_send(());
-            }
-            Poll::Ready(Some(Err(_))) => return Poll::Ready(()),
-            Poll::Ready(None) => {}
-            Poll::Pending => return Poll::Pending,
-        }
-
-        outbound.as_mut().start_send(msg);
-        match outbound.poll_sent(cx) {
-            Poll::Ready(Some(Ok(()))) => {
-                let _ = wake_tx.try_send(());
-                Poll::Ready(())
-            }
-            Poll::Ready(Some(Err(_)) | None) => Poll::Ready(()),
-            Poll::Pending => Poll::Pending,
         }
     }
 

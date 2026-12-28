@@ -388,3 +388,54 @@ fn connect_needs_a_host_and_a_port() {
         assert!(!parse(invalid), "{invalid:?}");
     }
 }
+
+/// Ready once. Like an `async` block, it panics when it is polled again.
+struct Once(Option<Response<http_body_util::Empty<Bytes>>>);
+
+impl Future for Once {
+    type Output = Result<Response<http_body_util::Empty<Bytes>>, std::io::Error>;
+
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Poll::Ready(Ok(self.0.take().expect("polled after completion")))
+    }
+}
+
+#[test]
+fn a_full_channel_does_not_poll_the_handler_again() {
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let (msg_tx, msg_rx) = kanal::bounded_async(1);
+    let (wake_tx, _wake_rx) = kanal::bounded_async(1);
+    let (_hints, hints_rx) = crate::early_hints::EarlyHints::new_lazy();
+    let mut driver = Box::pin(StreamDriver::new(
+        Once(Some(Response::new(http_body_util::Empty::new()))),
+        msg_tx,
+        wake_tx,
+        hints_rx,
+        true,
+        None,
+        true,
+        false,
+        None,
+    ));
+    // `100 Continue` fills the channel, so the response head has to wait.
+    let mut received = Vec::new();
+    for _ in 0..10 {
+        let done = driver.as_mut().poll(&mut cx).is_ready();
+        received.extend(msg_rx.try_recv().unwrap());
+        if done {
+            break;
+        }
+    }
+    assert!(
+        matches!(
+            received.as_slice(),
+            [
+                StreamMsg::Informational { .. },
+                StreamMsg::Headers { .. },
+                ..,
+                StreamMsg::Closed
+            ]
+        ),
+        "{received:?}"
+    );
+}
