@@ -26,24 +26,21 @@
 //! - Tasks are polled in batches for better performance.
 //! - The runtime supports timers, blocking pools, and file I/O offloading via features.
 
-use std::cell::{RefCell, UnsafeCell};
-use std::collections::VecDeque;
+use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::atomic::{fence, AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
-
-use crossbeam_queue::SegQueue;
 
 #[cfg(feature = "blocking-default")]
 use crate::blocking::DefaultBlockingThreadPool;
 use crate::blocking::{BlockingThreadPool, SpawnBlockingError};
-use crate::driver::{AnyDriver, AnyInterruptor};
+use crate::driver::AnyDriver;
 #[cfg(feature = "process")]
 use crate::process::{start_zombie_reaper, ZombieReaperMessage};
-use crate::task::Task;
+use crate::task::{Message, Scheduler};
 #[cfg(feature = "time")]
 use crate::timer::Timer;
 
@@ -176,25 +173,15 @@ impl<T> Future for JoinHandle<T> {
 
 struct BlockOnNotify {
     ready: AtomicBool,
-    thread_id: std::thread::ThreadId,
-    interruptor: AnyInterruptor,
-    waiting: Arc<AtomicBool>,
-    interrupt_pending: Arc<AtomicBool>,
+    scheduler: Arc<Scheduler>,
 }
 
 impl BlockOnNotify {
     #[inline]
-    fn new(
-        interruptor: AnyInterruptor,
-        waiting: Arc<AtomicBool>,
-        interrupt_pending: Arc<AtomicBool>,
-    ) -> Arc<Self> {
+    fn new(scheduler: Arc<Scheduler>) -> Arc<Self> {
         Arc::new(Self {
             ready: AtomicBool::new(true),
-            thread_id: std::thread::current().id(),
-            interruptor,
-            waiting,
-            interrupt_pending,
+            scheduler,
         })
     }
 
@@ -225,18 +212,8 @@ impl std::task::Wake for BlockOnNotify {
     fn wake_by_ref(self: &Arc<Self>) {
         self.ready.store(true, Ordering::Release);
 
-        if std::thread::current().id() == self.thread_id {
-            return;
-        }
-
-        // Pairs with the fence in `Runtime::block_on`: either this thread sees that the
-        // runtime waits, or the runtime sees that the root future is ready.
-        fence(Ordering::SeqCst);
-
-        if self.waiting.load(Ordering::Acquire)
-            && !self.interrupt_pending.swap(true, Ordering::AcqRel)
-        {
-            self.interruptor.interrupt();
+        if !self.scheduler.is_local() {
+            self.scheduler.notify();
         }
     }
 }
@@ -441,22 +418,9 @@ pub(crate) fn offload_fs() -> bool {
     })
 }
 
-/// The smallest task list that is swept for freed tasks.
-const TASK_SWEEP_MIN: usize = 64;
-
 pub(crate) struct RuntimeInner {
-    queue: Rc<UnsafeCell<VecDeque<Arc<Task>>>>,
-    next_task: Rc<RefCell<VecDeque<Arc<Task>>>>,
-    remote_queue: Arc<SegQueue<Arc<Task>>>,
+    scheduler: Arc<Scheduler>,
     driver: Rc<AnyDriver>,
-    /// Every task spawned and not yet freed, so dropping the runtime can drop the futures
-    /// of those still waiting: a waiting task is kept alive by its waker, held by the
-    /// driver or the timer its future keeps alive in turn.
-    tasks: RefCell<Vec<std::sync::Weak<Task>>>,
-    /// The length of `tasks` at which the freed ones are swept out.
-    sweep_at: std::cell::Cell<usize>,
-    waiting: Arc<AtomicBool>,
-    interrupt_pending: Arc<AtomicBool>,
     blocking_pool: Option<Box<dyn BlockingThreadPool>>,
     batch_size: usize,
     #[cfg(feature = "fs")]
@@ -502,21 +466,7 @@ impl RuntimeInner {
             state: state.clone(),
         });
 
-        #[allow(clippy::arc_with_non_send_sync)]
-        let task = Arc::new(Task {
-            future: RefCell::new(Some(future)),
-            queue: Rc::downgrade(&self.queue),
-            next_queue: Rc::downgrade(&self.next_task),
-            remote_queue: Arc::downgrade(&self.remote_queue),
-            queued: AtomicBool::new(true),
-            thread_id: std::thread::current().id(),
-            interruptor: self.driver.get_interruptor(),
-            waiting: Arc::clone(&self.waiting),
-            interrupt_pending: Arc::clone(&self.interrupt_pending),
-        });
-
-        self.track(&task);
-        self.enqueue(task);
+        self.scheduler.spawn(future);
         JoinHandle::new(state)
     }
 
@@ -525,47 +475,7 @@ impl RuntimeInner {
     /// tasks where the handle is dropped immediately).
     #[inline]
     pub(crate) fn spawn_detached(&self, future: impl Future<Output = ()> + 'static) {
-        let future = Box::pin(DetachedFuture { future });
-        #[allow(clippy::arc_with_non_send_sync)]
-        let task = Arc::new(Task {
-            future: RefCell::new(Some(future)),
-            queue: Rc::downgrade(&self.queue),
-            next_queue: Rc::downgrade(&self.next_task),
-            remote_queue: Arc::downgrade(&self.remote_queue),
-            queued: AtomicBool::new(true),
-            thread_id: std::thread::current().id(),
-            interruptor: self.driver.get_interruptor(),
-            waiting: Arc::clone(&self.waiting),
-            interrupt_pending: Arc::clone(&self.interrupt_pending),
-        });
-        self.track(&task);
-        self.enqueue(task);
-    }
-
-    /// Notes a new task, sweeping out freed ones whenever the list has doubled.
-    #[inline]
-    fn track(&self, task: &Arc<Task>) {
-        let mut tasks = self.tasks.borrow_mut();
-        tasks.push(Arc::downgrade(task));
-        if tasks.len() >= self.sweep_at.get() {
-            tasks.retain(|task| task.strong_count() > 0);
-            self.sweep_at.set((tasks.len() * 2).max(TASK_SWEEP_MIN));
-        }
-    }
-
-    /// Drops the futures of the tasks still alive: what they hold (sockets, timers,
-    /// other tasks' wakers) goes with them. Futures dropped here may spawn more tasks.
-    fn drop_tasks(&self) {
-        loop {
-            let tasks = std::mem::take(&mut *self.tasks.borrow_mut());
-            if tasks.is_empty() {
-                return;
-            }
-            for task in tasks.iter().filter_map(std::sync::Weak::upgrade) {
-                let future = task.future.borrow_mut().take();
-                drop(future);
-            }
-        }
+        self.scheduler.spawn(Box::pin(DetachedFuture { future }));
     }
 
     /// Spawn a blocking task on this runtime's thread pool.
@@ -580,71 +490,6 @@ impl RuntimeInner {
             .as_ref()
             .expect("blocking pool not initialized");
         crate::blocking::spawn_blocking(pool.as_ref(), f).await
-    }
-
-    /// Enqueue a task for polling.
-    #[inline]
-    fn enqueue(&self, task: Arc<Task>) {
-        // SAFETY: this runtime is single-threaded. All ready-queue mutation goes
-        // through runtime/task wake paths on the same thread.
-        unsafe {
-            (&mut *self.queue.get()).push_back(task);
-        }
-    }
-
-    /// Drain ready tasks into the given batch.
-    #[inline]
-    fn drain_ready(&self, batch: &mut Vec<Arc<Task>>, mut budget: usize) {
-        if budget != 0 {
-            let mut next = self.next_task.borrow_mut();
-            while budget != 0 {
-                let Some(task) = next.pop_front() else {
-                    break;
-                };
-                task.mark_dequeued();
-                batch.push(task);
-                budget -= 1;
-            }
-        }
-
-        if budget != 0 {
-            while budget != 0 {
-                let Some(task) = self.remote_queue.pop() else {
-                    break;
-                };
-                task.mark_dequeued();
-                batch.push(task);
-                budget -= 1;
-            }
-        }
-
-        // SAFETY: this runtime is single-threaded and we only hold this mutable
-        // access while draining the queue before polling any task futures.
-        let queue = unsafe { &mut *self.queue.get() };
-        while budget != 0 {
-            let Some(task) = queue.pop_front() else {
-                break;
-            };
-            task.mark_dequeued();
-            batch.push(task);
-            budget -= 1;
-        }
-    }
-
-    #[inline]
-    fn stop_waiting(&self) {
-        self.waiting.store(false, Ordering::Release);
-        self.interrupt_pending.store(false, Ordering::Release);
-    }
-
-    #[inline]
-    fn should_skip_wait(&self) -> bool {
-        if !self.next_task.borrow().is_empty() || !self.remote_queue.is_empty() {
-            return true;
-        }
-
-        // SAFETY: the runtime only mutates the local ready queue on the runtime thread.
-        unsafe { !(&*self.queue.get()).is_empty() }
     }
 }
 
@@ -680,20 +525,10 @@ impl Runtime {
         fs_offload: bool,
         batch_size: usize,
     ) -> Self {
-        let ready_queue = Rc::new(UnsafeCell::new(VecDeque::with_capacity(4096)));
         Runtime {
             inner: Some(Rc::new(RuntimeInner {
-                queue: ready_queue,
-                next_task: Rc::new(RefCell::new(VecDeque::with_capacity(
-                    crate::task::NEXT_TASK_INLINE_CAP,
-                ))),
-                #[allow(clippy::arc_with_non_send_sync)]
-                remote_queue: Arc::new(SegQueue::new()),
+                scheduler: Arc::new(Scheduler::new(driver.get_interruptor())),
                 driver: Rc::new(driver),
-                tasks: RefCell::new(Vec::new()),
-                sweep_at: std::cell::Cell::new(TASK_SWEEP_MIN),
-                waiting: Arc::new(AtomicBool::new(false)),
-                interrupt_pending: Arc::new(AtomicBool::new(false)),
                 blocking_pool,
                 batch_size,
                 #[cfg(feature = "fs")]
@@ -775,11 +610,9 @@ impl Runtime {
         let _runtime_guard = CurrentRuntimeGuard::enter(inner.clone());
 
         let mut future = std::pin::pin!(future);
-        let root_notify = BlockOnNotify::new(
-            inner.driver.get_interruptor(),
-            inner.waiting.clone(),
-            inner.interrupt_pending.clone(),
-        );
+        let scheduler = &inner.scheduler;
+        let local = scheduler.local().expect("a runtime stays on its thread");
+        let root_notify = BlockOnNotify::new(Arc::clone(scheduler));
         let root_waker = root_notify.waker();
         let mut batch = Vec::with_capacity(inner.batch_size);
 
@@ -799,21 +632,17 @@ impl Runtime {
             }
 
             batch.clear();
-            inner.drain_ready(&mut batch, inner.batch_size);
+            scheduler.drain_ready(local, &mut batch, inner.batch_size);
 
             if batch.is_empty() {
                 if root_notify.is_ready() {
                     continue;
                 }
 
-                inner.interrupt_pending.store(false, Ordering::Release);
-                inner.waiting.store(true, Ordering::Release);
-                // A wake from another thread stores its work and then reads `waiting`. Without
-                // a full fence on both sides, each side can miss the store of the other.
-                fence(Ordering::SeqCst);
+                scheduler.start_waiting();
 
-                if root_notify.is_ready() || inner.should_skip_wait() {
-                    inner.stop_waiting();
+                if root_notify.is_ready() || scheduler.has_ready(local) {
+                    scheduler.stop_waiting();
                     continue;
                 }
 
@@ -827,7 +656,7 @@ impl Runtime {
 
                 #[cfg(feature = "time")]
                 if woken_up {
-                    inner.stop_waiting();
+                    scheduler.stop_waiting();
                     continue;
                 }
 
@@ -836,21 +665,26 @@ impl Runtime {
                 #[cfg(not(feature = "time"))]
                 inner.driver.wait(None);
 
-                inner.stop_waiting();
+                scheduler.stop_waiting();
                 continue;
             }
 
-            for task in batch.drain(..) {
-                let mut future_slot = task.future.borrow_mut();
-                if let Some(mut future) = future_slot.take() {
-                    drop(future_slot);
-                    let waker = task.waker();
-                    let mut context = Context::from_waker(&waker);
-
-                    if future.as_mut().poll(&mut context).is_pending() {
-                        let mut future_slot = task.future.borrow_mut();
-                        *future_slot = Some(future);
+            for message in batch.drain(..) {
+                let task = match message {
+                    Message::Run(task) => task,
+                    Message::Release(future) => {
+                        local.drop_future(future);
+                        continue;
                     }
+                };
+                let key = task.future;
+                let Some(mut future) = local.take_future(key) else {
+                    continue;
+                };
+                let waker = Waker::from(task);
+                let mut context = Context::from_waker(&waker);
+                if future.as_mut().poll(&mut context).is_pending() {
+                    local.put_future_back(key, future);
                 }
             }
 
@@ -858,8 +692,8 @@ impl Runtime {
             // Previously gated on batch.len()>64, which added up to 256 polls
             // of latency to first write in the batch (p99 regression for H1/H2).
             //
-            // Also, should_skip_wait avoids executing two wait operations.
-            if inner.driver.should_flush() && inner.should_skip_wait() {
+            // Also, has_ready avoids executing two wait operations.
+            if inner.driver.should_flush() && scheduler.has_ready(local) {
                 inner.driver.flush();
             }
         }
@@ -875,7 +709,7 @@ impl Drop for Runtime {
             zombie_reaper.close();
         }
         let runtime_guard = CurrentRuntimeGuard::enter(inner.clone());
-        inner.drop_tasks();
+        inner.scheduler.close();
         drop(inner);
         drop(runtime_guard);
     }
