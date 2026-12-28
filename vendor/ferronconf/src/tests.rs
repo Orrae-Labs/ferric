@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use crate::ast::*;
+use crate::MAX_BLOCK_DEPTH;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
@@ -2137,4 +2138,23 @@ fn text_that_cannot_be_read_is_refused() {
 fn a_byte_order_mark_at_the_start_is_skipped() {
     let config = Config::from_str("\u{feff}root /srv").unwrap();
     assert_eq!(config.find_directives("root").len(), 1);
+}
+
+// Requirement: deeply nested blocks are an error, not the end of the process.
+#[test]
+fn deeply_nested_blocks_are_refused() {
+    for opening in ["a {", "{", "snippet a {", "a.test {"] {
+        let nested = |depth: usize| {
+            let first = opening.to_owned();
+            let inner = "a {".repeat(depth - 1);
+            Config::from_str(&format!("{first}{inner}{}", "} ".repeat(depth)))
+        };
+        let config = nested(MAX_BLOCK_DEPTH).unwrap();
+        assert_eq!(config, config.clone());
+        assert!(!format!("{config}{config:?}").is_empty());
+        for depth in [MAX_BLOCK_DEPTH + 1, 200_000] {
+            let error = nested(depth).unwrap_err().to_string();
+            assert!(error.contains("nested deeper"), "{error}");
+        }
+    }
 }

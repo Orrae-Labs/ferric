@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -243,6 +244,8 @@ fn cross_file_hosts(error: &TranslationError) -> &[CrossFileHost] {
         | TranslationError::ReadFile { .. }
         | TranslationError::Parse { .. }
         | TranslationError::IncludeCycle { .. }
+        | TranslationError::IncludeTooDeep { .. }
+        | TranslationError::BlockTooDeep { .. }
         | TranslationError::IncludeArgumentCount { .. }
         | TranslationError::IncludeDirectory { .. }
         | TranslationError::IncludePattern { .. }
@@ -780,4 +783,51 @@ fn adapt_reports_missing_file() {
         )
     );
     assert!(std::error::Error::source(&*error.inner).is_some());
+}
+
+// Requirement: snippets that use each other in a long chain are an error, not the end of the
+// process.
+#[test]
+fn a_long_chain_of_snippets_is_refused() {
+    let dir = TestDir::new();
+    let config = |snippets: usize| {
+        let mut text = "snippet s0 {\n    root /srv\n}\n".to_owned();
+        for index in 1..snippets {
+            writeln!(text, "snippet s{index} {{\n    use s{}\n}}", index - 1).unwrap();
+        }
+        writeln!(text, "example.com {{\n    use s{}\n}}", snippets - 1).unwrap();
+        dir.write("main.conf", &text)
+    };
+
+    // The host block is one level, too.
+    let longest = ferronconf::MAX_BLOCK_DEPTH - 1;
+    adapt_file(&config(longest));
+    for snippets in [longest + 1, 20_000] {
+        let error = adapt_file_error(&config(snippets));
+        std::assert_matches!(
+            translation_error(&error),
+            TranslationError::BlockTooDeep { .. }
+        );
+    }
+}
+
+// Requirement: a long chain of included files is an error, not the end of the process.
+#[test]
+fn a_long_chain_of_includes_is_refused() {
+    let dir = TestDir::new();
+    let main = |files: usize| {
+        dir.write("0.conf", "{\n}\n");
+        for index in 1..files {
+            let text = format!("include \"{}.conf\"\n", index - 1);
+            dir.write(&format!("{index}.conf"), &text);
+        }
+        dir.path().join(format!("{}.conf", files - 1))
+    };
+
+    adapt_file(&main(crate::error::MAX_INCLUDE_DEPTH));
+    let error = adapt_file_error(&main(crate::error::MAX_INCLUDE_DEPTH + 1));
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::IncludeTooDeep { path } if path.ends_with("0.conf")
+    );
 }

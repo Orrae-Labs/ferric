@@ -6,7 +6,9 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use crate::error::{CrossFileHost, PlainStringUse, SourcePosition, TranslationError};
+use crate::error::{
+    CrossFileHost, MAX_INCLUDE_DEPTH, PlainStringUse, SourcePosition, TranslationError,
+};
 use ferron_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     ServerConfigurationHostFilters, ServerConfigurationInterpolatedStringPart,
@@ -15,8 +17,8 @@ use ferron_core::config::{
     ServerConfigurationValue,
 };
 use ferronconf::{
-    Block, Config, Directive, HostLabels, MatchBlock, Operand, Operator, SnippetBlock, Statement,
-    StringPart, Value,
+    Block, Config, Directive, HostLabels, MAX_BLOCK_DEPTH, MatchBlock, Operand, Operator,
+    SnippetBlock, Statement, StringPart, Value,
 };
 
 type GroupedPorts = BTreeMap<
@@ -48,6 +50,8 @@ struct ScopeDefinitions<'a> {
 }
 
 struct TranslationScope<'p, 'a> {
+    /// How many blocks this one is in.
+    depth: usize,
     definitions: ScopeDefinitions<'a>,
     parent: Option<&'p Self>,
 }
@@ -217,6 +221,10 @@ impl SourceLoader {
             return Err(TranslationError::IncludeCycle { chain });
         }
 
+        if self.include_stack.len() == MAX_INCLUDE_DEPTH {
+            return Err(TranslationError::IncludeTooDeep { path });
+        }
+
         if !self.loaded_files.iter().any(|loaded| loaded == &path) {
             self.loaded_files.push(path.clone());
         }
@@ -337,6 +345,7 @@ pub(crate) fn translate_configuration(
     statements: &[SourceStatement],
 ) -> Result<ServerConfiguration, TranslationError> {
     let top_scope = TranslationScope {
+        depth: 0,
         definitions: collect_top_level_scope(statements)?,
         parent: None,
     };
@@ -607,7 +616,14 @@ fn translate_block<'a>(
     inherited_scope: &TranslationScope<'_, 'a>,
     snippet_stack: &mut Vec<&'a str>,
 ) -> Result<ServerConfigurationBlock, TranslationError> {
+    let depth = inherited_scope.depth + 1;
+    if depth > MAX_BLOCK_DEPTH {
+        return Err(TranslationError::BlockTooDeep {
+            at: position(file, block.span.line, block.span.column),
+        });
+    }
     let scope = TranslationScope {
+        depth,
         definitions: collect_block_scope(&block.statements, file)?,
         parent: Some(inherited_scope),
     };

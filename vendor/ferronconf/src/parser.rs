@@ -16,6 +16,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use crate::ast::*;
 use crate::lexer::{Span, Token, TokenKind};
 
+/// How deep blocks can be nested.
+///
+/// The parser, and each reader of its result, needs stack space for every level.
+pub const MAX_BLOCK_DEPTH: usize = 100;
+
 /// A parse error with message and source location.
 ///
 /// Errors are returned when the parser encounters invalid syntax
@@ -47,6 +52,8 @@ impl std::error::Error for ParseError {}
 pub(crate) struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// How many blocks the current token is in.
+    depth: usize,
     blank_line_counts: Vec<usize>,
     /// Comments between the hosts of the block that is read.
     host_comments: Vec<Statement>,
@@ -69,6 +76,7 @@ impl Parser {
         Parser {
             tokens,
             pos: 0,
+            depth: 0,
             blank_line_counts,
             host_comments: Vec::new(),
         }
@@ -394,6 +402,13 @@ impl Parser {
     fn parse_block(&mut self) -> Result<Block, ParseError> {
         let start_span = self.peek().span; // Span of the '{'
         self.expect(TokenKind::LBrace)?;
+        if self.depth == MAX_BLOCK_DEPTH {
+            return Err(ParseError {
+                message: format!("Blocks are nested deeper than {MAX_BLOCK_DEPTH} levels"),
+                span: start_span,
+            });
+        }
+        self.depth += 1;
 
         let mut statements = Vec::new();
         let mut trailing_comments = std::collections::HashMap::new();
@@ -416,6 +431,7 @@ impl Parser {
         }
 
         self.expect(TokenKind::RBrace)?;
+        self.depth -= 1;
 
         Ok(Block {
             statements,

@@ -422,6 +422,7 @@ The reference parser reports errors with:
 
 ### 9.2 Parser behavior
 
+- Blocks can be nested up to 100 levels deep. Deeper nesting is an error.
 - Host patterns can be comma-separated in host blocks.
 - `;` is an optional delimiter that can appear between statements (at top level or inside blocks) and also between host patterns.  
 - Interpolation syntax uses double braces `{{ }}`. Raw strings (`r"..."`) do **not** support interpolation — `{{...}}` inside a raw string is literal text.

@@ -180,7 +180,7 @@ Hostnames are case-insensitive. A hostname without an explicit port starts two l
 > [!note]
 > Includes and snippet expansion work differently.
 >
-> A parse error rejects include cycles and snippet cycles.
+> A parse error rejects include cycles and snippet cycles. Blocks, including those of the snippets used in them, can be nested up to 100 levels deep, and up to 100 files can include each other in a chain.
 >
 > A snippet can apply to several hosts.
 >

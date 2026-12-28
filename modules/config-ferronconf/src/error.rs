@@ -4,6 +4,14 @@ use std::path::PathBuf;
 
 use ferron_core::config::ServerConfigurationSpan;
 use ferron_core::config::adapter::ConfigurationAdapterError;
+use ferronconf::MAX_BLOCK_DEPTH;
+
+/// How many files can include each other in a chain.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const MAX_INCLUDE_DEPTH: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -82,6 +90,10 @@ pub(crate) enum TranslationError {
     IncludeCycle {
         chain: Vec<PathBuf>,
     },
+    /// The file at `path` is in more than [`MAX_INCLUDE_DEPTH`] files that include each other.
+    IncludeTooDeep {
+        path: PathBuf,
+    },
     IncludeArgumentCount {
         at: SourcePosition,
     },
@@ -121,6 +133,10 @@ pub(crate) enum TranslationError {
     NestedHostBlock {
         at: SourcePosition,
     },
+    /// The block at `at` is too deep, counting the blocks of the snippets around it.
+    BlockTooDeep {
+        at: SourcePosition,
+    },
     /// `chain` ends with the first snippet name it repeats.
     SnippetCycle {
         chain: Vec<String>,
@@ -157,6 +173,11 @@ impl fmt::Display for TranslationError {
                 }
                 Ok(())
             }
+            Self::IncludeTooDeep { path } => write!(
+                f,
+                "'{}' is included through more than {MAX_INCLUDE_DEPTH} files",
+                path.display()
+            ),
             Self::IncludeArgumentCount { at } => write!(
                 f,
                 "Top-level include directives require exactly one string argument ({at})"
@@ -190,6 +211,10 @@ impl fmt::Display for TranslationError {
             Self::NestedHostBlock { at } => {
                 write!(f, "Host blocks are only supported at the top level ({at})")
             }
+            Self::BlockTooDeep { at } => write!(
+                f,
+                "Blocks and the snippets used in them are nested deeper than {MAX_BLOCK_DEPTH} levels ({at})"
+            ),
             Self::SnippetCycle { chain } => {
                 write!(f, "Snippet cycle detected: {}", chain.join(" -> "))
             }
@@ -219,6 +244,8 @@ impl std::error::Error for TranslationError {
             Self::IncludePattern { source, .. } => source.source(),
             Self::IncludeEntry { source, .. } => source.source(),
             Self::IncludeCycle { .. }
+            | Self::IncludeTooDeep { .. }
+            | Self::BlockTooDeep { .. }
             | Self::IncludeArgumentCount { .. }
             | Self::IncludeDirectory { .. }
             | Self::NotPlainString { .. }
@@ -244,6 +271,8 @@ impl From<TranslationError> for ConfigurationAdapterError {
             TranslationError::ResolveFile { .. }
             | TranslationError::ReadFile { .. }
             | TranslationError::IncludeCycle { .. }
+            | TranslationError::IncludeTooDeep { .. }
+            | TranslationError::BlockTooDeep { .. }
             | TranslationError::IncludeArgumentCount { .. }
             | TranslationError::IncludeDirectory { .. }
             | TranslationError::IncludePattern { .. }
