@@ -11,9 +11,35 @@ const HEADER_LENGTH: usize = 8;
 /// The longest content of a record that needs no padding.
 const MAX_CONTENT_LENGTH: u16 = u16::MAX - 7;
 
-/// The ID of every request. A connection has only one request at a time, because most
-/// applications, PHP-FPM included, do not support more.
-const REQUEST_ID: u16 = 1;
+/// The ID of a request. A connection has only one request at a time, because most
+/// applications, PHP-FPM included, do not support more. Two IDs in turn are enough to tell
+/// output for the previous request, which comes too late, from output for the current one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum RequestId {
+    Odd,
+    Even,
+}
+
+impl RequestId {
+    const fn number(self) -> u16 {
+        match self {
+            Self::Odd => 1,
+            Self::Even => 2,
+        }
+    }
+
+    /// The ID of the next request on the connection.
+    pub(crate) const fn next(self) -> Self {
+        match self {
+            Self::Odd => Self::Even,
+            Self::Even => Self::Odd,
+        }
+    }
+}
 
 /// The records that a client sends.
 #[derive(Clone, Copy)]
@@ -44,9 +70,14 @@ impl Sent {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn append_records(buffer: &mut BytesMut, kind: Sent, content: &[u8]) {
+pub(crate) fn append_records(
+    buffer: &mut BytesMut,
+    request_id: RequestId,
+    kind: Sent,
+    content: &[u8],
+) {
     for part in content.chunks(usize::from(MAX_CONTENT_LENGTH)) {
-        append_record(buffer, kind, part);
+        append_record(buffer, request_id, kind, part);
     }
 }
 
@@ -55,17 +86,17 @@ pub(crate) fn append_records(buffer: &mut BytesMut, kind: Sent, content: &[u8]) 
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn append_empty_record(buffer: &mut BytesMut, kind: Sent) {
-    append_record(buffer, kind, &[]);
+pub(crate) fn append_empty_record(buffer: &mut BytesMut, request_id: RequestId, kind: Sent) {
+    append_record(buffer, request_id, kind, &[]);
 }
 
 /// Appends one record. `content` has at most [`MAX_CONTENT_LENGTH`] bytes.
-fn append_record(buffer: &mut BytesMut, kind: Sent, content: &[u8]) {
+fn append_record(buffer: &mut BytesMut, request_id: RequestId, kind: Sent, content: &[u8]) {
     let length = u16::try_from(content.len()).unwrap_or(MAX_CONTENT_LENGTH);
     let [padding, _] = (length.wrapping_neg() & 7).to_le_bytes();
     buffer.put_u8(VERSION);
     buffer.put_u8(kind.code());
-    buffer.put_u16(REQUEST_ID);
+    buffer.put_u16(request_id.number());
     buffer.put_u16(length);
     buffer.put_u8(padding);
     buffer.put_u8(0);
@@ -116,7 +147,10 @@ impl ProtocolStatus {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct RecordDecoder;
+pub(crate) struct RecordDecoder {
+    /// The only request whose records count.
+    pub(crate) request_id: RequestId,
+}
 
 impl Decoder for RecordDecoder {
     type Item = Received;
@@ -146,7 +180,7 @@ impl Decoder for RecordDecoder {
         content.advance(HEADER_LENGTH);
         content.truncate(length);
 
-        if u16::from_be_bytes([id_1, id_0]) != REQUEST_ID {
+        if u16::from_be_bytes([id_1, id_0]) != self.request_id.number() {
             return Ok(Some(Received::Other));
         }
         Ok(Some(match code {
@@ -204,10 +238,10 @@ mod tests {
     #[test]
     fn records_are_padded_to_eight_bytes() {
         let mut buffer = BytesMut::new();
-        append_records(&mut buffer, Sent::Stdin, b"Hello");
-        append_records(&mut buffer, Sent::Stdin, b"12345678");
-        append_records(&mut buffer, Sent::Stdin, b"");
-        append_empty_record(&mut buffer, Sent::Stdin);
+        append_records(&mut buffer, RequestId::Odd, Sent::Stdin, b"Hello");
+        append_records(&mut buffer, RequestId::Odd, Sent::Stdin, b"12345678");
+        append_records(&mut buffer, RequestId::Odd, Sent::Stdin, b"");
+        append_empty_record(&mut buffer, RequestId::Odd, Sent::Stdin);
         let expected = [
             &[1, 5, 0, 1, 0, 5, 3, 0][..],
             b"Hello\0\0\0",
@@ -224,7 +258,7 @@ mod tests {
     fn long_content_is_split() {
         let content: Vec<u8> = (0..200_000_u32).map(|i| i.to_le_bytes()[0]).collect();
         let mut buffer = BytesMut::new();
-        append_records(&mut buffer, Sent::Stdin, &content);
+        append_records(&mut buffer, RequestId::Odd, Sent::Stdin, &content);
         let mut sent = Vec::new();
         while let Some(&header) = buffer.first_chunk::<8>() {
             let length = usize::from(u16::from_be_bytes([header[4], header[5]]));
@@ -254,10 +288,13 @@ mod tests {
     /// Decodes output that arrives in parts of `part_length` bytes.
     fn decode(output: &[u8], part_length: usize) -> Result<Vec<Received>, Error> {
         let mut buffer = BytesMut::new();
+        let mut decoder = RecordDecoder {
+            request_id: RequestId::Odd,
+        };
         let mut records = Vec::new();
         for part in output.chunks(part_length) {
             buffer.extend_from_slice(part);
-            while let Some(record) = RecordDecoder.decode(&mut buffer)? {
+            while let Some(record) = decoder.decode(&mut buffer)? {
                 records.push(record);
             }
         }

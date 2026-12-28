@@ -32,6 +32,8 @@ const STDERR: u8 = 7;
 /// An application's side of a connection.
 struct Application {
     socket: TcpStream,
+    /// The ID of the last request that has begun.
+    request_id: [u8; 2],
 }
 
 impl Application {
@@ -40,7 +42,10 @@ impl Application {
         socket
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        Self { socket }
+        Self {
+            socket,
+            request_id: [0; 2],
+        }
     }
 
     /// Reads a record, or returns `None` at the end of the connection.
@@ -62,6 +67,9 @@ impl Application {
         let mut content = vec![0; length + usize::from(header[6])];
         self.socket.read_exact(&mut content).unwrap();
         content.truncate(length);
+        if header[1] == BEGIN_REQUEST {
+            self.request_id = [header[2], header[3]];
+        }
         Some((header[1], content))
     }
 
@@ -93,8 +101,13 @@ impl Application {
     }
 
     fn send(&mut self, kind: u8, content: &[u8]) {
+        self.send_for(self.request_id, kind, content);
+    }
+
+    fn send_for(&mut self, request_id: [u8; 2], kind: u8, content: &[u8]) {
         let [high, low] = u16::try_from(content.len()).unwrap().to_be_bytes();
-        let record = [&[1, kind, 0, 1, high, low, 0, 0], content].concat();
+        let [id_1, id_0] = request_id;
+        let record = [&[1, kind, id_1, id_0, high, low, 0, 0], content].concat();
         self.socket.write_all(&record).unwrap();
     }
 
@@ -486,6 +499,37 @@ fn output_between_requests_closes_the_connection() {
         });
         application.join().unwrap();
     }
+}
+
+// Requirement: output for the previous request that arrives during the next one is not a part of
+// the response. FastCGI section 3.3: records belong to the request with their ID.
+#[test]
+fn late_output_does_not_reach_the_next_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server::new(&listener);
+    let application = std::thread::spawn(move || {
+        let mut application = Application::accept(&listener);
+        for body in ["first", "second", "third"] {
+            let previous = application.request_id;
+            application.read_params().unwrap();
+            application.read_body();
+            if previous != [0; 2] {
+                application.send_for(previous, STDOUT, b"Status: 200\n\nlate");
+                application.send_for(previous, END_REQUEST, &[0; 8]);
+            }
+            application.send(STDOUT, format!("Status: 200\n\n{body}").as_bytes());
+            application.end_request();
+        }
+    });
+    run(async move {
+        for expected in ["first", "second", "third"] {
+            let response = server.answer(upload(Vec::new())).await.unwrap();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, expected);
+            zincio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    application.join().unwrap();
 }
 
 // Requirement: when the client is gone, the application is told to stop, and what it still

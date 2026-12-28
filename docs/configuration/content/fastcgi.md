@@ -123,7 +123,9 @@ example.com {
 
 Ferron keeps idle connections in a pool. Combine keepalive with `limit` to cap the pool for each upstream. Keepalive helps high-traffic sites where connection setup is expensive.
 
-A connection is used again only after the application has ended the last request and has read all of its body. If the client disconnects before the end of the response, Ferron closes the connection, with or without `keepalive`.
+A connection is used again only after the application has ended the last request and has read all of its body. If the client disconnects before the end of the response, Ferron closes the connection, with or without `keepalive`. It also closes a connection on which the application sends something between two requests.
+
+The requests on a connection have the IDs 1 and 2 in turn, so that late output for one request can't become a part of the next response. PHP-FPM and applications with libfcgi support this. Your own application must answer with the ID of the request that it got.
 
 ### `request_buffer`
 

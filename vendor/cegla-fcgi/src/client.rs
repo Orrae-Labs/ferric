@@ -25,7 +25,7 @@ use tokio_util::{
 };
 
 use crate::record::{
-    ProtocolStatus, Received, RecordDecoder, Sent, append_empty_record, append_records,
+    ProtocolStatus, Received, RecordDecoder, RequestId, Sent, append_empty_record, append_records,
     append_variable,
 };
 
@@ -255,7 +255,8 @@ where
     /// send requests any more. Dropping the future closes the connection.
     pub async fn run(mut self) {
         let (reader, mut writer) = tokio::io::split(self.io);
-        let mut records = FramedRead::new(reader, RecordDecoder);
+        let first = RequestId::Odd;
+        let mut records = FramedRead::new(reader, RecordDecoder { request_id: first });
         // Without a request, output belongs to nobody and must not become the response to the
         // next one. This includes a part of a record.
         while records.read_buffer().is_empty() {
@@ -277,6 +278,8 @@ where
             if self.after_request == AfterRequest::Close {
                 return;
             }
+            let decoder = records.decoder_mut();
+            decoder.request_id = decoder.request_id.next();
             self.is_idle.store(true, Ordering::Release);
         }
     }
@@ -319,7 +322,14 @@ where
     B::Error: Into<Error>,
 {
     // Both run at the same time, because an application can answer while it reads.
-    let mut sending = std::pin::pin!(upload(writer, after_request, request.params, request.body));
+    let request_id = records.decoder().request_id;
+    let mut sending = std::pin::pin!(upload(
+        writer,
+        request_id,
+        after_request,
+        request.params,
+        request.body
+    ));
     let mut receiving = std::pin::pin!(download(records, request.stdout, request.stderr));
     let mut finished = request.finished;
     let mut upload = Upload::Running;
@@ -366,6 +376,7 @@ where
 /// is told about the latter with an abort record, and the caller has to close the connection.
 async fn upload<W, B>(
     writer: &mut W,
+    request_id: RequestId,
     after_request: AfterRequest,
     params: BytesMut,
     mut body: CgiRequest<B>,
@@ -379,17 +390,17 @@ where
     const RESPONDER: u8 = 1;
     let mut buffer = BytesMut::new();
     let begin = [0, RESPONDER, after_request.flags(), 0, 0, 0, 0, 0];
-    append_records(&mut buffer, Sent::BeginRequest, &begin);
-    append_records(&mut buffer, Sent::Params, &params);
-    append_empty_record(&mut buffer, Sent::Params);
+    append_records(&mut buffer, request_id, Sent::BeginRequest, &begin);
+    append_records(&mut buffer, request_id, Sent::Params, &params);
+    append_empty_record(&mut buffer, request_id, Sent::Params);
     drop(params);
     send(writer, &mut buffer).await?;
 
     while let Some(data) = body.next().await {
         match data {
-            Ok(data) => append_records(&mut buffer, Sent::Stdin, &data),
+            Ok(data) => append_records(&mut buffer, request_id, Sent::Stdin, &data),
             Err(error) => {
-                append_empty_record(&mut buffer, Sent::AbortRequest);
+                append_empty_record(&mut buffer, request_id, Sent::AbortRequest);
                 // An application that does not read must not keep the connection open.
                 let _is_sent = send(writer, &mut buffer).now_or_never();
                 return Err(UploadError::BrokenOff(error));
@@ -397,7 +408,7 @@ where
         }
         send(writer, &mut buffer).await?;
     }
-    append_empty_record(&mut buffer, Sent::Stdin);
+    append_empty_record(&mut buffer, request_id, Sent::Stdin);
     send(writer, &mut buffer).await
 }
 
