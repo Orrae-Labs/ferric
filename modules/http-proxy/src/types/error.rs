@@ -153,6 +153,28 @@ impl From<Box<dyn StdError + Send + Sync>> for ProxyError {
 }
 
 impl ProxyError {
+    /// Whether the connection limits kept the request from being tried on the
+    /// backend. That says nothing about the health of the backend.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn is_connection_limit_reached(&self) -> bool {
+        match self {
+            Self::NoFreeConnection(_) => true,
+            Self::InvalidUpstreamUrl(_)
+            | Self::ConnectFailed(_)
+            | Self::ConnectFailedUnavailable(_)
+            | Self::Io(_)
+            | Self::Hyper(_)
+            | Self::Http(_)
+            | Self::TlsHandshakeFailed(_)
+            | Self::ProxyProtocolWriteFailed(_)
+            | Self::RequestConstructError(_)
+            | Self::SendRequestError(_)
+            | Self::Timeout(_)
+            | Self::Other(_) => false,
+        }
+    }
+
     /// Machine-friendly error type identifier.
     #[inline]
     #[must_use]

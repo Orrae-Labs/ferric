@@ -353,7 +353,7 @@ fn handle_attempt_failure(
     // the retry succeeds. Subsequent failures are recorded.
     let reused_this_attempt = metrics.connection_reused && !reused_before;
     // The backend was not asked, and has just been waited for.
-    let is_pool_full = matches!(e, ProxyError::NoFreeConnection(_));
+    let is_pool_full = e.is_connection_limit_reached();
     let can_retry_same = !is_pool_full
         && *same_upstream_attempt < config.max_retries_per_upstream
         && ctx.req.is_some();
@@ -486,21 +486,16 @@ async fn proxy_to_backend(
     // before falling back to another backend via retry_connection.
     let mut same_upstream_attempt: u32 = 0;
     loop {
-        let mut is_backend_asked = true;
         let tracker_for_attempt = selected.tracker.clone();
         let reused_before = metrics.connection_reused;
-        let outcome =
+        let (outcome, is_backend_asked) =
             match pool::try_send_with_pool(ctx, &target, tracker_for_attempt, metrics).await {
-                Ok(resp) => BackendOutcome::Respond(finish_success(
-                    scope,
-                    ctx,
-                    backend_set,
-                    &selected.upstream,
-                    metrics,
-                    resp,
-                )),
+                Ok(resp) => {
+                    let response =
+                        finish_success(scope, ctx, backend_set, &selected.upstream, metrics, resp);
+                    (BackendOutcome::Respond(response), true)
+                }
                 Err(e) => {
-                    is_backend_asked = !matches!(e, ProxyError::NoFreeConnection(_));
                     let Some(outcome) = handle_attempt_failure(
                         scope,
                         ctx,
@@ -514,7 +509,7 @@ async fn proxy_to_backend(
                         sleep_retry_interval(config.retry_interval).await;
                         continue; // retry same upstream
                     };
-                    outcome
+                    (outcome, !e.is_connection_limit_reached())
                 }
             };
         if let BackendOutcome::Respond(_) = outcome {
