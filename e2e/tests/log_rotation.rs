@@ -209,21 +209,31 @@ async fn test_log_rotation_keep_zero() {
         .unwrap();
     let client = reqwest::Client::new();
 
-    let access_log_1 = log_dir.path().join("access.log.1");
-
-    for _ in 0..30 {
+    for request_number in 1..=30 {
         let resp = client
-            .get(format!("http://localhost:{port}/"))
+            .get(format!(
+                "http://localhost:{port}/index.html?request={request_number}."
+            ))
             .send()
             .await
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
-
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     }
 
+    let access_log = log_dir.path().join("access.log");
+    let content = common::poll_until(async || {
+        std::fs::read_to_string(&access_log)
+            .ok()
+            .filter(|content| content.contains("request=30."))
+    })
+    .await
+    .expect("the last request is not in access.log");
     assert!(
-        !access_log_1.exists(),
+        !content.contains("request=1."),
+        "access.log was not rotated:\n{content}"
+    );
+    assert!(
+        !log_dir.path().join("access.log.1").exists(),
         "Expected access.log.1 to NOT exist (rotate_keep=0 should delete on rotation)"
     );
 
