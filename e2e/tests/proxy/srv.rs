@@ -175,13 +175,6 @@ backend.backend.test. IN A {backend_ip}
         .await
         .unwrap();
 
-    let bind9_ip_str = "127.0.0.1";
-    let bind9_port = bind9
-        .get_host_port_ipv4(ContainerPort::Tcp(53))
-        .await
-        .unwrap();
-    println!("--- BIND9 IP: {bind9_ip_str}, Port: {bind9_port} ---");
-
     resolv_conf
         .as_file_mut()
         .write_all(
