@@ -150,9 +150,11 @@ fn socket_addr_to_raw(
 fn socket_addr_to_raw(address: SocketAddr) -> (i32, SOCKADDR_STORAGE, i32) {
     match address {
         SocketAddr::V4(address) => {
-            let mut sockaddr = SOCKADDR_IN::default();
-            sockaddr.sin_family = AF_INET;
-            sockaddr.sin_port = address.port().to_be();
+            let mut sockaddr = SOCKADDR_IN {
+                sin_family: AF_INET,
+                sin_port: address.port().to_be(),
+                ..SOCKADDR_IN::default()
+            };
             sockaddr.sin_addr.S_un.S_addr = u32::from_ne_bytes(address.ip().octets());
 
             let mut storage = SOCKADDR_STORAGE::default();
@@ -171,10 +173,12 @@ fn socket_addr_to_raw(address: SocketAddr) -> (i32, SOCKADDR_STORAGE, i32) {
             )
         }
         SocketAddr::V6(address) => {
-            let mut sockaddr = SOCKADDR_IN6::default();
-            sockaddr.sin6_family = AF_INET6;
-            sockaddr.sin6_port = address.port().to_be();
-            sockaddr.sin6_flowinfo = address.flowinfo();
+            let mut sockaddr = SOCKADDR_IN6 {
+                sin6_family: AF_INET6,
+                sin6_port: address.port().to_be(),
+                sin6_flowinfo: address.flowinfo(),
+                ..SOCKADDR_IN6::default()
+            };
             sockaddr.sin6_addr.u.Byte = address.ip().octets();
             sockaddr.Anonymous.sin6_scope_id = address.scope_id();
 

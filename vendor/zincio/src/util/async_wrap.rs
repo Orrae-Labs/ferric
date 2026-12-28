@@ -212,11 +212,12 @@ impl<T> Unpin for AsyncWrap<T> {}
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use std::future::Future;
     use std::io;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::task::{Context, Poll};
 
     use futures_util::task::noop_waker;
@@ -299,7 +300,7 @@ mod tests {
             let write_len = len.min(self.chunk_size.max(1));
             let slice = unsafe { std::slice::from_raw_parts(buf.as_buf_ptr(), write_len) };
 
-            let mut guard = self.state.lock().expect("lock writer state");
+            let mut guard = self.state.lock();
             guard.writes += 1;
             guard.data.extend_from_slice(slice);
 
@@ -307,7 +308,7 @@ mod tests {
         }
 
         fn flush(&mut self) -> impl Future<Output = Result<(), io::Error>> {
-            let mut guard = self.state.lock().expect("lock writer state");
+            let mut guard = self.state.lock();
             guard.flushed = true;
             std::future::ready(Ok(()))
         }
@@ -379,7 +380,7 @@ mod tests {
             assert_eq!(n, payload.len());
             wrap.flush().await.expect("flush should succeed");
 
-            let guard = state.lock().expect("lock writer state");
+            let guard = state.lock();
             assert_eq!(guard.data, payload);
             assert!(guard.flushed);
             assert!(guard.writes > 1);

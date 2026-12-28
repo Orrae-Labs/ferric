@@ -12,10 +12,11 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use once_cell::sync::OnceCell;
+use parking_lot::Mutex;
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_C_EVENT};
 
 struct CtrlCState {
@@ -72,10 +73,7 @@ pub fn ctrl_c() -> io::Result<CtrlC> {
 }
 
 fn register_waker(state: &CtrlCState, waker: &Waker) {
-    let mut wakers = state
-        .wakers
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut wakers = state.wakers.lock();
     if let Some(existing) = wakers.iter_mut().find(|existing| existing.will_wake(waker)) {
         *existing = waker.clone();
     } else {
@@ -104,10 +102,7 @@ unsafe extern "system" fn ctrl_c_handler(ctrl_type: u32) -> i32 {
         if let Some(state) = CTRL_C_STATE.get() {
             state.counter.fetch_add(1, Ordering::Release);
             let wakers = {
-                let mut wakers = state
-                    .wakers
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut wakers = state.wakers.lock();
                 std::mem::take(&mut *wakers)
             };
             for waker in wakers {

@@ -23,15 +23,15 @@ mod reaper;
 
 pub(crate) use reaper::{start_zombie_reaper, ZombieReaperMessage};
 
-use std::cell::RefCell;
 use std::ffi::OsStr;
 #[cfg(unix)]
 use std::future::poll_fn;
 use std::io::{self, Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(unix)]
 use mio::Interest;
+use parking_lot::Mutex;
 
 use std::mem::ManuallyDrop;
 #[cfg(unix)]
@@ -766,12 +766,12 @@ impl Command {
 
     /// Set an environment variable for the process.
     #[inline]
-    pub fn env<K, V>(&mut self, key: K, val: V) -> &mut Self
+    pub fn env<K, V>(&mut self, key: K, value: V) -> &mut Self
     where
         K: AsRef<OsStr>,
         V: AsRef<OsStr>,
     {
-        self.inner_mut().env(key, val);
+        self.inner_mut().env(key, value);
         self
     }
 
@@ -861,14 +861,10 @@ impl Command {
     pub async fn status(&mut self) -> io::Result<ExitStatus> {
         if current_driver().is_some() {
             let inner = self.inner.take().ok_or_else(command_consumed_error)?;
-            let shared = Arc::new(Mutex::new(RefCell::new(Some(inner))));
+            let shared = Arc::new(Mutex::new(Some(inner)));
             let shared_clone = shared.clone();
             let result = crate::spawn_blocking(move || {
-                let mut cmd = shared_clone
-                    .try_lock()
-                    .ok()
-                    .and_then(|rc| rc.take())
-                    .expect("command is none");
+                let mut cmd = shared_clone.lock().take().expect("command is none");
                 let status = cmd.status();
                 (status, cmd)
             })
@@ -878,11 +874,7 @@ impl Command {
                 self.inner = Some(cmd);
                 status
             } else {
-                let cmd = shared
-                    .try_lock()
-                    .ok()
-                    .and_then(|rc| rc.take())
-                    .expect("command is none");
+                let cmd = shared.lock().take().expect("command is none");
                 self.inner = Some(cmd);
                 Err(blocking_pool_io_error())
             }
@@ -907,14 +899,10 @@ impl Command {
     pub async fn output(&mut self) -> io::Result<Output> {
         if current_driver().is_some() {
             let inner = self.inner.take().ok_or_else(command_consumed_error)?;
-            let shared = Arc::new(Mutex::new(RefCell::new(Some(inner))));
+            let shared = Arc::new(Mutex::new(Some(inner)));
             let shared_clone = shared.clone();
             let result = crate::spawn_blocking(move || {
-                let mut cmd = shared_clone
-                    .try_lock()
-                    .ok()
-                    .and_then(|rc| rc.take())
-                    .expect("command is none");
+                let mut cmd = shared_clone.lock().take().expect("command is none");
                 let output = cmd.output();
                 (output, cmd)
             })
@@ -924,11 +912,7 @@ impl Command {
                 self.inner = Some(cmd);
                 output
             } else {
-                let cmd = shared
-                    .try_lock()
-                    .ok()
-                    .and_then(|rc| rc.take())
-                    .expect("command is none");
+                let cmd = shared.lock().take().expect("command is none");
                 self.inner = Some(cmd);
                 Err(blocking_pool_io_error())
             }

@@ -380,7 +380,8 @@ impl Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
     use std::task::Waker;
     use std::time::Duration;
 
@@ -392,7 +393,7 @@ mod tests {
         }
 
         fn wake_by_ref(self: &Arc<Self>) {
-            *self.0.lock().unwrap() += 1;
+            *self.0.lock() += 1;
         }
     }
 
@@ -541,9 +542,9 @@ mod tests {
             waker.wake();
         }
 
-        assert_eq!(*counter1.lock().unwrap(), 1);
-        assert_eq!(*counter2.lock().unwrap(), 1);
-        assert_eq!(*counter3.lock().unwrap(), 1);
+        assert_eq!(*counter1.lock(), 1);
+        assert_eq!(*counter2.lock(), 1);
+        assert_eq!(*counter3.lock(), 1);
     }
 
     #[test]
@@ -569,17 +570,17 @@ mod tests {
         let expired = wheel.advance(10);
         assert_eq!(expired.len(), 1);
         expired.into_iter().for_each(std::task::Waker::wake);
-        assert_eq!(*counter1.lock().unwrap(), 1);
+        assert_eq!(*counter1.lock(), 1);
 
         let expired = wheel.advance(90);
         assert_eq!(expired.len(), 1);
         expired.into_iter().for_each(std::task::Waker::wake);
-        assert_eq!(*counter2.lock().unwrap(), 1);
+        assert_eq!(*counter2.lock(), 1);
 
         let expired = wheel.advance(4900);
         assert_eq!(expired.len(), 1);
         expired.into_iter().for_each(std::task::Waker::wake);
-        assert_eq!(*counter3.lock().unwrap(), 1);
+        assert_eq!(*counter3.lock(), 1);
     }
 
     #[test]

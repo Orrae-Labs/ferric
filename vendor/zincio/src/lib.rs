@@ -1,4 +1,6 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// The Windows code has never been checked with it.
+#![cfg_attr(not(windows), warn(clippy::pedantic))]
 
 //! # zincio
 //!

@@ -14,11 +14,12 @@ use std::io;
 use std::os::fd::RawFd;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use futures_util::future::poll_fn;
 use once_cell::sync::OnceCell;
+use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
 /// Unix signal kind wrapper.
@@ -273,10 +274,7 @@ pub fn ctrl_c() -> io::Result<CtrlC> {
 }
 
 fn register_waker(state: &SignalState, waker: &Waker) {
-    let mut wakers = state
-        .wakers
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut wakers = state.wakers.lock();
     if let Some(existing) = wakers.iter_mut().find(|existing| existing.will_wake(waker)) {
         existing.clone_from(waker);
     } else {
@@ -286,10 +284,7 @@ fn register_waker(state: &SignalState, waker: &Waker) {
 
 fn register_signal(kind: SignalKind) -> io::Result<Arc<SignalState>> {
     let registry = registry()?;
-    let mut signals = registry
-        .signals
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut signals = registry.signals.lock();
     if let Some(entry) = signals.get_mut(&kind.0) {
         entry.refs += 1;
         return Ok(entry.state.clone());
@@ -319,10 +314,7 @@ fn unregister_signal(kind: SignalKind) {
     };
 
     let prev_action = {
-        let mut signals = registry
-            .signals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut signals = registry.signals.lock();
         let Some(entry) = signals.get_mut(&kind.0) else {
             return;
         };
@@ -401,20 +393,14 @@ fn dispatch_loop(read_fd: RawFd, registry: &Arc<Registry>) {
 
 fn dispatch_signal(registry: &Registry, signum: libc::c_int) {
     let state = {
-        let signals = registry
-            .signals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let signals = registry.signals.lock();
         signals.get(&signum).map(|entry| entry.state.clone())
     };
 
     if let Some(state) = state {
         state.counter.fetch_add(1, Ordering::Release);
         let wakers = {
-            let mut wakers = state
-                .wakers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut wakers = state.wakers.lock();
             std::mem::take(&mut *wakers)
         };
         for waker in wakers {
