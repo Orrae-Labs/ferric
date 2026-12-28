@@ -83,18 +83,17 @@ impl RateLimitEngine {
 
     /// Fingerprint identifying a rule's bucket parameters.
     fn rule_fingerprint(config: &RateLimitConfig) -> String {
-        let key_type = match &config.key {
-            KeyExtractor::RemoteAddress => "ip",
-            KeyExtractor::Uri => "uri",
+        let header = match &config.key {
+            KeyExtractor::RemoteAddress | KeyExtractor::Uri => "",
             KeyExtractor::Header(name) => name.as_str(),
         };
         format!(
-            "cap:{}|rate:{}|ttl:{}|max:{}|key:{}",
+            "cap:{}|rate:{}|ttl:{}|max:{}|key:{}|{header}",
             config.rate.get() + config.burst,
             config.rate,
             config.bucket_ttl_secs,
             config.max_buckets,
-            key_type
+            key_type_label(&config.key),
         )
     }
 

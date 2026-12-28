@@ -536,3 +536,24 @@ fn rejection_log_keys_are_bounded() {
     assert!(engine.should_log_rejection("global", "rule", "new key"));
     assert_eq!(engine.rejection_logs.len(), 1);
 }
+
+// Requirement: rules with different kinds of keys never share buckets, also when
+// a header is called like another kind.
+#[test]
+fn every_kind_of_key_has_its_own_buckets() {
+    let fingerprints: std::collections::HashSet<_> = [
+        "remote_address",
+        "uri",
+        "request.header.ip",
+        "request.header.uri",
+        "request.header.header",
+    ]
+    .into_iter()
+    .map(|key| {
+        let mut rule = parse_rate_limit_config(&make_rate_limit_config(10, 5)).remove(0);
+        rule.key = KeyExtractor::parse(key).unwrap();
+        RateLimitEngine::rule_fingerprint(&rule)
+    })
+    .collect();
+    assert_eq!(fingerprints.len(), 5, "{fingerprints:?}");
+}
