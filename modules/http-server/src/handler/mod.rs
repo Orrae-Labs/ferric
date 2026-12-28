@@ -53,8 +53,9 @@ use self::pipeline::{PipelineRun, execute_pipeline_stages};
 use self::request_utils::{
     ActiveRequestGuard, ErrorPipelineInput, add_http3_alt_svc_header, builtin_error_response,
     check_backslash_in_path, convert_control_plane_span_links, emit_error_with_trace,
-    execute_error_pipeline, get_http_nested_boolean, is_http3_tunnel, is_options_star_request,
-    normalize_host_header, normalize_http2_http3_request, sanitize_request_url,
+    execute_error_pipeline, get_http_nested_boolean, is_extended_connect, is_http3_tunnel,
+    is_options_star_request, normalize_host_header, normalize_http2_http3_request,
+    sanitize_request_url,
 };
 
 const LOG_TARGET: &str = "ferron-http-server";
@@ -303,6 +304,31 @@ impl RequestScope<'_> {
         .await
         .unwrap_or_else(|| self.builtin_error(status));
         InnerOutcome::early(response, false, None)
+    }
+
+    /// Completes the response to an extended CONNECT. The client takes every
+    /// 2xx for an open tunnel, so only a 101 of the module that opened one
+    /// becomes a 200. A page of another module, such as a static file, does not.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+    )]
+    async fn answer_extended_connect(
+        &self,
+        response: Result<Response<ResponseBody>, io::Error>,
+    ) -> Result<Response<ResponseBody>, io::Error> {
+        let mut response = response?;
+        if response.status() == http::StatusCode::SWITCHING_PROTOCOLS {
+            *response.status_mut() = http::StatusCode::OK;
+        } else if response.status().is_success() {
+            self.log_error(
+                "refused extended CONNECT to a resource that opens no tunnel".to_string(),
+                "extended_connect_error",
+                None,
+            );
+            return self.reject_before_routing(501).await.response;
+        }
+        Ok(response)
     }
 
     /// The 421 response for a connection that did not do the client
@@ -659,11 +685,15 @@ pub async fn request_handler(
         request_trace_context: request_trace_context.as_ref(),
         request_span_key: request_span_key.as_deref(),
     };
+    let is_tunnel = is_extended_connect(&request);
     let InnerOutcome {
         mut response,
         hide_server,
         report,
     } = request_handler_inner(request, &scope, request_policy.as_ref()).await;
+    if is_tunnel {
+        response = scope.answer_extended_connect(response).await;
+    }
 
     if let Some(metadata) = metadata {
         // Compute duration and extract response info only when some sink may consume them.

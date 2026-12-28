@@ -142,7 +142,8 @@ impl Handshake {
     }
 
     /// Whether the backend accepted the upgrade. The response then gets the
-    /// form that the client expects.
+    /// form that the client expects, and the status 101. The HTTP server turns
+    /// that into the 200 for an extended CONNECT.
     ///
     /// # Errors
     ///
@@ -161,7 +162,7 @@ impl Handshake {
                     Ok(false)
                 };
             }
-            Self::ExtendedConnect => {}
+            Self::ExtendedConnect => response.status = StatusCode::SWITCHING_PROTOCOLS,
             Self::AnswerClient {
                 protocol,
                 websocket_accept,
@@ -186,7 +187,6 @@ impl Handshake {
                 {
                     return refused;
                 }
-                response.status = StatusCode::OK;
                 response.headers.remove(http::header::UPGRADE);
                 response.headers.remove(SEC_WEBSOCKET_ACCEPT);
             }
@@ -355,7 +355,7 @@ mod tests {
         let mut answer = response(101, &[("upgrade", "websocket")]);
         answer.headers.insert(SEC_WEBSOCKET_ACCEPT, accept);
         assert!(handshake.finish(&mut answer).unwrap());
-        assert_eq!((answer.status.as_u16(), answer.headers.len()), (200, 0));
+        assert_eq!((answer.status.as_u16(), answer.headers.len()), (101, 0));
 
         for (status, fields) in [
             (101, &[][..]),

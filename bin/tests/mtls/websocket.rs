@@ -717,6 +717,28 @@ fn an_upgrade_does_not_wait_forever_for_the_settings() {
     assert!(head.starts_with("http/1.1 504 "), "{head}");
 }
 
+// Requirement: only the proxy opens a tunnel. Another module that has a page
+// for the URL does not, because the client would take the page for the tunnel.
+#[test]
+fn a_page_is_no_tunnel() {
+    let lab = Lab::new();
+    std::fs::write(lab.path().join("page.txt"), "a page").unwrap();
+    let port = free_port();
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\nconsole_log\nroot \"{}\"\nhttp {{\nprotocols h2c\n\
+         h2_enable_connect_protocol\n}}\nlocation /status {{\nstatus 204\n}}\n}}\n",
+        lab.path().display()
+    );
+    let edge = Ferron::start(lab.path(), "edge", port, &config);
+    block_on(async {
+        for (path, status) in [("/page.txt", 501), ("/status", 501), ("/missing", 404)] {
+            let (response, _to_edge) = open(port, "websocket", path).await;
+            assert_eq!(response.status(), status, "{path}");
+        }
+    });
+    assert!(edge.log().contains("opens no tunnel"), "{}", edge.log());
+}
+
 // Requirement: tunnels count toward the streams that an HTTP/2 backend allows on
 // a connection. Requests beyond them use another connection instead of waiting
 // for a tunnel to end, and streams that have ended are free again.

@@ -71,6 +71,15 @@ pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
     }
 }
 
+/// Whether a request is an extended CONNECT (RFC 8441), also after it was
+/// turned into an upgrade.
+pub(super) fn is_extended_connect(request: &HttpRequest) -> bool {
+    request
+        .extensions()
+        .get::<zincio_http::Protocol>()
+        .is_some()
+}
+
 /// Whether a request asks for a tunnel over HTTP/3, with CONNECT or extended
 /// CONNECT.
 ///
@@ -78,11 +87,7 @@ pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
 /// Ferron refuses them.
 pub(super) fn is_http3_tunnel(request: &HttpRequest) -> bool {
     request.version() == http::Version::HTTP_3
-        && (request.method() == http::Method::CONNECT
-            || request
-                .extensions()
-                .get::<zincio_http::Protocol>()
-                .is_some())
+        && (request.method() == http::Method::CONNECT || is_extended_connect(request))
 }
 
 /// Why the `Host` header of a request is refused.
