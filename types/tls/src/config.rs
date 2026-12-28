@@ -590,7 +590,8 @@ fn ocsp_disabled(config: &ServerConfigurationBlock) -> Option<OcspDisabledAt> {
     }
 }
 
-fn ticket_keys_enabled(entry: &ServerConfigurationDirectiveEntry) -> bool {
+/// Whether the entry is not `ticket_keys false`.
+pub(crate) fn ticket_keys_enabled(entry: &ServerConfigurationDirectiveEntry) -> bool {
     entry
         .args
         .first()

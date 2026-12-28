@@ -1,4 +1,5 @@
 use super::*;
+use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
 use std::io::Write;
 use tempfile::NamedTempFile;
 
@@ -713,5 +714,54 @@ fn the_ticket_lifetime_is_at_most_seven_days() {
     ] {
         let rotator = TicketKeyRotator::new(&keys, interval, String::new(), 3).unwrap();
         assert_eq!(rotator.lifetime(), expected, "{interval:?}");
+    }
+}
+
+/// A `tls` block with `ticket_keys <args> { file "/a.keys"; <settings> }`.
+fn ticket_keys_block(
+    args: Vec<ServerConfigurationValue>,
+    settings: &[(&str, &[ServerConfigurationValue])],
+) -> ServerConfigurationBlock {
+    let block = |directives: Vec<(String, ServerConfigurationDirectiveEntry)>| {
+        let directives = directives.into_iter();
+        ServerConfigurationBlock {
+            directives: std::sync::Arc::new(directives.map(|(n, e)| (n, vec![e])).collect()),
+            ..Default::default()
+        }
+    };
+    let file = ServerConfigurationValue::String("/a.keys".to_owned(), None);
+    let settings = std::iter::once(&("file", std::slice::from_ref(&file)))
+        .chain(settings)
+        .map(|(name, args)| {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: args.to_vec(),
+                ..Default::default()
+            };
+            ((*name).to_owned(), entry)
+        })
+        .collect();
+    let ticket_keys = ServerConfigurationDirectiveEntry {
+        args,
+        children: Some(block(settings)),
+        span: None,
+    };
+    block(vec![("ticket_keys".to_owned(), ticket_keys)])
+}
+
+// Requirement: `ticket_keys false` leaves the key file alone.
+#[test]
+fn disabled_ticket_keys_are_not_used() {
+    let flag = |value| ServerConfigurationValue::Boolean(value, None);
+    for (args, is_used) in [
+        (vec![], true),
+        (vec![flag(true)], true),
+        (vec![flag(false)], false),
+    ] {
+        let config = ticket_keys_block(args.clone(), &[("auto_rotate", &[])]);
+        assert_eq!(
+            TicketKeyRotationConfig::from_config(&config).is_some(),
+            is_used,
+            "{args:?}"
+        );
     }
 }

@@ -53,6 +53,10 @@ With `auto_rotate`, Ferron does the following:
 > [!tip]
 > Automatic rotation also works when several servers share the key file on a network volume.
 
+## Turn the key file off
+
+`ticket_keys false { ... }` keeps the settings but doesn't use them: Ferron neither reads nor writes the key file. Session tickets still work, with random keys that Ferron keeps in memory, so sessions can't be resumed after a restart or on another server.
+
 ## Options
 
 | Parameter           | Type         | Default | Required | Description                   |

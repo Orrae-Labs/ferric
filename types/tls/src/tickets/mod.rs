@@ -36,6 +36,8 @@ use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 
 use ferron_core::config::ServerConfigurationBlock;
 
+use crate::config::ticket_keys_enabled;
+
 mod client_auth;
 pub(crate) use client_auth::ClientAuthTicketer;
 
@@ -48,10 +50,14 @@ pub struct TicketKeyRotationConfig {
 }
 
 impl TicketKeyRotationConfig {
+    /// `None` without a `ticket_keys` block that has a `file`, and with
+    /// `ticket_keys false`.
     #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Option<Self> {
         let ticket_keys_directive = config.directives.get("ticket_keys")?;
-        let ticket_keys_entry = ticket_keys_directive.first()?;
+        let ticket_keys_entry = ticket_keys_directive
+            .first()
+            .filter(|entry| ticket_keys_enabled(entry))?;
         let ticket_keys_block = ticket_keys_entry.children.as_ref()?;
 
         let file = ticket_keys_block
