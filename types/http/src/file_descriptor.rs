@@ -223,24 +223,13 @@ impl ReusedFile {
         let pooled = FD_REUSE_CACHE.with(|c| {
             let mut cache = c.borrow_mut();
             let path_key = (path.as_ref().to_path_buf(), symlink_mode);
-            let mut entry = cache.entries.get_mut(&path_key);
-            let mut result = None;
-            while entry.as_ref().is_some_and(|e| !e.handles.is_empty()) {
-                let tr = entry.as_mut().and_then(|item| item.handles.pop());
-                if tr
-                    .as_ref()
-                    .is_some_and(|tr| tr.pooled_at.elapsed() < FD_CACHE_TTL)
-                {
-                    result = tr;
-                    break;
-                }
-            }
-            if let Some(item) = cache.entries.get(&path_key)
-                && item.handles.is_empty()
-            {
+            let item = cache.entries.get_mut(&path_key)?;
+            let recent = std::iter::from_fn(|| item.handles.pop())
+                .find(|handle| handle.pooled_at.elapsed() < FD_CACHE_TTL);
+            if item.handles.is_empty() {
                 cache.entries.remove(&path_key);
             }
-            result
+            recent
         });
 
         if let Some(pooled) = pooled {

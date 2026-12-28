@@ -73,24 +73,10 @@ pub fn parse_q_value_header_grouped(header: &str) -> Vec<BTreeSet<String>> {
 
     values.sort_by(|a, b| b.q_value.partial_cmp(&a.q_value).unwrap_or(Ordering::Equal));
 
-    let mut grouped: Vec<BTreeSet<String>> = Vec::new();
-    if let Some(first) = values.first() {
-        grouped.push(BTreeSet::from([first.value.clone()]));
-    }
-    for (previous, current) in values.iter().zip(values.iter().skip(1)) {
-        if current.q_value == previous.q_value {
-            if let Some(last) = grouped.last_mut() {
-                last.insert(current.value.clone());
-            } else {
-                // The grouped vector is empty...
-                grouped.push(BTreeSet::from([current.value.clone()]));
-            }
-        } else {
-            grouped.push(BTreeSet::from([current.value.clone()]));
-        }
-    }
-
-    grouped
+    values
+        .chunk_by(|a, b| a.q_value == b.q_value)
+        .map(|group| group.iter().map(|value| value.value.clone()).collect())
+        .collect()
 }
 
 #[cfg(test)]

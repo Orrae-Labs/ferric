@@ -114,19 +114,12 @@ fn resolve_query_param(n: &str, ctx: &HttpContext) -> Option<String> {
                 // case-sensitive.
                 //
                 // BUT, query parameter names can be URL-encoded, so handle that too.
-                let Some((oquery_param, oquery_value)) = p.split_once('=') else {
-                    return (urlencoding::decode(p).ok() == Some(Cow::Borrowed(&query_param)))
-                        .then_some(None)
-                        .flatten();
-                };
-                (urlencoding::decode(oquery_param).ok() == Some(Cow::Borrowed(&query_param)))
-                    .then_some(Some(oquery_value))
-                    .flatten()
+                let (name, value) = p.split_once('=')?;
+                urlencoding::decode(name)
+                    .is_ok_and(|name| name == query_param)
+                    .then_some(value)
             })
-            .map(urlencoding::decode)
-            .transpose()
-            .ok()
-            .flatten()
+            .and_then(|value| urlencoding::decode(value).ok())
             .map(Cow::into_owned)
     })
 }
@@ -148,21 +141,14 @@ fn resolve_cookie(n: &str, ctx: &HttpContext) -> Option<String> {
             .rev()
             .map(str::trim)
             .find_map(|p| {
-                let Some((ocookie_name, ocookie_value)) = p.split_once('=') else {
-                    return (urlencoding::decode(p).ok() == Some(Cow::Borrowed(&cookie_name)))
-                        .then_some(None)
-                        .flatten();
-                };
-                (urlencoding::decode(ocookie_name).ok() == Some(Cow::Borrowed(&cookie_name)))
-                    .then_some(Some(ocookie_value))
-                    .flatten()
+                let (name, value) = p.split_once('=')?;
+                urlencoding::decode(name)
+                    .is_ok_and(|name| name == cookie_name)
+                    .then_some(value)
             })
             // Server-side frameworks typically decode URL-encoded cookie values,
             // so do the same here.
-            .map(urlencoding::decode)
-            .transpose()
-            .ok()
-            .flatten()
+            .and_then(|value| urlencoding::decode(value).ok())
             .map(Cow::into_owned)
     })
 }
@@ -293,5 +279,53 @@ pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
                 .map(std::string::ToString::to_string)
         }
         n => ctx.variables.get(n).cloned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::{BodyExt, Empty};
+
+    use super::*;
+
+    fn context(uri: &str, cookie: &str) -> HttpContext {
+        let mut request = http::Request::new(
+            Empty::<bytes::Bytes>::new()
+                .map_err(|never| match never {})
+                .boxed_unsync(),
+        );
+        *request.uri_mut() = uri.parse().unwrap();
+        request
+            .headers_mut()
+            .insert(http::header::COOKIE, cookie.parse().unwrap());
+        HttpContext {
+            req: Some(request),
+            ..HttpContext::default()
+        }
+    }
+
+    // Requirement: names and values are URL-decoded, the last value counts, and
+    // an entry without `=` has no value.
+    #[test]
+    fn query_parameters_and_cookies_resolve_to_their_last_decoded_value() {
+        for (pairs, expected) in [
+            (&["a=1", "a=2"][..], Some("2")),
+            (&["%61=x%20y"], Some("x y")),
+            (&["a=1", "a"], Some("1")),
+            (&["a"], None),
+            (&["a="], Some("")),
+            (&["A=1"], None),
+            (&["a=1=2", "b=3"], Some("1=2")),
+            (&["a=%ff"], None),
+        ] {
+            let ctx = context(&format!("/?{}", pairs.join("&")), &pairs.join("; "));
+            for name in ["request.uri.query.a", "request.cookie.a"] {
+                assert_eq!(
+                    resolve_variable(name, &ctx).as_deref(),
+                    expected,
+                    "{name} {pairs:?}"
+                );
+            }
+        }
     }
 }
