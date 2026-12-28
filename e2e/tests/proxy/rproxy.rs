@@ -8,19 +8,6 @@ use testcontainers::{
 };
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 
-async fn create_otlp_container(
-    network: &str,
-) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let otlp_image = e2e::common::build_otlp_image().await?;
-    otlp_image
-        .with_exposed_port(ContainerPort::Tcp(4318))
-        .with_wait_for(WaitFor::seconds(2))
-        .with_network(network)
-        .with_hostname("otlp")
-        .start()
-        .await
-}
-
 async fn create_backend_container(
     network: &str,
     cert_dir: &Path,
@@ -156,6 +143,16 @@ impl RProxyTestContext {
     request.uri.path == "/tls"
   }
 
+  match CLIENT_IP {
+    request.uri.path == "/client-ip"
+  }
+
+  if CLIENT_IP {
+    status 200 {
+      body "{{remote.ip}}"
+    }
+  }
+
   if HEADER {
     proxy "http://backend:3000" {
       request_header "X-Some-Header" "something"
@@ -272,18 +269,13 @@ impl CircuitBreakerTestContext {
     async fn get(&self, path: &str) -> reqwest::Response {
         let url = format!("{}/{}", self.base_url, path.trim_start_matches('/'));
 
-        for _ in 0..5 {
-            match self.client.get(&url).send().await {
-                Ok(response) => return response,
-                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
-            }
+        match self.client.get(&url).send().await {
+            Ok(response) => response,
+            Err(error) => panic!(
+                "GET {url} failed: {error:?}\nFerron logs:\n{}",
+                self.ferron_logs().await
+            ),
         }
-
-        panic!(
-            "Request to {} failed repeatedly. Ferron logs:\n{}",
-            url,
-            self.ferron_logs().await
-        );
     }
 
     async fn assert_response(
@@ -346,21 +338,24 @@ async fn test_websocket() {
 #[tokio::test]
 async fn test_x_forwarded_for() {
     let ctx = RProxyTestContext::new("xff").await;
-    let response = ctx
-        .client
-        .get(format!("{}/ip", ctx.base_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    let ip = response.text().await.unwrap();
-    assert!(!ip.is_empty(), "IP should not be empty");
-    assert!(
-        ip.parse::<std::net::IpAddr>().is_ok(),
-        "Response should be a valid IP address: {ip}"
-    );
+    let get_ip = async |path: &str| {
+        let response = ctx
+            .client
+            .get(format!("{}{path}", ctx.base_url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let ip = response.text().await.unwrap();
+        ip.parse::<std::net::IpAddr>()
+            .unwrap_or_else(|error| panic!("{ip:?}: {error}"))
+            .to_canonical()
+    };
+
+    let ip_seen_by_backend = get_ip("/ip").await;
+    assert_eq!(ip_seen_by_backend, get_ip("/client-ip").await);
     assert_ne!(
-        ip.parse::<std::net::IpAddr>().unwrap(),
+        ip_seen_by_backend,
         ctx.ferron.get_bridge_ip_address().await.unwrap()
     );
 }
@@ -604,9 +599,15 @@ async fn poll_for_reused_connection(
             && response.status().is_success()
             && let Ok(body) = response.text().await
         {
-            if body.contains("ferron_proxy_requests")
-                && body.contains("ferron_proxy_connection_reused=\"1\"")
-            {
+            let reused = body.lines().any(|line| {
+                line.starts_with("ferron_proxy_requests")
+                    && line.contains("ferron_proxy_connection_reused=\"1\"")
+                    && line
+                        .rsplit_once(' ')
+                        .and_then(|(_, value)| value.parse::<f64>().ok())
+                        .is_some_and(|value| value > 0.0)
+            });
+            if reused {
                 return Ok(());
             }
             last_body = body;
@@ -636,7 +637,6 @@ async fn test_proxy_keepalive_metrics() {
     let _backend = create_backend_container(network, cert_dir.path(), "backend", "backend", 0)
         .await
         .unwrap();
-    let otlp = create_otlp_container(network).await.unwrap();
 
     config_file
         .as_file_mut()
@@ -685,12 +685,21 @@ async fn test_proxy_keepalive_metrics() {
     }
 
     ferron.stop().await.unwrap();
-    otlp.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn test_hop_by_hop_headers_stripped() {
     let ctx = RProxyTestContext::new("hopbyhop").await;
+
+    let response = ctx
+        .client
+        .get(format!("{}/echo-header?name=x-end-to-end", ctx.base_url))
+        .header("X-End-To-End", "kept")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "kept");
 
     let response = ctx
         .client
