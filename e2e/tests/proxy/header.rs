@@ -5,7 +5,6 @@ use testcontainers::{
     core::{ContainerPort, Mount, WaitFor},
     runners::AsyncRunner,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 async fn create_ferron_container_proxy(
     network: &str,
@@ -15,7 +14,7 @@ async fn create_ferron_container_proxy(
     let ferron_image = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
-        .with_wait_for(WaitFor::seconds(3))
+        .with_wait_for(WaitFor::message_on_stdout("HTTP server listening on"))
         .with_network(network)
         .with_hostname(hostname)
         .with_mount(Mount::bind_mount(
@@ -24,6 +23,16 @@ async fn create_ferron_container_proxy(
         ))
         .start()
         .await
+}
+
+async fn request_from(port: u16, client_ip: &str) -> String {
+    let request = format!(
+        "PROXY TCP4 {client_ip} 127.0.0.1 12345 80\r\n\
+         GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    );
+    e2e::common::raw_exchange(port, request.as_bytes())
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -85,23 +94,11 @@ async fn test_proxy_header_end_to_end() {
         .await
         .unwrap();
 
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port_a))
-        .await
-        .unwrap();
-    let proxy_header = b"PROXY TCP4 1.2.3.4 127.0.0.1 12345 80\r\n";
-    let http_request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let blocked = request_from(port_a, "1.2.3.4").await;
+    let allowed = request_from(port_a, "1.2.3.5").await;
 
-    stream.write_all(proxy_header).await.unwrap();
-    stream.write_all(http_request).await.unwrap();
-    stream.flush().await.unwrap();
-
-    let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).await.unwrap();
-    let response = String::from_utf8_lossy(&buf);
-
-    // Ferron A should have received 1.2.3.4, then sent it to Ferron B via PROXY v1.
-    // Ferron B should have blocked it.
-    if !response.contains("403") {
+    // Ferron B only sees the client address that Ferron A sends on in the PROXY header.
+    if !blocked.starts_with("HTTP/1.1 403 ") || !allowed.starts_with("HTTP/1.1 200 ") {
         let stdout = e2e::common::stdout_text(&ferron_a).await;
         let stderr = e2e::common::stderr_text(&ferron_a).await;
         println!("--- Ferron A stdout ---\n{stdout}\n--- Ferron A stderr ---\n{stderr}\n---");
@@ -110,8 +107,7 @@ async fn test_proxy_header_end_to_end() {
         let stderr_b = e2e::common::stderr_text(&ferron_b).await;
         println!("--- Ferron B stdout ---\n{stdout_b}\n--- Ferron B stderr ---\n{stderr_b}\n---");
     }
-    assert!(
-        response.contains("403"),
-        "Should be blocked by Ferron B, got: {response}"
-    );
+    assert!(blocked.starts_with("HTTP/1.1 403 "), "{blocked}");
+    assert!(allowed.starts_with("HTTP/1.1 200 "), "{allowed}");
+    assert!(allowed.contains("Success from B"), "{allowed}");
 }
