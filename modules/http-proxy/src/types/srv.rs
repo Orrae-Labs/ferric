@@ -89,8 +89,8 @@ async fn look_up_targets(
         return LookupOutcome::Failed;
     };
 
-    let (outcome, error) = resolver.look_up(&srv_name, TARGETS).await;
-    if let Some(e) = error {
+    let answer = resolver.look_up(&srv_name, TARGETS).await;
+    if let Some(e) = answer.error() {
         event_sink.emit(ferron_observability::Event::Log(
             ferron_observability::LogEvent {
                 level: ferron_observability::LogLevel::Warn,
@@ -111,7 +111,7 @@ async fn look_up_targets(
             },
         ));
     }
-    outcome
+    answer.into_outcome()
 }
 
 #[cfg(test)]

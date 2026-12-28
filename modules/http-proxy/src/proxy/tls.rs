@@ -6,10 +6,9 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 
 use crate::types::error::with_causes;
-use crate::types::upstream::{CaBundle, MtlsCredentials};
+use crate::types::upstream::{CaBundle, MtlsCredentials, ServerVerification, UpstreamProtocol};
 
-/// Cached client configs keyed by `(http2, http2_only, no_verification)`.
-type TlsClientConfigMap = HashMap<(bool, bool, bool), Arc<ClientConfig>>;
+type TlsClientConfigMap = HashMap<(UpstreamProtocol, ServerVerification), Arc<ClientConfig>>;
 
 /// What upstream connections share until the next configuration load.
 #[derive(Default)]
@@ -50,26 +49,27 @@ fn default_roots() -> RootCertStore {
     reason = "the aws-lc-rs default provider supports the safe default protocol versions (TLS 1.2 and 1.3), so the builder cannot fail"
 )]
 fn build_tls_config(
-    http2: bool,
-    http2_only: bool,
-    no_verification: bool,
+    protocol: UpstreamProtocol,
+    verification: ServerVerification,
     mtls_credentials: Option<Arc<MtlsCredentials>>,
     ca_bundle: Option<Arc<CaBundle>>,
     cache: &TlsClientCache,
 ) -> ClientConfig {
     let builder = ferron_tls::builder::client_config_builder()
         .expect("failed to initialize Rustls client builder");
-    let builder = if no_verification {
-        builder
+    let builder = match (verification, ca_bundle) {
+        (ServerVerification::Skip, _) => builder
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
-    } else if let Some(bundle) = ca_bundle {
-        builder.with_root_certificates(bundle.roots())
-    } else {
-        let roots = cache
-            .default_roots
-            .get_or_init(|| Arc::new(default_roots()));
-        builder.with_root_certificates(Arc::clone(roots))
+            .with_custom_certificate_verifier(Arc::new(NoServerVerifier)),
+        (ServerVerification::Verify, Some(bundle)) => {
+            builder.with_root_certificates(bundle.roots())
+        }
+        (ServerVerification::Verify, None) => {
+            let roots = cache
+                .default_roots
+                .get_or_init(|| Arc::new(default_roots()));
+            builder.with_root_certificates(Arc::clone(roots))
+        }
     };
     let mut tls_client_config = if let Some(client_auth) = mtls_credentials {
         builder.with_client_cert_resolver(client_auth.resolver())
@@ -77,13 +77,11 @@ fn build_tls_config(
         builder.with_no_client_auth()
     };
 
-    if http2_only {
-        tls_client_config.alpn_protocols = vec![b"h2".to_vec()];
-    } else if http2 {
-        tls_client_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    } else {
-        tls_client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    }
+    tls_client_config.alpn_protocols = match protocol {
+        UpstreamProtocol::Http1 => vec![b"http/1.1".to_vec()],
+        UpstreamProtocol::PreferHttp2 => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+        UpstreamProtocol::Http2Only => vec![b"h2".to_vec()],
+    };
 
     tls_client_config
 }
@@ -95,18 +93,14 @@ fn build_tls_config(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn cached_tls_config(
-    http2: bool,
-    http2_only: bool,
-    no_verification: bool,
+    protocol: UpstreamProtocol,
+    verification: ServerVerification,
     mtls_credentials: Option<Arc<MtlsCredentials>>,
     ca_bundle: Option<Arc<CaBundle>>,
 ) -> Arc<ClientConfig> {
     let cache = TLS_CLIENT_CACHE.load();
-    let cache_key = (mtls_credentials.is_none() && ca_bundle.is_none()).then_some((
-        http2,
-        http2_only,
-        no_verification,
-    ));
+    let cache_key =
+        (mtls_credentials.is_none() && ca_bundle.is_none()).then_some((protocol, verification));
     if let Some(cache_key) = cache_key
         && let Some(config) = cache.configs.read().get(&cache_key)
     {
@@ -114,9 +108,8 @@ pub(crate) fn cached_tls_config(
     }
 
     let config = Arc::new(build_tls_config(
-        http2,
-        http2_only,
-        no_verification,
+        protocol,
+        verification,
         mtls_credentials,
         ca_bundle,
         &cache,

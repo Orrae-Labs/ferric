@@ -17,7 +17,8 @@ use crate::types::health::{
     UpstreamHealthCheckConfig,
 };
 use crate::types::upstream::{
-    ConnectionSetup, MtlsCredentials, ProxyHeader, ResolvedUpstream, Upstream,
+    ConnectionSetup, MtlsCredentials, ProxyHeader, ResolvedUpstream, ServerVerification, Upstream,
+    UpstreamProtocol,
 };
 
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -195,12 +196,12 @@ fn probe_connector<C>(
     let builder = HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http();
-    if connection.http2_only {
-        builder.enable_http2().wrap_connector(inner)
-    } else if connection.http2 {
-        builder.enable_http1().enable_http2().wrap_connector(inner)
-    } else {
-        builder.enable_http1().wrap_connector(inner)
+    match connection.protocol() {
+        UpstreamProtocol::Http1 => builder.enable_http1().wrap_connector(inner),
+        UpstreamProtocol::PreferHttp2 => {
+            builder.enable_http1().enable_http2().wrap_connector(inner)
+        }
+        UpstreamProtocol::Http2Only => builder.enable_http2().wrap_connector(inner),
     }
 }
 
@@ -266,7 +267,7 @@ async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
         &full_url,
         config,
         ProbeClientOptions {
-            no_verification: config.no_verification,
+            verification: ServerVerification::from_no_verification(config.no_verification),
             mtls: upstream.mtls.clone(),
             pinned: upstream.connect_to,
             unix_socket: upstream.proxy_unix.as_deref(),
@@ -286,8 +287,7 @@ async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
 }
 
 struct ProbeClientOptions<'a> {
-    /// Disable TLS certificate verification.
-    no_verification: bool,
+    verification: ServerVerification,
     mtls: Option<Arc<MtlsCredentials>>,
     pinned: Option<std::net::SocketAddr>,
     /// Unix socket to connect to instead of an address.
@@ -352,16 +352,15 @@ async fn send_probe(
     use hyper_util::rt::TokioExecutor;
 
     let ProbeClientOptions {
-        no_verification,
+        verification,
         mtls,
         pinned,
         unix_socket,
         connection,
     } = options;
     let mut tls_config = crate::proxy::cached_tls_config(
-        connection.http2,
-        connection.http2_only,
-        no_verification,
+        connection.protocol(),
+        verification,
         mtls,
         connection.ca_bundle.clone(),
     )
@@ -373,7 +372,11 @@ async fn send_probe(
     // Without TLS nothing negotiates the protocol, so `http2` alone means that
     // the backend speaks HTTP/2.
     let is_https = request.uri().scheme() == Some(&http::uri::Scheme::HTTPS);
-    client.http2_only(connection.http2_only || (connection.http2 && !is_https));
+    client.http2_only(match connection.protocol() {
+        UpstreamProtocol::Http1 => false,
+        UpstreamProtocol::PreferHttp2 => !is_https,
+        UpstreamProtocol::Http2Only => true,
+    });
 
     if let Some(path) = unix_socket {
         #[cfg(unix)]

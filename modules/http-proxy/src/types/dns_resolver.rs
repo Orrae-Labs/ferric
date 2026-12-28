@@ -7,7 +7,7 @@
 //! working backends would be dropped. So each query is made on its own here.
 
 use std::net::IpAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 use hickory_proto::rr::{Name, RData, RecordType};
@@ -19,6 +19,67 @@ use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::proto::rr::IntoName;
 
 use super::dns_cache::{LookupOutcome, SrvTarget, is_no_records};
+
+/// What the DNS server answered, with the errors to report.
+#[derive(Debug)]
+pub(super) enum Answer<T> {
+    /// The records, and how long they may be cached.
+    Found {
+        records: Vec<T>,
+        ttl: Duration,
+        /// Set if the query for another record type failed.
+        partial_failure: Option<PartialFailure<T>>,
+    },
+    /// The DNS server says that there are no such records, sometimes without an
+    /// error.
+    NoRecords(Option<NetError>),
+    /// The DNS server could not be reached or could not answer.
+    Failed(NetError),
+}
+
+/// The queries of a lookup that failed.
+#[derive(Debug)]
+pub(super) struct PartialFailure<T> {
+    /// Matches the records that the failed queries would have given.
+    unanswered: Vec<fn(&T) -> bool>,
+    /// The error of the last one.
+    error: NetError,
+}
+
+impl<T> Answer<T> {
+    pub(super) const fn error(&self) -> Option<&NetError> {
+        match self {
+            Self::Found {
+                partial_failure: Some(PartialFailure { error, .. }),
+                ..
+            }
+            | Self::NoRecords(Some(error))
+            | Self::Failed(error) => Some(error),
+            Self::Found {
+                partial_failure: None,
+                ..
+            }
+            | Self::NoRecords(None) => None,
+        }
+    }
+
+    /// The part of the answer that the cache needs.
+    pub(super) fn into_outcome(self) -> LookupOutcome<T> {
+        match self {
+            Self::Found {
+                records,
+                ttl,
+                partial_failure,
+            } => LookupOutcome::Found {
+                records,
+                ttl,
+                unanswered: partial_failure.map_or_default(|failure| failure.unanswered),
+            },
+            Self::NoRecords(_) => LookupOutcome::NoRecords,
+            Self::Failed(_) => LookupOutcome::Failed,
+        }
+    }
+}
 
 /// One record type of a lookup.
 pub(super) struct RecordQuery<T: 'static> {
@@ -135,15 +196,11 @@ impl DnsResolver {
     ///
     /// The first name with records counts. There are no records only if the DNS
     /// server says so for every name and record type, as with `getaddrinfo` in
-    /// glibc. The error is the one to report.
-    pub(super) async fn look_up<T>(
-        &self,
-        host: &str,
-        queries: &[RecordQuery<T>],
-    ) -> (LookupOutcome<T>, Option<NetError>) {
+    /// glibc.
+    pub(super) async fn look_up<T>(&self, host: &str, queries: &[RecordQuery<T>]) -> Answer<T> {
         let names = match self.names(host) {
             Ok(names) => names,
-            Err(error) => return (LookupOutcome::Failed, Some(error)),
+            Err(error) => return Answer::Failed(error),
         };
         let mut failure = None;
         let mut no_records = None;
@@ -155,26 +212,20 @@ impl DnsResolver {
             )
             .await;
             match merge(queries, answers) {
-                (outcome @ LookupOutcome::Found { .. }, error) => return (outcome, error),
-                (LookupOutcome::Failed, error) => failure = Some(error),
-                (LookupOutcome::NoRecords, error) => no_records = error,
+                found @ Answer::Found { .. } => return found,
+                Answer::Failed(error) => failure = Some(error),
+                Answer::NoRecords(error) => no_records = error,
             }
         }
-        failure.map_or((LookupOutcome::NoRecords, no_records), |error| {
-            (LookupOutcome::Failed, error)
-        })
+        failure.map_or(Answer::NoRecords(no_records), Answer::Failed)
     }
 }
 
 /// Combines the answers to `queries` for one name.
-fn merge<T>(
-    queries: &[RecordQuery<T>],
-    answers: Vec<Result<Lookup, NetError>>,
-) -> (LookupOutcome<T>, Option<NetError>) {
+fn merge<T>(queries: &[RecordQuery<T>], answers: Vec<Result<Lookup, NetError>>) -> Answer<T> {
     let mut records = Vec::new();
     let mut valid_until: Option<Instant> = None;
-    let mut unanswered = Vec::new();
-    let mut failure = None;
+    let mut failure: Option<PartialFailure<T>> = None;
     let mut no_records = None;
     for (query, answer) in queries.iter().zip(answers) {
         match answer {
@@ -193,23 +244,20 @@ fn merge<T>(
             }
             Err(error) if is_no_records(&error) => no_records = Some(error),
             Err(error) => {
+                let mut unanswered = failure.map_or_default(|failure| failure.unanswered);
                 unanswered.push(query.matches);
-                failure = Some(error);
+                failure = Some(PartialFailure { unanswered, error });
             }
         }
     }
-    if let Some(valid_until) = valid_until {
-        let ttl = valid_until.saturating_duration_since(Instant::now());
-        let found = LookupOutcome::Found {
+    match (valid_until, failure) {
+        (Some(valid_until), partial_failure) => Answer::Found {
             records,
-            ttl,
-            unanswered,
-        };
-        (found, failure)
-    } else if failure.is_some() {
-        (LookupOutcome::Failed, failure)
-    } else {
-        (LookupOutcome::NoRecords, no_records)
+            ttl: valid_until.saturating_duration_since(Instant::now()),
+            partial_failure,
+        },
+        (None, Some(failure)) => Answer::Failed(failure.error),
+        (None, None) => Answer::NoRecords(no_records),
     }
 }
 
@@ -282,10 +330,10 @@ mod tests {
     /// The addresses of `backend.test`, or `None` if the lookup failed.
     async fn addresses(replies: Vec<(&'static str, RecordType, Reply)>) -> Option<Vec<IpAddr>> {
         let resolver = resolver(replies).await;
-        match resolver.look_up("backend.test", ADDRESSES).await.0 {
-            LookupOutcome::Found { records, .. } => Some(records),
-            LookupOutcome::NoRecords => Some(Vec::new()),
-            LookupOutcome::Failed => None,
+        match resolver.look_up("backend.test", ADDRESSES).await {
+            Answer::Found { records, .. } => Some(records),
+            Answer::NoRecords(_) => Some(Vec::new()),
+            Answer::Failed(_) => None,
         }
     }
 
@@ -324,10 +372,10 @@ mod tests {
         }
 
         let resolver = resolver(vec![(name, A, v4()), (name, AAAA, BROKEN)]).await;
-        let (outcome, error) = resolver.look_up("backend.test", ADDRESSES).await;
-        assert!(error.is_some());
-        let LookupOutcome::Found { unanswered, .. } = outcome else {
-            panic!("no records: {outcome:?}");
+        let answer = resolver.look_up("backend.test", ADDRESSES).await;
+        assert!(answer.error().is_some());
+        let LookupOutcome::Found { unanswered, .. } = answer.into_outcome() else {
+            panic!("no records");
         };
         let missed = |ip: &str| {
             unanswered
@@ -342,11 +390,11 @@ mod tests {
     async fn an_srv_name_is_gone_only_if_every_name_is() {
         let name = "_http._tcp.backend.test.";
         let broken = resolver(vec![(name, SRV, BROKEN)]).await;
-        let (outcome, _) = broken.look_up("_http._tcp.backend.test", TARGETS).await;
-        assert!(matches!(outcome, LookupOutcome::Failed), "{outcome:?}");
+        let answer = broken.look_up("_http._tcp.backend.test", TARGETS).await;
+        assert!(matches!(answer, Answer::Failed(_)), "{answer:?}");
         let gone = resolver(vec![]).await;
-        let (outcome, _) = gone.look_up("_http._tcp.backend.test", TARGETS).await;
-        assert!(matches!(outcome, LookupOutcome::NoRecords), "{outcome:?}");
+        let answer = gone.look_up("_http._tcp.backend.test", TARGETS).await;
+        assert!(matches!(answer, Answer::NoRecords(_)), "{answer:?}");
     }
 
     #[tokio::test]

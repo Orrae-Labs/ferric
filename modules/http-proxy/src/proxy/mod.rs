@@ -235,57 +235,6 @@ fn circuit_breaker<'a>(
     )
 }
 
-/// Records a successful backend response and finishes the client response.
-fn finish_success(
-    scope: &RequestScope<'_>,
-    ctx: &HttpContext,
-    backend_set: &mut BackendSet<'_>,
-    upstream: &Arc<ResolvedUpstream>,
-    metrics: &ProxyMetrics,
-    resp: HttpResponse,
-) -> HttpResponse {
-    let config = scope.config;
-    if let Some(status) = metrics.status_code {
-        let changed = circuit_breaker(config, scope.shared, ctx, &ctx.events).record_response(
-            upstream,
-            status,
-            Some(metrics.upstream_time_secs),
-        );
-        if changed {
-            backend_set.mark_circuit_state_changed(upstream.clone());
-        }
-    }
-
-    if metrics.upstream_time_secs > 0.0
-        && let (LoadBalancerAlgorithmInner::P2cEwma(ewma_params), Some(ewma_state)) =
-            (scope.shared.algorithm, scope.shared.ewma_state)
-    {
-        crate::upstream::lb::p2c_ewma::update_ewma(
-            ewma_state,
-            upstream,
-            metrics.upstream_time_secs,
-            ewma_params,
-        );
-    }
-
-    let resp = if scope.cookie_set {
-        resp
-    } else {
-        maybe_set_affinity_cookie(
-            resp,
-            config.affinity.as_ref(),
-            scope
-                .affinity_key
-                .map(|k| String::from_utf8_lossy(k).to_string()),
-        )
-    };
-
-    if let Some(budget) = scope.shared.retry_budget {
-        budget.record_request();
-    }
-    resp
-}
-
 /// Logs a final backend failure and builds the error response for it.
 fn failure_response(
     ctx: &HttpContext,
@@ -328,100 +277,167 @@ fn failure_response(
     HttpResponse::BuiltinError(status.as_u16(), None)
 }
 
-/// Handles a failed attempt: records it, then decides between a same-upstream
-/// retry (`None`), a failover, or a final response.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the attempt's state is split between borrowed request scope, backend set, metrics and loop counters; bundling them would only move the list"
-)]
-fn handle_attempt_failure(
-    scope: &RequestScope<'_>,
-    ctx: &HttpContext,
-    backend_set: &mut BackendSet<'_>,
-    upstream: &Arc<ResolvedUpstream>,
-    e: &ProxyError,
-    metrics: &mut ProxyMetrics,
-    reused_before: bool,
-    same_upstream_attempt: &mut u32,
-) -> Option<BackendOutcome> {
-    let config = scope.config;
-    // Stale pooled connections (e.g. Apache graceful reload or
-    // Compose recreate closing idle keepalives) fail once with
-    // SendRequestError and succeed on a fresh connection. Don't
-    // count that first reused failure toward the breaker when a
-    // same-upstream retry will be attempted; it is forgiven if
-    // the retry succeeds. Subsequent failures are recorded.
-    let reused_this_attempt = metrics.connection_reused && !reused_before;
-    // The backend was not asked, and has just been waited for.
-    let is_pool_full = e.is_connection_limit_reached();
-    let can_retry_same = !is_pool_full
-        && *same_upstream_attempt < config.max_retries_per_upstream
-        && ctx.req.is_some();
-    let is_stale_reuse =
-        reused_this_attempt && can_retry_same && matches!(e, ProxyError::SendRequestError(_));
-    if !is_stale_reuse && !is_pool_full {
-        let changed =
-            circuit_breaker(config, scope.shared, ctx, &ctx.events).record_failure(upstream);
-        if changed {
-            backend_set.mark_circuit_state_changed(upstream.clone());
-        }
-    }
+/// What follows a failed attempt.
+enum AfterFailure {
+    RetrySameBackend,
+    Failover,
+    /// No attempt is left, or the retry budget is exhausted.
+    Respond(HttpResponse),
+}
 
-    // First, try to retry the same upstream on intermittent failures.
-    // Only idempotent/replayable requests (ctx.req still present after
-    // body recycle in send_via_wrapper) are retried.
-    if can_retry_same {
-        if let Some(response) = take_retry_token(scope, ctx, upstream, e, metrics) {
-            return Some(BackendOutcome::Respond(response));
-        }
-        *same_upstream_attempt += 1;
-        metrics.same_upstream_retry_count += 1;
-        metrics.retry_count += 1;
-        emit_attempt_warning(
-            ctx,
+/// The attempts to send one request to one backend.
+struct BackendAttempts<'a, 'set> {
+    scope: &'a RequestScope<'a>,
+    backend_set: &'a mut BackendSet<'set>,
+    upstream: &'a Arc<ResolvedUpstream>,
+    metrics: &'a mut ProxyMetrics,
+    retry_count: u32,
+}
+
+impl BackendAttempts<'_, '_> {
+    /// Records a successful backend response and finishes the client response.
+    fn finish_success(&mut self, ctx: &HttpContext, resp: HttpResponse) -> HttpResponse {
+        let Self {
+            scope,
             upstream,
-            e,
-            format!(
-                "Reverse proxy: backend failed, retrying same upstream ({}/{}) — upstream: {url}: {err}",
-                same_upstream_attempt,
-                config.max_retries_per_upstream,
-                url = upstream.proxy_to,
-                err = e
-            ),
-            "Reverse proxy: retrying same upstream",
-        );
-        return None;
-    }
-
-    // Same-upstream retries exhausted, try another backend if enabled.
-    // Only charge the retry budget when a failover can actually
-    // be attempted. Otherwise the failure turns into a 502
-    // without consuming budget or emitting budget metrics.
-    let can_failover = config.retry_connection
-        && backend_set.available_count() > 0
-        && metrics.selected_backends.len() < scope.upstream_count
-        && ctx.req.is_some();
-    if can_failover {
-        if let Some(response) = take_retry_token(scope, ctx, upstream, e, metrics) {
-            return Some(BackendOutcome::Respond(response));
+            ref metrics,
+            ..
+        } = *self;
+        let config = scope.config;
+        if let Some(status) = metrics.status_code {
+            let changed = circuit_breaker(config, scope.shared, ctx, &ctx.events).record_response(
+                upstream,
+                status,
+                Some(metrics.upstream_time_secs),
+            );
+            if changed {
+                self.backend_set
+                    .mark_circuit_state_changed(upstream.clone());
+            }
         }
-        metrics.retry_count += 1;
-        emit_attempt_warning(
-            ctx,
-            upstream,
-            e,
-            format!(
-                "Reverse proxy: backend failed, retrying with another — upstream: {url}: {err}",
-                url = upstream.proxy_to,
-                err = e
-            ),
-            "Reverse proxy: retrying with another backend",
-        );
-        return Some(BackendOutcome::Failover);
+
+        if metrics.upstream_time_secs > 0.0
+            && let (LoadBalancerAlgorithmInner::P2cEwma(ewma_params), Some(ewma_state)) =
+                (scope.shared.algorithm, scope.shared.ewma_state)
+        {
+            crate::upstream::lb::p2c_ewma::update_ewma(
+                ewma_state,
+                upstream,
+                metrics.upstream_time_secs,
+                ewma_params,
+            );
+        }
+
+        let resp = if scope.cookie_set {
+            resp
+        } else {
+            maybe_set_affinity_cookie(
+                resp,
+                config.affinity.as_ref(),
+                scope
+                    .affinity_key
+                    .map(|k| String::from_utf8_lossy(k).to_string()),
+            )
+        };
+
+        if let Some(budget) = scope.shared.retry_budget {
+            budget.record_request();
+        }
+        resp
     }
 
-    // No retry or no more backends...
-    Some(BackendOutcome::Respond(failure_response(ctx, upstream, e)))
+    /// Records a failed attempt and decides what follows it.
+    ///
+    /// `reused_before` is whether an earlier attempt of the request had
+    /// already used a pooled connection.
+    fn handle_failure(
+        &mut self,
+        ctx: &HttpContext,
+        e: &ProxyError,
+        reused_before: bool,
+    ) -> AfterFailure {
+        let Self {
+            scope, upstream, ..
+        } = *self;
+        let config = scope.config;
+        // Stale pooled connections (e.g. Apache graceful reload or
+        // Compose recreate closing idle keepalives) fail once with
+        // SendRequestError and succeed on a fresh connection. Don't
+        // count that first reused failure toward the breaker when a
+        // same-upstream retry will be attempted; it is forgiven if
+        // the retry succeeds. Subsequent failures are recorded.
+        let reused_this_attempt = self.metrics.connection_reused && !reused_before;
+        // The backend was not asked, and has just been waited for.
+        let is_pool_full = e.is_connection_limit_reached();
+        let can_retry_same = !is_pool_full
+            && self.retry_count < config.max_retries_per_upstream
+            && ctx.req.is_some();
+        let is_stale_reuse =
+            reused_this_attempt && can_retry_same && matches!(e, ProxyError::SendRequestError(_));
+        if !is_stale_reuse && !is_pool_full {
+            let changed =
+                circuit_breaker(config, scope.shared, ctx, &ctx.events).record_failure(upstream);
+            if changed {
+                self.backend_set
+                    .mark_circuit_state_changed(upstream.clone());
+            }
+        }
+
+        // First, try to retry the same upstream on intermittent failures.
+        // Only idempotent/replayable requests (ctx.req still present after
+        // body recycle in send_via_wrapper) are retried.
+        if can_retry_same {
+            if let Some(response) = take_retry_token(scope, ctx, upstream, e, self.metrics) {
+                return AfterFailure::Respond(response);
+            }
+            self.retry_count += 1;
+            self.metrics.same_upstream_retry_count += 1;
+            self.metrics.retry_count += 1;
+            emit_attempt_warning(
+                ctx,
+                upstream,
+                e,
+                format!(
+                    "Reverse proxy: backend failed, retrying same upstream ({}/{}) — upstream: {url}: {err}",
+                    self.retry_count,
+                    config.max_retries_per_upstream,
+                    url = upstream.proxy_to,
+                    err = e
+                ),
+                "Reverse proxy: retrying same upstream",
+            );
+            return AfterFailure::RetrySameBackend;
+        }
+
+        // Same-upstream retries exhausted, try another backend if enabled.
+        // Only charge the retry budget when a failover can actually
+        // be attempted. Otherwise the failure turns into a 502
+        // without consuming budget or emitting budget metrics.
+        let can_failover = config.retry_connection
+            && self.backend_set.available_count() > 0
+            && self.metrics.selected_backends.len() < scope.upstream_count
+            && ctx.req.is_some();
+        if can_failover {
+            if let Some(response) = take_retry_token(scope, ctx, upstream, e, self.metrics) {
+                return AfterFailure::Respond(response);
+            }
+            self.metrics.retry_count += 1;
+            emit_attempt_warning(
+                ctx,
+                upstream,
+                e,
+                format!(
+                    "Reverse proxy: backend failed, retrying with another — upstream: {url}: {err}",
+                    url = upstream.proxy_to,
+                    err = e
+                ),
+                "Reverse proxy: retrying with another backend",
+            );
+            return AfterFailure::Failover;
+        }
+
+        AfterFailure::Respond(failure_response(ctx, upstream, e))
+    }
 }
 
 /// Sends the request to one selected backend, retrying it while allowed.
@@ -484,43 +500,35 @@ async fn proxy_to_backend(
 
     // Same-upstream retry loop: retry the selected backend on transport failure
     // before falling back to another backend via retry_connection.
-    let mut same_upstream_attempt: u32 = 0;
-    loop {
+    let mut attempts = BackendAttempts {
+        scope,
+        backend_set,
+        upstream: &selected.upstream,
+        metrics,
+        retry_count: 0,
+    };
+    let (response, is_backend_asked) = loop {
         let tracker_for_attempt = selected.tracker.clone();
-        let reused_before = metrics.connection_reused;
-        let (outcome, is_backend_asked) =
-            match pool::try_send_with_pool(ctx, &target, tracker_for_attempt, metrics).await {
-                Ok(resp) => {
-                    let response =
-                        finish_success(scope, ctx, backend_set, &selected.upstream, metrics, resp);
-                    (BackendOutcome::Respond(response), true)
+        let reused_before = attempts.metrics.connection_reused;
+        match pool::try_send_with_pool(ctx, &target, tracker_for_attempt, attempts.metrics).await {
+            Ok(resp) => break (attempts.finish_success(ctx, resp), true),
+            Err(e) => match attempts.handle_failure(ctx, &e, reused_before) {
+                AfterFailure::RetrySameBackend => {
+                    sleep_retry_interval(config.retry_interval).await;
                 }
-                Err(e) => {
-                    let Some(outcome) = handle_attempt_failure(
-                        scope,
-                        ctx,
-                        backend_set,
-                        &selected.upstream,
-                        &e,
-                        metrics,
-                        reused_before,
-                        &mut same_upstream_attempt,
-                    ) else {
-                        sleep_retry_interval(config.retry_interval).await;
-                        continue; // retry same upstream
-                    };
-                    (outcome, !e.is_connection_limit_reached())
+                AfterFailure::Failover => return Ok(BackendOutcome::Failover),
+                AfterFailure::Respond(response) => {
+                    break (response, !e.is_connection_limit_reached());
                 }
-            };
-        if let BackendOutcome::Respond(_) = outcome {
-            // Without a result, a half-open circuit still needs its trial.
-            if is_backend_asked {
-                circuit_timeout_guard.cancel();
-            }
-            metrics.circuit_breaker_metrics = backend_set.get_circuit_metrics();
+            },
         }
-        return Ok(outcome);
+    };
+    // Without a result, a half-open circuit still needs its trial.
+    if is_backend_asked {
+        circuit_timeout_guard.cancel();
     }
+    attempts.metrics.circuit_breaker_metrics = attempts.backend_set.get_circuit_metrics();
+    Ok(BackendOutcome::Respond(response))
 }
 
 /// Main proxy execution.

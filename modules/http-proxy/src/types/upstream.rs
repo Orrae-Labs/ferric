@@ -93,6 +93,56 @@ pub(crate) struct ConnectionSetup {
     pub proxy_header: Option<ProxyHeader>,
 }
 
+impl ConnectionSetup {
+    #[inline]
+    #[must_use]
+    pub(crate) const fn protocol(&self) -> UpstreamProtocol {
+        if self.http2_only {
+            UpstreamProtocol::Http2Only
+        } else if self.http2 {
+            UpstreamProtocol::PreferHttp2
+        } else {
+            UpstreamProtocol::Http1
+        }
+    }
+}
+
+/// The HTTP versions that Ferron speaks with a backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum UpstreamProtocol {
+    Http1,
+    /// HTTP/2 if TLS negotiates it, and else HTTP/1.1. Without TLS, HTTP/2.
+    PreferHttp2,
+    Http2Only,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ServerVerification {
+    Verify,
+    /// Accept any server certificate.
+    Skip,
+}
+
+impl ServerVerification {
+    #[inline]
+    #[must_use]
+    pub(crate) const fn from_no_verification(no_verification: bool) -> Self {
+        if no_verification {
+            Self::Skip
+        } else {
+            Self::Verify
+        }
+    }
+}
+
 impl std::hash::Hash for UpstreamInner {
     #[inline]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {

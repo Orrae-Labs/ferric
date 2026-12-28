@@ -22,11 +22,11 @@ use crate::send_net_io::SendTcpStreamPoll;
 #[cfg(unix)]
 use crate::send_net_io::SendUnixStreamPoll;
 use crate::send_request::{
-    BodyTrackingState, ContentLengthTrackingBody, SendRequestWrapper, TrackedBody,
+    BodyTrackingState, ContentLengthTrackingBody, PoolReturnInfo, SendRequestWrapper, TrackedBody,
     TruncatedTracker, http1_handshake, http2_handshake,
 };
 use crate::types::error::ProxyError;
-use crate::types::upstream::ResolvedUpstream;
+use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProtocol};
 
 use super::ext_connect::{ExtendedConnectRequestBody, handle_extended_connect};
 
@@ -371,8 +371,7 @@ where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     G: 'static,
 {
-    let config = target.config;
-    if let Some(proxy_header_version) = config.proxy_header {
+    if let Some(proxy_header_version) = target.config.proxy_header {
         // The PROXY protocol header requires both local and remote
         // addresses; skip it when either is unknown (Unix socket listeners).
         if let (Some(cip), Some(local_addr), Some(remote_addr)) =
@@ -391,13 +390,14 @@ where
         }
     }
 
+    let connection = &target.upstream.settings.connection;
+    let protocol = connection.protocol();
     if target.is_https {
         let connector = TlsConnector::from(cached_tls_config(
-            config.http2,
-            config.http2_only,
-            config.no_verification,
+            protocol,
+            ServerVerification::from_no_verification(connection.no_verification),
             target.upstream.mtls.clone(),
-            config.ca_bundle.clone(),
+            connection.ca_bundle.clone(),
         ));
         // Always use the original hostname for TLS SNI, not a pre-resolved IP.
         let host = target.proxy_url.host().ok_or("upstream URL has no host")?;
@@ -434,17 +434,25 @@ where
         };
 
         let negotiated_h2 = tls_stream.get_ref().1.alpn_protocol() == Some(b"h2");
-        let use_http2 = (config.http2 && negotiated_h2) || config.http2_only;
+        let use_http2 = match protocol {
+            UpstreamProtocol::Http1 => false,
+            UpstreamProtocol::PreferHttp2 => negotiated_h2,
+            UpstreamProtocol::Http2Only => true,
+        };
 
         if use_http2 {
             http2_handshake(tls_stream, drop_guard).await
         } else {
             http1_handshake(tls_stream, drop_guard).await
         }
-    } else if config.http2_only || config.http2 {
-        http2_handshake(stream, drop_guard).await
     } else {
-        http1_handshake(stream, drop_guard).await
+        match protocol {
+            UpstreamProtocol::Http1 => http1_handshake(stream, drop_guard).await,
+            // Without TLS, nothing negotiates the protocol.
+            UpstreamProtocol::PreferHttp2 | UpstreamProtocol::Http2Only => {
+                http2_handshake(stream, drop_guard).await
+            }
+        }
     }
 }
 
@@ -551,34 +559,30 @@ fn build_tracked_response(
     let (mut parts, body) = response;
     let status = parts.status;
 
-    // For keepalive, we extract the wrapper and create a PoolReturnInfo.
-    // This prevents the PoolItem's Drop from running, and instead we manually
-    // return the connection via PoolReturnInfo when TrackedBody is dropped.
-
     let backend_url = item.key().map_or_default(|k| k.upstream.proxy_to.clone());
 
-    let (pool_return_info, return_later) = if enable_keepalive && !wrapper.is_closed() {
-        // If HTTP/1.x is returned early, this might cause stall in the connection pool...
-        let return_later = !wrapper.multiplexable();
-        (
-            Some(crate::send_request::PoolReturnInfo::from_item(
-                item, wrapper,
-            )),
-            return_later,
-        )
+    let return_after_body = if enable_keepalive && !wrapper.is_closed() {
+        let multiplexable = wrapper.multiplexable();
+        let pool_return_info = PoolReturnInfo::from_item(item, wrapper);
+        if multiplexable {
+            // Other requests can use the connection while this body is read.
+            drop(pool_return_info);
+            None
+        } else {
+            // An HTTP/1.x connection is busy until the end of the body.
+            Some(pool_return_info)
+        }
     } else {
-        // Item will be dropped here, returning connection to pool via its Drop impl
-        // (wrapper is consumed by the response and not returned to pool)
+        // Gives the slot back without a connection.
         drop(item);
-        (None, false)
+        None
     };
 
     if target.config.intercept_errors && status.as_u16() >= 400 {
-        if return_later && pool_return_info.is_some() && !body.is_end_stream() {
-            // If there's a body and an HTTP/1.x connection would be returned,
-            // drain the response body.
-            //
-            // This is needed because HTTP/1.x does not support multiplexing.
+        if let Some(pool_return_info) = return_after_body
+            && !body.is_end_stream()
+        {
+            // The connection can be reused only after the body is drained.
             zincio::spawn(async move {
                 let _pool_return_info = pool_return_info;
                 let mut body = body;
@@ -611,12 +615,7 @@ fn build_tracked_response(
         tracking_body.map_err(std::io::Error::other),
         tracked_connection,
         Some(truncated_tracker),
-        if return_later {
-            pool_return_info
-        } else {
-            drop(pool_return_info);
-            None
-        },
+        return_after_body,
     );
 
     crate::proxy::response::remove_headers_rfc7230(&mut parts);

@@ -8,7 +8,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use super::dns_cache::{LookupOutcome, STRICT_DNS};
-use super::dns_resolver::ADDRESSES;
+use super::dns_resolver::{ADDRESSES, Answer};
 use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, StaticUpstream};
 
 /// The path part of `url` (everything after the authority), with a leading `/`
@@ -53,26 +53,28 @@ fn backends(
         .collect()
 }
 
-/// Logs that the A or AAAA lookup of `hostname` failed.
+/// Logs the error of the A and AAAA lookup of `hostname`, if there is one.
 fn log_lookup_error(
     event_sink: &ferron_observability::CompositeEventSink,
     hostname: &str,
-    outcome: &LookupOutcome<IpAddr>,
-    error: &impl std::fmt::Display,
+    answer: &Answer<IpAddr>,
 ) {
+    let Some(error) = answer.error() else {
+        return;
+    };
     // A name without records is not necessarily an error.
-    let (level, message, summary) = match outcome {
-        LookupOutcome::Failed => (
+    let (level, message, summary) = match answer {
+        Answer::Failed(_) => (
             ferron_observability::LogLevel::Warn,
             format!("DNS lookup failed for {hostname}: {error}"),
             "DNS lookup failed",
         ),
-        LookupOutcome::Found { .. } => (
+        Answer::Found { .. } => (
             ferron_observability::LogLevel::Debug,
             format!("DNS answered only one of A and AAAA for {hostname}: {error}"),
             "DNS lookup failed partly",
         ),
-        LookupOutcome::NoRecords => (
+        Answer::NoRecords(_) => (
             ferron_observability::LogLevel::Debug,
             format!("No A/AAAA records for {hostname}: {error}"),
             "No A/AAAA records",
@@ -119,11 +121,9 @@ async fn look_up_addresses(
         return LookupOutcome::Failed;
     };
 
-    let (outcome, error) = resolver.look_up(&hostname, ADDRESSES).await;
-    if let Some(error) = error {
-        log_lookup_error(&event_sink, &hostname, &outcome, &error);
-    }
-    outcome
+    let answer = resolver.look_up(&hostname, ADDRESSES).await;
+    log_lookup_error(&event_sink, &hostname, &answer);
+    answer.into_outcome()
 }
 
 /// Resolve A/AAAA records for the hostname in `StaticUpstream`.
