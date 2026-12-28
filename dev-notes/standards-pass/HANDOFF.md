@@ -14,6 +14,7 @@ The pass itself only changes structure. Behaviour bugs it finds are written down
 | Batch 1: small crates, entrypoint, config-ferronconf, http-ratelimit, http-abuseban, http-replace, http-response, tls-http | 14 | 167 | 5afd63ba |
 | Batch 2: ferron-core, tls-acme, observability-prometheus, observability-otlp, http-fproxy, http-fauth, admin-api, ocsp-stapler, observability-statsd, http-static (part 1) | 14 | 140 | 09052aec, then notes |
 | Batch 3: http-static (part 2), http-cache, http-basicauth, http-server, http-compression, http-canary | 14 | 110 | pushed together with the security fixes below |
+| Batch 4: http-proxy, observability, ferron-http, ferron-tls, compression-dictionary, kdl2ferron, precompress, http-server (`client_auth` code and config helpers) | 15 | 125 | pushed together with the security fixes its review led to |
 
 Checks run on each pushed tree: `cargo fmt --check`, clippy (default, `--all-features`, and the `x86_64-pc-windows-gnu` target), `cargo test --workspace`, `cargo doc` with `-D warnings`, `cargo shear`, fuzz clippy, the doctest crate, `rumdl`, `npx aislop scan`, and the e2e suite.
 
@@ -28,18 +29,18 @@ No known failures. Any e2e failure needs an explanation before a push.
 
 Docker Hub rate-limits anonymous pulls (HTTP 429). In the cloud container, `/etc/docker/daemon.json` sets `{"registry-mirrors": ["https://mirror.gcr.io"]}`; without it about 30 e2e tests fail on image pulls. Treat 429 failures as infrastructure and rerun those test files.
 
-## Remaining units (18)
+## Remaining units
 
-Unit boundaries keep each unit under about 4,000 lines. The full list with file paths is in [units.json](units.json) (indices 35 to 52). Indices 0 to 34 are done. The file lists were made before batch 1 and miss about 60 newer files, among them most of the `client_auth` code in http-server. Add those to batches 4 and 5, and refresh the lists before a run, because the pass has added files (for example `modules/config-ferronconf/src/error.rs`), and a unit must list every file of its crate part.
+Batch 5 is the last one: indices 46 to 52 in [units.json](units.json), the e2e test crate. Index 46 has about 7,500 lines and should be split. Indices 0 to 45 are done.
 
-| Index | Unit | Index | Unit |
-| --- | --- | --- | --- |
-| 35-39 | http-proxy (5 parts) | 43 | compression-dictionary |
-| 40 | observability | 44 | kdl2ferron |
-| 41 | ferron-http | 45 | precompress |
-| 42 | ferron-tls | 46-52 | e2e test crate (7 parts) |
+These files are in no unit yet, or were added after their unit was done:
 
-Suggested batches: 35-45 (11 units), then 46-52 (7 units). Each batch of 14 took about 2 to 3 hours of agent time and 4 to 7 million subagent tokens, plus 1 to 2 hours for reviewer fixes, checks and e2e.
+- `bin/tests/mtls/*.rs`, `e2e/tests/proxy/mtls.rs`, `fuzz/fuzz_targets/common/http_request.rs`
+- `modules/http-server/src/server/client_auth_tests.rs`, `modules/http-server/src/handler/tests.rs`
+- `core/src/config/macros/tests.rs`, `core/src/config/secret.rs`, `core/src/listeners.rs`
+- `modules/config-ferronconf/src/error.rs`, `modules/http-canary/src/keyword.rs`, `modules/http-cgi/src/{output_timeout,process}.rs`, `modules/http-ratelimit/src/backends/test_redis.rs`, `modules/http-static/src/stages/reply.rs`
+- `modules/metrics-process/src/collection.rs` and `collection/*.rs`, `modules/observability-logfile/src/path.rs`, `modules/observability-otlp/src/transport/signal.rs`, `modules/tls-http/src/tests.rs`, `utils/passwd/tests/stdin.rs`
+- `types/http/src/connection.rs`, `modules/http-proxy/src/upstream/unused.rs`, `utils/kdl2ferron/src/{access,client_certificates,host_tls}.rs`
 
 ## How a batch runs
 
