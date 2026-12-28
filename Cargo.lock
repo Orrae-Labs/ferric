@@ -1685,6 +1685,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "tokio",
+ "typemap_rev",
  "zincio-http",
 ]
 

@@ -85,6 +85,10 @@
 - **`q=0` refuses a compression algorithm**: with `Accept-Encoding: gzip;q=0`, Ferron still compressed dynamic responses and static files with gzip, or sent a pre-compressed file, although the weight 0 means that the client doesn't accept it. Such an algorithm is no longer used.
 - **No dictionary pattern for `//` paths**: with `url_sanitize false`, a versioned file requested with a path such as `//js/app.3f9a1c2b.js` got a `Use-As-Dictionary` pattern that starts with `//`, which a browser can read as another host. Such a response has no pattern now, as a configured one is refused, too.
 
+#### HTTP response control
+
+- **`status` content needs the login**: with `basic_auth` or `auth_to`, a client without a login got the `body` of a `status` rule, because Ferron looked at `status` first. A `2xx` status, and any status with a `body`, now comes after authentication. Redirects, denials without a `body`, `block` and `abort` still come before it. If a health check or another public page is a `status` rule on a protected host, put it in a `location` with `basic_auth false` or `auth_to false`. `ferron-kdl2ferron` reports the rules that moved.
+
 #### Precompression utility
 
 - **`ferron-precompress` with overlapping arguments**: arguments such as `dist dist/app.js` listed a file twice, and two threads truncated and wrote its `.gz`, `.deflate`, `.br` and `.zst` sidecars at the same time, which could leave a corrupt sidecar. Each file is now compressed once, keyed by where its sidecars go, so a symbolic link to a file still gets sidecars of its own. A file whose directory cannot be resolved stops the run with an error instead of being keyed as spelled.

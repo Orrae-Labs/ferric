@@ -17,7 +17,7 @@ mod config;
 mod stage;
 mod validator;
 
-use stage::{EarlyHintsStage, HttpResponseStage, ResponseEngine};
+use stage::{EarlyHintsStage, HttpResponseStage, ResponseEngine, StatusContentStage};
 use validator::HttpResponseValidator;
 
 use std::collections::HashMap;
@@ -62,6 +62,7 @@ impl ModuleLoader for HttpResponseModuleLoader {
             .with_stage::<ferron_http::HttpContext, _>(move || {
                 Arc::new(HttpResponseStage::new(engine.clone()))
             })
+            .with_stage::<ferron_http::HttpContext, _>(|| Arc::new(StatusContentStage))
             .with_stage::<ferron_http::HttpContext, _>(|| Arc::new(EarlyHintsStage))
     }
 }

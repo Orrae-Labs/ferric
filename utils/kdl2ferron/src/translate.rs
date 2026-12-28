@@ -4784,6 +4784,38 @@ mod tests {
         assert!(output.contains("alice"), "{output}");
     }
 
+    // Requirement: the tool reports a `status` that moved to the other side of the login.
+    #[test]
+    fn statuses_that_change_sides_of_the_login_are_reported() {
+        let login = "status 401\n  user \"alice\" \"$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA\"";
+        for (status, before, after) in [
+            ("status 200 url=\"/a\" body=\"x\"", true, false),
+            ("status 403 url=\"/a\" body=\"x\"", true, false),
+            ("status 302 url=\"/a\" location=\"/b\"", false, true),
+            ("status 404 url=\"/a\"", false, false),
+        ] {
+            let warnings = |directives: String| {
+                let source = format!("example.com {{\n  {directives}\n}}\n");
+                let document = kdlite::dom::Document::parse(&source).unwrap().into_owned();
+                let mut diagnostics = MigrationDiagnostics::new();
+                translate(&document, Path::new("ferron.kdl"), &mut diagnostics).unwrap();
+                diagnostics.warnings.join("\n")
+            };
+            let first = warnings(format!("{status}\n  {login}"));
+            assert_eq!(
+                first.contains("everyone got it"),
+                before,
+                "{status}: {first}"
+            );
+            let last = warnings(format!("{login}\n  {status}"));
+            assert_eq!(
+                last.contains("had logged in got it"),
+                after,
+                "{status}: {last}"
+            );
+        }
+    }
+
     #[test]
     fn log_placeholders_convert_in_place() {
         assert_eq!(

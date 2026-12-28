@@ -355,6 +355,10 @@ impl Stage<HttpContext> for BasicAuthStage {
 
     fn constraints(&self) -> Vec<StageConstraint> {
         vec![
+            // These redirect or refuse a request before it needs a login, so
+            // that no password crosses a plain HTTP connection.
+            StageConstraint::After("https_redirect".to_string()),
+            StageConstraint::After("http_response".to_string()),
             StageConstraint::After("client_ip_from_header".to_string()),
             StageConstraint::Before("forward_proxy".to_string()),
             StageConstraint::Before("reverse_proxy".to_string()),
@@ -550,6 +554,48 @@ mod tests {
     use http_body_util::{BodyExt, Empty};
     use rustc_hash::FxHashMap;
     use std::sync::Arc;
+
+    struct NamedStage {
+        name: &'static str,
+        after: &'static str,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl Stage<HttpContext> for NamedStage {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn constraints(&self) -> Vec<StageConstraint> {
+            vec![StageConstraint::After(self.after.to_string())]
+        }
+
+        async fn run(&self, _ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+            Ok(StageOutcome::Continue)
+        }
+    }
+
+    // Requirement: a client that is redirected to HTTPS or refused is not asked for a password.
+    #[test]
+    fn redirects_and_denials_run_before_the_login() {
+        let registry = ferron_core::registry::StageRegistry::<HttpContext>::new();
+        registry.register(|| Arc::new(BasicAuthStage::new(Arc::default())));
+        // Stages without an order between them run in reverse order of their names, so
+        // these two become ready after `basicauth`.
+        for (name, after) in [
+            ("a", ""),
+            ("https_redirect", "a"),
+            ("http_response", "https_redirect"),
+        ] {
+            registry.register(move || Arc::new(NamedStage { name, after }));
+        }
+        let order: Vec<String> = registry
+            .get_ordered_factories()
+            .iter()
+            .map(|factory| factory().name().to_string())
+            .collect();
+        assert_eq!(order.last().unwrap(), "basicauth", "{order:?}");
+    }
 
     fn make_test_context_with_auth_header(
         auth_header: Option<&str>,

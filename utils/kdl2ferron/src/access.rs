@@ -346,7 +346,7 @@ impl Access {
             inner.admitted.extend(accepted_users(&[], &inner.users));
         }
 
-        report_public_content(nodes, diagnostics);
+        report_moved_statuses(nodes, diagnostics);
 
         let own_allowed = allowed_addresses(nodes);
         if !own_allowed.is_empty() {
@@ -914,22 +914,33 @@ fn write_logins(
     }
 }
 
-/// Reports the content of `status` directives after a `status 401`. Ferron 2 went
-/// through them in order. Ferron 3 looks at `status` before it asks for a login.
-fn report_public_content(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnostics) {
-    let mut statuses = nodes
-        .iter()
-        .filter(|node| node.name() == "status")
-        .skip_while(|node| login(node).is_none());
-    let Some(login) = statuses.next().and_then(login) else {
+/// Reports `status` directives on the other side of the login than in Ferron 2, which went
+/// through them in order. Ferron 3 redirects before it asks for a login, and gives content,
+/// which is a success or a body, only after it.
+fn report_moved_statuses(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnostics) {
+    let statuses = || nodes.iter().filter(|node| node.name() == "status");
+    let Some((position, login)) = statuses()
+        .enumerate()
+        .find_map(|(position, node)| Some((position, login(node)?)))
+    else {
         return;
     };
-    for node in statuses {
+    for (index, node) in statuses().enumerate() {
         let Some(kdlite::dom::Value::Integer(code)) = first_value(node) else {
             continue;
         };
-        let has_content = property(node, "body").is_some() || property(node, "location").is_some();
-        if *code != 401 && (*code < 400 || has_content) {
+        if *code == 401 || has_address_list(node) {
+            continue;
+        }
+        let gives_content = (200..300).contains(code) || property(node, "body").is_some();
+        if index < position && gives_content {
+            diagnostics.report(&format!(
+                "Ferron 3 asks for the login of `{}` before it answers with `status {code}`. In \
+                     Ferron 2, everyone got it. If it is public, move it to a `location` with \
+                     `basic_auth false`.",
+                login.source()
+            ));
+        } else if index > position && !gives_content && *code < 400 {
             diagnostics.report(&format!(
                 "Ferron 3 answers with `status {code}` before it asks for the login of `{}`. In \
                      Ferron 2, only clients that had logged in got it.",

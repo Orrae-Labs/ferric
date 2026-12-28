@@ -48,6 +48,14 @@ pub(crate) struct StatusRule {
     pub body: Option<String>,
 }
 
+impl StatusRule {
+    /// Whether the response is something to protect with a login: a success, or a body
+    /// that the operator wrote. Other rules deny the request or redirect it.
+    pub(crate) const fn gives_content(&self) -> bool {
+        self.body.is_some() || matches!(self.status_code.as_u16(), 200..300)
+    }
+}
+
 /// Configuration for the `abort` directive.
 #[derive(Default)]
 #[expect(

@@ -50,7 +50,7 @@ example.com {
 
 You can define multiple `basic_auth` blocks. Ferron merges the users from all blocks. When two blocks set the same user, `realm` or brute-force setting, the inner scope wins, for example a `location` over its host. Within one scope, the last block wins. A user of an outer block can still log in to an inner scope that has its own `basic_auth` block, unless that block sets the same username.
 
-`basic_auth false` turns off the `basic_auth` blocks of the outer scopes, but not those of its own or an inner scope. Use it for a path that everyone can request, such as a health check:
+`basic_auth false` turns off the `basic_auth` blocks of the outer scopes, but not those of its own or an inner scope. Use it for a path that everyone can request, such as a health check. Without it, the content of a [`status`](/docs/configuration/routing/response#status-and-authentication) needs the login, too:
 
 ```ferron
 example.com {

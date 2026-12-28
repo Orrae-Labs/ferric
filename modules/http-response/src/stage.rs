@@ -24,6 +24,7 @@ use http::header::LOCATION;
 use http::{HeaderMap, HeaderValue, Response};
 use http_body_util::{BodyExt, Empty, Full};
 use rustc_hash::FxBuildHasher;
+use typemap_rev::TypeMapKey;
 
 const LOG_TARGET: &str = "ferron-http-response";
 
@@ -58,6 +59,9 @@ impl ResponseEngine {
 }
 
 /// Pipeline stage that enforces abort, IP access control, and custom status codes.
+///
+/// It runs before authentication, so that a client gets denials and redirects without a login.
+/// It leaves the `status` rules that give content to [`StatusContentStage`].
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -144,39 +148,17 @@ impl HttpResponseStage {
                 continue;
             };
 
-            let status_code = rule.status_code;
             let rule_id = Self::rule_id(&rule, rule_index);
-            let response = Self::build_response(rule, path_match)?;
-            ctx.res = Some(response);
-
-            ctx.events.emit(Event::Metric(MetricEvent {
-                name: "ferron.response.status_rule_matched",
-                attributes: vec![
-                    (
-                        "http.response.status_code",
-                        MetricAttributeValue::I64(i64::from(status_code.as_u16())),
-                    ),
-                    ("ferron.rule_id", MetricAttributeValue::String(rule_id)),
-                ],
-                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
-                unit: Some("{request}"),
-                description: Some("Custom status codes returned via status directives."),
-                trace_context: current_event_trace_context(ctx),
-            }));
-
-            ctx.get_span_attributes().insert(
-                "ferron.response.action",
-                TraceAttributeValue::StaticStr("status"),
-            );
-            ctx.get_span_attributes().insert(
-                "http.response.status_code",
-                TraceAttributeValue::I64(i64::from(status_code.as_u16())),
-            );
-            custom_access_log_fields(ctx).insert(
-                "ferron.response.action".into(),
-                CustomAccessLogField::String("status".into()),
-            );
-
+            let matched = MatchedStatus {
+                rule,
+                path_match: path_match.to_owned(),
+                rule_id,
+            };
+            if matched.rule.gives_content() {
+                ctx.insert::<ContentStatus>(matched);
+                return Ok(ControlFlow::Continue(()));
+            }
+            matched.respond(ctx)?;
             return Ok(ControlFlow::Break(()));
         }
 
@@ -226,6 +208,58 @@ impl HttpResponseStage {
                 }
             }
         }
+    }
+}
+
+/// The `status` rule that a request matched.
+struct MatchedStatus {
+    rule: StatusRule,
+    /// The part of the request path that the rule matched.
+    path_match: String,
+    rule_id: String,
+}
+
+/// Key of the [`MatchedStatus`] that waits for [`StatusContentStage`].
+struct ContentStatus;
+
+impl TypeMapKey for ContentStatus {
+    type Value = MatchedStatus;
+}
+
+impl MatchedStatus {
+    /// Sets the response of the rule, and records it.
+    fn respond(self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
+        let status_code = self.rule.status_code;
+        ctx.res = Some(Self::build_response(self.rule, &self.path_match)?);
+
+        ctx.events.emit(Event::Metric(MetricEvent {
+            name: "ferron.response.status_rule_matched",
+            attributes: vec![
+                (
+                    "http.response.status_code",
+                    MetricAttributeValue::I64(i64::from(status_code.as_u16())),
+                ),
+                ("ferron.rule_id", MetricAttributeValue::String(self.rule_id)),
+            ],
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
+            unit: Some("{request}"),
+            description: Some("Custom status codes returned via status directives."),
+            trace_context: current_event_trace_context(ctx),
+        }));
+
+        ctx.get_span_attributes().insert(
+            "ferron.response.action",
+            TraceAttributeValue::StaticStr("status"),
+        );
+        ctx.get_span_attributes().insert(
+            "http.response.status_code",
+            TraceAttributeValue::I64(i64::from(status_code.as_u16())),
+        );
+        custom_access_log_fields(ctx).insert(
+            "ferron.response.action".into(),
+            CustomAccessLogField::String("status".into()),
+        );
+        Ok(())
     }
 
     fn build_response(rule: StatusRule, request_path: &str) -> Result<HttpResponse, PipelineError> {
@@ -330,6 +364,8 @@ impl Stage<HttpContext> for HttpResponseStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        // The pipeline runs again for `handle_error`, with other rules.
+        ctx.extensions.remove::<ContentStatus>();
         let every_rule_continues = Self::evaluate_abort(ctx).is_continue()
             && Self::evaluate_ip_access(ctx).is_continue()
             && self.evaluate_status_rules(ctx)?.is_continue();
@@ -338,6 +374,47 @@ impl Stage<HttpContext> for HttpResponseStage {
         } else {
             StageOutcome::Stop
         })
+    }
+}
+
+/// Pipeline stage that answers with the content of the `status` rule that
+/// [`HttpResponseStage`] matched, after authentication.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct StatusContentStage;
+
+#[async_trait::async_trait(?Send)]
+impl Stage<HttpContext> for StatusContentStage {
+    fn name(&self) -> &'static str {
+        "status_content"
+    }
+
+    fn constraints(&self) -> Vec<StageConstraint> {
+        vec![
+            StageConstraint::After("http_response".to_string()),
+            StageConstraint::After("basicauth".to_string()),
+            StageConstraint::After("forwarded_auth".to_string()),
+            StageConstraint::Before("cache".to_string()),
+            StageConstraint::Before("forward_proxy".to_string()),
+            StageConstraint::Before("reverse_proxy".to_string()),
+        ]
+    }
+
+    fn is_applicable(
+        &self,
+        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+    ) -> bool {
+        config.is_some_and(|c| c.has_directive("status"))
+    }
+
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        let Some(matched) = ctx.extensions.remove::<ContentStatus>() else {
+            return Ok(StageOutcome::Continue);
+        };
+        matched.respond(ctx)?;
+        Ok(StageOutcome::Stop)
     }
 }
 
@@ -717,12 +794,82 @@ mod tests {
         ctx.configuration = make_config_with_layer(directives);
 
         let result = stage.run(&mut ctx).await.unwrap();
+        assert_eq!(result, StageOutcome::Continue);
+        assert!(ctx.res.is_none(), "content waits for authentication");
+        let result = StatusContentStage.run(&mut ctx).await.unwrap();
         assert_eq!(result, StageOutcome::Stop);
         if let Some(HttpResponse::Custom(response)) = ctx.res {
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         } else {
             panic!("Expected custom response with body");
         }
+    }
+
+    // Requirement: a denial or a redirect needs no login, and a success or a body of the
+    // operator does.
+    #[tokio::test]
+    async fn only_content_waits_for_authentication() {
+        let engine = Arc::new(ResponseEngine::new());
+        let stage = HttpResponseStage::new(engine);
+        let entry = |args, children| ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        };
+        for (code, child, outcome) in [
+            (200, None, StageOutcome::Continue),
+            (204, None, StageOutcome::Continue),
+            (403, Some("body"), StageOutcome::Continue),
+            (302, Some("body"), StageOutcome::Continue),
+            (302, Some("location"), StageOutcome::Stop),
+            (401, None, StageOutcome::Stop),
+            (403, None, StageOutcome::Stop),
+            (503, None, StageOutcome::Stop),
+        ] {
+            let children = child.map(|name| {
+                make_child_block(vec![(
+                    name,
+                    vec![entry(vec![make_value_string("/x")], None)],
+                )])
+            });
+            let rule = entry(vec![make_value_number(code)], children);
+            let mut ctx = make_test_context_with_request("/");
+            ctx.configuration = make_config_with_layer(
+                std::iter::once(("status".to_string(), vec![rule])).collect(),
+            );
+            assert_eq!(
+                stage.run(&mut ctx).await.unwrap(),
+                outcome,
+                "{code} {child:?}"
+            );
+            assert_eq!(
+                ctx.res.is_some(),
+                outcome == StageOutcome::Stop,
+                "{code} {child:?}"
+            );
+        }
+    }
+
+    // Requirement: the run for `handle_error` never answers with a rule of the first run.
+    #[tokio::test]
+    async fn a_second_run_forgets_the_matched_rule() {
+        let stage = HttpResponseStage::new(Arc::new(ResponseEngine::new()));
+        let rule = ServerConfigurationDirectiveEntry {
+            args: vec![make_value_number(200)],
+            children: None,
+            span: None,
+        };
+        let mut ctx = make_test_context_with_request("/");
+        ctx.configuration =
+            make_config_with_layer(std::iter::once(("status".to_string(), vec![rule])).collect());
+        stage.run(&mut ctx).await.unwrap();
+        ctx.configuration = LayeredConfiguration::default();
+        stage.run(&mut ctx).await.unwrap();
+        assert_eq!(
+            StatusContentStage.run(&mut ctx).await.unwrap(),
+            StageOutcome::Continue
+        );
+        assert!(ctx.res.is_none());
     }
 
     #[tokio::test]

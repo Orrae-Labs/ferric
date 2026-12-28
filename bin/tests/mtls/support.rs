@@ -352,8 +352,12 @@ pub fn get_path(port: u16, path: &str) -> std::io::Result<Response> {
 
 /// Requests `path` over cleartext HTTP with a bearer token.
 pub fn get_with_token(port: u16, path: &str, token: &str) -> std::io::Result<Response> {
-    let authorization = format!("Bearer {token}");
-    let headers = [("Authorization", authorization.as_str())];
+    get_authorized(port, path, &format!("Bearer {token}"))
+}
+
+/// Requests `path` over cleartext HTTP with `authorization` as the credentials.
+pub fn get_authorized(port: u16, path: &str, authorization: &str) -> std::io::Result<Response> {
+    let headers = [("Authorization", authorization)];
     exchange(connect(port)?, &request_text("localhost", path, &headers))
 }
 

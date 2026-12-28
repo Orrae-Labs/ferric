@@ -51,6 +51,30 @@ example.com {
 
 You can define multiple `status` directives. Ferron evaluates them in order, and the first matching rule wins.
 
+### `status` and authentication
+
+With [`basic_auth`](/docs/configuration/security/basic-auth) or [`auth_to`](/docs/configuration/security/forwarded-auth), it depends on the rule whether a client has to log in first:
+
+- A `2xx` status, and any status with a `body`, is content. Ferron sends it only after authentication.
+- Other statuses are a denial or a redirect. Ferron sends them without authentication, like the responses of `abort`, `block` and the redirect to HTTPS, so that it asks for no password over plain HTTP and doesn't call the auth backend for a client that is refused.
+
+For content that everyone can request, such as a health check, turn authentication off in a `location`:
+
+```ferron
+example.com {
+    auth_to http://auth.example.com/auth
+
+    location /health {
+        auth_to false
+        status 200 {
+            body "OK"
+        }
+    }
+}
+```
+
+Use `basic_auth false` in the same way. A `status` with a `body` in a `handle_error` block needs it too, if clients without a login must see that page.
+
 `url` and `regex` are compared with one spelling of the request path, whatever the client sent: `.` and `..` segments are resolved, characters that a path can hold (letters, digits and `-._~!$&'()*+,;=:@`) are decoded, and all other characters are escaped with uppercase digits. In `url` you can write the other characters either way, so `/ż` and `/%C5%BC` are the same. In `regex`, write them escaped, for example `^/%C5%BC`.
 
 ## Abort a connection
@@ -157,7 +181,7 @@ The response control module adds one field to the HTTP access log line:
 
 ### Trace spans
 
-The response control stage sets these attributes on its `ferron.stage.http_response` span:
+The response control stages set these attributes on the `ferron.stage.http_response` span, or for a `status` rule that gives content, on the `ferron.stage.status_content` span:
 
 | Attribute                   | Type   | Description                                                              |
 | --------------------------- | ------ | ------------------------------------------------------------------------ |

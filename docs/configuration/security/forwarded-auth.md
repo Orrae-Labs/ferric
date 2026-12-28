@@ -3,7 +3,7 @@ title: "Configuration: forwarded authentication"
 description: "Send requests to an external authentication backend, with connection pooling, header copying, and multiple backends."
 ---
 
-`auth_to` sends every request to an external backend before Ferron processes it. A `2xx` response lets the request continue through the pipeline. A `4xx` or `5xx` response goes to the client and stops the pipeline. This works with authentication proxies such as [Authelia](https://www.authelia.com/), [Keycloak](https://www.keycloak.org/), or a custom service.
+`auth_to` asks an external backend about a request before Ferron answers with any content. Ferron sends redirects to HTTPS, plain denials such as those of `block`, `abort` and rate limits, and [`status`](/docs/configuration/routing/response#status-and-authentication) rules without content before that. A `2xx` response lets the request continue through the pipeline. A `4xx` or `5xx` response goes to the client and stops the pipeline. This works with authentication proxies such as [Authelia](https://www.authelia.com/), [Keycloak](https://www.keycloak.org/), or a custom service.
 
 ## auth_to
 
@@ -39,7 +39,7 @@ Ferron sets `X-Forwarded-For` to the client IP. When the client IP is itself a `
 
 You can chain multiple backends. Set `last` to `true` on the final backend to terminate the chain.
 
-A host or `location` also uses the `auth_to` backends of its outer scopes, after its own. `auth_to false` stops this: it turns off the backends of the outer scopes, but not those of an inner scope.
+A host or `location` also uses the `auth_to` backends of its outer scopes, after its own. `auth_to false` stops this: it turns off the backends of the outer scopes, but not those of an inner scope. Use it for a path that everyone can request, such as a health check.
 
 ### Backend URL
 
