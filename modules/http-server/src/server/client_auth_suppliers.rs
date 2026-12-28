@@ -244,6 +244,7 @@ struct Findings<'a, 'b> {
 )]
 pub(crate) struct ConfiguredBlocks<'a> {
     blocks: Vec<Block<'a>>,
+    ports_by_host: BTreeMap<Option<&'a str>, BTreeSet<Option<u16>>>,
     global_config: &'a ServerConfigurationBlock,
     global: Option<ClientAuthStatement>,
     default_https: Option<u16>,
@@ -349,8 +350,13 @@ impl<'a> ConfiguredBlocks<'a> {
         policy_reader: &mut PolicyReader,
     ) -> Option<Self> {
         let mut blocks = Vec::new();
+        let mut ports_by_host: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         for port_config in port_configs {
             for (filters, block) in &port_config.hosts {
+                ports_by_host
+                    .entry(filters.host.as_deref())
+                    .or_default()
+                    .insert(port_config.port);
                 blocks.push(Block {
                     position: blocks.len(),
                     filters,
@@ -377,6 +383,7 @@ impl<'a> ConfiguredBlocks<'a> {
             .any(|statement| statement.policy.is_enabled());
         has_client_auth.then_some(Self {
             blocks,
+            ports_by_host,
             global_config,
             global,
             default_https,
@@ -439,9 +446,9 @@ impl<'a> ConfiguredBlocks<'a> {
         let is_plain_http = !view.serves_tls
             && host_listener.is_explicit()
             && self
-                .blocks
-                .iter()
-                .all(|other| other.filters.host != block.filters.host || other.port == block.port);
+                .ports_by_host
+                .get(&host)
+                .is_none_or(|ports| ports.iter().all(|port| *port == block.port));
         if let Some(conflict) = find_conflict(block, &suppliers, &effective, is_plain_http) {
             findings.conflicts.entry(block).or_insert(conflict);
         } else {
@@ -459,10 +466,11 @@ impl<'a> ConfiguredBlocks<'a> {
     ) -> Option<String> {
         let global = self.global.as_ref()?;
         let has_own_statement = || {
-            self.blocks.iter().any(|other| {
-                other.statement.is_some()
-                    && block.is_same_host(other)
-                    && contains(&view.on_listener, other)
+            let host = block.filters.host.as_deref();
+            view.on_listener.any_match(block.filters.ip, host, |group| {
+                group
+                    .iter()
+                    .any(|other| other.statement.is_some() && block.is_same_host(other))
             })
         };
         if block.port.is_none() || !global.policy.is_enabled() || has_own_statement() {
@@ -748,10 +756,14 @@ impl<'a, 'b> SupplierCheck<'a, 'b> {
             policies,
         };
 
+        let served: BTreeSet<_> = hosts
+            .iter()
+            .map(|(filters, _)| (filters.ip, filters.host.as_deref()))
+            .collect();
         for block in &configured.blocks {
             // A block without a port is not on the HTTPS listener if nothing gives
             // it TLS there.
-            let is_served = hosts.iter().any(|(filters, _)| filters == block.filters);
+            let is_served = served.contains(&(block.filters.ip, block.filters.host.as_deref()));
             if is_served && contains(&view.on_listener, block) {
                 configured.check_block(block, &view, &mut self.findings);
             }
