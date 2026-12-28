@@ -272,6 +272,36 @@ impl BasicAuthStage {
         record_auth_result(ctx, AuthResult::Failure);
     }
 
+    /// Counts the attempt for a user that does not exist and asks for credentials again.
+    fn reject_unknown_user(
+        ctx: &mut HttpContext,
+        engine: Option<&BruteForceEngine>,
+        ip: Option<std::net::IpAddr>,
+        username: &str,
+        realm: &str,
+    ) {
+        if let Some(ip) = ip {
+            if let Some(engine) = engine {
+                engine.record_failure(ip, Instant::now());
+            }
+            record_brute_force_abuse(
+                ctx,
+                ip,
+                format!("Brute-force failure for unknown user '{username}'"),
+            );
+        }
+        ctx.events.emit(Event::Log(LogEvent {
+            level: LogLevel::Warn,
+            message: format!("basicauth: authentication failed for unknown user '{username}'"),
+            summary: "Basic auth failed for unknown user".into(),
+            target: "ferron-http-basicauth",
+            attributes: vec![("user.name", LogAttributeValue::String(username.to_string()))],
+            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        }));
+        ctx.res = Some(Self::make_auth_challenge_response(ctx, realm));
+        record_auth_result(ctx, AuthResult::Failure);
+    }
+
     /// Handles a known user whose password did not match: records the failure for brute-force
     /// protection and abuse tracking, logs it, and answers with an authentication challenge.
     fn reject_wrong_password(
@@ -398,26 +428,7 @@ impl Stage<HttpContext> for BasicAuthStage {
                 Verification::Match | Verification::Mismatch => {}
             }
 
-            if let Some(ip) = ip {
-                if let Some(engine) = &engine {
-                    engine.record_failure(ip, Instant::now());
-                }
-                record_brute_force_abuse(
-                    ctx,
-                    ip,
-                    format!("Brute-force failure for unknown user '{username}'"),
-                );
-            }
-            ctx.events.emit(Event::Log(LogEvent {
-                level: LogLevel::Warn,
-                message: format!("basicauth: authentication failed for unknown user '{username}'"),
-                summary: "Basic auth failed for unknown user".into(),
-                target: "ferron-http-basicauth",
-                attributes: vec![("user.name", LogAttributeValue::String(username.clone()))],
-                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-            }));
-            ctx.res = Some(Self::make_auth_challenge_response(ctx, config.realm));
-            record_auth_result(ctx, AuthResult::Failure);
+            Self::reject_unknown_user(ctx, engine.as_deref(), ip, &username, config.realm);
             return Ok(StageOutcome::Stop);
         };
 
