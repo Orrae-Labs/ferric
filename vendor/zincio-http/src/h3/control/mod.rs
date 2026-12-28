@@ -329,15 +329,15 @@ impl ControlStreams {
     /// Call until `Ready`.
     #[inline]
     pub(crate) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ControlError>> {
-        if let Some(stream) = self.out_control.as_mut() {
-            if !self.control_buf.is_empty() {
-                ready!(
-                    stream
-                        .poll_send(cx, &self.control_buf)
-                        .map_err(ControlError::from)?
-                );
-                self.control_buf.clear();
-            }
+        if let Some(stream) = self.out_control.as_mut()
+            && !self.control_buf.is_empty()
+        {
+            ready!(
+                stream
+                    .poll_send(cx, &self.control_buf)
+                    .map_err(ControlError::from)?
+            );
+            self.control_buf.clear();
         }
         if let Some(stream) = self.out_encoder.as_mut() {
             while let Some(bytes) = self.encoder_pending.front() {
@@ -453,10 +453,10 @@ impl ControlStreams {
             }
 
             // Advance classification of the pending stream's type varint.
-            if self.pending_uni.is_some() {
-                if let Poll::Ready(()) = self.classify_uni(cx)? {
-                    progressed = true;
-                }
+            if self.pending_uni.is_some()
+                && let Poll::Ready(()) = self.classify_uni(cx)?
+            {
+                progressed = true;
             }
 
             // Read the peer's control stream and validate its frames.
@@ -546,10 +546,10 @@ impl ControlStreams {
                     Poll::Ready(Some(chunk)) => {
                         {
                             let mut encoder_guard = self.shared.encoder.lock();
-                            if let Some(encoder) = encoder_guard.as_mut() {
-                                if let Err(err) = encoder.feed_decoder_stream(&chunk) {
-                                    return Poll::Ready(Err(ControlError::Qpack(err)));
-                                }
+                            if let Some(encoder) = encoder_guard.as_mut()
+                                && let Err(err) = encoder.feed_decoder_stream(&chunk)
+                            {
+                                return Poll::Ready(Err(ControlError::Qpack(err)));
                             }
                         }
                         {
@@ -671,10 +671,10 @@ impl ControlStreams {
                     if !leftover.is_empty() {
                         {
                             let mut encoder_guard = self.shared.encoder.lock();
-                            if let Some(encoder) = encoder_guard.as_mut() {
-                                if let Err(err) = encoder.feed_decoder_stream(&leftover) {
-                                    return Poll::Ready(Err(ControlError::Qpack(err)));
-                                }
+                            if let Some(encoder) = encoder_guard.as_mut()
+                                && let Err(err) = encoder.feed_decoder_stream(&leftover)
+                            {
+                                return Poll::Ready(Err(ControlError::Qpack(err)));
                             }
                         }
                         let mut decoder = self.shared.decoder.lock();
@@ -732,10 +732,10 @@ impl ControlStreams {
             Frame::MaxPushId(id) => {
                 // RFC 9114 Section 7.2.7: the maximum push ID must not be
                 // reduced.
-                if let Some(prev) = self.max_push_id {
-                    if id < prev {
-                        return Err(ControlError::Id);
-                    }
+                if let Some(prev) = self.max_push_id
+                    && id < prev
+                {
+                    return Err(ControlError::Id);
                 }
                 self.max_push_id = Some(id);
                 self.events.push_back(ControlEvent::MaxPushId { id });

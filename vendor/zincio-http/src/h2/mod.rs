@@ -40,12 +40,10 @@ pub(super) fn sanitize_response<ResB>(
     ResB: Body<Data = bytes::Bytes>,
 {
     let response_headers = response.headers_mut();
-    if send_date_header {
-        if let Some(http_date) = date_cache.get_date_header_value() {
-            response_headers
-                .entry(http::header::DATE)
-                .or_insert(http_date);
-        }
+    if send_date_header && let Some(http_date) = date_cache.get_date_header_value() {
+        response_headers
+            .entry(http::header::DATE)
+            .or_insert(http_date);
     }
     for header in &HTTP2_INVALID_HEADERS {
         if let http::header::Entry::Occupied(entry) = response_headers.entry(header) {

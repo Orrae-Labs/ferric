@@ -354,17 +354,15 @@ where
         let response_fut = Box::pin(async move {
             let mut response = request_fn(request).await.map_err(e2io)?;
             sanitize_response(&mut response, send_date_header, &date_cache);
-            if !response.body().is_end_stream() {
-                if let Some(content_length) = response.body().size_hint().exact() {
-                    if !response
-                        .headers()
-                        .contains_key(http::header::CONTENT_LENGTH)
-                    {
-                        response
-                            .headers_mut()
-                            .insert(http::header::CONTENT_LENGTH, content_length.into());
-                    }
-                }
+            if !response.body().is_end_stream()
+                && let Some(content_length) = response.body().size_hint().exact()
+                && !response
+                    .headers()
+                    .contains_key(http::header::CONTENT_LENGTH)
+            {
+                response
+                    .headers_mut()
+                    .insert(http::header::CONTENT_LENGTH, content_length.into());
             }
             Ok::<Response<ConnBody>, std::io::Error>(response.map(ConnBody::new))
         });
@@ -389,10 +387,10 @@ where
     /// avoid bulk-clear tail spike at the boundary.
     #[inline]
     pub(crate) fn mark_closed(&mut self, stream_id: u32) {
-        if self.closed_streams.len() >= 4096 {
-            if let Some(old) = self.closed_order.pop_front() {
-                self.closed_streams.remove(&old);
-            }
+        if self.closed_streams.len() >= 4096
+            && let Some(old) = self.closed_order.pop_front()
+        {
+            self.closed_streams.remove(&old);
         }
         if self.closed_streams.insert(stream_id) {
             self.closed_order.push_back(stream_id);
@@ -538,11 +536,11 @@ where
             // through (RFC 9113 Section 10.5.2). Resets after a final
             // response started (headers/data/trailers) are ordinary
             // cancellations of in-flight work and do not count.
-            if let Some(max) = self.opts.max_pending_accept_reset_streams {
-                if self.pending_accept_resets >= max {
-                    self.goaway(Reason::EnhanceYourCalm, b"too many resets before response");
-                    return;
-                }
+            if let Some(max) = self.opts.max_pending_accept_reset_streams
+                && self.pending_accept_resets >= max
+            {
+                self.goaway(Reason::EnhanceYourCalm, b"too many resets before response");
+                return;
             }
             self.pending_accept_resets += 1;
         }
@@ -557,11 +555,11 @@ where
 
     #[inline]
     pub(crate) fn handle_header_timeout(&mut self, stream_id: u32) {
-        if let Some(entry) = self.streams.get_mut(&stream_id) {
-            if !entry.request_started {
-                self.report_stream_error(stream_id, "stream header read timeout");
-                self.stream_error(stream_id, Reason::Cancel);
-            }
+        if let Some(entry) = self.streams.get_mut(&stream_id)
+            && !entry.request_started
+        {
+            self.report_stream_error(stream_id, "stream header read timeout");
+            self.stream_error(stream_id, Reason::Cancel);
         }
     }
 
@@ -680,14 +678,14 @@ where
         // InternalError is our own give-up (a stalled stream), not a
         // peer error, so it does not count.
         if reason != Reason::InternalError {
-            if let Some(max) = self.opts.max_local_error_reset_streams {
-                if self.local_error_resets >= max {
-                    self.goaway(
-                        Reason::EnhanceYourCalm,
-                        b"too many resets for peer protocol errors",
-                    );
-                    return;
-                }
+            if let Some(max) = self.opts.max_local_error_reset_streams
+                && self.local_error_resets >= max
+            {
+                self.goaway(
+                    Reason::EnhanceYourCalm,
+                    b"too many resets for peer protocol errors",
+                );
+                return;
             }
             self.local_error_resets += 1;
         }
@@ -1047,11 +1045,10 @@ where
                         end_stream: true,
                     }),
                 ) = (&mut msg, msgs_iter.peek())
+                    && data.is_empty()
                 {
-                    if data.is_empty() {
-                        *end_stream = true;
-                        msgs_iter.next(); // Discard the blank end_stream message
-                    }
+                    *end_stream = true;
+                    msgs_iter.next(); // Discard the blank end_stream message
                 }
                 self.handle_stream_msg(*stream_id, msg);
             }

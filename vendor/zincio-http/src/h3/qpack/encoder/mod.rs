@@ -265,11 +265,9 @@ impl Encoder {
             // Preserve the corresponding name matches so the literal path
             // below does not repeat either table scan.
             let dynamic_match = usable.then(|| self.dynamic.find_full_or_name(name, value));
-            if usable {
-                if let Some(abs) = dynamic_match.and_then(|(full, _)| full) {
-                    self.encode_indexed(abs, base, &mut block, &mut ric, &mut min_rel_ref);
-                    continue;
-                }
+            if usable && let Some(abs) = dynamic_match.and_then(|(full, _)| full) {
+                self.encode_indexed(abs, base, &mut block, &mut ric, &mut min_rel_ref);
+                continue;
             }
             let static_match = static_table::find_full_or_name(name, value);
             if let Some(idx) = static_match.0 {
@@ -278,33 +276,31 @@ impl Encoder {
                 continue;
             }
 
-            if usable {
-                if let Some(abs) = dynamic_match.and_then(|(_, name)| name) {
-                    if abs >= base {
-                        // Post-Base name reference (4.5.5). Only reachable on
-                        // the vector path, which fixes Base below the insert
-                        // count.
-                        self.encode_literal_post_base_name_ref(
-                            abs,
-                            base,
-                            value,
-                            &mut block,
-                            &mut ric,
-                            &mut min_rel_ref,
-                        );
-                    } else {
-                        // Literal with Name Reference, dynamic table (T=0).
-                        self.encode_literal_with_name_ref(
-                            abs,
-                            base,
-                            value,
-                            &mut block,
-                            &mut ric,
-                            &mut min_rel_ref,
-                        );
-                    }
-                    continue;
+            if usable && let Some(abs) = dynamic_match.and_then(|(_, name)| name) {
+                if abs >= base {
+                    // Post-Base name reference (4.5.5). Only reachable on
+                    // the vector path, which fixes Base below the insert
+                    // count.
+                    self.encode_literal_post_base_name_ref(
+                        abs,
+                        base,
+                        value,
+                        &mut block,
+                        &mut ric,
+                        &mut min_rel_ref,
+                    );
+                } else {
+                    // Literal with Name Reference, dynamic table (T=0).
+                    self.encode_literal_with_name_ref(
+                        abs,
+                        base,
+                        value,
+                        &mut block,
+                        &mut ric,
+                        &mut min_rel_ref,
+                    );
                 }
+                continue;
             }
             if let Some(idx) = static_match.1 {
                 // Literal with Name Reference, static table (T=1).

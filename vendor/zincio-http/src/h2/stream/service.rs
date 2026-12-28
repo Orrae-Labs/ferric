@@ -277,17 +277,17 @@ where
     ) -> ServicePoll<ResB> {
         loop {
             if *response_done {
-                if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade.take() {
-                    if upgraded.load(Ordering::Relaxed) {
-                        let (upgraded, task) = super::super::upgrade::pair(
-                            recv_stream,
-                            outbound.sender().clone(),
-                            reset_rx.clone(),
-                            wake_tx.clone(),
-                        );
-                        let _ = upgrade_tx.send(crate::Upgraded::new(upgraded, None));
-                        return ServicePoll::Upgrade(task);
-                    }
+                if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade.take()
+                    && upgraded.load(Ordering::Relaxed)
+                {
+                    let (upgraded, task) = super::super::upgrade::pair(
+                        recv_stream,
+                        outbound.sender().clone(),
+                        reset_rx.clone(),
+                        wake_tx.clone(),
+                    );
+                    let _ = upgrade_tx.send(crate::Upgraded::new(upgraded, None));
+                    return ServicePoll::Upgrade(task);
                 }
 
                 match body.take() {

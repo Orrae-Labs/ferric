@@ -355,10 +355,10 @@ async fn send_response(
 ) -> Result<(), std::io::Error> {
     wait_for_encoder(shared, stream_id).await;
     let mut guard = stream.lock().await;
-    let res = std::future::poll_fn(|cx| guard.poll_send_response(cx, status, headers))
+
+    std::future::poll_fn(|cx| guard.poll_send_response(cx, status, headers))
         .await
-        .map_err(h3_stream_error_to_io);
-    res
+        .map_err(h3_stream_error_to_io)
 }
 
 /// Writes one response DATA frame.
@@ -635,40 +635,35 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
 
     {
         let response_headers = response.headers_mut();
-        if send_date_header {
-            if let Some(http_date) = date_cache.get_date_header_value() {
-                response_headers
-                    .entry(http::header::DATE)
-                    .or_insert(http_date);
-            }
+        if send_date_header && let Some(http_date) = date_cache.get_date_header_value() {
+            response_headers
+                .entry(http::header::DATE)
+                .or_insert(http_date);
         }
         remove_invalid_http3_headers(response_headers);
     }
 
     let response_is_end_stream = response.body().is_end_stream();
-    if !response_is_end_stream {
-        if let Some(content_length) = response.body().size_hint().exact() {
-            if !response
-                .headers()
-                .contains_key(http::header::CONTENT_LENGTH)
-            {
-                response
-                    .headers_mut()
-                    .insert(http::header::CONTENT_LENGTH, content_length.into());
-            }
-        }
+    if !response_is_end_stream
+        && let Some(content_length) = response.body().size_hint().exact()
+        && !response
+            .headers()
+            .contains_key(http::header::CONTENT_LENGTH)
+    {
+        response
+            .headers_mut()
+            .insert(http::header::CONTENT_LENGTH, content_length.into());
     }
 
     if is_100_continue
         && !continue_sent
         && !response.status().is_client_error()
         && !response.status().is_server_error()
+        && let Err(error) = send_interim_response(&stream, StatusCode::CONTINUE).await
     {
-        if let Err(error) = send_interim_response(&stream, StatusCode::CONTINUE).await {
-            report(&stream_error_callback, stream_id, &error);
-            abort(&stream).await;
-            return;
-        }
+        report(&stream_error_callback, stream_id, &error);
+        abort(&stream).await;
+        return;
     }
 
     let (response_parts, mut response_body) = response.into_parts();
@@ -691,13 +686,13 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
         return;
     }
 
-    if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade {
-        if upgraded.load(Ordering::Relaxed) {
-            let (upgraded, task) = self::upgrade::pair(recv_stream);
-            let _ = upgrade_tx.send(Upgraded::new(upgraded, None));
-            task.await;
-            return;
-        }
+    if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade
+        && upgraded.load(Ordering::Relaxed)
+    {
+        let (upgraded, task) = self::upgrade::pair(recv_stream);
+        let _ = upgrade_tx.send(Upgraded::new(upgraded, None));
+        task.await;
+        return;
     }
 
     if !response_is_end_stream && !is_head {
@@ -969,12 +964,12 @@ where
                 loop {
                     // A request-stream task hit a connection-scoped error: close
                     // the connection with the H3 code it recorded.
-                    if let Some(code) = conn_state.lock().close_code.take() {
-                        if closing_with.is_none() {
-                            closing_with = Some(code);
-                            shutdown = true;
-                            control_dead = true;
-                        }
+                    if let Some(code) = conn_state.lock().close_code.take()
+                        && closing_with.is_none()
+                    {
+                        closing_with = Some(code);
+                        shutdown = true;
+                        control_dead = true;
                     }
 
                     // Accept-timeout window: it bounds how long an idle
@@ -997,20 +992,20 @@ where
                     // Shutdown backstop: while graceful shutdown is pending on
                     // in-flight requests, re-poll periodically so the close
                     // with `H3_NO_ERROR` cannot be starved by a lost wake-up.
-                    if let Some(sleep) = shutdown_sleep.as_mut() {
-                        if let Poll::Ready(()) = Pin::new(&mut *sleep).poll(cx) {
-                            sleep.reset(Instant::now() + std::time::Duration::from_millis(10));
-                            // Re-register the wake-up for the new deadline.
-                            let _ = Pin::new(&mut *sleep).poll(cx);
-                        }
+                    if let Some(sleep) = shutdown_sleep.as_mut()
+                        && let Poll::Ready(()) = Pin::new(&mut *sleep).poll(cx)
+                    {
+                        sleep.reset(Instant::now() + std::time::Duration::from_millis(10));
+                        // Re-register the wake-up for the new deadline.
+                        let _ = Pin::new(&mut *sleep).poll(cx);
                     }
 
                     // Graceful shutdown trigger.
                     let mut cancel_fired = false;
-                    if let Some(fut) = cancel_fut.as_mut() {
-                        if let Poll::Ready(()) = fut.as_mut().poll(cx) {
-                            cancel_fired = true;
-                        }
+                    if let Some(fut) = cancel_fut.as_mut()
+                        && let Poll::Ready(()) = fut.as_mut().poll(cx)
+                    {
+                        cancel_fired = true;
                     }
                     if !shutdown {
                         if cancel_fired {

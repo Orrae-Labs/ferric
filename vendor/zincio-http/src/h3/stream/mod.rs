@@ -535,10 +535,10 @@ impl RequestStream {
                 // Re-poll after a Pending transport: just drain send_buf.
                 ready!(self.poll_write(cx, Bytes::new()))?;
                 let pending = std::mem::replace(&mut self.pending_send, PendingSend::None);
-                if let PendingSend::ResponseHeaders(s) = pending {
-                    if !s.is_informational() {
-                        self.sent_headers = true;
-                    }
+                if let PendingSend::ResponseHeaders(s) = pending
+                    && !s.is_informational()
+                {
+                    self.sent_headers = true;
                 }
                 Poll::Ready(Ok(()))
             }
@@ -561,10 +561,10 @@ impl RequestStream {
                 self.pending_send = PendingSend::ResponseHeaders(status);
                 ready!(self.poll_write_parts(cx, frame_header, field_section))?;
                 let pending = std::mem::replace(&mut self.pending_send, PendingSend::None);
-                if let PendingSend::ResponseHeaders(s) = pending {
-                    if !s.is_informational() {
-                        self.sent_headers = true;
-                    }
+                if let PendingSend::ResponseHeaders(s) = pending
+                    && !s.is_informational()
+                {
+                    self.sent_headers = true;
                 }
                 Poll::Ready(Ok(()))
             }
@@ -689,10 +689,10 @@ impl RequestStream {
             encoder.encode_section_with_ack_base(self.stream_id, lines)
         };
         let size = section.block.len() as u64;
-        if let Some(limit) = *self.shared.peer_max_field_section_size.lock() {
-            if size > limit {
-                return Err(StreamError::HeadersTooBig { size, limit });
-            }
+        if let Some(limit) = *self.shared.peer_max_field_section_size.lock()
+            && size > limit
+        {
+            return Err(StreamError::HeadersTooBig { size, limit });
         }
         let block = section.block;
         let encoder_stream = section.encoder_stream;
@@ -766,17 +766,17 @@ impl RequestStream {
             // SETTINGS, PUSH_PROMISE, GOAWAY, MAX_PUSH_ID) MUST NOT appear on a
             // request stream and are H3_FRAME_UNEXPECTED — even when malformed,
             // so reject them at the type level before the decoder parses them.
-            if let Some(ty) = self.frame_decoder.peek_frame_type() {
-                if matches!(
+            if let Some(ty) = self.frame_decoder.peek_frame_type()
+                && matches!(
                     ty,
                     FRAME_CANCEL_PUSH
                         | FRAME_SETTINGS
                         | FRAME_PUSH_PROMISE
                         | FRAME_GOAWAY
                         | FRAME_MAX_PUSH_ID
-                ) {
-                    return Poll::Ready(Err(StreamError::FrameUnexpected));
-                }
+                )
+            {
+                return Poll::Ready(Err(StreamError::FrameUnexpected));
             }
             match self.frame_decoder.next_frame() {
                 Ok(Some(frame)) => return Poll::Ready(Ok(Some(frame))),
@@ -859,13 +859,13 @@ fn take_unblocked_for(
 ) -> Option<UnblockedSection> {
     {
         let mut unblocked = shared.unblocked.lock();
-        if let Some(queue) = unblocked.get_mut(&stream_id) {
-            if let Some(section) = queue.pop_front() {
-                if queue.is_empty() {
-                    unblocked.remove(&stream_id);
-                }
-                return Some(section);
+        if let Some(queue) = unblocked.get_mut(&stream_id)
+            && let Some(section) = queue.pop_front()
+        {
+            if queue.is_empty() {
+                unblocked.remove(&stream_id);
             }
+            return Some(section);
         }
     }
     // No unblocked section yet: park this task until the control

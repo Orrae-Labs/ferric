@@ -100,29 +100,26 @@ where
             head.extend_from_slice(b"\r\n");
         });
 
-        if !chunked {
-            if let Some(content_length) = parts
+        if !chunked
+            && let Some(content_length) = parts
                 .headers
                 .get(header::CONTENT_LENGTH)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.parse::<u64>().ok())
-            {
-                if let Some(zero_copy) = parts.extensions.get::<ZerocopyResponse>() {
-                    if zerocopy.enabled() {
-                        // Zerocopy
-                        self.write_buf
-                            .flush(&mut self.io, self.options.enable_vectored_write)
-                            .await?;
-                        zerocopy
-                            .send(zero_copy, &mut self.io, content_length)
-                            .await?;
-                        self.io.flush().await?;
-                        let reclaimed_headers = parts.headers;
-                        self.cached_headers = Some(reclaimed_headers);
-                        return Ok(());
-                    }
-                }
-            }
+            && let Some(zero_copy) = parts.extensions.get::<ZerocopyResponse>()
+            && zerocopy.enabled()
+        {
+            // Zerocopy
+            self.write_buf
+                .flush(&mut self.io, self.options.enable_vectored_write)
+                .await?;
+            zerocopy
+                .send(zero_copy, &mut self.io, content_length)
+                .await?;
+            self.io.flush().await?;
+            let reclaimed_headers = parts.headers;
+            self.cached_headers = Some(reclaimed_headers);
+            return Ok(());
         }
 
         if let Some(mut body) = body {
