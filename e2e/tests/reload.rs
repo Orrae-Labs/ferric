@@ -1,4 +1,3 @@
-#[cfg(unix)]
 use std::{
     io::{Seek, SeekFrom, Write},
     path::Path,

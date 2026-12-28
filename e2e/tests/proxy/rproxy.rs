@@ -1,4 +1,3 @@
-#[cfg(unix)]
 use std::{io::Write, path::Path, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};

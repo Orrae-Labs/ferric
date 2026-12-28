@@ -1,4 +1,3 @@
-#[cfg(unix)]
 use std::{io::Write, path::Path};
 
 use testcontainers::{

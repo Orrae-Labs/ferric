@@ -222,6 +222,7 @@ fn run_precompress(webroot: &Path) {
         .unwrap();
     assert!(status.success());
     // The sidecars must be readable by the container user.
+    #[cfg(unix)]
     for entry in std::fs::read_dir(webroot.join("js")).unwrap() {
         let path = entry.unwrap().path();
         let mut permissions = std::fs::metadata(&path).unwrap().permissions();

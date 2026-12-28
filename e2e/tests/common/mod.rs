@@ -1,8 +1,6 @@
 #![allow(dead_code)]
 
-#[cfg(unix)]
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -15,7 +13,10 @@ use testcontainers::{
 use tokio::sync::Mutex;
 
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::{
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+};
 
 static FERRON_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
     LazyLock::new(|| Mutex::new(None));

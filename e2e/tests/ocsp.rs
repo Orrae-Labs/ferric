@@ -1,6 +1,5 @@
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::Path;
-#[cfg(unix)]
 use std::{io::Write, sync::Arc};
 
 use http::StatusCode;
