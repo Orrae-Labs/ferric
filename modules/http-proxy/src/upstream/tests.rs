@@ -571,6 +571,45 @@ fn affinity_does_not_depend_on_the_order_of_the_backends() {
     }
 }
 
+/// Backends with one URL, at the addresses 192.0.2.1 to 192.0.2.`count`.
+fn addresses_of_one_name(count: u8) -> Vec<Arc<ResolvedUpstream>> {
+    (1..=count)
+        .map(|host| {
+            let mut upstream = Arc::unwrap_or_clone(make_upstream("http://backend:80"));
+            upstream.connect_to = Some(([192, 0, 2, host], 80).into());
+            Arc::new(upstream)
+        })
+        .collect()
+}
+
+#[test]
+fn affinity_uses_every_backend_behind_one_url() {
+    let sockets = ["/run/a.sock", "/run/b.sock", "/run/c.sock"].map(|path| {
+        let mut upstream = Arc::unwrap_or_clone(make_upstream("http://localhost"));
+        upstream.proxy_unix = Some(path.to_owned());
+        Arc::new(upstream)
+    });
+    for backends in [addresses_of_one_name(3), sockets.to_vec()] {
+        let ring = RwLock::new(ConsistentHashRing::new(&[]));
+        let used = affinity_backends(&ring, &backends);
+        for backend in &backends {
+            let clients = used.iter().filter(|used| *used == backend).count();
+            assert!((200..=500).contains(&clients), "{clients} for {backend:?}");
+        }
+    }
+}
+
+#[test]
+fn a_new_address_moves_clients_only_to_itself() {
+    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let before = affinity_backends(&ring, &addresses_of_one_name(3));
+    let backends = addresses_of_one_name(4);
+    let after = affinity_backends(&ring, &backends);
+    let moved: Vec<_> = before.iter().zip(&after).filter(|(a, b)| a != b).collect();
+    assert!((100..=400).contains(&moved.len()), "{}", moved.len());
+    assert!(moved.iter().all(|(_, new)| **new == backends[3]));
+}
+
 #[test]
 fn a_replaced_backend_moves_only_its_own_clients() {
     let [a, b, c, d] = ["http://a", "http://b", "http://c", "http://d"].map(make_upstream);

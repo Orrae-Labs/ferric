@@ -1,5 +1,6 @@
 //! Ketama-style consistent hash ring for backend selection.
 
+use std::fmt::Write as _;
 use std::hash::Hasher;
 use std::sync::Arc;
 
@@ -52,6 +53,19 @@ impl ConsistentHashRing {
         (weight.min(Self::MAX_EFFECTIVE_WEIGHT) as usize).saturating_mul(Self::VNODES_PER_BACKEND)
     }
 
+    /// What places a backend on the ring. Several backends can have one URL:
+    /// the addresses of a hostname, or Unix sockets.
+    fn backend_key(backend: &ResolvedUpstream) -> String {
+        let mut key = backend.proxy_to.clone();
+        if let Some(address) = backend.connect_to {
+            let _infallible = write!(key, " {address}");
+        }
+        if let Some(path) = &backend.proxy_unix {
+            let _infallible = write!(key, " unix:{path}");
+        }
+        key
+    }
+
     #[inline]
     fn build_nodes(backends: &[Arc<ResolvedUpstream>]) -> Vec<(u64, usize)> {
         let total_vnodes: usize = backends
@@ -61,9 +75,10 @@ impl ConsistentHashRing {
         let mut nodes = Vec::with_capacity(total_vnodes);
 
         for (idx, backend) in backends.iter().enumerate() {
+            let backend_key = Self::backend_key(backend);
             let vnode_count = Self::effective_weight(backend.weight);
             for vnode in 0..vnode_count {
-                let key = format!("{}#{}", backend.proxy_to, vnode);
+                let key = format!("{backend_key}#{vnode}");
                 let mut h = crate::upstream::get_ahasher();
                 h.write(key.as_bytes());
                 let hash = h.finish();
