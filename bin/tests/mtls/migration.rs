@@ -35,7 +35,6 @@ fn client_certificates_are_required_after_a_migration() {
     let (cert, key) = (lab.server.cert.display(), lab.server.key.display());
     let tls = format!("tls \"{cert}\" \"{key}\"");
     let file = format!("tls_client_certificate \"{}\"", lab.ca.cert.display());
-    let system = "tls_client_certificate #true";
     let off = "tls_client_certificate #false";
     let known = lab.ca.client("known");
     let stranger = Ca::new(lab.path(), "stranger").client("edge");
@@ -77,17 +76,20 @@ fn client_certificates_are_required_after_a_migration() {
         assert_eq!(status(Some(&stranger)), without_certificate, "{config}");
     }
 
-    for kdl in [
-        format!("globals {{\n{system}\n}}\napp.test {{\n{tls}\n}}"),
-        format!("* {{\n{system}\n}}\napp.test {{\n{tls}\n}}"),
-        format!("app.test {{\n{tls}\n{system}\n}}"),
-    ] {
-        let Conversion { config, warnings } = convert(&lab, &kdl);
-        assert_valid(&lab, &config);
-        assert!(
-            warnings.is_empty() && config.contains("client_auth_ca \"system\""),
-            "{config}"
-        );
+    // In Ferron 2, a directive without a value has the value `#true`.
+    for system in ["tls_client_certificate #true", "tls_client_certificate"] {
+        for kdl in [
+            format!("globals {{\n{system}\n}}\napp.test {{\n{tls}\n}}"),
+            format!("* {{\n{system}\n}}\napp.test {{\n{tls}\n}}"),
+            format!("app.test {{\n{tls}\n{system}\n}}"),
+        ] {
+            let Conversion { config, warnings } = convert(&lab, &kdl);
+            assert_valid(&lab, &config);
+            assert!(
+                warnings.is_empty() && config.contains("client_auth_ca \"system\""),
+                "{config}"
+            );
+        }
     }
 }
 
@@ -124,6 +126,14 @@ fn client_certificates_that_a_migration_loses_are_reported() {
         (
             format!("app.test:8080 {{\n{file}\n}}\n"),
             "on `app.test:8080`",
+        ),
+        (
+            "* {\ntls_client_certificate 1\nstatus 200\n}\n".to_owned(),
+            "for `tls_client_certificate`",
+        ),
+        (
+            "* {\ntls_client_certificate #null\nstatus 200\n}\n".to_owned(),
+            "for `tls_client_certificate`",
         ),
     ] {
         let Conversion { config, warnings } = convert(&lab, &kdl);

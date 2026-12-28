@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+use crate::client_certificates;
 use crate::read_kdl::read_kdl_file;
 
 const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
@@ -1076,8 +1077,10 @@ fn translate_tls_parameter(
 /// system for `#true`. Ferron 3 wants that choice to be stated.
 /// Every client needs a certificate, as in Ferron 2.
 fn translate_tls_client_certificate(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let ca = match node.entries.first().map(|entry| &entry.value) {
-        Some(kdlite::dom::Value::Bool(true)) => Some("system".to_string()),
+    // Ferron 2 gave a directive without a value the value `#true`.
+    let mut values = node.entries.iter().filter(|entry| entry.key().is_none());
+    let ca = match values.next().map(|entry| &entry.value) {
+        Some(kdlite::dom::Value::Bool(true)) | None => Some("system".to_string()),
         Some(kdlite::dom::Value::Bool(false)) => None,
         // In Ferron 3, these names stand for CAs that are not in a file.
         Some(kdlite::dom::Value::String(path)) if matches!(&**path, "system" | "webpki") => {
@@ -1088,8 +1091,13 @@ fn translate_tls_client_certificate(node: &kdlite::dom::Node<'static>, ctx: &mut
             kdlite::dom::Value::Integer(_)
             | kdlite::dom::Value::Float(_)
             | kdlite::dom::Value::Null,
-        )
-        | None => return,
+        ) => {
+            client_certificates::report(
+                "for `tls_client_certificate` with a value that is neither text nor a boolean",
+                ctx.diagnostics,
+            );
+            return;
+        }
     };
     let span = ferronconf::Span { line: 0, column: 0 };
     let client_auth = (

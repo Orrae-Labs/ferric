@@ -107,7 +107,12 @@ pub(crate) fn apply_to_hosts(config: &mut Config, diagnostics: &mut MigrationDia
     }
 }
 
-fn report(place: &str, diagnostics: &mut MigrationDiagnostics) {
+/// Reports that clients can connect to `place` without a certificate.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn report(place: &str, diagnostics: &mut MigrationDiagnostics) {
     let message = format!(
         "Client certificates are NOT enforced {place}. If clients need one there, add `client_auth` \
          and `client_auth_ca` to a `tls` block with a `provider`."
