@@ -24,10 +24,20 @@ use crate::server::native_sockets::{
 use crate::server::tls_resolve::{HostMap, ip_key};
 use crate::util::quinn_mt::{QuinnMTRuntime, quinn_mt_endpoints};
 
-/// The most data in bytes that one connection can have waiting to be read, on
-/// all of its streams together. quinn limits only each stream (1.25 MB), and a
-/// client can have 100 of them open.
-const CONNECTION_RECEIVE_WINDOW: u32 = 16 * 1024 * 1024;
+/// How many requests a client can have open on one connection.
+const MAX_REQUESTS: u32 = 100;
+
+/// The most data in bytes that one stream can have waiting to be read. An
+/// upload gets at most this much through in one round trip.
+const STREAM_RECEIVE_WINDOW: u32 = 512 * 1024;
+
+/// The same for all streams of a connection together.
+///
+/// The headers of requests count too, as all data on streams does (RFC 9000
+/// Section 4.1). Were this less than what all requests can have, uploads that
+/// nobody reads could stop every other request. The rest is for the control
+/// and QPACK streams.
+const CONNECTION_RECEIVE_WINDOW: u32 = MAX_REQUESTS * STREAM_RECEIVE_WINDOW + 4 * 1024 * 1024;
 
 /// The certificate resolvers of the hosts that serve HTTP/3.
 pub(super) type QuicCertResolvers = HostMap<Arc<dyn ResolvesServerCert>>;
@@ -107,7 +117,10 @@ fn quic_server_config(
 /// the server configuration it is accepted with, not from its endpoint.
 fn transport_config() -> quinn::TransportConfig {
     let mut transport_config = quinn::TransportConfig::default();
-    transport_config.receive_window(CONNECTION_RECEIVE_WINDOW.into());
+    transport_config
+        .max_concurrent_bidi_streams(MAX_REQUESTS.into())
+        .stream_receive_window(STREAM_RECEIVE_WINDOW.into())
+        .receive_window(CONNECTION_RECEIVE_WINDOW.into());
     // Use BBR to optimize for high-latency network links
     transport_config
         .congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
@@ -577,29 +590,31 @@ mod tests {
         })
     }
 
-    // Requirement: what a connection can have waiting to be read is limited
-    // for the connection, not only for each stream.
+    // Requirement: what each request can have waiting to be read is limited,
+    // and requests that use all of it leave room for the last one that the
+    // client may open.
     #[tokio::test]
-    async fn unread_data_is_limited_per_connection() {
+    async fn unread_requests_leave_room_for_another() {
+        let short = std::time::Duration::from_millis(200);
+        let long = std::time::Duration::from_secs(10);
         let (connection, _server_connection) = connect().await;
 
-        let chunk = vec![0; 64 * 1024];
-        let mut sent = 0;
+        let data = vec![0; STREAM_RECEIVE_WINDOW as usize];
         // Keeps the streams open.
         let mut streams = Vec::new();
-        for _ in 0..30 {
-            let mut stream = connection.open_uni().await.unwrap();
-            while let Ok(written) =
-                tokio::time::timeout(std::time::Duration::from_millis(50), stream.write(&chunk))
-                    .await
-            {
-                sent += written.unwrap();
-            }
-            streams.push(stream);
+        for number in 1..=MAX_REQUESTS {
+            let (mut stream, receive) = connection.open_bi().await.unwrap();
+            tokio::time::timeout(long, stream.write_all(&data))
+                .await
+                .unwrap_or_else(|_| panic!("no room for request {number}"))
+                .unwrap();
+            streams.push((stream, receive));
         }
-        assert_eq!(streams.len(), 30);
-        assert!(sent > 8 * 1024 * 1024, "{sent}");
-        assert!(sent <= CONNECTION_RECEIVE_WINDOW as usize, "{sent}");
+        let (stream, _) = &mut streams[0];
+        let more = tokio::time::timeout(short, stream.write(b"x")).await;
+        assert!(more.is_err(), "a request over its limit");
+        let more = tokio::time::timeout(short, connection.open_bi()).await;
+        assert!(more.is_err(), "a request over the limit of requests");
     }
 
     // Requirement: accepted connections use BBR, and look for an MTU of up to
