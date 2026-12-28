@@ -79,8 +79,8 @@ pub struct TokenBucketRegistry {
     max_buckets: usize,
 }
 
-/// Most buckets that one request looks at to make room for its own. With more
-/// than one, stale buckets go faster than new ones come.
+/// Buckets that one request looks at to make room for its own, and for those of
+/// later requests. With more than one, stale buckets go faster than new ones come.
 const MAX_EVICTIONS_PER_REQUEST: usize = 32;
 
 impl TokenBucketRegistry {
@@ -143,9 +143,17 @@ impl TokenBucketRegistry {
         Some(bucket)
     }
 
+    /// Removes stale buckets, and looks at more than `MAX_EVICTIONS_PER_REQUEST`
+    /// only while there is no room.
+    ///
+    /// A bucket that is due but not stale was used since it was queued, and is not
+    /// due again before it could be stale. Requests that used a bucket have thus
+    /// paid for each such look, and the cost per request stays constant on average.
     fn evict_stale(&self, expiry: &mut ExpiryQueue<Arc<str>, u64>, now: Instant) {
         let now_secs = secs_since_process_start(now);
-        for _ in 0..MAX_EVICTIONS_PER_REQUEST {
+        let mut looked_at = 0;
+        while looked_at < MAX_EVICTIONS_PER_REQUEST || expiry.len() >= self.max_buckets {
+            looked_at += 1;
             let Some(key) = expiry.pop_due(&now_secs) else {
                 return;
             };
@@ -278,6 +286,41 @@ mod tests {
             );
         }
         assert_eq!(registry.len(), BUCKETS);
+    }
+
+    // Requirement: a new client gets a bucket when there is a stale one,
+    // however many buckets were used again since they were queued.
+    #[test]
+    fn a_stale_bucket_is_found_behind_busy_ones() {
+        const BUCKETS: usize = 1000;
+
+        let start = *PROCESS_START;
+        let registry = TokenBucketRegistry::new(10, 0.0, 10, BUCKETS);
+        for index in 0..BUCKETS {
+            assert!(registry.get_or_create(&index.to_string(), start).is_some());
+        }
+        let stale = BUCKETS / 2;
+        for index in (0..BUCKETS).filter(|index| *index != stale) {
+            let used_again = start + Duration::from_secs(9);
+            assert!(
+                registry
+                    .get_or_create(&index.to_string(), used_again)
+                    .is_some()
+            );
+        }
+
+        let later = start + Duration::from_secs(12);
+        assert!(registry.get_or_create("new", later).is_some());
+        assert!(!registry.buckets.contains_key(stale.to_string().as_str()));
+        // The busy buckets are due later now, so the next request finds nothing to look at.
+        assert!(registry.get_or_create("newer", later).is_none());
+        assert_eq!(
+            registry
+                .expiry
+                .lock()
+                .pop_due(&secs_since_process_start(later)),
+            None
+        );
     }
 
     #[test]
