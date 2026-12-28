@@ -2677,6 +2677,19 @@ fn translate_forward_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
         .entries
         .first()
         .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
+    if !enabled {
+        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
+            trailing_comment: None,
+            name: "forward_proxy".to_string(),
+            args: vec![ferronconf::Value::Boolean(
+                false,
+                ferronconf::Span { line: 0, column: 0 },
+            )],
+            block: None,
+            span: ferronconf::Span { line: 0, column: 0 },
+        }));
+        return;
+    }
     let mut fp_block = ferronconf::Block {
         trailing_comments: HashMap::new(),
         blank_lines_before: HashMap::new(),
@@ -2744,7 +2757,7 @@ fn translate_forward_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
         trailing_comment: None,
         name: "forward_proxy".to_string(),
         args: vec![],
-        block: if enabled { Some(fp_block) } else { None },
+        block: Some(fp_block),
         span: ferronconf::Span { line: 0, column: 0 },
     }));
 }

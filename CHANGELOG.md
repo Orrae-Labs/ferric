@@ -382,6 +382,7 @@
 - **Automatic TLS flags without a value are migrated**: `ferron-kdl2ferron` dropped `auto_tls_on_demand`, `auto_tls_no_verification`, `auto_tls_on_demand_ask_no_verification` and `auto_tls_letsencrypt_production` without a value. They now mean `#true`, as in Ferron 2.
 - **Logins of Ferron 2 keep their users**: `ferron-kdl2ferron` left out `users`, `url` and `regex` of `status 401`, so every configured user could log in, and it wrote an invalid `basic_auth` for `forward_proxy_auth`. They now become `basic_auth` with the listed users, and a warning names each directive that Ferron 3 cannot have in the same way.
 - **Address lists of `status` are migrated**: `ferron-kdl2ferron` left out `allowed` and `not_allowed` without a warning. For `status 403`, they now become `allow` and `block`. For other statuses, a warning names the directive.
+- **A forward proxy that is off stays off**: `ferron-kdl2ferron` wrote `forward_proxy #false` as `forward_proxy`, which turns it on in Ferron 3, although for no destination. It now writes `forward_proxy false`.
 
 #### Configuration formatter
 

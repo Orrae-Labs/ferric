@@ -473,3 +473,14 @@ fn forward_proxies_stay_closed_after_a_migration() {
     let warnings = check_requests(&lab, off, &[("/", None, 200)]);
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+// Requirement: a forward proxy that was off stays off after a migration.
+#[test]
+fn a_forward_proxy_that_is_off_stays_off_after_a_migration() {
+    let lab = Lab::new();
+    let kdl = "app.test {\nforward_proxy #false {\nallow_ports 80\n}\n}\n";
+    let Conversion { config, warnings } = convert(&lab, kdl);
+    assert_valid(&lab, &config);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(config.trim_end(), "app.test {\n    forward_proxy false\n}");
+}
