@@ -340,6 +340,7 @@
 - **Malformed chunks of HTTP/1 requests are refused**: Ferron answers `400` and closes the connection if a chunk size has anything but hexadecimal digits, or if chunk data does not end with CRLF (RFC 9112 section 7.1). Malformed trailers get the same answer. Until now, the connection could end without an answer. Ferron also passes chunks on as they arrive, and no longer holds a whole one in memory.
 - **HTTP/1 responses don't wait for a request body that nobody reads**: if a request is answered without its body, the response goes out at once with `Connection: close`, unless the rest of the body has already arrived. This also covers clients that wait for `100 Continue`.
 - **Time limits for HTTP/1 bodies**: Ferron answers `408` or closes the connection if a client stops in the middle of a request body for 60 seconds, and closes the connection if a client takes nothing of a response for 5 minutes. Slow transfers that keep moving are not affected.
+- **HTTP/1 connections end in order**: over TLS, Ferron now sends the closure alert after the last response, so that clients can tell a complete response from one that broke off. If the client is still sending when Ferron ends the connection, Ferron reads and drops up to 1 MiB for at most 2 seconds, so that the client gets the response (RFC 9112 section 9.6).
 
 #### HTTP basic authentication
 

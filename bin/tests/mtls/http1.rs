@@ -1,11 +1,11 @@
 //! What Ferron takes for a request on an HTTP/1 connection.
 
 use std::io::{Read as _, Write as _};
-
+use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
-use super::support::{Ferron, connect, free_port};
-use super::{ECHO, GLOBAL};
+use super::support::{Ferron, connect, free_port, tls_client};
+use super::{ECHO, GLOBAL, Lab};
 
 const NEXT: &str = "GET /next HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
 
@@ -115,5 +115,72 @@ fn an_answer_does_not_wait_for_the_body() {
         let start = Instant::now();
         assert_eq!(server.statuses(&request), ["200"], "{fields:?}");
         assert!(start.elapsed() < Duration::from_secs(5), "{fields:?}");
+    }
+}
+
+/// A backend that announces ten bytes, but sends only three.
+fn start_broken_backend() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                head.extend(byte);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc")
+                .unwrap();
+        }
+    });
+    port
+}
+
+// Requirement: RFC 9112 section 9.8. The closure alert of TLS tells the client that it got
+// everything, so it comes after a complete response, and not after one that broke off.
+#[test]
+fn a_tls_connection_ends_with_a_closure_alert_only_after_a_complete_response() {
+    let lab = Lab::new();
+    let port = free_port();
+    let tls = format!(
+        "tls \"{}\" \"{}\"",
+        lab.server.cert.display(),
+        lab.server.key.display()
+    );
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\n{tls}\nlocation \"/broken\" {{\nproxy \"http://127.0.0.1:{}\"\n}}\n\
+         location \"/whole\" {{\n{ECHO}\n}}\n}}\n",
+        start_broken_backend()
+    );
+    let _server = Ferron::start(lab.path(), "http1", port, &config);
+    for (request, is_complete) in [
+        (
+            "GET /whole HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            true,
+        ),
+        ("GET /whole HTTP/1.0\r\nHost: localhost\r\n\r\n", true),
+        (
+            "GET /whole HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1, 1\r\n\r\n",
+            true,
+        ),
+        (
+            "GET /broken HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            false,
+        ),
+    ] {
+        let mut stream = tls_client(connect(port).unwrap(), &lab.ca.roots(), None);
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = Vec::new();
+        let result = stream.read_to_end(&mut response);
+        let response = String::from_utf8_lossy(&response);
+        assert!(response.starts_with("HTTP/1."), "{request:?}: {result:?}");
+        assert_eq!(
+            result.is_ok(),
+            is_complete,
+            "{request:?}: {result:?} {response}"
+        );
     }
 }

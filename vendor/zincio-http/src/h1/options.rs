@@ -19,6 +19,7 @@ pub struct Http1Options {
     pub(crate) header_read_timeout: Option<std::time::Duration>,
     pub(crate) body_read_timeout: Option<std::time::Duration>,
     pub(crate) write_timeout: Option<std::time::Duration>,
+    pub(crate) close_timeout: Option<std::time::Duration>,
     pub(crate) send_continue_response: bool,
     pub(crate) enable_early_hints: bool,
     pub(crate) enable_vectored_write: bool,
@@ -35,6 +36,7 @@ impl Http1Options {
     /// | `header_read_timeout` | 30 seconds |
     /// | `body_read_timeout` | 60 seconds |
     /// | `write_timeout` | 5 minutes |
+    /// | `close_timeout` | 2 seconds |
     /// | `send_continue_response` | `true` |
     /// | `enable_early_hints` | `false` |
     /// | `enable_vectored_write` | `true` |
@@ -46,6 +48,7 @@ impl Http1Options {
             header_read_timeout: Some(std::time::Duration::from_secs(30)),
             body_read_timeout: Some(std::time::Duration::from_secs(60)),
             write_timeout: Some(std::time::Duration::from_secs(300)),
+            close_timeout: Some(std::time::Duration::from_secs(2)),
             send_continue_response: true,
             enable_early_hints: false,
             enable_vectored_write: true,
@@ -125,12 +128,23 @@ impl Http1Options {
         self
     }
 
+    /// Sets how long the end of a connection may take.
+    ///
+    /// If the client is still sending, the connection handler reads and drops up to 1 MiB of that
+    /// first, because the client could lose the response otherwise (RFC 9112 section 9.6). With
+    /// `None`, it does not read that, and waits for the stream without a limit. Defaults to **2 seconds**.
+    pub fn close_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.close_timeout = timeout;
+        self
+    }
+
     /// Disables all timeouts. Without them, a connection does not need the timer of a `zincio`
     /// runtime.
     pub fn without_timeouts(self) -> Self {
         self.header_read_timeout(None)
             .body_read_timeout(None)
             .write_timeout(None)
+            .close_timeout(None)
     }
 
     /// Controls whether a `100 Continue` interim response is sent when the

@@ -2,11 +2,11 @@
 //! Clients that stop in the middle of a request or a response, or are slow.
 
 use std::convert::Infallible;
-use std::io;
-use std::time::Duration;
+use std::io::{self, Read as _, Write as _};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::Response;
+use http::{Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use zincio_http::{Http1, Http1Options, HttpProtocol as _};
@@ -153,4 +153,47 @@ fn a_response_that_is_read_slowly_arrives() {
         }
         assert!(response.ends_with(&[b'x'; 8 << 10]));
     });
+}
+
+// Requirement: RFC 9112 section 9.6. The client gets the answer although it is still sending, and
+// a client that never stops cannot keep the connection.
+#[test]
+fn a_client_that_is_still_sending_gets_the_answer() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let client = std::thread::spawn(move || {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        stream
+            .write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 900000\r\n\r\n")
+            .unwrap();
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(20));
+            stream.write_all(&[b'x'; 100_000]).unwrap();
+        }
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let start = Instant::now();
+        let mut endless = stream;
+        while endless.write_all(b"x").is_ok() {
+            assert!(start.elapsed() < TIMEOUT);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        response
+    });
+    let (stream, _) = listener.accept().unwrap();
+    run(async move {
+        let stream = zincio::net::TcpStream::from_std(stream).unwrap();
+        Http1::new(stream.into_poll().unwrap(), Http1Options::new())
+            .handle(|_request| async {
+                let mut response = Response::new(Full::new(Bytes::from_static(b"too large")));
+                *response.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+                Ok::<_, Infallible>(response)
+            })
+            .await
+            .unwrap();
+    });
+    let response = client.join().unwrap();
+    assert!(response.starts_with("HTTP/1.1 413 "), "{response}");
+    assert!(response.ends_with("\r\n\r\ntoo large"), "{response}");
 }

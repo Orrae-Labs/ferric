@@ -29,6 +29,7 @@ use futures_util::FutureExt as _;
 use http::{HeaderMap, HeaderValue, Request, Response, Version, header};
 use http_body::Body;
 use http_body_util::Empty;
+use tokio::io::AsyncWriteExt as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -36,7 +37,7 @@ use crate::{
     h1::{
         body::{BodyError, BodyReader, ReadRequest},
         head::{RequestError, find_end_of_fields, has_connection_option, is_request_line_complete},
-        io::{SharedIo, fill_buf, write_100_continue, write_early_hints},
+        io::{SharedIo, fill_buf, within, write_100_continue, write_early_hints},
         write::{ResponseWriter, send_file},
         writebuf::WriteBuf,
     },
@@ -46,6 +47,8 @@ const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 const WRITE_BUF_BATCH_THRESHOLD: usize = 16384;
 /// How much of a request body that nobody wants is dropped to keep the connection.
 const MAX_DISCARDED_BODY: usize = 1 << 16;
+/// How much input is dropped so that the client gets the last response.
+const MAX_DISCARDED_AT_CLOSE: usize = 1 << 20;
 
 /// How a connection ends.
 enum ConnectionEnd {
@@ -328,6 +331,27 @@ where
         ConnectionEnd::Early(Err(error))
     }
 
+    /// Ends the connection in stages, so that the client gets everything that was sent
+    /// (RFC 9112 section 9.6).
+    async fn close(&mut self, is_client_sending: bool) {
+        let is_client_sending = is_client_sending || !self.read_buf.is_empty();
+        let closed = async {
+            self.io.shutdown().await?;
+            let mut left = MAX_DISCARDED_AT_CLOSE;
+            while is_client_sending && self.options.close_timeout.is_some() && left > 0 {
+                self.read_buf.clear();
+                let discarded = fill_buf(&mut self.io, &mut self.read_buf).await?;
+                if discarded == 0 {
+                    break;
+                }
+                left = left.saturating_sub(discarded);
+            }
+            Ok(())
+        };
+        // The response is out, so there is nothing left to do for a client that is gone.
+        let _gone = within(self.options.close_timeout, closed).await;
+    }
+
     #[inline]
     pub(crate) async fn handle_with_error_fn_and_zerocopy<
         F,
@@ -361,8 +385,14 @@ where
         Z: ZerocopySend<Io>,
     {
         match self.serve(request_fn, error_fn, &mut zerocopy).await {
-            ConnectionEnd::Orderly => Ok(()),
-            ConnectionEnd::Early(result) => result,
+            ConnectionEnd::Orderly => {
+                self.close(false).await;
+                Ok(())
+            }
+            ConnectionEnd::Early(result) => {
+                self.close(true).await;
+                result
+            }
             ConnectionEnd::Broken(error) => Err(error),
             ConnectionEnd::Upgraded(upgrade_tx) => {
                 let leftover = (!self.read_buf.is_empty()).then(|| self.read_buf.freeze());
