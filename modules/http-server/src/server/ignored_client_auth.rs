@@ -164,14 +164,22 @@ fn check_single_value(
     block: &ServerConfigurationBlock,
     name: &str,
 ) -> Result<(), ConfigurationValidationError> {
-    let Some([first, others @ ..]) = block.directives.get(name).map(Vec::as_slice) else {
+    let Some(entries) = block.directives.get(name) else {
         return Ok(());
     };
-    let hidden = if has_different_arguments(first) {
-        first
-    } else if let Some(other) = others.iter().find(|other| !is_same_entry(first, other)) {
-        other
-    } else {
+    let Some(first) = entries.first() else {
+        return Ok(());
+    };
+    let has_settings = |entry: &ServerConfigurationDirectiveEntry| {
+        entry.children.is_some() && !(name == "ocsp" && only_says_enabled(entry))
+    };
+    let is_same = |other: &ServerConfigurationDirectiveEntry| {
+        !has_different_arguments(other)
+            && (is_same_entry(first, other)
+                || (is_same_argument(first, other)
+                    && ![first, other].into_iter().any(has_settings)))
+    };
+    let Some(hidden) = entries.iter().find(|entry| !is_same(entry)) else {
         return Ok(());
     };
     let advice = if name == "client_auth_ca" {
@@ -196,8 +204,32 @@ fn has_different_arguments(entry: &ServerConfigurationDirectiveEntry) -> bool {
     arguments.any(|argument| Some(argument) != first)
 }
 
+/// Whether the block of an `ocsp` directive only repeats that it is on.
+fn only_says_enabled(ocsp: &ServerConfigurationDirectiveEntry) -> bool {
+    ocsp.children.as_ref().is_some_and(|block| {
+        block.directives.iter().all(|(name, entries)| {
+            name == "enabled"
+                && entries
+                    .iter()
+                    .all(ServerConfigurationDirectiveEntry::get_flag)
+        })
+    })
+}
+
 /// Whether two directives of one name state the same, wherever they are.
 fn is_same_entry(
+    first: &ServerConfigurationDirectiveEntry,
+    second: &ServerConfigurationDirectiveEntry,
+) -> bool {
+    let is_same_block = match (&first.children, &second.children) {
+        (Some(first), Some(second)) => is_same_block(first, second),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    };
+    is_same_argument(first, second) && is_same_block
+}
+
+fn is_same_argument(
     first: &ServerConfigurationDirectiveEntry,
     second: &ServerConfigurationDirectiveEntry,
 ) -> bool {
@@ -208,12 +240,7 @@ fn is_same_entry(
             .first()
             .map_or_else(|| true.to_string(), argument_text)
     };
-    let is_same_block = match (&first.children, &second.children) {
-        (Some(first), Some(second)) => is_same_block(first, second),
-        (None, None) => true,
-        (Some(_), None) | (None, Some(_)) => false,
-    };
-    argument(first) == argument(second) && is_same_block
+    argument(first) == argument(second)
 }
 
 fn is_same_block(first: &ServerConfigurationBlock, second: &ServerConfigurationBlock) -> bool {

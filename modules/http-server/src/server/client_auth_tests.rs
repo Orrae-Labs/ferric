@@ -2324,6 +2324,7 @@ fn a_second_value_that_would_be_ignored_is_refused() {
         "client_auth_ca \"/ca.pem\"\n client_auth_ca system",
         "client_auth_ca webpki \"/ca.pem\"",
         "client_auth_ca webpki webpki \"/ca.pem\"",
+        "client_auth_ca \"/ca.pem\"\n client_auth_ca \"/ca.pem\" \"/b.pem\"",
     ] {
         check_directives(
             &ca(values),
@@ -2395,6 +2396,16 @@ fn a_second_value_that_would_be_ignored_is_refused() {
         &["`auto_rotate`", "only the first one counts"],
     );
     check_directives(&keys("auto_rotate\n auto_rotate true"), &[]);
+
+    // The block form of `ocsp` turns stapling on, too.
+    check_directives(&tls("ocsp\n ocsp {\n enabled\n}"), &[]);
+    check_directives(&tls("ocsp {\n enabled true\n}\n ocsp true"), &[]);
+    for different in [
+        "ocsp\n ocsp {\n enabled false\n}",
+        "ocsp false\n ocsp {\n enabled\n}",
+    ] {
+        check_directives(&tls(different), &["`ocsp`", "only the first one counts"]);
+    }
 }
 
 // Requirement: only a `tls` directive of a block itself is one for its host. A

@@ -219,7 +219,7 @@ Ferron also refuses a configuration if `client_auth` in it would silently not pr
 - **`client_auth_ca` has several different values, or is set several times with different values**: only the first one counts. With `client_auth_ca webpki` in a shared snippet and `client_auth_ca /etc/ssl/ca.pem` after it, Ferron would accept a certificate from any WebPKI CA. To trust several private CAs, put their certificates in one file. Identical values are accepted, and so are different ones after `client_auth false`.
 - **The global block has several `tls` directives with different `client_auth` settings**: only the last one applies.
 
-These settings also take only one value. If one of them is in the same block again with another value, Ferron refuses the configuration, because only the first one counts:
+These settings also take only one value. If one of them is in the same block again with another value, Ferron refuses the configuration, because only the first one counts. A `tls` block can therefore not override a value from a snippet, so take such a value out of the snippet:
 
 - in `tls`: `provider`, `cert`, `key`, `client_auth`, `client_auth_required`, `ocsp`, `ticket_keys`, `no_verification`, `on_demand`, `on_demand_ask`, `on_demand_ask_auth` and `on_demand_ask_no_verification`
 - in `ticket_keys`: `file`, `auto_rotate`, `rotation_interval` and `max_keys`
