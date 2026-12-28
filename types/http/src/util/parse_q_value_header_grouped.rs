@@ -51,12 +51,10 @@ mod tests {
     fn test_parse_q_value_header_with_out_of_order_and_sparse_q_values() {
         let header = "text/html; q=0.8, application/javascript, text/javascript; q=0.4, text/plain; q=0.5, text/xml; q=0.3";
         let expected = vec![
+            BTreeSet::from(["application/javascript".to_string()]),
             BTreeSet::from(["text/html".to_string()]),
             BTreeSet::from(["text/plain".to_string()]),
-            BTreeSet::from([
-                "application/javascript".to_string(),
-                "text/javascript".to_string(),
-            ]),
+            BTreeSet::from(["text/javascript".to_string()]),
             BTreeSet::from(["text/xml".to_string()]),
         ];
         assert_eq!(parse_q_value_header_grouped(header), expected);

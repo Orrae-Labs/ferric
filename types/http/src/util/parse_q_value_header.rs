@@ -8,9 +8,8 @@ use super::q_value::sorted_by_weight;
 /// Parse an HTTP quality-value header into a sorted list of values.
 ///
 /// Values are returned in descending quality order. Values without an
-/// explicit `q` parameter get the quality of the next value that has one, or
-/// `1.0` if there is none. Values with the same quality retain their original
-/// order.
+/// explicit `q` parameter have the quality `1`. Values with the same quality
+/// retain their original order.
 ///
 /// # Example
 ///
@@ -41,9 +40,9 @@ mod tests {
     fn test_parse_q_value_header_with_out_of_order_and_sparse_q_values() {
         let header = "text/html; q=0.8, application/javascript, text/javascript; q=0.4, text/plain; q=0.5, text/xml; q=0.3";
         let expected = vec![
+            "application/javascript",
             "text/html",
             "text/plain",
-            "application/javascript",
             "text/javascript",
             "text/xml",
         ];
