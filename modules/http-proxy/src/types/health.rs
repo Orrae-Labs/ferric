@@ -128,48 +128,153 @@ impl Default for UpstreamHealthCheckConfig {
     }
 }
 
+/// Whether a probe met every expectation of its configuration.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ProbeVerdict {
+    Passed,
+    Failed,
+}
+
+/// A change between healthy and unhealthy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum HealthTransition {
+    Recovered,
+    MarkedUnhealthy { consecutive_fails: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum HealthPhase {
+    Healthy {
+        consecutive_fails: u64,
+    },
+    Unhealthy {
+        // FIXME: a pass does not restart this count, so the span attribute
+        // `ferron.proxy.upstream.consecutive_failures` also counts failures
+        // from before a pass while the upstream is unhealthy.
+        fails: u64,
+        consecutive_passes: u64,
+    },
+}
+
+impl Default for HealthPhase {
+    #[inline]
+    fn default() -> Self {
+        Self::Healthy {
+            consecutive_fails: 0,
+        }
+    }
+}
+
+impl HealthPhase {
+    #[inline]
+    #[must_use]
+    pub(crate) const fn is_healthy(self) -> bool {
+        match self {
+            Self::Healthy { .. } => true,
+            Self::Unhealthy { .. } => false,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) const fn fail_count(self) -> u64 {
+        match self {
+            Self::Healthy { consecutive_fails } => consecutive_fails,
+            Self::Unhealthy { fails, .. } => fails,
+        }
+    }
+
+    /// Takes in the verdict of one probe, and returns the transition that it
+    /// caused, if any.
+    pub(crate) const fn advance(
+        &mut self,
+        verdict: ProbeVerdict,
+        config: &UpstreamHealthCheckConfig,
+    ) -> Option<HealthTransition> {
+        let (next, transition) = match (*self, verdict) {
+            (Self::Healthy { .. }, ProbeVerdict::Passed) => (
+                Self::Healthy {
+                    consecutive_fails: 0,
+                },
+                None,
+            ),
+            (Self::Healthy { consecutive_fails }, ProbeVerdict::Failed) => {
+                let consecutive_fails = consecutive_fails + 1;
+                if consecutive_fails >= config.consecutive_fails {
+                    (
+                        Self::Unhealthy {
+                            fails: consecutive_fails,
+                            consecutive_passes: 0,
+                        },
+                        Some(HealthTransition::MarkedUnhealthy { consecutive_fails }),
+                    )
+                } else {
+                    (Self::Healthy { consecutive_fails }, None)
+                }
+            }
+            (
+                Self::Unhealthy {
+                    fails,
+                    consecutive_passes,
+                },
+                ProbeVerdict::Passed,
+            ) => {
+                let consecutive_passes = consecutive_passes + 1;
+                if consecutive_passes >= config.consecutive_passes {
+                    (
+                        Self::Healthy {
+                            consecutive_fails: 0,
+                        },
+                        Some(HealthTransition::Recovered),
+                    )
+                } else {
+                    (
+                        Self::Unhealthy {
+                            fails,
+                            consecutive_passes,
+                        },
+                        None,
+                    )
+                }
+            }
+            (Self::Unhealthy { fails, .. }, ProbeVerdict::Failed) => (
+                Self::Unhealthy {
+                    fails: fails + 1,
+                    consecutive_passes: 0,
+                },
+                None,
+            ),
+        };
+        *self = next;
+        transition
+    }
+}
+
 /// Health check state for tracking probe results per upstream.
 ///
 /// This struct is updated by the health check task and consumed by
 /// the backend selection logic to determine upstream availability.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct HealthCheckState {
-    /// Current health status: true = healthy, false = unhealthy.
-    pub is_healthy: bool,
-    /// Consecutive failure counter when unhealthy.
-    pub consecutive_fail_count: u64,
-    /// Consecutive success counter when recovering.
-    pub consecutive_pass_count: u64,
-    /// Last probe result status code (if available).
-    pub last_probe_status: Option<u16>,
-    /// Last probe error message (if any).
-    pub last_probe_error: Option<String>,
-    /// Timestamp of last successful probe.
-    pub last_success_time: Option<std::time::SystemTime>,
-    /// Timestamp of last failed probe.
-    pub last_failure_time: Option<std::time::SystemTime>,
+    pub phase: HealthPhase,
     /// When the last probe started, by the task of any host.
     pub last_probe_start: Option<tokio::time::Instant>,
-}
-
-impl Default for HealthCheckState {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            is_healthy: true,
-            consecutive_fail_count: 0,
-            consecutive_pass_count: 0,
-            last_probe_status: None,
-            last_probe_error: None,
-            last_success_time: None,
-            last_failure_time: None,
-            last_probe_start: None,
-        }
-    }
 }
 
 /// Health check state map keyed by resolved upstream backend.

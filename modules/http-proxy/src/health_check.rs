@@ -13,7 +13,8 @@ use ferron_core::config::ServerConfigurationBlock;
 
 use crate::types::error::with_causes;
 use crate::types::health::{
-    ExpectedStatusCodes, HealthCheckState, HealthCheckStateMap, UpstreamHealthCheckConfig,
+    ExpectedStatusCodes, HealthCheckStateMap, HealthTransition, ProbeVerdict,
+    UpstreamHealthCheckConfig,
 };
 use crate::types::upstream::{
     ConnectionSetup, MtlsCredentials, ProxyHeader, ResolvedUpstream, Upstream,
@@ -408,9 +409,8 @@ async fn send_probe(
         .await?)
 }
 
-/// Whether one probe result meets the status, response time and body expectations.
-fn probe_succeeded(config: &UpstreamHealthCheckConfig, result: &ProbeResult) -> bool {
-    result.outcome.as_ref().is_ok_and(|response| {
+fn probe_verdict(config: &UpstreamHealthCheckConfig, result: &ProbeResult) -> ProbeVerdict {
+    let passed = result.outcome.as_ref().is_ok_and(|response| {
         let status_ok = config.expect_status.matches(response.status);
 
         let time_ok = config
@@ -425,7 +425,12 @@ fn probe_succeeded(config: &UpstreamHealthCheckConfig, result: &ProbeResult) -> 
         });
 
         status_ok && time_ok && body_ok
-    })
+    });
+    if passed {
+        ProbeVerdict::Passed
+    } else {
+        ProbeVerdict::Failed
+    }
 }
 
 /// Short label for the expected status codes, used in failure messages.
@@ -439,88 +444,56 @@ const fn expected_status_label(expected: &ExpectedStatusCodes) -> &'static str {
     }
 }
 
-/// Update health state after a successful probe; logs recovery.
-fn record_probe_success(
-    state: &mut HealthCheckState,
+fn log_recovery(
     upstream: &Arc<ResolvedUpstream>,
     config: &UpstreamHealthCheckConfig,
-    result: &ProbeResult,
-    now: SystemTime,
     event_sink: &ferron_observability::CompositeEventSink,
 ) {
-    if state.is_healthy {
-        state.consecutive_pass_count = 0;
-        state.consecutive_fail_count = 0;
-    } else {
-        state.consecutive_pass_count += 1;
-        if state.consecutive_pass_count >= config.consecutive_passes {
-            state.is_healthy = true;
-            state.consecutive_pass_count = 0;
-            state.consecutive_fail_count = 0;
-            let (health_attrs, upstream_log_id) = crate::upstream::health_upstream_attrs(upstream);
-            event_sink.emit(ferron_observability::Event::Log(
-                ferron_observability::LogEvent {
-                    level: ferron_observability::LogLevel::Info,
-                    message: format!(
-                        "Upstream {} recovered after {} consecutive successes",
-                        upstream_log_id, config.consecutive_passes
-                    ),
-                    summary: "Upstream recovered".into(),
-                    target: super::LOG_TARGET,
-                    attributes: health_attrs,
-                    trace_context: None,
-                },
-            ));
-        }
-    }
-    state.last_success_time = Some(now);
-    state.last_probe_status = result.outcome.as_ref().ok().map(|response| response.status);
-    state.last_probe_error = None;
+    let (health_attrs, upstream_log_id) = crate::upstream::health_upstream_attrs(upstream);
+    event_sink.emit(ferron_observability::Event::Log(
+        ferron_observability::LogEvent {
+            level: ferron_observability::LogLevel::Info,
+            message: format!(
+                "Upstream {} recovered after {} consecutive successes",
+                upstream_log_id, config.consecutive_passes
+            ),
+            summary: "Upstream recovered".into(),
+            target: super::LOG_TARGET,
+            attributes: health_attrs,
+            trace_context: None,
+        },
+    ));
 }
 
-/// Update health state after a failed probe; logs the transition to unhealthy.
-fn record_probe_failure(
-    state: &mut HealthCheckState,
+fn log_marked_unhealthy(
     upstream: &Arc<ResolvedUpstream>,
     config: &UpstreamHealthCheckConfig,
     result: &ProbeResult,
-    now: SystemTime,
+    consecutive_fails: u64,
     event_sink: &ferron_observability::CompositeEventSink,
 ) {
-    state.consecutive_fail_count += 1;
-    state.consecutive_pass_count = 0;
-
-    if state.is_healthy && state.consecutive_fail_count >= config.consecutive_fails {
-        state.is_healthy = false;
-        let error_msg = match &result.outcome {
-            Ok(response) => format!(
-                "Status {} (expected {})",
-                response.status,
-                expected_status_label(&config.expect_status)
+    let error_msg = match &result.outcome {
+        Ok(response) => format!(
+            "Status {} (expected {})",
+            response.status,
+            expected_status_label(&config.expect_status)
+        ),
+        Err(e) => e.to_string(),
+    };
+    let (health_attrs, upstream_log_id) = crate::upstream::health_upstream_attrs(upstream);
+    event_sink.emit(ferron_observability::Event::Log(
+        ferron_observability::LogEvent {
+            level: ferron_observability::LogLevel::Warn,
+            message: format!(
+                "Upstream {} marked unhealthy: {} ({}/{})",
+                upstream_log_id, error_msg, consecutive_fails, config.consecutive_fails
             ),
-            Err(e) => e.to_string(),
-        };
-        let (health_attrs, upstream_log_id) = crate::upstream::health_upstream_attrs(upstream);
-        event_sink.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Warn,
-                message: format!(
-                    "Upstream {} marked unhealthy: {} ({}/{})",
-                    upstream_log_id,
-                    error_msg,
-                    state.consecutive_fail_count,
-                    config.consecutive_fails
-                ),
-                summary: "Upstream marked unhealthy".into(),
-                target: super::LOG_TARGET,
-                attributes: health_attrs,
-                trace_context: None,
-            },
-        ));
-    }
-
-    state.last_failure_time = Some(now);
-    state.last_probe_error = result.outcome.as_ref().err().map(ToString::to_string);
+            summary: "Upstream marked unhealthy".into(),
+            target: super::LOG_TARGET,
+            attributes: health_attrs,
+            trace_context: None,
+        },
+    ));
 }
 
 /// Process a probe result and update health check state.
@@ -538,18 +511,22 @@ fn process_probe_result(
         return;
     }
 
-    let now = SystemTime::now();
     let mut successes: usize = 0;
     let mut failures: usize = 0;
 
     for (upstream, result) in result {
         let mut state = state_map.entry(Arc::clone(upstream)).or_default();
-        if probe_succeeded(config, result) {
-            successes += 1;
-            record_probe_success(&mut state, upstream, config, result, now, event_sink);
-        } else {
-            failures += 1;
-            record_probe_failure(&mut state, upstream, config, result, now, event_sink);
+        let verdict = probe_verdict(config, result);
+        match verdict {
+            ProbeVerdict::Passed => successes += 1,
+            ProbeVerdict::Failed => failures += 1,
+        }
+        match state.phase.advance(verdict, config) {
+            Some(HealthTransition::Recovered) => log_recovery(upstream, config, event_sink),
+            Some(HealthTransition::MarkedUnhealthy { consecutive_fails }) => {
+                log_marked_unhealthy(upstream, config, result, consecutive_fails, event_sink);
+            }
+            None => {}
         }
     }
 
@@ -663,7 +640,9 @@ pub(crate) fn is_upstream_healthy(
     state_map: &HealthCheckStateMap,
     upstream: &Arc<ResolvedUpstream>,
 ) -> bool {
-    state_map.get(upstream).is_none_or(|state| state.is_healthy)
+    state_map
+        .get(upstream)
+        .is_none_or(|state| state.phase.is_healthy())
 }
 ///
 /// This task will periodically probe all upstreams with health checks enabled
@@ -966,9 +945,10 @@ impl ProbeRun {
 mod tests {
     use super::*;
     use crate::types::error::ProxyError;
-    use crate::types::health::{HealthCheckMethod, HealthCheckState};
+    use crate::types::health::{HealthCheckMethod, HealthCheckState, HealthPhase};
     use dashmap::DashMap;
     use rustc_hash::FxBuildHasher;
+    use std::assert_matches;
     use tokio::io::AsyncReadExt as _;
 
     fn backend(url: &str) -> Arc<ResolvedUpstream> {
@@ -1022,7 +1002,7 @@ mod tests {
                 &event_sink,
                 false,
             );
-            state_map.get(&upstream).expect("probed").is_healthy
+            state_map.get(&upstream).expect("probed").phase.is_healthy()
         };
 
         assert!(healthy_after(500));
@@ -1077,8 +1057,13 @@ mod tests {
         );
 
         let state = state_map.get(&backend("http://localhost:8080")).unwrap();
-        assert!(!state.is_healthy);
-        assert_eq!(state.consecutive_fail_count, 2);
+        assert_eq!(
+            state.phase,
+            HealthPhase::Unhealthy {
+                fails: 2,
+                consecutive_passes: 0
+            }
+        );
     }
 
     #[test]
@@ -1153,8 +1138,12 @@ mod tests {
 
         assert!(is_healthy(), "two passes in a row");
         let state = state_map.get(&backend("http://localhost:8080")).unwrap();
-        assert_eq!(state.consecutive_pass_count, 0);
-        assert_eq!(state.consecutive_fail_count, 0);
+        assert_eq!(
+            state.phase,
+            HealthPhase::Healthy {
+                consecutive_fails: 0
+            }
+        );
     }
 
     #[test]
@@ -1232,8 +1221,14 @@ mod tests {
             method,
             ..Default::default()
         };
-        assert!(probe_succeeded(&config(HealthCheckMethod::Head), &result));
-        assert!(!probe_succeeded(&config(HealthCheckMethod::Get), &result));
+        assert_matches!(
+            probe_verdict(&config(HealthCheckMethod::Head), &result),
+            ProbeVerdict::Passed
+        );
+        assert_matches!(
+            probe_verdict(&config(HealthCheckMethod::Get), &result),
+            ProbeVerdict::Failed
+        );
     }
 
     #[test]
@@ -1268,7 +1263,8 @@ mod tests {
         let is_healthy = state_map
             .get(&backend("http://localhost:8080"))
             .unwrap()
-            .is_healthy;
+            .phase
+            .is_healthy();
         assert!(is_healthy);
 
         let result_slow = vec![(
@@ -1291,8 +1287,13 @@ mod tests {
         );
 
         let state = state_map.get(&backend("http://localhost:8080")).unwrap();
-        assert!(!state.is_healthy);
-        assert_eq!(state.consecutive_fail_count, 1);
+        assert_eq!(
+            state.phase,
+            HealthPhase::Unhealthy {
+                fails: 1,
+                consecutive_passes: 0
+            }
+        );
     }
 
     #[test]
@@ -1328,7 +1329,8 @@ mod tests {
         let is_healthy = state_map
             .get(&backend("http://localhost:8080"))
             .unwrap()
-            .is_healthy;
+            .phase
+            .is_healthy();
         assert!(is_healthy);
     }
 
@@ -1365,7 +1367,8 @@ mod tests {
         let is_healthy = state_map
             .get(&backend("http://localhost:8080"))
             .unwrap()
-            .is_healthy;
+            .phase
+            .is_healthy();
         assert!(!is_healthy);
     }
 
@@ -1381,7 +1384,10 @@ mod tests {
         state_map.insert(
             backend("http://localhost:8080"),
             HealthCheckState {
-                is_healthy: false,
+                phase: HealthPhase::Unhealthy {
+                    fails: 2,
+                    consecutive_passes: 0,
+                },
                 ..Default::default()
             },
         );

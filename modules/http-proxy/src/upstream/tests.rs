@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::types::ConnectionsTrackState;
 use crate::types::affinity::AffinityType;
-use crate::types::health::{HealthCheckState, HealthCheckStateMap};
+use crate::types::health::{HealthCheckState, HealthCheckStateMap, HealthPhase};
 use crate::types::upstream::ResolvedUpstream;
 use crate::upstream::affinity::{AffinityMap, resolve_affinity_index};
 use crate::upstream::lb::p2c_ewma::P2cEwmaParams;
@@ -232,7 +232,10 @@ fn test_backend_set_filters_unhealthy() {
     health_check_state.insert(
         make_upstream("http://backend1"),
         HealthCheckState {
-            is_healthy: false,
+            phase: HealthPhase::Unhealthy {
+                fails: 2,
+                consecutive_passes: 0,
+            },
             ..Default::default()
         },
     );
@@ -695,9 +698,16 @@ fn attempts(
 ) -> Vec<String> {
     let health: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
     for backend in backends {
-        let is_healthy = !unhealthy.contains(&backend.proxy_to.as_str());
+        let phase = if unhealthy.contains(&backend.proxy_to.as_str()) {
+            HealthPhase::Unhealthy {
+                fails: 2,
+                consecutive_passes: 0,
+            }
+        } else {
+            HealthPhase::default()
+        };
         let state = HealthCheckState {
-            is_healthy,
+            phase,
             ..HealthCheckState::default()
         };
         health.insert(Arc::clone(backend), state);

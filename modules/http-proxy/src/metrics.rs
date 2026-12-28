@@ -204,7 +204,7 @@ pub(crate) fn inject_upstream_state_span_attributes(
     if let Some(hc) = health_check_state.get(backend) {
         sa.insert(
             "ferron.proxy.upstream.health_status",
-            TraceAttributeValue::StaticStr(if hc.is_healthy {
+            TraceAttributeValue::StaticStr(if hc.phase.is_healthy() {
                 "healthy"
             } else {
                 "unhealthy"
@@ -212,7 +212,7 @@ pub(crate) fn inject_upstream_state_span_attributes(
         );
         sa.insert(
             "ferron.proxy.upstream.consecutive_failures",
-            TraceAttributeValue::I64(i64::try_from(hc.consecutive_fail_count).unwrap_or(i64::MAX)),
+            TraceAttributeValue::I64(i64::try_from(hc.phase.fail_count()).unwrap_or(i64::MAX)),
         );
     }
 
