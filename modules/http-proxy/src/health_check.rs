@@ -467,6 +467,7 @@ fn record_probe_success(
 ) {
     if state.is_healthy {
         state.consecutive_pass_count = 0;
+        state.consecutive_fail_count = 0;
     } else {
         state.consecutive_pass_count += 1;
         if state.consecutive_pass_count >= config.consecutive_passes {
@@ -991,6 +992,50 @@ mod tests {
             connect_to: Some(format!("{ip}:80").parse().expect("test address")),
             ..(*backend(url)).clone()
         })
+    }
+
+    #[test]
+    fn scattered_probe_results_do_not_add_up() {
+        // Requirement: `consecutive_fails` and `consecutive_passes` count
+        // probes in a row, so one result of the other kind starts over.
+        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
+        let config = UpstreamHealthCheckConfig {
+            consecutive_fails: 2,
+            consecutive_passes: 2,
+            ..Default::default()
+        };
+        let upstream = backend("http://localhost:8080");
+        let healthy_after = |status: u16| {
+            let result = ProbeResult {
+                status_code: Some(status),
+                response_time: Duration::from_millis(1),
+                body: None,
+                error: None,
+            };
+            process_probe_result(
+                &upstream,
+                &config,
+                &[(upstream.clone(), result)],
+                &state_map,
+                &event_sink,
+                false,
+            );
+            state_map.get(&upstream).expect("probed").is_healthy
+        };
+
+        assert!(healthy_after(500));
+        assert!(healthy_after(200));
+        assert!(healthy_after(500), "two failures with a pass between them");
+        assert!(!healthy_after(500), "two failures in a row");
+
+        assert!(!healthy_after(200));
+        assert!(!healthy_after(500));
+        assert!(
+            !healthy_after(200),
+            "two passes with a failure between them"
+        );
+        assert!(healthy_after(200), "two passes in a row");
     }
 
     #[test]
