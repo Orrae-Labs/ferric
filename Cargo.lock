@@ -1369,13 +1369,11 @@ dependencies = [
  "quick_cache",
  "rustc-hash",
  "rustls",
- "rustls-native-certs",
  "serde_json",
  "subtle",
  "tempfile",
  "tokio",
  "typemap_rev",
- "webpki-roots",
  "xxhash-rust",
  "zincio",
 ]
@@ -1940,7 +1938,6 @@ dependencies = [
  "protox",
  "rand 0.10.4",
  "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "tokio",
@@ -1949,7 +1946,6 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
- "webpki-roots",
 ]
 
 [[package]]
@@ -2014,11 +2010,9 @@ dependencies = [
  "rasn-ocsp",
  "rasn-pkix",
  "rustls",
- "rustls-native-certs",
  "rustls-pki-types",
  "tokio",
  "tokio-util",
- "webpki-roots",
 ]
 
 [[package]]
@@ -2114,7 +2108,6 @@ dependencies = [
  "rasn-pkix",
  "rcgen",
  "rustls",
- "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -2149,14 +2142,12 @@ dependencies = [
  "parking_lot",
  "rcgen",
  "rustls",
- "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",
  "tokio",
  "tokio-util",
  "urlencoding",
- "webpki-roots",
 ]
 
 [[package]]

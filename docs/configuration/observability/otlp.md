@@ -94,7 +94,7 @@ example.com {
 | Directive         | Arguments  | Description                                                                                                                           | Default    |
 | ----------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
 | `service_name`    | `<string>` | OTLP resource service name.                                                                                                           | `"ferron"` |
-| `no_verification` | `[bool]`   | Disable TLS certificate verification. Use with caution.                                                                               | `false`    |
+| `no_verification` | `[bool]`   | Disable TLS certificate verification. Use with caution. Without it, Ferron trusts the CA certificates of the operating system, or those of Mozilla if the system has no store.                                                                               | `false`    |
 | `log_style`       | `<string>` | Log record style. `legacy` keeps the `message` body. `modern` publishes a `summary` with typed attributes and remaps fields.           | `"modern"` |
 | `authorization`   | `<string>` | Fallback HTTP `Authorization` header (HTTP) or gRPC metadata (gRPC), when a signal has no value of its own.                           | none       |
 

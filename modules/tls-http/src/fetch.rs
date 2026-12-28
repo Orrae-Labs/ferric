@@ -941,57 +941,13 @@ fn build_rustls_client_config(
                 .with_no_client_auth())
         }
         Verification::Enabled => {
-            let root_store = build_root_cert_store()?;
+            let root_store = ferron_tls::config::default_server_roots()?;
 
             Ok(ferron_tls::builder::client_config_builder()?
                 .with_root_certificates(root_store)
                 .with_no_client_auth())
         }
     }
-}
-
-/// Build a `RootCertStore` with the native system certificates that load,
-/// plus the embedded `webpki-roots`, which are always added.
-fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn std::error::Error + Send + Sync>>
-{
-    let mut root_store = rustls::RootCertStore::empty();
-    let mut found_any = false;
-
-    match rustls_native_certs::load_native_certs() {
-        cert_result if !cert_result.errors.is_empty() => {
-            ferron_core::log_warn!(
-                "native root CA certificate loading errors: {:?}",
-                cert_result.errors
-            );
-        }
-        cert_result if cert_result.certs.is_empty() => {
-            ferron_core::log_warn!("no native root CA certificates found");
-        }
-        cert_result => {
-            for cert in cert_result.certs {
-                match root_store.add(cert) {
-                    Err(err) => {
-                        ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
-                    }
-                    _ => {
-                        found_any = true;
-                    }
-                }
-            }
-        }
-    }
-
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-    if !found_any {
-        ferron_core::log_warn!("using webpki-roots as fallback (no native root CAs available)");
-    }
-
-    if root_store.is_empty() {
-        return Err("No root certificates available".into());
-    }
-
-    Ok(root_store)
 }
 
 #[cfg(test)]

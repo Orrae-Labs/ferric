@@ -11,50 +11,6 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
-/// Build a `RootCertStore` with native system certificates, falling back to
-/// embedded `webpki-roots` if native certs cannot be loaded.
-#[inline]
-fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn Error + Send + Sync>> {
-    let mut root_store = rustls::RootCertStore::empty();
-    let mut found_any = false;
-
-    match rustls_native_certs::load_native_certs() {
-        cert_result if !cert_result.errors.is_empty() => {
-            ferron_core::log_warn!(
-                "native root CA certificate loading errors: {:?}",
-                cert_result.errors
-            );
-        }
-        cert_result if cert_result.certs.is_empty() => {
-            ferron_core::log_warn!("no native root CA certificates found");
-        }
-        cert_result => {
-            for cert in cert_result.certs {
-                match root_store.add(cert) {
-                    Err(err) => {
-                        ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
-                    }
-                    _ => {
-                        found_any = true;
-                    }
-                }
-            }
-        }
-    }
-
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-    if !found_any {
-        ferron_core::log_warn!("using webpki-roots as fallback (no native root CAs available)");
-    }
-
-    if root_store.is_empty() {
-        return Err("No root certificates available".into());
-    }
-
-    Ok(root_store)
-}
-
 /// Certificate verifier for `no_verify`: accepts every server certificate
 /// and handshake signature.
 #[derive(Debug)]
@@ -116,7 +72,7 @@ impl ServerCertVerifier for NoServerVerifier {
 /// # Errors
 ///
 /// Returns an error when the TLS protocol versions cannot be set up for the
-/// crypto provider, or when no root certificates can be loaded.
+/// crypto provider.
 #[inline]
 fn build_https_connector(
     no_verify: bool,
@@ -128,7 +84,7 @@ fn build_https_connector(
             .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
             .with_no_client_auth()
     } else {
-        let root_store = build_root_cert_store()?;
+        let root_store = ferron_tls::config::default_server_roots()?;
         ferron_tls::builder::client_config_builder()
             .map_err(|e| format!("Failed to build TLS config: {e}"))?
             .with_root_certificates(root_store)
@@ -195,7 +151,7 @@ impl HyperOtelClient {
     /// # Errors
     ///
     /// Returns an error when the TLS protocol versions cannot be set up for
-    /// the crypto provider, or when no root certificates can be loaded.
+    /// the crypto provider.
     #[inline]
     pub(super) fn new(no_verify: bool) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let client = Client::builder(hyper_util::rt::TokioExecutor::new())
@@ -255,8 +211,8 @@ impl HyperOtelClient {
 ///
 /// # Errors
 ///
-/// Returns an error when the TLS configuration cannot be built, no root
-/// certificates can be loaded, or `endpoint` is not a valid URI.
+/// Returns an error when the TLS configuration cannot be built or `endpoint` is
+/// not a valid URI.
 #[inline]
 pub(super) fn build_tonic_channel(
     endpoint: &str,

@@ -557,6 +557,89 @@ pub fn build_root_cert_store(
     Ok(Arc::new(root_store))
 }
 
+/// Where the CA certificates of the operating system come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemRootsSource {
+    /// The `SSL_CERT_FILE` or `SSL_CERT_DIR` environment variable.
+    Environment,
+    Platform,
+}
+
+/// There are CA certificates to use, but none of them can be.
+#[derive(Debug)]
+pub struct UnusableSystemRoots {
+    pub source: SystemRootsSource,
+    pub errors: Vec<rustls_native_certs::Error>,
+}
+
+impl std::fmt::Display for UnusableSystemRoots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.source {
+            SystemRootsSource::Environment => {
+                "No usable CA certificate where `SSL_CERT_FILE` or `SSL_CERT_DIR` points to"
+            }
+            SystemRootsSource::Platform => "No CA certificate of the operating system can be used",
+        })?;
+        for error in &self.errors {
+            write!(f, "; {error}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for UnusableSystemRoots {}
+
+/// The certificate authorities that Ferron trusts as a client when the operator
+/// names none: those of the operating system, or Mozilla's if it has no store.
+///
+/// Certificates of the operating system that cannot be used are left out and
+/// logged. The result is never empty.
+///
+/// # Errors
+///
+/// Returns an error if `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, or there is a
+/// store, but no certificate in it can be used. Trust in Mozilla's authorities
+/// would go beyond what the operator configured then.
+pub fn default_server_roots() -> Result<rustls::RootCertStore, UnusableSystemRoots> {
+    let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let source = if is_set("SSL_CERT_FILE") || is_set("SSL_CERT_DIR") {
+        SystemRootsSource::Environment
+    } else {
+        SystemRootsSource::Platform
+    };
+    let native = rustls_native_certs::load_native_certs();
+    server_roots(native.certs, native.errors, source)
+}
+
+fn server_roots(
+    system_certs: Vec<rustls_pki_types::CertificateDer<'static>>,
+    errors: Vec<rustls_native_certs::Error>,
+    source: SystemRootsSource,
+) -> Result<rustls::RootCertStore, UnusableSystemRoots> {
+    let has_store = match source {
+        SystemRootsSource::Environment => true,
+        SystemRootsSource::Platform => !system_certs.is_empty() || !errors.is_empty(),
+    };
+    let mut roots = rustls::RootCertStore::empty();
+    let (_, unsupported) = roots.add_parsable_certificates(system_certs);
+    if roots.is_empty() && has_store {
+        return Err(UnusableSystemRoots { source, errors });
+    }
+    for error in &errors {
+        ferron_core::log_warn!("Skipped system CA certificates that could not be loaded: {error}");
+    }
+    if unsupported > 0 {
+        ferron_core::log_warn!(
+            "Skipped {unsupported} system CA certificates with an unsupported encoding"
+        );
+    }
+    if roots.is_empty() {
+        ferron_core::log_warn!("No system CA certificates found, using those of Mozilla");
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    Ok(roots)
+}
+
 fn load_ca_file(path: &str) -> Result<rustls::RootCertStore, UnusableCaFile> {
     let mut file = std::fs::File::open(path).map_err(UnusableCaFile::Unreadable)?;
     let mut roots = rustls::RootCertStore::empty();
@@ -1175,5 +1258,43 @@ mod client_auth_config_tests {
                 ca_source: TlsClientAuthCaSource::SingleCaCert("/ca.pem".to_owned()),
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+    use rustls_pki_types::CertificateDer;
+
+    use super::*;
+
+    // Requirement: a public CA is not trusted next to the CAs of the operating
+    // system, or in their place if there are some that cannot be used.
+    #[test]
+    fn mozilla_roots_are_only_used_without_system_roots() {
+        use SystemRootsSource::{Environment, Platform};
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = params.self_signed(&KeyPair::generate().unwrap()).unwrap();
+        let broken = || CertificateDer::from(vec![0]);
+        let missing = || {
+            let path = std::path::Path::new("/nonexistent/ca.pem");
+            rustls_native_certs::load_certs_from_paths(Some(path), None).errors
+        };
+        assert!(!missing().is_empty());
+
+        for source in [Environment, Platform] {
+            let roots = server_roots(vec![broken(), ca.der().clone()], missing(), source);
+            assert_eq!(roots.unwrap().len(), 1);
+            for (certs, errors) in [(vec![broken()], vec![]), (vec![], missing())] {
+                assert_eq!(
+                    server_roots(certs, errors, source).unwrap_err().source,
+                    source
+                );
+            }
+        }
+        assert!(server_roots(vec![], vec![], Environment).is_err());
+        let mozilla = server_roots(vec![], vec![], Platform).unwrap();
+        assert_eq!(mozilla.len(), webpki_roots::TLS_SERVER_ROOTS.len());
     }
 }

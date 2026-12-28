@@ -26,7 +26,7 @@ example.com {
 | `provider`                      | `http`       | none    | Must be `http`.                                    |
 | `url`                           | `<string>`   | none    | URL to fetch the certificate from (required).      |
 | `refresh_interval`              | `<duration>` | `1h`    | How often to poll or refresh certificates.         |
-| `no_verification`               | `<bool>`     | `false` | Skip TLS verification for the certificate endpoint. |
+| `no_verification`               | `<bool>`     | `false` | Skip TLS verification for the certificate endpoint. Without it, Ferron trusts the CA certificates of the operating system, or those of Mozilla if the system has no store. |
 | `on_demand`                     | `<bool>`     | `false` | Fetch certificates lazily on the first handshake.  |
 | `on_demand_ask`                 | `<string>`   | none    | Approval endpoint URL for on-demand requests.      |
 | `on_demand_ask_auth`            | `<string>`   | none    | Authorization header for the approval endpoint.    |

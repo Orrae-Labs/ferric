@@ -30,8 +30,6 @@ rustls = { version = "0.23.37", default-features = false, features = [
     "aws_lc_rs",
 ] }
 rustls-pki-types = "1.14.0"
-rustls-native-certs = "0.8"
-webpki-roots = "1"
 anyhow = "1.0.102"
 parking_lot = "0.12.5"
 tokio-util = "0.7.18"

@@ -492,7 +492,7 @@ pub fn build_rustls_client_config(
             .with_custom_certificate_verifier(Arc::new(NoVerifier))
             .with_no_client_auth())
     } else {
-        let root_store = build_root_cert_store()?;
+        let root_store = ferron_tls::config::default_server_roots()?;
 
         Ok(ferron_tls::builder::client_config_builder()?
             .with_root_certificates(root_store)
@@ -560,52 +560,6 @@ pub(crate) fn parse_cert_key_spec(
         (Some(KeyAlgo::NonRsa(_)), Some(_)) => Err(CertKeySpecError::RsaKeySizeWithNonRsaAlgorithm),
         (Some(KeyAlgo::Rsa(algo)), key_size) => Ok(CertKeySpec::Rsa { algo, key_size }),
     }
-}
-
-/// Build a `RootCertStore` with native system certificates, falling back to
-/// embedded `webpki-roots` if native certs cannot be loaded.
-fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn std::error::Error + Send + Sync>>
-{
-    let mut root_store = rustls::RootCertStore::empty();
-    let mut found_any = false;
-
-    // Try native certs first
-    match rustls_native_certs::load_native_certs() {
-        cert_result if !cert_result.errors.is_empty() => {
-            ferron_core::log_warn!(
-                "native root CA certificate loading errors: {:?}",
-                cert_result.errors
-            );
-        }
-        cert_result if cert_result.certs.is_empty() => {
-            ferron_core::log_warn!("no native root CA certificates found");
-        }
-        cert_result => {
-            for cert in cert_result.certs {
-                match root_store.add(cert) {
-                    Err(err) => {
-                        ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
-                    }
-                    _ => {
-                        found_any = true;
-                    }
-                }
-            }
-        }
-    }
-
-    // Always add webpki-roots as fallback
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-    if !found_any {
-        ferron_core::log_warn!("using webpki-roots as fallback (no native root CAs available)");
-    }
-
-    if root_store.is_empty() {
-        return Err("No root certificates available".into());
-    }
-
-    Ok(root_store)
 }
 
 /// Parses the `save` directive into certificate and key paths.
