@@ -170,7 +170,6 @@ fn upstreams_have_variables(proxy: &ServerConfigurationDirectiveEntry) -> bool {
 /// Returns an error when a `proxy` sub-directive has an invalid value (an
 /// unknown algorithm, PROXY header version, affinity type or header name),
 /// or when a CA bundle or client certificate cannot be used.
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -355,7 +354,6 @@ fn parse_proxy_flag(
     true
 }
 
-#[inline]
 fn parse_proxy_block(
     block: &ServerConfigurationBlock,
     cfg: &mut ProxyConfig,

@@ -159,7 +159,6 @@ impl<'a> BackendSet<'a> {
     /// exclusions. When no backend remains, `None` is returned and any
     /// exclusions recorded by the final round stay pending for
     /// [`Self::take_exclusions`].
-    #[inline]
     pub(crate) fn next_backend(&mut self) -> Option<SelectionOutcome> {
         if self.upstreams.is_empty() {
             return None;
@@ -266,7 +265,6 @@ impl<'a> BackendSet<'a> {
     /// call, the group shrinks as backends are tried.
     ///
     /// `excluded` has the index of each backend that is not in `group`.
-    #[inline]
     fn try_select_from_group(
         &mut self,
         group: &mut Vec<usize>,

@@ -136,7 +136,6 @@ impl CommonUpstreamOptions {
 ///
 /// Returns an error when the URL is missing, a client certificate cannot be
 /// used or would not be used, or the `active_check` block is invalid.
-#[inline]
 pub(super) fn parse_upstream_entry(
     entry: &ServerConfigurationDirectiveEntry,
     cfg: &mut ProxyConfig,

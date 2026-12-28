@@ -167,7 +167,6 @@ pub(crate) fn emit_proxy_failure_metric(
 /// Called after backend selection (both success and failure paths) to give
 /// client-side OTLP traces visibility into *why* the proxy chose a particular
 /// backend and what state it was in at the time of the request.
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

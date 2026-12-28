@@ -151,7 +151,6 @@ impl ProxyState {
     /// Spawn health check task for the given config (idempotent).
     ///
     /// If a task is already running for this config, does nothing.
-    #[inline]
     fn ensure_health_check_task(
         &self,
         config_keys: &[usize],
@@ -262,7 +261,6 @@ impl ModuleLoader for ReverseProxyModuleLoader {
         Ok(())
     }
 
-    #[inline]
     fn register_modules(
         &mut self,
         registry: Arc<ferron_core::registry::Registry>,

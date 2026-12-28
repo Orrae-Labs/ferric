@@ -69,7 +69,6 @@ impl WeightedRoundRobinState {
     /// is resized automatically if the backend count changes.
     ///
     /// Returns the index of the selected backend.
-    #[inline]
     #[must_use]
     #[cfg_attr(
         not(feature = "fuzz"),

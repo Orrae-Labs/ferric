@@ -222,7 +222,6 @@ impl<S: SendableStreamPoll> SendStreamPoll<S> {
     ///
     /// Panics if a rebuild is needed but no drop guard was obtained, or if
     /// the stream was already rebuilt once.
-    #[inline]
     fn populate_if_different_thread_or_marked_dropped(
         &mut self,
         dropped: bool,

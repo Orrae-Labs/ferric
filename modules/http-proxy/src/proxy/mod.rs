@@ -535,7 +535,6 @@ async fn proxy_to_backend(
 ///
 /// Returns an error when a selected upstream URL cannot be parsed.
 /// Backend failures become error responses, not errors.
-#[inline]
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"

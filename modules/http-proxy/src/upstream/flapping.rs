@@ -16,7 +16,6 @@ use crate::types::flapping::{FlappingState, FlappingStateMap};
 ///
 /// Returns `true` if the upstream is now considered flapping (callers
 /// should suppress individual transition logs when this returns `true`).
-#[inline]
 pub(super) fn record_circuit_transition(
     flapping_state_map: Option<&FlappingStateMap>,
     circuit_breaker: &CircuitBreakerConfig,
@@ -95,7 +94,6 @@ pub(super) fn record_circuit_transition(
     is_flapping
 }
 
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

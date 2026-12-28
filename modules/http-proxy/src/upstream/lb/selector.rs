@@ -315,7 +315,6 @@ fn select_p2c_ewma(
 /// For `LeastConnections` and `TwoRandomChoices`, also initializes the connection
 /// tracker `Arc<()>` in the map if missing, so that the caller can simply
 /// clone the existing entry without a second lock acquisition.
-#[inline]
 #[must_use]
 #[cfg_attr(
     not(feature = "fuzz"),

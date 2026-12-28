@@ -48,7 +48,6 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
         config.is_some_and(|c| c.has_directive("proxy"))
     }
 
-    #[inline]
     async fn run(
         &self,
         ctx: &mut HttpContext,

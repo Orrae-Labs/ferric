@@ -303,7 +303,6 @@ struct ProbeClientOptions<'a> {
 ///
 /// Supports both HTTP and HTTPS with native certificate store and webpki-roots fallback.
 /// When `client.no_verification` is true, TLS certificate verification is disabled.
-#[inline]
 async fn execute_probe_request(
     url: &str,
     config: &UpstreamHealthCheckConfig,
@@ -497,7 +496,6 @@ fn log_marked_unhealthy(
 }
 
 /// Process a probe result and update health check state.
-#[inline]
 fn process_probe_result(
     upstream: &ResolvedUpstream,
     config: &UpstreamHealthCheckConfig,
@@ -652,7 +650,6 @@ pub(crate) fn is_upstream_healthy(
 ///
 /// The task is spawned on the provided runtime handle (typically the secondary runtime)
 /// to avoid requiring a Tokio context in the pipeline stage.
-#[inline]
 #[must_use]
 #[expect(
     clippy::redundant_pub_crate,

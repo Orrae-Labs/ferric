@@ -406,7 +406,6 @@ pub(crate) fn record_backend_response(
     }
 }
 
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -458,7 +457,6 @@ pub(crate) fn emit_circuit_metric(
     }));
 }
 
-#[inline]
 fn emit_circuit_transition_metric(
     event_sink: &ferron_observability::CompositeEventSink,
     upstream: &Arc<ResolvedUpstream>,
@@ -530,7 +528,6 @@ fn emit_circuit_transition_metric(
     }));
 }
 
-#[inline]
 fn record_circuit_breaker_failure(
     circuit_breaker_state: Option<&CircuitBreakerStateMap>,
     flapping_state: Option<&crate::types::flapping::FlappingStateMap>,
@@ -632,7 +629,6 @@ fn record_circuit_breaker_failure(
     }
 }
 
-#[inline]
 fn record_circuit_breaker_success(
     circuit_breaker_state: Option<&CircuitBreakerStateMap>,
     flapping_state: Option<&crate::types::flapping::FlappingStateMap>,

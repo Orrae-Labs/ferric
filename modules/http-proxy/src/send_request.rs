@@ -694,7 +694,6 @@ impl TruncatedTracker {
 }
 
 impl Drop for TruncatedTracker {
-    #[inline]
     fn drop(&mut self) {
         use ferron_observability::{
             Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, MetricEvent,

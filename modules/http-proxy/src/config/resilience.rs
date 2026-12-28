@@ -52,7 +52,6 @@ pub(super) fn parse_expected_status(
 /// # Errors
 ///
 /// Returns an error for an unknown `method` or an invalid `expect_status`.
-#[inline]
 pub(super) fn parse_active_health_check(
     block: &ServerConfigurationBlock,
     health_check_config: &mut UpstreamHealthCheckConfig,
@@ -165,7 +164,6 @@ pub(super) fn parse_retry_budget(
 }
 
 /// Parses a `circuit_breaker` sub-block. Out-of-range values are ignored.
-#[inline]
 pub(super) fn parse_circuit_breaker(
     block: &ServerConfigurationBlock,
     circuit_breaker_config: &mut CircuitBreakerConfig,

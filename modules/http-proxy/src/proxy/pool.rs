@@ -126,7 +126,6 @@ async fn pull_item(
 /// connection cannot be established (connect,
 /// PROXY header, TLS or HTTP handshake failure, or connection timeout), or
 /// when sending the request or handling an upgrade fails.
-#[inline]
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
@@ -360,7 +359,6 @@ fn server_name(host: &str) -> Result<ServerName<'static>, ProxyError> {
 /// Shared PROXY-header / TLS / HTTP dispatch sequence for both TCP and Unix
 /// upstream connections. The stream and drop-guard types are erased into the
 /// generic parameters `S` and `G`.
-#[inline]
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
@@ -459,7 +457,6 @@ where
 /// This helper contains the connection establishment part of the former
 /// without the final `send_via_wrapper` call so that the caller can race it
 /// against waiting for a pooled connection.
-#[inline]
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
@@ -638,7 +635,6 @@ fn build_tracked_response(
 }
 
 /// Send request via a `SendRequestWrapper` and handle the response.
-#[inline]
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
@@ -749,7 +745,6 @@ async fn send_via_wrapper(
 }
 
 /// Handle HTTP 101 Switching Protocols (WebSocket upgrades).
-#[inline]
 fn handle_upgrade(
     resp_for_upgrade: http::Response<()>,
     req_extensions: http::Extensions,

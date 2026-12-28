@@ -119,7 +119,6 @@ fn parse_cookie_affinity(
 ///
 /// Returns an error for an unknown affinity type, an invalid cookie
 /// `samesite` mode, or a missing or invalid header name or hash variable.
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

@@ -7,7 +7,6 @@ use ferron_http::variables::resolve_variable;
 use crate::types::affinity::AffinityType;
 
 /// Extract the affinity key + cookie status from the request.
-#[inline]
 pub(super) fn extract_affinity_key(
     affinity: Option<&crate::config::AffinityConfig>,
     ctx: &ferron_http::HttpContext,
@@ -78,7 +77,6 @@ fn parse_cookie_value(cookie_header: &str, name: &str) -> Option<String> {
 
 /// Set the affinity cookie on the response if using cookie affinity
 /// and no valid cookie was present in the request.
-#[inline]
 pub(super) fn maybe_set_affinity_cookie(
     resp: ferron_http::HttpResponse,
     affinity: Option<&crate::config::AffinityConfig>,

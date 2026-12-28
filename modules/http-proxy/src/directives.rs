@@ -39,7 +39,6 @@ pub(crate) fn register_core_proxy_directives(
     );
 }
 
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -120,7 +119,6 @@ pub(crate) fn register_health_check_directives(
     );
 }
 
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -200,7 +198,6 @@ pub(crate) fn register_upstream_connection_directives(
     );
 }
 
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -274,7 +271,6 @@ pub(crate) fn register_circuit_breaker_directives(
     );
 }
 
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -334,7 +330,6 @@ pub(crate) fn register_retry_budget_directives(
     );
 }
 
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -393,7 +388,6 @@ pub(crate) fn register_connection_feature_directives(
     );
 }
 
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -467,7 +461,6 @@ pub(crate) fn register_affinity_directives(
     );
 }
 
-#[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

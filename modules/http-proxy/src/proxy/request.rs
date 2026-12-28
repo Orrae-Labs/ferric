@@ -117,7 +117,6 @@ fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, extended_connect: boo
 }
 
 /// Construct proxy request with header transformations.
-#[inline]
 pub(super) fn construct_proxy_request(
     ctx: &mut HttpContext,
     config: &ProxyConfig,

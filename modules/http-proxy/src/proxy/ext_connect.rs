@@ -73,7 +73,6 @@ impl hyper::body::Body for ExtendedConnectRequestBody {
 /// Handle HTTP/2 extended CONNECT (RFC 8441) upgrade. This is similar to `handle_upgrade`.
 ///
 /// The tunnel runs in a detached task; failures there are logged, not returned.
-#[inline]
 pub(super) fn handle_extended_connect(
     upgraded_body_tx: hyper::body::Incoming,
     upgraded_body_rx: tokio::sync::oneshot::Sender<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
