@@ -379,6 +379,7 @@
 - **A connection limit of 0 is not migrated**: `ferron-kdl2ferron` copied `proxy_concurrent_conns 0` and `auth_to_concurrent_conns 0`, and Ferron 3 refused to load the result. Ferron 2 never connected to a backend with such a limit. The tool now leaves the directive out, so the default limit applies, and prints a warning.
 - **Connections without a limit are migrated**: `ferron-kdl2ferron` dropped `proxy_concurrent_conns #null` and `auth_to_concurrent_conns #null`, which meant no limit in Ferron 2, so the default limit of 16384 applied without a word. It now writes the highest possible number for the first and `false` for the second, and prints a warning.
 - **Hosts on other ports keep TLS**: a Ferron 2 `tls` or `auto_tls` in `*` or `globals` also applied to hosts such as `example.com:8443`. In Ferron 3, `*` covers only the default ports, so the output of `ferron-kdl2ferron` served these hosts over plain HTTP, and without the client certificates that `tls_client_certificate` asks for. The tool now copies the `tls` block into these hosts.
+- **Automatic TLS flags without a value are migrated**: `ferron-kdl2ferron` dropped `auto_tls_on_demand`, `auto_tls_no_verification`, `auto_tls_on_demand_ask_no_verification` and `auto_tls_letsencrypt_production` without a value. They now mean `#true`, as in Ferron 2.
 
 #### Configuration formatter
 

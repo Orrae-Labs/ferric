@@ -232,3 +232,26 @@ fn client_certificates_that_a_migration_loses_are_reported() {
         assert_valid(&lab, &config);
     }
 }
+
+// Requirement: in Ferron 2, a directive without a value has the value `#true`.
+#[test]
+fn automatic_tls_flags_without_a_value_are_on_after_a_migration() {
+    let lab = Lab::new();
+    for (flag, expected) in [
+        ("auto_tls_on_demand", "on_demand true"),
+        ("auto_tls_no_verification", "no_verification true"),
+        (
+            "auto_tls_on_demand_ask_no_verification",
+            "on_demand_ask_no_verification true",
+        ),
+        (
+            "auto_tls_letsencrypt_production",
+            "directory \"https://acme-v02.api.letsencrypt.org/directory\"",
+        ),
+    ] {
+        let kdl = format!("app.test {{\nauto_tls\n{flag}\n}}\n");
+        let Conversion { config, .. } = convert(&lab, &kdl);
+        assert_valid(&lab, &config);
+        assert!(config.contains(expected), "{config}");
+    }
+}

@@ -777,6 +777,9 @@ fn translate_auto_tls_directory(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
         | kdlite::dom::Value::Float(_)
         | kdlite::dom::Value::Null => None,
     });
+    let has_value = node.entries.iter().any(|e| e.key().is_none());
+    let is_bare_flag = !has_value && node.name() == "auto_tls_letsencrypt_production";
+    let value = value.or_else(|| is_bare_flag.then(|| LETS_ENCRYPT_PRODUCTION.to_string()));
     if let Some(value) = value {
         nested_directives
             .entry("tls".to_string())
@@ -841,6 +844,13 @@ enum AutoTlsOption {
 }
 
 impl AutoTlsOption {
+    const fn is_flag(self) -> bool {
+        match self {
+            Self::NoVerification | Self::OnDemand | Self::OnDemandAskNoVerification => true,
+            Self::Profile | Self::OnDemandAsk => false,
+        }
+    }
+
     const fn name(self) -> &'static str {
         match self {
             Self::NoVerification => "no_verification",
@@ -860,7 +870,8 @@ fn translate_auto_tls_option(
     let BlockContext {
         nested_directives, ..
     } = ctx;
-    let value = node.entries.first().map(|e| match &e.value {
+    let mut values = node.entries.iter().filter(|e| e.key().is_none());
+    let value = values.next().map(|e| match &e.value {
         kdlite::dom::Value::String(s) => {
             ferronconf::Value::String(s.to_string(), ferronconf::Span { line: 0, column: 0 })
         }
@@ -872,6 +883,13 @@ fn translate_auto_tls_option(
         | kdlite::dom::Value::Null => {
             ferronconf::Value::Boolean(true, ferronconf::Span { line: 0, column: 0 })
         }
+    });
+    let span = ferronconf::Span { line: 0, column: 0 };
+    // Ferron 2 gave a directive without a value the value `#true`.
+    let value = value.or_else(|| {
+        option
+            .is_flag()
+            .then_some(ferronconf::Value::Boolean(true, span))
     });
     if let Some(value) = value {
         nested_directives
