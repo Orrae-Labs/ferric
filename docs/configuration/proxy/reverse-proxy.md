@@ -285,15 +285,17 @@ example.com {
 
 #### Cookie nested directives
 
-| Nested directive | Arguments    | Description                                     | Default                  |
-| ---------------- | ------------ | ----------------------------------------------- | ------------------------ |
-| `name`           | `<string>`   | Cookie name.                                    | `ferron_sticky`          |
-| `ttl`            | `<duration>` | Cookie time-to-live.                            | Session (browser closes) |
-| `path`           | `<string>`   | Cookie path.                                    | `/`                      |
-| `domain`         | `<string>`   | Cookie domain.                                  | Current domain           |
-| `secure`         | `[bool]`     | Send the cookie only over HTTPS.                | `false`                  |
-| `httponly`       | `[bool]`     | Prevent JavaScript access to the cookie.        | `true`                   |
-| `samesite`       | `<mode>`     | SameSite attribute: `strict`, `lax`, or `none`. | `lax`                    |
+| Nested directive | Arguments    | Description                                                               | Default                  |
+| ---------------- | ------------ | ------------------------------------------------------------------------- | ------------------------ |
+| `name`           | `<string>`   | Cookie name. Printable ASCII, without spaces, `=`, `;`, and `,`.    | `ferron_sticky`          |
+| `ttl`            | `<duration>` | Cookie time-to-live.                                                      | Session (browser closes) |
+| `path`           | `<string>`   | Cookie path. Printable ASCII, without `;`.                                | `/`                      |
+| `domain`         | `<string>`   | Cookie domain. `""` is the current domain. Write a name that is not ASCII in its `xn--` form.         | Current domain           |
+| `secure`         | `[bool]`     | Send the cookie only over HTTPS.                                          | `false`                  |
+| `httponly`       | `[bool]`     | Prevent JavaScript access to the cookie.                                  | `true`                   |
+| `samesite`       | `<mode>`     | SameSite attribute: `strict`, `lax`, or `none`. `none` requires `secure`. | `lax`                    |
+
+The values of `name`, `path`, `domain`, and `samesite` cannot have variables such as `{{env.NAME}}`. Browsers accept a cookie with the name prefix `__Secure-` or `__Host-` only with `secure`, and one with `__Host-` only with the path `/` and without a domain. Ferron refuses other combinations when the configuration loads.
 
 > [!important]
 > With HTTP caching (caching reverse proxy), set the cache `vary_cookies` setting to the same cookie name configured in the `proxy` block. Otherwise cookie-based affinity does not work correctly.

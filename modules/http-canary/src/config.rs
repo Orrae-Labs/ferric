@@ -176,7 +176,11 @@ fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Canar
 }
 
 /// Returns `None` when the block selects no usable affinity.
-fn parse_affinity(block: &ServerConfigurationBlock) -> Option<CanaryAffinity> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_affinity(block: &ServerConfigurationBlock) -> Option<CanaryAffinity> {
     let entry = block
         .directives
         .get(CanaryDirective::Affinity.as_str())?
@@ -236,7 +240,8 @@ fn parse_cookie_config(block: &ServerConfigurationBlock) -> CookieConfig {
                 }
                 CookieDirective::Domain => {
                     if let Some(domain) = entry.args.first().and_then(|v| v.as_str()) {
-                        cookie.domain = Some(domain.to_string());
+                        // An empty domain stands for the current host.
+                        cookie.domain = (!domain.is_empty()).then(|| domain.to_string());
                     }
                 }
                 CookieDirective::Secure => {

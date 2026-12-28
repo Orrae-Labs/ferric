@@ -215,6 +215,11 @@
 
 - **Unused upgraded backend connections are closed**: when a backend had accepted an HTTP upgrade but nothing used the connection any more, for example because the client was already gone, Ferron kept its socket open until the process ended. Such sockets could use up the limit of open files. Ferron now closes them.
 
+- **The affinity cookie is checked when the configuration loads**: a `;` in the `name`, `path` or `domain` of `affinity cookie` added other attributes to the cookie. With a control character or a character that is not ASCII, Ferron never set the cookie, and browsers refuse `samesite none` without `secure`, so clients lost their backend with each request. All of these are now configuration errors. So is a name with the prefix `__Secure-` or `__Host-` without what browsers require for it. `name`, `path`, `domain` and `samesite` with a variable such as `{{env.NAME}}`, which had no effect, are errors as well. If you use `samesite none`, add `secure`.
+- **WebSocket works with HTTP/2 backends**: with `http2` or `http2_only`, an HTTP/1.1 client that asked for a WebSocket got `200` instead of `101`, and no data passed through in either direction. Upgrades to HTTP/2 backends now work for HTTP/1.1 and HTTP/2 clients, including `Sec-WebSocket-Accept`, large messages and the end of one direction. If the backend does not offer extended CONNECT (RFC 8441), Ferron uses HTTP/1.1 for the upgrade if it can, and otherwise answers `502` and logs the reason
+- **WebSocket over HTTP/2 works with HTTP/1.1 backends**: with `h2_enable_connect_protocol`, a backend got the upgrade of an HTTP/2 client without a `Sec-WebSocket-Key` and refused it, the client got `101` instead of `200`, and the end of a long message could stay in Ferron. Ferron now sends a key of its own, checks the answer of the backend, and passes on every message in full
+- **The backend gets the body length that Ferron counted**: Ferron passed the `Content-Length` of a request on as text, whether it could read the number or not. It now sends the number that it checks the body against, and answers `400` if there is none. A body over HTTP/3 that is longer than its `Content-Length` also gets `400`
+
 #### Forward proxy
 
 - **More addresses are denied by default**: without `deny_ips`, clients could reach IPv6 link-local (`fe80::/10`) and `fc00::/8` addresses, multicast, broadcast and other addresses that are not public. The built-in list now covers them, as listed in the forward proxy documentation. A deny list also applies to the IPv4 address inside a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address, which could reach a denied IPv4 address, and an IPv4-mapped range such as `::ffff:10.0.0.0/104` now works. If your clients need one of these ranges, set your own `deny_ips`.
@@ -548,6 +553,8 @@
 
 - **The affinity cookie no longer removes cookies of the application**: with `set_cookie`, each response that set the affinity cookie lost its other `Set-Cookie` headers, such as a session cookie.
 - **A more specific `canary` wins**: a `canary` block in the global or host scope was used instead of the one in a location or host block below it, and the last of several blocks in one scope instead of the first. Ferron now uses the first block of the most specific scope that has one. If a scope has several `canary` blocks, check that the one that should apply comes first.
+
+- **The affinity cookie is checked when the configuration loads**: a `;` in the `path` or `domain` of the `cookie` block, or in the cookie name with `set_cookie`, added other attributes to the cookie. With a control character or a character that is not ASCII, Ferron never set the cookie, and browsers refuse `samesite none` without `secure`, so clients got another variant with each request. All of these are now configuration errors. So is a name with the prefix `__Secure-` or `__Host-` without what browsers require for it. If you use `samesite none`, add `secure`.
 
 ## Ferron 3.0.0-rc.11
 

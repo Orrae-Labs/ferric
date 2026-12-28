@@ -54,11 +54,27 @@ pub(super) fn parse_request_header_entry(
     Ok(())
 }
 
+/// The value of a cookie setting.
+///
+/// # Errors
+///
+/// Returns an error if there is no value or it is not a plain string. Variables
+/// are not resolved here, so the setting would have no effect.
+fn cookie_string<'a>(
+    directive: &str,
+    entries: &'a [ServerConfigurationDirectiveEntry],
+) -> Result<&'a str, String> {
+    first_str(entries).ok_or_else(|| {
+        format!("Invalid `{directive}`: the value must be a string without variables")
+    })
+}
+
 /// Parses the sub-block of a `cookie` affinity.
 fn parse_cookie_affinity(
     entry: &ServerConfigurationDirectiveEntry,
 ) -> Result<crate::types::affinity::CookieAffinityConfig, Box<dyn Error + Send + Sync>> {
     use crate::types::affinity::{CookieAffinityConfig, SameSiteMode};
+    use ferron_http::cookie;
 
     let mut cookie_cfg = CookieAffinityConfig::default();
     let Some(block) = &entry.children else {
@@ -67,9 +83,10 @@ fn parse_cookie_affinity(
     for (name, entries) in block.directives.iter() {
         match name.as_str() {
             "name" => {
-                if let Some(cookie_name) = first_str(entries) {
-                    cookie_cfg.name = cookie_name.to_string();
-                }
+                let cookie_name = cookie_string(name, entries)?;
+                cookie::check_name(cookie_name)
+                    .map_err(|e| format!("Invalid `name` '{}': {e}", cookie_name.escape_debug()))?;
+                cookie_cfg.name = cookie_name.to_string();
             }
             "ttl" => {
                 if let Some(ttl) = first_duration(entries) {
@@ -77,14 +94,16 @@ fn parse_cookie_affinity(
                 }
             }
             "path" => {
-                if let Some(path) = first_str(entries) {
-                    cookie_cfg.path = path.to_string();
-                }
+                let path = cookie_string(name, entries)?;
+                cookie::check_path(path)
+                    .map_err(|e| format!("Invalid `path` '{}': {e}", path.escape_debug()))?;
+                cookie_cfg.path = path.to_string();
             }
             "domain" => {
-                if let Some(domain) = first_str(entries) {
-                    cookie_cfg.domain = Some(domain.to_string());
-                }
+                let domain = cookie_string(name, entries)?;
+                cookie_cfg.domain = cookie::check_domain(domain)
+                    .map_err(|e| format!("Invalid `domain` '{}': {e}", domain.escape_debug()))?
+                    .map(str::to_owned);
             }
             "secure" => {
                 cookie_cfg.secure = first_flag(entries).unwrap_or(true);
@@ -93,23 +112,29 @@ fn parse_cookie_affinity(
                 cookie_cfg.httponly = first_flag(entries).unwrap_or(true);
             }
             "samesite" => {
-                if let Some(mode) = first_str(entries) {
-                    cookie_cfg.samesite = match mode.to_lowercase().as_str() {
-                        "strict" => SameSiteMode::Strict,
-                        "lax" => SameSiteMode::Lax,
-                        "none" => SameSiteMode::None,
-                        _ => {
-                            return Err(format!(
-                                "Invalid samesite mode: {mode}, must be strict, lax, or none"
-                            )
-                            .into());
-                        }
-                    };
-                }
+                let mode = cookie_string(name, entries)?;
+                cookie_cfg.samesite = match mode.to_lowercase().as_str() {
+                    "strict" => SameSiteMode::Strict,
+                    "lax" => SameSiteMode::Lax,
+                    "none" => SameSiteMode::None,
+                    _ => {
+                        return Err(format!(
+                            "Invalid samesite mode: {mode}, must be strict, lax, or none"
+                        )
+                        .into());
+                    }
+                };
             }
             _ => {}
         }
     }
+    cookie::check_attributes(cookie::Attributes {
+        name: &cookie_cfg.name,
+        path: &cookie_cfg.path,
+        domain: cookie_cfg.domain.as_deref(),
+        is_secure: cookie_cfg.secure,
+        is_same_site_none: matches!(cookie_cfg.samesite, SameSiteMode::None),
+    })?;
     Ok(cookie_cfg)
 }
 
@@ -117,8 +142,8 @@ fn parse_cookie_affinity(
 ///
 /// # Errors
 ///
-/// Returns an error for an unknown affinity type, an invalid cookie
-/// `samesite` mode, or a missing or invalid header name or hash variable.
+/// Returns an error for an unknown affinity type, a cookie that could not be
+/// set as configured, or a missing or invalid header name or hash variable.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

@@ -813,6 +813,10 @@ mod tests {
     fn affinity_is_not_reported_as_unused() {
         for (affinity, directive, value) in [
             ("cookie", "name", "sticky"),
+            ("cookie", "path", "/app"),
+            ("cookie", "domain", "example.com"),
+            ("cookie", "domain", ""),
+            ("cookie", "name", "srv[id]"),
             ("header", "name", "x-user-id"),
             ("ip", "name", "ignored"),
             ("hash", "variable", "request.header.x-user-id"),
@@ -829,6 +833,11 @@ mod tests {
         for (affinity, directive, value, reason) in [
             ("cokie", "name", "sticky", "affinity type"),
             ("cookie", "samesite", "maybe", "samesite"),
+            ("cookie", "samesite", "none", "requires `secure`"),
+            ("cookie", "name", "sticky; Secure", "`name`"),
+            ("cookie", "name", "__Host-sticky", "requires `secure`"),
+            ("cookie", "path", "/; Domain=example.com", "`path`"),
+            ("cookie", "domain", "example.com\n", "`domain`"),
             ("header", "nam", "x-user-id", "'name'"),
             ("header", "name", "x user", "header name"),
             ("hash", "name", "x-user-id", "'variable'"),
@@ -836,6 +845,30 @@ mod tests {
             let block = with_affinity(affinity, directive, value);
             let error = validate_proxy_block(&block, &mut context()).unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    // Requirement: a cookie setting that would have no effect is refused.
+    #[test]
+    fn affinity_cookie_settings_cannot_have_variables() {
+        for directive in ["name", "path", "domain", "samesite"] {
+            let variable = ServerConfigurationInterpolatedStringPart::Variable("env.X".to_owned());
+            let entry = |args, children| ServerConfigurationDirectiveEntry {
+                args,
+                children,
+                span: None,
+            };
+            let block = |name: &str, entry| ServerConfigurationBlock {
+                directives: Arc::new(std::iter::once((name.to_owned(), vec![entry])).collect()),
+                ..ServerConfigurationBlock::default()
+            };
+            let value = ServerConfigurationValue::InterpolatedString(vec![variable], None);
+            let cookie = block(directive, entry(vec![value], None));
+            let keyword = ServerConfigurationValue::String("cookie".to_owned(), None);
+            let affinity = block("affinity", entry(vec![keyword], Some(cookie)));
+            let error = validate_proxy_block(&affinity, &mut context()).unwrap_err();
+            let expected = format!("Invalid `{directive}`: the value must be a string");
+            assert!(error.to_string().contains(&expected), "{error}");
         }
     }
 

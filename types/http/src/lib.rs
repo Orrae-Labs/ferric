@@ -21,6 +21,7 @@ pub mod cgi;
 pub mod client_ip;
 pub mod configuration_id;
 pub mod connection;
+pub mod cookie;
 pub mod entity_tag;
 pub mod field_list;
 pub mod file_descriptor;

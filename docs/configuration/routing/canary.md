@@ -32,16 +32,16 @@ Ferron assigns about 90% of requests to `stable` and 10% to `next`. Each client 
 The `cookie` block sets the attributes of the affinity cookie that Ferron writes when `set_cookie` is enabled. Without this block, Ferron writes a persistent cookie that survives browser restarts, with `HttpOnly` and `SameSite=Lax`.
 
 > [!note]
-> The `cookie` block applies only with `set_cookie` and cookie affinity. It does not change how Ferron reads an existing cookie.
+> The `cookie` block applies only with `set_cookie` and cookie affinity. It does not change how Ferron reads an existing cookie. With `set_cookie`, the cookie name can only have printable ASCII characters, without spaces, `=`, `;`, and `,`. A name with the prefix `__Secure-` or `__Host-` requires `secure`, and `__Host-` also requires the path `/` and no `domain`, as browsers refuse the cookie otherwise.
 
-| Sub-directive | Arguments         | Description                                                                                            | Default             |
-| ------------- | ----------------- | ------------------------------------------------------------------------------------------------------ | ------------------- |
-| `ttl`         | `<duration>`      | How long the cookie lasts. Ferron writes it as `Max-Age`. Omit it to keep the browser-session default. | `7d` (persistent)   |
-| `path`        | `<value: string>` | Cookie path.                                                                                           | `/`                 |
-| `domain`      | `<value: string>` | Cookie domain. Omit it to scope the cookie to the current host.                                        | none (current host) |
-| `secure`      | `[bool]`          | Set the `Secure` flag so the cookie is sent only over HTTPS.                                           | `false`             |
-| `httponly`    | `[bool]`          | Set the `HttpOnly` flag so client scripts cannot read the cookie.                                      | `true`              |
-| `samesite`    | `<policy>`        | `SameSite` policy: `strict`, `lax`, or `none`.                                                         | `lax`               |
+| Sub-directive | Arguments         | Description                                                                                                        | Default             |
+| ------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------- |
+| `ttl`         | `<duration>`      | How long the cookie lasts. Ferron writes it as `Max-Age`. Omit it to keep the browser-session default.             | `7d` (persistent)   |
+| `path`        | `<value: string>` | Cookie path. Printable ASCII, without `;`.                                                                         | `/`                 |
+| `domain`      | `<value: string>` | Cookie domain. Omit it or use `""` to scope the cookie to the current host. Write a name that is not ASCII in its `xn--` form. | none (current host) |
+| `secure`      | `[bool]`          | Set the `Secure` flag so the cookie is sent only over HTTPS.                                                       | `false`             |
+| `httponly`    | `[bool]`          | Set the `HttpOnly` flag so client scripts cannot read the cookie.                                                  | `true`              |
+| `samesite`    | `<policy>`        | `SameSite` policy: `strict`, `lax`, or `none`. `none` requires `secure`.                                           | `lax`               |
 
 ```ferron
 example.com {

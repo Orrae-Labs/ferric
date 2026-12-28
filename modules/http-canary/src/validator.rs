@@ -2,8 +2,9 @@ use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferron_http::cookie::{self, InvalidCookie};
 
-use crate::config::{SameSiteMode, UnknownSameSite};
+use crate::config::{CanaryAffinity, SameSiteMode, UnknownSameSite, parse_affinity};
 use crate::keyword::{AffinityKeyword, CanaryDirective, CookieDirective};
 
 #[derive(Default)]
@@ -80,6 +81,15 @@ fn single_string_argument(
         ConfigurationValidationError::from(format!("Invalid `{name}` — the value must be a string"))
             .with_span(entry_span(entry))
     })
+}
+
+fn invalid_cookie_part(
+    directive: CookieDirective,
+    error: InvalidCookie,
+    entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+) -> ConfigurationValidationError {
+    ConfigurationValidationError::from(format!("Invalid `{}`: {error}", directive.as_str()))
+        .with_span(entry_span(entry))
 }
 
 impl CanaryValidator {
@@ -165,6 +175,48 @@ impl CanaryValidator {
             .with_span(block.span.clone()));
         }
 
+        Self::validate_issued_cookie(block)
+    }
+
+    /// Checks what the entries of the block mean together for the cookie that
+    /// `set_cookie` sets.
+    fn validate_issued_cookie(
+        block: &ServerConfigurationBlock,
+    ) -> Result<(), ConfigurationValidationError> {
+        let Some(CanaryAffinity::Cookie {
+            name,
+            issued: Some(cookie),
+        }) = parse_affinity(block)
+        else {
+            return Ok(());
+        };
+        let span_of = |directive: CanaryDirective| {
+            block
+                .directives
+                .get(directive.as_str())
+                .and_then(|entries| entries.first())
+                .and_then(entry_span)
+        };
+
+        cookie::check_name(&name).map_err(|error| {
+            ConfigurationValidationError::from(format!(
+                "Invalid `affinity`: `set_cookie` cannot set the cookie `{}`: {error}",
+                name.escape_debug()
+            ))
+            .with_span(span_of(CanaryDirective::Affinity))
+        })?;
+        cookie::check_attributes(cookie::Attributes {
+            name: &name,
+            path: &cookie.path,
+            domain: cookie.domain.as_deref(),
+            is_secure: cookie.secure,
+            is_same_site_none: cookie.samesite == SameSiteMode::None,
+        })
+        .map_err(|error| {
+            ConfigurationValidationError::from(format!("Invalid `cookie`: {error}"))
+                .with_span(span_of(CanaryDirective::Cookie))
+        })?;
+
         Ok(())
     }
 
@@ -211,8 +263,13 @@ impl CanaryValidator {
                             .with_span(entry_span(entry)));
                         }
                     }
-                    CookieDirective::Path | CookieDirective::Domain => {
-                        single_string_argument(directive, entry)?;
+                    CookieDirective::Path => {
+                        cookie::check_path(single_string_argument(directive, entry)?)
+                            .map_err(|error| invalid_cookie_part(directive, error, entry))?;
+                    }
+                    CookieDirective::Domain => {
+                        cookie::check_domain(single_string_argument(directive, entry)?)
+                            .map_err(|error| invalid_cookie_part(directive, error, entry))?;
                     }
                     CookieDirective::SameSite => {
                         single_string_argument(directive, entry)?
@@ -399,6 +456,64 @@ mod tests {
                 Err(format!("Invalid `{name}` — the value must be a string"))
             );
         }
+    }
+
+    // Requirement: a cookie that browsers refuse, or that gets attributes nobody
+    // configured, is a configuration error (RFC 6265 section 4.1.1).
+    #[test]
+    fn a_cookie_that_cannot_be_set_as_configured_is_refused() {
+        for (name, value) in [
+            ("path", "/; Domain=example.com"),
+            ("path", "/a\nb"),
+            ("domain", "example.com; Secure"),
+            ("domain", "example.com\0"),
+        ] {
+            let error = validate_cookie(name, value).unwrap_err();
+            assert!(error.contains(&format!("Invalid `{name}`")), "{error}");
+        }
+
+        let canary = |name: &str, set_cookie: bool, attributes: &[(&str, &[&str])]| {
+            let mut cookie = string_entry(&[]);
+            cookie.children = Some(block(
+                attributes
+                    .iter()
+                    .map(|(name, args)| (*name, string_entry(args)))
+                    .collect(),
+            ));
+            let mut variant = string_entry(&["stable"]);
+            variant.args.push(ServerConfigurationValue::Number(1, None));
+            let mut directives = vec![
+                ("affinity", string_entry(&["cookie", name])),
+                ("variant", variant),
+                ("cookie", cookie),
+            ];
+            if set_cookie {
+                directives.push(("set_cookie", string_entry(&[])));
+            }
+            CanaryValidator::validate_canary_block(&block(directives))
+                .map_err(|error| error.to_string())
+        };
+        let none: (&str, &[&str]) = ("samesite", &["none"]);
+
+        let error = canary("ab; Secure", true, &[]).unwrap_err();
+        assert!(error.contains("Invalid `affinity`"), "{error}");
+        // Ferron only reads this cookie, and the application can have any name.
+        assert_eq!(canary("ab 1", false, &[]), Ok(()));
+        assert_eq!(canary("__Host-ab", false, &[]), Ok(()));
+        assert_eq!(canary("ab[1]", true, &[]), Ok(()));
+
+        let secure: (&str, &[&str]) = ("secure", &[]);
+        let error = canary("__Host-ab", true, &[]).unwrap_err();
+        assert!(error.contains("requires `secure`"), "{error}");
+        let error = canary("__Host-ab", true, &[secure, ("path", &["/a"])]).unwrap_err();
+        assert!(error.contains("requires the path `/`"), "{error}");
+        // An empty domain is the current host, as if there was none.
+        let current_host = [secure, ("domain", &[""])];
+        assert_eq!(canary("__Host-ab", true, &current_host), Ok(()));
+
+        let error = canary("ab", true, &[none]).unwrap_err();
+        assert!(error.contains("requires `secure`"), "{error}");
+        assert_eq!(canary("ab", true, &[none, secure]), Ok(()));
     }
 
     #[test]
