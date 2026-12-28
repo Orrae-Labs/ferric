@@ -1,6 +1,6 @@
 use cidr::IpCidr;
 use ferron_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, entry_span,
+    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -43,6 +43,7 @@ impl ConfigurationValidator for AbuseProtectionValidator {
         if let Some(entries) = config.directives.get("abuse_protection") {
             ctx.used_directives.insert("abuse_protection".to_string());
             for entry in entries {
+                validate_flag(entry, "abuse_protection")?;
                 if !entry.get_flag() {
                     ctx.add_best_practice_violation(
                         "`abuse_protection false` disables IP banning for repeated abuse events; keep it enabled unless another layer handles abusive clients",
@@ -355,6 +356,23 @@ mod tests {
             .validate_block(&block("abuse_protection", vec![], Some(children)), &mut ctx)
             .map_err(|error| error.to_string())?;
         Ok(ctx.diagnostics.len())
+    }
+
+    #[test]
+    fn the_directive_itself_takes_only_a_boolean() {
+        let validate = |value| {
+            let mut ctx = ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            let config = block("abuse_protection", vec![value], None);
+            AbuseProtectionValidator.validate_block(&config, &mut ctx)
+        };
+        assert!(validate(ServerConfigurationValue::Boolean(false, None)).is_ok());
+        assert!(validate(ServerConfigurationValue::String("false".to_owned(), None)).is_err());
     }
 
     #[test]

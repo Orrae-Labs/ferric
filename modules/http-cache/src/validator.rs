@@ -1,7 +1,7 @@
 use cidr::IpCidr;
 use ferron_core::config::parse_duration;
 use ferron_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, entry_span,
+    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -204,7 +204,7 @@ fn validate_size_and_policy_directives(
 
     if let Some(entries) = block.directives.get("litespeed_override_cache_control") {
         for entry in entries {
-            validate_boolean_entry(entry, "litespeed_override_cache_control")?;
+            validate_flag(entry, "litespeed_override_cache_control")?;
             if entry.get_flag() {
                 ctx.add_best_practice_violation(
                     "`litespeed_override_cache_control` makes LiteSpeed cache headers override standard HTTP cache policy; enable it only for applications that require LiteSpeed-compatible semantics",
@@ -216,7 +216,7 @@ fn validate_size_and_policy_directives(
 
     if let Some(entries) = block.directives.get("ignore_request_cache_control") {
         for entry in entries {
-            validate_boolean_entry(entry, "ignore_request_cache_control")?;
+            validate_flag(entry, "ignore_request_cache_control")?;
             if entry.get_flag() {
                 ctx.add_best_practice_violation(
                     "`ignore_request_cache_control` is enabled - cache policy will be ignored based on request headers",
@@ -228,7 +228,7 @@ fn validate_size_and_policy_directives(
 
     if let Some(entries) = block.directives.get("emit_litespeed_headers") {
         for entry in entries {
-            validate_boolean_entry(entry, "emit_litespeed_headers")?;
+            validate_flag(entry, "emit_litespeed_headers")?;
         }
     }
 
@@ -242,7 +242,7 @@ fn validate_purge_access_directives(
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("purge_method") {
         for entry in entries {
-            validate_boolean_entry(entry, "purge_method")?;
+            validate_flag(entry, "purge_method")?;
             if entry.get_flag()
                 && !scope.has_basic_auth()
                 && !block.directives.contains_key("purge_allowed_ips")
@@ -377,7 +377,7 @@ fn validate_propagation_zone_and_persist_directives(
 
     if let Some(entries) = block.directives.get("persist_private") {
         for entry in entries {
-            validate_boolean_entry(entry, "persist_private")?;
+            validate_flag(entry, "persist_private")?;
             if entry.get_flag() {
                 ctx.add_best_practice_violation(
                     "`persist_private` writes private cache entries to disk; make sure the persistence directory is protected and required by your privacy policy",
@@ -466,27 +466,6 @@ fn validate_purge_propagation_block(
         );
     }
 
-    Ok(())
-}
-
-fn validate_boolean_entry(
-    entry: &ServerConfigurationDirectiveEntry,
-    name: &str,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-    if entry.args.len() > 1 {
-        return Err(ConfigurationValidationError::from(format!(
-            "Invalid `{name}` - expected at most one boolean argument"
-        ))
-        .with_span(entry_span(entry)));
-    }
-    if let Some(value) = entry.args.first()
-        && value.as_boolean().is_none()
-    {
-        return Err(ConfigurationValidationError::from(format!(
-            "Invalid `{name}` - expected a boolean value"
-        ))
-        .with_span(entry_span(entry)));
-    }
     Ok(())
 }
 
@@ -699,7 +678,7 @@ fn validate_global_zone_block(
 
     if let Some(entries) = children.directives.get("persist_private") {
         for entry in entries {
-            validate_boolean_entry(entry, "persist_private")?;
+            validate_flag(entry, "persist_private")?;
         }
     }
 

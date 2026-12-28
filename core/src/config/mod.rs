@@ -242,6 +242,8 @@ impl ServerConfigurationDirectiveEntry {
     /// Get this directive as a boolean flag.
     ///
     /// Returns the boolean value if present, or true for flag-style directives.
+    /// Any other value counts as true, too, so the validator of the directive has
+    /// to refuse it, for example with [`validate_flag`](validator::validate_flag).
     #[inline]
     #[must_use]
     pub fn get_flag(&self) -> bool {

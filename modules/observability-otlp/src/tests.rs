@@ -1344,3 +1344,57 @@ fn events_keep_the_metadata_of_their_own_host() {
         assert_eq!(str_value(attribute).unwrap(), tenant);
     }
 }
+
+// Requirement: a value that is no boolean does not turn the certificate check off.
+#[test]
+fn no_verification_takes_only_a_boolean() {
+    use ferron_core::config::validator::{ConfigurationValidator, ConfigurationValidatorContext};
+    use ferron_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
+
+    struct AnyFormat;
+    impl ConfigurationValidator for AnyFormat {
+        fn validate_block(
+            &self,
+            _config: &ServerConfigurationBlock,
+            _ctx: &mut ConfigurationValidatorContext,
+        ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+            Ok(())
+        }
+    }
+
+    let validate = |args| {
+        let entry = ServerConfigurationDirectiveEntry {
+            args,
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        let config = ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once(("no_verification".to_owned(), vec![entry])).collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::new(std::collections::HashMap::from([(
+                ferron_core::config_validator_scoped_key!("logformat", "text"),
+                Box::new(AnyFormat) as Box<dyn ConfigurationValidator>,
+            )])),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        crate::validator::OtlpObservabilityConfigurationValidator.validate_block(&config, &mut ctx)
+    };
+    for args in [vec![], vec![ServerConfigurationValue::Boolean(false, None)]] {
+        assert!(validate(args).is_ok());
+    }
+    for value in [
+        ServerConfigurationValue::String("false".to_owned(), None),
+        ServerConfigurationValue::Number(0, None),
+    ] {
+        let error = validate(vec![value]).unwrap_err().to_string();
+        assert!(error.contains("`no_verification`"), "{error}");
+    }
+}

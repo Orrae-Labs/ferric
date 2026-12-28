@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, first_entry_span,
+    validate_flag,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -120,6 +121,7 @@ impl BasicAuthValidator {
         if let Some(protection_entries) = block.directives.get("brute_force_protection") {
             used_subdirectives.insert("brute_force_protection".to_string());
             for protection_entry in protection_entries {
+                validate_flag(protection_entry, "brute_force_protection")?;
                 let enabled = protection_entry.get_flag();
                 if !enabled {
                     ctx.add_best_practice_violation(
@@ -408,6 +410,41 @@ mod tests {
         for args in [vec![], vec![ServerConfigurationValue::Boolean(true, None)]] {
             let error = validate(&directive("basic_auth", args, None)).unwrap_err();
             assert!(error.contains("`basic_auth`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn brute_force_protection_takes_only_a_boolean() {
+        let validate = |value| {
+            let users = directive(
+                "alice",
+                vec![ServerConfigurationValue::String(
+                    "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNo"
+                        .to_owned(),
+                    None,
+                )],
+                None,
+            );
+            let mut settings = directive("users", vec![], Some(users));
+            let protection = directive("brute_force_protection", vec![value], None);
+            Arc::make_mut(&mut settings.directives).extend(
+                protection
+                    .directives
+                    .iter()
+                    .map(|(name, entries)| (name.clone(), entries.clone())),
+            );
+            validate(&directive("basic_auth", vec![], Some(settings)))
+        };
+        assert_eq!(
+            validate(ServerConfigurationValue::Boolean(false, None)),
+            Ok(())
+        );
+        for value in [
+            ServerConfigurationValue::String("false".to_owned(), None),
+            ServerConfigurationValue::Number(0, None),
+        ] {
+            let error = validate(value).unwrap_err();
+            assert!(error.contains("`brute_force_protection`"), "{error}");
         }
     }
 

@@ -1,6 +1,7 @@
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_scoped_block_flat,
+    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
+    validate_scoped_block_flat,
 };
 use ferron_core::{validate_directive, validate_nested};
 use ferron_observability::baggage::BaggageKeyPromotion;
@@ -37,6 +38,14 @@ impl ConfigurationValidator for OtlpObservabilityConfigurationValidator {
             optional,
             {}
         );
+        for entry in config
+            .directives
+            .get("no_verification")
+            .into_iter()
+            .flatten()
+        {
+            validate_flag(entry, "no_verification")?;
+        }
         if config.get_flag("no_verification") {
             let span = config
                 .directives

@@ -466,6 +466,29 @@ pub fn entry_span(entry: &ServerConfigurationDirectiveEntry) -> Option<ServerCon
         .or_else(|| entry.args.first().and_then(|value| value.span().cloned()))
 }
 
+/// Checks a directive that turns something on or off. Its value is a boolean, or
+/// missing, which means `true`.
+///
+/// # Errors
+///
+/// Returns an error that names the directive for any other value, which
+/// [`ServerConfigurationDirectiveEntry::get_flag`] would read as `true`.
+pub fn validate_flag(
+    entry: &ServerConfigurationDirectiveEntry,
+    name: &str,
+) -> Result<(), ConfigurationValidationError> {
+    let problem = match entry.args.as_slice() {
+        [] => return Ok(()),
+        [value] if value.as_boolean().is_some() => return Ok(()),
+        [_] => "expected a boolean value",
+        [_, _, ..] => "expected at most one boolean argument",
+    };
+    Err(
+        ConfigurationValidationError::from(format!("Invalid `{name}` - {problem}"))
+            .with_span(entry_span(entry)),
+    )
+}
+
 /// Extract the source location span for the first entry of a named directive.
 ///
 /// Returns the span of the first entry for the given directive in the
