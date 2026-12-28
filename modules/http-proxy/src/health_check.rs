@@ -210,7 +210,8 @@ fn probe_connector<C>(
 #[derive(Debug)]
 struct ProbeResponse {
     status: u16,
-    /// `None` if the body was empty, or not read because nothing checks it.
+    /// The start of the body. `None` if it was empty, or not read because
+    /// nothing checks it.
     body: Option<Vec<u8>>,
 }
 
@@ -302,7 +303,7 @@ async fn execute_probe_request(
     client: ProbeClientOptions<'_>,
 ) -> Result<ProbeResponse, ProbeError> {
     use bytes::Bytes;
-    use http_body_util::{BodyExt as _, Full};
+    use http_body_util::Full;
     use hyper::Request;
 
     let uri = match url.parse::<http::Uri>() {
@@ -320,26 +321,45 @@ async fn execute_probe_request(
         .header("Connection", "close")
         .body(Full::new(Bytes::new()))
         .map_err(ProbeError::BuildRequest)?;
-    let response = match tokio::time::timeout(config.timeout, send_probe(client, request)).await {
-        Ok(response) => response.map_err(ProbeError::Request)?,
-        Err(_elapsed) => return Err(ProbeError::Timeout),
-    };
-
-    let status = response.status().as_u16();
-
-    // This avoids allocating and reading the full body when nothing checks it.
-    let body = if config.checked_body_text().is_some() {
-        let bytes = response
-            .collect()
+    let exchange = async {
+        let response = send_probe(client, request)
             .await
-            .map_err(ProbeError::ReadBody)?
-            .to_bytes();
-        (!bytes.is_empty()).then(|| bytes.to_vec())
-    } else {
-        None
+            .map_err(ProbeError::Request)?;
+        let status = response.status().as_u16();
+        // This avoids allocating and reading the body when nothing checks it.
+        let body = if config.checked_body_text().is_some() {
+            let body = read_start(response.into_body())
+                .await
+                .map_err(ProbeError::ReadBody)?;
+            (!body.is_empty()).then_some(body)
+        } else {
+            None
+        };
+        Ok(ProbeResponse { status, body })
     };
+    tokio::time::timeout(config.timeout, exchange)
+        .await
+        .unwrap_or(Err(ProbeError::Timeout))
+}
 
-    Ok(ProbeResponse { status, body })
+/// How much of a body `body_match` searches.
+const MAX_CHECKED_BODY: usize = 1024 * 1024;
+
+/// Reads the first [`MAX_CHECKED_BODY`] bytes of a body, or all of a shorter
+/// one.
+async fn read_start(mut body: hyper::body::Incoming) -> Result<Vec<u8>, hyper::Error> {
+    use http_body_util::BodyExt as _;
+
+    let mut start = Vec::new();
+    while start.len() < MAX_CHECKED_BODY
+        && let Some(frame) = body.frame().await
+    {
+        if let Ok(data) = frame?.into_data() {
+            let left = MAX_CHECKED_BODY - start.len();
+            start.extend_from_slice(data.get(..left).unwrap_or(&data));
+        }
+    }
+    Ok(start)
 }
 
 type ProbeRequest = hyper::Request<http_body_util::Full<bytes::Bytes>>;
@@ -1146,12 +1166,8 @@ mod tests {
         settings.health_check.body_match = Some("ok".to_string());
         let upstream = Arc::new(upstream);
         let serve = async {
-            let (mut stream, _) = listener.accept().await.unwrap();
             // Unread bytes would make the close reset the connection.
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                assert_ne!(stream.read_buf(&mut request).await.unwrap(), 0);
-            }
+            let mut stream = accept_request(&listener).await;
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nok")
                 .await
@@ -1164,6 +1180,70 @@ mod tests {
             "Body read error: error reading a body from connection: \
              end of file before message length reached"
         );
+    }
+
+    /// An upstream at `address` whose probes look for `ok` in the body.
+    fn backend_with_checked_body(address: SocketAddr, timeout: Duration) -> Arc<ResolvedUpstream> {
+        let mut upstream = (*backend(&format!("http://{address}"))).clone();
+        let health_check = &mut Arc::make_mut(&mut upstream.inner.settings).health_check;
+        health_check.method = HealthCheckMethod::Get;
+        health_check.body_match = Some("ok".to_string());
+        health_check.timeout = timeout;
+        Arc::new(upstream)
+    }
+
+    /// Accepts a connection and reads the head of the request on it.
+    async fn accept_request(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            assert_ne!(stream.read_buf(&mut request).await.unwrap(), 0);
+        }
+        stream
+    }
+
+    // Requirement: `timeout` limits the whole probe, so a backend that stops in
+    // the middle of a response cannot hold up the checks of the others.
+    #[tokio::test]
+    async fn a_stalled_body_ends_in_a_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let upstream = backend_with_checked_body(address, Duration::from_millis(300));
+        let serve = async {
+            let mut stream = accept_request(&listener).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nok")
+                .await
+                .unwrap();
+            stream
+        };
+        let probe = tokio::time::timeout(Duration::from_secs(30), probe_upstream(&upstream));
+        let (result, _open_connection) = tokio::join!(probe, serve);
+        assert_matches!(result.unwrap().outcome, Err(ProbeError::Timeout));
+    }
+
+    // Requirement: an endless body uses a bounded amount of memory, and text at
+    // its start is still found.
+    #[tokio::test]
+    async fn only_the_start_of_a_long_body_is_read() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let upstream = backend_with_checked_body(address, Duration::from_secs(20));
+        let serve = async {
+            let mut stream = accept_request(&listener).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\n\r\nok")
+                .await
+                .unwrap();
+            let filler = vec![b' '; 64 * 1024];
+            // Ends when the probe closes the connection.
+            while stream.write_all(&filler).await.is_ok() {}
+        };
+        let (result, ()) = tokio::join!(probe_upstream(&upstream), serve);
+        let config = &upstream.inner.settings.health_check;
+        assert_matches!(probe_verdict(config, &result), ProbeVerdict::Passed);
+        let body = result.outcome.unwrap().body.unwrap();
+        assert_eq!(body.len(), MAX_CHECKED_BODY);
     }
 
     #[test]

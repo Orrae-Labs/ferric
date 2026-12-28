@@ -668,10 +668,10 @@ Configure active health checks per upstream with an `active_check` block.
 | `uri`                     | `<path: string>`      | Endpoint to probe.                                                                                                                    | `/health` |
 | `method`                  | `<method: string>`    | HTTP method for probes: `GET` or `HEAD`.                                                                                              | `GET`     |
 | `interval`                | `<duration: string>`  | Interval between probes.                                                                                                              | `10s`     |
-| `timeout`                 | `<duration: string>`  | Maximum wait for a probe response.                                                                                                    | `5s`      |
+| `timeout`                 | `<duration: string>`  | Maximum time for a whole probe, with the response body if `body_match` is set.                                                                                                    | `5s`      |
 | `expect_status`           | `<status: string>`    | Expected status codes for a successful probe: `2xx`, `3xx`, `2xx,3xx`, specific codes such as `200,204`, or ranges such as `200-299`. | `2xx,3xx` |
 | `response_time_threshold` | `<duration: string>`  | Optional response time threshold. A slower probe marks the upstream unhealthy.                                                        | disabled  |
-| `body_match`              | `<substring: string>` | Optional substring to match in the response body. GET only.                                                                           | disabled  |
+| `body_match`              | `<substring: string>` | Optional substring to match in the first 1 MiB of the response body. GET only.                                                                           | disabled  |
 | `consecutive_fails`       | `<count: integer>`    | Consecutive failures before Ferron marks the upstream unhealthy.                                                                      | 2         |
 | `consecutive_passes`      | `<count: integer>`    | Consecutive successes before Ferron marks a recovering upstream healthy.                                                              | 2         |
 | `no_verification`         | `[bool: boolean]`     | Skip TLS certificate checks for HTTPS probes.                                                                                         | `false`   |

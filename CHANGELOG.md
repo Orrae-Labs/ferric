@@ -180,6 +180,8 @@
 - **The circuit breaker no longer blocks a backend for good**: when a failure reopened the circuit at the same moment as another request started a half-open trial, the backend could be refused until a restart. The same happened when the retry budget ran out during a trial.
 - **A half-open circuit has exactly one trial at a time**: simultaneous requests could all become trials and reach a backend that had just failed. A slow request from before the circuit opened could also free the trial slot of another request, or count as a passed or failed trial. A result now counts only in the state that the request was sent in.
 - **`ferron.proxy.circuit.open_total` and `partial_state` no longer drift**: `open_total` fell by one with each recovery and became negative, and `partial_state` went to `-1` for the `closed` state when a circuit opened. They now match the documentation, also when requests arrive together.
+- **A stalled probe no longer stops the health checks**: `timeout` of `active_check` ended when the response headers arrived. With `body_match`, a backend that then stopped sending stopped the checks of all backends in the `proxy` block, so a failed backend stayed in rotation. The timeout now covers the whole probe.
+- **Health checks read at most 1 MiB of a response**: with `body_match`, Ferron kept the whole body in memory, however large. It now searches the first 1 MiB, so text after that no longer matches.
 
 #### Forward proxy
 
