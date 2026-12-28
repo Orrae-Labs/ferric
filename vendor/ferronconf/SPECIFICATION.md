@@ -122,6 +122,7 @@ http api.example.com {
 - IPv6 addresses must be enclosed in square brackets.
 - Commas between host patterns are not tokens. The token after one is marked, because a comma ends a host pattern: `a, b` are two hosts, and `a b` is the host `b` with the protocol `a`.
 - Semicolons (`;`) may also appear between host patterns as optional delimiters.
+- A comment may stand after or before a comma of the list. It becomes a comment before the host block.
 
 ### 4.3 Global blocks
 

@@ -140,7 +140,14 @@ example.com {
 
 ## Comments
 
-Comments start with `#` and run to the end of the line. Multiline comments are not supported, so start every line with `#`.
+Comments start with `#` and run to the end of the line. Multiline comments are not supported, so start every line with `#`. In a list of hosts, a comment can follow the comma of a host:
+
+```ferron
+example.com, # main site
+www.example.com {
+    root /var/www/html
+}
+```
 
 ## Host blocks
 

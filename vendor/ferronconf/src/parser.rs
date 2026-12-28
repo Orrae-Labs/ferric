@@ -48,6 +48,8 @@ pub(crate) struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     blank_line_counts: Vec<usize>,
+    /// Comments between the hosts of the block that is read.
+    host_comments: Vec<Statement>,
 }
 
 /// Internal enum for tracking parsed number types.
@@ -68,6 +70,7 @@ impl Parser {
             tokens,
             pos: 0,
             blank_line_counts,
+            host_comments: Vec::new(),
         }
     }
 
@@ -950,6 +953,7 @@ impl Parser {
 
             let host = self.parse_host_pattern()?;
             hosts.push(host);
+            self.collect_host_comments();
 
             if matches!(
                 self.peek().kind,
@@ -972,6 +976,33 @@ impl Parser {
         })
     }
 
+    /// Takes the comments after a host. They come after its comma, or before it.
+    fn collect_host_comments(&mut self) {
+        while matches!(
+            self.peek().kind,
+            TokenKind::Comment | TokenKind::TrailingComment
+        ) {
+            let token = self.advance_owned();
+            self.host_comments.push(Statement::Comment(
+                token.lexeme.unwrap_or_default(),
+                token.span,
+            ));
+        }
+    }
+
+    /// The first token from `index` on that is not a comment.
+    fn index_after_comments(&self, index: usize) -> usize {
+        let comments = self
+            .tokens
+            .iter()
+            .skip(index)
+            .take_while(|token| {
+                matches!(token.kind, TokenKind::Comment | TokenKind::TrailingComment)
+            })
+            .count();
+        index + comments
+    }
+
     /// Performs a lookahead scan to determine if tokens form a host block.
     ///
     /// This is needed to disambiguate between directives and host blocks
@@ -979,12 +1010,27 @@ impl Parser {
     fn scans_as_host_block(&self) -> bool {
         let mut i = self.pos;
         let mut in_ipv6 = false;
+        let mut prev_kind = None;
 
         while i < self.tokens.len() {
+            // Without a comma, a comment ends the statement, as in
+            // `directive # comment` before a host block.
+            let after_comments = self.index_after_comments(i);
+            if after_comments > i
+                && self
+                    .tokens
+                    .get(after_comments)
+                    .is_some_and(|token| token.had_comma)
+            {
+                i = after_comments;
+                continue;
+            }
+
             let token = &self.tokens[i];
             match token.kind {
                 TokenKind::LBrace => return true,
                 TokenKind::Semicolon => {
+                    prev_kind = Some(token.kind);
                     i += 1;
                     continue;
                 }
@@ -993,6 +1039,7 @@ impl Parser {
                 }
                 TokenKind::RBracket => {
                     in_ipv6 = false;
+                    prev_kind = Some(token.kind);
                     i += 1;
                     continue;
                 }
@@ -1000,36 +1047,48 @@ impl Parser {
             }
 
             if in_ipv6 {
+                prev_kind = Some(token.kind);
                 i += 1;
                 continue;
             }
 
-            if i > self.pos {
-                let prev = &self.tokens[i - 1];
-                match prev.kind {
-                    TokenKind::Identifier
-                    | TokenKind::Match
-                    | TokenKind::Snippet
-                    | TokenKind::Boolean
-                    | TokenKind::Number
-                    | TokenKind::StringBare
-                    | TokenKind::StringRaw
-                    | TokenKind::RBracket => match token.kind {
-                        TokenKind::LBracket
-                        | TokenKind::LBrace
-                        | TokenKind::StringBare
-                        | TokenKind::StringRaw
-                        | TokenKind::Number
-                        | TokenKind::Identifier
-                        | TokenKind::Boolean => {}
-                        _ => return false,
-                    },
-                    _ => {}
-                }
+            if prev_kind.is_some_and(Self::is_host_part) && !Self::can_follow_host_part(token.kind)
+            {
+                return false;
             }
+            prev_kind = Some(token.kind);
             i += 1;
         }
         false
+    }
+
+    /// Whether a token can be a part of a host pattern, other than its `[`.
+    fn is_host_part(kind: TokenKind) -> bool {
+        matches!(
+            kind,
+            TokenKind::Identifier
+                | TokenKind::Match
+                | TokenKind::Snippet
+                | TokenKind::Boolean
+                | TokenKind::Number
+                | TokenKind::StringBare
+                | TokenKind::StringRaw
+                | TokenKind::RBracket
+        )
+    }
+
+    /// Whether a token can come after a part of a host pattern.
+    fn can_follow_host_part(kind: TokenKind) -> bool {
+        matches!(
+            kind,
+            TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::StringBare
+                | TokenKind::StringRaw
+                | TokenKind::Number
+                | TokenKind::Identifier
+                | TokenKind::Boolean
+        )
     }
 
     /// Convenience wrapper for [`scans_as_host_block`](Self::scans_as_host_block).
@@ -1122,6 +1181,7 @@ impl Parser {
         }
 
         let mut result = leading_comments;
+        result.append(&mut self.host_comments);
         result.push(stmt);
         Ok(result)
     }

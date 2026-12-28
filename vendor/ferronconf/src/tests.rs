@@ -2011,18 +2011,50 @@ fn a_protocol_is_for_one_host_of_a_list() {
 // Requirement: a value keeps each of its characters, also after a backslash at its start.
 #[test]
 fn a_backslash_at_the_start_of_a_value_stays() {
-    for value in [
-        r"\srv\www",
-        r"\\server\share",
-        r"\ab",
-        r"\a",
-        r"\",
-        r"\é",
-    ] {
+    for value in [r"\srv\www", r"\\server\share", r"\ab", r"\a", r"\", r"\é"] {
         for text in [format!("root {value}"), format!("root {value} other")] {
             let config = Config::from_str(&text).unwrap();
             let args = &config.find_directives("root")[0].args;
             assert_eq!(args[0].as_str(), Some(value), "{text}");
         }
     }
+}
+
+// Requirement: a comment between the hosts of a list changes nothing, and it is kept.
+#[test]
+fn comments_between_the_hosts_of_a_list() {
+    let expected = Config::from_str("a.test, [::1]:80, b.test {\n}\n").unwrap();
+    for text in [
+        "a.test, # one\n[::1]:80, # two\nb.test {\n}\n",
+        "a.test, # one\n# two\n[::1]:80, b.test {\n}\n",
+        "a.test # one\n, [::1]:80 # two\n, b.test {\n}\n",
+        "a.test,\n# one\n[::1]:80,\n\n# two\nb.test {\n}\n",
+    ] {
+        let config = Config::from_str(text).unwrap();
+        let [comments @ .., host_block] = config.statements.as_slice() else {
+            panic!("no statement in {text}");
+        };
+        assert_eq!(
+            std::slice::from_ref(host_block),
+            expected.statements,
+            "{text}"
+        );
+        let comments: Vec<_> = comments
+            .iter()
+            .map(|comment| match comment {
+                Statement::Comment(text, _) => text.as_str(),
+                other => panic!("{other:?} in {text}"),
+            })
+            .collect();
+        assert_eq!(comments, ["# one", "# two"], "{text}");
+    }
+}
+
+// Requirement: a comment without a comma ends a directive before a host block.
+#[test]
+fn a_comment_after_a_directive_is_not_in_a_list_of_hosts() {
+    let config = Config::from_str("log # on\na.test {\n}\n").unwrap();
+    assert_eq!(config.find_directives("log").len(), 1);
+    let host_blocks = config.find_host_blocks();
+    assert_eq!(host_blocks[0].get_host_patterns(), ["a.test"]);
 }
