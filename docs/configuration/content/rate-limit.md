@@ -193,6 +193,8 @@ Zone resolution order:
 
 Zones never share buckets, even if a named zone has the name of a host or is called `global`.
 
+All rules of a host use one zone. If the rules of a block have several zone names, the first one counts, and `ferron doctor` reports the others.
+
 Global zone. Both hosts share one pool, keyed by client IP.
 
 ```ferron

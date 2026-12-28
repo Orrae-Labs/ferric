@@ -1,6 +1,6 @@
 use ferron_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
-    entry_span, first_entry_span,
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
+    ConfigurationValidatorDiagnosticKind, entry_span, first_entry_span,
 };
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
 
@@ -66,6 +66,9 @@ impl ConfigurationValidator for RateLimitValidator {
                     Self::validate_host_rate_limit_block(children, ctx)?;
                 }
             }
+            if !is_global {
+                warn_about_unused_zone(entries, ctx);
+            }
         }
 
         if let Some(entries) = config.directives.get("rate_limit_backend") {
@@ -90,6 +93,28 @@ impl ConfigurationValidator for RateLimitValidator {
         }
 
         Ok(())
+    }
+}
+
+/// Reports a rule whose zone is not used, because an earlier rule of the block has another one.
+fn warn_about_unused_zone(
+    entries: &[ServerConfigurationDirectiveEntry],
+    ctx: &mut ConfigurationValidatorContext,
+) {
+    let mut zones = entries.iter().filter_map(|entry| {
+        let zone = entry.children.as_ref()?.get_value("zone")?.as_str()?;
+        Some((zone, entry))
+    });
+    let Some((used, _)) = zones.next() else {
+        return;
+    };
+    if let Some((unused, entry)) = zones.find(|(zone, _)| *zone != used) {
+        ctx.add_best_practice_violation(
+            format!(
+                "`zone {unused}` has no effect: all `rate_limit` rules of this block use the first zone, `{used}`"
+            ),
+            entry_span(entry),
+        );
     }
 }
 
@@ -564,7 +589,6 @@ impl RateLimitValidator {
 mod tests {
     use super::*;
     use ferron_core::config::ServerConfigurationValue;
-    use ferron_core::config::validator::ConfigurationValidatorContext;
     use rustc_hash::FxHashMap;
 
     fn block(
@@ -602,6 +626,45 @@ mod tests {
             .validate_block(config, &mut ctx)
             .map_err(|error| error.to_string())?;
         Ok(ctx.diagnostics.into_iter().map(|d| d.message).collect())
+    }
+
+    // Requirement: `ferron doctor` tells that a zone of a block is not used.
+    #[test]
+    fn a_second_zone_in_a_block_is_reported() {
+        for (zones, reports) in [
+            (&["a"][..], 0),
+            (&["a", "a"], 0),
+            (&["a", "b"], 1),
+            (&["a", "a", "b", "c"], 1),
+        ] {
+            let rules = zones.iter().map(|zone| {
+                let rate = block(
+                    "rate",
+                    vec![ServerConfigurationValue::Number(1, None)],
+                    None,
+                );
+                let zone = ServerConfigurationValue::String((*zone).to_owned(), None);
+                let mut rule = (*block("zone", vec![zone], None).directives).clone();
+                rule.extend((*rate.directives).clone());
+                ServerConfigurationDirectiveEntry {
+                    children: Some(ServerConfigurationBlock {
+                        directives: std::sync::Arc::new(rule),
+                        ..ServerConfigurationBlock::default()
+                    }),
+                    ..ServerConfigurationDirectiveEntry::default()
+                }
+            });
+            let directives = std::iter::once(("rate_limit".to_owned(), rules.collect()));
+            let config = ServerConfigurationBlock {
+                directives: std::sync::Arc::new(directives.collect()),
+                ..ServerConfigurationBlock::default()
+            };
+            assert_eq!(
+                warnings(&config, false).unwrap().len(),
+                reports,
+                "{zones:?}"
+            );
+        }
     }
 
     // Requirement: `ferron validate` tells that the lines of a header with
