@@ -516,6 +516,7 @@
 #### HTTP headers
 
 - **`header` and `cors` in an inner block win over outer ones**: a global or host `header` ran after the one of a `location`, and an outer `cors` replaced the inner one. A broad `origins "*"` policy therefore also applied to locations with a stricter policy. The most specific `cors` block now applies, and inner `header` directives run last.
+- **`cors false` turns CORS off**: Ferron ignored the value and sent CORS headers, also for `cors "false"`. `cors false` now turns CORS off, also in a `location` when the host has a policy. Every value other than `true` and `false` is an error.
 
 #### Variable mapping
 

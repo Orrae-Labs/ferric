@@ -268,7 +268,7 @@ pub(crate) fn parse_headers_config(
         cfg.header_actions.push(parse_header_entry(entry, ctx)?);
     }
 
-    if let Some(entry) = cors_entry {
+    if let Some(entry) = cors_entry.filter(|entry| entry.get_flag()) {
         let mut cors = CorsConfig::default();
         if let Some(block) = &entry.children {
             parse_cors_block(block, &mut cors, ctx);
@@ -396,5 +396,13 @@ mod tests {
             config.cors.unwrap().origins,
             AllowedOrigins::Listed(origins) if origins == ["https://app.example"]
         ));
+
+        let mut off = entry(&[], None);
+        off.args
+            .push(ferron_core::config::ServerConfigurationValue::Boolean(
+                false, None,
+            ));
+        let config = parse_layers(policy("*"), block("cors", vec![off]));
+        assert!(config.unwrap().unwrap().cors.is_none());
     }
 }

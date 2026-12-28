@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, first_entry_span,
+    validate_flag,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -62,6 +63,7 @@ impl ConfigurationValidator for HttpHeadersConfigurationValidator {
         if let Some(entries) = config.directives.get("cors") {
             used_directives.insert("cors".to_string());
             for e in entries {
+                validate_flag(e, "cors")?;
                 if let Some(block) = &e.children {
                     validate_cors_block(block, ctx)?;
                 }
@@ -129,6 +131,36 @@ fn block_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: a value that the directive cannot have is not ignored.
+    #[test]
+    fn cors_takes_only_a_boolean() {
+        let validate = |args| {
+            let entry = ServerConfigurationDirectiveEntry {
+                args,
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            let block = ServerConfigurationBlock {
+                directives: std::sync::Arc::new(
+                    std::iter::once(("cors".to_string(), vec![entry])).collect(),
+                ),
+                ..ServerConfigurationBlock::default()
+            };
+            let mut ctx = ferron_core::config::validator::ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            HttpHeadersConfigurationValidator.validate_block(&block, &mut ctx)
+        };
+        assert!(validate(vec![]).is_ok());
+        assert!(validate(vec![ServerConfigurationValue::Boolean(false, None)]).is_ok());
+        let text = ServerConfigurationValue::String("false".to_string(), None);
+        let error = validate(vec![text]).unwrap_err().to_string();
+        assert!(error.contains("`cors`"), "{error}");
+    }
 
     #[test]
     fn max_age_must_be_a_duration() {

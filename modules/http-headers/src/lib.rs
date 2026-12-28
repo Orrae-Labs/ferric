@@ -226,7 +226,7 @@ impl ModuleLoader for HttpHeadersModuleLoader {
             .register(
                 Directive {
                     name: "cors",
-                    usage: "cors { ... }",
+                    usage: "cors [bool] { ... }",
                     description: "This directive configures CORS with origins, methods, headers, credentials, max_age, and expose_headers settings.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
