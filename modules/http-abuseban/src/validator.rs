@@ -136,13 +136,13 @@ impl AbuseProtectionValidator {
                         )
                         .with_span(entry_span(entry))
                     })?;
-                    value.parse::<IpCidr>().map_err(|_| {
+                    let network = value.parse::<IpCidr>().map_err(|_| {
                         ConfigurationValidationError::from(format!(
                             "Invalid `allowlist` — invalid IP or CIDR `{value}`"
                         ))
                         .with_span(entry_span(entry))
                     })?;
-                    if value == "0.0.0.0/0" || value == "::/0" {
+                    if network.network_length() == 0 {
                         ctx.add_best_practice_violation(
                             "`allowlist` exempts every source address from abuse protection; restrict it to known trusted clients",
                             entry_span(entry),
@@ -340,6 +340,10 @@ mod tests {
     }
 
     fn validate(children: ServerConfigurationBlock) -> Result<(), String> {
+        warnings(children).map(drop)
+    }
+
+    fn warnings(children: ServerConfigurationBlock) -> Result<usize, String> {
         let mut ctx = ConfigurationValidatorContext {
             used_directives: std::collections::HashSet::new(),
             is_global: false,
@@ -349,7 +353,26 @@ mod tests {
         };
         AbuseProtectionValidator
             .validate_block(&block("abuse_protection", vec![], Some(children)), &mut ctx)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(ctx.diagnostics.len())
+    }
+
+    #[test]
+    fn an_allowlist_with_every_address_gives_a_warning() {
+        for (network, expected) in [
+            ("0.0.0.0/0", 1),
+            ("::/0", 1),
+            ("::0/0", 1),
+            ("0:0:0:0:0:0:0:0/0", 1),
+            ("10.0.0.0/8", 0),
+        ] {
+            let value = ServerConfigurationValue::String(network.to_string(), None);
+            assert_eq!(
+                warnings(block("allowlist", vec![value], None)),
+                Ok(expected),
+                "{network}"
+            );
+        }
     }
 
     #[test]
