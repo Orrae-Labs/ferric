@@ -3,6 +3,7 @@
 use std::io::{BufRead as _, BufReader};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -407,4 +408,33 @@ fn a_shutdown_requested_during_a_load_is_not_lost() {
     std::thread::sleep(Duration::from_millis(300));
     load.finish();
     wait_until("the process ends", || ferron.has_ended());
+}
+
+#[test]
+fn a_unix_socket_of_another_program_is_left_alone() {
+    let lab = Lab::new();
+    let port = free_port();
+    let taken = lab.path().join("taken.sock");
+    let other_program = UnixListener::bind(&taken).unwrap();
+    let answers = || {
+        let _client = UnixStream::connect(&taken).unwrap();
+        other_program.accept().is_ok()
+    };
+
+    let log = Ferron::refused(lab.path(), "first-start", &unix_config(&taken, "never"));
+    assert!(log.contains("taken.sock"), "{log}");
+    assert!(answers());
+
+    let ferron = Ferron::start(lab.path(), "edge", port, &tcp_config(port, "first"));
+    refuse_reload(&ferron, &unix_config(&taken, "refused"), 1);
+    assert!(answers());
+    assert!(get_path(port, "/").unwrap().text.contains("first"));
+
+    // Without its program, the file is a leftover.
+    drop(other_program);
+    assert!(taken.exists());
+    ferron.reload_with(&unix_config(&taken, "second"));
+    wait_until("the leftover file is replaced", || {
+        get_unix(&taken, "localhost").is_ok_and(|r| r.text.contains("second"))
+    });
 }

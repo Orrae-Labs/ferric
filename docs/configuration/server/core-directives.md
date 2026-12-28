@@ -188,7 +188,7 @@ Default: none.
 >
 > A socket path must be shorter than 108 bytes (`sun_path` limit), must not contain `NUL`, and must not already exist as a non-socket file.
 >
-> Ferron creates parent directories automatically. It removes stale socket files from a previous run when they are sockets. Otherwise startup fails.
+> Ferron creates parent directories automatically. It removes the socket file of a previous run that no program listens on. If a program still listens on the socket, or the file is not a socket, Ferron doesn't start, or refuses the reload.
 
 ## Reverse proxy connection limits
 

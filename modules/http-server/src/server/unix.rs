@@ -752,6 +752,34 @@ fn parse_mode_str(s: &str) -> anyhow::Result<u32> {
     Ok(mode)
 }
 
+/// Checks that the socket file at `path` is a leftover, which can be removed.
+///
+/// # Errors
+///
+/// Returns an error if a program listens on the socket, or if that cannot be
+/// found out.
+fn refuse_live_socket(path: &Path) -> io::Result<()> {
+    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+    // Ferron must not wait for a program that does not accept its connections.
+    socket.set_nonblocking(true)?;
+    let reason = match socket.connect(&socket2::SockAddr::unix(path)?) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(error) => format!(" ({error})"),
+        Ok(()) => String::new(),
+    };
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        format!("another program uses the socket {}{reason}", path.display()),
+    ))
+}
+
 /// Creates the socket of `options` with its file at `path`.
 fn build_unix_listener(
     options: &UnixListenerOptions,
@@ -762,6 +790,7 @@ fn build_unix_listener(
         {
             use std::os::unix::fs::FileTypeExt;
             if meta.file_type().is_socket() {
+                refuse_live_socket(path)?;
                 // A failed removal shows up as a bind error below.
                 let _removed = std::fs::remove_file(path);
             } else {
@@ -917,6 +946,33 @@ mod tests {
         }
         let options = options("owner root").unwrap();
         assert_eq!(options[0].owner, Some(nix::unistd::Uid::from_raw(0)));
+    }
+
+    #[test]
+    fn only_a_leftover_socket_file_is_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("test.sock");
+        let options = UnixListenerOptions {
+            path: path.clone(),
+            backlog: None,
+            mode: None,
+            owner: None,
+            group: None,
+        };
+        let refused = || build_unix_listener(&options, &path).unwrap_err().kind();
+
+        let datagram = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+        assert_eq!(refused(), io::ErrorKind::AddrInUse);
+        drop(datagram);
+
+        let mut full = options.clone();
+        full.backlog = Some(0);
+        let listener = build_unix_listener(&full, &path).unwrap();
+        let clients = [(); 3].map(|()| refused());
+        assert_eq!(clients, [io::ErrorKind::AddrInUse; 3]);
+        drop(listener);
+
+        assert!(build_unix_listener(&options, &path).is_ok());
     }
 
     #[test]
