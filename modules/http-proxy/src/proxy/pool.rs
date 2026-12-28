@@ -866,6 +866,9 @@ mod tests {
             server_name("backend.example").unwrap(),
             ServerName::DnsName(_)
         ));
-        assert!(server_name("[backend]:1").is_err());
+        std::assert_matches!(
+            server_name("[backend]:1"),
+            Err(ProxyError::TlsHandshakeFailed(_))
+        );
     }
 }

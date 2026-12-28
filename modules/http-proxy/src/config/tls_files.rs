@@ -495,7 +495,10 @@ mod tests {
                 global_config: Arc::new(block(vec![("proxy", entry(Vec::new(), Some(proxy)))])),
                 ..ServerConfiguration::default()
             };
-            assert_eq!(TlsFiles::load(&config).is_ok(), on_request.is_ok());
+            assert_eq!(
+                TlsFiles::load(&config).err().map(|e| e.to_string()),
+                on_request.as_ref().err().map(ToString::to_string)
+            );
             on_request.map(|bundle| bundle.unwrap().roots().len())
         };
 
@@ -617,6 +620,10 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert!(client_credentials(&upstream, &host("other")).is_err());
+        std::assert_matches!(
+            client_credentials(&upstream, &host("other")),
+            Err(TlsFileError::Read { directive: "cert", path, .. })
+                if path == files.path("other.crt")
+        );
     }
 }
