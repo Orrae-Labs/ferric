@@ -103,9 +103,6 @@ pub const TICKET_KEY_RECORD_SIZE: usize = 80;
 /// Keys beyond this limit are ignored, with a warning logged.
 pub const MAX_TICKET_KEYS: usize = 5;
 
-/// The key name, AES key and HMAC key of a record.
-pub type TicketKeyComponents = ([u8; 16], [u8; 32], [u8; 32]);
-
 /// A random record from the system's cryptographically secure generator.
 ///
 /// The result is key material: never log it.
@@ -194,7 +191,7 @@ pub fn generate_initial_ticket_keys(filename: &str, num_keys: usize) -> std::io:
 /// # Errors
 ///
 /// Returns an error if `keys` is empty or the file cannot be written.
-pub fn persist_ticket_keys(filename: &str, keys: &[TicketKeyComponents]) -> std::io::Result<()> {
+pub fn persist_ticket_keys(filename: &str, keys: &[TicketKey]) -> std::io::Result<()> {
     if keys.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -209,10 +206,10 @@ pub fn persist_ticket_keys(filename: &str, keys: &[TicketKeyComponents]) -> std:
     }
 
     let mut data = Vec::with_capacity(keys.len() * TICKET_KEY_RECORD_SIZE);
-    for (key_name, aes_key, hmac_key) in keys {
-        data.extend_from_slice(key_name);
-        data.extend_from_slice(aes_key);
-        data.extend_from_slice(hmac_key);
+    for key in keys {
+        data.extend_from_slice(&key.key_name);
+        data.extend_from_slice(&key.aes_key);
+        data.extend_from_slice(&key.hmac_key);
     }
 
     let tmp_path = path.with_extension("keys.tmp");
@@ -317,7 +314,7 @@ pub fn validate_ticket_keys_file(filename: &str) -> std::io::Result<usize> {
 /// - The file cannot be opened or read
 /// - The file size is not a multiple of [`TICKET_KEY_RECORD_SIZE`]
 /// - No key is left
-pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKeyComponents>> {
+pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKey>> {
     let data = fs::read(filename)?;
 
     if data.is_empty() {
@@ -369,7 +366,7 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKeyComponen
 
         let key = parse_ticket_key_record(chunk, i)?;
 
-        if key.0.iter().all(|&b| b == 0) {
+        if key.key_name.iter().all(|&b| b == 0) {
             continue;
         }
 
@@ -387,10 +384,7 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKeyComponen
 }
 
 /// `index` is the position of the record in the file, for error messages.
-fn parse_ticket_key_record(
-    data: &[u8],
-    index: usize,
-) -> std::io::Result<([u8; 16], [u8; 32], [u8; 32])> {
+fn parse_ticket_key_record(data: &[u8], index: usize) -> std::io::Result<TicketKey> {
     if data.len() != TICKET_KEY_RECORD_SIZE {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -413,7 +407,11 @@ fn parse_ticket_key_record(
     let (aes_key, rest) = rest.split_first_chunk::<32>().ok_or_else(too_short)?;
     let (hmac_key, _) = rest.split_first_chunk::<32>().ok_or_else(too_short)?;
 
-    Ok((*key_name, *aes_key, *hmac_key))
+    Ok(TicketKey {
+        key_name: *key_name,
+        aes_key: *aes_key,
+        hmac_key: *hmac_key,
+    })
 }
 
 #[derive(Clone, Hash)]
@@ -424,13 +422,12 @@ pub struct TicketKey {
 }
 
 impl TicketKey {
-    #[must_use]
-    pub const fn new(key_name: [u8; 16], aes_key: [u8; 32], hmac_key: [u8; 32]) -> Self {
-        Self {
-            key_name,
-            aes_key,
-            hmac_key,
-        }
+    /// Tells whether two sets of keys are the same. Only for comparisons within
+    /// one process.
+    fn hash_all(keys: &[Self]) -> u64 {
+        let mut hasher = std::hash::DefaultHasher::default();
+        keys.hash(&mut hasher);
+        hasher.finish()
     }
 }
 
@@ -439,16 +436,6 @@ impl fmt::Debug for TicketKey {
         f.debug_struct("TicketKey")
             .field("key_name", &self.key_name)
             .finish_non_exhaustive()
-    }
-}
-
-impl From<TicketKeyComponents> for TicketKey {
-    fn from(value: TicketKeyComponents) -> Self {
-        Self {
-            key_name: value.0,
-            aes_key: value.1,
-            hmac_key: value.2,
-        }
     }
 }
 
@@ -560,9 +547,6 @@ impl TicketKeyRotator {
         let [first_key, other_keys @ ..] = keys else {
             return Err("At least one ticket key is required".into());
         };
-        let mut hasher = std::hash::DefaultHasher::default();
-        keys.hash(&mut hasher);
-        let keys_hash = hasher.finish();
 
         let lifetime = rotation_interval.map(|d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
 
@@ -579,7 +563,7 @@ impl TicketKeyRotator {
             current,
             previous,
             current_since: UnixTime::now().as_secs(),
-            stek_hash: keys_hash,
+            stek_hash: TicketKey::hash_all(keys),
         };
 
         Ok(Self {
@@ -609,12 +593,8 @@ impl TicketKeyRotator {
 
         let existing_keys = load_ticket_keys(&self.key_file);
         if let Ok(existing_keys) = &existing_keys {
-            let ticket_keys: Vec<TicketKey> =
-                existing_keys.iter().map(|v| v.to_owned().into()).collect();
-            let mut hasher = std::hash::DefaultHasher::default();
-            existing_keys.hash(&mut hasher);
-            let stek_hash = hasher.finish();
-            if let [first_key, older_keys @ ..] = ticket_keys.as_slice() {
+            let stek_hash = TicketKey::hash_all(existing_keys);
+            if let [first_key, older_keys @ ..] = existing_keys.as_slice() {
                 let state = self.state.read();
                 if state.stek_hash != stek_hash {
                     // Seems already rotated, reload it...
@@ -653,30 +633,20 @@ impl TicketKeyRotator {
 
         // The new key is generated and written to the file outside the lock.
         let new_key = generate_ticket_key().ok()?;
-        let (key_name, aes_key, hmac_key) = parse_ticket_key_record(&new_key, 0).ok()?;
-        let new_ticket_key = TicketKey::new(key_name, aes_key, hmac_key);
+        let new_ticket_key = parse_ticket_key_record(&new_key, 0).ok()?;
 
         let new_encryptor = CustomTicketEncryptor::new(&new_ticket_key).ok()?;
 
         let mut persisted_hash = None;
         if let Ok(mut existing_keys) = existing_keys {
-            existing_keys.insert(
-                0,
-                (
-                    new_ticket_key.key_name,
-                    new_ticket_key.aes_key,
-                    new_ticket_key.hmac_key,
-                ),
-            );
+            existing_keys.insert(0, new_ticket_key);
             existing_keys.truncate(self.max_keys);
 
             // Don't fail rotation if the file write fails; the new key still
             // serves this instance.
             match persist_ticket_keys(&self.key_file, &existing_keys) {
                 Ok(()) => {
-                    let mut hasher = std::hash::DefaultHasher::default();
-                    existing_keys.hash(&mut hasher);
-                    persisted_hash = Some(hasher.finish());
+                    persisted_hash = Some(TicketKey::hash_all(&existing_keys));
                 }
                 Err(error) => ferron_core::log_warn!(
                     "Failed to persist rotated TLS session ticket keys: {error}"

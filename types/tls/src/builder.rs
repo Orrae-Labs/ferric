@@ -15,8 +15,8 @@ use crate::config::{
 };
 
 use crate::tickets::{
-    ClientAuthTicketer, TicketKey, TicketKeyRotationConfig, TicketKeyRotator,
-    generate_initial_ticket_keys, load_ticket_keys, validate_ticket_keys_file,
+    ClientAuthTicketer, TicketKeyRotationConfig, TicketKeyRotator, generate_initial_ticket_keys,
+    load_ticket_keys, validate_ticket_keys_file,
 };
 
 use rustls::crypto::aws_lc_rs::cipher_suite::{
@@ -242,10 +242,10 @@ fn build_unbound_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn P
     }
 
     match load_ticket_keys(&rot_config.file) {
-        Ok(raw_keys) => {
+        Ok(ticket_keys) => {
             ferron_core::log_info!(
                 "Loaded {} ticket keys from {}{}",
-                raw_keys.len(),
+                ticket_keys.len(),
                 rot_config.file,
                 rot_config
                     .rotation_interval
@@ -253,11 +253,6 @@ fn build_unbound_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn P
                         format!(" (rotation interval: {interval:?})")
                     })
             );
-
-            let ticket_keys: Vec<TicketKey> = raw_keys
-                .iter()
-                .map(|(name, aes, hmac)| TicketKey::new(*name, *aes, *hmac))
-                .collect();
 
             match TicketKeyRotator::new(
                 &ticket_keys,
