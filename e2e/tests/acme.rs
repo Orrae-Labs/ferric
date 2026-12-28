@@ -560,7 +560,12 @@ async fn test_acme_common(
         "Failed to connect to Ferron via HTTPS with auto-obtained certificate"
     );
 
-    if !matches!(csr_config, CsrConfig::Unspecified) {
+    let requested_key_algorithm: Option<&[u32]> = match csr_config {
+        CsrConfig::Unspecified => None,
+        CsrConfig::Rsa => Some(&[1, 2, 840, 113549, 1, 1, 1]),
+        CsrConfig::Ecdsa => Some(&[1, 2, 840, 10045, 2, 1]),
+    };
+    if let Some(key_algorithm) = requested_key_algorithm {
         let tcp_socket = tokio::net::TcpStream::connect((
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
             port,
@@ -584,31 +589,15 @@ async fn test_acme_common(
         let leaf = peer_certificates.first().cloned().unwrap();
         let leaf_asn = rasn::der::decode::<rasn_pkix::Certificate>(&leaf).unwrap();
 
-        match csr_config {
-            CsrConfig::Rsa => {
-                assert_eq!(
-                    &*leaf_asn
-                        .tbs_certificate
-                        .subject_public_key_info
-                        .algorithm
-                        .algorithm,
-                    &[1, 2, 840, 113549, 1, 1, 1],
-                    "Obtained TLS certificate doesn't use RSA public key algorithm"
-                );
-            }
-            CsrConfig::Ecdsa => {
-                assert_eq!(
-                    &*leaf_asn
-                        .tbs_certificate
-                        .subject_public_key_info
-                        .algorithm
-                        .algorithm,
-                    &[1, 2, 840, 10045, 2, 1],
-                    "Obtained TLS certificate doesn't use ECDSA public key algorithm"
-                );
-            }
-            _ => {}
-        }
+        assert_eq!(
+            &*leaf_asn
+                .tbs_certificate
+                .subject_public_key_info
+                .algorithm
+                .algorithm,
+            key_algorithm,
+            "Obtained TLS certificate doesn't use the public key algorithm of {csr_config:?}"
+        );
     }
 }
 
