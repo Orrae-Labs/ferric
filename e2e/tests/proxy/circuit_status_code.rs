@@ -111,17 +111,7 @@ async fn test_circuit_breaker_trips_on_5xx_with_record_5xx() {
         .unwrap();
     assert_eq!(response1.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
 
-    // Give the circuit breaker a moment to register the failure
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-    // Second request should go to backend-b because backend-a's circuit is open.
-    let response2 = client
-        .get(format!("http://localhost:{port}/whoami"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response2.status(), reqwest::StatusCode::OK);
-    assert_eq!(response2.text().await.unwrap(), "backend-b");
+    super::assert_only_backend_serves(&client, port, "backend-b").await;
 
     ferron.stop().await.unwrap();
 }
@@ -332,8 +322,6 @@ async fn test_circuit_breaker_various_5xx_codes() {
         reqwest::StatusCode::INTERNAL_SERVER_ERROR
     );
 
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
     // Request 2 (round_robin + fallback): returns 502, not a failure for backend.
     // This also verifies the fallback works correctly.
     let response = client
@@ -342,8 +330,6 @@ async fn test_circuit_breaker_various_5xx_codes() {
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::BAD_GATEWAY);
-
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     // Request 3 (round_robin + backend): returns 500, failure count: 2, circuit trips
     let response = client
@@ -356,15 +342,7 @@ async fn test_circuit_breaker_various_5xx_codes() {
         reqwest::StatusCode::INTERNAL_SERVER_ERROR
     );
 
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
-    let response = client
-        .get(format!("http://localhost:{port}/whoami"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "fallback");
+    super::assert_only_backend_serves(&client, port, "fallback").await;
 
     ferron.stop().await.unwrap();
 }
@@ -430,25 +408,9 @@ async fn test_circuit_breaker_5xx_half_open_recovery() {
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
 
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    super::assert_only_backend_serves(&client, port, "backend-b").await;
 
-    let response = client
-        .get(format!("http://localhost:{port}/whoami"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "backend-b");
-
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-
-    let response = client
-        .get(format!("http://localhost:{port}/whoami"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "backend-a"); // backend-a just recovered
+    super::wait_until_backend_serves(&client, port, "backend-a").await;
 
     ferron.stop().await.unwrap();
 }

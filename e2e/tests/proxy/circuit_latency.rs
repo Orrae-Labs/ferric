@@ -112,17 +112,7 @@ async fn test_circuit_breaker_trips_on_slow_upstream() {
     assert_eq!(response1.status(), reqwest::StatusCode::OK);
     assert_eq!(response1.text().await.unwrap(), "backend-slow");
 
-    // Give the circuit breaker a moment to register the failure
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-    // Second request should go to backend-fast because backend-slow's circuit is open.
-    let response2 = client
-        .get(format!("http://localhost:{port}/whoami"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response2.status(), reqwest::StatusCode::OK);
-    assert_eq!(response2.text().await.unwrap(), "backend-fast");
+    super::assert_only_backend_serves(&client, port, "backend-fast").await;
 
     ferron.stop().await.unwrap();
 }
@@ -251,25 +241,9 @@ async fn test_circuit_breaker_latency_half_open_recovery() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "backend-slow");
 
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    super::assert_only_backend_serves(&client, port, "backend-fast").await;
 
-    let response = client
-        .get(format!("http://localhost:{port}/whoami"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "backend-fast");
-
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-
-    let response = client
-        .get(format!("http://localhost:{port}/whoami"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "backend-slow"); // backend-slow just recovered
+    super::wait_until_backend_serves(&client, port, "backend-slow").await;
 
     ferron.stop().await.unwrap();
 }
