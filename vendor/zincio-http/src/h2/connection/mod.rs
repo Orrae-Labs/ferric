@@ -231,10 +231,8 @@ pub struct Connection<Io> {
     /// Connection-level send window for DATA payloads (RFC 9113
     /// Section 6.9.1); initial 65,535 octets.
     conn_window: i64,
-    /// What the peer may still send in DATA frames on all streams together
-    /// (RFC 9113 Section 6.9.1).
-    recv_window: i64,
-    /// What request bodies give back to the windows of the peer.
+    /// What the peer may still send in DATA frames on all streams together (RFC
+    /// 9113 Section 6.9.1), and what request bodies give back to its windows.
     credits: Arc<Credits>,
     /// The peer has acknowledged our SETTINGS, so our initial stream window
     /// applies to it.
@@ -341,7 +339,6 @@ where
             // RFC 9113 Section 6.9.1: connection send window starts at
             // 65535; the peer's WINDOW_UPDATEs raise it.
             conn_window: DEFAULT_CONNECTION_WINDOW_SIZE as i64,
-            recv_window: i64::from(DEFAULT_CONNECTION_WINDOW_SIZE),
             credits: Arc::new(Credits::new(
                 DEFAULT_CONNECTION_WINDOW_SIZE,
                 wake_tx.clone(),
@@ -559,7 +556,6 @@ where
                 window - DEFAULT_CONNECTION_WINDOW_SIZE,
             );
         }
-        self.recv_window = i64::from(window);
         self.credits = Arc::new(Credits::new(window, self.wake_tx.clone()));
         self.flush().await?;
 

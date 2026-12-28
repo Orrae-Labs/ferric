@@ -21,6 +21,7 @@ mod http1;
 mod http2;
 mod intercept;
 mod migration;
+mod multiplex;
 mod reload;
 mod reuse;
 mod status_login;

@@ -31,19 +31,22 @@ pub(crate) fn octets(length: usize) -> u32 {
     u32::try_from(length).unwrap_or(u32::MAX)
 }
 
-/// Credit that the connection owes the peer.
-#[derive(Default)]
-pub(crate) struct Credit {
+/// The window of the connection, and the credit that it owes the peer.
+struct Credit {
+    /// What the peer may still send on all streams together.
+    window: u32,
     /// For the window of the connection.
-    pub(crate) connection: u32,
+    connection: u32,
     /// For the window of each of these streams.
-    pub(crate) streams: Vec<(u32, u32)>,
+    streams: Vec<(u32, u32)>,
 }
 
 /// Collects the credit of every stream of a connection.
 pub(crate) struct Credits {
     owed: Mutex<Credit>,
-    /// Credit for the connection is announced from this amount.
+    /// Credit for the connection is announced from this amount, or from what
+    /// the peer has left if that is less. Bodies that nobody reads can hold so
+    /// much of the window that the others never get to this amount.
     threshold: u32,
     /// Wakes the connection.
     wake_tx: kanal::AsyncSender<()>,
@@ -53,10 +56,29 @@ impl Credits {
     #[inline]
     pub(crate) fn new(window: u32, wake_tx: kanal::AsyncSender<()>) -> Self {
         Self {
-            owed: Mutex::default(),
+            owed: Mutex::new(Credit {
+                window,
+                connection: 0,
+                streams: Vec::new(),
+            }),
             threshold: announce_from(window),
             wake_tx,
         }
+    }
+
+    /// Takes received octets from the window of the connection. Returns whether
+    /// the peer was allowed to send as many.
+    #[inline]
+    pub(crate) fn receive(&self, octets: u32) -> bool {
+        let mut owed = self.owed.lock();
+        let left = owed.window.checked_sub(octets);
+        owed.window = left.unwrap_or_default();
+        left.is_some()
+    }
+
+    /// Whether the credit for the connection is large enough to announce.
+    const fn is_due(&self, owed: &Credit) -> bool {
+        owed.connection > 0 && (owed.connection >= self.threshold || owed.connection >= owed.window)
     }
 
     /// Credit for octets that nobody will read.
@@ -71,7 +93,7 @@ impl Credits {
         let mut owed = self.owed.lock();
         owed.connection = owed.connection.saturating_add(octets);
         owed.streams.extend(stream);
-        stream.is_some() || owed.connection >= self.threshold
+        stream.is_some() || self.is_due(&owed)
     }
 
     /// Like [`Self::add`], from outside of the connection task.
@@ -87,8 +109,10 @@ impl Credits {
     #[inline]
     pub(crate) fn announce(&self, mut announce: impl FnMut(u32, u32)) {
         let mut owed = self.owed.lock();
-        if owed.connection >= self.threshold {
-            announce(0, std::mem::take(&mut owed.connection));
+        if self.is_due(&owed) {
+            let octets = std::mem::take(&mut owed.connection);
+            owed.window = owed.window.saturating_add(octets);
+            announce(0, octets);
         }
         for (stream_id, octets) in owed.streams.drain(..) {
             announce(stream_id, octets);
@@ -328,6 +352,8 @@ mod tests {
     fn channel(window: u32) -> (BodySender, BodyReader, Arc<Credits>) {
         let (wake_tx, _) = kanal::bounded_async(1);
         let credits = Arc::new(Credits::new(1, wake_tx));
+        // Everything is announced at once.
+        assert!(credits.receive(1));
         let (sender, reader) = body_channel(1, window, Arc::clone(&credits));
         (sender, reader, credits)
     }
@@ -353,6 +379,24 @@ mod tests {
         assert!(matches!(next(&reader), Poll::Ready(BodyEvent::Data(_))));
         assert_eq!(announced(&credits), [(0, 10), (1, 50)]);
         assert_eq!(announced(&credits), []);
+    }
+
+    // Requirement: credit is announced in large amounts, but the peer never
+    // waits for credit that is held back.
+    #[test]
+    fn a_peer_without_room_gets_all_of_its_credit() {
+        let (wake_tx, _) = kanal::bounded_async(1);
+        let credits = Credits::new(100, wake_tx);
+        assert!(credits.receive(10));
+        credits.discard(10);
+        assert_eq!(announced(&credits), [], "90 are left");
+        // Stalled bodies hold 80 of them.
+        assert!(credits.receive(80));
+        assert_eq!(announced(&credits), [(0, 10)], "10 are left");
+        assert!(credits.receive(20));
+        credits.discard(1);
+        assert_eq!(announced(&credits), [(0, 1)], "none are left");
+        assert!(!credits.receive(2));
     }
 
     #[test]

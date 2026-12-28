@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use parking_lot::Mutex;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -569,6 +570,14 @@ pub fn upgrade_with(connection: &str, port: u16, message: &str) -> String {
 }
 
 /// Runs a client that has [`DEADLINE`] to finish.
+/// The answer to a WebSocket key (RFC 6455 section 1.3).
+pub fn websocket_accept(key: &str) -> String {
+    let input = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    let algorithm = &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY;
+    base64::engine::general_purpose::STANDARD
+        .encode(aws_lc_rs::digest::digest(algorithm, input.as_bytes()))
+}
+
 pub fn block_on<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use base64::Engine as _;
 use bytes::Bytes;
 use h2::ext::Protocol;
 use h2::server::SendResponse;
@@ -19,6 +18,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::support::{
     Ferron, RawBackend, block_on, connect, free_port, get, http3_client, wait_until,
+    websocket_accept,
 };
 use super::{GLOBAL, Lab, upstream};
 
@@ -505,13 +505,6 @@ fn websocket_key(head: &str) -> &str {
                 .then_some(value)
         })
         .expect("no key")
-}
-
-fn websocket_accept(key: &str) -> String {
-    let input = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    let algorithm = &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY;
-    base64::engine::general_purpose::STANDARD
-        .encode(aws_lc_rs::digest::digest(algorithm, input.as_bytes()))
 }
 
 // Requirement: Ferron opens no tunnel over HTTP/3, whatever the configuration

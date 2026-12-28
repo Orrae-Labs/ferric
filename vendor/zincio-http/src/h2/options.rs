@@ -146,7 +146,7 @@ impl Http2Options {
     /// Sets the connection-level flow-control window size: how much of all
     /// request bodies of a connection together may wait for their handlers. It
     /// is `65_535` at least (RFC 9113 Section 6.9.2). Defaults to four times
-    /// the window of a stream, and to `1_048_576` at least.
+    /// the window of a stream, and to `4_194_304` at least.
     #[inline]
     pub fn initial_connection_window_size(mut self, initial_connection_window_size: u32) -> Self {
         self.initial_connection_window_size = Some(initial_connection_window_size);

@@ -233,7 +233,7 @@ Ferron closes an HTTP/2 connection that has had no open request for 60 seconds, 
 
 When a client cancels an HTTP/2 request, Ferron stops working on it. The request has the status `499` in the [access log](/docs/configuration/observability/logging#cancelled-requests) and the metrics. The error log has a line for the cancelled stream, unless a connection has many: it logs 20 at once, then one a second, with the number of those left out.
 
-`h2_initial_window_size` limits how much of a request body waits in memory while the backend or handler is not ready for more. The client gets room for more as the data is read, so the value does not limit the size of uploads. A higher value can make uploads faster over connections with a high latency. All requests of a connection share a window of four times this value, and at least 1 MiB. With `0`, clients can't send HTTP/2 request bodies at all.
+`h2_initial_window_size` limits how much of a request body waits in memory while the backend or handler is not ready for more. The client gets room for more as the data is read, so the value does not limit the size of uploads. A higher value can make uploads faster over connections with a high latency. All requests of a connection share a window of four times this value, and at least 4 MiB, which is also the most memory that their bodies wait in. Uploads that nobody reads use up this window. Once they fill it, other uploads on the connection wait, but requests without a body go on. With `0`, clients can't send HTTP/2 request bodies at all.
 
 `h2_max_frame_size` limits the frames that a client may send. Ferron closes a connection that sends a larger one.
 

@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use zincio_http::{Http2, Http2Options, HttpProtocol, Incoming};
 
 const STREAM_WINDOW: usize = 256 * 1024;
-const CONNECTION_WINDOW: usize = 1024 * 1024;
+const CONNECTION_WINDOW: usize = 16 * STREAM_WINDOW;
 
 fn run(test: impl Future<Output = ()> + 'static) {
     zincio::RuntimeBuilder::new()
@@ -151,10 +151,35 @@ fn all_streams_together_hold_one_connection_window() {
         let (mut client, release) = connect(Http2Options::default()).await;
         let mut streams = Vec::new();
         let mut held = 0;
-        for _ in 0..6 {
+        let data = pattern(2 * STREAM_WINDOW);
+        for _ in 0..15 {
             let (response, mut body) = post(&mut client, "/stall");
-            held += send_what_fits(&mut body, pattern(STREAM_WINDOW)).await;
+            held += send_what_fits(&mut body, data.clone()).await;
             streams.push((response, body));
+        }
+        assert_eq!(held, 15 * STREAM_WINDOW);
+        // They leave room for one more upload.
+        let (response, mut body) = post(&mut client, "/");
+        let sent = within("a 16th upload", send_what_fits(&mut body, data.clone())).await;
+        assert_eq!(sent, data.len());
+        assert!(within("its response", body_of(response)).await == data);
+
+        // However many there are, they hold no more than that.
+        for _ in 0..30 {
+            let (response, mut body) = post(&mut client, "/stall");
+            body.reserve_capacity(data.len());
+            streams.push((response, body));
+        }
+        // Credit that is still owed comes once the window is used up.
+        for _ in 0..3 {
+            zincio::time::sleep(Duration::from_millis(200)).await;
+            for (_, body) in &mut streams[15..] {
+                let capacity = body.capacity();
+                if capacity > 0 {
+                    body.send_data(data.slice(..capacity), false).unwrap();
+                    held += capacity;
+                }
+            }
         }
         assert_eq!(held, CONNECTION_WINDOW);
         // A stream without a body needs no window.

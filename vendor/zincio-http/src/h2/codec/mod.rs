@@ -37,11 +37,13 @@ pub const DEFAULT_CONNECTION_WINDOW_SIZE: u32 = 65_535;
 /// peer advertises to us defaults to 65535 per RFC until its SETTINGS
 /// says otherwise.
 pub const DEFAULT_INITIAL_WINDOW_SIZE: u32 = 256 * 1024;
-/// The least that a connection's receive window is by default. It grows with
-/// the window of a stream, see [`STREAMS_PER_CONNECTION_WINDOW`].
-pub const MIN_CONNECTION_RECEIVE_WINDOW: u32 = 1 << 20;
-/// How many streams with a full window the connection's window has room for by
-/// default. When as many request bodies wait for their readers, the others
+/// The least that a connection's receive window is by default: 16 streams with
+/// the default window. It is also the most that all request bodies of a
+/// connection hold in memory. It grows with the window of a stream, see
+/// [`STREAMS_PER_CONNECTION_WINDOW`].
+pub const MIN_CONNECTION_RECEIVE_WINDOW: u32 = 16 * DEFAULT_INITIAL_WINDOW_SIZE;
+/// How many streams with a full window the connection's window has room for at
+/// least, by default. When as many request bodies wait for their readers, the others
 /// wait too.
 pub const STREAMS_PER_CONNECTION_WINDOW: u32 = 4;
 /// The largest header list a request may have by default, as counted by

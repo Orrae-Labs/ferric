@@ -420,11 +420,10 @@ where
             return;
         }
         let length = octets(data.len()).saturating_add(padding);
-        if i64::from(length) > self.recv_window {
+        if !self.credits.receive(length) {
             self.goaway(Reason::FlowControlError, b"connection window exceeded");
             return;
         }
-        self.recv_window -= i64::from(length);
         // The peer may use our larger window before we see that it has it.
         let early = if self.settings_acked {
             0
@@ -505,13 +504,10 @@ where
             streams,
             writer,
             out,
-            recv_window,
             ..
         } = self;
         credits.announce(|stream_id, octets| {
-            if stream_id == 0 {
-                *recv_window += i64::from(octets);
-            } else {
+            if stream_id != 0 {
                 match streams.get_mut(&stream_id) {
                     Some(entry) if !entry.remote_ended => entry.recv_window += i64::from(octets),
                     // Nothing more comes on it.
