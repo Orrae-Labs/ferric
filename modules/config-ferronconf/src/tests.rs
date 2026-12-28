@@ -682,6 +682,39 @@ fn adapt_rejects_an_include_of_a_missing_file() {
     assert!(adapt_file(&main).ports.is_empty());
 }
 
+// Requirement: a global block after an `include` counts once, however many files match.
+#[test]
+fn adapt_keeps_a_global_block_after_an_include() {
+    for files in [&[][..], &["a.conf"], &["a.conf", "b.conf"]] {
+        let dir = TestDir::new();
+        fs::create_dir(dir.path().join("conf.d")).unwrap();
+        for name in files {
+            dir.write(&format!("conf.d/{name}"), "included\n");
+        }
+        let main = dir.write(
+            "main.conf",
+            "include \"conf.d/*.conf\"\n{\n    from_block\n}\n",
+        );
+        let global = adapt_file(&main).global_config;
+        let count = |name| global.directives.get(name).map_or(0, Vec::len);
+        assert_eq!(count("from_block"), 1, "{files:?}");
+        assert_eq!(count("included"), files.len(), "{files:?}");
+    }
+
+    let dir = TestDir::new();
+    dir.write("one.conf", "included\n");
+    let main = dir.write("main.conf", "include one.conf\n{\n    from_block\n}\n");
+    let config = adapt_file(&main);
+    assert!(config.ports.is_empty());
+    for name in ["included", "from_block"] {
+        assert!(config.global_config.has_directive(name), "{name}");
+    }
+
+    let main = dir.write("main.conf", "include one.conf {\n    from_block\n}\n");
+    let error = adapt_file_error(&main).to_string();
+    assert!(error.contains("put the `{` on the next line"), "{error}");
+}
+
 // Requirement: a `use` that adds nothing is an error, as the snippet can hold
 // access rules.
 #[test]
@@ -696,10 +729,6 @@ fn adapt_rejects_a_use_without_a_known_snippet() {
             "`use` requires exactly one snippet name",
         ),
         ("include", "`include` requires exactly one snippet name"),
-        (
-            "use private {\n    }",
-            "`use` requires exactly one snippet name",
-        ),
     ] {
         let config =
             format!("snippet private {{\n    a\n}}\nexample.com {{\n    {statement}\n}}\n");

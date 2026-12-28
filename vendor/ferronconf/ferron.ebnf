@@ -9,6 +9,7 @@ statement       ::= directive
                   | snippet-block
 
 directive       ::= identifier value* block?
+                  /* `include` and `use` have no block and end at the end of their line */
 
 block           ::= '{' ( ';' | statement )* '}'
 

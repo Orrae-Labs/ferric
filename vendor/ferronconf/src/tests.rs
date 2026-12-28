@@ -2334,6 +2334,60 @@ fn no_part_of_a_host_is_lost() {
     }
 }
 
+// Requirement: an `include` or `use` ends at the end of its line. A global block after it is not a
+// part of it, and the path is no host.
+#[test]
+fn an_include_ends_at_the_end_of_its_line() {
+    for include in [
+        "include a.conf",
+        "include \"a.conf\"",
+        "include \\\n    a.conf",
+        "include a.conf # why",
+        "use common",
+    ] {
+        for between in ["\n", "\n\n# next\n", "\r\n"] {
+            let text = format!("{include}{between}{{\n    root /b\n}}\n");
+            let config = Config::from_str(&text).unwrap_or_else(|error| panic!("{text}: {error}"));
+            let written = Config::from_str(&config.to_string()).unwrap();
+            for config in [&config, &written] {
+                let directives = config.find_directives("root");
+                assert!(directives.is_empty(), "{text}");
+                let [
+                    Statement::Directive(directive),
+                    ..,
+                    Statement::GlobalBlock(block),
+                ] = config.statements.as_slice()
+                else {
+                    panic!("{text}: {config:?}");
+                };
+                assert_eq!(directive.block, None, "{text}");
+                assert_eq!(block.statements.len(), 1, "{text}");
+            }
+        }
+    }
+    for text in [
+        "include a.conf {\n}",
+        "include \"a.conf\" { }",
+        "a { use b { } }",
+    ] {
+        let error = Config::from_str(text).unwrap_err();
+        assert!(
+            matches!(error.kind, ParseErrorKind::BlockAfterInclude { .. }),
+            "{text}: {error}"
+        );
+    }
+    // These are hosts.
+    for text in [
+        "include { }",
+        "include, b { }",
+        "include:80 { }",
+        "use.example { }",
+    ] {
+        let config = Config::from_str(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(config.find_host_blocks().len(), 1, "{text}");
+    }
+}
+
 #[test]
 fn a_semicolon_ends_the_directive_before_a_host() {
     for text in [

@@ -8,7 +8,7 @@ use std::str::FromStr;
 
 use crate::error::ParseError;
 use crate::lexer::{Lexer, Span};
-use crate::parser::Parser;
+use crate::parser::{Parser, is_include_name};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -58,7 +58,8 @@ impl Statement {
             return false;
         };
         let mut following = following.into_iter().peekable();
-        let is_before_global_block = matches!(following.peek(), Some(Self::GlobalBlock(_)));
+        let is_before_global_block = matches!(following.peek(), Some(Self::GlobalBlock(_)))
+            && !is_include_name(&directive.name);
         let mut next = following.skip_while(|statement| matches!(statement, Self::Comment(..)));
         directive.block.is_none()
             && (is_before_global_block && directive.trailing_comment.is_none()

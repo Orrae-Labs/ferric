@@ -166,7 +166,8 @@ impl Parser {
     ) -> Result<Statement, ParseError> {
         let kind = self.peek().kind;
         let span = self.peek().span;
-        if is_top_level && can_start_host(kind) && self.is_at_host_block() {
+        let can_be_host = can_start_host(kind) && !self.is_at_include();
+        if is_top_level && can_be_host && self.is_at_host_block() {
             return Ok(Statement::HostBlock(self.parse_host_block(comments)?));
         }
         match kind {
@@ -329,8 +330,12 @@ impl Parser {
             );
         }
 
+        let is_one_line = is_include_name(&name.lexeme);
         let mut args = Vec::new();
         while can_start_value(self.peek().kind) {
+            if is_one_line && self.peek().had_newline {
+                break;
+            }
             // Values can go on in the next line, but not with a host such as `*` or `[::1]`.
             if self.depth == 0 && self.peek().had_newline && self.is_at_host_block() {
                 break;
@@ -341,7 +346,12 @@ impl Parser {
             }
             args.push(self.parse_value()?);
         }
-        let block = if self.check(TokenKind::LBrace) {
+        let next = self.peek();
+        let has_block = next.kind == TokenKind::LBrace && !(is_one_line && next.had_newline);
+        if has_block && is_one_line {
+            return Err(ParseErrorKind::BlockAfterInclude { name: name.lexeme }.at(next.span));
+        }
+        let block = if has_block {
             Some(self.parse_block()?)
         } else {
             None
@@ -585,6 +595,20 @@ impl Parser {
         Ok((HostLabels::IpAddr(IpAddr::V6(address)), port))
     }
 
+    /// Whether an `include` or `use` with a value starts here. Without this, `include a.conf`
+    /// before a line with a `{` would be the host `a.conf` with the protocol `include`.
+    fn is_at_include(&self) -> bool {
+        let [name, value, ..] = self.tokens.as_slice() else {
+            return false;
+        };
+        name.kind == TokenKind::Identifier
+            && is_include_name(&name.lexeme)
+            && can_start_value(value.kind)
+            && value.had_whitespace
+            && !value.had_newline
+            && !value.had_comma
+    }
+
     /// Whether the statement that starts here is a host block and not a directive.
     fn is_at_host_block(&mut self) -> bool {
         if self.tokens.len() > self.max_tokens_at_host_block {
@@ -659,6 +683,16 @@ fn missing_comma(statement: &Statement) -> Option<ParseError> {
         }
         .at(directive.span)
     })
+}
+
+/// Whether a directive takes the place of others from a file or snippet. It ends at the end of
+/// its line, so that a global block can follow, which is not a part of it.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_include_name(name: &str) -> bool {
+    matches!(name, "include" | "use")
 }
 
 const fn is_comment(token: &Token) -> bool {

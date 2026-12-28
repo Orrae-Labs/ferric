@@ -256,13 +256,6 @@ impl SourceLoader {
                     };
                     for include_pathbuf in include_paths {
                         statements.extend(self.load(include_pathbuf.as_path())?);
-
-                        if let Some(block) = directive.block.clone() {
-                            statements.push(SourceStatement {
-                                statement: Statement::GlobalBlock(block),
-                                file: path.clone(),
-                            });
-                        }
                     }
                 }
                 statement @ (Statement::Directive(_)
@@ -328,7 +321,7 @@ fn extract_top_level_include_path(
     directive: &Directive,
     file: &Path,
 ) -> Result<String, TranslationError> {
-    let [include_path] = directive.args.as_slice() else {
+    let ([include_path], None) = (directive.args.as_slice(), &directive.block) else {
         return Err(TranslationError::IncludeArgumentCount {
             at: position(file, directive.span.line, directive.span.column),
         });

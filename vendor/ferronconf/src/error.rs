@@ -46,6 +46,10 @@ pub enum ParseErrorKind {
     CommaAfterDirectiveName {
         name: String,
     },
+    /// A `{` on the line of an `include` or `use`.
+    BlockAfterInclude {
+        name: String,
+    },
     /// The name is a directive without a value, or a host without a comma after it.
     NameBeforeHostBlock {
         name: String,
@@ -122,6 +126,10 @@ impl fmt::Display for ParseErrorKind {
             Self::CommaAfterDirectiveName { name } => write!(
                 f,
                 "Unexpected comma after the name `{name}`. Hosts in a list need a block after the last one, and a comma at the end of each line before it"
+            ),
+            Self::BlockAfterInclude { name } => write!(
+                f,
+                "`{name}` can't have a block. For a global block after it, put the `{{` on the next line"
             ),
             Self::NameBeforeHostBlock { name } => write!(
                 f,
