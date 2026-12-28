@@ -2,7 +2,9 @@
 
 use std::str::FromStr;
 
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
 use http::Method;
 use http::header::HeaderName;
 
@@ -149,6 +151,12 @@ fn parse_request_header_entry(
     }
 }
 
+/// The backends to ask about a request, those of the innermost scope first. Only `auth_to false`
+/// turns off the backends of outer scopes. `last` ends the list of its own scope.
+///
+/// # Errors
+///
+/// Returns an error when an `auth_to` entry is invalid.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -160,16 +168,37 @@ pub(crate) fn parse_forwarded_auth_from_context(
 
     let auth_to_entries = block.get_entries("auth_to", false);
     let mut parsed_auth_to_entries = Vec::with_capacity(auth_to_entries.len());
+    let scope_of = |entry: &ServerConfigurationDirectiveEntry| {
+        block.layers.iter().position(|layer| {
+            layer
+                .directives
+                .get("auth_to")
+                .is_some_and(|entries| entries.iter().any(|own| std::ptr::eq(own, entry)))
+        })
+    };
+    let mut outermost_scope = None;
+    let mut ended_scope = None;
 
+    // Entries come innermost scope first.
     for auth_to_entry in auth_to_entries {
+        let scope = scope_of(auth_to_entry);
+        if outermost_scope.is_some_and(|outermost| outermost != scope) {
+            break;
+        }
+        if let Some(ServerConfigurationValue::Boolean(false, _)) = auth_to_entry.args.first() {
+            outermost_scope = Some(scope);
+            continue;
+        }
+        if ended_scope == Some(scope) {
+            continue;
+        }
+
         let directive_url = match &auth_to_entry.args.first() {
             Some(ServerConfigurationValue::String(url, _)) => Some(url.clone()),
             Some(url @ ServerConfigurationValue::InterpolatedString(_, _)) => {
                 url.as_string_with_interpolations(ctx)
             }
-            // Entries come innermost scope first, so those read so far still apply.
-            Some(ServerConfigurationValue::Boolean(false, _)) => break,
-            Some(ServerConfigurationValue::Boolean(true, _)) | None => None,
+            Some(ServerConfigurationValue::Boolean(..)) | None => None,
             Some(ServerConfigurationValue::Number(..) | ServerConfigurationValue::Float(..)) => {
                 return Err("auth_to backend URL must be a string".into());
             }
@@ -179,7 +208,7 @@ pub(crate) fn parse_forwarded_auth_from_context(
         parsed_auth_to_entries.push(parse_auth_to_block(directive_url, children, ctx)?);
 
         if children.is_some_and(|block| block.get_flag("last")) {
-            break;
+            ended_scope = Some(scope);
         }
     }
 
@@ -206,8 +235,8 @@ fn first_string_arg(
         .and_then(|arg| arg.as_string_with_interpolations(ctx))
 }
 
-/// The headers that every `auth_to` block in scope lists in `copy`, also of the blocks that an
-/// inner `auth_to false` or `last` turns off.
+/// The headers that every `auth_to` block in scope lists in `copy`, also of the blocks that
+/// `auth_to false` or `last` turns off.
 ///
 /// # Errors
 ///
@@ -399,6 +428,62 @@ mod tests {
             .into_iter()
             .map(|config| config.backend_url)
             .collect()
+    }
+
+    // Requirement: a nested `auth_to` turns off the outer ones only with `false`.
+    #[test]
+    fn last_ends_only_its_own_scope() {
+        let string = |value: &str| ServerConfigurationValue::String(value.to_string(), None);
+        let entry = |args, children| ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        };
+        let backend = |url| entry(vec![string(url)], None);
+        let last = |url| {
+            let flag = (
+                "last".to_string(),
+                vec![entry(
+                    vec![ServerConfigurationValue::Boolean(true, None)],
+                    None,
+                )],
+            );
+            let block = ServerConfigurationBlock {
+                directives: std::sync::Arc::new(std::iter::once(flag).collect()),
+                ..Default::default()
+            };
+            entry(vec![string(url)], Some(block))
+        };
+        let off = || entry(vec![ServerConfigurationValue::Boolean(false, None)], None);
+        let backends = |inner: Vec<_>| {
+            let mut ctx = ferron_http::HttpContext::default();
+            for (entries, is_host) in [(vec![backend("outer")], true), (inner, false)] {
+                ctx.configuration
+                    .add_layer(std::sync::Arc::new(ServerConfigurationBlock {
+                        directives: std::sync::Arc::new(
+                            std::iter::once(("auth_to".to_string(), entries)).collect(),
+                        ),
+                        ..Default::default()
+                    }));
+                if is_host {
+                    ctx.configuration.mark_current_skip_noinherit();
+                }
+            }
+            parse_forwarded_auth_from_context(&ctx)
+                .unwrap()
+                .into_iter()
+                .map(|config| config.backend_url)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            backends(vec![backend("a"), backend("b")]),
+            ["a", "b", "outer"]
+        );
+        assert_eq!(backends(vec![last("a"), backend("b")]), ["a", "outer"]);
+        assert_eq!(backends(vec![last("a"), off()]), ["a"]);
+        assert_eq!(backends(vec![off(), backend("a")]), ["a"]);
+        assert_eq!(backends(vec![off()]), Vec::<String>::new());
     }
 
     #[test]

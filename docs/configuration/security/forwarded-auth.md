@@ -30,16 +30,16 @@ example.com {
 | `no_verification`  | `[bool]`      | Skip TLS certificate verification for HTTPS backends. Without it, Ferron trusts the CA certificates of the operating system, or those of Mozilla if the system has no store. | `false`                 |
 | `request_header`   | see below     | Add, replace, or remove a request header sent to the auth backend. Repeat for more headers.     | none                    |
 | `copy`             | `<string>...` | Headers to copy from the auth response to the original request. Supports multiple headers.      | none                    |
-| `last`             | `[bool]`      | Whether this is the last backend in the chain (no further verification).                        | `false`                 |
+| `last`             | `[bool]`      | Skip the `auth_to` blocks that follow in the same scope. Those of outer scopes still apply.     | `false`                 |
 | `intercept_errors` | `[bool]`      | Whether to intercept upstream error responses and replace them with built-in error pages.       | `false`                 |
 | `append_uri`       | `[bool]`      | Append the path and query string of the original request to the backend URL.                     | `false`                 |
 | `method`           | `<string>`    | HTTP method to use when forwarding requests to the auth backend.                                | GET                     |
 
 Ferron sets `X-Forwarded-For` to the client IP. When the client IP is itself a `trusted_proxy` of [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers), it appends the client IP to the existing chain instead. Ferron removes the `Content-*` (by default), `Upgrade` and `Connection` headers from auth requests. It sends every value of a repeated header, and joins several `Cookie` headers into one.
 
-You can chain multiple backends. Set `last` to `true` on the final backend to terminate the chain.
+With several `auth_to` blocks, a request must pass all of them. Ferron asks the backends one after the other in the order of the configuration, and the first one that rejects the request answers it. `last` ends the list of its scope early.
 
-A host or `location` also uses the `auth_to` backends of its outer scopes, after its own. `auth_to false` stops this: it turns off the backends of the outer scopes, but not those of an inner scope. Use it for a path that everyone can request, such as a health check.
+A host or `location` also uses the `auth_to` backends of its outer scopes, after its own. Only `auth_to false` stops this: it turns off the backends of the outer scopes, but not those of its own or an inner scope. Use it for a path that everyone can request, such as a health check.
 
 ### Backend URL
 
@@ -88,7 +88,7 @@ second.example.com {
 }
 ```
 
-Each `auth_to` block has its own connection limit. You can define multiple blocks for different backends. Ferron uses the first matching configuration. For how many requests can wait for a connection, see [`auth_to_concurrent_conns`](#auth_to_concurrent_conns).
+Each `auth_to` block has its own connection limit. For how many requests can wait for a connection, see [`auth_to_concurrent_conns`](#auth_to_concurrent_conns).
 
 ### Copy response headers
 
@@ -107,7 +107,7 @@ example.com {
 
 Ferron matches headers by name. If the auth response contains a specified header, Ferron sets it on the original request and preserves multiple values.
 
-Ferron always removes the client's own value of every header that `copy` lists, also when the auth response doesn't contain that header, so a client can't set these headers itself. This also applies where that `auth_to` doesn't run: in a `location` or `handle_error` block with `auth_to false`, and after an inner `last` that ends the chain earlier. The auth backend still receives the client's value. Many application servers read `X_Auth_User` as `X-Auth-User`, so Ferron removes the client's headers whose names differ from a listed one only in characters other than letters and digits. This also applies to headers such as `Authorization`: if you list one in `copy` and the backend doesn't return it, the upstream doesn't get it. In a chain of backends, a header that an earlier backend set stays unless a later one sends its own value.
+Ferron always removes the client's own value of every header that `copy` lists, also when the auth response doesn't contain that header, so a client can't set these headers itself. This also applies where that `auth_to` doesn't run: in a `location` or `handle_error` block with `auth_to false`, and after an `auth_to` with `last` in the same scope. The auth backend still receives the client's value. Many application servers read `X_Auth_User` as `X-Auth-User`, so Ferron removes the client's headers whose names differ from a listed one only in characters other than letters and digits. This also applies to headers such as `Authorization`: if you list one in `copy` and the backend doesn't return it, the upstream doesn't get it. In a chain of backends, a header that an earlier backend set stays unless a later one sends its own value.
 
 An invalid header name in `copy` is a configuration error.
 

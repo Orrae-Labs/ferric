@@ -239,7 +239,7 @@ fn register_request_directives(registry: &mut ferron_core::directives::Directive
             Directive {
                 name: "last",
                 usage: "last [bool]",
-                description: "This directive stops processing further auth_to entries on match.",
+                description: "This directive skips the auth_to entries that follow in the same block.",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
                 subblock_link: None,
