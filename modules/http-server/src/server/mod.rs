@@ -1725,16 +1725,29 @@ impl UnixHttpModule {
         // Left over if a later module refused the previous reload.
         self.bound.lock().clear();
         let listeners = self.listeners.lock();
-        let bound = unix::resolve_unix_listener_options(global_config)?
-            .into_iter()
-            .filter(|options| !listeners.iter().any(|listener| listener.serves(options)))
-            .map(|options| {
-                let running = listeners.iter().find(|l| l.path() == options.path);
-                let path = options.path.clone();
-                unix::BoundUnixListener::bind(options, running)
-                    .map_err(|e| start_unix_error(&path, &e))
-            })
-            .collect::<Result<_, _>>()?;
+        let mut bound = Vec::new();
+        // The socket files of the directives before the current one.
+        let mut files = std::collections::HashSet::new();
+        for options in unix::resolve_unix_listener_options(global_config)? {
+            // The path of a running listener can now have another name, for
+            // example through a symbolic link, so the file tells them apart.
+            let file = unix::FileId::at(&options.path).ok();
+            if file.is_some_and(|file| !files.insert(file)) {
+                anyhow::bail!(
+                    "another `unix` directive has the socket file of '{}'",
+                    options.path.display()
+                );
+            }
+            if listeners.iter().any(|listener| listener.serves(&options)) {
+                continue;
+            }
+            let replaces_running = listeners.iter().any(|l| Some(l.file_id()) == file);
+            let path = options.path.clone();
+            let listener = unix::BoundUnixListener::bind(options, replaces_running)
+                .map_err(|e| start_unix_error(&path, &e))?;
+            files.insert(listener.file_id());
+            bound.push(listener);
+        }
         drop(listeners);
         *self.bound.lock() = bound;
         Ok(())
@@ -1794,16 +1807,19 @@ impl Module for UnixHttpModule {
         let options = unix::resolve_unix_listener_options(&config.global_config)?;
         let bound = std::mem::take(&mut *self.bound.lock());
         let mut listeners = self.listeners.lock();
-        listeners.retain(|listener| options.iter().any(|o| o.path == listener.path()));
-        for bound in bound {
+        let started = bound.into_iter().try_for_each(|bound| {
             let path = bound.path().to_path_buf();
             let listener = unix::UnixListenerHandle::start(bound, false, &self.config, runtime)
                 .map_err(|e| start_unix_error(&path, &e))?;
             listeners.retain(|previous| previous.path() != path);
             listeners.push(listener);
-        }
+            anyhow::Ok(())
+        });
+        // Only now, because a new listener can have replaced the file of one of
+        // these under another name. Before that, the file would be removed.
+        listeners.retain(|listener| options.iter().any(|o| o.path == listener.path()));
         drop(listeners);
-        Ok(())
+        Ok(started?)
     }
 }
 

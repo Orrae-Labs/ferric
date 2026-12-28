@@ -220,6 +220,7 @@ impl Ferron {
         let child = command
             .args(["run", "--config"])
             .arg(&config_path)
+            .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(log_file.try_clone().unwrap())
             .stderr(log_file)

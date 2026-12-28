@@ -41,22 +41,31 @@ pub(in crate::server) struct UnixListenerOptions {
     pub group: Option<nix::unistd::Gid>,
 }
 
+/// The device and inode of a file. A file has one, however many names it has.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct FileId(u64, u64);
+
+impl FileId {
+    /// # Errors
+    ///
+    /// Returns an error when there is no file at `path`, or when Ferron may not
+    /// look at it.
+    pub(super) fn at(path: &Path) -> io::Result<Self> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        Ok(Self(metadata.dev(), metadata.ino()))
+    }
+}
+
 /// A socket file that Ferron created, removed on drop unless another file has
 /// taken its place.
 struct SocketFile {
     path: PathBuf,
-    /// The device and inode of the file.
-    id: (u64, u64),
+    id: FileId,
 }
 
 impl SocketFile {
-    fn id_at(path: &Path) -> io::Result<(u64, u64)> {
-        let metadata = std::fs::symlink_metadata(path)?;
-        Ok((metadata.dev(), metadata.ino()))
-    }
-
     fn is_in_place(&self) -> bool {
-        Self::id_at(&self.path).is_ok_and(|id| id == self.id)
+        FileId::at(&self.path).is_ok_and(|id| id == self.id)
     }
 }
 
@@ -78,24 +87,22 @@ pub(super) struct BoundUnixListener {
 }
 
 impl BoundUnixListener {
-    /// Binds the socket of `options`. The file of `running`, which has the same
-    /// path, stays until [`UnixListenerHandle::start`].
+    /// Binds the socket of `options`. If a running listener owns the file at its
+    /// path, this file stays until [`UnixListenerHandle::start`].
     ///
     /// # Errors
     ///
     /// Returns an error when the path exists and is not a socket, or when
     /// creating, binding, setting the permissions of or listening on the
     /// socket fails.
-    pub(super) fn bind(
-        options: UnixListenerOptions,
-        running: Option<&UnixListenerHandle>,
-    ) -> io::Result<Self> {
-        let path = match running {
-            Some(running) if running.file.is_in_place() => temporary_path(&options.path),
-            Some(_) | None => options.path.clone(),
+    pub(super) fn bind(options: UnixListenerOptions, replaces_running: bool) -> io::Result<Self> {
+        let path = if replaces_running {
+            temporary_path(&options.path)
+        } else {
+            options.path.clone()
         };
         let listener = build_unix_listener(&options, &path)?;
-        let id = SocketFile::id_at(&path)?;
+        let id = FileId::at(&path)?;
         Ok(Self {
             options,
             listener,
@@ -105,6 +112,10 @@ impl BoundUnixListener {
 
     pub(super) fn path(&self) -> &Path {
         &self.options.path
+    }
+
+    pub(super) const fn file_id(&self) -> FileId {
+        self.file.id
     }
 
     /// Gives the socket file its configured path. This replaces the file of the
@@ -185,6 +196,10 @@ impl UnixListenerHandle {
 
     pub(super) fn path(&self) -> &Path {
         &self.options.path
+    }
+
+    pub(super) const fn file_id(&self) -> FileId {
+        self.file.id
     }
 
     /// Whether this listener is what `options` ask for, and clients can still
@@ -646,17 +661,17 @@ pub(super) fn resolve_unix_listener_options(
             anyhow::bail!("unix socket path contains NUL byte");
         }
 
-        let mut path = PathBuf::from(raw);
-        if !path.is_absolute()
-            && let Ok(new_path) = path.canonicalize()
-        {
-            path = new_path;
-        }
+        // Absolute from the first start on, so that a reload finds the same path.
+        let path = std::path::absolute(raw)
+            .map_err(|e| anyhow::anyhow!("cannot make the unix socket path absolute: {e}"))?;
 
         // Length check (sun_path max ~108)
-        let path_str = path.to_string_lossy();
-        if path_str.len() >= 108 {
-            anyhow::bail!("unix socket path too long ({} >= 108)", path_str.len());
+        let length = path.as_os_str().len();
+        if length >= 108 {
+            anyhow::bail!(
+                "unix socket path '{}' too long ({length} >= 108)",
+                path.display()
+            );
         }
 
         let children = entry.children.as_ref();

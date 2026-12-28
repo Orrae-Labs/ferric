@@ -7,6 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -418,6 +419,68 @@ fn a_shutdown_requested_during_a_load_is_not_lost() {
     std::thread::sleep(Duration::from_millis(300));
     load.finish();
     wait_until("the process ends", || ferron.has_ended());
+}
+
+#[test]
+fn a_reload_finds_its_unix_socket_under_every_name() {
+    let lab = Lab::new();
+    let (directory, other_name) = (lab.path().join("run"), lab.path().join("var-run"));
+    std::fs::create_dir(&directory).unwrap();
+    std::os::unix::fs::symlink(&directory, &other_name).unwrap();
+    let socket = directory.join("ferron.sock");
+    let served = |page: &str| get_unix(&socket, "localhost").is_ok_and(|r| r.text.contains(page));
+    let unusable = unusable_host(&lab);
+
+    let relative = Path::new("run/ferron.sock");
+    let ferron = Ferron::start_unix(lab.path(), "edge", &socket, &unix_config(relative, "start"));
+    let names = [
+        relative.to_owned(),
+        relative.to_owned(),
+        socket.clone(),
+        other_name.join("ferron.sock"),
+        "var-run/ferron.sock".into(),
+        relative.to_owned(),
+    ];
+    let mut page = "start".to_owned();
+    for (index, name) in names.iter().enumerate() {
+        refuse_reload(
+            &ferron,
+            &(unix_config(name, "refused") + &unusable),
+            index + 1,
+        );
+        assert!(served(&page), "{}", name.display());
+
+        page = format!("page-{index}");
+        let socket = &socket;
+        std::thread::scope(|scope| {
+            // The clients also stop if this side panics and drops `_running`.
+            let (_running, stopped) = std::sync::mpsc::channel::<()>();
+            let clients = scope.spawn(move || {
+                while stopped.try_recv() == Err(TryRecvError::Empty) {
+                    UnixStream::connect(socket).unwrap();
+                }
+            });
+            ferron.reload_with(&unix_config(name, &page));
+            wait_until(&format!("{} serves {page}", name.display()), || {
+                served(&page) || clients.is_finished()
+            });
+        });
+    }
+
+    // Two names of one socket would leave one of the directives without effect.
+    let twice = unix_config(relative, "twice").replacen(
+        "unix",
+        &format!("unix \"{}/ferron.sock\"\nunix", other_name.display()),
+        1,
+    );
+    refuse_reload(&ferron, &twice, names.len() + 1);
+    assert!(ferron.log().contains("another `unix` directive"));
+    assert!(served(&page));
+
+    let new = directory.join("new.sock");
+    ferron.reload_with(&unix_config(&new, "new"));
+    wait_until("the old socket file is removed", || !socket.exists());
+    assert!(get_unix(&new, "localhost").unwrap().text.contains("new"));
 }
 
 #[test]

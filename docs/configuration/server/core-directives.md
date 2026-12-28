@@ -141,7 +141,7 @@ Default: disabled.
 
 `unix <path: string> { ... }` creates a Unix domain socket listener. Repeat the directive to listen on several sockets. Each directive takes a filesystem path and an optional block with `backlog`, `mode`, `owner`, and `group`.
 
-The path can be absolute (`/run/ferron.sock`) or relative (`ferron.sock`, `tmp/ferron.sock`). A relative path resolves against the server working directory and is canonicalized when the target exists. Otherwise Ferron keeps the path as written.
+The path can be absolute (`/run/ferron.sock`) or relative (`ferron.sock`, `tmp/ferron.sock`). A relative path resolves against the server working directory. The absolute path can have at most 107 bytes. Two `unix` directives cannot name the same socket file, also not through a symbolic link.
 
 Default: none.
 
