@@ -124,12 +124,60 @@ pub(super) fn maybe_set_affinity_cookie(
     match resp {
         ferron_http::HttpResponse::Custom(mut resp) => {
             if let Ok(header_value) = http::HeaderValue::from_str(&cookie_value) {
+                // The backend can set cookies of its own.
                 resp.headers_mut()
-                    .insert(http::header::SET_COOKIE, header_value);
+                    .append(http::header::SET_COOKIE, header_value);
             }
             ferron_http::HttpResponse::Custom(resp)
         }
         other
         @ (ferron_http::HttpResponse::BuiltinError(..) | ferron_http::HttpResponse::Abort) => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use ferron_http::HttpResponse;
+    use http::header::SET_COOKIE;
+    use http_body_util::{BodyExt as _, Empty};
+
+    use super::*;
+    use crate::types::affinity::CookieAffinityConfig;
+
+    // Requirement: the affinity cookie does not replace cookies of the backend,
+    // such as the session cookie of a login.
+    #[test]
+    fn affinity_cookie_keeps_the_cookies_of_the_backend() {
+        let affinity = crate::config::AffinityConfig {
+            affinity_type: AffinityType::Cookie(CookieAffinityConfig::default()),
+        };
+        let body = Empty::<Bytes>::new()
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        let response = http::Response::builder()
+            .header(SET_COOKIE, "session=1")
+            .header(SET_COOKIE, "language=en")
+            .body(body)
+            .unwrap();
+
+        let response = maybe_set_affinity_cookie(
+            HttpResponse::Custom(response),
+            Some(&affinity),
+            Some("key".to_owned()),
+        );
+
+        let HttpResponse::Custom(response) = response else {
+            panic!("the response must stay a custom one");
+        };
+        let cookies: Vec<_> = response.headers().get_all(SET_COOKIE).iter().collect();
+        assert_eq!(
+            cookies,
+            [
+                "session=1",
+                "language=en",
+                "ferron_sticky=key; Path=/; HttpOnly; SameSite=Lax"
+            ]
+        );
     }
 }
