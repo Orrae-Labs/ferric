@@ -58,21 +58,17 @@ fn cb_view<'a>(
     crate::upstream::circuit::CircuitBreaker::new(None, None, config, sink, None, false)
 }
 
-/// Compatibility wrapper: accepts the old `&[(usize, Arc<ResolvedUpstream>)]`
-/// format and converts to the new indices + upstreams signature.
-fn old_select_backend_index(
+fn select_among_all(
     algorithm: &LoadBalancerAlgorithmInner,
-    backends: &[(usize, Arc<ResolvedUpstream>)],
+    upstreams: &[Arc<ResolvedUpstream>],
     conn_state: Option<&ConnectionsTrackState>,
     ewma_state: Option<&EwmaStateMap>,
 ) -> usize {
-    let healthy: Vec<usize> = backends.iter().map(|(i, _)| *i).collect();
-    let upstreams: Vec<Arc<ResolvedUpstream>> =
-        backends.iter().map(|(_, u)| Arc::clone(u)).collect();
+    let indexes: Vec<usize> = (0..upstreams.len()).collect();
     select_backend_index(
         algorithm,
-        &healthy,
-        &upstreams,
+        &indexes,
+        upstreams,
         conn_state,
         ewma_state,
         None,
@@ -84,14 +80,14 @@ fn old_select_backend_index(
 #[test]
 fn test_select_backend_index_random() {
     let backends = vec![
-        (0, make_upstream("http://backend1")),
-        (1, make_upstream("http://backend2")),
-        (2, make_upstream("http://backend3")),
+        make_upstream("http://backend1"),
+        make_upstream("http://backend2"),
+        make_upstream("http://backend3"),
     ];
     let algorithm = LoadBalancerAlgorithmInner::Random;
 
     for _ in 0..100 {
-        let idx = old_select_backend_index(&algorithm, &backends, None, None);
+        let idx = select_among_all(&algorithm, &backends, None, None);
         assert!(idx < backends.len());
     }
 }
@@ -99,49 +95,37 @@ fn test_select_backend_index_random() {
 #[test]
 fn test_select_backend_index_round_robin() {
     let backends = vec![
-        (0, make_upstream("http://backend1")),
-        (1, make_upstream("http://backend2")),
-        (2, make_upstream("http://backend3")),
+        make_upstream("http://backend1"),
+        make_upstream("http://backend2"),
+        make_upstream("http://backend3"),
     ];
     let state = WeightedRoundRobinState::new();
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(state);
 
-    assert_eq!(
-        old_select_backend_index(&algorithm, &backends, None, None),
-        0
-    );
-    assert_eq!(
-        old_select_backend_index(&algorithm, &backends, None, None),
-        1
-    );
-    assert_eq!(
-        old_select_backend_index(&algorithm, &backends, None, None),
-        2
-    );
-    assert_eq!(
-        old_select_backend_index(&algorithm, &backends, None, None),
-        0
-    );
+    assert_eq!(select_among_all(&algorithm, &backends, None, None), 0);
+    assert_eq!(select_among_all(&algorithm, &backends, None, None), 1);
+    assert_eq!(select_among_all(&algorithm, &backends, None, None), 2);
+    assert_eq!(select_among_all(&algorithm, &backends, None, None), 0);
 }
 
 #[test]
 fn test_select_backend_index_least_connections() {
     let backends = vec![
-        (0, make_upstream("http://backend1")),
-        (1, make_upstream("http://backend2")),
+        make_upstream("http://backend1"),
+        make_upstream("http://backend2"),
     ];
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let algorithm = LoadBalancerAlgorithmInner::LeastConnections;
 
-    let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
+    let idx = select_among_all(&algorithm, &backends, Some(&conn_state), None);
     assert!(idx < backends.len());
 
     let tracker1 = Arc::new(());
-    conn_state.insert(backends[0].1.clone(), tracker1.clone());
+    conn_state.insert(backends[0].clone(), tracker1.clone());
     // Two extra strong references make backend1 look busy.
     let held_refs = [tracker1.clone(), tracker1];
 
-    let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
+    let idx = select_among_all(&algorithm, &backends, Some(&conn_state), None);
     assert_eq!(idx, 1);
     assert_eq!(held_refs.len(), 2);
 }
@@ -149,26 +133,26 @@ fn test_select_backend_index_least_connections() {
 #[test]
 fn test_select_backend_index_two_random_choices() {
     let backends = vec![
-        (0, make_upstream("http://backend1")),
-        (1, make_upstream("http://backend2")),
-        (2, make_upstream("http://backend3")),
+        make_upstream("http://backend1"),
+        make_upstream("http://backend2"),
+        make_upstream("http://backend3"),
     ];
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let algorithm = LoadBalancerAlgorithmInner::TwoRandomChoices;
 
     for _ in 0..100 {
-        let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
+        let idx = select_among_all(&algorithm, &backends, Some(&conn_state), None);
         assert!(idx < backends.len());
     }
 }
 
 #[test]
 fn test_select_backend_single_backend() {
-    let backends = vec![(0, make_upstream("http://backend1"))];
+    let backends = vec![make_upstream("http://backend1")];
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let algorithm = LoadBalancerAlgorithmInner::TwoRandomChoices;
 
-    let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
+    let idx = select_among_all(&algorithm, &backends, Some(&conn_state), None);
     assert_eq!(idx, 0);
 }
 
@@ -473,9 +457,9 @@ fn test_backend_set_reoffers_circuit_refused_backend_on_next_round() {
 #[test]
 fn test_select_backend_index_weighted_round_robin_unequal_weights() {
     let backends = vec![
-        (0, make_upstream_with_weight("http://backend1", 5)),
-        (1, make_upstream_with_weight("http://backend2", 1)),
-        (2, make_upstream_with_weight("http://backend3", 1)),
+        make_upstream_with_weight("http://backend1", 5),
+        make_upstream_with_weight("http://backend2", 1),
+        make_upstream_with_weight("http://backend3", 1),
     ];
     let state = WeightedRoundRobinState::new();
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(state);
@@ -484,7 +468,7 @@ fn test_select_backend_index_weighted_round_robin_unequal_weights() {
     // backend2 and backend3 once each
     let mut counts = [0usize; 3];
     for _ in 0..7 {
-        let idx = old_select_backend_index(&algorithm, &backends, None, None);
+        let idx = select_among_all(&algorithm, &backends, None, None);
         counts[idx] += 1;
     }
     assert_eq!(counts[0], 5);
@@ -495,8 +479,8 @@ fn test_select_backend_index_weighted_round_robin_unequal_weights() {
 #[test]
 fn test_select_backend_index_weighted_round_robin_smooth_distribution() {
     let backends = vec![
-        (0, make_upstream_with_weight("http://backend1", 5)),
-        (1, make_upstream_with_weight("http://backend2", 1)),
+        make_upstream_with_weight("http://backend1", 5),
+        make_upstream_with_weight("http://backend2", 1),
     ];
     let state = WeightedRoundRobinState::new();
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(state);
@@ -504,7 +488,7 @@ fn test_select_backend_index_weighted_round_robin_smooth_distribution() {
     // With weights 5:1, smooth WRR should distribute as:
     // A, A, B, A, A, A (not AAAAAA B)
     let selections: Vec<usize> = (0..6)
-        .map(|_| old_select_backend_index(&algorithm, &backends, None, None))
+        .map(|_| select_among_all(&algorithm, &backends, None, None))
         .collect();
 
     // Backend1 (weight 5) should be selected 5 times
@@ -568,7 +552,6 @@ fn test_resolve_affinity_index_ip_affinity() {
     ];
     let affinity_type = AffinityType::Ip;
 
-    // IP affinity uses consistent hash ring or modulus
     let key = b"192.168.1.1";
     let idx = resolve_affinity_index(
         &affinity_type,
@@ -890,8 +873,8 @@ fn alternating_backends_do_not_rebuild_the_rings() {
 #[test]
 fn test_select_backend_index_least_connections_fewer_connections() {
     let backends = vec![
-        (0, make_upstream("http://backend1")),
-        (1, make_upstream("http://backend2")),
+        make_upstream("http://backend1"),
+        make_upstream("http://backend2"),
     ];
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let algorithm = LoadBalancerAlgorithmInner::LeastConnections;
@@ -901,19 +884,19 @@ fn test_select_backend_index_least_connections_fewer_connections() {
     let _conn2 = tracker1.clone();
     let _conn3 = tracker1.clone();
     let tracker2 = Arc::new(());
-    conn_state.insert(backends[0].1.clone(), tracker1);
-    conn_state.insert(backends[1].1.clone(), tracker2);
+    conn_state.insert(backends[0].clone(), tracker1);
+    conn_state.insert(backends[1].clone(), tracker2);
 
     // Should pick backend2 (fewer connections)
-    let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
+    let idx = select_among_all(&algorithm, &backends, Some(&conn_state), None);
     assert_eq!(idx, 1);
 }
 
 #[test]
 fn test_select_backend_index_least_connections_weighted_higher_weight_favored() {
     let backends = vec![
-        (0, make_upstream_with_weight("http://backend1", 1)),
-        (1, make_upstream_with_weight("http://backend2", 3)),
+        make_upstream_with_weight("http://backend1", 1),
+        make_upstream_with_weight("http://backend2", 3),
     ];
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let algorithm = LoadBalancerAlgorithmInner::LeastConnections;
@@ -931,11 +914,11 @@ fn test_select_backend_index_least_connections_weighted_higher_weight_favored() 
     for _ in 1..6 {
         held_refs.push(tracker2.clone());
     }
-    conn_state.insert(backends[0].1.clone(), tracker1);
-    conn_state.insert(backends[1].1.clone(), tracker2);
+    conn_state.insert(backends[0].clone(), tracker1);
+    conn_state.insert(backends[1].clone(), tracker2);
 
     // Should pick backend2 (higher weight compensates for more connections)
-    let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
+    let idx = select_among_all(&algorithm, &backends, Some(&conn_state), None);
     assert_eq!(idx, 1);
     assert_eq!(held_refs.len(), 7);
 }
@@ -943,23 +926,23 @@ fn test_select_backend_index_least_connections_weighted_higher_weight_favored() 
 #[test]
 fn test_select_backend_index_least_connections_all_zero_weight() {
     let backends = vec![
-        (0, make_upstream_with_weight("http://backend1", 0)),
-        (1, make_upstream_with_weight("http://backend2", 0)),
+        make_upstream_with_weight("http://backend1", 0),
+        make_upstream_with_weight("http://backend2", 0),
     ];
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let algorithm = LoadBalancerAlgorithmInner::LeastConnections;
 
     // All backends have weight 0, should fall back to index 0
-    let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
+    let idx = select_among_all(&algorithm, &backends, Some(&conn_state), None);
     assert_eq!(idx, 0);
 }
 
 #[test]
 fn test_select_backend_index_least_connections_weighted_uneven_distribution() {
     let backends = vec![
-        (0, make_upstream_with_weight("http://backend1", 1)),
-        (1, make_upstream_with_weight("http://backend2", 2)),
-        (2, make_upstream_with_weight("http://backend3", 3)),
+        make_upstream_with_weight("http://backend1", 1),
+        make_upstream_with_weight("http://backend2", 2),
+        make_upstream_with_weight("http://backend3", 3),
     ];
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let algorithm = LoadBalancerAlgorithmInner::LeastConnections;
@@ -982,12 +965,12 @@ fn test_select_backend_index_least_connections_weighted_uneven_distribution() {
         held_refs.push(tracker3.clone());
     }
 
-    conn_state.insert(backends[0].1.clone(), tracker1);
-    conn_state.insert(backends[1].1.clone(), tracker2);
-    conn_state.insert(backends[2].1.clone(), tracker3);
+    conn_state.insert(backends[0].clone(), tracker1);
+    conn_state.insert(backends[1].clone(), tracker2);
+    conn_state.insert(backends[2].clone(), tracker3);
 
     // Backend3 should be selected (fewest connections and highest weight)
-    let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
+    let idx = select_among_all(&algorithm, &backends, Some(&conn_state), None);
     assert_eq!(idx, 2);
     assert_eq!(held_refs.len(), 122);
 }
@@ -995,17 +978,16 @@ fn test_select_backend_index_least_connections_weighted_uneven_distribution() {
 #[test]
 fn test_select_backend_index_p2c_ewma_basic() {
     let backends = vec![
-        (0, make_upstream("http://backend1")),
-        (1, make_upstream("http://backend2")),
-        (2, make_upstream("http://backend3")),
+        make_upstream("http://backend1"),
+        make_upstream("http://backend2"),
+        make_upstream("http://backend3"),
     ];
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let ewma_state: EwmaStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let algorithm = LoadBalancerAlgorithmInner::P2cEwma(P2cEwmaParams::default());
 
     for _ in 0..100 {
-        let idx =
-            old_select_backend_index(&algorithm, &backends, Some(&conn_state), Some(&ewma_state));
+        let idx = select_among_all(&algorithm, &backends, Some(&conn_state), Some(&ewma_state));
         assert!(idx < backends.len());
     }
 }
@@ -1013,8 +995,8 @@ fn test_select_backend_index_p2c_ewma_basic() {
 #[test]
 fn test_select_backend_index_p2c_ewma_prefers_lower_latency() {
     let backends = vec![
-        (0, make_upstream("http://backend1")),
-        (1, make_upstream("http://backend2")),
+        make_upstream("http://backend1"),
+        make_upstream("http://backend2"),
     ];
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let ewma_state: EwmaStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
@@ -1022,23 +1004,22 @@ fn test_select_backend_index_p2c_ewma_prefers_lower_latency() {
 
     // Initialise trackers so both backends have 0 active connections
     conn_state
-        .entry(backends[0].1.clone())
+        .entry(backends[0].clone())
         .or_insert(Arc::new(()));
     conn_state
-        .entry(backends[1].1.clone())
+        .entry(backends[1].clone())
         .or_insert(Arc::new(()));
 
     // Backend1 starts with a low latency record, Backend2 with a high one
     let params = super::lb::p2c_ewma::P2cEwmaParams::default();
-    crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &backends[0].1, 0.01, &params);
-    crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &backends[1].1, 2.0, &params);
+    crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &backends[0], 0.01, &params);
+    crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &backends[1], 2.0, &params);
 
     // With equal connection counts, the lower-latency backend should win
     let mut backend1_wins = 0;
     let mut backend2_wins = 0;
     for _ in 0..200 {
-        let idx =
-            old_select_backend_index(&algorithm, &backends, Some(&conn_state), Some(&ewma_state));
+        let idx = select_among_all(&algorithm, &backends, Some(&conn_state), Some(&ewma_state));
         if idx == 0 {
             backend1_wins += 1;
         } else {
@@ -1055,8 +1036,8 @@ fn test_select_backend_index_p2c_ewma_prefers_lower_latency() {
 #[test]
 fn test_select_backend_index_p2c_ewma_prefers_fewer_connections() {
     let backends = vec![
-        (0, make_upstream("http://backend1")),
-        (1, make_upstream("http://backend2")),
+        make_upstream("http://backend1"),
+        make_upstream("http://backend2"),
     ];
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let ewma_state: EwmaStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
@@ -1064,12 +1045,12 @@ fn test_select_backend_index_p2c_ewma_prefers_fewer_connections() {
 
     // Equal EWMA latencies
     let params = super::lb::p2c_ewma::P2cEwmaParams::default();
-    crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &backends[0].1, 0.1, &params);
-    crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &backends[1].1, 0.1, &params);
+    crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &backends[0], 0.1, &params);
+    crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &backends[1], 0.1, &params);
 
     // Backend1 has many active connections
     let tracker1 = Arc::new(());
-    conn_state.insert(backends[0].1.clone(), tracker1.clone());
+    conn_state.insert(backends[0].clone(), tracker1.clone());
     // Simulate 10 active connections via strong_count
     let mut held_refs = Vec::new();
     for _ in 0..10 {
@@ -1078,13 +1059,12 @@ fn test_select_backend_index_p2c_ewma_prefers_fewer_connections() {
 
     // Backend2 has few active connections (just the entry tracker)
     let tracker2 = Arc::new(());
-    conn_state.insert(backends[1].1.clone(), tracker2);
+    conn_state.insert(backends[1].clone(), tracker2);
 
     let mut backend1_wins = 0;
     let mut backend2_wins = 0;
     for _ in 0..200 {
-        let idx =
-            old_select_backend_index(&algorithm, &backends, Some(&conn_state), Some(&ewma_state));
+        let idx = select_among_all(&algorithm, &backends, Some(&conn_state), Some(&ewma_state));
         if idx == 0 {
             backend1_wins += 1;
         } else {
