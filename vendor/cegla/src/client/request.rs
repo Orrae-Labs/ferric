@@ -150,18 +150,6 @@ impl CgiBuilder {
     self
   }
 
-  /// Inserts environment variables from the system
-  pub fn system(mut self) -> Self {
-    for (key, value) in std::env::vars_os() {
-      if let Ok(key) = key.into_string() {
-        if let Ok(value) = value.into_string() {
-          self.inner.insert(key, value);
-        }
-      }
-    }
-    self
-  }
-
   /// Builds the CGI request
   pub fn build<B>(mut self, request: http::Request<B>) -> (CgiEnvironment, CgiRequest<B>)
   where

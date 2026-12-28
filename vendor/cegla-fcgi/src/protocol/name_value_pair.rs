@@ -1,15 +1,9 @@
-use std::io::Read;
-
 pub struct NameValuePair {
   pub name: Vec<u8>,
   pub value: Vec<u8>,
 }
 
 impl NameValuePair {
-  pub fn new(name: Vec<u8>, value: Vec<u8>) -> Self {
-    Self { name, value }
-  }
-
   pub fn from_slices(name: &[u8], value: &[u8]) -> Self {
     Self {
       name: name.to_vec(),
@@ -42,45 +36,6 @@ impl NameValuePair {
 
     name_value_pair
   }
-
-  pub fn decode<R: Read>(reader: &mut R) -> std::io::Result<Option<Self>> {
-    let mut name_len_buf = [0u8; 1];
-    let mut value_len_buf = [0u8; 1];
-
-    if reader.read_exact(&mut name_len_buf).is_err() {
-      return Ok(None);
-    }
-
-    let name_len = if name_len_buf[0] & 0x80 == 0 {
-      name_len_buf[0] as usize
-    } else {
-      let mut name_len_bytes = [0u8; 4];
-      name_len_bytes[0] = name_len_buf[0];
-      reader.read_exact(&mut name_len_bytes[1..])?;
-      (u32::from_be_bytes(name_len_bytes) & 0x7FFFFFFF) as usize
-    };
-
-    if reader.read_exact(&mut value_len_buf).is_err() {
-      return Ok(None);
-    }
-
-    let value_len = if value_len_buf[0] & 0x80 == 0 {
-      value_len_buf[0] as usize
-    } else {
-      let mut value_len_bytes = [0u8; 4];
-      value_len_bytes[0] = value_len_buf[0];
-      reader.read_exact(&mut value_len_bytes[1..])?;
-      (u32::from_be_bytes(value_len_bytes) & 0x7FFFFFFF) as usize
-    };
-
-    let mut name = vec![0u8; name_len];
-    let mut value = vec![0u8; value_len];
-
-    reader.read_exact(&mut name)?;
-    reader.read_exact(&mut value)?;
-
-    Ok(Some(Self { name, value }))
-  }
 }
 
 #[cfg(test)]
@@ -100,7 +55,7 @@ mod tests {
   fn test_long_name_and_value() {
     let name = vec![b'N'; 130];
     let value = vec![b'V'; 135];
-    let name_value = NameValuePair::new(name.clone(), value.clone());
+    let name_value = NameValuePair::from_slices(&name, &value);
     let mut expected = vec![0x80, 0x00, 0x00, 0x82, 0x80, 0x00, 0x00, 0x87];
     expected.extend_from_slice(&name);
     expected.extend_from_slice(&value);
@@ -116,7 +71,7 @@ mod tests {
 
   #[test]
   fn test_name_length_127() {
-    let name_value = NameValuePair::new(vec![b'a'; 127], b"value".to_vec());
+    let name_value = NameValuePair::from_slices(&[b'a'; 127], b"value");
     let mut expected = vec![0x7f, 0x05];
     expected.extend_from_slice(&[b'a'; 127]);
     expected.extend_from_slice(b"value");
@@ -125,7 +80,7 @@ mod tests {
 
   #[test]
   fn test_value_length_127() {
-    let name_value = NameValuePair::new(b"name".to_vec(), vec![b'b'; 127]);
+    let name_value = NameValuePair::from_slices(b"name", &[b'b'; 127]);
     let mut expected = vec![0x04, 0x7f];
     expected.extend_from_slice(b"name");
     expected.extend_from_slice(&[b'b'; 127]);

@@ -31,18 +31,6 @@ impl IdAllocator {
     let bit = id % 64;
     self.used[entry as usize] &= !(1u64 << bit);
   }
-
-  pub fn mark_used(&mut self, id: u16) {
-    let entry = id / 64;
-    let bit = id % 64;
-    self.used[entry as usize] |= 1u64 << bit;
-  }
-
-  pub fn is_used(&self, id: u16) -> bool {
-    let entry = id / 64;
-    let bit = id % 64;
-    self.used[entry as usize] & (1u64 << bit) != 0
-  }
 }
 
 #[cfg(test)]

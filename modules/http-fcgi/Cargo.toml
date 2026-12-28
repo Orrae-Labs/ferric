@@ -11,7 +11,7 @@ ferron-observability = { path = "../../types/observability" }
 http = "1"
 http-body-util = "0.1"
 zincio = { path = "../../vendor/zincio", features = ["fs"] }
-cegla-fcgi = { path = "../../vendor/cegla-fcgi", features = ["client"] }
+cegla-fcgi = { path = "../../vendor/cegla-fcgi" }
 http-body = "1.0.1"
 send_wrapper = "0.6.0"
 tokio = "1.52.1"

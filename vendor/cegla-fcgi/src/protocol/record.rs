@@ -74,10 +74,6 @@ impl Record {
       padding_length,
     }))
   }
-
-  pub fn content_length(&self) -> u16 {
-    self.content.len() as u16
-  }
 }
 
 #[cfg(test)]

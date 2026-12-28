@@ -528,12 +528,10 @@ dependencies = [
  "async-channel",
  "cegla",
  "futures-util",
- "hashlink",
  "http",
  "http-body",
  "http-body-util",
  "oneshot",
- "parking_lot",
  "pin-project-lite",
  "tokio",
  "tokio-util",
@@ -544,7 +542,6 @@ name = "cegla-scgi"
 version = "0.2.3"
 dependencies = [
  "cegla",
- "hashlink",
  "http",
  "http-body",
  "tokio",
