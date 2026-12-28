@@ -8,7 +8,7 @@
 //! configuration via [`Config::from_str`](crate::Config).
 
 #[cfg_attr(feature = "lexer-public", visibility::make(pub))]
-#[derive(Debug, Copy, Clone, PartialEq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum TokenKind {
     /// An identifier (e.g., directive name, hostname label).
     Identifier,
@@ -227,7 +227,7 @@ impl<'a> Lexer<'a> {
         loop {
             while matches!(self.current, Some(c) if c.is_whitespace()) {
                 had_whitespace = true;
-                if matches!(self.current, Some('\n') | Some('\r')) {
+                if matches!(self.current, Some('\n' | '\r')) {
                     had_newlines = true;
                 }
                 if self.current == Some('\n') {
@@ -261,7 +261,7 @@ impl<'a> Lexer<'a> {
                 }
 
                 // If we reached a newline, this is a valid continuation
-                if matches!(self.current, Some('\n') | Some('\r')) {
+                if matches!(self.current, Some('\n' | '\r')) {
                     had_whitespace = true;
                     // Note: do NOT set had_newlines — continuation acts as whitespace
                     self.advance();
@@ -364,7 +364,7 @@ impl<'a> Lexer<'a> {
                     Some('"') => s.push('"'),
                     Some(other) => {
                         return Err(LexerError {
-                            message: format!("Invalid escape sequence \\{}", other),
+                            message: format!("Invalid escape sequence \\{other}"),
                             span: Span {
                                 line: escape_start.0,
                                 column: escape_start.1,
@@ -450,20 +450,22 @@ impl<'a> Lexer<'a> {
     const fn allow_bare_string(&self) -> bool {
         matches!(
             self.prev_token,
-            Some(TokenKind::Identifier)
-                | Some(TokenKind::Number)
-                | Some(TokenKind::StringQuoted)
-                | Some(TokenKind::StringRaw)
-                | Some(TokenKind::StringBare)
-                | Some(TokenKind::Boolean)
-                | Some(TokenKind::OpRegex)
-                | Some(TokenKind::OpNotRegex)
-                | Some(TokenKind::OpEq)
-                | Some(TokenKind::OpNeq)
-                | Some(TokenKind::OpIn)
-                | Some(TokenKind::LBracket)
-                | Some(TokenKind::RBracket)
-                | Some(TokenKind::InterpEnd)
+            Some(
+                TokenKind::Identifier
+                    | TokenKind::Number
+                    | TokenKind::StringQuoted
+                    | TokenKind::StringRaw
+                    | TokenKind::StringBare
+                    | TokenKind::Boolean
+                    | TokenKind::OpRegex
+                    | TokenKind::OpNotRegex
+                    | TokenKind::OpEq
+                    | TokenKind::OpNeq
+                    | TokenKind::OpIn
+                    | TokenKind::LBracket
+                    | TokenKind::RBracket
+                    | TokenKind::InterpEnd
+            )
         )
     }
 

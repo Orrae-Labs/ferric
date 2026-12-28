@@ -301,11 +301,11 @@ directive_bools true false
 
 #[test]
 fn test_host_patterns() {
-    let input = r#"
+    let input = r"
 [::1] {}
 [2001:db8::1]:8080 {}
 127.0.0.1 {}
-"#;
+";
     let config = Config::from_str(input).expect("Failed to parse host patterns");
 
     config
@@ -315,7 +315,7 @@ fn test_host_patterns() {
             if let Statement::HostBlock(hb) = s {
                 if hb.hosts[0].labels
                     == crate::ast::HostLabels::IpAddr(std::net::IpAddr::V6(
-                        std::net::Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1),
+                        std::net::Ipv6Addr::LOCALHOST,
                     ))
                 {
                     Some(hb)
@@ -391,9 +391,9 @@ fn test_top_level_ambiguity() {
 
     // Case 2: Directive with Bare String and Block.
     // Parses as HostBlock.
-    let input_bare = r#"
+    let input_bare = r"
     dir_bare arg { }
-    "#;
+    ";
     let config = Config::from_str(input_bare).expect("dir_bare failed");
     if let Statement::HostBlock(hb) = &config.statements[0] {
         assert_eq!(hb.hosts[0].protocol.as_deref(), Some("dir_bare"));
@@ -439,7 +439,7 @@ fn test_unclosed_interpolation_in_quoted_string() {
 #[test]
 fn test_unclosed_interpolation_bare() {
     // Bare interpolation start without a closing '}}'
-    let input = r#"directive {{ missing"#;
+    let input = r"directive {{ missing";
     let res = Config::from_str(input);
     assert!(
         res.is_err(),
@@ -466,7 +466,12 @@ fn test_error_only_comments() {
     let config = Config::from_str(input).expect("only-comments should parse");
     // Comments are now preserved as Statement::Comment nodes
     assert_eq!(config.statements.len(), 2);
-    assert!(config.statements.iter().all(|s| s.is_comment()));
+    assert!(
+        config
+            .statements
+            .iter()
+            .all(super::ast::Statement::is_comment)
+    );
 }
 
 #[test]
@@ -556,22 +561,22 @@ fn test_error_missing_snippet_name() {
 
 #[test]
 fn test_error_invalid_operator_in_match() {
-    let input = r#"
+    let input = r"
 match foo {
     a $$ b
 }
-"#;
+";
     let res = Config::from_str(input);
     assert!(res.is_err(), "Expected parse error for invalid operator");
 }
 
 #[test]
 fn test_error_missing_right_operand() {
-    let input = r#"
+    let input = r"
 match foo {
     a ==
 }
-"#;
+";
     let res = Config::from_str(input);
     assert!(
         res.is_err(),
@@ -841,11 +846,11 @@ fn test_ast_operator_is_regex() {
 
 #[test]
 fn test_ast_matcher_expression_is_equality() {
-    let input = r#"
+    let input = r"
 match foo {
     a == b
 }
-"#;
+";
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
@@ -856,11 +861,11 @@ match foo {
 
 #[test]
 fn test_ast_matcher_expression_is_inequality() {
-    let input = r#"
+    let input = r"
 match foo {
     a != b
 }
-"#;
+";
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
@@ -871,11 +876,11 @@ match foo {
 
 #[test]
 fn test_ast_matcher_expression_is_regex() {
-    let input = r#"
+    let input = r"
 match foo {
     a ~ b
 }
-"#;
+";
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
@@ -886,11 +891,11 @@ match foo {
 
 #[test]
 fn test_ast_matcher_expression_is_not_regex() {
-    let input = r#"
+    let input = r"
 match foo {
     a !~ b
 }
-"#;
+";
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
@@ -935,7 +940,9 @@ match foo {
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
     assert_eq!(
-        expr.left.as_identifier().map(|v| v.to_vec()),
+        expr.left
+            .as_identifier()
+            .map(<[std::string::String]>::to_vec),
         Some(vec!["a".to_string(), "b".to_string(), "c".to_string()])
     );
     assert_eq!(expr.left.as_str(), None);
@@ -943,11 +950,11 @@ match foo {
 
 #[test]
 fn test_ast_operand_as_i64() {
-    let input = r#"
+    let input = r"
 match foo {
     42 == 42
 }
-"#;
+";
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
@@ -957,11 +964,11 @@ match foo {
 
 #[test]
 fn test_ast_operand_as_f64() {
-    let input = r#"
+    let input = r"
 match foo {
     3.25 == 3.25
 }
-"#;
+";
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
@@ -1014,11 +1021,11 @@ fn test_edge_nested_blocks_via_display() {
     let config = Config::from_str(input).expect("parse");
     let formatted = config.to_string();
     let reparsed = Config::from_str(&formatted);
-    if let Ok(reparsed) = reparsed {
-        if let Statement::Directive(d) = &reparsed.statements[0] {
-            assert_eq!(d.name, "outer");
-            assert!(d.has_block());
-        }
+    if let Ok(reparsed) = reparsed
+        && let Statement::Directive(d) = &reparsed.statements[0]
+    {
+        assert_eq!(d.name, "outer");
+        assert!(d.has_block());
     }
 }
 
@@ -1036,13 +1043,13 @@ fn test_edge_multiple_global_blocks() {
 
 #[test]
 fn test_edge_snippet_with_nested_block() {
-    let input = r#"
+    let input = r"
 snippet foo {
     nested {
         inside true
     }
 }
-"#;
+";
     let config = Config::from_str(input).expect("snippet with nested block should parse");
     if let Statement::SnippetBlock(sb) = &config.statements[0] {
         assert_eq!(sb.name, "foo");
@@ -1055,7 +1062,7 @@ snippet foo {
 
 #[test]
 fn test_edge_all_match_operators() {
-    let input = r#"
+    let input = r"
 match all_ops {
     a == b
     a != b
@@ -1063,7 +1070,7 @@ match all_ops {
     a !~ b
     a in b
 }
-"#;
+";
     let config = Config::from_str(input).expect("all match operators should parse");
     let match_blocks = config.find_match_blocks();
     assert_eq!(match_blocks[0].expr.len(), 5);
@@ -1090,11 +1097,11 @@ match foo {
 
 #[test]
 fn test_edge_match_number_operands() {
-    let input = r#"
+    let input = r"
 match foo {
     100 == 100
 }
-"#;
+";
     let config = Config::from_str(input).expect("number number match should parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
@@ -1162,7 +1169,7 @@ fn test_edge_ipv4_with_port() {
     let hb = config.find_host_blocks()[0];
     assert_eq!(hb.hosts[0].port, Some(8080));
     if let HostLabels::IpAddr(IpAddr::V4(addr)) = hb.hosts[0].labels {
-        assert_eq!(addr, Ipv4Addr::new(127, 0, 0, 1));
+        assert_eq!(addr, Ipv4Addr::LOCALHOST);
     } else {
         panic!("Expected IPv4 address");
     }
@@ -1229,7 +1236,12 @@ fn test_edge_multiple_consecutive_comments() {
     let config = Config::from_str(input).expect("consecutive comments should parse");
     // Comments are now preserved as Statement::Comment nodes
     assert_eq!(config.statements.len(), 3);
-    assert!(config.statements.iter().all(|s| s.is_comment()));
+    assert!(
+        config
+            .statements
+            .iter()
+            .all(super::ast::Statement::is_comment)
+    );
 }
 
 #[test]
@@ -1246,11 +1258,11 @@ fn test_edge_unicode_in_quoted_string() {
 
 #[test]
 fn test_edge_bare_string_after_operator() {
-    let input = r#"
+    let input = r"
 match foo {
     a ~ bare_string
 }
-"#;
+";
     let config = Config::from_str(input).expect("bare string after operator should parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
@@ -1308,7 +1320,7 @@ fn test_display_ipv6_address() {
     let hb = reparsed.find_host_blocks()[0];
     assert_eq!(hb.hosts[0].port, Some(8080));
     if let HostLabels::IpAddr(IpAddr::V6(addr)) = hb.hosts[0].labels {
-        assert_eq!(addr, Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1));
+        assert_eq!(addr, Ipv6Addr::LOCALHOST);
     } else {
         panic!("Expected IPv6 address");
     }
@@ -1338,11 +1350,11 @@ fn test_display_nested_blocks() {
     // Parse the formatted output and verify structure
     let reparsed = Config::from_str(&formatted);
     // Note: nested blocks may be parsed differently depending on context
-    if let Ok(reparsed) = reparsed {
-        if let Statement::Directive(d) = &reparsed.statements[0] {
-            assert_eq!(d.name, "outer");
-            assert!(d.has_block());
-        }
+    if let Ok(reparsed) = reparsed
+        && let Statement::Directive(d) = &reparsed.statements[0]
+    {
+        assert_eq!(d.name, "outer");
+        assert!(d.has_block());
     }
 }
 
@@ -1406,11 +1418,11 @@ match foo {
 
 #[test]
 fn test_display_snippet_block() {
-    let input = r#"
+    let input = r"
 snippet foo {
     bar true
 }
-"#;
+";
     let config = Config::from_str(input).expect("parse");
     let formatted = config.to_string();
     // Verify the formatted output contains expected structure
@@ -1419,12 +1431,12 @@ snippet foo {
     assert!(formatted.contains("bar"));
     // Verify round-trip works when snippet is on its own line
     let reparsed = Config::from_str(&formatted);
-    if let Ok(reparsed) = reparsed {
-        if let Statement::SnippetBlock(sb) = &reparsed.statements[0] {
-            assert_eq!(sb.name, "foo");
-            let bar = sb.block.find_directive("bar");
-            assert!(bar.is_some());
-        }
+    if let Ok(reparsed) = reparsed
+        && let Statement::SnippetBlock(sb) = &reparsed.statements[0]
+    {
+        assert_eq!(sb.name, "foo");
+        let bar = sb.block.find_directive("bar");
+        assert!(bar.is_some());
     }
 }
 
@@ -1456,7 +1468,7 @@ fn test_display_host_block_with_protocol() {
 #[test]
 fn test_number_trailing_dot_is_error() {
     // A numeric literal with a trailing dot (e.g., `3.`) should be invalid
-    let input = r#"directive 3."#;
+    let input = r"directive 3.";
     assert!(
         Config::from_str(input).is_err(),
         "Expected parse error for number with trailing dot"
@@ -1514,7 +1526,7 @@ fn test_bare_string_email() {
 
 #[test]
 fn test_bare_string_ipv6_in_url() {
-    let input = r#"proxy http://[::1]:8080/path"#;
+    let input = r"proxy http://[::1]:8080/path";
     let config = Config::from_str(input).expect("bare string with [ and ] should parse");
     let d = config.find_directives("proxy")[0];
     assert_eq!(d.get_string_arg(0), Some("http://[::1]:8080/path"));
@@ -1522,9 +1534,9 @@ fn test_bare_string_ipv6_in_url() {
 
 #[test]
 fn test_bare_string_ipv6_inside_host() {
-    let input = r#"http localhost {
+    let input = r"http localhost {
     host [::1]
-}"#;
+}";
     let config = Config::from_str(input).expect("bare string with [ and ] should parse");
     let hb = config.find_host_blocks()[0];
     let d = hb.block.find_directives("host")[0];
@@ -1533,9 +1545,9 @@ fn test_bare_string_ipv6_inside_host() {
 
 #[test]
 fn test_bare_string_ipv4_inside_host() {
-    let input = r#"http localhost {
+    let input = r"http localhost {
     host 192.168.1.1
-}"#;
+}";
     let config = Config::from_str(input).expect("bare string with IPv4 addr should parse");
     let hb = config.find_host_blocks()[0];
     let d = hb.block.find_directives("host")[0];
@@ -1544,9 +1556,9 @@ fn test_bare_string_ipv4_inside_host() {
 
 #[test]
 fn test_bare_string_ipv6_with_port_inside_host() {
-    let input = r#"http localhost {
+    let input = r"http localhost {
     host [::1]:8080
-}"#;
+}";
     let config = Config::from_str(input).expect("bare string with [ and ] should parse");
     let hb = config.find_host_blocks()[0];
     let d = hb.block.find_directives("host")[0];
@@ -1555,9 +1567,9 @@ fn test_bare_string_ipv6_with_port_inside_host() {
 
 #[test]
 fn test_bare_string_ipv4_with_port_inside_host() {
-    let input = r#"http localhost {
+    let input = r"http localhost {
     host 192.168.1.1:8080
-}"#;
+}";
     let config = Config::from_str(input).expect("bare string with IPv4 addr should parse");
     let hb = config.find_host_blocks()[0];
     let d = hb.block.find_directives("host")[0];
@@ -1571,7 +1583,7 @@ fn test_host_block_protocol_ipv6_bare_string() {
     let hb = config.find_host_blocks()[0];
     assert_eq!(hb.hosts[0].protocol.as_deref(), Some("http"));
     if let HostLabels::IpAddr(IpAddr::V6(addr)) = hb.hosts[0].labels {
-        assert_eq!(addr, Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1));
+        assert_eq!(addr, Ipv6Addr::LOCALHOST);
     } else {
         panic!("Expected IPv6 address");
     }
@@ -1585,7 +1597,7 @@ fn test_host_block_protocol_ipv6_no_port() {
     let hb = config.find_host_blocks()[0];
     assert_eq!(hb.hosts[0].protocol.as_deref(), Some("tcp"));
     if let HostLabels::IpAddr(IpAddr::V6(addr)) = hb.hosts[0].labels {
-        assert_eq!(addr, Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1));
+        assert_eq!(addr, Ipv6Addr::LOCALHOST);
     } else {
         panic!("Expected IPv6 address");
     }
@@ -1598,7 +1610,7 @@ fn test_existing_ipv6_host_block_still_works() {
     let config = Config::from_str(input).expect("standalone IPv6 host block should still parse");
     let hb = config.find_host_blocks()[0];
     if let HostLabels::IpAddr(IpAddr::V6(addr)) = hb.hosts[0].labels {
-        assert_eq!(addr, Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1));
+        assert_eq!(addr, Ipv6Addr::LOCALHOST);
     } else {
         panic!("Expected IPv6 address");
     }
@@ -1877,7 +1889,7 @@ fn test_line_continuation_in_block() {
 #[test]
 fn test_backslash_in_bare_string_no_continuation() {
     // `\` followed by a non-newline char is just a bare string character.
-    let input = r#"directive foo\bar"#;
+    let input = r"directive foo\bar";
     let config = Config::from_str(input).expect("backslash in bare string should parse");
     let d = config.find_directives("directive")[0];
     assert_eq!(d.get_string_arg(0), Some("foo\\bar"));
@@ -1885,15 +1897,15 @@ fn test_backslash_in_bare_string_no_continuation() {
 
 #[test]
 fn test_stray_closing_curly_brace() {
-    let input = r#"directive foo }"#;
+    let input = r"directive foo }";
     Config::from_str(input).expect_err("stray closing curly brace should error out");
 }
 
 #[test]
 fn test_http_ip_port() {
-    let input = r#"http 127.0.0.1:18081 {
+    let input = r"http 127.0.0.1:18081 {
     root /var/www/html
-}"#;
+}";
     let config = Config::from_str(input).expect("http ip port should parse");
     let host_blocks = config.find_host_blocks();
     assert_eq!(host_blocks.len(), 1);
@@ -1905,9 +1917,9 @@ fn test_http_ip_port() {
 
 #[test]
 fn test_http_ip_port_multi() {
-    let input = r#"http 127.0.0.1:18081, http 10.0.0.1:18081 {
+    let input = r"http 127.0.0.1:18081, http 10.0.0.1:18081 {
     root /var/www/html
-}"#;
+}";
     let config = Config::from_str(input).expect("http ip port should parse");
     let host_blocks = config.find_host_blocks();
     assert_eq!(host_blocks.len(), 1);
@@ -1920,9 +1932,9 @@ fn test_http_ip_port_multi() {
 
 #[test]
 fn test_jammed_ip_addresses() {
-    let input = r#"example.com {
+    let input = r"example.com {
     ip 127.0.0.1 ::1 192.168.1.0/24
-}"#;
+}";
     let config = Config::from_str(input).expect("config should parse");
     let host_blocks = config.find_host_blocks();
     assert_eq!(host_blocks.len(), 1);
@@ -1933,7 +1945,7 @@ fn test_jammed_ip_addresses() {
         .first()
         .expect("expected a statement");
     let Statement::Directive(directive) = ip else {
-        panic!("expected a directive, got {:?}", ip);
+        panic!("expected a directive, got {ip:?}");
     };
     assert_eq!(directive.name, "ip");
     assert_eq!(directive.args.len(), 3);
@@ -1998,7 +2010,7 @@ fn a_protocol_is_for_one_host_of_a_list() {
     let hosts: Vec<_> = config.find_host_blocks()[0]
         .hosts
         .iter()
-        .map(|host| host.as_full_str())
+        .map(super::ast::HostPattern::as_full_str)
         .collect();
     assert_eq!(
         hosts,

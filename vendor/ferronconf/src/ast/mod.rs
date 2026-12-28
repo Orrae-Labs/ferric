@@ -438,7 +438,7 @@ impl HostBlock {
     /// A vector of strings like `"http example.com"` or `"*.example.com:443"`.
     #[must_use]
     pub fn get_host_patterns(&self) -> Vec<String> {
-        self.hosts.iter().map(|hp| hp.as_full_str()).collect()
+        self.hosts.iter().map(HostPattern::as_full_str).collect()
     }
 
     /// Checks if this host block matches a specific host pattern.
@@ -666,7 +666,7 @@ impl Value {
 ///
 /// Interpolated strings consist of alternating literal text and
 /// variable expressions (e.g., `{{app.root}}`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StringPart {
     /// A literal string segment.
     Literal(String),
@@ -699,7 +699,7 @@ impl StringPart {
 /// The type of host label in a host pattern.
 ///
 /// Host patterns can be hostnames, IP addresses, or wildcards.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostLabels {
     /// A hostname composed of labels (e.g., `["example", "com"]`).
     Hostname(Vec<String>),
@@ -927,7 +927,7 @@ impl Operand {
 /// | `Regex` | `~` | Regular expression match |
 /// | `NotRegex` | `!~` | Negated regex match |
 /// | `In` | `in` | Membership test |
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operator {
     /// Equality (`==`).
     Eq,

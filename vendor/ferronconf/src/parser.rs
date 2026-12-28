@@ -491,7 +491,7 @@ impl Parser {
                 let expr = input[expr_start..cursor]
                     .trim()
                     .split('.')
-                    .map(|s| s.to_string())
+                    .map(std::string::ToString::to_string)
                     .collect::<Vec<_>>();
                 parts.push(StringPart::Expression(expr));
 
@@ -800,7 +800,7 @@ impl Parser {
                                 });
                             }
                         }
-                        labels.extend(lexeme.split('.').map(|s| s.to_string()));
+                        labels.extend(lexeme.split('.').map(std::string::ToString::to_string));
                     } else {
                         // Split bare string by dots and commas (not colons)
                         for part in lexeme.split(['.', ',']) {
@@ -875,7 +875,7 @@ impl Parser {
             }
         }
 
-        let labels = if labels.len() == 1 && labels[0].contains(":") {
+        let labels = if labels.len() == 1 && labels[0].contains(':') {
             let label = labels.pop().ok_or_else(|| ParseError {
                 message: "Invalid host format".into(),
                 span: self.peek().span,
