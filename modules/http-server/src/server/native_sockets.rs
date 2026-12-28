@@ -8,6 +8,7 @@ use ferron_observability::{
     UnsignedOrFloat,
 };
 use ferron_tls::TlsConnectionParams;
+use ferron_tls::observability::HandshakeResult;
 use tokio_util::sync::CancellationToken;
 use zincio_http::{Http1, Http1Options, Http2, Http2Options, HttpProtocol};
 
@@ -213,9 +214,13 @@ pub(super) fn report_handshake_failure(
         failure.duration,
         "unknown",
         "unknown",
-        "error",
+        HandshakeResult::Error,
     );
-    ferron_tls::observability::emit_handshake_total(observability, failure.host, "error");
+    ferron_tls::observability::emit_handshake_total(
+        observability,
+        failure.host,
+        HandshakeResult::Error,
+    );
 }
 
 /// Records a completed handshake and counts the connection as active. The
@@ -235,9 +240,9 @@ pub(super) fn record_handshake_success(
         duration,
         &negotiated.params.protocol_version,
         &negotiated.params.cipher_suite,
-        "success",
+        HandshakeResult::Success,
     );
-    ferron_tls::observability::emit_handshake_total(observability, host, "success");
+    ferron_tls::observability::emit_handshake_total(observability, host, HandshakeResult::Success);
     ferron_tls::observability::emit_connections_active(observability, host, 1);
 }
 

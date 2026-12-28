@@ -41,7 +41,7 @@ pub(crate) async fn install_certified_key(
     {
         ferron_tls::observability::emit_certificate_not_after(
             event_sink,
-            "acme",
+            ferron_tls::observability::CertificateProvider::Acme,
             config.domains.first().map_or("", String::as_str),
             leaf,
         );

@@ -75,7 +75,12 @@ impl Provider<TlsContext> for TlsManualProvider {
         // leaf certificate that is about to be mounted into the in-memory
         // rustls context.
         if let (Some(sink), Some(leaf)) = (EVENT_SINK.get(), certs.first()) {
-            observability::emit_certificate_not_after(sink, "manual", &resolve_host(ctx), leaf);
+            observability::emit_certificate_not_after(
+                sink,
+                observability::CertificateProvider::Manual,
+                &resolve_host(ctx),
+                leaf,
+            );
         }
 
         let certified_key = CertifiedKey::new(
@@ -126,7 +131,7 @@ impl Provider<TlsContext> for TlsManualProvider {
                 if let Some(sink) = EVENT_SINK.get() {
                     observability::emit_certificate_not_after(
                         sink,
-                        "manual",
+                        observability::CertificateProvider::Manual,
                         &resolve_host(ctx),
                         leaf,
                     );

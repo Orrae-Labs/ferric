@@ -557,7 +557,12 @@ async fn handle_on_demand_request(
     .ok()?;
 
     if let Some(first_cert) = certified_key.cert.first() {
-        observability::emit_certificate_not_after(event_sink, "http", sni_hostname, first_cert);
+        observability::emit_certificate_not_after(
+            event_sink,
+            observability::CertificateProvider::Http,
+            sni_hostname,
+            first_cert,
+        );
     }
 
     host.certificates
@@ -663,7 +668,7 @@ async fn refresh_on_demand_cert_loop(
                 if let Some(first_cert) = new_cert.cert.first() {
                     observability::emit_certificate_not_after(
                         &event_sink,
-                        "http",
+                        observability::CertificateProvider::Http,
                         &sni,
                         first_cert,
                     );
@@ -822,7 +827,12 @@ async fn poll_cert_once(
 
     if key_changed {
         if let Some(first_cert) = certified_key_to_write.cert.first() {
-            observability::emit_certificate_not_after(event_sink, "http", host, first_cert);
+            observability::emit_certificate_not_after(
+                event_sink,
+                observability::CertificateProvider::Http,
+                host,
+                first_cert,
+            );
         }
 
         *certified_key.write() = Some(certified_key_to_write);

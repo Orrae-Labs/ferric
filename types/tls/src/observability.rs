@@ -19,11 +19,46 @@ use rustls_pki_types::CertificateDer;
 /// provider when a certificate is mounted into the in-memory context.
 pub const METRIC_NAME: &str = "ferron.tls.certificate_not_after";
 
+/// The TLS provider that mounted a certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateProvider {
+    Manual,
+    Acme,
+    Http,
+    Local,
+}
+
+impl CertificateProvider {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Acme => "acme",
+            Self::Http => "http",
+            Self::Local => "local",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeResult {
+    Success,
+    Error,
+}
+
+impl HandshakeResult {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Error => "error",
+        }
+    }
+}
+
 /// Emit a `ferron.tls.certificate_not_after` gauge for a freshly mounted
 /// certificate.
 ///
-/// - `provider`: a `&'static str` matching the TLS provider name
-///   (`"manual"`, `"acme"`, `"http"`, or `"local"`).
 /// - `host`: the SNI hostname or IP literal the certificate is bound to.
 /// - `leaf`: the first (end-entity) certificate of the chain.
 ///
@@ -32,7 +67,7 @@ pub const METRIC_NAME: &str = "ferron.tls.certificate_not_after";
 /// anyway, so there is nothing useful to report here.
 pub fn emit_certificate_not_after(
     event_sink: &Arc<CompositeEventSink>,
-    provider: &'static str,
+    provider: CertificateProvider,
     host: &str,
     leaf: &CertificateDer<'_>,
 ) {
@@ -69,7 +104,7 @@ pub fn emit_certificate_not_after(
             ),
             (
                 "ferron.tls.provider",
-                MetricAttributeValue::StaticStr(provider),
+                MetricAttributeValue::StaticStr(provider.as_str()),
             ),
             (
                 "crypto.certificate.serial_number",
@@ -96,14 +131,13 @@ pub const CONNECTIONS_ACTIVE_METRIC: &str = "ferron.tls.connections.active";
 /// - `duration`: elapsed time for the handshake.
 /// - `protocol_version`: negotiated protocol (e.g. `"TLSv1.3"`).
 /// - `cipher_suite`: negotiated cipher suite (e.g. `"TLS_AES_256_GCM_SHA384"`).
-/// - `result`: `"success"` or `"error"`.
 pub fn emit_handshake_duration(
     event_sink: &CompositeEventSink,
     host: &str,
     duration: Duration,
     protocol_version: &str,
     cipher_suite: &str,
-    result: &'static str,
+    result: HandshakeResult,
 ) {
     if event_sink.is_empty() {
         return;
@@ -126,7 +160,7 @@ pub fn emit_handshake_duration(
             ),
             (
                 "ferron.tls.handshake.result",
-                MetricAttributeValue::StaticStr(result),
+                MetricAttributeValue::StaticStr(result.as_str()),
             ),
         ],
         measurement: Measurement::Histogram {
@@ -139,7 +173,7 @@ pub fn emit_handshake_duration(
     }));
 }
 
-pub fn emit_handshake_total(event_sink: &CompositeEventSink, host: &str, result: &'static str) {
+pub fn emit_handshake_total(event_sink: &CompositeEventSink, host: &str, result: HandshakeResult) {
     if event_sink.is_empty() {
         return;
     }
@@ -153,7 +187,7 @@ pub fn emit_handshake_total(event_sink: &CompositeEventSink, host: &str, result:
             ),
             (
                 "ferron.tls.handshake.result",
-                MetricAttributeValue::StaticStr(result),
+                MetricAttributeValue::StaticStr(result.as_str()),
             ),
         ],
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
@@ -179,4 +213,28 @@ pub fn emit_connections_active(event_sink: &CompositeEventSink, host: &str, delt
         description: Some("Currently open TLS connections"),
         trace_context: None,
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: dashboards select on these attribute values.
+    #[test]
+    fn metric_attribute_values_are_stable() {
+        let providers = [
+            CertificateProvider::Manual,
+            CertificateProvider::Acme,
+            CertificateProvider::Http,
+            CertificateProvider::Local,
+        ];
+        assert_eq!(
+            providers.map(CertificateProvider::as_str),
+            ["manual", "acme", "http", "local"]
+        );
+        assert_eq!(
+            [HandshakeResult::Success, HandshakeResult::Error].map(HandshakeResult::as_str),
+            ["success", "error"]
+        );
+    }
 }

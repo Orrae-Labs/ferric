@@ -4,6 +4,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use ferron_observability::CompositeEventSink;
+use ferron_tls::observability;
 use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, IsCa, KeyIdMethod, SanType};
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::pem::PemObject;
@@ -61,7 +62,12 @@ fn emit_cert_metric(
     certified_key: &CertifiedKey,
 ) {
     if let (Some(sink), Some(leaf)) = (event_sink, certified_key.cert.first()) {
-        ferron_tls::observability::emit_certificate_not_after(sink, "local", host, leaf);
+        observability::emit_certificate_not_after(
+            sink,
+            observability::CertificateProvider::Local,
+            host,
+            leaf,
+        );
     }
 }
 
