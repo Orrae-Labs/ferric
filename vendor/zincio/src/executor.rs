@@ -660,14 +660,19 @@ impl Runtime {
     #[inline]
     pub(crate) fn with_options(
         driver: AnyDriver,
+        #[cfg_attr(
+            not(feature = "time"),
+            expect(unused_variables, reason = "only this feature uses it")
+        )]
         enable_timer: bool,
         blocking_pool: Option<Box<dyn BlockingThreadPool>>,
+        #[cfg_attr(
+            not(feature = "fs"),
+            expect(unused_variables, reason = "only this feature uses it")
+        )]
         fs_offload: bool,
         batch_size: usize,
     ) -> Self {
-        #[cfg(not(feature = "fs"))]
-        let _ = fs_offload;
-
         let ready_queue = Rc::new(UnsafeCell::new(VecDeque::with_capacity(4096)));
         Runtime {
             inner: Some(Rc::new(RuntimeInner {

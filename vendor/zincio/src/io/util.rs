@@ -231,6 +231,7 @@ where
     Ok((n1, n2))
 }
 
+#[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
 #[inline]
 pub(crate) async fn run_blocking_with_state<S, R>(
     state: S,
