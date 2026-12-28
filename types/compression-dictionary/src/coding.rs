@@ -56,13 +56,11 @@ impl DictionaryCoding {
         }
     }
 
-    /// Length of the fixed header: magic plus the 32-byte hash.
     #[must_use]
     pub const fn header_len(self) -> usize {
         self.magic().len() + HASH_LEN
     }
 
-    /// The fixed header that starts every stream of this coding.
     #[must_use]
     pub fn header(self, hash: &DictionaryHash) -> Vec<u8> {
         [self.magic(), hash.as_bytes().as_slice()].concat()

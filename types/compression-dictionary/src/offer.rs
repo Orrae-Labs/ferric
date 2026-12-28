@@ -76,7 +76,6 @@ impl DictionaryOffer {
         })
     }
 
-    /// The dictionary the client holds.
     #[must_use]
     pub const fn hash(&self) -> &DictionaryHash {
         &self.hash
@@ -169,7 +168,6 @@ impl UncheckedOffer {
         Ok(self.offer)
     }
 
-    /// The dictionary the client holds.
     #[must_use]
     pub const fn hash(&self) -> &DictionaryHash {
         self.offer.hash()
