@@ -762,7 +762,7 @@ fn connect_request_shape() {
         Some("example.com:443")
     );
 
-    // Extended CONNECT: adds :scheme and :protocol, never :path.
+    // Extended CONNECT: adds :scheme, :path and :protocol.
     let shared = shared_with_encoder();
     let mut peer_enc = Encoder::new(4096, true);
     let section = peer_enc.encode_section(
@@ -777,6 +777,7 @@ fn connect_request_shape() {
                 Bytes::from_static(b":authority"),
                 Bytes::from_static(b"example.com"),
             ),
+            (Bytes::from_static(b":path"), Bytes::from_static(b"/")),
             (
                 Bytes::from_static(b":protocol"),
                 Bytes::from_static(b"webtransport"),
@@ -945,4 +946,41 @@ fn oversized_trailer_section_is_rejected() {
         request.poll_recv_data(&mut cx),
         Poll::Ready(Err(StreamError::Qpack(QpackError::DecompressionFailed)))
     );
+}
+
+/// Pseudo-headers of a request as `build_request` gets them.
+fn lines(fields: &[(&'static str, &'static str)]) -> Vec<(Bytes, Bytes)> {
+    fields
+        .iter()
+        .map(|(name, value)| {
+            (
+                Bytes::from_static(name.as_bytes()),
+                Bytes::from_static(value.as_bytes()),
+            )
+        })
+        .collect()
+}
+
+// Requirement: a request without a mandatory pseudo-header is malformed and
+// resets its stream, also an extended CONNECT (RFC 9114 Section 4.3.1,
+// RFC 8441 Section 4).
+#[test]
+fn extended_connect_needs_scheme_authority_and_path() {
+    let complete = [
+        (":method", "CONNECT"),
+        (":protocol", "websocket"),
+        (":scheme", "https"),
+        (":authority", "example.com"),
+        (":path", "/chat"),
+    ];
+    assert!(build_request(lines(&complete), true).is_ok());
+    for missing in [":scheme", ":authority", ":path"] {
+        let mut fields = complete.to_vec();
+        fields.retain(|(name, _)| *name != missing);
+        assert_eq!(
+            build_request(lines(&fields), true).unwrap_err(),
+            StreamError::Message,
+            "without {missing}"
+        );
+    }
 }

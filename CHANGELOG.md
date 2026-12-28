@@ -422,6 +422,7 @@
 - **Chunk extensions are ignored**: Ferron accepts HTTP/1 requests with chunk extensions, up to 1024 bytes for the line of a chunk and 16 KiB for a request. Until now, the connection ended without a response (RFC 9112 section 7.1.1).
 - **The runtime compiles for musl**: the `zincio` crate did not compile for Linux with musl.
 - **Connections to backends on Windows**: a connection counts as open only once the TCP handshake is done. Until now, the first read could fail.
+- **Extended CONNECT over HTTP/3 needs a complete target**: with `h3_enable_connect_protocol`, an extended CONNECT request without `:scheme`, `:authority` or `:path` is malformed and now always resets its stream with `H3_MESSAGE_ERROR`.
 
 #### HTTP basic authentication
 

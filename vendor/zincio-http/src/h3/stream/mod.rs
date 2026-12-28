@@ -889,8 +889,8 @@ fn now() -> u64 {
 /// - pseudo-headers must precede all regular fields;
 /// - duplicate pseudo-headers and unknown ones are `H3_MESSAGE_ERROR`;
 /// - `:method`, `:scheme` and `:path` are required (except CONNECT, which
-///   requires only `:authority`, plus `:scheme` and `:protocol` for an
-///   extended CONNECT; a plain CONNECT must not carry `:scheme`/`:path`);
+///   requires only `:authority`, plus `:scheme`, `:path` and `:protocol` for
+///   an extended CONNECT; a plain CONNECT must not carry `:scheme`/`:path`);
 /// - `:protocol` is only valid on CONNECT requests (RFC 9220).
 #[inline]
 fn build_request(
@@ -941,26 +941,27 @@ fn build_request(
         // This would indicate an extended CONNECT request.
         return Err(StreamError::Message);
     }
-    if connect {
-        if !extended {
-            // RFC 9114 Section 4.1: a plain CONNECT carries only `:method`
-            // and `:authority`; `:scheme` and `:path` must be omitted.
-            if authority.is_none() || scheme.is_some() || path.is_some() {
-                return Err(StreamError::Message);
-            }
+    let authority = authority.ok_or(StreamError::Message)?;
+    let uri = if connect && !extended {
+        // RFC 9114 Section 4.4: a plain CONNECT carries only `:method` and
+        // `:authority`; `:scheme` and `:path` must be omitted.
+        if scheme.is_some() || path.is_some() {
+            return Err(StreamError::Message);
         }
-    } else if scheme.is_none() || path.is_none() || authority.is_none() {
-        return Err(StreamError::Message);
-    }
+        build_uri(b"http", &authority, b"")?
+    } else {
+        // RFC 8441 Section 4, which RFC 9220 Section 3 takes over: an
+        // extended CONNECT has the same target as any other request.
+        let scheme = scheme.ok_or(StreamError::Message)?;
+        let path = path.ok_or(StreamError::Message)?;
+        let path: &[u8] = if connect { b"" } else { &path };
+        build_uri(&scheme, &authority, path)?
+    };
 
-    let uri = build_uri(connect, &scheme, &authority, &path)?;
-
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .version(Version::HTTP_3)
-        .body(())
-        .expect("validated parts build a request");
+    let mut request = Request::new(());
+    *request.method_mut() = method;
+    *request.uri_mut() = uri;
+    *request.version_mut() = Version::HTTP_3;
     for (name, value) in regular {
         // `try_append` reports the header map's capacity instead of
         // panicking: a field section can carry more distinct names than the
@@ -988,45 +989,16 @@ fn take_pseudo(slot: &mut Option<Bytes>, value: Bytes) -> Result<(), StreamError
     Ok(())
 }
 
+/// Assembles the URI from its parts, which skips the combined string that
+/// parsing a whole URI would need.
 #[inline]
-fn build_uri(
-    connect: bool,
-    scheme: &Option<Bytes>,
-    authority: &Option<Bytes>,
-    path: &Option<Bytes>,
-) -> Result<Uri, StreamError> {
-    if connect {
-        // RFC 9220: the target is (scheme, authority). The request URI
-        // conventionally carries the authority
-        let authority = authority.as_ref().expect("CONNECT authority validated");
-        let scheme = scheme
-            .as_ref()
-            .map(|s| String::from_utf8_lossy(s))
-            .unwrap_or_else(|| std::borrow::Cow::from("http"));
-        return Uri::builder()
-            .scheme(scheme.as_ref())
-            .authority(String::from_utf8_lossy(authority).as_ref())
-            .path_and_query("")
-            .build()
-            .map_err(|_| StreamError::Message);
-    }
-    let scheme = scheme.as_ref().expect("scheme validated");
-    let path = path.as_ref().expect("path validated");
-    // Assemble the URI from validated parts rather than `format!` + a full
-    // URI string parse: the builder converts each part once and skips the
-    // combined-string allocation.
-    match authority {
-        Some(authority) => Uri::builder()
-            .scheme(String::from_utf8_lossy(scheme).as_ref())
-            .authority(String::from_utf8_lossy(authority).as_ref())
-            .path_and_query(String::from_utf8_lossy(path).as_ref())
-            .build()
-            .map_err(|_| StreamError::Message),
-        None => Uri::builder()
-            .path_and_query(String::from_utf8_lossy(path).as_ref())
-            .build()
-            .map_err(|_| StreamError::Message),
-    }
+fn build_uri(scheme: &[u8], authority: &[u8], path: &[u8]) -> Result<Uri, StreamError> {
+    Uri::builder()
+        .scheme(scheme)
+        .authority(authority)
+        .path_and_query(path)
+        .build()
+        .map_err(|_| StreamError::Message)
 }
 
 /// A connection-specific field, which makes an HTTP/3 message malformed (RFC 9114
