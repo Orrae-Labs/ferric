@@ -499,10 +499,7 @@ impl Parser {
                 && port.is_none()
                 && next.had_whitespace
                 && !next.had_comma
-                && matches!(
-                    next.kind,
-                    TokenKind::StringBare | TokenKind::Number | TokenKind::LBracket
-                );
+                && can_start_host(next.kind);
             if !is_protocol {
                 return Ok(HostPattern {
                     labels: host_labels(labels, span)?,

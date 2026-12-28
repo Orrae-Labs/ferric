@@ -2320,6 +2320,7 @@ fn no_part_of_a_host_is_lost() {
     };
     assert_eq!(hosts("http a b.example { }"), ["http a", "b.example"]);
     assert_eq!(hosts("http a:80 b { }"), ["http a:80", "b"]);
+    assert_eq!(hosts("http true { }"), ["http true"]);
     for text in [
         "a:80.b { }",
         "http . { }",
