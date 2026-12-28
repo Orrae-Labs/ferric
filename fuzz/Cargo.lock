@@ -626,13 +626,10 @@ dependencies = [
  "parking_lot",
  "quick_cache",
  "rustc-hash",
- "rustls",
- "rustls-native-certs",
  "serde_json",
  "subtle",
  "tokio",
  "typemap_rev",
- "webpki-roots",
  "xxhash-rust",
  "zincio",
 ]
@@ -775,7 +772,6 @@ dependencies = [
  "protox",
  "rand",
  "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "tokio",
@@ -783,7 +779,6 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
- "webpki-roots",
 ]
 
 [[package]]
