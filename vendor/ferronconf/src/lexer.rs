@@ -61,6 +61,9 @@ pub struct Token {
     pub lexeme: String,
     pub span: Span,
     pub had_whitespace: bool,
+    /// Whether this token is on another line than the one before it. A backslash at the end of
+    /// a line joins it with the next one.
+    pub had_newline: bool,
     /// Whether a comma separates this token from the one before it. The lexer skips commas,
     /// but a host after one starts a new pattern.
     pub had_comma: bool,
@@ -115,7 +118,6 @@ impl Cursor<'_> {
 #[derive(Default)]
 struct Gap {
     is_empty: bool,
-    /// Whether the token is on another line, unless a backslash joins the lines.
     has_newline: bool,
     blank_lines: usize,
 }
@@ -184,6 +186,7 @@ impl<'a> Lexer<'a> {
                 lexeme,
                 span,
                 had_whitespace: !gap.is_empty,
+                had_newline: gap.has_newline,
                 had_comma: !is_comment && std::mem::take(&mut self.has_pending_comma),
                 blank_lines: gap.blank_lines,
             }));

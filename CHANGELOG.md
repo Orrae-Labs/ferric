@@ -588,6 +588,7 @@
 - **Comments after a brace**: A comment on the same line as a `{`, after a semicolon, or behind an expression of a `match` block no longer makes the file invalid.
 - **Host names that start with a digit**: `1and1.example { }` was read as the host `and1.example` with the protocol `1`, and then refused or left out. It is one host now. Names with characters that a host cannot have, such as `www*.example.com` or `a/b`, are an error with their position.
 - **Syntax errors**: A syntax error names what stands in the file, for example `Expected '{', got ';'`, and not the internal name of the token.
+- **`include` before a host block**: `include /etc/ferron/a.conf` without quotes, followed by a host block, was read as a part of the list of hosts. The file was not included, or the configuration was refused. The end of a line ends a list of hosts now, unless a comma stands there.
 
 #### Abuse protection
 

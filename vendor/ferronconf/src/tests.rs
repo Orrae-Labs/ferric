@@ -2416,3 +2416,33 @@ fn hosts_can_start_with_digits() {
         assert!(Config::from_str(text).is_err(), "{text}");
     }
 }
+
+// Requirement: the settings of a block apply only to the hosts that are written for it.
+#[test]
+fn a_directive_is_not_a_host_of_the_block_on_the_next_line() {
+    for directive in [
+        "include /etc/ferron/a.conf",
+        "include conf.d/a.conf",
+        "include a.conf b.conf # comment",
+        "enabled",
+        "enabled true",
+        "number 5",
+    ] {
+        for host in ["example.com", "*", "http example.com:80", "[::1]:80"] {
+            let text = format!("{directive}\n\n{host} {{\n}}\n");
+            let config = Config::from_str(&text).unwrap_or_else(|error| panic!("{text}: {error}"));
+            assert_eq!(config.statements.len(), 2, "{text}");
+            assert_eq!(
+                config.find_host_blocks()[0].get_host_patterns(),
+                [host.replace(['[', ']'], "")],
+                "{text}"
+            );
+        }
+    }
+    assert!(Config::from_str("a.example\nb.example { }").is_err());
+    let hosts = Config::from_str("a.example,\nb.example,c.example\n{ }").unwrap();
+    assert_eq!(
+        hosts.find_host_blocks()[0].get_host_patterns(),
+        ["a.example", "b.example", "c.example"]
+    );
+}

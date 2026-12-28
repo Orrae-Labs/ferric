@@ -53,6 +53,7 @@ impl Parser {
                 lexeme: String::new(),
                 span: end,
                 had_whitespace: true,
+                had_newline: true,
                 had_comma: false,
                 blank_lines: 0,
             },
@@ -307,6 +308,10 @@ impl Parser {
 
         let mut args = Vec::new();
         while can_start_value(self.peek().kind) {
+            // Values can go on in the next line, but not with a host such as `*` or `[::1]`.
+            if self.depth == 0 && self.peek().had_newline && self.is_at_host_block() {
+                break;
+            }
             let next = self.peek();
             if !args.is_empty() && !next.had_whitespace {
                 return Err(ParseErrorKind::ValuesNotSeparated.at(next.span));
@@ -581,11 +586,17 @@ impl Parser {
     /// there are from it on. `None` means that a block follows the hosts.
     fn count_tokens_after_hosts(&self) -> Option<usize> {
         let mut rest = self.tokens.as_slice();
+        let mut is_first = true;
         let mut is_in_brackets = false;
         while let Some((token, after)) = rest.split_first() {
             if token.kind == TokenKind::LBrace {
                 return None;
             }
+            // On another line, a host without a comma before it is in another statement.
+            if token.had_newline && !token.had_comma && !is_first && !is_comment(token) {
+                return Some(rest.len());
+            }
+            is_first = false;
             if is_in_brackets {
                 is_in_brackets = token.kind != TokenKind::RBracket;
             } else if token.kind == TokenKind::LBracket {
