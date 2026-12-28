@@ -29,7 +29,7 @@ use std::fs::TryLockError;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 use std::{fmt, fs};
 
 use parking_lot::{Mutex, RwLock, RwLockReadGuard};
@@ -343,6 +343,17 @@ fn link_target(path: &Path) -> std::io::Result<PathBuf> {
     ))
 }
 
+/// When the file was last written, as Unix time in seconds, or `now` if that is
+/// unknown or in the future. The keys are as old as the file, not as the server
+/// or its configuration.
+fn written_at(filename: &str, now: u64) -> u64 {
+    fs::metadata(filename)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(now, |time| time.as_secs().min(now))
+}
+
 /// Takes the lock that everyone who rotates the keys in `filename` holds from
 /// reading the file until it is replaced. Dropping the result releases it.
 ///
@@ -629,7 +640,7 @@ struct TicketRotatorState {
     current: CustomTicketEncryptor,
     /// Newest first; these only decrypt.
     previous: Vec<CustomTicketEncryptor>,
-    /// When `current` was installed, as Unix time in seconds.
+    /// When `current` was put into the key file, as Unix time in seconds.
     current_since: u64,
     /// The keys last read from or written to the key file, to notice that
     /// another instance rotated them.
@@ -762,7 +773,7 @@ impl TicketKeyRotator {
         let state = TicketRotatorState {
             current,
             previous,
-            current_since: UnixTime::now().as_secs(),
+            current_since: written_at(&key_file, UnixTime::now().as_secs()),
             stek_hash: TicketKey::hash_all(keys),
         };
 
@@ -830,7 +841,7 @@ impl TicketKeyRotator {
                 *self.state.write() = TicketRotatorState {
                     current,
                     previous,
-                    current_since: now,
+                    current_since: written_at(&self.key_file, now),
                     stek_hash,
                 };
                 return Some(Rotation::Reloaded);

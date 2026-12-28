@@ -653,6 +653,50 @@ fn writing_a_key_file_leaves_other_files_alone() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
+// Requirement: keys that are due are rotated however often the server starts or
+// reloads its configuration.
+#[test]
+fn the_rotation_interval_starts_when_the_file_was_written() {
+    let hour = Duration::from_hours(1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("age.keys");
+    let path = path.to_str().unwrap();
+    persist_ticket_keys(path, &[create_test_ticket_key()]).unwrap();
+    let write_at = |time| {
+        let file = std::fs::File::options().append(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    let start = || {
+        let keys = load_ticket_keys(path).unwrap();
+        TicketKeyRotator::new(&keys, Some(hour), path.to_owned(), 5).unwrap()
+    };
+    let keys_after_use = |rotator: &TicketKeyRotator| {
+        assert!(rotator.encrypt(b"ticket").is_some());
+        load_ticket_keys(path).unwrap().len()
+    };
+    let now = std::time::SystemTime::now();
+
+    write_at(now - hour / 2);
+    assert_eq!(keys_after_use(&start()), 1);
+    let running = start();
+    write_at(now - hour * 2);
+    assert_eq!(keys_after_use(&start()), 2);
+    assert_eq!(keys_after_use(&start()), 2);
+
+    // The same for keys of another server.
+    write_at(now - hour / 2);
+    std::assert_matches!(
+        running.rotate(UnixTime::now().as_secs()),
+        Some(Rotation::Reloaded)
+    );
+    let age = UnixTime::now().as_secs() - running.state.read().current_since;
+    assert!((1790..1900).contains(&age), "{age}");
+
+    // The clock of the file server can be wrong.
+    write_at(now + hour * 24 * 365);
+    assert!(start().state.read().current_since <= UnixTime::now().as_secs());
+}
+
 // Requirement: when two hosts or servers rotate the keys of one file at once,
 // the file has the key that each of them uses.
 #[test]
