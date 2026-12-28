@@ -539,6 +539,52 @@ fn test_resolve_affinity_index_ip_affinity() {
     assert_eq!(idx, idx2);
 }
 
+/// The backend that affinity picks for each of 1000 clients.
+fn affinity_backends(
+    ring: &RwLock<ConsistentHashRing>,
+    backends: &[Arc<ResolvedUpstream>],
+) -> Vec<Arc<ResolvedUpstream>> {
+    (0..1000)
+        .map(|client| {
+            let key = format!("client-{client}");
+            let excluded = FxHashSet::default();
+            let index = resolve_affinity_index(
+                &AffinityType::Ip,
+                key.as_bytes(),
+                backends,
+                &excluded,
+                ring,
+            );
+            Arc::clone(&backends[index.unwrap()])
+        })
+        .collect()
+}
+
+#[test]
+fn affinity_does_not_depend_on_the_order_of_the_backends() {
+    let mut backends = ["http://a", "http://b", "http://c"].map(make_upstream);
+    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let before = affinity_backends(&ring, &backends);
+    for _ in 0..backends.len() {
+        backends.rotate_left(1);
+        assert_eq!(affinity_backends(&ring, &backends), before);
+    }
+}
+
+#[test]
+fn a_replaced_backend_moves_only_its_own_clients() {
+    let [a, b, c, d] = ["http://a", "http://b", "http://c", "http://d"].map(make_upstream);
+    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let before = affinity_backends(&ring, &[a.clone(), b.clone(), c.clone()]);
+    let backends = [a, c, d.clone()];
+    let after = affinity_backends(&ring, &backends);
+    let new_ring = RwLock::new(ConsistentHashRing::new(&backends));
+    assert_eq!(after, affinity_backends(&new_ring, &backends));
+    for (old, new) in before.iter().zip(&after) {
+        assert!(new == old || *old == b || *new == d, "{old:?} -> {new:?}");
+    }
+}
+
 #[test]
 fn test_select_backend_index_least_connections_fewer_connections() {
     let backends = vec![

@@ -157,7 +157,7 @@ impl<K: Eq + Hash, T> Default for LookupCache<K, T> {
 impl<K, T> LookupCache<K, T>
 where
     K: Clone + Eq + Hash + Send + Sync + 'static,
-    T: Clone + Send + Sync + 'static,
+    T: Clone + Ord + Send + Sync + 'static,
 {
     /// The records for `key`, unless they need a lookup.
     pub(super) fn cached(&self, key: &K) -> Option<Vec<T>> {
@@ -271,6 +271,9 @@ where
                     entry.use_until = entry.use_until.min(now + STALE_RECHECK);
                     records.append(&mut kept);
                 }
+                // DNS servers rotate their answers. With a fixed order, the load
+                // balancer sees a change only if the backends did change.
+                records.sort_unstable();
                 entry.records = records;
             }
             LookupOutcome::Failed if entry.use_stale(now).is_some() => {}
@@ -511,6 +514,20 @@ mod tests {
         tokio::time::advance(EMPTY_RECHECK).await;
         let failed = request(&cache, Duration::ZERO, LookupOutcome::Failed).await;
         assert_eq!(failed, NOTHING);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rotated_answers_give_the_records_in_the_same_order() {
+        let cache = Arc::<TestCache>::default();
+        for records in [vec![1, 2, 3], vec![2, 3, 1], vec![3, 1, 2]] {
+            let rotated = LookupOutcome::Found {
+                records,
+                ttl: TTL,
+                unanswered: Vec::new(),
+            };
+            assert_eq!(request(&cache, Duration::ZERO, rotated).await, [1, 2, 3]);
+            tokio::time::advance(TTL).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]

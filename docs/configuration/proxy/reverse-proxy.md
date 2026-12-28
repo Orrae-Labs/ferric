@@ -372,6 +372,7 @@ example.com {
 - With `retry_connection` enabled, a failed affinity-targeted backend triggers a retry on another backend.
 - Cookie affinity sets the cookie on the first request when no valid cookie is present.
 - Ferron uses the affinity key with a consistent hash ring for deterministic routing.
+- When backends are added or removed, for example by a DNS change, only the clients of a removed backend and a share of the others for each new backend move. The order of the addresses in a DNS answer does not matter.
 
 ## Priority-based failover
 

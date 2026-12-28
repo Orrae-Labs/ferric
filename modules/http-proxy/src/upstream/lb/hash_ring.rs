@@ -18,8 +18,8 @@ use crate::types::upstream::ResolvedUpstream;
 )]
 pub struct ConsistentHashRing {
     nodes: Vec<(u64, usize)>,
-    backend_count: usize,
-    weights_hash: u64,
+    /// What the indexes in `nodes` refer to.
+    backends: Vec<Arc<ResolvedUpstream>>,
 }
 
 impl ConsistentHashRing {
@@ -41,11 +41,9 @@ impl ConsistentHashRing {
         )
     )]
     pub fn new(backends: &[Arc<ResolvedUpstream>]) -> Self {
-        let (nodes, weights_hash) = Self::build_nodes(backends);
         Self {
-            nodes,
-            backend_count: backends.len(),
-            weights_hash,
+            nodes: Self::build_nodes(backends),
+            backends: backends.to_vec(),
         }
     }
 
@@ -55,19 +53,14 @@ impl ConsistentHashRing {
     }
 
     #[inline]
-    fn build_nodes(backends: &[Arc<ResolvedUpstream>]) -> (Vec<(u64, usize)>, u64) {
+    fn build_nodes(backends: &[Arc<ResolvedUpstream>]) -> Vec<(u64, usize)> {
         let total_vnodes: usize = backends
             .iter()
             .map(|b| Self::effective_weight(b.weight))
             .sum();
         let mut nodes = Vec::with_capacity(total_vnodes);
-        let mut weights_hash = 0u64;
 
         for (idx, backend) in backends.iter().enumerate() {
-            weights_hash = weights_hash
-                .wrapping_mul(31)
-                .wrapping_add(u64::from(backend.weight));
-
             let vnode_count = Self::effective_weight(backend.weight);
             for vnode in 0..vnode_count {
                 let key = format!("{}#{}", backend.proxy_to, vnode);
@@ -79,7 +72,7 @@ impl ConsistentHashRing {
         }
 
         nodes.sort_by_key(|&(hash, _)| hash);
-        (nodes, weights_hash)
+        nodes
     }
 
     #[inline]
@@ -118,6 +111,8 @@ impl ConsistentHashRing {
         start_idx_refined.map(|&(_, id)| id)
     }
 
+    /// Whether the ring was built for other backends, or for these in another
+    /// order. The indexes from [`Self::get`] are then wrong.
     #[inline]
     #[must_use]
     #[cfg_attr(
@@ -128,13 +123,7 @@ impl ConsistentHashRing {
         )
     )]
     pub fn needs_rebuild(&self, backends: &[Arc<ResolvedUpstream>]) -> bool {
-        if self.backend_count != backends.len() {
-            return true;
-        }
-        let hash = backends.iter().fold(0u64, |h, b| {
-            h.wrapping_mul(31).wrapping_add(u64::from(b.weight))
-        });
-        self.weights_hash != hash
+        self.backends != backends
     }
 
     #[inline]
@@ -146,10 +135,7 @@ impl ConsistentHashRing {
         )
     )]
     pub fn rebuild(&mut self, backends: &[Arc<ResolvedUpstream>]) {
-        let (nodes, weights_hash) = Self::build_nodes(backends);
-        self.nodes = nodes;
-        self.backend_count = backends.len();
-        self.weights_hash = weights_hash;
+        *self = Self::new(backends);
     }
 
     #[cfg(feature = "fuzz")]
