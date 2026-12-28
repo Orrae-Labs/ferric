@@ -12,9 +12,12 @@ impl Config {
     fn find_host_blocks(&self) -> Vec<&HostBlock> {
         self.statements
             .iter()
-            .filter_map(|statement| match statement {
-                Statement::HostBlock(block) => Some(block),
-                _ => None,
+            .filter_map(|statement| {
+                if let Statement::HostBlock(block) = statement {
+                    Some(block)
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -22,9 +25,12 @@ impl Config {
     fn find_match_blocks(&self) -> Vec<&MatchBlock> {
         self.statements
             .iter()
-            .filter_map(|statement| match statement {
-                Statement::MatchBlock(block) => Some(block),
-                _ => None,
+            .filter_map(|statement| {
+                if let Statement::MatchBlock(block) = statement {
+                    Some(block)
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -43,9 +49,14 @@ impl Block {
 fn find_directives<'a>(statements: &'a [Statement], name: &str) -> Vec<&'a Directive> {
     statements
         .iter()
-        .filter_map(|statement| match statement {
-            Statement::Directive(directive) if directive.name == name => Some(directive),
-            _ => None,
+        .filter_map(|statement| {
+            if let Statement::Directive(directive) = statement
+                && directive.name == name
+            {
+                Some(directive)
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -60,9 +71,10 @@ impl Directive {
     }
 
     fn get_boolean_arg(&self, index: usize) -> Option<bool> {
-        match self.args.get(index)? {
-            Value::Boolean(value, _) => Some(*value),
-            _ => None,
+        if let Value::Boolean(value, _) = self.args.get(index)? {
+            Some(*value)
+        } else {
+            None
         }
     }
 
@@ -73,23 +85,26 @@ impl Directive {
 
 impl Value {
     const fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::Integer(value, _) => Some(*value),
-            _ => None,
+        if let Self::Integer(value, _) = self {
+            Some(*value)
+        } else {
+            None
         }
     }
 
     const fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Float(value, _) => Some(*value),
-            _ => None,
+        if let Self::Float(value, _) = self {
+            Some(*value)
+        } else {
+            None
         }
     }
 
     fn as_interpolated_string(&self) -> Option<&[StringPart]> {
-        match self {
-            Self::InterpolatedString(parts, _) => Some(parts),
-            _ => None,
+        if let Self::InterpolatedString(parts, _) = self {
+            Some(parts)
+        } else {
+            None
         }
     }
 }
@@ -123,37 +138,39 @@ impl HostPattern {
 
 impl Operand {
     fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(text, _) => Some(text),
-            _ => None,
+        if let Self::String(text, _) = self {
+            Some(text)
+        } else {
+            None
         }
     }
 
     fn as_identifier(&self) -> Option<&[String]> {
-        match self {
-            Self::Identifier(path, _) => Some(path),
-            _ => None,
+        if let Self::Identifier(path, _) = self {
+            Some(path)
+        } else {
+            None
         }
     }
 
     const fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::Integer(value, _) => Some(*value),
-            _ => None,
+        if let Self::Integer(value, _) = self {
+            Some(*value)
+        } else {
+            None
         }
     }
 
     const fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Float(value, _) => Some(*value),
-            _ => None,
+        if let Self::Float(value, _) = self {
+            Some(*value)
+        } else {
+            None
         }
     }
 }
 
-#[test]
-fn test_parser_example() {
-    let input = r#"
+const EXAMPLE: &str = r#"
 # Global runtime settings
 {
   runtime {
@@ -206,9 +223,9 @@ tcp *:5432 {
 }
 "#;
 
-    let config = Config::from_str(input).expect("Failed to parse config");
-
-    // 1. Check Global Block
+#[test]
+fn example_global_block() {
+    let config = Config::from_str(EXAMPLE).unwrap();
     let global_block = config
         .statements
         .iter()
@@ -227,8 +244,11 @@ tcp *:5432 {
             .expect("io_uring not found");
         assert_eq!(io_uring.get_boolean_arg(0), Some(true));
     }
+}
 
-    // 2. Check Snippet
+#[test]
+fn example_snippet() {
+    let config = Config::from_str(EXAMPLE).unwrap();
     let snippet_block = config
         .statements
         .iter()
@@ -243,8 +263,11 @@ tcp *:5432 {
         assert_eq!(header.get_string_arg(0), Some("X-Curl"));
         assert_eq!(header.get_integer_arg(1), Some(1));
     }
+}
 
-    // 3. Check Matcher
+#[test]
+fn example_matcher() {
+    let config = Config::from_str(EXAMPLE).unwrap();
     let match_blocks = config.find_match_blocks();
     let curl_client = match_blocks
         .iter()
@@ -258,8 +281,11 @@ tcp *:5432 {
         Some("request.header.user_agent".to_string())
     );
     assert_eq!(expr.right.as_str(), Some("curl"));
+}
 
-    // 4. Check 'true.example' Host Block
+#[test]
+fn example_true_example_host_block() {
+    let config = Config::from_str(EXAMPLE).unwrap();
     let true_example = config
         .statements
         .iter()
@@ -291,8 +317,11 @@ tcp *:5432 {
     } else {
         panic!("Expected interpolation for root argument");
     }
+}
 
-    // 5. Check 'http *' Host Block
+#[test]
+fn example_http_host_block() {
+    let config = Config::from_str(EXAMPLE).unwrap();
     let http_star = config
         .statements
         .iter()
@@ -318,8 +347,11 @@ tcp *:5432 {
         .expect("header directive not found");
     assert_eq!(powered_by.get_string_arg(0), Some("X-Powered-By"));
     assert_eq!(powered_by.get_string_arg(1), Some("MyServer"));
+}
 
-    // 6. Check 'example.com' Host Block
+#[test]
+fn example_example_com_host_block() {
+    let config = Config::from_str(EXAMPLE).unwrap();
     let example_com = config
         .statements
         .iter()
@@ -347,8 +379,11 @@ tcp *:5432 {
         .find_directive("if")
         .expect("if directive not found");
     assert_eq!(if_directive.args[0].as_str(), Some("curl_client"));
+}
 
-    // 7. Check TCP service
+#[test]
+fn example_tcp_service() {
+    let config = Config::from_str(EXAMPLE).unwrap();
     let tcp_service = config
         .statements
         .iter()
@@ -374,8 +409,11 @@ tcp *:5432 {
         .find_directive("proxy")
         .expect("proxy directive not found");
     assert_eq!(proxy.get_string_arg(0), Some("localhost:5432"));
+}
 
-    // 8. Check "*:8443" block
+#[test]
+fn example_8443_block() {
+    let config = Config::from_str(EXAMPLE).unwrap();
     let has_wildcard = config.statements.iter().any(|s| {
         if let Statement::HostBlock(hb) = s {
             hb.hosts
@@ -388,7 +426,6 @@ tcp *:5432 {
     assert!(has_wildcard, "wildcard host block not found");
 }
 
-#[allow(clippy::approx_constant)]
 #[test]
 fn test_complex_values() {
     let input = r#"
@@ -1016,12 +1053,11 @@ fn test_edge_nested_blocks_via_display() {
 fn test_edge_multiple_global_blocks() {
     let input = "{ a 1 } { b 2 }";
     let config = Config::from_str(input).expect("multiple global blocks should parse");
-    let global_blocks: Vec<_> = config
+    let global_blocks = config
         .statements
         .iter()
-        .filter(|s| matches!(s, Statement::GlobalBlock(_)))
-        .collect();
-    assert_eq!(global_blocks.len(), 2);
+        .filter(|s| matches!(s, Statement::GlobalBlock(_)));
+    assert_eq!(global_blocks.count(), 2);
 }
 
 #[test]
@@ -1429,12 +1465,11 @@ fn test_display_global_block() {
     let config = Config::from_str(input).expect("parse");
     let formatted = config.to_string();
     let reparsed = Config::from_str(&formatted).expect("round-trip");
-    let global_blocks: Vec<_> = reparsed
+    let global_blocks = reparsed
         .statements
         .iter()
-        .filter(|s| matches!(s, Statement::GlobalBlock(_)))
-        .collect();
-    assert_eq!(global_blocks.len(), 1);
+        .filter(|s| matches!(s, Statement::GlobalBlock(_)));
+    assert_eq!(global_blocks.count(), 1);
 }
 
 #[test]
@@ -2034,9 +2069,11 @@ fn comments_between_the_hosts_of_a_list() {
         );
         let comments: Vec<_> = comments
             .iter()
-            .map(|comment| match comment {
-                Statement::Comment(text, _) => text.as_str(),
-                other => panic!("{other:?} in {text}"),
+            .map(|comment| {
+                let Statement::Comment(comment, _) = comment else {
+                    panic!("{comment:?} in {text}");
+                };
+                comment.as_str()
             })
             .collect();
         assert_eq!(comments, ["# one", "# two"], "{text}");
@@ -2146,7 +2183,7 @@ fn deeply_nested_blocks_are_refused() {
         };
         let config = nested(MAX_BLOCK_DEPTH).unwrap();
         assert_eq!(config, config.clone());
-        assert!(!format!("{config}{config:?}").is_empty());
+        assert!(format!("{config}{config:?}").contains('a'));
         for depth in [MAX_BLOCK_DEPTH + 1, 200_000] {
             let error = nested(depth).unwrap_err().to_string();
             assert!(error.contains("nested deeper"), "{error}");

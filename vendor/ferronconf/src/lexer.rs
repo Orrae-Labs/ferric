@@ -329,10 +329,10 @@ impl<'a> Lexer<'a> {
     fn read_raw_string(&mut self, start: Span) -> Result<String, ParseError> {
         self.cursor.advance();
         let text = self.cursor.take_while(|c| c != '"');
-        match self.cursor.advance() {
-            Some(_quote) => Ok(text),
-            None => Err(ParseErrorKind::UnterminatedString.at(start)),
+        if self.cursor.advance().is_none() {
+            return Err(ParseErrorKind::UnterminatedString.at(start));
         }
+        Ok(text)
     }
 }
 

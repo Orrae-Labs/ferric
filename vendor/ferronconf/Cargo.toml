@@ -10,3 +10,6 @@ keywords = ["config"]
 documentation = "https://docs.rs/ferronconf"
 repository = "https://github.com/ferronweb/ferronconf"
 publish = false
+
+[lints]
+workspace = true

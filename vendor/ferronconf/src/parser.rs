@@ -28,6 +28,10 @@ struct StatementList {
     blank_lines_before: HashMap<usize, usize>,
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct Parser {
     tokens: std::vec::IntoIter<Token>,
     /// Stands for all tokens after the last one.
@@ -410,16 +414,19 @@ impl Parser {
     /// Reads the fraction that can follow `integer`.
     fn parse_number(&mut self, integer: &Token) -> Result<ParsedNumber, ParseError> {
         let Some(fraction) = self.take_if(|token| fraction_digits(token).is_some()) else {
-            return match integer.lexeme.parse() {
-                Ok(number) => Ok(ParsedNumber::Integer(number)),
-                Err(_) => Err(ParseErrorKind::InvalidNumber.at(integer.span)),
-            };
+            let number = integer.lexeme.parse();
+            return number
+                .map(ParsedNumber::Integer)
+                .map_err(|_| ParseErrorKind::InvalidNumber.at(integer.span));
         };
-        match format!("{}{}", integer.lexeme, fraction.lexeme).parse::<f64>() {
-            Ok(number) if number.is_finite() && fraction.lexeme != "." => {
-                Ok(ParsedNumber::Float(number))
-            }
-            Ok(_) | Err(_) => Err(ParseErrorKind::InvalidNumber.at(integer.span)),
+        let text = format!("{}{}", integer.lexeme, fraction.lexeme);
+        let number = text.parse().ok().filter(|number: &f64| number.is_finite());
+        if let Some(number) = number
+            && fraction.lexeme != "."
+        {
+            Ok(ParsedNumber::Float(number))
+        } else {
+            Err(ParseErrorKind::InvalidNumber.at(integer.span))
         }
     }
 
@@ -673,10 +680,8 @@ fn split_path(text: &str) -> impl Iterator<Item = String> {
 }
 
 fn parse_port(text: &str, span: Span) -> Result<u16, ParseError> {
-    match text.parse() {
-        Ok(port) => Ok(port),
-        Err(_) => Err(ParseErrorKind::InvalidPort.at(span)),
-    }
+    text.parse()
+        .map_err(|_| ParseErrorKind::InvalidPort.at(span))
 }
 
 fn host_labels(labels: Vec<String>, span: Span) -> Result<HostLabels, ParseError> {

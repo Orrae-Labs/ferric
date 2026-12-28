@@ -14,7 +14,6 @@
 //! ```
 
 use std::fmt::{self, Write as _};
-
 use std::net::IpAddr;
 
 use super::{
@@ -121,10 +120,10 @@ impl SnippetBlock {
 }
 
 fn write_trailing_comment(f: &mut fmt::Formatter<'_>, comment: Option<&str>) -> fmt::Result {
-    match comment {
-        Some(comment) => write!(f, " {comment}"),
-        None => Ok(()),
+    if let Some(comment) = comment {
+        write!(f, " {comment}")?;
     }
+    Ok(())
 }
 
 /// Writes text for a place between double quotes.
