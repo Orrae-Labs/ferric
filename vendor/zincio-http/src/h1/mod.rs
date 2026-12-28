@@ -22,14 +22,13 @@ use futures_util::FutureExt as _;
 use http::{HeaderMap, HeaderValue, Request, Response, Version, header};
 use http_body::Body;
 use http_body_util::Empty;
-use memchr::memchr3_iter;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     EarlyHints, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
     h1::{
         body::{BodyReader, ReadRequest},
-        head::{BodyLength, HeadError},
+        head::{BodyLength, HeadError, find_end_of_fields, is_request_line_complete},
         io::{SharedIo, fill_buf, write_100_continue, write_early_hints},
         writebuf::WriteBuf,
     },
@@ -198,95 +197,48 @@ where
         self
     }
 
+    /// Reads the bytes of the next request head, or returns `None` at the end of the stream.
     #[inline]
-    async fn get_head(
-        &mut self,
-    ) -> Result<Option<(Bytes, &mut [MaybeUninit<httparse::Header<'static>>])>, std::io::Error>
-    {
-        let mut request_line_read = false;
-        let mut bytes_read: usize = 0;
-        let mut whitespace_trimmed = None;
-        let mut just_started = true;
-        while bytes_read < self.options.max_header_size {
-            let old_bytes_read = bytes_read;
-            let begin_search = old_bytes_read.saturating_sub(3);
-
-            let have_to_read_buf = !just_started || self.read_buf.is_empty();
-            just_started = false;
-            if have_to_read_buf {
-                let n = fill_buf(&mut self.io, &mut self.read_buf).await?;
-                if n == 0 {
-                    if whitespace_trimmed.is_none() {
-                        return Ok(None);
-                    }
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        "unexpected EOF",
-                    ));
-                } else {
-                    self.connection_idle = false;
+    async fn get_head(&mut self) -> Result<Option<Bytes>, HeadError> {
+        // The start of the head that has been searched for its end already.
+        let mut searched = 0;
+        let mut has_request_line = false;
+        let mut max_size = self.options.max_header_size;
+        loop {
+            // Empty lines before the request (RFC 9112 section 2.2)
+            while searched == 0 && self.read_buf.starts_with(b"\r\n") {
+                self.read_buf.advance(2);
+                max_size = max_size.saturating_sub(2);
+            }
+            let head = self.read_buf.get(..max_size).unwrap_or(&self.read_buf);
+            // The start of an empty line
+            if head != b"\r" {
+                has_request_line = has_request_line || is_request_line_complete(head)?;
+                if let Some(end) = find_end_of_fields(head, searched)? {
+                    return Ok(Some(self.read_buf.split_to(end).freeze()));
                 }
-                bytes_read = (old_bytes_read + n).min(self.options.max_header_size);
-            } else {
-                bytes_read =
-                    (old_bytes_read + self.read_buf.len()).min(self.options.max_header_size)
+                searched = head.len();
+            }
+            if head.len() == max_size {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "request too large",
+                )
+                .into());
             }
 
-            if whitespace_trimmed.is_none() {
-                whitespace_trimmed = self.read_buf[old_bytes_read..bytes_read]
-                    .iter()
-                    .position(|b| !b.is_ascii_whitespace());
-            }
-
-            if let Some(whitespace_trimmed) = whitespace_trimmed {
-                // Validate first line (request line) before checking for header/body separator
-                if !request_line_read {
-                    let memchr = memchr3_iter(
-                        b' ',
-                        b'\r',
-                        b'\n',
-                        &self.read_buf[whitespace_trimmed..bytes_read],
-                    );
-                    let mut spaces = 0;
-                    for separator_index in memchr {
-                        if self.read_buf[whitespace_trimmed + separator_index] == b' ' {
-                            if spaces >= 2 {
-                                return Err(std::io::Error::new(
-                                    std::io::ErrorKind::InvalidInput,
-                                    "bad request first line",
-                                ));
-                            }
-                            spaces += 1;
-                        } else if spaces == 2 {
-                            request_line_read = true;
-                            break;
-                        } else {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidInput,
-                                "bad request first line",
-                            ));
-                        }
-                    }
+            if fill_buf(&mut self.io, &mut self.read_buf).await? == 0 {
+                if self.read_buf.is_empty() {
+                    return Ok(None);
                 }
-
-                if request_line_read {
-                    let begin_search = begin_search.max(whitespace_trimmed);
-                    if let Some((separator_index, separator_len)) =
-                        search_header_body_separator(&self.read_buf[begin_search..bytes_read])
-                    {
-                        let to_parse_length =
-                            begin_search + separator_index + separator_len - whitespace_trimmed;
-                        self.read_buf.advance(whitespace_trimmed);
-                        let head = self.read_buf.split_to(to_parse_length);
-                        return Ok(Some((head.freeze(), &mut self.parsed_headers)));
-                    }
-                }
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "unexpected EOF",
+                )
+                .into());
             }
+            self.connection_idle = false;
         }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "request too large",
-        ))
     }
 
     fn is_shutting_down(&self) -> bool {
@@ -666,26 +618,6 @@ async fn rejection_response(
     Response::builder()
         .status(rejection.status())
         .body(Empty::new())
-}
-
-/// Searches for the header/body separator in a given slice.
-/// Returns the index of the separator and the length of the separator.
-#[inline]
-fn search_header_body_separator(slice: &[u8]) -> Option<(usize, usize)> {
-    if slice.len() < 2 {
-        // Slice too short
-        return None;
-    }
-    for (i, b) in slice.iter().copied().enumerate() {
-        if b == b'\r' {
-            if slice[i + 1..].chunks(3).next() == Some(&b"\n\r\n"[..]) {
-                return Some((i, 4));
-            }
-        } else if b == b'\n' && slice.get(i + 1) == Some(&b'\n') {
-            return Some((i, 2));
-        }
-    }
-    None
 }
 
 /// Writes the chunk size to the given buffer in hexadecimal format, followed by `\r\n`.

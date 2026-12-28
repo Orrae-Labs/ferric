@@ -1,6 +1,6 @@
 //! Checks of a request head.
 
-use std::net::Ipv6Addr;
+use std::{fmt, net::Ipv6Addr};
 
 use http::{
     HeaderMap, HeaderName, HeaderValue, Version,
@@ -19,6 +19,69 @@ impl From<std::io::Error> for HeadError {
     #[inline]
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+/// A line of a request that is not what HTTP allows there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LineError {
+    /// A line does not end with CRLF. Recipients disagree about such lines.
+    Ending,
+    /// The first line is not a method, a target and a version.
+    RequestLine,
+}
+
+impl fmt::Display for LineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Ending => "a line does not end with CRLF",
+            Self::RequestLine => "bad request first line",
+        })
+    }
+}
+
+impl std::error::Error for LineError {}
+
+impl From<LineError> for std::io::Error {
+    fn from(error: LineError) -> Self {
+        Self::new(std::io::ErrorKind::InvalidData, error)
+    }
+}
+
+impl From<LineError> for HeadError {
+    fn from(error: LineError) -> Self {
+        Self::Io(error.into())
+    }
+}
+
+/// Finds the end of the empty line after the header fields or trailers at the start of `bytes`,
+/// of which the first `searched` have been searched before.
+pub(super) fn find_end_of_fields(
+    bytes: &[u8],
+    searched: usize,
+) -> Result<Option<usize>, LineError> {
+    for index in memchr::memchr_iter(b'\n', bytes.get(searched..).unwrap_or_default()) {
+        let end = searched + index + 1;
+        let lines = bytes.get(..end).unwrap_or(bytes);
+        if !lines.ends_with(b"\r\n") {
+            return Err(LineError::Ending);
+        }
+        if lines.len() == 2 || lines.ends_with(b"\r\n\r\n") {
+            return Ok(Some(end));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the request line at the start of `head` is there as a whole. Finds out early that the
+/// client does not speak HTTP.
+pub(super) fn is_request_line_complete(head: &[u8]) -> Result<bool, LineError> {
+    let end = memchr::memchr2(b'\r', b'\n', head);
+    let line = head.get(..end.unwrap_or(head.len())).unwrap_or(head);
+    match memchr::memchr_iter(b' ', line).count() {
+        3.. => Err(LineError::RequestLine),
+        0 | 1 if end.is_some() => Err(LineError::RequestLine),
+        0..=2 => Ok(end.is_some()),
     }
 }
 
@@ -166,6 +229,28 @@ pub(super) fn is_allowed_trailer(name: &HeaderName) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: every line ends with CRLF, and the first empty one ends the fields
+    // (RFC 9112 section 2.1), wherever the search begins.
+    #[test]
+    fn fields_end_at_the_first_empty_line() {
+        for (bytes, expected) in [
+            (&b"a: b\r\n\r\nc: d\r\n\r\n"[..], Ok(Some(8))),
+            (b"\r\na: b\r\n\r\n", Ok(Some(2))),
+            (b"a: b\r\n\r", Ok(None)),
+            (b"a: b\r\n", Ok(None)),
+            (b"", Ok(None)),
+            (b"a: b\n\r\n", Err(LineError::Ending)),
+            (b"a: b\r\n\n", Err(LineError::Ending)),
+            (b"\n", Err(LineError::Ending)),
+        ] {
+            assert_eq!(find_end_of_fields(bytes, 0), expected, "{bytes:?}");
+            let searched_until = (1..=bytes.len())
+                .find(|&end| find_end_of_fields(&bytes[..end], end - 1) != Ok(None));
+            let found = searched_until.map(|end| find_end_of_fields(&bytes[..end], end - 1));
+            assert_eq!(found.unwrap_or(Ok(None)), expected, "{bytes:?}");
+        }
+    }
 
     // Requirement: a name or address, and an optional port of digits (RFC 9110 section 7.2,
     // RFC 3986 section 3.2.2).

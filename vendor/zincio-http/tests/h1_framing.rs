@@ -244,3 +244,46 @@ async fn the_trailer_section_has_the_size_limit_of_a_head() {
     assert!(!served.targets().contains(&"/next"));
     assert!(served.result.is_err());
 }
+
+// Requirement: all recipients must see the same lines (RFC 9112 section 2.2), so a line that
+// ends with a bare LF is refused, and nothing after it is lost silently.
+#[tokio::test]
+async fn a_line_without_crlf_is_refused() {
+    for request in [
+        "GET / HTTP/1.1\r\nHost: a\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a\n\n",
+        "GET / HTTP/1.1\nHost: a\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a\nAccept: b\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a\rAccept: b\r\n\r\n",
+    ] {
+        let whole = format!("{request}{NEXT}");
+        assert_refused(&serve(&[&whole]).await, "400", &whole);
+        assert_refused(&serve(&[request, NEXT]).await, "400", request);
+    }
+    let served = serve(&[
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nx: a\n\r\n",
+        NEXT,
+    ])
+    .await;
+    assert!(!served.targets().contains(&"/next"));
+    assert!(served.result.is_err());
+}
+
+// Requirement: RFC 9112 section 2.2.
+#[tokio::test]
+async fn empty_lines_before_a_request_are_ignored() {
+    for parts in [
+        &["\r\n", NEXT][..],
+        &["\r", "\n", NEXT],
+        &["\r\n\r\n\r", "\n\r\nG", &NEXT[1..]],
+        &[
+            "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\na\r\n",
+            NEXT,
+        ],
+    ] {
+        let served = serve(parts).await;
+        assert_eq!(served.targets().last(), Some(&"/next"), "{parts:?}");
+        assert!(!served.statuses().contains(&"400"), "{parts:?}");
+    }
+    assert_refused(&serve(&["\n", NEXT]).await, "400", "bare LF");
+}

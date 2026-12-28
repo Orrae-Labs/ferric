@@ -88,3 +88,13 @@ fn trailers_are_not_a_request() {
     let requests = [post(""), trailers, NEXT.to_owned()].concat();
     assert_eq!(server.statuses(&requests), ["200", "200", "200"]);
 }
+
+// Requirement: RFC 9112 section 2.2. Lines end with CRLF, and empty ones before a request do not
+// count.
+#[test]
+fn a_line_without_crlf_is_refused() {
+    let server = Server::start();
+    let request = format!("GET / HTTP/1.1\r\nHost: a\n\r\n{NEXT}");
+    assert_eq!(server.statuses(&request), ["400"]);
+    assert_eq!(server.statuses(&format!("\r\n\r\n{NEXT}")), ["200"]);
+}

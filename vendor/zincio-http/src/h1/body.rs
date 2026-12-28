@@ -21,7 +21,9 @@ use crate::{
     channel::PollReceiver,
     h1::{
         Http1,
-        head::{BodyLength, HeadError, body_length, check_host, is_allowed_trailer},
+        head::{
+            BodyLength, HeadError, body_length, check_host, find_end_of_fields, is_allowed_trailer,
+        },
         io::{fill_buf, write_100_continue},
     },
 };
@@ -231,80 +233,51 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     /// Reads the trailer section up to its empty line, which comes whether or not the client
     /// announced trailers (RFC 9112 section 7.1.2).
     #[inline]
-    pub(crate) async fn read_trailers(&mut self) -> Result<Option<HeaderMap>, std::io::Error> {
-        let mut bytes_read: usize = 0;
-        let mut just_started = true;
-        while bytes_read < self.options.max_header_size {
-            let old_bytes_read = bytes_read;
-            let begin_search = old_bytes_read.saturating_sub(3);
-
-            let have_to_read_buf = !just_started || self.read_buf.is_empty();
-            just_started = false;
-            if have_to_read_buf {
-                let n = fill_buf(&mut self.io, self.read_buf).await?;
-                if n == 0 {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        "unexpected EOF",
-                    ));
-                }
-                bytes_read = (old_bytes_read + n).min(self.options.max_header_size);
-            } else {
-                bytes_read =
-                    (old_bytes_read + self.read_buf.len()).min(self.options.max_header_size)
+    async fn read_trailers(&mut self) -> Result<Option<HeaderMap>, std::io::Error> {
+        let mut searched = 0;
+        let section = loop {
+            let section = self
+                .read_buf
+                .get(..self.options.max_header_size)
+                .unwrap_or(self.read_buf);
+            if let Some(end) = find_end_of_fields(section, searched)? {
+                break self.read_buf.split_to(end).freeze();
             }
-
-            if bytes_read >= 2 && self.read_buf[0] == b'\r' && self.read_buf[1] == b'\n' {
-                self.read_buf.advance(2);
-                return Ok(None);
+            searched = section.len();
+            if searched == self.options.max_header_size {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "trailer section too large",
+                ));
             }
+            if fill_buf(&mut self.io, self.read_buf).await? == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+        };
+        if section.len() == 2 {
+            return Ok(None);
+        }
 
-            if let Some(separator_index) =
-                memmem::find(&self.read_buf[begin_search..bytes_read], b"\r\n\r\n")
-            {
-                let to_parse_length = begin_search + separator_index + 4;
-                let buf_ro = self.read_buf.split_to(to_parse_length).freeze();
-
-                let mut httparse_trailers =
-                    vec![httparse::EMPTY_HEADER; self.options.max_header_count].into_boxed_slice();
-                let status = httparse::parse_headers(&buf_ro, &mut httparse_trailers)
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-                if let httparse::Status::Complete((_, trailers)) = status {
-                    let mut trailers_constructed = HeaderMap::new();
-                    for header in trailers {
-                        if header == &httparse::EMPTY_HEADER {
-                            // No more headers...
-                            break;
-                        }
-                        let name = HeaderName::from_bytes(header.name.as_bytes())
-                            .map_err(|e| std::io::Error::other(e.to_string()))?;
-                        if !is_allowed_trailer(&name) {
-                            continue;
-                        }
-                        let value_start = header.value.as_ptr() as usize - buf_ro.as_ptr() as usize;
-                        let value_len = header.value.len();
-                        // Safety: the header value is already validated by httparse
-                        let value = unsafe {
-                            HeaderValue::from_maybe_shared_unchecked(
-                                buf_ro.slice(value_start..(value_start + value_len)),
-                            )
-                        };
-                        trailers_constructed.append(name, value);
-                    }
-
-                    return Ok((!trailers_constructed.is_empty()).then_some(trailers_constructed));
-                } else {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "trailer headers incomplete",
-                    ));
-                }
+        let mut fields = vec![httparse::EMPTY_HEADER; self.options.max_header_count];
+        let status = httparse::parse_headers(&section, &mut fields)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let httparse::Status::Complete((_, fields)) = status else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "malformed trailer section",
+            ));
+        };
+        let mut trailers = HeaderMap::new();
+        for field in fields {
+            let name = HeaderName::from_bytes(field.name.as_bytes())
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            if is_allowed_trailer(&name) {
+                let value = HeaderValue::from_maybe_shared(section.slice_ref(field.value))
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                trailers.append(name, value);
             }
         }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "request too large",
-        ))
+        Ok((!trailers.is_empty()).then_some(trailers))
     }
 
     /// Reads socket bytes, returning `Ok(None)` when the handler asked for
@@ -364,9 +337,10 @@ where
     #[inline]
     pub(super) async fn read_request(&mut self) -> Result<Option<ReadRequest>, HeadError> {
         let read = {
-            let Some((head, headers)) = self.get_head().await? else {
+            let Some(head) = self.get_head().await? else {
                 return Ok(None);
             };
+            let headers = &mut *self.parsed_headers;
             // Safety: The headers are read only after the request head has been parsed
             let headers = unsafe {
                 std::mem::transmute::<
@@ -378,10 +352,11 @@ where
             let status = req
                 .parse_with_uninit_headers(&head, headers)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            if status.is_partial() {
+            // Everything up to the empty line must be part of this request.
+            if status != httparse::Status::Complete(head.len()) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
-                    "partial request head",
+                    "malformed request head",
                 )
                 .into());
             }
