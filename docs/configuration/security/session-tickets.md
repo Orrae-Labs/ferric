@@ -23,7 +23,7 @@ example.com {
 Ferron validates the key file and enables session tickets. It loads the keys once at startup.
 
 > [!note]
-> If the key file does not exist and `auto_rotate` is off, Ferron logs a warning and does not use session tickets.
+> If the key file does not exist and `auto_rotate` is off, or if Ferron can't use the file, Ferron logs a warning and uses random keys that it keeps in memory. Session tickets still work, but sessions can't be resumed after a restart or reload, or on another server.
 
 ## Automatic key rotation
 
