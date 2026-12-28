@@ -17,6 +17,11 @@ pub(crate) mod flapping;
 )]
 pub(crate) mod lb;
 mod resolution;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod unused;
 
 #[cfg(test)]
 mod tests;

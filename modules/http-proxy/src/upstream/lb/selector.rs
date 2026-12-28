@@ -372,25 +372,15 @@ pub fn select_backend_index(
     }
 }
 
-/// Get or create the connection tracker for an upstream.
-#[inline]
-pub(in crate::upstream) fn initialize_tracker(
-    conn_state: Option<&ConnectionsTrackState>,
-    upstream: &Arc<ResolvedUpstream>,
-) {
-    if let Some(conn_state) = conn_state
-        && !conn_state.contains_key(upstream)
-    {
-        conn_state.insert(upstream.clone(), Arc::new(()));
-    }
-}
-
-/// Clone an existing connection tracker for an upstream.
+/// The tracker that counts the connections to an upstream. A clone counts as one.
 #[inline]
 pub(in crate::upstream) fn get_tracker(
     conn_state: Option<&ConnectionsTrackState>,
     upstream: &Arc<ResolvedUpstream>,
 ) -> Option<Arc<()>> {
     let conn_state = conn_state?;
-    conn_state.get(upstream).as_deref().map(Arc::clone)
+    let known = conn_state.get(upstream).as_deref().map(Arc::clone);
+    // The clone must exist before the entry is unlocked, or the entry could
+    // look unused in between and be removed with the count.
+    Some(known.unwrap_or_else(|| Arc::clone(&*conn_state.entry(upstream.clone()).or_default())))
 }

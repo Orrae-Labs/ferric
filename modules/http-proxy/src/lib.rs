@@ -47,6 +47,7 @@ use crate::types::ConnectionsTrackState;
 use crate::types::dns_cache::DnsCaches;
 use crate::upstream::AffinityMap;
 use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
+use crate::upstream::unused::{BackendMemory, Sweeper};
 use crate::validator::ProxyConfigurationValidator;
 
 use ferron_core::Module;
@@ -104,6 +105,7 @@ pub struct ProxyState {
     flapping_state: types::flapping::FlappingStateMap,
     health_check_tasks: TaskRegistry,
     retry_budget_states: PerConfigCache<SharedRetryBudget>,
+    sweeper: Sweeper,
 }
 
 impl ProxyState {
@@ -120,6 +122,7 @@ impl ProxyState {
             flapping_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
             health_check_tasks: TaskRegistry::new(),
             retry_budget_states: PerConfigCache::new(),
+            sweeper: Sweeper::new(),
         }
     }
 
@@ -154,6 +157,20 @@ impl ProxyState {
     fn set_connection_limit(&self, limit: usize) {
         GLOBAL_CONCURRENT_CONNECTIONS.store(limit, std::sync::atomic::Ordering::Relaxed);
         self.get_conn_manager().update_global_limit(limit);
+    }
+
+    /// Limits what is kept about backends that no request uses any more.
+    fn forget_unused_backends(&self, ctx: &HttpContext, metrics_resolved_ip: bool) {
+        self.sweeper.sweep_if_due(
+            BackendMemory {
+                circuits: &self.circuit_breaker_state,
+                flapping: &self.flapping_state,
+                connections: &self.conn_state,
+                ewma: &self.ewma_state,
+            },
+            &ctx.events,
+            metrics_resolved_ip,
+        );
     }
 
     fn ensure_health_check_task(

@@ -306,7 +306,7 @@ impl<'a> CircuitBreaker<'a> {
     /// Returns whether this success closed the circuit.
     fn record_success(&self, upstream: &Arc<ResolvedUpstream>, admission: Admission) -> bool {
         self.record(upstream, |config, circuit| {
-            circuit.record_success(admission, config.consecutive_passes)
+            circuit.record_success(admission, config)
         })
     }
 
@@ -362,45 +362,63 @@ fn emit_circuit_transition_metric(
     trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
+    let emit = |state, change, trace_context| {
+        emit_partial_state(
+            event_sink,
+            upstream,
+            state,
+            change,
+            trace_context,
+            metrics_resolved_ip,
+        );
+    };
+    if let Some(old_state) = old_state {
+        emit(old_state, -1, trace_context.clone());
+    }
+    emit(new_state, 1, trace_context);
+}
+
+fn emit_partial_state(
+    event_sink: &ferron_observability::CompositeEventSink,
+    upstream: &Arc<ResolvedUpstream>,
+    state: CircuitStatus,
+    change: i64,
+    trace_context: Option<ferron_observability::EventTraceContext>,
+    metrics_resolved_ip: bool,
+) {
     use ferron_observability::{Event, MetricAttributeValue, MetricEvent};
 
-    let attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
-
-    if let Some(old_state) = old_state {
-        let mut old_attributes = attributes.clone();
-        old_attributes.push((
-            "ferron.proxy.upstream.circuit_state",
-            MetricAttributeValue::StaticStr(old_state.label()),
-        ));
-
-        event_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.circuit.partial_state",
-            attributes: old_attributes,
-            measurement: ferron_observability::Measurement::UpDownCounter(
-                ferron_observability::SignedOrFloat::I64(-1),
-            ),
-            unit: Some("{circuit}"),
-            description: Some("Number of circuit breakers in each state for each backend."),
-            trace_context: trace_context.clone(),
-        }));
-    }
-
-    let mut new_attributes = attributes;
-    new_attributes.push((
+    let mut attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
+    attributes.push((
         "ferron.proxy.upstream.circuit_state",
-        MetricAttributeValue::StaticStr(new_state.label()),
+        MetricAttributeValue::StaticStr(state.label()),
     ));
-
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.proxy.circuit.partial_state",
-        attributes: new_attributes,
+        attributes,
         measurement: ferron_observability::Measurement::UpDownCounter(
-            ferron_observability::SignedOrFloat::I64(1),
+            ferron_observability::SignedOrFloat::I64(change),
         ),
         unit: Some("{circuit}"),
         description: Some("Number of circuit breakers in each state for each backend."),
         trace_context,
     }));
+}
+
+/// Takes a closed circuit that no longer exists out of the metrics.
+pub(super) fn report_forgotten_circuit(
+    event_sink: &ferron_observability::CompositeEventSink,
+    upstream: &Arc<ResolvedUpstream>,
+    metrics_resolved_ip: bool,
+) {
+    emit_partial_state(
+        event_sink,
+        upstream,
+        CircuitStatus::Closed,
+        -1,
+        None,
+        metrics_resolved_ip,
+    );
 }
 
 /// Reports a half-open trial that ended without a result, because it was

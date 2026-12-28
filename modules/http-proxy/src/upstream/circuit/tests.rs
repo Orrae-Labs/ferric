@@ -455,6 +455,15 @@ fn the_gauges_follow_the_circuit() {
 }
 
 #[test]
+fn a_forgotten_circuit_leaves_the_gauges() {
+    let fixture = Fixture::new();
+    fixture.admit(&config(LONG));
+    report_forgotten_circuit(&fixture.sink, &fixture.upstream, false);
+    let closed = fixture.counter("ferron.proxy.circuit.partial_state", Some("closed"));
+    assert_eq!(closed, 0);
+}
+
+#[test]
 fn a_response_counts_as_a_failure_only_as_configured() {
     let threshold = Some(Duration::from_millis(100));
     for (record_5xx, latency_threshold, status, seconds, opens) in [

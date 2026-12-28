@@ -1,8 +1,10 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::config::CircuitBreakerConfig;
+use crate::upstream::unused::KEEP_UNUSED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CircuitStatus {
@@ -54,13 +56,21 @@ pub(crate) enum Refusal {
     TrialSlotBusy,
 }
 
-/// Names one closed period or one half-open trial of one circuit. Never reused.
+/// Names one closed period or one half-open trial of one circuit. No other
+/// circuit has the same one, also not a later circuit of the same backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct Ticket(u64);
+
+impl Ticket {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// How the circuit breaker let a request through.
 ///
@@ -152,13 +162,15 @@ impl Trial {
 #[derive(Debug)]
 struct Circuit {
     phase: Phase,
-    last_ticket: Ticket,
+    /// Until when a closed circuit differs from a new one.
+    needed_until: Instant,
 }
 
 impl Circuit {
-    const fn next_ticket(&mut self) -> Ticket {
-        self.last_ticket = Ticket(self.last_ticket.0.wrapping_add(1));
-        self.last_ticket
+    fn keep_for(&mut self, time: Duration) {
+        // The sum overflows for the longest times that a directive can set.
+        let time = time.min(Duration::from_hours(24 * 365));
+        self.needed_until = self.needed_until.max(Instant::now() + time);
     }
 
     /// Whether `admission` is for the trial in progress.
@@ -190,14 +202,13 @@ pub struct CircuitBreakerState(parking_lot::Mutex<Circuit>);
 impl Default for CircuitBreakerState {
     #[inline]
     fn default() -> Self {
-        let first = Ticket(0);
         Self(parking_lot::Mutex::new(Circuit {
             phase: Phase::Closed {
-                period: first,
+                period: Ticket::next(),
                 recent_failures: VecDeque::new(),
                 recovered_at: None,
             },
-            last_ticket: first,
+            needed_until: Instant::now() + KEEP_UNUSED,
         }))
     }
 }
@@ -246,6 +257,7 @@ impl CircuitBreakerState {
         let mut replaced_trial = false;
         let transition = match circuit.phase {
             Phase::Closed { period, .. } => {
+                circuit.keep_for(KEEP_UNUSED);
                 return Ok(Admitted {
                     admission: Admission::Closed(period),
                     transition: None,
@@ -271,7 +283,7 @@ impl CircuitBreakerState {
             Phase::HalfOpen { passes, .. } => passes,
             Phase::Closed { .. } | Phase::Open { .. } => 0,
         };
-        let ticket = circuit.next_ticket();
+        let ticket = Ticket::next();
         circuit.phase = Phase::HalfOpen {
             passes,
             trial: Some(Trial {
@@ -318,6 +330,7 @@ impl CircuitBreakerState {
                     .front()
                     .is_some_and(|oldest| now.duration_since(*oldest) < config.window);
             if !has_enough || !is_within_window {
+                circuit.keep_for(config.window);
                 return None;
             }
             CircuitTransition::Opened
@@ -333,7 +346,7 @@ impl CircuitBreakerState {
     pub(crate) fn record_success(
         &self,
         admission: Admission,
-        consecutive_passes: u64,
+        config: &CircuitBreakerConfig,
     ) -> Option<CircuitTransition> {
         let mut circuit = self.0.lock();
         if !circuit.holds_trial(admission) {
@@ -344,17 +357,27 @@ impl CircuitBreakerState {
         };
         *trial = None;
         *passes = passes.saturating_add(1);
-        if *passes < consecutive_passes {
+        if *passes < config.consecutive_passes {
             return None;
         }
-        let period = circuit.next_ticket();
         circuit.phase = Phase::Closed {
-            period,
+            period: Ticket::next(),
             recent_failures: VecDeque::new(),
             recovered_at: Some(Instant::now()),
         };
+        circuit.keep_for(config.slow_start_duration.max(config.flapping_window));
         drop(circuit);
         Some(CircuitTransition::Closed)
+    }
+
+    /// Whether a new circuit would do the same from `now` on. That is never so
+    /// for one that is open or has a trial.
+    pub(crate) fn is_like_new(&self, now: Instant) -> bool {
+        let circuit = self.0.lock();
+        match circuit.phase {
+            Phase::Closed { .. } => circuit.needed_until <= now,
+            Phase::Open { .. } | Phase::HalfOpen { .. } => false,
+        }
     }
 
     /// Frees the trial slot if the request with the given admission still

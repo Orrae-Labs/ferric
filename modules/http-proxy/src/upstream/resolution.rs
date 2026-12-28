@@ -367,7 +367,6 @@ impl<'a> BackendSet<'a> {
             // half-open slot freed) and are re-offered on later retry rounds.
             self.tried.insert(Arc::clone(&upstream));
 
-            super::lb::selector::initialize_tracker(self.conn_state, &upstream);
             let tracker = super::lb::selector::get_tracker(self.conn_state, &upstream);
             return Some(SelectionOutcome {
                 upstream,
