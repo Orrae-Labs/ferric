@@ -18,7 +18,7 @@ struct CorsTestContext {
 
 impl CorsTestContext {
     async fn new(config_body: &[u8]) -> Self {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        common::ensure_crypto_provider();
 
         let webroot_dir = common::create_temp_dir();
 

@@ -274,7 +274,7 @@ async fn poll_quic_staple(port: u16) -> Option<Vec<u8>> {
 
 #[tokio::test]
 async fn test_ocsp_stapling_quic() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let cert_dir = common::create_temp_dir();
 
@@ -407,7 +407,7 @@ fn verify_ocsp_response(
 
 #[tokio::test]
 async fn test_ocsp_stapling_tcp() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let cert_dir = common::create_temp_dir();
 
@@ -477,7 +477,7 @@ async fn test_ocsp_stapling_tcp() {
 
 #[tokio::test]
 async fn test_ocsp_stapling_down() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let cert_dir = common::create_temp_dir();
 
@@ -549,7 +549,7 @@ async fn test_ocsp_stapling_down() {
 
 #[tokio::test]
 async fn test_ocsp_stapling_signature_forgery() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let cert_dir = common::create_temp_dir();
 
@@ -620,7 +620,7 @@ async fn test_ocsp_stapling_signature_forgery() {
 
 #[tokio::test]
 async fn test_ocsp_stapling_intermediate_signer() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let cert_dir = common::create_temp_dir();
 

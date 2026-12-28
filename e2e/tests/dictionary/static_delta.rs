@@ -39,7 +39,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        common::ensure_crypto_provider();
 
         let webroot = common::create_temp_dir();
         let js = webroot.path().join("js");

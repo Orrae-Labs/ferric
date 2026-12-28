@@ -8,7 +8,7 @@ use crate::otlp_setup::{
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_otlp_native_histograms_explicit() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let mut files = create_test_files();
     files

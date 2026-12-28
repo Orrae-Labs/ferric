@@ -15,7 +15,7 @@ fn latest_metric<'a>(payload: &'a serde_json::Value, name: &str) -> Option<&'a s
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_otlp_metrics_exported() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let mut files = create_test_files();
     files

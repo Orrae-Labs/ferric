@@ -72,7 +72,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_fcgi_php_hello_world() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let wwwroot_dir = common::create_temp_dir();
 
@@ -126,7 +126,7 @@ echo "Hello, World!";
 
 #[tokio::test]
 async fn test_fcgiwrap_cgi_hello_world() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let wwwroot_dir = common::create_temp_dir();
 
@@ -198,7 +198,7 @@ echo "Hello, World!"
 
 #[tokio::test]
 async fn test_fcgi_backend_reset_midrequest() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let wwwroot_dir = common::create_temp_dir();
 

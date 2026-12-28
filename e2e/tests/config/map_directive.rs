@@ -8,7 +8,7 @@ use crate::common;
 
 #[tokio::test]
 async fn test_map_exact_match() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -78,7 +78,7 @@ async fn test_map_exact_match() {
 
 #[tokio::test]
 async fn test_map_regex_match() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -138,7 +138,7 @@ async fn test_map_regex_match() {
 
 #[tokio::test]
 async fn test_map_header_match() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();

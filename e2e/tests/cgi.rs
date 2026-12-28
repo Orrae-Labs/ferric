@@ -55,7 +55,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_cgi_hello_world() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let cgi_bin_dir = common::create_temp_dir();
 

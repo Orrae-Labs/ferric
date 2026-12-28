@@ -35,7 +35,7 @@ pub(crate) async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_ratelimit_zone_global_shared() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -109,7 +109,7 @@ async fn test_ratelimit_zone_global_shared() {
 
 #[tokio::test]
 async fn test_ratelimit_zone_per_host_opt_out() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -199,7 +199,7 @@ host-b.example.com:80 {
 
 #[tokio::test]
 async fn test_ratelimit_zone_named_shared() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -281,7 +281,7 @@ host-b.example.com:80 {
 
 #[tokio::test]
 async fn test_ratelimit_zone_per_host_default() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();

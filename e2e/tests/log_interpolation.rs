@@ -63,7 +63,7 @@ fn setup_test_dirs() -> (
 
 #[tokio::test]
 async fn test_access_log_per_host_interpolation() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let (webroot_dir, mut config_file, log_dir) = setup_test_dirs();
 
@@ -160,7 +160,7 @@ async fn test_access_log_per_host_interpolation() {
 
 #[tokio::test]
 async fn test_access_log_env_variable_interpolation() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let (webroot_dir, mut config_file, log_dir) = setup_test_dirs();
 

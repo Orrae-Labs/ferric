@@ -40,7 +40,7 @@ async fn create_persist_container(
 
 #[tokio::test]
 async fn test_cache_persistence_survives_restart() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let persist_dir = common::create_temp_dir();

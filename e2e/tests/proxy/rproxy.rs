@@ -128,7 +128,7 @@ struct RProxyTestContext {
 
 impl RProxyTestContext {
     async fn new(test_name: &str) -> Self {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        crate::common::ensure_crypto_provider();
 
         let cert_dir = crate::common::create_temp_dir();
         let mut config_file = crate::common::create_temp_file();
@@ -215,7 +215,7 @@ struct CircuitBreakerTestContext {
 
 impl CircuitBreakerTestContext {
     async fn new(test_name: &str, config: &[u8], backends: &[(&str, &str, u32)]) -> Self {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        crate::common::ensure_crypto_provider();
 
         let cert_dir = crate::common::create_temp_dir();
         let mut config_file = crate::common::create_temp_file();
@@ -604,7 +604,7 @@ async fn test_circuit_breaker_half_open_recovery() {
 
 #[tokio::test]
 async fn test_proxy_http2_only() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let cert_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();
@@ -660,7 +660,7 @@ async fn test_proxy_http2_only() {
 
 #[tokio::test]
 async fn test_proxy_keepalive_metrics() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let cert_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();

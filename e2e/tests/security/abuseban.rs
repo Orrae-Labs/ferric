@@ -4,7 +4,7 @@ use crate::common;
 
 #[tokio::test]
 async fn test_abuse_protection_does_not_block_normal_traffic() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let config_file = common::create_temp_file();
@@ -69,7 +69,7 @@ async fn test_abuse_protection_does_not_block_normal_traffic() {
 
 #[tokio::test]
 async fn test_abuse_protection_blocks_rate_limit_abusers() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let config_file = common::create_temp_file();
@@ -139,7 +139,7 @@ async fn test_abuse_protection_blocks_rate_limit_abusers() {
 
 #[tokio::test]
 async fn test_abuse_protection_blocks_error_rate_abusers() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let config_file = common::create_temp_file();

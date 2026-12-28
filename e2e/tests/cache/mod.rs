@@ -41,7 +41,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_cache_hit() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -105,7 +105,7 @@ async fn test_cache_hit() {
 
 #[tokio::test]
 async fn test_private_scope_requires_identity_not_ip() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -164,7 +164,7 @@ async fn test_private_scope_requires_identity_not_ip() {
 
 #[tokio::test]
 async fn test_cache_expiry() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -230,7 +230,7 @@ async fn test_cache_expiry() {
 
 #[tokio::test]
 async fn test_cache_only_if_cached() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -303,7 +303,7 @@ async fn test_cache_only_if_cached() {
 
 #[tokio::test]
 async fn test_cache_request_max_age_revalidates() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -367,7 +367,7 @@ async fn test_cache_request_max_age_revalidates() {
 
 #[tokio::test]
 async fn test_cache_request_no_store() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -453,7 +453,7 @@ async fn test_cache_request_no_store() {
 
 #[tokio::test]
 async fn test_cache_purge_authorization() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -570,7 +570,7 @@ async fn test_cache_purge_authorization() {
 
 #[tokio::test]
 async fn test_cache_purge_scoped_to_requesting_host() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -660,7 +660,7 @@ async fn test_cache_purge_scoped_to_requesting_host() {
 /// listener stored behind authentication. A purge reaches both listeners.
 #[tokio::test]
 async fn test_cache_is_separate_per_listener() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     for (name, text) in [("open", "open page"), ("protected", "protected page")] {
@@ -763,7 +763,7 @@ async fn test_cache_is_separate_per_listener() {
 /// different blocks must not get each other's response. A purge reaches both.
 #[tokio::test]
 async fn test_cache_is_separate_per_if_branch() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     for name in ["desktop", "mobile"] {
@@ -841,7 +841,7 @@ async fn test_cache_is_separate_per_if_branch() {
 
 #[tokio::test]
 async fn test_cache_propagation_purge_requires_shared_secret() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -939,7 +939,7 @@ async fn test_cache_propagation_purge_requires_shared_secret() {
 
 #[tokio::test]
 async fn test_cache_vary() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -1031,7 +1031,7 @@ async fn test_cache_vary() {
 
 #[tokio::test]
 async fn test_cache_vary_cookies() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -1144,7 +1144,7 @@ async fn test_cache_vary_cookies() {
 
 #[tokio::test]
 async fn test_cache_vary_cookies_multiple() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -1282,7 +1282,7 @@ struct CacheRevalidationTestContext {
 
 impl CacheRevalidationTestContext {
     async fn new(test_name: &str) -> Self {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        common::ensure_crypto_provider();
 
         let mut config_file = common::create_temp_file();
 

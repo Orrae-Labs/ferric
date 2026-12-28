@@ -43,6 +43,12 @@ static LSCACHE_BACKEND_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
 static MOCK_CONTROL_PLANE_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
     LazyLock::new(|| Mutex::new(None));
 
+pub fn ensure_crypto_provider() {
+    // Installing fails only when another test in this binary did it first.
+    let _provider_already_installed =
+        rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 pub async fn create_ferron_container(
     webroot_dir: &Path,
     config_file: &Path,

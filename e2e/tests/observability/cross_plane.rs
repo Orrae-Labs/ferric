@@ -6,7 +6,7 @@ use crate::otlp_setup::{create_ferron_container, create_otlp_container, poll_rec
 
 #[tokio::test]
 async fn test_control_plane_global_metadata_in_traces() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let webroot_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();
@@ -81,7 +81,7 @@ async fn test_control_plane_global_metadata_in_traces() {
 
 #[tokio::test]
 async fn test_control_plane_per_host_metadata_precedence() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let webroot_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();
@@ -163,7 +163,7 @@ example.com:80 {
 
 #[tokio::test]
 async fn test_control_plane_span_links_in_traces() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let webroot_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();

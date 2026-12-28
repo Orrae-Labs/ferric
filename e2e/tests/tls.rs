@@ -121,7 +121,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_tls_http_1() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let mut config_file = common::create_temp_file();
     let mut cert_file = common::create_temp_file();
@@ -186,7 +186,7 @@ async fn test_tls_http_1() {
 
 #[tokio::test]
 async fn test_tls_http_2() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let mut config_file = common::create_temp_file();
     let mut cert_file = common::create_temp_file();
@@ -251,7 +251,7 @@ async fn test_tls_http_2() {
 
 #[tokio::test]
 async fn test_tls_http_3() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let mut config_file = common::create_temp_file();
     let mut cert_file = common::create_temp_file();
@@ -440,7 +440,7 @@ async fn http_3_statuses(port: u16, sni: &str, hosts: &[&str]) -> Vec<u16> {
 // A client must not reach a `client_auth` host through the handshake of another.
 #[tokio::test]
 async fn test_client_auth_is_not_bypassed_with_another_sni() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let mut config_file = common::create_temp_file();
     let mut cert_file = common::create_temp_file();
@@ -537,7 +537,7 @@ mtls.test:443 {
 // client must not get it by claiming that a proxy handled TLS.
 #[tokio::test]
 async fn test_client_auth_host_is_not_served_over_http() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let mut config_file = common::create_temp_file();
     let mut cert_file = common::create_temp_file();
@@ -636,7 +636,7 @@ noredirect.test {
 // hosts without `tls` need the certificate too, over plain HTTP as well.
 #[tokio::test]
 async fn test_client_auth_of_a_port_covers_hosts_behind_a_load_balancer() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let mut config_file = common::create_temp_file();
     let mut cert_file = common::create_temp_file();
@@ -816,7 +816,7 @@ fn decrypt_ticket(ticket: &[u8], aes_key: &[u8; 32], hmac_key: &[u8; 32]) -> Opt
 
 #[tokio::test]
 async fn test_tls_session_ticket_decryption_and_resumption() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
 
@@ -952,7 +952,7 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
 
 #[tokio::test]
 async fn test_tls_session_tickets_auto_rotate_enabled() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
 
@@ -1100,7 +1100,7 @@ async fn negotiated_group(
 async fn test_tls_uses_post_quantum_key_exchange_only() {
     use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, SECP384R1, X25519, X25519MLKEM768};
 
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let mut config_file = common::create_temp_file();
     let mut cert_file = common::create_temp_file();

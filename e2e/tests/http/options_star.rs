@@ -51,7 +51,7 @@ fn status_code(response: &[u8]) -> u16 {
 
 #[tokio::test]
 async fn test_options_star_default_allow_header() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -98,7 +98,7 @@ async fn test_options_star_default_allow_header() {
 
 #[tokio::test]
 async fn test_options_star_per_host_allow_header() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -164,7 +164,7 @@ rw.example.com:80 {
 
 #[tokio::test]
 async fn test_options_origin_form_is_not_short_circuited() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();

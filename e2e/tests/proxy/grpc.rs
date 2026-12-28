@@ -162,7 +162,7 @@ async fn call_say_hello(
 
 #[tokio::test]
 async fn test_grpc_reverse_proxy_basic() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let config = br#"
 {
@@ -198,7 +198,7 @@ async fn test_grpc_reverse_proxy_basic() {
 
 #[tokio::test]
 async fn test_grpc_multiple_requests() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let config = br#"
 {

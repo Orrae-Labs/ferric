@@ -55,7 +55,7 @@ enum BackendOrder {
 
 #[tokio::test]
 async fn test_lb() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let mut config_file = crate::common::create_temp_file();
 
@@ -199,7 +199,7 @@ ferron-weighted-round-robin:80 {
 
 #[tokio::test]
 async fn test_lb_retry_connection() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let mut config_file = crate::common::create_temp_file();
 

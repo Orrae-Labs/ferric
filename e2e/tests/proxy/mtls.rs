@@ -137,7 +137,7 @@ async fn start_ferron(
 
 #[tokio::test]
 async fn test_proxy_mtls_to_ferron_backend() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::common::ensure_crypto_provider();
 
     let dir = crate::common::create_temp_dir();
     let dir = dir.path();
