@@ -6,8 +6,9 @@
 
 use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
 use ferron_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
-    ServerConfigurationValue,
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+    ServerConfigurationInterpolatedStringPart, ServerConfigurationSpan, ServerConfigurationValue,
+    Variables,
 };
 use rustls_pki_types::pem::PemObject;
 use std::sync::Arc;
@@ -223,6 +224,56 @@ pub enum TlsClientAuthConfig {
     },
 }
 
+/// A `client_auth*` setting that does not say what to do. A default in its place
+/// could accept certificates that the operator did not mean to trust.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnusableClientAuth {
+    /// `client_auth` or `client_auth_required` with another value than a boolean.
+    NotBoolean {
+        directive: &'static str,
+    },
+    CaWithoutValue,
+    EmptyCa,
+    CaNotAString,
+    CaWithSeveralValues,
+    /// The value of `client_auth_ca` has a variable that is not set.
+    CaWithUnsetVariable(String),
+}
+
+impl std::fmt::Display for UnusableClientAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const CA_VALUES: &str = "It takes a file path with the CA certificates that you trust, \
+                                 `system` or `webpki`";
+        match self {
+            Self::NotBoolean { directive } => {
+                write!(
+                    f,
+                    "`{directive}` takes `true` or `false`, or no value for `true`"
+                )
+            }
+            Self::CaWithoutValue => write!(f, "`client_auth_ca` has no value. {CA_VALUES}"),
+            Self::EmptyCa => write!(f, "`client_auth_ca` is empty. {CA_VALUES}"),
+            Self::CaNotAString => {
+                write!(
+                    f,
+                    "`client_auth_ca` has a value that is not text. {CA_VALUES}"
+                )
+            }
+            Self::CaWithSeveralValues => write!(
+                f,
+                "`client_auth_ca` has several different values, but takes one. Put all CA \
+                 certificates that you trust in one file, and name only this file"
+            ),
+            Self::CaWithUnsetVariable(variable) => write!(
+                f,
+                "`client_auth_ca` uses the variable `{variable}`, which is not set. {CA_VALUES}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for UnusableClientAuth {}
+
 impl TlsClientAuthConfig {
     /// Parse client auth settings from a TLS configuration block.
     ///
@@ -235,27 +286,108 @@ impl TlsClientAuthConfig {
     ///   - `system`: native OS trust store
     ///   - `webpki`: Mozilla root bundle
     ///
-    /// If `client_auth_ca` is omitted, defaults to `webpki`.
-    #[must_use]
-    pub fn from_config(config: &ServerConfigurationBlock) -> Self {
-        if !config.get_flag("client_auth") {
-            return Self::Disabled;
+    /// If `client_auth_ca` is omitted, defaults to `webpki`. Without
+    /// `client_auth`, the other two are not looked at.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`UnusableClientAuth`] with its location if a setting that
+    /// counts has a value that cannot be used.
+    pub fn from_config(
+        config: &ServerConfigurationBlock,
+    ) -> Result<Self, ConfigurationValidationError> {
+        if !client_auth_flag(config, "client_auth")?.unwrap_or(false) {
+            return Ok(Self::Disabled);
         }
-        let required = config
-            .get_value("client_auth_required")
-            .and_then(ServerConfigurationValue::as_boolean)
-            .unwrap_or(true);
-        let ca_source = match collect_first_string(config, "client_auth_ca").as_deref() {
-            Some("system") => TlsClientAuthCaSource::SystemRoots,
-            Some("webpki") | None => TlsClientAuthCaSource::WebPkiRoots,
-            Some(path) => TlsClientAuthCaSource::SingleCaCert(path.to_string()),
-        };
+        let required = client_auth_flag(config, "client_auth_required")?.unwrap_or(true);
+        let ca_source = first_entry(config, "client_auth_ca").map_or(
+            Ok(TlsClientAuthCaSource::WebPkiRoots),
+            |entry| {
+                client_ca_source(entry).map_err(|error| ConfigurationValidationError {
+                    inner: error.into(),
+                    span: entry_span(entry),
+                })
+            },
+        )?;
 
-        Self::Enabled {
+        Ok(Self::Enabled {
             required,
             ca_source,
-        }
+        })
     }
+}
+
+fn first_entry<'a>(
+    config: &'a ServerConfigurationBlock,
+    directive: &str,
+) -> Option<&'a ServerConfigurationDirectiveEntry> {
+    config.directives.get(directive)?.first()
+}
+
+/// `None` if the directive is absent.
+fn client_auth_flag(
+    config: &ServerConfigurationBlock,
+    directive: &'static str,
+) -> Result<Option<bool>, ConfigurationValidationError> {
+    let Some(entry) = first_entry(config, directive) else {
+        return Ok(None);
+    };
+    match entry.args.as_slice() {
+        [] => Ok(Some(true)),
+        [ServerConfigurationValue::Boolean(value, _)] => Ok(Some(*value)),
+        _ => Err(ConfigurationValidationError {
+            inner: UnusableClientAuth::NotBoolean { directive }.into(),
+            span: entry_span(entry),
+        }),
+    }
+}
+
+fn client_ca_source(
+    entry: &ServerConfigurationDirectiveEntry,
+) -> Result<TlsClientAuthCaSource, UnusableClientAuth> {
+    let sources = entry
+        .args
+        .iter()
+        .map(parse_client_ca_source)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut sources = sources.into_iter();
+    let first = sources.next().ok_or(UnusableClientAuth::CaWithoutValue)?;
+    if sources.any(|other| other != first) {
+        return Err(UnusableClientAuth::CaWithSeveralValues);
+    }
+    Ok(first)
+}
+
+fn parse_client_ca_source(
+    value: &ServerConfigurationValue,
+) -> Result<TlsClientAuthCaSource, UnusableClientAuth> {
+    if let Some(variable) = unset_variable(value) {
+        return Err(UnusableClientAuth::CaWithUnsetVariable(variable.to_owned()));
+    }
+    let source = string_value(value).ok_or(UnusableClientAuth::CaNotAString)?;
+    match source.as_str() {
+        "" => Err(UnusableClientAuth::EmptyCa),
+        "system" => Ok(TlsClientAuthCaSource::SystemRoots),
+        "webpki" => Ok(TlsClientAuthCaSource::WebPkiRoots),
+        _ => Ok(TlsClientAuthCaSource::SingleCaCert(source)),
+    }
+}
+
+/// The first variable of an interpolated string that [`string_value`] would
+/// leave in the text as `{{name}}`.
+fn unset_variable(value: &ServerConfigurationValue) -> Option<&str> {
+    let ServerConfigurationValue::InterpolatedString(parts, _) = value else {
+        return None;
+    };
+    parts.iter().find_map(|part| match part {
+        ServerConfigurationInterpolatedStringPart::String(_) => None,
+        ServerConfigurationInterpolatedStringPart::Variable(name) => {
+            let is_set = name
+                .strip_prefix("env.")
+                .is_some_and(|name| LoadVariables.resolve_env(name).is_some());
+            (!is_set).then_some(name.as_str())
+        }
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -292,7 +424,8 @@ impl OcspConfig {
 impl TlsServerConfig {
     /// # Errors
     ///
-    /// Returns an error if [`TlsCryptoConfig::from_config`] refuses the block.
+    /// Returns an error if [`TlsCryptoConfig::from_config`] or
+    /// [`TlsClientAuthConfig::from_config`] refuses the block.
     pub fn from_config(
         config: &ServerConfigurationBlock,
     ) -> Result<Self, ConfigurationValidationError> {
@@ -300,7 +433,7 @@ impl TlsServerConfig {
         let key_path = collect_first_string(config, "key");
 
         let crypto = TlsCryptoConfig::from_config(config)?;
-        let client_auth = TlsClientAuthConfig::from_config(config);
+        let client_auth = TlsClientAuthConfig::from_config(config)?;
         let ocsp = OcspConfig::from_config(config);
 
         Ok(Self {
@@ -313,8 +446,17 @@ impl TlsServerConfig {
     }
 }
 
+/// The variables that are known when the configuration is loaded: only `env.*`.
+struct LoadVariables;
+
+impl Variables for LoadVariables {
+    fn resolve(&self, _name: &str) -> Option<String> {
+        None
+    }
+}
+
 fn string_value(value: &ServerConfigurationValue) -> Option<String> {
-    value.as_string_with_interpolations(&std::collections::HashMap::<String, String>::new())
+    value.as_string_with_interpolations(&LoadVariables)
 }
 
 fn collect_first_string(config: &ServerConfigurationBlock, name: &str) -> Option<String> {
@@ -600,7 +742,8 @@ macro_rules! validate_tls_common {
            }
 
            let _only_checked_here =
-               $crate::config::TlsCryptoConfig::from_config($config)?;
+               ($crate::config::TlsCryptoConfig::from_config($config)?,
+                $crate::config::TlsClientAuthConfig::from_config($config)?);
            $crate::config::add_tls_common_best_practice_diagnostics($config, $validator_ctx);
        }
     };
@@ -702,20 +845,102 @@ mod crypto_validation_tests {
 mod client_auth_config_tests {
     use super::*;
 
-    fn parse(directives: &[(&str, ServerConfigurationValue)]) -> TlsClientAuthConfig {
-        let directives = directives.iter().map(|(name, value)| {
+    fn block(directives: &[(&str, &[ServerConfigurationValue])]) -> ServerConfigurationBlock {
+        let directives = directives.iter().map(|(name, values)| {
             let entry = ServerConfigurationDirectiveEntry {
-                args: vec![value.clone()],
+                args: values.to_vec(),
                 children: None,
                 span: None,
             };
             ((*name).to_owned(), vec![entry])
         });
-        TlsClientAuthConfig::from_config(&ServerConfigurationBlock {
+        ServerConfigurationBlock {
             directives: Arc::new(directives.collect()),
             matchers: rustc_hash::FxHashMap::default(),
             span: None,
-        })
+        }
+    }
+
+    fn parse(directives: &[(&str, ServerConfigurationValue)]) -> TlsClientAuthConfig {
+        let directives: Vec<_> = directives
+            .iter()
+            .map(|(name, value)| (*name, std::slice::from_ref(value)))
+            .collect();
+        TlsClientAuthConfig::from_config(&block(&directives)).unwrap()
+    }
+
+    // Requirement: a CA that cannot be read never becomes the default, which
+    // trusts every public CA.
+    #[test]
+    fn an_unusable_ca_is_refused() {
+        let text = |value: &str| ServerConfigurationValue::String(value.to_owned(), None);
+        let variable = |name: &str| {
+            ServerConfigurationValue::InterpolatedString(
+                vec![ServerConfigurationInterpolatedStringPart::Variable(
+                    name.to_owned(),
+                )],
+                None,
+            )
+        };
+        for (values, expected) in [
+            (vec![], UnusableClientAuth::CaWithoutValue),
+            (vec![text("")], UnusableClientAuth::EmptyCa),
+            (
+                vec![ServerConfigurationValue::Boolean(true, None)],
+                UnusableClientAuth::CaNotAString,
+            ),
+            (
+                vec![ServerConfigurationValue::Number(1, None)],
+                UnusableClientAuth::CaNotAString,
+            ),
+            (
+                vec![text("/a.pem"), text("/b.pem")],
+                UnusableClientAuth::CaWithSeveralValues,
+            ),
+            (vec![text("/a.pem"), text("")], UnusableClientAuth::EmptyCa),
+            (
+                vec![variable("env.FERRON_TEST_UNSET_CA")],
+                UnusableClientAuth::CaWithUnsetVariable("env.FERRON_TEST_UNSET_CA".to_owned()),
+            ),
+            (
+                vec![variable("request.host")],
+                UnusableClientAuth::CaWithUnsetVariable("request.host".to_owned()),
+            ),
+        ] {
+            let config = block(&[("client_auth", &[]), ("client_auth_ca", &values)]);
+            let error = TlsClientAuthConfig::from_config(&config).unwrap_err();
+            let error = error.inner.downcast::<UnusableClientAuth>().unwrap();
+            assert_eq!(*error, expected, "{values:?}");
+            assert!(error.to_string().contains("`client_auth_ca`"), "{error}");
+        }
+
+        // `PATH` is set wherever tests run.
+        let config = block(&[
+            ("client_auth", &[]),
+            ("client_auth_ca", &[variable("env.PATH")]),
+        ]);
+        std::assert_matches!(
+            TlsClientAuthConfig::from_config(&config),
+            Ok(TlsClientAuthConfig::Enabled {
+                ca_source: TlsClientAuthCaSource::SingleCaCert(_),
+                ..
+            })
+        );
+        for name in ["system", "webpki"] {
+            let ca = text(name);
+            let config = block(&[("client_auth", &[]), ("client_auth_ca", &[ca])]);
+            assert_eq!(
+                TlsClientAuthConfig::from_config(&config).unwrap(),
+                TlsClientAuthConfig::Enabled {
+                    required: true,
+                    ca_source: if name == "system" {
+                        TlsClientAuthCaSource::SystemRoots
+                    } else {
+                        TlsClientAuthCaSource::WebPkiRoots
+                    },
+                }
+            );
+        }
     }
 
     // Requirement: the other settings have no effect without `client_auth`,

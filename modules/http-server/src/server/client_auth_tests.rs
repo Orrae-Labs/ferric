@@ -2314,6 +2314,50 @@ fn client_auth_that_is_not_turned_on_is_refused() {
     }
 }
 
+// Requirement: a setting for client certificates that cannot be read is refused,
+// and never replaced by a default. The one of `client_auth_ca` trusts every
+// public CA.
+#[test]
+fn unusable_client_auth_values_are_refused() {
+    for (value, text) in [
+        ("", "has no value"),
+        ("\"\"", "is empty"),
+        ("true", "takes a file path"),
+        ("5", "takes a file path"),
+        ("1.5", "takes a file path"),
+        (
+            "\"{{env.FERRON_TEST_UNSET_CA}}\"",
+            "env.FERRON_TEST_UNSET_CA",
+        ),
+        ("\"/etc/{{no.such.variable}}.pem\"", "no.such.variable"),
+    ] {
+        check_directives(
+            &tls(&format!("client_auth\n client_auth_ca {value}")),
+            &["`client_auth_ca", text],
+        );
+    }
+    for name in ["client_auth", "client_auth_required"] {
+        for value in ["\"false\"", "0"] {
+            check_directives(
+                &tls(&format!(
+                    "{name} {value}\n {}",
+                    if name == "client_auth" {
+                        ""
+                    } else {
+                        "client_auth"
+                    }
+                )),
+                &[&*format!("`{name}`"), "`true` or `false`"],
+            );
+        }
+    }
+    for source in ["system", "webpki", "\"system\"", "\"/ca.pem\""] {
+        check_directives(&tls(&format!("client_auth\n client_auth_ca {source}")), &[]);
+    }
+    // Leftover settings of what is turned off.
+    check_directives(&tls("client_auth false\n client_auth_ca"), &[]);
+}
+
 // Requirement: of a directive that takes one value, a second one that differs is
 // refused, because the protection that it states would be ignored.
 #[test]

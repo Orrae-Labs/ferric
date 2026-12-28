@@ -86,7 +86,7 @@ fn server(
     let config = block(directives);
     let mut server = build_server_config_builder(
         &TlsCryptoConfig::default(),
-        &TlsClientAuthConfig::from_config(&config),
+        &TlsClientAuthConfig::from_config(&config).unwrap(),
     )
     .unwrap()
     .with_single_cert(

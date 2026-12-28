@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use ferron_core::Module;
+use ferron_core::config::validator::ConfigurationValidationError;
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
     ServerConfigurationValue,
@@ -767,24 +768,26 @@ struct AppliedTls<'a> {
 
 /// The policy that a `tls` directive of the host with `filters`, or of the
 /// global block, states.
+///
+/// # Errors
+///
+/// Returns an error if [`TlsClientAuthConfig::from_config`] refuses a setting.
 fn client_auth_of(
     entry: &ServerConfigurationDirectiveEntry,
     filters: Option<&ServerConfigurationHostFilters>,
     policy_reader: &mut PolicyReader,
-) -> Arc<ClientAuthPolicy> {
+) -> Result<Arc<ClientAuthPolicy>, ConfigurationValidationError> {
     if is_tls_disabled(entry) {
-        return Arc::default();
+        return Ok(Arc::default());
     }
-    policy_reader.policy(
-        TlsClientAuthConfig::from_config(&tls_children_with_shorthand(entry)),
-        || {
-            let block = filters.map_or_else(|| "the global block".to_owned(), host_label);
-            format!(
-                "`tls` of {block} {}",
-                format_location(None, entry.span.as_ref())
-            )
-        },
-    )
+    let client_auth = TlsClientAuthConfig::from_config(&tls_children_with_shorthand(entry))?;
+    Ok(policy_reader.policy(client_auth, || {
+        let block = filters.map_or_else(|| "the global block".to_owned(), host_label);
+        format!(
+            "`tls` of {block} {}",
+            format_location(None, entry.span.as_ref())
+        )
+    }))
 }
 
 /// The name of a host block in messages.
@@ -813,7 +816,7 @@ fn applied_tls<'a>(
     listener: Listener,
     explicit_hosts: &[ServerConfigurationHostFilters],
     policy_reader: &mut PolicyReader,
-) -> Vec<AppliedTls<'a>> {
+) -> Result<Vec<AppliedTls<'a>>, ConfigurationValidationError> {
     let mut applied = Vec::new();
     // The index of the directive in `applied`.
     let mut applied_by_host = HostMap::new();
@@ -833,7 +836,7 @@ fn applied_tls<'a>(
                 filters,
                 host_block,
                 entry: Cow::Borrowed(entry),
-                client_auth: client_auth_of(entry, Some(filters), policy_reader),
+                client_auth: client_auth_of(entry, Some(filters), policy_reader)?,
             });
         }
     }
@@ -857,7 +860,7 @@ fn applied_tls<'a>(
         let asks_for_certificate =
             covered_by.is_some_and(|applied: &AppliedTls<'_>| applied.client_auth.is_enabled());
         for entry in implicit_tls_entries(registry, global_config, filters, asks_for_certificate) {
-            let client_auth = client_auth_of(&entry, None, policy_reader);
+            let client_auth = client_auth_of(&entry, None, policy_reader)?;
             insert_by_host(&mut applied_by_host, filters, applied.len());
             applied.push(AppliedTls {
                 filters,
@@ -867,7 +870,7 @@ fn applied_tls<'a>(
             });
         }
     }
-    applied
+    Ok(applied)
 }
 
 /// The `tls` directives for a host without one: those of the global block when
@@ -919,7 +922,7 @@ pub(crate) fn https_policies(
     global_config: &ServerConfigurationBlock,
     port: u16,
     explicit_hosts: &[ServerConfigurationHostFilters],
-) -> HttpsPolicies {
+) -> Result<HttpsPolicies, ConfigurationValidationError> {
     let hosts = merge_host_blocks(host_blocks);
     let listener = Listener::Tcp(TcpPort::Default {
         port,
@@ -933,10 +936,10 @@ pub(crate) fn https_policies(
         listener,
         explicit_hosts,
         &mut PolicyReader::default(),
-    ) {
+    )? {
         policies.insert(applied.filters, applied.client_auth);
     }
-    policies
+    Ok(policies)
 }
 
 /// Notes in `policies` which hosts the HTTPS `listener` has TLS for.
@@ -951,7 +954,7 @@ pub(crate) fn add_hosts_with_tls(
     global_config: &ServerConfigurationBlock,
     port: TcpPort,
     explicit_hosts: &[ServerConfigurationHostFilters],
-) {
+) -> Result<(), ConfigurationValidationError> {
     for applied in applied_tls(
         registry,
         &merge_host_blocks(host_blocks),
@@ -959,9 +962,10 @@ pub(crate) fn add_hosts_with_tls(
         Listener::Tcp(port),
         explicit_hosts,
         &mut PolicyReader::default(),
-    ) {
+    )? {
         policies.insert_served(applied.filters);
     }
+    Ok(())
 }
 
 /// The client authentication policy of every host of a listener.
@@ -972,7 +976,7 @@ fn host_policies(
     explicit_hosts: &[ServerConfigurationHostFilters],
     https_policies: &Arc<HttpsPolicies>,
     policy_reader: &mut PolicyReader,
-) -> HostPolicies {
+) -> Result<HostPolicies, ConfigurationValidationError> {
     let listener_serves_tls = !applied.is_empty();
     let mut policies = HostPolicies::new(Arc::clone(https_policies));
     for (filters, host_block) in hosts {
@@ -991,7 +995,7 @@ fn host_policies(
                 PolicySource::LessSpecificBlock
             }
             (None, Some(stated)) => {
-                PolicySource::Stated(client_auth_of(stated, Some(filters), policy_reader))
+                PolicySource::Stated(client_auth_of(stated, Some(filters), policy_reader)?)
             }
             (None, None) => match listener.for_host(filters, explicit_hosts) {
                 Listener::Tcp(TcpPort::Explicit { .. }) => PolicySource::LessSpecificBlock,
@@ -1002,7 +1006,7 @@ fn host_policies(
         };
         policies.insert(filters, source);
     }
-    policies
+    Ok(policies)
 }
 
 /// The HTTPS port that plain HTTP requests are redirected to, if there is one.
@@ -1445,7 +1449,7 @@ impl BasicHttpModule {
             listener,
             explicit_hosts,
             &mut policy_reader,
-        );
+        )?;
         let tls_resolvers =
             Self::tls_resolvers(registry, global_config, &applied, listener.tls_port())?;
 
@@ -1471,7 +1475,7 @@ impl BasicHttpModule {
                     explicit_hosts,
                     https_policies,
                     &mut policy_reader,
-                ),
+                )?,
             )),
             tls_resolver: (!applied.is_empty()).then(|| Arc::new(tls_resolvers.tcp)),
             before_tls_pipeline: Arc::new(before_tls_pipeline),

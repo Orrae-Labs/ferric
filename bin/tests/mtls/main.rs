@@ -905,6 +905,23 @@ fn an_unusable_credential_stops_the_load() {
     assert!(log.contains("one.crt") && log.contains("two.key"), "{log}");
 }
 
+/// A client CA that is not named must not become the public CAs.
+#[test]
+fn a_client_ca_without_a_value_stops_the_load() {
+    let lab = Lab::new();
+    let config = backend_config(free_port(), &lab.server, &lab.ca, "status 200");
+    let named = format!("client_auth_ca \"{}\"", lab.ca.cert.display());
+    assert!(config.contains(&named), "{config}");
+    for unusable in [
+        "client_auth_ca",
+        "client_auth_ca \"\"",
+        "client_auth_ca true",
+    ] {
+        let log = Ferron::refused(lab.path(), "backend", &config.replace(&named, unusable));
+        assert!(log.contains("`client_auth_ca`"), "{unusable}: {log}");
+    }
+}
+
 #[test]
 fn a_reload_with_an_unusable_credential_keeps_the_old_one() {
     let lab = Lab::new();

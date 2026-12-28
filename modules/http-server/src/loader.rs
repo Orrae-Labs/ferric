@@ -301,7 +301,7 @@ fn default_https_policies(
     port_configs: &[ServerConfigurationPort],
     global_config: &ServerConfigurationBlock,
     default_https: Option<u16>,
-) -> Arc<HttpsPolicies> {
+) -> Result<Arc<HttpsPolicies>, ConfigurationValidationError> {
     let port = default_https.unwrap_or(DEFAULT_HTTPS_PORT);
     let listeners: Vec<_> = port_configs
         .iter()
@@ -317,7 +317,7 @@ fn default_https_policies(
         .into_iter()
         .flat_map(|listener| listener.hosts)
         .collect();
-    let mut policies = https_policies(registry, &hosts, global_config, port, &explicit_hosts);
+    let mut policies = https_policies(registry, &hosts, global_config, port, &explicit_hosts)?;
     if default_https.is_some() {
         let listeners =
             merged_listeners(registry, port_configs, global_config, None, default_https);
@@ -329,10 +329,10 @@ fn default_https_policies(
                 global_config,
                 listener.port,
                 &listener.explicit_hosts,
-            );
+            )?;
         }
     }
-    Arc::new(policies)
+    Ok(Arc::new(policies))
 }
 
 /// Whether the global `unix` directive replaces the TCP listeners.
@@ -371,12 +371,13 @@ fn check_client_auth_suppliers(
         &config.global_config,
         default_https,
         &mut policy_reader,
-    ) else {
+    )?
+    else {
         return Ok(Vec::new());
     };
     let mut check = SupplierCheck::new(registry, &blocks, &mut policy_reader);
     let https_policies =
-        default_https_policies(registry, port_configs, &config.global_config, default_https);
+        default_https_policies(registry, port_configs, &config.global_config, default_https)?;
     #[cfg(unix)]
     if uses_unix_sockets(config) {
         check.check(&CheckedListener {
@@ -384,7 +385,7 @@ fn check_client_auth_suppliers(
             hosts: &hosts_of_all_ports(port_configs),
             explicit_hosts: &[],
             https_policies: &https_policies,
-        });
+        })?;
         return check.finish();
     }
     let default_port = resolve_default_http_port(config);
@@ -400,7 +401,7 @@ fn check_client_auth_suppliers(
             hosts: &listener.hosts,
             explicit_hosts: &listener.explicit_hosts,
             https_policies: &https_policies,
-        });
+        })?;
     }
     check.finish()
 }
@@ -606,7 +607,7 @@ impl BasicHttpModuleLoader {
                 port_configs,
                 &config.global_config,
                 default_https,
-            );
+            )?;
             #[cfg(unix)]
             {
                 if uses_unix_sockets(config) {

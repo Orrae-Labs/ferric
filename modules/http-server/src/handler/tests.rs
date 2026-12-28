@@ -121,8 +121,8 @@ impl TestServer {
                 .get("tls")
                 .and_then(|entries| entries.first()?.children.clone())
                 .unwrap_or_default();
-            let policy =
-                PolicyReader::default().policy(TlsClientAuthConfig::from_config(&tls), String::new);
+            let policy = PolicyReader::default()
+                .policy(TlsClientAuthConfig::from_config(&tls).unwrap(), String::new);
             client_auth.insert(filters, PolicySource::Stated(policy));
         }
         let seen_paths = Arc::new(Mutex::new(Vec::new()));

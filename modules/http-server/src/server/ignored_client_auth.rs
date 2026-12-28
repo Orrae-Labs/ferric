@@ -7,6 +7,8 @@ use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 
+use ferron_tls::config::TlsClientAuthConfig;
+
 use super::client_auth_conflicts::located_block;
 use super::is_tls_disabled;
 use crate::config::BlockDirective;
@@ -186,7 +188,8 @@ pub(crate) fn check_tls_is_used(
         .flatten()
         .try_for_each(|tls| {
             check_client_auth_is_on(tls)?;
-            check_single_values(tls)
+            check_single_values(tls)?;
+            check_client_auth_values(tls)
         })
 }
 
@@ -318,6 +321,19 @@ fn check_single_value(
         located_block(name, hidden.span.as_ref()),
     ))
     .with_span(entry_span(hidden)))
+}
+
+/// Refuses `client_auth*` settings that cannot be used, so that no default
+/// replaces them.
+fn check_client_auth_values(
+    tls: &ServerConfigurationDirectiveEntry,
+) -> Result<(), ConfigurationValidationError> {
+    tls.children
+        .as_ref()
+        .filter(|_| !is_tls_disabled(tls))
+        .map_or(Ok(()), |children| {
+            TlsClientAuthConfig::from_config(children).map(|_| ())
+        })
 }
 
 /// Whether a value after the first one would be ignored.

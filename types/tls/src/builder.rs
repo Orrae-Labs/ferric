@@ -226,16 +226,21 @@ pub const fn resolve_protocol_versions(
 ///
 /// With `client_auth`, the tickets are bound to its settings, so that a ticket
 /// from a server with other settings causes a full handshake. Returns `None`
-/// when the client CA cannot be loaded, as such a server cannot be built either.
+/// when the `client_auth` settings are invalid or the client CA cannot be loaded,
+/// as such a server cannot be built either.
 #[must_use]
 pub fn build_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn ProducesTickets>> {
     let ticketer = build_unbound_ticketer(config)?;
     let (required, ca_source) = match TlsClientAuthConfig::from_config(config) {
-        TlsClientAuthConfig::Disabled => return Some(ticketer),
-        TlsClientAuthConfig::Enabled {
+        Ok(TlsClientAuthConfig::Disabled) => return Some(ticketer),
+        Ok(TlsClientAuthConfig::Enabled {
             required,
             ca_source,
-        } => (required, ca_source),
+        }) => (required, ca_source),
+        Err(e) => {
+            ferron_core::log_warn!("TLS session tickets will not be used: {e}");
+            return None;
+        }
     };
     match build_root_cert_store(&ca_source) {
         Ok(roots) => Some(Arc::new(ClientAuthTicketer::new(

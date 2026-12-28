@@ -45,12 +45,14 @@ pub(super) fn statements<'a>(
     port: Option<u16>,
     block: &'a ServerConfigurationBlock,
     policy_reader: &'a mut PolicyReader,
-) -> impl Iterator<Item = ClientAuthStatement> + 'a {
+) -> impl Iterator<Item = Result<ClientAuthStatement, ConfigurationValidationError>> + 'a {
     let entries = block.directives.get("tls").into_iter().flatten();
-    entries.map(move |entry| ClientAuthStatement {
-        policy: client_auth_of(entry, Some(filters), policy_reader),
-        block: located_block(&block_name(filters, port), entry.span.as_ref()),
-        span: entry.span.clone(),
+    entries.map(move |entry| {
+        Ok(ClientAuthStatement {
+            policy: client_auth_of(entry, Some(filters), policy_reader)?,
+            block: located_block(&block_name(filters, port), entry.span.as_ref()),
+            span: entry.span.clone(),
+        })
     })
 }
 
@@ -87,8 +89,8 @@ pub(crate) fn check_merged_client_auth(
     let mut hosts: BTreeMap<Host<'_>, Vec<BlockStatements>> = BTreeMap::new();
     for port_config in port_configs.iter() {
         for (filters, block) in &port_config.hosts {
-            let statements =
-                statements(filters, port_config.port, block, &mut policy_reader).collect();
+            let statements = statements(filters, port_config.port, block, &mut policy_reader)
+                .collect::<Result<_, _>>()?;
             hosts
                 .entry((filters.ip.map(ip_key), filters.host.as_deref()))
                 .or_default()
@@ -138,9 +140,9 @@ fn check_global_directives(
     let Some(first) = entries.next() else {
         return Ok(());
     };
-    let first_policy = client_auth_of(first, None, policy_reader);
+    let first_policy = client_auth_of(first, None, policy_reader)?;
     for entry in entries {
-        let policy = client_auth_of(entry, None, policy_reader);
+        let policy = client_auth_of(entry, None, policy_reader)?;
         if policy != first_policy {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `client_auth` - only the last `tls` directive of the global block \

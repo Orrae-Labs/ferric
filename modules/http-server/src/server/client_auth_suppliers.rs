@@ -348,7 +348,7 @@ impl<'a> ConfiguredBlocks<'a> {
         global_config: &'a ServerConfigurationBlock,
         default_https: Option<u16>,
         policy_reader: &mut PolicyReader,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, ConfigurationValidationError> {
         let mut blocks = Vec::new();
         let mut ports_by_host: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         for port_config in port_configs.iter() {
@@ -365,7 +365,9 @@ impl<'a> ConfiguredBlocks<'a> {
                     // FIXME: the directives of a block state the same only after
                     // `check_merged_client_auth`, which `build_listeners` does
                     // not call. It relies on an earlier validation.
-                    statement: statements(filters, port_config.port, block, policy_reader).last(),
+                    statement: statements(filters, port_config.port, block, policy_reader)
+                        .last()
+                        .transpose()?,
                 });
             }
         }
@@ -373,23 +375,26 @@ impl<'a> ConfiguredBlocks<'a> {
             .directives
             .get("tls")
             .and_then(|entries| entries.last())
-            .map(|entry| ClientAuthStatement {
-                policy: client_auth_of(entry, None, policy_reader),
-                block: located_block("tls", entry.span.as_ref()) + " of the global block",
-                span: entry.span.clone(),
-            });
+            .map(|entry| {
+                Ok::<_, ConfigurationValidationError>(ClientAuthStatement {
+                    policy: client_auth_of(entry, None, policy_reader)?,
+                    block: located_block("tls", entry.span.as_ref()) + " of the global block",
+                    span: entry.span.clone(),
+                })
+            })
+            .transpose()?;
         let has_client_auth = blocks
             .iter()
             .filter_map(|block| block.statement.as_ref())
             .chain(&global)
             .any(|statement| statement.policy.is_enabled());
-        has_client_auth.then_some(Self {
+        Ok(has_client_auth.then_some(Self {
             blocks,
             ports_by_host,
             global_config,
             global,
             default_https,
-        })
+        }))
     }
 
     /// Checks a block that is served on the listener.
@@ -699,7 +704,10 @@ impl<'a, 'b> SupplierCheck<'a, 'b> {
     }
 
     /// Checks the hosts of one listener. [`Self::finish`] returns the result.
-    pub(crate) fn check(&mut self, checked: &CheckedListener<'_>) {
+    pub(crate) fn check(
+        &mut self,
+        checked: &CheckedListener<'_>,
+    ) -> Result<(), ConfigurationValidationError> {
         let CheckedListener {
             listener,
             hosts,
@@ -716,7 +724,7 @@ impl<'a, 'b> SupplierCheck<'a, 'b> {
             listener,
             explicit_hosts,
             self.policy_reader,
-        );
+        )?;
         let policies = host_policies(
             &hosts,
             &applied,
@@ -724,7 +732,7 @@ impl<'a, 'b> SupplierCheck<'a, 'b> {
             explicit_hosts,
             https_policies,
             self.policy_reader,
-        );
+        )?;
         // A handshake needs a `tls` directive that covers the address.
         let is_reachable = |ip: Option<IpAddr>| {
             applied.is_empty()
@@ -780,6 +788,7 @@ impl<'a, 'b> SupplierCheck<'a, 'b> {
             self.findings
                 .find_inherited(&view.on_listener, &view.policies);
         }
+        Ok(())
     }
 
     /// Returns warnings about the listeners that were checked.

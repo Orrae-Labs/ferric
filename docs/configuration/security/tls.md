@@ -108,6 +108,8 @@ Ferron negotiates TLS 1.3 only, because the post-quantum key exchange groups exi
 - `system` uses the OS root store. It requires the `native-certs` feature.
 - `webpki` uses the Mozilla root bundle.
 
+When you omit `client_auth_ca`, Ferron uses `webpki`, so any holder of a client certificate from a public CA can connect. Name the file of your private CA instead.
+
 ```ferron
 api.example.com {
     tls {
@@ -218,6 +220,7 @@ Ferron also refuses a configuration if `client_auth` in it would silently not pr
 - **A `tls` directive is in a `location`, `if`, `if_not` or `handle_error` block**: TLS starts before Ferron knows the path and the rest of the request, so the directive has no effect there, at any depth. Give the content that needs a client certificate a host block of its own, such as `admin.example.com { tls { ... client_auth } }`. This applies to any `tls` directive, also in the global block.
 - **`client_auth_ca` or `client_auth_required true` is set without `client_auth`, or `client_auth` is in a `tls false` block**: Ferron would ask for no certificate. Add `client_auth`, or remove `false`. To turn client certificates off for a while and keep the other settings, write `client_auth false`.
 - **`client_auth_ca` has several different values, or is set several times with different values**: only the first one counts. With `client_auth_ca webpki` in a shared snippet and `client_auth_ca /etc/ssl/ca.pem` after it, Ferron would accept a certificate from any WebPKI CA. To trust several private CAs, put their certificates in one file. Identical values are accepted, and so are different ones after `client_auth false`.
+- **`client_auth_ca` has no value, an empty one or one that is not text, or uses a variable that is not set**: Ferron doesn't replace it with a public trust store. `{{env.NAME}}` must be set in the environment of the server, and also in the one where you run `ferron validate`. `client_auth` and `client_auth_required` only accept `true` and `false`, or no value for `true`.
 - **The global block has several `tls` directives with different `client_auth` settings**: only the last one applies.
 
 These settings also take only one value. If one of them is in the same block again with another value, Ferron refuses the configuration, because only the first one counts. A `tls` block can therefore not override a value from a snippet, so take such a value out of the snippet:
