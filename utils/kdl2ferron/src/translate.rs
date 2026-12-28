@@ -4639,11 +4639,9 @@ fn convert_placeholders_into_interpolated_strings(
                 "client_port" => Some("remote.port".to_string()),
                 "server_ip" | "server_ip_canonical" => Some("server.ip".to_string()),
                 "server_port" => Some("server.port".to_string()),
-                s if s.starts_with("header:") => Some(format!(
-                    "request.header.{}",
-                    s[7..].to_lowercase().replace('-', "_")
-                )),
-                _ => None,
+                _ => placeholder.strip_prefix("header:").map(|header| {
+                    format!("request.header.{}", header.to_lowercase().replace('-', "_"))
+                }),
             };
             if let Some(resolved) = resolved {
                 parts.push(ferronconf::StringPart::Expression(
@@ -4826,6 +4824,17 @@ mod tests {
         assert_eq!(
             output.matches("field \"user\" \"x\"").count(),
             2,
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn header_placeholder_becomes_a_request_header_identifier() {
+        let output = translate_source(
+            "example.com {\n  condition \"C\" {\n    is_equal \"{header:X-Real-IP}\" \"a\"\n  }\n}\n",
+        );
+        assert!(
+            output.contains("request.header.x_real_ip == \"a\""),
             "{output}"
         );
     }
