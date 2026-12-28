@@ -25,6 +25,8 @@ pub(crate) enum RateLimitZoneId {
     Named(String),
     /// Per-host zone: host has its own isolated registries.
     Host(String),
+    /// Per-host zone of the requests that name no host.
+    NoHost,
 }
 
 /// Backend type for rate limiting state.
@@ -232,13 +234,32 @@ pub(crate) struct RateLimitConfig {
 }
 
 impl RateLimitZoneId {
-    /// Return a stable string label for use in metric attributes.
+    /// Return a stable string label for use in metric attributes. Different zones can
+    /// have the same label.
     #[must_use]
     pub(crate) const fn label(&self) -> &str {
         match self {
             Self::Global => "global",
             Self::Named(name) => name.as_str(),
             Self::Host(host) => host.as_str(),
+            Self::NoHost => "_default",
+        }
+    }
+
+    fn of_host(hostname: Option<&str>) -> Self {
+        hostname.map_or(Self::NoHost, |host| Self::Host(host.to_owned()))
+    }
+}
+
+/// Unlike the label, this is different for different zones, and none is the start of
+/// another. The length ends a name, which can have any character.
+impl std::fmt::Display for RateLimitZoneId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Global => f.write_str("global"),
+            Self::Named(name) => write!(f, "zone:{}:{name}", name.len()),
+            Self::Host(host) => write!(f, "host:{}:{host}", host.len()),
+            Self::NoHost => f.write_str("nohost"),
         }
     }
 }
@@ -408,12 +429,12 @@ pub(crate) fn resolve_zone_id(
     }
 
     if has_own_rate_limit_block(configuration) {
-        return RateLimitZoneId::Host(hostname.unwrap_or("_default").to_owned());
+        return RateLimitZoneId::of_host(hostname);
     }
 
     if has_global_zone(configuration) {
         RateLimitZoneId::Global
     } else {
-        RateLimitZoneId::Host(hostname.unwrap_or("_default").to_owned())
+        RateLimitZoneId::of_host(hostname)
     }
 }

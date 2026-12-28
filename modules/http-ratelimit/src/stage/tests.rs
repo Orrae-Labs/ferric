@@ -418,15 +418,15 @@ async fn redis_throttle_sleeps_once_and_allows() {
 fn rejection_log_suppression_allows_first_then_silences() {
     let engine = RateLimitEngine::new();
     assert!(
-        engine.should_log_rejection("global", "fp", "key"),
+        engine.should_log_rejection(&RateLimitZoneId::Global, "fp", "key"),
         "first rejection must be logged"
     );
     assert!(
-        !engine.should_log_rejection("global", "fp", "key"),
+        !engine.should_log_rejection(&RateLimitZoneId::Global, "fp", "key"),
         "immediate repeat must be suppressed"
     );
     assert!(
-        engine.should_log_rejection("global", "fp", "other-key"),
+        engine.should_log_rejection(&RateLimitZoneId::Global, "fp", "other-key"),
         "different keys are tracked independently"
     );
 }
@@ -520,7 +520,8 @@ async fn rejection_logs_every_request_when_opted_in() {
 fn rejection_log_keys_are_bounded() {
     let engine = RateLimitEngine::new();
     for index in 0..MAX_REJECTION_LOG_KEYS + 500 {
-        let logged = engine.should_log_rejection("global", "rule", &index.to_string());
+        let logged =
+            engine.should_log_rejection(&RateLimitZoneId::Global, "rule", &index.to_string());
         assert_eq!(logged, index < MAX_REJECTION_LOG_KEYS);
     }
     assert_eq!(engine.rejection_logs.len(), MAX_REJECTION_LOG_KEYS);
@@ -533,7 +534,7 @@ fn rejection_log_keys_are_bounded() {
         .iter_mut()
         .for_each(|mut logged_at| *logged_at = expired);
     *engine.last_rejection_log_sweep.lock() = None;
-    assert!(engine.should_log_rejection("global", "rule", "new key"));
+    assert!(engine.should_log_rejection(&RateLimitZoneId::Global, "rule", "new key"));
     assert_eq!(engine.rejection_logs.len(), 1);
 }
 
@@ -556,4 +557,32 @@ fn every_kind_of_key_has_its_own_buckets() {
     })
     .collect();
     assert_eq!(fingerprints.len(), 5, "{fingerprints:?}");
+}
+
+// Requirement: different zones never share buckets, whatever the names of zones
+// and hosts, which clients can choose for a wildcard host.
+#[test]
+fn every_zone_has_its_own_redis_keys() {
+    let named = |name: &str| RateLimitZoneId::Named(name.to_string());
+    let host = |name: &str| RateLimitZoneId::Host(name.to_string());
+    let mut config = LayeredConfiguration::new();
+    config.add_layer(Arc::default());
+    let without_host = resolve_zone_id(&config, None);
+    assert_eq!(without_host.label(), "_default");
+    let buckets = [
+        (RateLimitZoneId::Global, "fp", "key"),
+        (named("global"), "fp", "key"),
+        (host("global"), "fp", "key"),
+        (without_host, "fp", "key"),
+        (host("_default"), "fp", "key"),
+        (host("a.test"), "fp", "key"),
+        (named("a.test"), "fp", "key"),
+        (named("a.test:fp"), "fp", "key"),
+        (named("a.test"), "fp", "fp:key"),
+    ];
+    let keys: std::collections::HashSet<_> = buckets
+        .iter()
+        .map(|(zone, fingerprint, key)| RateLimitEngine::namespaced_key(zone, fingerprint, key))
+        .collect();
+    assert_eq!(keys.len(), buckets.len(), "{keys:?}");
 }

@@ -174,6 +174,8 @@ Zone resolution order:
 3. A global `rate_limit` block exists without `zone` blocks. All hosts without an explicit zone share the global zone.
 4. None of the above apply. Each host gets a per-host zone.
 
+Zones never share buckets, even if a named zone has the name of a host or is called `global`.
+
 Global zone. Both hosts share one pool, keyed by client IP.
 
 ```ferron

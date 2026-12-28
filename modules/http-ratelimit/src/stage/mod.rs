@@ -58,10 +58,10 @@ pub(crate) struct RateLimitEngine {
     memory_backends: Mutex<RuleBackends<MemoryBackend>>,
     /// Redis backends by backend fingerprint, zone and rule fingerprint.
     redis_backends: Mutex<HashMap<String, RuleBackends<Arc<RedisBackend>>>>,
-    /// Last rejection-log time per (zone, rule fingerprint, lookup key).
+    /// Last rejection-log time per zone, rule fingerprint and lookup key.
     /// Bounds transition-log volume: a key logs at most once per
     /// suppression window while it stays over limit.
-    rejection_logs: DashMap<(String, String, String), Instant, FxBuildHasher>,
+    rejection_logs: DashMap<(RateLimitZoneId, String, String), Instant, FxBuildHasher>,
     /// When `rejection_logs` was last cleared of old entries.
     last_rejection_log_sweep: Mutex<Option<Instant>>,
 }
@@ -103,7 +103,7 @@ impl RateLimitEngine {
     /// user key. Redis keys embed zone + fingerprint to isolate rules sharing
     /// one server.
     fn namespaced_key(zone_id: &RateLimitZoneId, fingerprint: &str, user_key: &str) -> String {
-        format!("{}:{}:{}", zone_id.label(), fingerprint, user_key)
+        format!("{zone_id}:{fingerprint}:{user_key}")
     }
 
     fn memory_backend(
@@ -174,7 +174,12 @@ impl RateLimitEngine {
     /// suppression window afterwards, so a key stuck over limit cannot spam
     /// the observability pipeline. Callers that opt into `log_rejections`
     /// bypass this and log every rejection.
-    fn should_log_rejection(&self, zone: &str, fingerprint: &str, lookup_key: &str) -> bool {
+    fn should_log_rejection(
+        &self,
+        zone_id: &RateLimitZoneId,
+        fingerprint: &str,
+        lookup_key: &str,
+    ) -> bool {
         use dashmap::mapref::entry::Entry;
         // Both calls must happen before taking the entry below: `len` and
         // `retain` lock every shard and would deadlock against its guard.
@@ -183,7 +188,7 @@ impl RateLimitEngine {
         }
         let is_full = self.rejection_logs.len() >= MAX_REJECTION_LOG_KEYS;
         let key = (
-            zone.to_string(),
+            zone_id.clone(),
             fingerprint.to_string(),
             lookup_key.to_string(),
         );
@@ -504,7 +509,7 @@ impl RateLimitEngine {
                 ],
                 trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
             }));
-        } else if self.should_log_rejection(zone_id.label(), fingerprint, lookup_key) {
+        } else if self.should_log_rejection(zone_id, fingerprint, lookup_key) {
             ctx.events.emit(Event::Log(LogEvent {
                 level: LogLevel::Info,
                 message: format!(
