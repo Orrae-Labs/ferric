@@ -178,11 +178,18 @@ fn a_ticket_does_not_replace_a_client_certificate_check() {
     for issuer in [&public, &optional] {
         let anonymous = client(None);
         connect(issuer, &anonymous).unwrap();
-        assert!(connect(&required, &anonymous).is_err());
+        assert_eq!(
+            connect(&required, &anonymous).unwrap_err(),
+            rustls::Error::NoCertificatesPresented
+        );
     }
     let authenticated = client(Some(&trusted));
     connect(&required, &authenticated).unwrap();
-    assert!(connect(&other, &authenticated).is_err());
+    // Both test CAs have the same subject, so only the signature tells them apart.
+    assert_eq!(
+        connect(&other, &authenticated).unwrap_err(),
+        rustls::Error::InvalidCertificate(rustls::CertificateError::BadSignature)
+    );
 
     // A server for hosts without client certificates does not take over the
     // identity in the ticket of another one either.

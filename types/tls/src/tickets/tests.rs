@@ -18,9 +18,11 @@ fn generate_valid_key_record() -> [u8; TICKET_KEY_RECORD_SIZE] {
 }
 
 #[test]
-fn test_generate_ticket_key_size() {
-    let key = generate_ticket_key().unwrap();
-    assert_eq!(key.len(), TICKET_KEY_RECORD_SIZE);
+fn generated_ticket_keys_differ() {
+    assert_ne!(
+        generate_ticket_key().unwrap(),
+        generate_ticket_key().unwrap()
+    );
 }
 
 #[test]
@@ -286,27 +288,53 @@ fn test_parse_record_valid() {
     assert_eq!(key.hmac_key, record[48..80]);
 }
 
+// Requirement: only the owner may read a key file, whichever function wrote it.
+#[cfg(unix)]
 #[test]
-fn test_key_file_permissions_warning() {
-    let record = generate_valid_key_record();
-    let file = create_temp_key_file(&record);
+fn key_files_are_readable_by_the_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
 
-    let keys = load_ticket_keys(file.path().to_str().unwrap()).expect("Should load");
-    assert_eq!(keys.len(), 1);
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let key_file = temp_dir.path().join("private.keys");
+    let path = key_file.to_str().unwrap();
+    let mode = || std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    generate_initial_ticket_keys(path, 1).unwrap();
+    assert_eq!(mode(), 0o600);
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    persist_ticket_keys(path, &[create_test_ticket_key()]).unwrap();
+    assert_eq!(mode(), 0o600);
 }
 
+// Requirement: neither errors nor `Debug` output, which can end up in a log,
+// contain key bytes.
 #[test]
 fn test_key_content_not_logged() {
-    let data = vec![0u8; 100];
+    let data = vec![b'K'; 100];
     let file = create_temp_key_file(&data);
+    let path = file.path().to_str().unwrap();
+    for error in [
+        load_ticket_keys(path).unwrap_err(),
+        validate_ticket_keys_file(path).unwrap_err(),
+    ] {
+        let text = format!("{error} {error:?}");
+        for key_bytes in ["KK", "75, 75", "4b4b", "4B4B"] {
+            assert!(!text.contains(key_bytes), "{text}");
+        }
+    }
 
-    let result = load_ticket_keys(file.path().to_str().unwrap());
-    assert!(result.is_err());
-    let err_msg = result.unwrap_err().to_string();
-
-    assert!(!err_msg.contains("key_name"));
-    assert!(!err_msg.contains("aes_key"));
-    assert!(!err_msg.contains("hmac_key"));
+    let key = TicketKey {
+        key_name: [1; 16],
+        aes_key: [171; 32],
+        hmac_key: [205; 32],
+    };
+    let rotator = TicketKeyRotator::new(std::slice::from_ref(&key), None, String::new(), 3)
+        .expect("Failed to create rotator");
+    let text = format!("{key:?} {rotator:?}");
+    for key_byte in ["171", "205"] {
+        assert!(!text.contains(key_byte), "{text}");
+    }
 }
 
 fn create_test_ticket_key() -> TicketKey {
@@ -422,6 +450,49 @@ fn test_ticket_key_rotator_multiple_keys() {
 }
 
 #[test]
+fn encrypt_and_decrypt_rotate_when_the_interval_has_passed() {
+    // Requirement: the next ticket operation after the interval rotates the
+    // keys, whichever operation it is.
+    type Operation = fn(&TicketKeyRotator, &[u8]) -> Option<Vec<u8>>;
+    let operations: [(&str, Operation); 2] = [
+        ("encrypt", |rotator, _| {
+            <TicketKeyRotator as ProducesTickets>::encrypt(rotator, b"new")
+        }),
+        ("decrypt", |rotator, ticket| {
+            <TicketKeyRotator as ProducesTickets>::decrypt(rotator, ticket)
+        }),
+    ];
+    for (name, operation) in operations {
+        let keys = vec![create_test_ticket_key()];
+        let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let key_file = temp_dir.path().join("due.keys");
+        let path = key_file.to_str().unwrap();
+        persist_ticket_keys(path, &keys).expect("Failed to persist keys");
+        let rotator =
+            TicketKeyRotator::new(&keys, Some(Duration::from_hours(1)), path.to_owned(), 3)
+                .expect("Failed to create rotator");
+        let ticket = <TicketKeyRotator as ProducesTickets>::encrypt(&rotator, b"old")
+            .expect("Failed to encrypt");
+        let before = std::fs::read(&key_file).expect("Failed to read key file");
+
+        assert!(operation(&rotator, &ticket).is_some(), "{name}");
+        assert_eq!(
+            std::fs::read(&key_file).expect("Failed to read key file"),
+            before,
+            "{name} rotated before the interval passed"
+        );
+
+        rotator.state.write().current_since -= 2 * 60 * 60;
+        assert!(operation(&rotator, &ticket).is_some(), "{name}");
+        assert_ne!(
+            std::fs::read(&key_file).expect("Failed to read key file"),
+            before,
+            "{name} did not rotate after the interval passed"
+        );
+    }
+}
+
+#[test]
 fn test_ticket_key_rotator_rotates() {
     let keys = vec![create_test_ticket_key()];
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
@@ -431,7 +502,7 @@ fn test_ticket_key_rotator_rotates() {
 
     let rotator = TicketKeyRotator::new(
         &keys,
-        Some(Duration::from_secs(1)),
+        Some(Duration::from_hours(1)),
         key_file.to_str().unwrap().to_string(),
         3,
     )
@@ -447,10 +518,9 @@ fn test_ticket_key_rotator_rotates() {
         "Key file should not change before rotation"
     );
 
-    std::thread::sleep(std::time::Duration::from_secs(2));
-
-    let _ticket = <TicketKeyRotator as ProducesTickets>::encrypt(&rotator, plaintext)
-        .expect("Failed to encrypt");
+    let after_the_interval =
+        UnixTime::since_unix_epoch(Duration::from_secs(UnixTime::now().as_secs() + 7200));
+    drop(rotator.maybe_roll(after_the_interval));
     let ticket_key_contents_after = std::fs::read(&key_file).expect("Failed to read key file");
     assert_ne!(
         ticket_key_contents_after, ticket_key_contents_before,
@@ -467,9 +537,10 @@ fn test_ticket_key_rotator_empty_keys_fails() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
     let key_file = temp_dir.path().join("empty.keys");
 
-    let result = TicketKeyRotator::new(&[], None, key_file.to_str().unwrap().to_string(), 3);
+    let error =
+        TicketKeyRotator::new(&[], None, key_file.to_str().unwrap().to_string(), 3).unwrap_err();
 
-    assert!(result.is_err());
+    std::assert_matches!(error, TicketKeyError::NoKeys);
 }
 
 #[test]

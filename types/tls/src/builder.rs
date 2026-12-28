@@ -505,14 +505,20 @@ mod tests {
     fn server_refuses_a_client_without_ml_kem() {
         let (cert, key, roots) = test_identity();
         let client = client_with(vec![X25519, SECP256R1], &[&TLS13], roots);
-        assert!(handshake(ferron_server(cert, key), client).is_err());
+        assert_eq!(
+            handshake(ferron_server(cert, key), client).unwrap_err(),
+            rustls::PeerIncompatible::NoKxGroupsInCommon.into()
+        );
     }
 
     #[test]
     fn server_refuses_tls12() {
         let (cert, key, roots) = test_identity();
         let client = client_with(vec![X25519, SECP256R1], &[&rustls::version::TLS12], roots);
-        assert!(handshake(ferron_server(cert, key), client).is_err());
+        assert_eq!(
+            handshake(ferron_server(cert, key), client).unwrap_err(),
+            rustls::PeerIncompatible::Tls12NotOfferedOrEnabled.into()
+        );
     }
 
     #[test]
@@ -530,7 +536,10 @@ mod tests {
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        assert!(handshake(server, client).is_err());
+        assert_eq!(
+            handshake(server, client).unwrap_err(),
+            rustls::PeerIncompatible::NoKxGroupsInCommon.into()
+        );
     }
 
     #[test]
