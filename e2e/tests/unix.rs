@@ -1,8 +1,10 @@
+#![cfg(unix)]
+
 use std::io::Write;
 
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
-    core::{CmdWaitFor, Mount, WaitFor},
+    core::{CmdWaitFor, ExecCommand, Mount},
     runners::AsyncRunner,
 };
 
@@ -18,8 +20,6 @@ async fn exec_curl_unix(
     host: &str,
     uri: &str,
 ) -> Result<(u16, String, String), Box<dyn std::error::Error>> {
-    use testcontainers::core::ExecCommand;
-
     let url = format!("http://{host}{uri}");
     let exec = ExecCommand::new(vec![
         "/usr/bin/curl",
@@ -60,323 +60,243 @@ async fn exec_curl_unix(
     clippy::future_not_send,
     reason = "the exec result of testcontainers is not Sync, and its exit code is read by reference"
 )]
-async fn exec_test_socket_exists(
-    container: &ContainerAsync<GenericImage>,
-    socket_path: &str,
-) -> bool {
-    use testcontainers::core::ExecCommand;
-    let exec = ExecCommand::new(vec!["test", "-S", socket_path])
-        .with_cmd_ready_condition(CmdWaitFor::exit());
-    match container.exec(exec).await {
-        Ok(r) => r.exit_code().await.ok().flatten().unwrap_or(-1) == 0,
-        Err(_) => false,
-    }
+async fn exit_code(container: &ContainerAsync<GenericImage>, command: &[&str]) -> i64 {
+    let exec =
+        ExecCommand::new(command.iter().copied()).with_cmd_ready_condition(CmdWaitFor::exit());
+    let result = container.exec(exec).await.unwrap();
+    result
+        .exit_code()
+        .await
+        .unwrap()
+        .expect("the command has not exited")
 }
 
 #[expect(
     clippy::future_not_send,
     reason = "the exec result of testcontainers is not Sync, and its exit code is read by reference"
 )]
-async fn wait_for_socket_in_container(
-    container: &ContainerAsync<GenericImage>,
-    socket_path: &str,
-    timeout: std::time::Duration,
-) -> bool {
-    let start = std::time::Instant::now();
-    while start.elapsed() < timeout {
-        if exec_test_socket_exists(container, socket_path).await {
-            return true;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-    false
+async fn wait_for_socket_in_container(container: &ContainerAsync<GenericImage>, socket_path: &str) {
+    common::poll_until(async || {
+        (exit_code(container, &["test", "-S", socket_path]).await == 0).then_some(())
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no Unix socket at {socket_path} inside the container"));
 }
 
-// FIXME: this can pass without testing the port. The exec does not wait for curl to exit, so a
-// missing exit code counts as a refused connection, and so does an exec error.
 #[expect(
     clippy::future_not_send,
     reason = "the exec result of testcontainers is not Sync, and its exit code is read by reference"
 )]
-async fn exec_curl_tcp_should_fail(container: &ContainerAsync<GenericImage>, port: u16) -> bool {
-    use testcontainers::core::ExecCommand;
-    let url = format!("http://127.0.0.1:{port}/");
-    let exec = ExecCommand::new(vec!["curl", "-s", "--connect-timeout", "2", &url]);
-    match container.exec(exec).await {
-        Ok(r) => {
-            let code = r.exit_code().await.unwrap_or(Some(-1)).unwrap_or(-1);
-            // curl exit 7 = Failed to connect, 28 = timeout, 0 = success
-            // If TCP is disabled, we expect non-zero.
-            code != 0
-        }
-        Err(_) => true,
-    }
+async fn assert_tcp_port_refuses(container: &ContainerAsync<GenericImage>) {
+    const COULD_NOT_CONNECT: i64 = 7;
+    let command = ["curl", "-s", "--max-time", "5", "http://127.0.0.1:80/"];
+    assert_eq!(exit_code(container, &command).await, COULD_NOT_CONNECT);
 }
 
 #[tokio::test]
 async fn test_unix_absolute() {
     common::ensure_crypto_provider();
 
-    #[cfg(not(unix))]
-    {
-        eprintln!("Skipping Unix socket test on non-Unix platform");
-        return;
-    }
+    let webroot_dir = common::create_temp_dir();
+    let mut config_file = common::create_temp_file();
 
-    #[cfg(unix)]
-    {
-        let webroot_dir = common::create_temp_dir();
-        let mut config_file = common::create_temp_file();
+    common::write_file(
+        webroot_dir.path().join("index.html"),
+        b"hello from unix absolute",
+    )
+    .unwrap();
 
-        common::write_file(
-            webroot_dir.path().join("index.html"),
-            b"hello from unix absolute",
-        )
-        .unwrap();
-
-        let container_socket_path = "/tmp/unix/ferron.sock";
-        let config_content = format!(
-            r#"{{
+    let container_socket_path = "/tmp/unix/ferron.sock";
+    let config_content = format!(
+        r#"{{
   unix "{container_socket_path}"
 }}
 *:80 {{
   root "/var/www/ferron"
 }}
 "#
-        );
-        config_file
-            .as_file_mut()
-            .write_all(config_content.as_bytes())
-            .unwrap();
+    );
+    config_file
+        .as_file_mut()
+        .write_all(config_content.as_bytes())
+        .unwrap();
 
-        let ferron_image = common::build_ferron_image().await.unwrap();
-        // cannot use "wait", since the spawned Ferron daemon is grandchild (not child)
-        // of initial shell
-        let container = ferron_image
-            .with_wait_for(WaitFor::seconds(2))
-            .with_network("bridge")
-            .with_mount(Mount::bind_mount(
-                webroot_dir.path().to_string_lossy(),
-                "/var/www/ferron",
-            ))
-            .with_mount(Mount::bind_mount(
-                config_file.path().to_string_lossy(),
-                "/etc/ferron.conf",
-            ))
-            .with_cmd(vec![
-                "/bin/sh",
-                "-c",
-                "ferron daemon -c /etc/ferron.conf --pid-file /tmp/ferron.pid; sleep 1; \
+    let ferron_image = common::build_ferron_image().await.unwrap();
+    // cannot use "wait", since the spawned Ferron daemon is grandchild (not child)
+    // of initial shell
+    let container = ferron_image
+        .with_network("bridge")
+        .with_mount(Mount::bind_mount(
+            webroot_dir.path().to_string_lossy(),
+            "/var/www/ferron",
+        ))
+        .with_mount(Mount::bind_mount(
+            config_file.path().to_string_lossy(),
+            "/etc/ferron.conf",
+        ))
+        .with_cmd(vec![
+            "/bin/sh",
+            "-c",
+            "ferron daemon -c /etc/ferron.conf --pid-file /tmp/ferron.pid; sleep 1; \
 while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
-            ])
-            .start()
-            .await
-            .unwrap();
-
-        assert!(
-            wait_for_socket_in_container(
-                &container,
-                container_socket_path,
-                std::time::Duration::from_secs(10)
-            )
-            .await,
-            "Unix socket should appear at {container_socket_path} inside container"
-        );
-
-        assert!(
-            exec_curl_tcp_should_fail(&container, 80).await,
-            "curl to 127.0.0.1:80 inside container should fail when Unix is enabled"
-        );
-
-        // HTTP over Unix socket
-        let (code, body, stderr) = exec_curl_unix(
-            &container,
-            container_socket_path,
-            "example.com",
-            "/index.html",
-        )
+        ])
+        .start()
         .await
-        .expect("exec curl over Unix socket should succeed");
+        .unwrap();
 
-        assert_eq!(
-            code, 200,
-            "Expected 200 over Unix socket, got {code} stderr={stderr}"
-        );
-        assert!(
-            body.contains("hello from unix absolute"),
-            "Body mismatch: {body}"
-        );
+    wait_for_socket_in_container(&container, container_socket_path).await;
 
-        container.stop().await.unwrap();
-    }
+    assert_tcp_port_refuses(&container).await;
+
+    // HTTP over Unix socket
+    let (code, body, stderr) = exec_curl_unix(
+        &container,
+        container_socket_path,
+        "example.com",
+        "/index.html",
+    )
+    .await
+    .expect("exec curl over Unix socket should succeed");
+
+    assert_eq!(
+        code, 200,
+        "Expected 200 over Unix socket, got {code} stderr={stderr}"
+    );
+    assert!(
+        body.contains("hello from unix absolute"),
+        "Body mismatch: {body}"
+    );
+
+    container.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn test_unix_relative() {
     common::ensure_crypto_provider();
 
-    #[cfg(not(unix))]
-    {
-        eprintln!("Skipping Unix socket test on non-Unix platform");
-        return;
-    }
+    let webroot_dir = common::create_temp_dir();
+    let mut config_file = common::create_temp_file();
 
-    #[cfg(unix)]
-    {
-        let webroot_dir = common::create_temp_dir();
-        let mut config_file = common::create_temp_file();
+    common::write_file(
+        webroot_dir.path().join("index.html"),
+        b"hello from unix relative",
+    )
+    .unwrap();
 
-        common::write_file(
-            webroot_dir.path().join("index.html"),
-            b"hello from unix relative",
-        )
-        .unwrap();
-
-        // Unix socket relative path would be resolved against server's working
-        // directory (/var/log/ferron in Dockerfile.test)
-        //
-        // So it would be /var/log/ferron/ferron.sock
-        let config_content = r#"{
+    // Unix socket relative path would be resolved against server's working
+    // directory (/var/log/ferron in Dockerfile.test)
+    //
+    // So it would be /var/log/ferron/ferron.sock
+    let config_content = r#"{
   unix "ferron.sock"
 }
 *:80 {
   root "/var/www/ferron"
 }
 "#;
-        config_file
-            .as_file_mut()
-            .write_all(config_content.as_bytes())
-            .unwrap();
+    config_file
+        .as_file_mut()
+        .write_all(config_content.as_bytes())
+        .unwrap();
 
-        let ferron_image = common::build_ferron_image().await.unwrap();
-        let container = ferron_image
-            .with_wait_for(WaitFor::seconds(2))
-            .with_network("bridge")
-            .with_mount(Mount::bind_mount(
-                webroot_dir.path().to_string_lossy(),
-                "/var/www/ferron",
-            ))
-            .with_mount(Mount::bind_mount(
-                config_file.path().to_string_lossy(),
-                "/etc/ferron.conf",
-            ))
-            .with_cmd(vec![
-                "/bin/sh",
-                "-c",
-                "ferron daemon -c /etc/ferron.conf --pid-file /tmp/ferron.pid; sleep 1; \
+    let ferron_image = common::build_ferron_image().await.unwrap();
+    let container = ferron_image
+        .with_network("bridge")
+        .with_mount(Mount::bind_mount(
+            webroot_dir.path().to_string_lossy(),
+            "/var/www/ferron",
+        ))
+        .with_mount(Mount::bind_mount(
+            config_file.path().to_string_lossy(),
+            "/etc/ferron.conf",
+        ))
+        .with_cmd(vec![
+            "/bin/sh",
+            "-c",
+            "ferron daemon -c /etc/ferron.conf --pid-file /tmp/ferron.pid; sleep 1; \
 while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
-            ])
-            .start()
-            .await
-            .unwrap();
-
-        let container_socket_path = "/var/log/ferron/ferron.sock";
-        assert!(
-            wait_for_socket_in_container(
-                &container,
-                container_socket_path,
-                std::time::Duration::from_secs(10)
-            )
-            .await,
-            "Relative Unix socket should be canonicalized and appear at {container_socket_path}"
-        );
-
-        // curl resolves --unix-socket relative to its CWD, but we use absolute inside
-        // container...
-        let (code, body, _) = exec_curl_unix(
-            &container,
-            container_socket_path,
-            "example.com",
-            "/index.html",
-        )
+        ])
+        .start()
         .await
-        .expect("HTTP over relative Unix socket should succeed");
+        .unwrap();
 
-        assert_eq!(code, 200);
-        assert!(body.contains("hello from unix relative"));
+    let container_socket_path = "/var/log/ferron/ferron.sock";
+    wait_for_socket_in_container(&container, container_socket_path).await;
 
-        container.stop().await.unwrap();
-    }
+    // curl resolves --unix-socket relative to its CWD, but we use absolute inside
+    // container...
+    let (code, body, _) = exec_curl_unix(
+        &container,
+        container_socket_path,
+        "example.com",
+        "/index.html",
+    )
+    .await
+    .expect("HTTP over relative Unix socket should succeed");
+
+    assert_eq!(code, 200);
+    assert!(body.contains("hello from unix relative"));
+
+    container.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn test_unix_tcp_disabled() {
     common::ensure_crypto_provider();
 
-    #[cfg(not(unix))]
-    {
-        eprintln!("Skipping Unix socket test on non-Unix platform");
-        return;
-    }
+    let webroot_dir = common::create_temp_dir();
+    let mut config_file = common::create_temp_file();
 
-    #[cfg(unix)]
-    {
-        let webroot_dir = common::create_temp_dir();
-        let mut config_file = common::create_temp_file();
+    common::write_file(webroot_dir.path().join("index.html"), b"unix disables tcp").unwrap();
 
-        common::write_file(webroot_dir.path().join("index.html"), b"unix disables tcp").unwrap();
-
-        let config_content = r#"{
+    let config_content = r#"{
   unix "/tmp/unix/ferron.sock"
 }
 *:80 {
   root "/var/www/ferron"
 }
 "#;
-        config_file
-            .as_file_mut()
-            .write_all(config_content.as_bytes())
-            .unwrap();
+    config_file
+        .as_file_mut()
+        .write_all(config_content.as_bytes())
+        .unwrap();
 
-        let ferron_image = common::build_ferron_image().await.unwrap();
-        let container = ferron_image
-            .with_wait_for(WaitFor::seconds(2))
-            .with_network("bridge")
-            .with_mount(Mount::bind_mount(
-                webroot_dir.path().to_string_lossy(),
-                "/var/www/ferron",
-            ))
-            .with_mount(Mount::bind_mount(
-                config_file.path().to_string_lossy(),
-                "/etc/ferron.conf",
-            ))
-            .with_cmd(vec![
-                "/bin/sh",
-                "-c",
-                "ferron daemon -c /etc/ferron.conf --pid-file /tmp/ferron.pid; sleep 1; \
+    let ferron_image = common::build_ferron_image().await.unwrap();
+    let container = ferron_image
+        .with_network("bridge")
+        .with_mount(Mount::bind_mount(
+            webroot_dir.path().to_string_lossy(),
+            "/var/www/ferron",
+        ))
+        .with_mount(Mount::bind_mount(
+            config_file.path().to_string_lossy(),
+            "/etc/ferron.conf",
+        ))
+        .with_cmd(vec![
+            "/bin/sh",
+            "-c",
+            "ferron daemon -c /etc/ferron.conf --pid-file /tmp/ferron.pid; sleep 1; \
 while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
-            ])
-            .start()
-            .await
-            .unwrap();
-
-        let container_socket_path = "/tmp/unix/ferron.sock";
-        assert!(
-            wait_for_socket_in_container(
-                &container,
-                container_socket_path,
-                std::time::Duration::from_secs(10)
-            )
-            .await,
-            "Unix socket should exist"
-        );
-
-        // Unix should work
-        let (code, _, _) = exec_curl_unix(
-            &container,
-            container_socket_path,
-            "example.com",
-            "/index.html",
-        )
+        ])
+        .start()
         .await
         .unwrap();
-        assert_eq!(code, 200);
 
-        assert!(
-            exec_curl_tcp_should_fail(&container, 80).await,
-            "TCP 80 should be disabled when Unix is enabled"
-        );
+    let container_socket_path = "/tmp/unix/ferron.sock";
+    wait_for_socket_in_container(&container, container_socket_path).await;
 
-        container.stop().await.unwrap();
-    }
+    // Unix should work
+    let (code, _, _) = exec_curl_unix(
+        &container,
+        container_socket_path,
+        "example.com",
+        "/index.html",
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 200);
+
+    assert_tcp_port_refuses(&container).await;
+
+    container.stop().await.unwrap();
 }
