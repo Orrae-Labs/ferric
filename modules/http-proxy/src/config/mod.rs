@@ -44,6 +44,11 @@ pub(crate) use crate::types::affinity::{AffinityConfig, AffinityType};
 pub(crate) use self::directives::parse_affinity_entry;
 use self::directives::parse_request_header_entry;
 use self::resilience::{parse_circuit_breaker, parse_retry_budget};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::upstream::parse_dns_servers;
 use self::upstream::parse_upstream_entry;
 use crate::types::lb::LoadBalancerAlgorithm;
 use crate::types::upstream::ProxyHeader;

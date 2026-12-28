@@ -29,6 +29,32 @@ enum ConnectTimeout {
     After(Duration),
 }
 
+/// The addresses in the value of `dns_servers`. An empty value means the
+/// servers of the system.
+///
+/// # Errors
+///
+/// Names the first entry that is not an IP address. Without it, lookups could
+/// go to other servers than the configured ones.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_dns_servers(servers: &str) -> Result<Vec<IpAddr>, String> {
+    if servers.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    servers
+        .split(',')
+        .map(str::trim)
+        .map(|server| {
+            server.parse().map_err(|_| {
+                format!("Invalid `dns_servers`: `{server}` is not an IP address without a port")
+            })
+        })
+        .collect()
+}
+
 /// Sub-directives shared by `upstream` and `srv` blocks.
 struct CommonUpstreamOptions {
     limit: Option<usize>,
@@ -81,10 +107,7 @@ impl CommonUpstreamOptions {
             }
             "dns_servers" => {
                 if let Some(servers) = first_str(entries) {
-                    self.dns_servers = servers
-                        .split(',')
-                        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
-                        .collect();
+                    self.dns_servers = parse_dns_servers(servers)?;
                 }
             }
             "weight" => {
@@ -244,6 +267,34 @@ mod tests {
     use ferron_core::config::ServerConfigurationValue;
 
     use super::*;
+
+    #[test]
+    fn dns_servers_are_all_used_or_refused() {
+        assert_eq!(parse_dns_servers(" ").unwrap(), Vec::<IpAddr>::new());
+        assert_eq!(
+            parse_dns_servers("192.0.2.1, 2001:db8::1").unwrap(),
+            [
+                IpAddr::from([192, 0, 2, 1]),
+                "2001:db8::1".parse::<IpAddr>().unwrap()
+            ]
+        );
+        for refused in [
+            "dns.example",
+            "192.0.2.1,192.0.2.300",
+            "192.0.2.1:53",
+            "192.0.2.1,",
+        ] {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String(refused.to_owned(), None)],
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            let error = CommonUpstreamOptions::new()
+                .apply("dns_servers", &[entry])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("`dns_servers`"), "{error}");
+        }
+    }
 
     #[test]
     fn connection_timeout_can_be_left_out_disabled_or_set() {

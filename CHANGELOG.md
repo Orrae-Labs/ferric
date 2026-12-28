@@ -190,6 +190,7 @@
 - **Certificate paths with a request variable no longer fill the memory**: with a variable such as `{{request.host}}` in `cert`, `key` or `ca` of a `proxy` block, Ferron kept every file that a client made it read until the next reload, once per spelling of the path. It now keeps the 1024 that requests used last. Files that the configuration names directly stay in memory as before.
 - **A backend stream that changes threads is safe to use**: the public types `SendTcpStreamPoll` and `SendUnixStreamPoll` can move to another thread, but used the state of the first thread there. Ferron itself uses a connection only on the thread that opened it, so this affected only programs that use the crate.
 - **`proxy_concurrent_conns` follows the configuration**: a reload without the directive kept the old limit until a restart, and now restores the default of 16384. Ferron ignored `proxy_concurrent_conns 0` without a message, and now refuses the configuration. The limit must be at least 1.
+- **An invalid entry in `dns_servers` is a configuration error**: Ferron left out entries that are not IP addresses, such as a hostname or an address with a port, without a message. If none was left, it asked the DNS servers of the system instead of the configured ones.
 
 #### Forward proxy
 

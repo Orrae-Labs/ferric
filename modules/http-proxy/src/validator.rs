@@ -199,6 +199,20 @@ fn validate_number(
     Ok(())
 }
 
+/// Rejects `dns_servers` with an entry that is not an IP address.
+fn validate_dns_servers(
+    block: &ServerConfigurationBlock,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    for entry in block.directives.get("dns_servers").into_iter().flatten() {
+        if let Some(servers) = entry.args.first().and_then(|value| value.as_str()) {
+            crate::config::parse_dns_servers(servers).map_err(|error| {
+                ConfigurationValidationError::from(error).with_span(entry_span(entry))
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// Rejects a `priority` outside 0 to 65535, which the parser would otherwise clamp.
 fn validate_priority(
     block: &ServerConfigurationBlock,
@@ -343,6 +357,7 @@ fn validate_upstream_block(
     ferron_core::validate_nested!(block, used(sub), key, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
     ferron_core::validate_nested!(block, used(sub), logical_dns, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferron_core::validate_nested!(block, used(sub), dns_servers, args(1) => [ServerConfigurationValue::String(_, _)]);
+    validate_dns_servers(block)?;
     if block.directives.contains_key("connection_timeout") {
         sub.insert("connection_timeout".to_string());
     }
@@ -496,6 +511,7 @@ fn validate_srv_block(
     }
     validate_duration(block, "idle_timeout")?;
     ferron_core::validate_nested!(block, used(sub), dns_servers, args(1) => [ServerConfigurationValue::String(_, _)]);
+    validate_dns_servers(block)?;
     ferron_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
     ferron_core::validate_nested!(block, used(sub), priority, args(1) => [ServerConfigurationValue::Number(_, _)]);
     validate_priority(block)?;
@@ -850,6 +866,31 @@ mod tests {
         ] {
             let error = check(refused).unwrap_err().to_string();
             assert!(error.contains("`proxy_concurrent_conns`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_dns_server_that_is_not_an_address_is_rejected() {
+        let block = |servers: &str| {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String(servers.to_owned(), None)],
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            let directives = std::iter::once(("dns_servers".to_owned(), vec![entry]));
+            ServerConfigurationBlock {
+                directives: Arc::new(directives.collect()),
+                ..ServerConfigurationBlock::default()
+            }
+        };
+        let valid = block("192.0.2.1, 2001:db8::1");
+        validate_upstream_block(&valid, &mut context()).unwrap();
+        validate_srv_block(&valid, &mut context()).unwrap();
+        let invalid = block("192.0.2.1,dns.example");
+        for error in [
+            validate_upstream_block(&invalid, &mut context()).unwrap_err(),
+            validate_srv_block(&invalid, &mut context()).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("`dns.example`"), "{error}");
         }
     }
 
