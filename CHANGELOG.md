@@ -507,6 +507,7 @@
 - **Sorting does not change which directive counts**: `ferron-fmt --sort-directives` moved directives across a `use` or `include`, so a setting of the snippet could count instead of the one written after it. Directives now stay on their side.
 - **No output that means something else**: `ferron-fmt` now reads its output back before it writes it, and compares it with the input. If they differ in more than the layout, it writes nothing and reports an error.
 - **Top-level directives with a block stay directives**: `ferron-fmt` removed the quotes in `log "access" { ... }` at the top level, which made it a block for the host `access`. It now keeps them.
+- **Long files are formatted in time**: for each directive, `ferron-fmt` read the file from its start to find line continuations, so a generated file with 200,000 directives took minutes. The time now grows with the length of the file.
 
 #### CLI utilities
 

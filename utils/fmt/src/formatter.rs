@@ -151,9 +151,9 @@ impl<'a> Formatter<'a> {
     /// Returns a set of argument indices: if `arg_idx` is in the set, a `\` should be
     /// inserted before argument `arg_idx`.
     fn find_directive_continuation_gaps(&self, d: &ferronconf::Directive) -> HashSet<usize> {
-        self.source.map_or_else(HashSet::new, |source| {
-            continuation_gaps(source.text(), d.span.line, d.span.column, d.args.len())
-        })
+        self.source
+            .and_then(|source| source.text_from_name(d.span))
+            .map_or_else(HashSet::new, |text| continuation_gaps(text, d.args.len()))
     }
 
     fn format_host_block(
@@ -391,16 +391,12 @@ fn assert_idempotent(input: &str, config_fmt: &FormatConfig) {
 /// Finds the argument gaps of a directive that had a line continuation (`\`
 /// at the end of a line, optionally followed by a comment) in `source`.
 ///
-/// `line` and `column` are the directive's 1-indexed position, counted in
-/// characters as the lexer counts them. The scan stops where the directive's
+/// `source` starts with the name of the directive. The scan stops where its
 /// arguments end: at a block, `;`, `}` or a newline without a continuation.
 /// Returns `i` for a continuation before argument `i`.
-fn continuation_gaps(source: &str, line: usize, column: usize, arg_count: usize) -> HashSet<usize> {
+fn continuation_gaps(source: &str, arg_count: usize) -> HashSet<usize> {
     let mut gaps = HashSet::new();
-    let Some(rest) = directive_source(source, line, column) else {
-        return gaps;
-    };
-    let mut chars = rest.chars().peekable();
+    let mut chars = source.chars().peekable();
     // The directive name and its arguments seen so far.
     let mut tokens: usize = 0;
     let mut in_bare_token = false;
@@ -439,21 +435,6 @@ fn continuation_gaps(source: &str, line: usize, column: usize, arg_count: usize)
         }
     }
     gaps
-}
-
-/// The source text from a 1-indexed (line, character column) position on.
-fn directive_source(source: &str, line: usize, column: usize) -> Option<&str> {
-    let line_start: usize = source
-        .split('\n')
-        .take(line.checked_sub(1)?)
-        .map(|text| text.len() + 1)
-        .sum();
-    let line_text = source.get(line_start..)?;
-    let column_offset = line_text
-        .char_indices()
-        .nth(column.checked_sub(1)?)
-        .map(|(offset, _)| offset)?;
-    source.get(line_start + column_offset..)
 }
 
 /// Skips the rest of a string whose opening `"` was consumed. A quoted string
@@ -940,9 +921,7 @@ example.com:443 {
     }
 
     fn gaps(source: &str, arg_count: usize) -> Vec<usize> {
-        let mut gaps: Vec<usize> = continuation_gaps(source, 1, 1, arg_count)
-            .into_iter()
-            .collect();
+        let mut gaps: Vec<usize> = continuation_gaps(source, arg_count).into_iter().collect();
         gaps.sort_unstable();
         gaps
     }
@@ -968,13 +947,24 @@ example.com:443 {
             [2]
         );
         // The directive starts at a character column after non-ASCII text.
-        let source = "# \u{e9}\u{e9}\n\u{e9} header a \\\n b\n";
-        assert_eq!(
-            continuation_gaps(source, 2, 3, 2)
-                .into_iter()
-                .collect::<Vec<_>>(),
-            [1]
-        );
+        let source = "# \u{e9}\u{e9}\nroot \u{e9}; header a \\\n b\n";
+        let config = Config::from_str(source).unwrap();
+        let analysis = crate::source_analysis::analyze_input(source);
+        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
+        assert_eq!(output, "# \u{e9}\u{e9}\nroot \u{e9}\nheader a \\\nb\n");
+    }
+
+    // Requirement: the time to format a file grows with its length, not with its square, which
+    // would take minutes here.
+    #[test]
+    fn many_directives_are_formatted_in_time() {
+        for part in ["a b\n", "a b;", "# c\n"] {
+            let source = part.repeat(200_000);
+            let config = Config::from_str(&source).unwrap();
+            let analysis = crate::source_analysis::analyze_input(&source);
+            let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
+            assert_eq!(output.lines().count(), 200_000, "{part:?}");
+        }
     }
 
     #[test]
