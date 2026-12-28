@@ -48,7 +48,6 @@ use crate::upstream::AffinityMap;
 use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
 use crate::validator::ProxyConfigurationValidator;
 
-// Re-export low-level send_net_io types for benchmarking and external tools
 use ferron_core::Module;
 use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::loader::ModuleLoader;
@@ -65,7 +64,6 @@ const DEFAULT_CONCURRENT_CONNECTIONS: usize = 16384;
 const LOG_TARGET: &str = "ferron-http-proxy";
 
 /// Global concurrent connections limit, read from config during `register_modules`.
-/// Uses `AtomicUsize` to allow updates during config reload.
 static GLOBAL_CONCURRENT_CONNECTIONS: AtomicUsize =
     AtomicUsize::new(DEFAULT_CONCURRENT_CONNECTIONS);
 
@@ -80,27 +78,15 @@ type AlgorithmCache =
 /// connection pools, health tracking, and the load balancer algorithm (which
 /// must be shared for `RoundRobin` to work).
 pub struct ProxyState {
-    /// Connection pool manager, lazily initialized on first use so we can
-    /// read the global `concurrent_conns` limit from config first.
     conn_manager: OnceLock<Arc<crate::connections::ConnectionManager>>,
-    /// Circuit breaker state tracking per upstream.
     circuit_breaker_state: types::circuit::CircuitBreakerStateMap,
-    /// Connection tracking state for LeastConnections/TwoRandomChoices.
     conn_state: ConnectionsTrackState,
-    /// Per-backend EWMA latency state for P2C+EWMA load balancing.
     ewma_state: EwmaStateMap,
-    /// Load balancing algorithms cached per resolved configuration,
-    /// along with their affinity maps.
     /// Round-robin counters must remain shared for a given config key.
     algorithms: ArcSwap<AlgorithmCache>,
-    /// Active health check state tracking per upstream URL.
     active_health_check_state: types::health::HealthCheckStateMap,
-    /// Flapping detection state per upstream.
     flapping_state: types::flapping::FlappingStateMap,
-    /// Background health check task handles, keyed by configuration pointer.
-    /// Tasks are aborted on reload via `on_reload`.
     health_check_tasks: TaskRegistry,
-    /// Retry budget state, keyed by config pointer identity.
     retry_budget_states: PerConfigCache<SharedRetryBudget>,
 }
 
@@ -137,7 +123,6 @@ impl ProxyState {
         self.algorithms.swap(Arc::default());
     }
 
-    /// Get or create the connection manager using the globally configured limit.
     #[inline]
     fn get_conn_manager(&self) -> Arc<crate::connections::ConnectionManager> {
         Arc::clone(self.conn_manager.get_or_init(|| {
@@ -148,9 +133,6 @@ impl ProxyState {
         }))
     }
 
-    /// Spawn health check task for the given config (idempotent).
-    ///
-    /// If a task is already running for this config, does nothing.
     fn ensure_health_check_task(
         &self,
         config_keys: &[usize],
@@ -197,7 +179,6 @@ impl ProxyState {
     }
 }
 
-/// Module loader for the HTTP reverse proxy module.
 #[derive(Default)]
 pub struct ReverseProxyModuleLoader {
     /// Shared proxy state, set during `register_stages` and used in `register_modules`.
@@ -295,7 +276,6 @@ impl ModuleLoader for ReverseProxyModuleLoader {
         self::proxy::clear_tls_client_config_cache();
         self::connections::retire_pooled_connections();
 
-        // Prevent load balancing state memory leaks on config reload
         if let Some(ref state) = self.state {
             state.on_reload();
         }
@@ -307,10 +287,6 @@ impl ModuleLoader for ReverseProxyModuleLoader {
     }
 }
 
-/// The reverse proxy module.
-///
-/// Responsible for:
-/// - Capturing the secondary Tokio runtime handle (for SRV resolution)
 struct ReverseProxyModule {
     sink: Arc<ferron_observability::CompositeEventSink>,
 }
@@ -323,7 +299,6 @@ impl Module for ReverseProxyModule {
 
     #[inline]
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
-        // Capture the secondary Tokio runtime handle for SRV lookups and pool gauge emission
         let (secondary_handle, pool_sink) =
             runtime_handle::get_secondary_runtime_handle(runtime, self.sink.clone())?;
 

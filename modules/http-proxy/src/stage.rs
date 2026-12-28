@@ -71,8 +71,6 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             }
         };
 
-        // Spawn health check task for this config if needed. The task reports
-        // through the sink of the host that owns the upstream.
         self.state
             .ensure_health_check_task(&config_key, &config, ctx);
 
@@ -155,7 +153,6 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
     }
 }
 
-/// Cache key for a request's proxy configuration.
 fn config_key(ctx: &HttpContext) -> Vec<usize> {
     // Use the layer Arc pointer identities as a cache key.
     // When config is reloaded, new Arc pointers are created.
@@ -180,7 +177,6 @@ pub(crate) fn proxy_layers(
 
 type MetricAttributes = Vec<(&'static str, MetricAttributeValue)>;
 
-/// The fixed parts of one metric: everything except attributes and value.
 struct MetricSpec {
     name: &'static str,
     ty: MetricType,
@@ -188,7 +184,6 @@ struct MetricSpec {
     description: &'static str,
 }
 
-/// Emit one metric event with the current trace context.
 fn emit_metric(
     ctx: &HttpContext,
     spec: MetricSpec,
@@ -207,12 +202,10 @@ fn emit_metric(
         }));
 }
 
-/// Histogram metric type with the given bucket boundaries.
 const fn histogram(buckets: &'static [f64]) -> MetricType {
     MetricType::Histogram(Some(Cow::Borrowed(buckets)))
 }
 
-/// Log a proxy configuration parse error.
 fn log_config_error(ctx: &HttpContext, e: &impl std::fmt::Display) {
     ctx.events.emit(ferron_observability::Event::Log(
         ferron_observability::LogEvent {
@@ -229,7 +222,6 @@ fn log_config_error(ctx: &HttpContext, e: &impl std::fmt::Display) {
     ));
 }
 
-/// Log a proxy failure, emit the failure metric and set the built-in error response.
 fn report_proxy_error(ctx: &mut HttpContext, e: &ProxyError) {
     ctx.events.emit(ferron_observability::Event::Log(
         ferron_observability::LogEvent {
@@ -254,7 +246,6 @@ fn report_proxy_error(ctx: &mut HttpContext, e: &ProxyError) {
     set_failure_response(ctx, status_code, e.error_type());
 }
 
-/// Set the built-in error response and emit the failure metric.
 fn set_failure_response(ctx: &mut HttpContext, status_code: u16, error_type: &'static str) {
     crate::metrics::emit_proxy_failure_metric(
         ctx,
@@ -273,7 +264,6 @@ fn set_failure_response(ctx: &mut HttpContext, status_code: u16, error_type: &'s
     );
 }
 
-/// URL and optional Unix socket path attributes for a backend.
 fn backend_attributes(backend: &ResolvedUpstream) -> MetricAttributes {
     let mut attrs = Vec::with_capacity(4);
     attrs.push((
@@ -289,7 +279,6 @@ fn backend_attributes(backend: &ResolvedUpstream) -> MetricAttributes {
     attrs
 }
 
-/// Emit one "selected" counter per backend tried for this request.
 fn emit_selected_backend_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolved_ip: bool) {
     for backend in &metrics.selected_backends {
         let mut attrs = backend_attributes(backend);
@@ -308,7 +297,7 @@ fn emit_selected_backend_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, reso
     }
 }
 
-/// Attributes describing the finally selected backend, or none if no backend was selected.
+/// Empty if no backend was selected.
 fn upstream_attributes(metrics: &ProxyMetrics, resolved_ip: bool) -> MetricAttributes {
     metrics
         .final_selected_backend
@@ -330,7 +319,6 @@ const fn merge_rank(status: CircuitStatus) -> u8 {
     }
 }
 
-/// Emit circuit breaker state gauges (and unhealthy events for open circuits).
 fn emit_circuit_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolved_ip: bool) {
     let mut circuit_state_metrics = metrics.circuit_breaker_metrics.clone();
     if !resolved_ip {
@@ -371,7 +359,6 @@ fn emit_circuit_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolve
     }
 }
 
-/// Emit circuit breaker flapping gauges.
 fn emit_flapping_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolved_ip: bool) {
     let is_flapping =
         |reading: Option<&CircuitReading>| reading.and_then(|reading| reading.is_flapping);
@@ -400,13 +387,11 @@ fn emit_flapping_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolv
     }
 }
 
-/// Emit the request counter and the per-request backend, handshake and pool-wait counters.
 fn emit_request_metrics(
     ctx: &HttpContext,
     metrics: &ProxyMetrics,
     upstream_attrs: &MetricAttributes,
 ) {
-    // Emit request counter with connection reuse flag and status code
     let mut request_attrs = Vec::with_capacity(4);
     request_attrs.extend(upstream_attrs.iter().cloned());
     request_attrs.push((
@@ -475,7 +460,6 @@ fn emit_request_metrics(
     }
 }
 
-/// Emit the pool-wait, upstream and TLS handshake duration histograms.
 fn emit_timing_metrics(
     ctx: &HttpContext,
     metrics: &ProxyMetrics,
@@ -518,7 +502,6 @@ fn emit_timing_metrics(
     }
 }
 
-/// Emit one "excluded" counter per backend skipped during selection, by reason.
 fn emit_excluded_backend_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolved_ip: bool) {
     for (backends, reason) in [
         (&metrics.excluded_circuit_open, "circuit_open"),
@@ -537,7 +520,6 @@ fn emit_excluded_backend_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, reso
     }
 }
 
-/// Upstream attributes plus the request method and its idempotency, when known.
 fn retry_attributes(metrics: &ProxyMetrics, upstream_attrs: &MetricAttributes) -> MetricAttributes {
     let mut attrs = upstream_attrs.clone();
     if let Some(method) = metrics.request_method {
@@ -555,7 +537,6 @@ fn retry_attributes(metrics: &ProxyMetrics, upstream_attrs: &MetricAttributes) -
     attrs
 }
 
-/// Emit retry counters and retry budget metrics.
 fn emit_retry_metrics(
     ctx: &HttpContext,
     metrics: &ProxyMetrics,
@@ -630,7 +611,6 @@ fn emit_retry_metrics(
     }
 }
 
-/// Emit pool hit/miss, truncated-response, connect latency and TTFB metrics.
 fn emit_pool_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, upstream_attrs: &MetricAttributes) {
     let counters = [
         (
@@ -697,7 +677,6 @@ fn emit_pool_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, upstream_attrs: 
     }
 }
 
-/// Record per-request proxy span attributes.
 fn record_span_attributes(ctx: &mut HttpContext, metrics: &ProxyMetrics) {
     let sa = ctx.get_span_attributes();
     if let Some(status) = metrics.status_code {
@@ -741,7 +720,6 @@ fn record_span_attributes(ctx: &mut HttpContext, metrics: &ProxyMetrics) {
 }
 
 impl ReverseProxyStage {
-    /// Record access log fields, emit all per-request metrics and set span attributes.
     fn report_metrics(
         &self,
         ctx: &mut HttpContext,
@@ -754,7 +732,6 @@ impl ReverseProxyStage {
 
         let upstream_attrs = upstream_attributes(metrics, config.metrics_resolved_ip);
 
-        // Emit per-request circuit breaker state gauges
         if config.circuit_breaker.enabled {
             emit_circuit_state_metrics(ctx, metrics, config.metrics_resolved_ip);
             if config.circuit_breaker.flapping_transitions != 0 {
@@ -772,7 +749,6 @@ impl ReverseProxyStage {
         record_span_attributes(ctx, metrics);
     }
 
-    /// Look up (or create) the cached load balancer algorithm and affinity map for a config.
     fn algorithm_for(
         &self,
         config_key: &[usize],
@@ -799,7 +775,6 @@ impl ReverseProxyStage {
         )
     }
 
-    /// Add the selected backend's details to the custom access log fields.
     fn record_access_log_fields(&self, ctx: &mut HttpContext, metrics: &ProxyMetrics) {
         let Some(backend) = metrics.final_selected_backend.as_ref() else {
             return;
@@ -841,7 +816,6 @@ impl ReverseProxyStage {
             "ferron.proxy.retry_budget_exhausted".into(),
             CustomAccessLogField::Bool(metrics.retry_budget_exhausted),
         );
-        // Inject circuit breaker state for the selected backend
         if let Some(cb_state) = self.state.circuit_breaker_state.get(backend) {
             log_fields.insert(
                 "ferron.proxy.circuit_breaker_state".into(),
@@ -850,7 +824,6 @@ impl ReverseProxyStage {
         }
     }
 
-    /// Emit active-connection and P2C+EWMA diagnostics for the selected backend.
     fn emit_selected_backend_lb_metrics(
         &self,
         ctx: &HttpContext,
@@ -878,9 +851,7 @@ impl ReverseProxyStage {
             MetricValue::U64(usize_to_u64(active_conns)),
         );
 
-        // Emit P2C+EWMA adaptive load balancing diagnostics for the selected backend
         if let LoadBalancerAlgorithmInner::P2cEwma(params) = algorithm {
-            // Backend EWMA latency gauge
             let ewma_latency = p2c_ewma::get_decayed_ewma(&self.state.ewma_state, backend, params);
             emit_metric(
                 ctx,
@@ -894,7 +865,6 @@ impl ReverseProxyStage {
                 MetricValue::F64(ewma_latency),
             );
 
-            // Backend warm-up state gauge
             let warming_up = p2c_ewma::is_warming_up(&self.state.ewma_state, backend);
             emit_metric(
                 ctx,

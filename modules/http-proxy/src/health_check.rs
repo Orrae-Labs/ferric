@@ -285,24 +285,16 @@ async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
     }
 }
 
-/// Settings for the HTTP client one probe uses.
 struct ProbeClientOptions<'a> {
     /// Disable TLS certificate verification.
     no_verification: bool,
-    /// Client certificate for mutual TLS.
     mtls: Option<Arc<MtlsCredentials>>,
-    /// Address the connection is pinned to, if any.
     pinned: Option<std::net::SocketAddr>,
     /// Unix socket to connect to instead of an address.
     unix_socket: Option<&'a str>,
-    /// How requests connect to the backend.
     connection: &'a ConnectionSetup,
 }
 
-/// Execute an HTTP probe request using hyper-util + hyper-rustls.
-///
-/// Supports both HTTP and HTTPS with native certificate store and webpki-roots fallback.
-/// When `client.no_verification` is true, TLS certificate verification is disabled.
 async fn execute_probe_request(
     url: &str,
     config: &UpstreamHealthCheckConfig,
@@ -432,7 +424,6 @@ fn probe_verdict(config: &UpstreamHealthCheckConfig, result: &ProbeResult) -> Pr
     }
 }
 
-/// Short label for the expected status codes, used in failure messages.
 const fn expected_status_label(expected: &ExpectedStatusCodes) -> &'static str {
     match expected {
         ExpectedStatusCodes::Successful => "2xx",
@@ -495,7 +486,6 @@ fn log_marked_unhealthy(
     ));
 }
 
-/// Process a probe result and update health check state.
 fn process_probe_result(
     upstream: &ResolvedUpstream,
     config: &UpstreamHealthCheckConfig,
@@ -505,7 +495,6 @@ fn process_probe_result(
     metrics_resolved_ip: bool,
 ) {
     if result.is_empty() {
-        // Nothing to process!
         return;
     }
 
@@ -528,8 +517,7 @@ fn process_probe_result(
         }
     }
 
-    // Average of all response times (an empty `result` returned early above)
-    let duration_secs = result
+    let average_duration_secs = result
         .iter()
         .map(|r| r.1.response_time.as_secs_f64())
         .sum::<f64>()
@@ -537,17 +525,16 @@ fn process_probe_result(
 
     emit_probe_metrics(
         upstream,
-        duration_secs,
+        average_duration_secs,
         (successes, failures),
         event_sink,
         metrics_resolved_ip,
     );
 }
 
-/// Emit the probe duration and the success, failure or partial-success metric.
 fn emit_probe_metrics(
     upstream: &ResolvedUpstream,
-    duration_secs: f64,
+    average_duration_secs: f64,
     (successes, failures): (usize, usize),
     event_sink: &ferron_observability::CompositeEventSink,
     metrics_resolved_ip: bool,
@@ -576,7 +563,7 @@ fn emit_probe_metrics(
         name: "ferron.proxy.health.duration",
         attributes: health_attrs.clone(),
         ty: MetricType::Histogram(None),
-        value: MetricValue::F64(duration_secs),
+        value: MetricValue::F64(average_duration_secs),
         unit: Some("s"),
         description: Some("Duration of active health check probe."),
         trace_context: None,
@@ -624,10 +611,7 @@ fn emit_probe_metrics(
     }
 }
 
-/// Check if an upstream URL is healthy based on active health checks.
-///
-/// Returns true if health checks are disabled for this upstream or if it's currently healthy.
-/// Returns false if health checks are enabled and the upstream is marked unhealthy.
+/// An upstream without health checks, or without a probe so far, is healthy.
 #[inline]
 #[must_use]
 #[expect(
@@ -642,14 +626,11 @@ pub(crate) fn is_upstream_healthy(
         .get(upstream)
         .is_none_or(|state| state.phase.is_healthy())
 }
-///
-/// This task will periodically probe all upstreams with health checks enabled
-/// and update the health state map accordingly.
-///
+
 /// The task ends once `configuration` is no longer in use.
 ///
-/// The task is spawned on the provided runtime handle (typically the secondary runtime)
-/// to avoid requiring a Tokio context in the pipeline stage.
+/// It takes a runtime handle because the pipeline stage that starts it has no
+/// Tokio context.
 #[must_use]
 #[expect(
     clippy::redundant_pub_crate,
@@ -748,7 +729,6 @@ fn claim_probe(
 type AggregatedProbeResults =
     dashmap::DashMap<ResolvedUpstream, Vec<(Arc<ResolvedUpstream>, ProbeResult)>>;
 
-/// Human-readable description of an upstream for the health check startup log.
 fn upstream_description(upstream: &Upstream) -> String {
     match upstream {
         Upstream::Static(cfg) => cfg.unix_socket.as_ref().map_or_else(
@@ -766,7 +746,6 @@ fn upstream_description(upstream: &Upstream) -> String {
     }
 }
 
-/// Log that a health check is starting for an upstream.
 fn log_health_check_init(
     event_sink: &ferron_observability::CompositeEventSink,
     upstream: &Upstream,
@@ -805,7 +784,6 @@ fn log_health_check_init(
     ));
 }
 
-/// Resolve an upstream to its backends, giving up (and logging) after 5 seconds.
 async fn resolve_probe_upstreams(
     upstream: &Upstream,
     event_sink: &ferron_observability::CompositeEventSink,
@@ -877,7 +855,6 @@ impl ProbedConfiguration {
     }
 }
 
-/// State shared by every probe round of one health check task.
 struct ProbeRun {
     state_map: HealthCheckStateMap,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
@@ -885,7 +862,6 @@ struct ProbeRun {
 }
 
 impl ProbeRun {
-    /// Probe every due backend concurrently, then report the results.
     async fn probe_all(&self, probes_due: Vec<Arc<ResolvedUpstream>>) {
         let mut probe_tasks = Vec::new();
         let aggregated_probe_results: Arc<AggregatedProbeResults> =
