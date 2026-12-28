@@ -416,11 +416,8 @@ fn continuation_gaps(source: &str, arg_count: usize) -> HashSet<usize> {
                 while chars.next_if(|&next| next != '\n').is_some() {}
                 in_bare_token = false;
             }
-            '\\' => {
-                in_bare_token = false;
-                if skip_line_continuation(&mut chars)
-                    && let Some(arg_idx) = tokens.checked_sub(1).filter(|&i| i < arg_count)
-                {
+            '\\' if !in_bare_token && skip_line_continuation(&mut chars) => {
+                if let Some(arg_idx) = tokens.checked_sub(1).filter(|&i| i < arg_count) {
                     gaps.insert(arg_idx);
                 }
             }
@@ -936,6 +933,9 @@ example.com:443 {
         // A `\` inside a quoted string or a bare word is not a continuation.
         assert_eq!(gaps("header \"value\\\\\" b\n", 2), Vec::<usize>::new());
         assert_eq!(gaps("root /var/www\\html\n", 1), Vec::<usize>::new());
+        // A backslash in a value is a part of it.
+        assert_eq!(gaps("index a\\b \\\n    c\n", 2), [1]);
+        assert_eq!(gaps("index \\\\ \\\n    c\n", 2), [1]);
     }
 
     #[test]

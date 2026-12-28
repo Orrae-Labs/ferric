@@ -509,6 +509,7 @@
 - **No output that means something else**: `ferron-fmt` now reads its output back before it writes it, and compares it with the input. If they differ in more than the layout, it writes nothing and reports an error.
 - **Top-level directives with a block stay directives**: `ferron-fmt` removed the quotes in `log "access" { ... }` at the top level, which made it a block for the host `access`. It now keeps them.
 - **Long files are formatted in time**: for each directive, `ferron-fmt` read the file from its start to find line continuations, so a generated file with 200,000 directives took minutes. The time now grows with the length of the file.
+- **Line continuations after a value with a backslash stay in place**: `ferron-fmt` moved the `\` at the end of a line to a later value if a value before it had a backslash.
 
 #### CLI utilities
 
