@@ -32,6 +32,10 @@
 
 ### Changed
 
+#### CGI
+
+- **CGI scripts no longer get the environment of Ferron**: a script got every environment variable of the Ferron process, including secrets that are meant for the configuration, such as an API token for ACME. It now gets only `PATH`, `TZ`, the library path (`LD_LIBRARY_PATH`, or `DYLD_LIBRARY_PATH` on macOS), on Windows also `SystemRoot`, `COMSPEC`, `PATHEXT` and `WINDIR`, then the CGI variables and what `environment` sets. Check your scripts before you update: a script that reads another variable, `HOME` and `LANG` included, needs a line such as `environment APP_SECRET "{{env.APP_SECRET}}"` in the `cgi` block.
+
 #### TLS
 
 - **Post-quantum key exchange only**: every TLS connection now uses ML-KEM (FIPS 203) key exchange. This covers connections clients make to Ferron and connections Ferron makes to backends, ACME servers, OCSP responders, OpenTelemetry collectors, forward authentication, cache purge targets and health checks. The groups are `x25519mlkem768`, `secp256r1mlkem768`, `secp384r1mlkem1024`, `mlkem1024` and `mlkem768`. Classical-only key exchange (`x25519`, `secp256r1`, `secp384r1`) is no longer offered or accepted, and no directive restores it. Clients and servers without ML-KEM support fail the handshake.

@@ -1249,6 +1249,24 @@ mod tests {
         );
     }
 
+    // Requirement: a script gets no variable of the server's own environment, which can hold
+    // secrets, except for the ones that programs need to run at all.
+    #[cfg(unix)]
+    #[test]
+    fn the_environment_of_the_server_stays_private() {
+        let variables = variables_received(&[]);
+        let value = |name: &str| {
+            let mut lines = variables.lines();
+            lines.find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+        };
+        // Cargo sets this one for each test.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        assert_eq!(value("CARGO_MANIFEST_DIR"), None);
+        assert_eq!(value("PATH"), std::env::var("PATH").ok().as_deref());
+        assert_eq!(value("HTTP_X_FOO"), Some("operator"));
+        assert_eq!(value("GATEWAY_INTERFACE"), Some("CGI/1.1"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_client_cannot_change_a_configured_variable() {

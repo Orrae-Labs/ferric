@@ -24,6 +24,19 @@ const TERMINATION_GRACE: Duration = Duration::from_secs(3);
 /// How often to look whether a program that has to stop is gone.
 const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
+/// The variables of the server that a program gets, the same ones as from Apache httpd: where to
+/// find programs and libraries, the time zone, and what Windows needs to start a program.
+/// Everything else can be a secret of the server.
+const INHERITED_VARIABLES: &[&str] = if cfg!(windows) {
+    &["PATH", "TZ", "SystemRoot", "COMSPEC", "PATHEXT", "WINDIR"]
+} else if cfg!(target_vendor = "apple") {
+    &["PATH", "TZ", "DYLD_LIBRARY_PATH"]
+} else if cfg!(target_os = "aix") {
+    &["PATH", "TZ", "LIBPATH"]
+} else {
+    &["PATH", "TZ", "LD_LIBRARY_PATH"]
+};
+
 /// Stops the program when dropped, unless [`ResponseGuard::finish`] was called.
 #[expect(
     clippy::redundant_pub_crate,
@@ -152,8 +165,13 @@ impl cegla_cgi::client::Runtime for CgiRuntime {
         env: cegla_cgi::CgiEnvironment,
         cwd: Option<PathBuf>,
     ) -> Result<Self::Child, std::io::Error> {
+        let inherited = INHERITED_VARIABLES
+            .iter()
+            .filter_map(|name| Some((name, std::env::var_os(name)?)));
         let mut command = Command::new(cmd);
         command
+            .env_clear()
+            .envs(inherited)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

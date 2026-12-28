@@ -82,7 +82,15 @@ example.com {
 }
 ```
 
-Values use the same interpolation syntax as other directives. Variables set here override existing variables with the same name.
+Values use the same interpolation syntax as other directives. Variables set here override existing variables with the same name. Ferron changes the name to uppercase, so a script can't get a variable such as `http_proxy` this way.
+
+A script does not get the environment of the Ferron process, because that can hold secrets for the configuration. It gets only:
+
+- `PATH`, `TZ` and the library path of the system, such as `LD_LIBRARY_PATH` or, on macOS, `DYLD_LIBRARY_PATH`. These are the same variables that Apache httpd passes on.
+- On Windows, also `SystemRoot`, `COMSPEC`, `PATHEXT` and `WINDIR`.
+- The [CGI variables](#environment-variables) and what you set with `environment`.
+
+To pass another variable of the Ferron process on, name it, as with `APP_SECRET` above. Scripts often need `HOME` or `LANG`.
 
 Ferron removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability. Ferron sets `SERVER_SOFTWARE`, `SERVER_NAME`, and `SERVER_PORT` automatically, and also sets `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN`.
 

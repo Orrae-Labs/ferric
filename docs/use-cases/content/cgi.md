@@ -123,6 +123,8 @@ example.com {
 
 Environment variables take precedence over existing variables with the same name. Values support interpolation, for example `{{env.VAR}}`.
 
+Scripts don't get the environment of the Ferron process, except for `PATH`, `TZ` and a few variables that programs need to start. Pass any other variable on with `environment`, as with `APP_SECRET` above.
+
 Ferron also sets these CGI environment variables:
 
 | Variable          | Description                                                    |
