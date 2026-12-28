@@ -100,26 +100,29 @@ async fn test_handle_error_catch_all() {
         .build()
         .unwrap();
 
-    let response = client
-        .get(format!("{}/nonexistent.html", ferron_addr))
-        .send()
-        .await
-        .expect("Failed to send request");
+    // A missing file is a 404. The web root has no index file, so `/` is a 403.
+    for path in ["/nonexistent.html", "/"] {
+        let response = client
+            .get(format!("{ferron_addr}{path}"))
+            .send()
+            .await
+            .expect("Failed to send request");
 
-    assert_eq!(
-        response.status(),
-        302,
-        "Expected 302 redirect from catch-all"
-    );
-    let location = response
-        .headers()
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert_eq!(
-        location, "/basic.txt",
-        "Should redirect to /basic.txt, got: {location}"
-    );
+        assert_eq!(
+            response.status(),
+            302,
+            "Expected 302 redirect from catch-all for {path}"
+        );
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert_eq!(
+            location, "/basic.txt",
+            "{path} should redirect to /basic.txt, got: {location}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -562,7 +562,6 @@ async fn the_dictionary_is_served_at_its_link_url_over_https_only() {
     );
     assert!(response.get("content-encoding").is_none());
     assert_eq!(body, fixture.dictionary);
-    assert_eq!(hex(&Sha256::digest(&body)), hex(&fixture.dictionary_hash));
 
     // Over plain HTTP the path goes to the backend, which has no such route.
     let http = format!(

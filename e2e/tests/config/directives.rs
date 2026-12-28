@@ -67,7 +67,10 @@ async fn test_host_configuration() {
         .await
         .unwrap();
     let port = container.get_host_port_ipv4(80).await.unwrap();
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
 
     common::write_file(
         webroot_dir.path().join("basic.txt"),
@@ -113,7 +116,7 @@ async fn test_host_configuration() {
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
 
     let response = client
-        .get(format!("http://localhost:{}/", port))
+        .get(format!("http://localhost:{}/basic.txt", port))
         .header("Host", "ferron")
         .header("User-Agent", "somescanner/0.0.0")
         .send()
@@ -121,6 +124,16 @@ async fn test_host_configuration() {
         .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let response = client
+        .get(format!("http://localhost:{}/missing.txt", port))
+        .header("Host", "ferron")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(response.headers().get("location").unwrap(), "/basic.txt");
 
     container.stop().await.unwrap();
 }

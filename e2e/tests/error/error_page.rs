@@ -6,6 +6,8 @@ use testcontainers::core::ContainerPort;
 
 use e2e::common;
 
+// FIXME: the name is wrong: this covers a `handle_error 404` redirect, not `error_page` or a
+// cascade. It belongs in `handle.rs`.
 #[tokio::test]
 async fn test_error_page_cascading() {
     common::ensure_crypto_provider();

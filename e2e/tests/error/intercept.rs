@@ -152,7 +152,7 @@ async fn test_intercept_errors_true() {
         "With intercept_errors true, body should NOT contain backend content ('unstable'), got: {body}"
     );
     assert!(
-        body.contains("503") || body.contains("Service Unavailable") || body.contains("<!DOCTYPE"),
+        body.contains(r#"<span class="error-code">503</span>"#),
         "With intercept_errors true, body should be Ferron's built-in error page, got: {body}"
     );
 
@@ -167,6 +167,10 @@ async fn test_intercept_errors_true() {
     assert!(
         !body.contains("Cannot GET"),
         "With intercept_errors true, body should NOT contain Express 404 body, got: {body}"
+    );
+    assert!(
+        body.contains(r#"<span class="error-code">404</span>"#),
+        "With intercept_errors true, body should be Ferron's built-in error page, got: {body}"
     );
 }
 

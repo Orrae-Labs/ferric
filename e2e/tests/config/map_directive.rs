@@ -83,7 +83,6 @@ async fn test_map_regex_match() {
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
 
-    common::write_file(webroot_dir.path().join("users.html"), b"users").unwrap();
     common::write_file(webroot_dir.path().join("other.html"), b"other").unwrap();
 
     config_file
@@ -117,13 +116,13 @@ async fn test_map_regex_match() {
 
     let client = reqwest::Client::new();
 
-    // Test regex match with capture group, even 404 should have the header
+    // The map is evaluated even when the file does not exist.
     let response = client
         .get(format!("http://localhost:{}/users/42.html", port))
         .send()
         .await
         .unwrap();
-    // File doesn't exist, but map should still be evaluated
+    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
     assert_eq!(response.headers().get("X-User-ID").unwrap(), "42");
 
     let response = client
@@ -131,6 +130,7 @@ async fn test_map_regex_match() {
         .send()
         .await
         .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.headers().get("X-User-ID").unwrap(), "");
 
     container.stop().await.unwrap();

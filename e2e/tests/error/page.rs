@@ -154,16 +154,19 @@ async fn test_error_page_multiple_codes() {
 
     let client = reqwest::Client::new();
 
-    let response = client
-        .get(format!("{}/nonexistent.html", ferron_addr))
-        .send()
-        .await
-        .expect("Failed to send request");
+    // The web root has no index file, so `/` is a 403.
+    for (path, status) in [("/nonexistent.html", 404), ("/", 403)] {
+        let response = client
+            .get(format!("{ferron_addr}{path}"))
+            .send()
+            .await
+            .expect("Failed to send request");
 
-    assert_eq!(response.status(), 404, "Expected 404 Not Found");
-    let body = response.text().await.expect("Failed to read body");
-    assert!(
-        body.contains("custom client error page"),
-        "404 should use the 40x error page"
-    );
+        assert_eq!(response.status(), status, "{path}");
+        let body = response.text().await.expect("Failed to read body");
+        assert!(
+            body.contains("custom client error page"),
+            "{status} should use the 40x error page, got: {body}"
+        );
+    }
 }
