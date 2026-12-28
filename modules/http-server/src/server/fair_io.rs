@@ -18,7 +18,7 @@ use zincio::io::{AsyncReadPoll as _, AsyncWritePoll as _};
 /// at least one for each request.
 const TURN: u8 = 16;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Direction {
     Read,
     Write,
@@ -175,6 +175,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::task::Waker;
 
     use super::*;
@@ -182,10 +183,33 @@ mod tests {
     /// A stream that is always ready, or never.
     struct Fixed {
         is_ready: bool,
+        watched: RefCell<Vec<Direction>>,
+    }
+
+    impl Fixed {
+        const fn ready() -> Self {
+            Self {
+                is_ready: true,
+                watched: RefCell::new(Vec::new()),
+            }
+        }
+
+        const fn poll<T>(&self, value: T) -> Poll<io::Result<T>>
+        where
+            T: Copy,
+        {
+            if self.is_ready {
+                Poll::Ready(Ok(value))
+            } else {
+                Poll::Pending
+            }
+        }
     }
 
     impl Socket for Fixed {
-        fn watch(&self, _: &mut Context<'_>, _: Direction) {}
+        fn watch(&self, _: &mut Context<'_>, direction: Direction) {
+            self.watched.borrow_mut().push(direction);
+        }
     }
 
     impl AsyncRead for Fixed {
@@ -194,35 +218,124 @@ mod tests {
             _: &mut Context<'_>,
             _: &mut ReadBuf<'_>,
         ) -> Poll<io::Result<()>> {
-            if self.is_ready {
-                Poll::Ready(Ok(()))
-            } else {
-                Poll::Pending
+            self.poll(())
+        }
+    }
+
+    impl AsyncWrite for Fixed {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.poll(buf.len())
+        }
+
+        fn poll_write_vectored(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bufs: &[io::IoSlice<'_>],
+        ) -> Poll<io::Result<usize>> {
+            self.poll(bufs.iter().map(|buf| buf.len()).sum())
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.poll(())
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.poll(())
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Operation {
+        Read,
+        Write,
+        WriteVectored,
+    }
+
+    impl Operation {
+        const ALL: [Self; 3] = [Self::Read, Self::Write, Self::WriteVectored];
+
+        const fn direction(self) -> Direction {
+            match self {
+                Self::Read => Direction::Read,
+                Self::Write | Self::WriteVectored => Direction::Write,
+            }
+        }
+
+        fn is_ready(self, stream: &mut FairIo<Fixed>) -> bool {
+            let mut cx = Context::from_waker(Waker::noop());
+            let stream = Pin::new(stream);
+            match self {
+                Self::Read => stream
+                    .poll_read(&mut cx, &mut ReadBuf::new(&mut []))
+                    .is_ready(),
+                Self::Write => stream.poll_write(&mut cx, b"x").is_ready(),
+                Self::WriteVectored => stream
+                    .poll_write_vectored(&mut cx, &[io::IoSlice::new(b"x")])
+                    .is_ready(),
             }
         }
     }
 
-    // Requirement: a connection waits after a number of reads in a row, and can
-    // then go on. Waiting for the client counts too.
+    // Requirement: a connection waits after a number of reads or writes in a
+    // row, and can then go on. Waiting for the client counts too. The runtime
+    // has to look for finished I/O each time that the connection gives way.
     #[test]
     fn a_stream_that_is_always_ready_waits_after_each_turn() {
-        let mut cx = Context::from_waker(Waker::noop());
-        let mut stream = FairIo::new(Fixed { is_ready: true });
-        let mut read = |stream: &mut FairIo<Fixed>| {
-            Pin::new(stream)
-                .poll_read(&mut cx, &mut ReadBuf::new(&mut []))
-                .is_ready()
-        };
-        for _ in 0..3 {
-            assert!((0..TURN).all(|_| read(&mut stream)));
-            assert!(!read(&mut stream));
-        }
+        for operation in Operation::ALL {
+            let mut stream = FairIo::new(Fixed::ready());
+            for _ in 0..3 {
+                assert!(
+                    (0..TURN).all(|_| operation.is_ready(&mut stream)),
+                    "{operation:?}"
+                );
+                assert!(!operation.is_ready(&mut stream), "{operation:?}");
+            }
+            assert_eq!(
+                *stream.stream.watched.borrow(),
+                [operation.direction(); 3],
+                "{operation:?}"
+            );
 
-        assert!(read(&mut stream));
-        stream.stream.is_ready = false;
-        assert!(!read(&mut stream));
-        stream.stream.is_ready = true;
-        assert!((0..TURN).all(|_| read(&mut stream)));
-        assert!(!read(&mut stream));
+            assert!(operation.is_ready(&mut stream), "{operation:?}");
+            stream.stream.is_ready = false;
+            assert!(!operation.is_ready(&mut stream), "{operation:?}");
+            stream.stream.is_ready = true;
+            assert!(
+                (0..TURN).all(|_| operation.is_ready(&mut stream)),
+                "{operation:?}"
+            );
+            assert!(!operation.is_ready(&mut stream), "{operation:?}");
+            assert_eq!(
+                *stream.stream.watched.borrow(),
+                [operation.direction(); 4],
+                "{operation:?}"
+            );
+        }
+    }
+
+    // Requirement: a client cannot keep the thread longer by making the
+    // connection read and write by turns.
+    #[test]
+    fn reads_and_writes_share_one_turn() {
+        let mut stream = FairIo::new(Fixed::ready());
+        let mut operations = Operation::ALL.into_iter().cycle();
+        let mut turns = Vec::new();
+        for _ in 0..3 {
+            let ready = operations
+                .by_ref()
+                .take_while(|operation| operation.is_ready(&mut stream))
+                .count();
+            turns.push(ready);
+        }
+        assert_eq!(turns, [usize::from(TURN); 3]);
+        // The 17th, 34th and 51st operation of the cycle.
+        assert_eq!(
+            *stream.stream.watched.borrow(),
+            [Direction::Write, Direction::Read, Direction::Write]
+        );
     }
 }
