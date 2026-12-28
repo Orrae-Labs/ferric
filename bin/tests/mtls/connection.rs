@@ -1,6 +1,8 @@
 //! The `Connection` header, whose sender names the fields that are only for the
 //! next server.
 
+#[cfg(target_os = "linux")]
+use super::support::{Ferron, free_port, wait_until};
 use super::support::{RawBackend, connect, exchange, get, upgrade_with};
 use super::{Lab, assert_ok, upstream};
 
@@ -121,4 +123,46 @@ fn a_backend_learns_over_http2_that_the_client_takes_trailers() {
     ));
     let response = get(port, "app.example", &[("TE", "gzip, trailers")]);
     assert_ok(&response, "te=<trailers>");
+}
+
+/// Opens a connection to `port` and resets it at once.
+#[cfg(target_os = "linux")]
+fn connect_and_reset(port: u16) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.set_zero_linger().unwrap();
+            let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            drop(socket.connect(address).await.unwrap());
+        });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn connections_that_clients_reset_before_the_accept_are_closed() {
+    for io_uring in [false, true] {
+        let lab = Lab::new();
+        let port = free_port();
+        let config = format!(
+            "{{\nruntime {{\nio_uring {io_uring}\n}}\ntcp {{\nlisten \"127.0.0.1\"\n}}\n}}\n\
+             *:{port} {{\nstatus 200\n}}\n"
+        );
+        let ferron = Ferron::start(lab.path(), "edge", port, &config);
+        assert_eq!(get(port, "localhost", &[]).status, 200);
+
+        let open_files = ferron.open_files();
+        ferron.while_paused(|| {
+            for _ in 0..100 {
+                connect_and_reset(port);
+            }
+        });
+        // The answer shows that Ferron accepts connections again.
+        assert_eq!(get(port, "localhost", &[]).status, 200);
+        wait_until("no reset connection stays open", || {
+            ferron.open_files() <= open_files + 5
+        });
+    }
 }

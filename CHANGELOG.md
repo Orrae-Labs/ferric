@@ -278,6 +278,7 @@
 
 #### HTTP server
 
+- **Connections that clients reset at once no longer use up the open files**: when a client reset its connection before Ferron accepted it, Ferron kept the file descriptor of that connection until it was restarted. Clients could use up all file descriptors this way, without a login, and Ferron then accepted no more connections. It now closes these connections.
 - **`q=nan` in a request header no longer stops the server**: an `Accept-Encoding` header with more than about 20 values, some of them with the weight `q=nan`, could make the sorting of the values panic, which ended the whole process. One request was enough, on any host that serves static files or compresses responses. Such a weight now counts as 0, like other weights that are not numbers.
 - **Client address in TCP connection errors**: the "TLS connection did not negotiate a supported HTTP protocol" and "Plain TCP listener requires HTTP/1.x or h2c support" errors logged the literal text `{client_ip}:{client_port}` instead of the client's address and port.
 - **Host blocks sharing a port are all served**: when a host block with an explicit port (such as `*:80`) and a host block without a port (such as `example.com`) used the same port, only one block's hosts were served and the others got 404. Both are now served, and a host defined in both blocks gets the directives of both.

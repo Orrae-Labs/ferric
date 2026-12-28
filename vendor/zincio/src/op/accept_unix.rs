@@ -1,5 +1,5 @@
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::task::{Context, Poll};
 
 use mio::Interest;
@@ -80,15 +80,13 @@ impl Op for AcceptUnixOp<'_> {
             return Poll::Ready(Err(error));
         }
 
-        let fd = accepted_fd as RawFd;
-        // On non-Linux Unix, set close-on-exec manually.
-        // Linux accept4() above already set it atomically.
+        // SAFETY: `accept` has just returned this descriptor, and nothing else has it.
+        let socket = unsafe { OwnedFd::from_raw_fd(accepted_fd) };
+        // `accept4` has set close-on-exec already.
         #[cfg(not(syscall_accept4))]
-        if let Err(err) = set_cloexec(fd) {
-            return Poll::Ready(Err(err));
-        }
+        set_cloexec(socket.as_raw_fd())?;
 
-        Poll::Ready(Ok(fd))
+        Poll::Ready(Ok(socket.into_raw_fd()))
     }
 
     #[inline]
@@ -120,12 +118,12 @@ impl Op for AcceptUnixOp<'_> {
             return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
         }
 
-        let fd = result as RawFd;
-        if let Err(err) = set_cloexec(fd) {
-            return Poll::Ready(Err(err));
-        }
+        // SAFETY: the completion of the accept has just returned this descriptor,
+        // and nothing else has it.
+        let socket = unsafe { OwnedFd::from_raw_fd(result) };
+        set_cloexec(socket.as_raw_fd())?;
 
-        Poll::Ready(Ok(fd))
+        Poll::Ready(Ok(socket.into_raw_fd()))
     }
 
     #[cfg(target_os = "linux")]

@@ -5,7 +5,7 @@ use std::io;
 use std::mem::{self, MaybeUninit};
 use std::net::SocketAddr;
 #[cfg(unix)]
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 #[cfg(windows)]
 use std::ptr;
 use std::task::{Context, Poll};
@@ -315,41 +315,14 @@ fn accept_poll_unix(
         return Poll::Ready(Err(error));
     }
 
-    let fd = accepted_fd as RawFd;
+    // SAFETY: `accept` has just returned this descriptor, and nothing else has it.
+    let socket = unsafe { OwnedFd::from_raw_fd(accepted_fd) };
 
-    // On non-Linux Unix, set close-on-exec + non-blocking manually.
-    // Linux accept4() above already set these atomically.
+    // `accept4` has set close-on-exec and non-blocking already.
     #[cfg(not(syscall_accept4))]
-    if let Err(err) = set_cloexec(fd) {
-        return Poll::Ready(Err(err));
-    }
+    set_cloexec(socket.as_raw_fd())?;
 
-    // Obtain peer address via getpeername into a sockaddr_storage
-    let mut peer = MaybeUninit::<libc::sockaddr_storage>::zeroed();
-    let mut peer_len = u32::try_from(mem::size_of::<libc::sockaddr_storage>())
-        .expect("sockaddr_storage size fits in u32");
-    let getpeername_result = unsafe {
-        libc::getpeername(
-            fd,
-            peer.as_mut_ptr().cast::<libc::sockaddr>(),
-            &raw mut peer_len,
-        )
-    };
-
-    if getpeername_result == -1 {
-        let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::WouldBlock {
-            if let Err(err) = driver.submit_poll(handle, cx.waker().clone(), Interest::READABLE) {
-                return Poll::Ready(Err(err));
-            }
-            return Poll::Pending;
-        }
-        return Poll::Ready(Err(error));
-    }
-
-    let peer = unsafe { peer.assume_init() };
-    let address = sockaddr_storage_to_socketaddr(&peer)?;
-    Poll::Ready(Ok((fd as RawOsHandle, address)))
+    Poll::Ready(with_peer_address(socket))
 }
 
 #[cfg(windows)]
@@ -571,31 +544,39 @@ impl Op for AcceptOp<'_> {
 #[cfg(unix)]
 #[inline]
 fn poll_completion_unix(result: i32) -> Poll<io::Result<(RawOsHandle, SocketAddr)>> {
-    let fd = result as RawFd;
+    // SAFETY: the completion of the accept has just returned this descriptor, and
+    // nothing else has it.
+    let socket = unsafe { OwnedFd::from_raw_fd(result) };
+    set_cloexec(socket.as_raw_fd())?;
 
-    // Ensure close-on-exec for the accepted fd (io_uring may have already set them)
-    if let Err(err) = set_cloexec(fd) {
-        return Poll::Ready(Err(err));
-    }
+    Poll::Ready(with_peer_address(socket))
+}
 
+/// Adds the address of the client to an accepted `socket`.
+///
+/// This fails if the client has already reset the connection. The socket is
+/// closed then: nobody else knows its descriptor.
+#[cfg(unix)]
+fn with_peer_address(socket: OwnedFd) -> io::Result<(RawOsHandle, SocketAddr)> {
     let mut peer = MaybeUninit::<libc::sockaddr_storage>::zeroed();
     let mut peer_len = u32::try_from(mem::size_of::<libc::sockaddr_storage>())
         .expect("sockaddr_storage size fits in u32");
-    let getpeername_result = unsafe {
+    // SAFETY: `socket` is open, and `peer` has room for `peer_len` bytes.
+    let result = unsafe {
         libc::getpeername(
-            fd,
+            socket.as_raw_fd(),
             peer.as_mut_ptr().cast::<libc::sockaddr>(),
             &raw mut peer_len,
         )
     };
-
-    if getpeername_result == -1 {
-        return Poll::Ready(Err(io::Error::last_os_error()));
+    if result == -1 {
+        return Err(io::Error::last_os_error());
     }
 
+    // SAFETY: the storage was zeroed, and zero is valid for all of its fields.
     let peer = unsafe { peer.assume_init() };
     let address = sockaddr_storage_to_socketaddr(&peer)?;
-    Poll::Ready(Ok((fd as RawOsHandle, address)))
+    Ok((socket.into_raw_fd(), address))
 }
 
 #[cfg(windows)]

@@ -255,6 +255,14 @@ impl Ferron {
         self.signal("-TERM");
     }
 
+    /// Runs `action` while the process is stopped, so that it sees nothing of it
+    /// before the action is over.
+    pub fn while_paused(&self, action: impl FnOnce()) {
+        self.signal("-STOP");
+        action();
+        self.signal("-CONT");
+    }
+
     pub fn has_ended(&mut self) -> bool {
         self.child.try_wait().unwrap().is_some()
     }
