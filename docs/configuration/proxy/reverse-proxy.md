@@ -631,7 +631,7 @@ Circuit breaking is passive health checking. Ferron records request-time failure
 3. After `open_duration`, Ferron allows one half-open trial request.
 4. When the trial succeeds, Ferron closes the circuit after `consecutive_passes` successful half-open requests.
 5. When the half-open trial fails, Ferron reopens the circuit immediately.
-6. When the half-open trial has no result after `open_duration` (at least one second), the next request becomes the trial. The earlier one still counts if it succeeds before the circuit opens or closes, so a slow backend can recover, but not if it fails.
+6. When the half-open trial has no result after `open_duration` (at least one second), the next request becomes the trial. The earlier one still counts if it succeeds before the circuit opens or closes, so a slow backend can recover. If it fails, the circuit stays half-open, but the count of `consecutive_passes` starts again.
 
 A result counts only in the state that Ferron sent the request in. For example, a slow request from before the circuit opened neither passes nor fails a trial, and does not extend `open_duration`.
 

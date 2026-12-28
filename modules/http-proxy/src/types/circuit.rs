@@ -366,13 +366,21 @@ impl CircuitBreakerState {
     }
 
     /// Records that the backend failed a request with the given admission.
+    ///
+    /// A trial that lost its slot does not open the circuit again, but the
+    /// passes before it no longer count, as they were not consecutive.
     pub(crate) fn record_failure(
         &self,
         admission: Admission,
         config: &CircuitBreakerConfig,
     ) -> Option<CircuitTransition> {
         let mut circuit = self.0.lock();
-        circuit.take_replaced(admission);
+        if circuit.take_replaced(admission) {
+            if let Phase::HalfOpen { passes, .. } = &mut circuit.phase {
+                *passes = 0;
+            }
+            return None;
+        }
         let now = Instant::now();
         let transition = if circuit.holds_trial(admission) {
             CircuitTransition::Reopened

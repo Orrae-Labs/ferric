@@ -458,6 +458,30 @@ fn a_replaced_trial_counts_if_it_succeeds() {
     assert!(!fixture.fail(&config, third), "from the half-open period");
 }
 
+// Requirement: only passes without a failure in between close the circuit.
+#[test]
+fn a_late_failure_of_a_replaced_trial_starts_the_passes_again() {
+    let fixture = Fixture::new();
+    let config = CircuitBreakerConfig {
+        consecutive_passes: 2,
+        ..config(Duration::ZERO)
+    };
+    let admission = fixture.admit(&config);
+    fixture.fail(&config, admission);
+    let slow = fixture.admit(&config);
+    std::thread::sleep(Duration::from_millis(1100));
+
+    let first = fixture.admit(&config);
+    assert!(!fixture.pass(&config, first));
+    assert!(!fixture.fail(&config, slow));
+    assert_eq!(fixture.status(), CircuitStatus::HalfOpen);
+    let second = fixture.admit(&config);
+    assert!(!fixture.pass(&config, second), "one pass after the failure");
+    let third = fixture.admit(&config);
+    assert!(fixture.pass(&config, third));
+    assert_eq!(fixture.status(), CircuitStatus::Closed);
+}
+
 // Requirement: `open_total` is 1 while the circuit is open and 0 otherwise, and
 // `partial_state` counts each circuit in its present state.
 #[test]
