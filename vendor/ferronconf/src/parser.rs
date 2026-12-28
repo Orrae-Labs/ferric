@@ -13,8 +13,11 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use crate::ast::*;
-use crate::lexer::{Span, Token, TokenKind};
+use crate::ast::{
+    Block, Config, Directive, HostBlock, HostLabels, HostPattern, MatchBlock, MatcherExpression,
+    Operand, Operator, SnippetBlock, Statement, StringPart, Value,
+};
+use crate::lexer::{LexerError, Span, Token, TokenKind};
 
 /// How deep blocks can be nested.
 ///
@@ -44,6 +47,15 @@ impl std::fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+impl From<LexerError> for ParseError {
+    fn from(error: LexerError) -> Self {
+        Self {
+            message: error.message,
+            span: error.span,
+        }
+    }
+}
 
 /// The parser that builds an AST from a token stream.
 ///

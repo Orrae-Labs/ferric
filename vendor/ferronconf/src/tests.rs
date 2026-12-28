@@ -1,9 +1,155 @@
-#![cfg(test)]
-
 use crate::MAX_BLOCK_DEPTH;
 use crate::ast::*;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
+
+/// Shorthands for these tests.
+impl Config {
+    fn find_directives(&self, name: &str) -> Vec<&Directive> {
+        find_directives(&self.statements, name)
+    }
+
+    fn find_host_blocks(&self) -> Vec<&HostBlock> {
+        self.statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::HostBlock(block) => Some(block),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn find_match_blocks(&self) -> Vec<&MatchBlock> {
+        self.statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::MatchBlock(block) => Some(block),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl Block {
+    fn find_directives(&self, name: &str) -> Vec<&Directive> {
+        find_directives(&self.statements, name)
+    }
+
+    fn find_directive(&self, name: &str) -> Option<&Directive> {
+        self.find_directives(name).first().copied()
+    }
+}
+
+fn find_directives<'a>(statements: &'a [Statement], name: &str) -> Vec<&'a Directive> {
+    statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::Directive(directive) if directive.name == name => Some(directive),
+            _ => None,
+        })
+        .collect()
+}
+
+impl Directive {
+    fn get_string_arg(&self, index: usize) -> Option<&str> {
+        self.args.get(index)?.as_str()
+    }
+
+    fn get_integer_arg(&self, index: usize) -> Option<i64> {
+        self.args.get(index)?.as_i64()
+    }
+
+    fn get_boolean_arg(&self, index: usize) -> Option<bool> {
+        match self.args.get(index)? {
+            Value::Boolean(value, _) => Some(*value),
+            _ => None,
+        }
+    }
+
+    const fn has_block(&self) -> bool {
+        self.block.is_some()
+    }
+}
+
+impl Value {
+    const fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Integer(value, _) => Some(*value),
+            _ => None,
+        }
+    }
+
+    const fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Float(value, _) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn as_interpolated_string(&self) -> Option<&[StringPart]> {
+        match self {
+            Self::InterpolatedString(parts, _) => Some(parts),
+            _ => None,
+        }
+    }
+}
+
+impl MatchBlock {
+    const fn has_expressions(&self) -> bool {
+        !self.expr.is_empty()
+    }
+}
+
+impl HostBlock {
+    fn get_host_patterns(&self) -> Vec<String> {
+        self.hosts.iter().map(HostPattern::as_full_str).collect()
+    }
+
+    fn matches_host(&self, host: &str) -> bool {
+        self.hosts.iter().any(|pattern| pattern.as_str() == host)
+    }
+}
+
+impl HostPattern {
+    fn as_full_str(&self) -> String {
+        self.protocol
+            .iter()
+            .cloned()
+            .chain([self.as_str()])
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+impl Operand {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(text, _) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn as_identifier(&self) -> Option<&[String]> {
+        match self {
+            Self::Identifier(path, _) => Some(path),
+            _ => None,
+        }
+    }
+
+    const fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Integer(value, _) => Some(*value),
+            _ => None,
+        }
+    }
+
+    const fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Float(value, _) => Some(*value),
+            _ => None,
+        }
+    }
+}
 
 #[test]
 fn test_parser_example() {
@@ -106,7 +252,7 @@ tcp *:5432 {
         .expect("curl_client matcher not found");
     assert!(curl_client.has_expressions());
     let expr = &curl_client.expr[0];
-    assert!(expr.is_regex());
+    assert_eq!(expr.op, Operator::Regex);
     assert_eq!(
         expr.left.as_identifier().map(|v| v.join(".")),
         Some("request.header.user_agent".to_string())
@@ -470,7 +616,7 @@ fn test_error_only_comments() {
         config
             .statements
             .iter()
-            .all(super::ast::Statement::is_comment)
+            .all(|statement| matches!(statement, Statement::Comment(..)))
     );
 }
 
@@ -598,117 +744,11 @@ fn test_error_empty_match_block() {
 // ============================================================================
 
 #[test]
-fn test_ast_get_string_arg_on_integer_value() {
-    let input = "directive 42";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.get_string_arg(0), None);
-}
-
-#[test]
-fn test_ast_get_string_arg_out_of_range() {
-    let input = "directive hello";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.get_string_arg(1), None);
-}
-
-#[test]
-fn test_ast_get_integer_arg_on_string_value() {
-    let input = "directive hello";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.get_integer_arg(0), None);
-}
-
-#[test]
-fn test_ast_get_integer_arg_out_of_range() {
-    let input = "directive 42";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.get_integer_arg(1), None);
-}
-
-#[test]
-fn test_ast_get_boolean_arg_on_string_value() {
-    let input = "directive hello";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.get_boolean_arg(0), None);
-}
-
-#[test]
-fn test_ast_get_boolean_arg_out_of_range() {
-    let input = "directive true";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.get_boolean_arg(1), None);
-}
-
-#[test]
 fn test_ast_value_as_str_on_non_string() {
     let input = "directive 42";
     let config = Config::from_str(input).expect("parse");
     let d = config.find_directives("directive")[0];
     assert_eq!(d.args[0].as_str(), None);
-}
-
-#[test]
-fn test_ast_value_as_interpolated_string_on_plain_string() {
-    let input = "directive hello";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.args[0].as_interpolated_string(), None);
-}
-
-#[test]
-fn test_ast_value_as_i64_on_float_value() {
-    let input = "directive 3.25";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.args[0].as_i64(), None);
-}
-
-#[test]
-fn test_ast_value_as_f64_on_integer_value() {
-    let input = "directive 42";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.args[0].as_f64(), None);
-}
-
-#[test]
-fn test_ast_value_as_bool_on_string_value() {
-    let input = "directive hello";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.args[0].as_bool(), None);
-}
-
-#[test]
-fn test_ast_find_directive_nonexistent() {
-    let input = "directive hello";
-    let config = Config::from_str(input).expect("parse");
-    let d = if let Statement::Directive(d) = &config.statements[0] {
-        d
-    } else {
-        panic!("Expected Directive");
-    };
-    assert_eq!(d.block, None);
-}
-
-#[test]
-fn test_ast_find_directives_nonexistent() {
-    let input = "directive hello";
-    let config = Config::from_str(input).expect("parse");
-    let d = if let Statement::Directive(d) = &config.statements[0] {
-        d
-    } else {
-        panic!("Expected Directive");
-    };
-    // Directive without a block — find_directives on empty statements
-    let found = d.block.as_ref().map(|b| b.find_directives("nonexistent"));
-    assert_eq!(found.map(|v| v.len()), None);
 }
 
 #[test]
@@ -798,50 +838,12 @@ fn test_ast_hostlabels_ipaddr_as_str() {
 }
 
 #[test]
-fn test_ast_matches_host_wildcard() {
-    let input = "* {}";
-    let config = Config::from_str(input).expect("parse");
-    let hb = config.find_host_blocks()[0];
-    // matches_host does exact string comparison, so wildcard "*" only matches "*"
-    assert!(hb.matches_host("*"));
-    assert!(!hb.matches_host("anything"));
-    assert!(!hb.matches_host("example.com"));
-}
-
-#[test]
-fn test_ast_matches_host_exact() {
-    let input = "example.com {}";
-    let config = Config::from_str(input).expect("parse");
-    let hb = config.find_host_blocks()[0];
-    assert!(hb.matches_host("example.com"));
-    assert!(!hb.matches_host("other.com"));
-}
-
-#[test]
 fn test_ast_operator_as_str() {
     assert_eq!(Operator::Eq.as_str(), "==");
     assert_eq!(Operator::NotEq.as_str(), "!=");
     assert_eq!(Operator::Regex.as_str(), "~");
     assert_eq!(Operator::NotRegex.as_str(), "!~");
     assert_eq!(Operator::In.as_str(), "in");
-}
-
-#[test]
-fn test_ast_operator_is_comparison() {
-    assert!(Operator::Eq.is_comparison());
-    assert!(Operator::NotEq.is_comparison());
-    assert!(!Operator::Regex.is_comparison());
-    assert!(!Operator::NotRegex.is_comparison());
-    assert!(!Operator::In.is_comparison());
-}
-
-#[test]
-fn test_ast_operator_is_regex() {
-    assert!(Operator::Regex.is_regex());
-    assert!(Operator::NotRegex.is_regex());
-    assert!(!Operator::Eq.is_regex());
-    assert!(!Operator::NotEq.is_regex());
-    assert!(!Operator::In.is_regex());
 }
 
 #[test]
@@ -854,9 +856,7 @@ match foo {
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
-    assert!(expr.is_equality());
-    assert!(!expr.is_inequality());
-    assert!(!expr.is_regex());
+    assert_eq!(expr.op, Operator::Eq);
 }
 
 #[test]
@@ -869,9 +869,7 @@ match foo {
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
-    assert!(!expr.is_equality());
-    assert!(expr.is_inequality());
-    assert!(!expr.is_regex());
+    assert_eq!(expr.op, Operator::NotEq);
 }
 
 #[test]
@@ -884,9 +882,7 @@ match foo {
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
-    assert!(!expr.is_equality());
-    assert!(!expr.is_inequality());
-    assert!(expr.is_regex());
+    assert_eq!(expr.op, Operator::Regex);
 }
 
 #[test]
@@ -899,7 +895,7 @@ match foo {
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
-    assert!(expr.is_regex());
+    assert_eq!(expr.op, Operator::NotRegex);
 }
 
 #[test]
@@ -914,19 +910,6 @@ match foo {
     let expr = &match_blocks[0].expr[0];
     assert_eq!(expr.left.as_str(), Some("hello"));
     assert_eq!(expr.right.as_str(), Some("world"));
-}
-
-#[test]
-fn test_ast_operand_as_str_on_identifier() {
-    let input = r#"
-match foo {
-    a.b == "c"
-}
-"#;
-    let config = Config::from_str(input).expect("parse");
-    let match_blocks = config.find_match_blocks();
-    let expr = &match_blocks[0].expr[0];
-    assert_eq!(expr.left.as_str(), None);
 }
 
 #[test]
@@ -1074,10 +1057,10 @@ match all_ops {
     let config = Config::from_str(input).expect("all match operators should parse");
     let match_blocks = config.find_match_blocks();
     assert_eq!(match_blocks[0].expr.len(), 5);
-    assert!(match_blocks[0].expr[0].is_equality());
-    assert!(match_blocks[0].expr[1].is_inequality());
-    assert!(match_blocks[0].expr[2].is_regex());
-    assert!(match_blocks[0].expr[3].is_regex());
+    assert_eq!(match_blocks[0].expr[0].op, Operator::Eq);
+    assert_eq!(match_blocks[0].expr[1].op, Operator::NotEq);
+    assert_eq!(match_blocks[0].expr[2].op, Operator::Regex);
+    assert_eq!(match_blocks[0].expr[3].op, Operator::NotRegex);
     assert_eq!(match_blocks[0].expr[4].op.as_str(), "in");
 }
 
@@ -1240,7 +1223,7 @@ fn test_edge_multiple_consecutive_comments() {
         config
             .statements
             .iter()
-            .all(super::ast::Statement::is_comment)
+            .all(|statement| matches!(statement, Statement::Comment(..)))
     );
 }
 
@@ -1488,7 +1471,7 @@ match curl_client {
     let match_blocks = config.find_match_blocks();
     assert_eq!(match_blocks.len(), 1);
     let expr = &match_blocks[0].expr[0];
-    assert!(expr.is_regex());
+    assert_eq!(expr.op, Operator::Regex);
     assert_eq!(
         expr.left.as_identifier().map(|v| v.join(".")),
         Some("request.header.user_agent".to_string())

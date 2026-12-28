@@ -1,54 +1,34 @@
-#![cfg_attr(docsrs, feature(doc_cfg))]
-//! A Rust library for parsing `ferron.conf` configuration files.
-//!
-//! `ferron.conf` is a domain-specific language for Ferron web server configurations.
-//! This crate provides a reference implementation including a lexer, parser, and AST.
-//!
-//! # Features
-//!
-//! - **Lexer** — Tokenizes configuration files with support for comments, strings,
-//!   numbers, booleans, and interpolation
-//! - **Parser** — Builds an AST from tokens with full error reporting
-//! - **AST** — Type-safe representation of configuration structures with helper methods
-//!
-//! # Quick Start
+#![forbid(unsafe_code)]
+//! Reads and writes the `ferron.conf` configuration files of Ferron.
 //!
 //! ```rust
-//! use ferronconf::Config;
 //! use std::str::FromStr;
 //!
-//! let input = r#"
-//! example.com {
-//!     root /var/www/example
-//!     tls true
-//! }
+//! use ferronconf::{Config, Statement};
 //!
-//! *.example.com:443 {
-//!     proxy http://backend
+//! let text = r#"
+//! example.com:8080 {
+//!     root "/var/www/example"
 //! }
 //! "#;
 //!
-//! let config = Config::from_str(input).unwrap();
-//!
-//! // Find all host blocks
-//! for host_block in config.find_host_blocks() {
-//!     for host in &host_block.hosts {
-//!         println!("Host: {}", host.as_str());
-//!     }
-//! }
+//! let config = Config::from_str(text).unwrap();
+//! let [Statement::HostBlock(host_block)] = config.statements.as_slice() else {
+//!     panic!("not one host block");
+//! };
+//! assert_eq!(host_block.hosts[0].as_str(), "example.com:8080");
+//! assert_eq!(host_block.block.to_string(), "    root \"/var/www/example\"\n");
 //! ```
-//!
-//! # See Also
-//!
-//! - [`Config`] — The root AST node
-//! - [`Span`] — Source location for error reporting
-//! - [`ParseError`] — Error type for parse failures
 
 mod ast;
 mod lexer;
 mod parser;
+#[cfg(test)]
 mod tests;
 
-pub use ast::*;
-pub use lexer::*;
-pub use parser::*;
+pub use ast::{
+    Block, Config, Directive, HostBlock, HostLabels, HostPattern, MatchBlock, MatcherExpression,
+    Operand, Operator, SnippetBlock, Statement, StringPart, Value,
+};
+pub use lexer::{Lexer, LexerError, Span, Token, TokenKind};
+pub use parser::{MAX_BLOCK_DEPTH, ParseError};

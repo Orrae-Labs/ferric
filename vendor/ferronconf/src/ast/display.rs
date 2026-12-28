@@ -15,7 +15,12 @@
 
 use std::fmt::{self, Write as _};
 
-use super::*;
+use std::net::IpAddr;
+
+use super::{
+    Block, Config, Directive, HostBlock, HostLabels, HostPattern, MatchBlock, MatcherExpression,
+    Operand, SnippetBlock, Statement, StringPart, Value,
+};
 
 /// The spaces before a line that is in `depth` blocks.
 struct Indentation {

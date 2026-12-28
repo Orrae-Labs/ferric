@@ -7,9 +7,8 @@
 //! The lexer is an internal implementation detail. Users should parse
 //! configuration via [`Config::from_str`](crate::Config).
 
-#[cfg_attr(feature = "lexer-public", visibility::make(pub))]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub(crate) enum TokenKind {
+pub enum TokenKind {
     /// An identifier (e.g., directive name, hostname label).
     Identifier,
     /// A numeric literal (integer or decimal part).
@@ -77,16 +76,18 @@ pub struct Span {
     pub column: usize,
 }
 
+/// Positions don't count when configurations are compared.
 impl PartialEq for Span {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
 }
 
+impl Eq for Span {}
+
 /// A token produced by the lexer.
-#[cfg_attr(feature = "lexer-public", visibility::make(pub))]
 #[derive(Debug, Clone)]
-pub(crate) struct Token {
+pub struct Token {
     /// The type of this token.
     pub kind: TokenKind,
     /// The optional lexeme text (for tokens with values).
@@ -162,8 +163,7 @@ impl std::error::Error for LexerError {}
 /// - String parsing (quoted and bare)
 /// - Number parsing
 /// - Identifier and keyword recognition
-#[cfg_attr(feature = "lexer-public", visibility::make(pub))]
-pub(crate) struct Lexer<'a> {
+pub struct Lexer<'a> {
     chars: std::str::Chars<'a>,
     current: Option<char>,
     next: Option<char>,
@@ -665,18 +665,5 @@ impl Lexer<'_> {
             return Ok(None);
         }
         Ok(Some(self.next_token()?))
-    }
-}
-
-impl Iterator for Lexer<'_> {
-    type Item = Token;
-
-    /// Returns the next token in the input.
-    ///
-    /// Returns `None` after EOF has been returned once.
-    /// Panics on lexer errors (use `next_or_error` for fallible iteration).
-    fn next(&mut self) -> Option<Self::Item> {
-        self.next_or_error()
-            .expect("lexer error during non-fallible iteration")
     }
 }

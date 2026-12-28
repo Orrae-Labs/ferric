@@ -10,18 +10,7 @@ This crate provides a reference implementation of the `ferron.conf` format, incl
 - **Parser** — Builds an AST from tokens with full error reporting
 - **AST** — Type-safe representation of configuration structures
 
-This crate is published to simplify parsing `ferron.conf` files for Ferron web server configurations; this can be useful when building tooling around Ferron.
-
 For the complete format specification, see [SPECIFICATION.md](./SPECIFICATION.md).
-
-## Installation
-
-Add to your `Cargo.toml`:
-
-```toml
-[dependencies]
-ferronconf = "0.5"
-```
 
 ## Quick start
 
@@ -171,170 +160,19 @@ server_name example.com  # inline comment
 
 ## Library API
 
-### Parsing
+`Config::from_str` reads a file, and `Config::to_string` writes it. Reading the written text gives an equal `Config`. An error is a `ParseError` with the line and column.
 
 ```rust
-use ferronconf::Config;
 use std::str::FromStr;
+
+use ferronconf::{Config, Statement};
 
 let config = Config::from_str(input)?;
-```
-
-### AST navigation
-
-```rust
-use ferronconf::Statement;
-
-// Find all directives with a given name
-let roots = config.find_directives("root");
-
-// Find all host blocks
-let hosts = config.find_host_blocks();
-
-// Find all match blocks
-let matchers = config.find_match_blocks();
-
-// Navigate statements
-for stmt in &config.statements {
-    match stmt {
-        Statement::Directive(d) => {
-            println!("Directive: {}", d.name);
-            if let Some(root) = d.get_string_arg(0) {
-                println!("  Root: {}", root);
-            }
+for statement in &config.statements {
+    if let Statement::HostBlock(host_block) = statement {
+        for host in &host_block.hosts {
+            println!("{}", host.as_str());
         }
-        Statement::HostBlock(hb) => {
-            for pattern in &hb.hosts {
-                println!("Host: {}", pattern.as_str());
-            }
-        }
-        Statement::MatchBlock(mb) => {
-            println!("Matcher: {}", mb.matcher);
-        }
-        Statement::GlobalBlock(gb) => {
-            // Access global configuration
-        }
-        Statement::SnippetBlock(sb) => {
-            println!("Snippet: {}", sb.name);
-        }
-    }
-}
-```
-
-### Block helpers
-
-```rust
-// Find directive inside a block
-if let Some(block) = directive.block {
-    if let Some(nested) = block.find_directive("ssl") {
-        // ...
-    }
-}
-```
-
-### Value extraction
-
-```rust
-use ferronconf::Value;
-
-// From directive arguments
-if let Some(root) = directive.get_string_arg(0) {
-    // ...
-}
-
-if let Some(port) = directive.get_integer_arg(1) {
-    // ...
-}
-
-if let Some(enabled) = directive.get_boolean_arg(2) {
-    // ...
-}
-
-// From Value directly
-match &value {
-    Value::String(s, _) => { /* ... */ }
-    Value::Integer(i, _) => { /* ... */ }
-    Value::Float(f, _) => { /* ... */ }
-    Value::Boolean(b, _) => { /* ... */ }
-    Value::InterpolatedString(parts, _) => {
-        for part in parts {
-            match part {
-                StringPart::Literal(s) => { /* ... */ }
-                StringPart::Expression(path) => { /* ... */ }
-            }
-        }
-    }
-}
-```
-
-### Host pattern matching
-
-```rust
-use ferronconf::ast::HostLabels;
-
-for host_block in config.find_host_blocks() {
-    for pattern in &host_block.hosts {
-        match &pattern.labels {
-            HostLabels::Wildcard => { /* matches any host */ }
-            HostLabels::Hostname(labels) => { /* e.g., ["example", "com"] */ }
-            HostLabels::IpAddr(ip) => { /* IPv4 or IPv6 */ }
-        }
-
-        if let Some(port) = pattern.port {
-            // ...
-        }
-
-        if let Some(protocol) = &pattern.protocol {
-            // e.g., "http", "tcp"
-        }
-    }
-
-    // Check if block matches a specific host
-    if host_block.matches_host("example.com") {
-        // ...
-    }
-}
-```
-
-### Match block inspection
-
-```rust
-for match_block in config.find_match_blocks() {
-    println!("Matcher: {}", match_block.matcher);
-
-    for expr in &match_block.expr {
-        match &expr.left {
-            Operand::Identifier(path, _) => {
-                println!("  Path: {}", path.join("."));
-            }
-            Operand::String(s, _) => {
-                println!("  String: {}", s);
-            }
-            _ => {}
-        }
-
-        println!("  Operator: {}", expr.op.as_str());
-
-        // Check operator type
-        if expr.is_equality() { /* ... */ }
-        if expr.is_regex() { /* ... */ }
-    }
-}
-```
-
-## Error handling
-
-Parse errors include line and column information:
-
-```rust
-use ferronconf::{Config, ParseError};
-use std::str::FromStr;
-
-match Config::from_str(input) {
-    Ok(config) => { /* ... */ }
-    Err(ParseError { message, span }) => {
-        eprintln!("Error at line {}, column {}: {}",
-                  span.line, span.column, message);
     }
 }
 ```
