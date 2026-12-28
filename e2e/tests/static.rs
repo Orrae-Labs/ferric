@@ -10,7 +10,7 @@ struct StaticTestContext {
     base_url: String,
     client: reqwest::Client,
     // We need to keep these alive
-    _webroot_dir: tempfile::TempDir,
+    webroot_dir: tempfile::TempDir,
     _config_file: tempfile::NamedTempFile,
 }
 
@@ -103,7 +103,7 @@ impl StaticTestContext {
             _container: container,
             base_url,
             client,
-            _webroot_dir: webroot_dir,
+            webroot_dir,
             _config_file: config_file,
         }
     }
@@ -510,7 +510,7 @@ async fn test_on_the_fly_compression_with_precompressed() {
     // Content must be > 256 bytes for compression to be possible
     let nogz_content = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Maecenas id dignissim leo, ac imperdiet tellus. Orci varius natoque penatibus et magnis dis parturient montes, nascetur ridiculus mus. Maecenas id erat finibus, auctor odio eu, efficitur libero. Aenean aliquet vehicula nisi ac tincidunt. Donec non vulputate dolor. Sed faucibus pulvinar augue eget viverra. Donec ornare lacus non mi mollis lacinia. Nulla suscipit vestibulum maximus.\n";
     common::write_file(
-        ctx._webroot_dir.path().join("precompressed/nogz.txt"),
+        ctx.webroot_dir.path().join("precompressed/nogz.txt"),
         nogz_content.as_bytes(),
     )
     .unwrap();
