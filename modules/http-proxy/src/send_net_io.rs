@@ -1,8 +1,8 @@
 use std::mem::ManuallyDrop;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 #[cfg(windows)]
-use std::os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, RawSocket};
+use std::os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, OwnedSocket, RawSocket};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -165,7 +165,8 @@ impl<S: SendableStreamPoll> SendStreamPoll<S> {
     ///
     /// The guard holds a bitwise copy of the inner stream. Whichever of the
     /// guard and this wrapper drops first releases the stream; the other
-    /// sees `marked_dropped` and leaves it alone.
+    /// sees `marked_dropped` and leaves it alone. The guard keeps the socket
+    /// open, and this wrapper closes it.
     ///
     /// # Safety
     ///
@@ -361,13 +362,42 @@ impl<S: SendableStreamPoll> Drop for SendStreamPoll<S> {
     #[inline]
     fn drop(&mut self) {
         if self.marked_dropped.swap(true, Ordering::Relaxed) {
+            if self.prev_inner.is_some() {
+                // The guard only released the stream in `prev_inner`. `inner`
+                // was rebuilt since then, and closes the socket.
+                if current_thread_id() != self.thread_id {
+                    // It must not drop on another thread.
+                    let _left_open = ManuallyDrop::new(self.inner.take());
+                }
+                return;
+            }
             // The drop guard already released the stream; dropping `inner`
             // too would release it twice, so leave it undropped.
-            // FIXME: the guard releases the stream without closing its socket.
-            // If the guard fired and no I/O rebuilt the stream since, nothing
-            // closes the socket, for example when an upgraded connection is
-            // dropped unused.
-            let _released_by_guard = ManuallyDrop::new(self.inner.take());
+            let released_by_guard = ManuallyDrop::new(self.inner.take());
+            if released_by_guard.is_none() {
+                return;
+            }
+            #[cfg(unix)]
+            #[expect(
+                unsafe_code,
+                reason = "the released stream is unusable, so only its raw fd can close the socket"
+            )]
+            // SAFETY: `inner_fd` is the fd of the released stream. The guard
+            // took it out with `into_raw_fd`, which leaves it open, and nothing
+            // rebuilt a stream from it, as `prev_inner` is `None`. So the fd is
+            // open and has no other owner.
+            let socket = unsafe { OwnedFd::from_raw_fd(self.inner_fd) };
+            #[cfg(windows)]
+            #[expect(
+                unsafe_code,
+                reason = "the released stream is unusable, so only its raw socket can close it"
+            )]
+            // SAFETY: `inner_fd` is the socket of the released stream. The guard
+            // took it out with `into_raw_socket`, which leaves it open, and
+            // nothing rebuilt a stream from it, as `prev_inner` is `None`. So
+            // the socket is open and has no other owner.
+            let socket = unsafe { OwnedSocket::from_raw_socket(self.inner_fd) };
+            drop(socket);
         } else {
             // Rebuild on this thread (if needed) so `inner` drops where it
             // belongs. If that fails, `inner` is already gone and nothing is
@@ -484,5 +514,49 @@ mod tests {
             drop(guard);
         });
         backend.join().unwrap();
+    }
+
+    // Requirement: the socket is closed when both the stream and its guard are
+    // gone, in any order, also if the stream was not used in between. An
+    // upgraded connection that nobody wants ends like that.
+    #[test]
+    fn the_socket_is_closed_after_the_stream_and_the_guard() {
+        for (is_guard_first, uses) in [(false, 0), (true, 0), (true, 1)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            block_on(async move {
+                let mut stream =
+                    SendTcpStreamPoll::new(PollTcpStream::connect(address).await.unwrap());
+                let (mut peer, _) = listener.accept().unwrap();
+                peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                #[expect(unsafe_code, reason = "the drop guard API is unsafe")]
+                // SAFETY: this is the only guard, and it stays on this thread.
+                let guard = unsafe { stream.get_drop_guard() };
+                if is_guard_first {
+                    drop(guard);
+                    for _ in 0..uses {
+                        stream.write_all(b"ping").await.unwrap();
+                    }
+                    peer.set_nonblocking(true).unwrap();
+                    let still_open = (0..=uses).map(|_| peer.read(&mut [0; 4])).last().unwrap();
+                    assert_eq!(
+                        still_open.unwrap_err().kind(),
+                        std::io::ErrorKind::WouldBlock
+                    );
+                    peer.set_nonblocking(false).unwrap();
+                    drop(stream);
+                } else {
+                    drop(stream);
+                    drop(guard);
+                }
+                // A socket that stays open ends in a timeout.
+                assert_eq!(
+                    peer.read_to_end(&mut Vec::new()).unwrap(),
+                    0,
+                    "{is_guard_first} {uses}"
+                );
+            });
+        }
     }
 }

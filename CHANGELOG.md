@@ -213,6 +213,8 @@
 
 - **`max_retry_rate` also holds when requests fail together**: the `retry_budget` compared the rate before it counted the retry, so requests that failed at the same moment could all get a retry although only one was left. Ferron now does both in one step, which keeps the retries within the configured share when a backend goes down under load.
 
+- **Unused upgraded backend connections are closed**: when a backend had accepted an HTTP upgrade but nothing used the connection any more, for example because the client was already gone, Ferron kept its socket open until the process ended. Such sockets could use up the limit of open files. Ferron now closes them.
+
 #### Forward proxy
 
 - **More addresses are denied by default**: without `deny_ips`, clients could reach IPv6 link-local (`fe80::/10`) and `fc00::/8` addresses, multicast, broadcast and other addresses that are not public. The built-in list now covers them, as listed in the forward proxy documentation. A deny list also applies to the IPv4 address inside a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address, which could reach a denied IPv4 address, and an IPv4-mapped range such as `::ffff:10.0.0.0/104` now works. If your clients need one of these ranges, set your own `deny_ips`.
