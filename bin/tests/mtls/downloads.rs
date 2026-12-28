@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use super::support::{Ferron, connect, free_port, tls_client};
@@ -71,52 +72,48 @@ fn overlapping_downloads_of_one_file_are_whole() {
 
     let range = 1_000_003..SIZE - 1_000_003;
     for is_tls in [false, true] {
-        let failures: Vec<String> =
-            std::thread::scope(|scope| {
-                let clients: Vec<_> = (0..CLIENTS)
-                .map(|client| {
-                    std::thread::sleep(Duration::from_millis(20));
-                    let (path, field, status, expected) = match client % 4 {
-                        0 | 1 => ("/file.bin", String::new(), "200", &content[..]),
-                        2 => (
-                            "/file.bin",
-                            format!("Range: bytes={}-{}\r\n", range.start, range.end - 1),
-                            "206",
-                            &content[range.clone()],
-                        ),
-                        _ => ("/missing", String::new(), "404", &content[..]),
-                    };
+        let (failure_tx, failures) = mpsc::channel();
+        std::thread::scope(|scope| {
+            for client in 0..CLIENTS {
+                let failure_tx = failure_tx.clone();
+                let roots = lab.ca.roots();
+                let (path, field, status, expected) = match client % 4 {
+                    0 | 1 => ("/file.bin", String::new(), "200", &content[..]),
+                    2 => (
+                        "/file.bin",
+                        format!("Range: bytes={}-{}\r\n", range.start, range.end - 1),
+                        "206",
+                        &content[range.clone()],
+                    ),
+                    _ => ("/missing", String::new(), "404", &content[..]),
+                };
+                scope.spawn(move || {
                     let request = format!(
                         "GET {path} HTTP/1.1\r\nHost: localhost\r\n{field}Connection: close\r\n\r\n"
                     );
-                    let roots = lab.ca.roots();
-                    scope.spawn(move || {
-                        let (head, body) = if is_tls {
-                            let stream = connect(tls_port).unwrap();
-                            download(tls_client(stream, &roots, None), &request)
-                        } else {
-                            download(connect(plain_port).unwrap(), &request)
-                        };
-                        assert!(
-                            head.starts_with(&format!("HTTP/1.1 {status} ")),
-                            "{path}: {head}"
-                        );
-                        let wrong = body.iter().zip(expected).position(|(got, want)| got != want);
-                        (body.len() != expected.len() || wrong.is_some()).then(|| {
-                            format!(
-                                "{path} {status}: {} of {} bytes, first wrong at {wrong:?}",
-                                body.len(),
-                                expected.len()
-                            )
-                        })
-                    })
-                })
-                .collect();
-                clients
-                    .into_iter()
-                    .filter_map(|client| client.join().unwrap())
-                    .collect()
-            });
+                    let (head, body) = if is_tls {
+                        let stream = connect(tls_port).unwrap();
+                        download(tls_client(stream, &roots, None), &request)
+                    } else {
+                        download(connect(plain_port).unwrap(), &request)
+                    };
+                    let is_status_right = head.starts_with(&format!("HTTP/1.1 {status} "));
+                    let wrong = body
+                        .iter()
+                        .zip(expected)
+                        .position(|(got, want)| got != want);
+                    if !is_status_right || body.len() != expected.len() || wrong.is_some() {
+                        let sizes = format!("{} of {} bytes", body.len(), expected.len());
+                        failure_tx
+                            .send(format!("{path}: {sizes}, first wrong at {wrong:?}: {head}"))
+                            .unwrap();
+                    }
+                });
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        drop(failure_tx);
+        let failures: Vec<String> = failures.iter().collect();
         assert!(failures.is_empty(), "TLS: {is_tls}: {failures:#?}");
     }
 }

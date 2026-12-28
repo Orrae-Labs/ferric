@@ -235,13 +235,13 @@ fn a_last_response_arrives_whole() {
     std::thread::sleep(Duration::from_millis(200));
     stream.write_all(b"\r\n").unwrap();
     let mut response = Vec::new();
-    let mut part = vec![0; 1 << 16];
+    let mut buffer = vec![0; 1 << 16];
     loop {
-        let read = stream.read(&mut part).unwrap();
+        let read = stream.read(&mut buffer).unwrap();
         if read == 0 {
             break;
         }
-        response.extend_from_slice(&part[..read]);
+        response.extend_from_slice(&buffer[..read]);
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(response.len() > SIZE, "{} bytes", response.len());
