@@ -1578,18 +1578,16 @@ async fn test_cache_stale_while_revalidate() {
         .get("X-Backend-Version")
         .unwrap()
         .to_str()
-        .unwrap()
-        .to_string();
+        .unwrap();
     let follower_version = follower
         .headers()
         .get("X-Backend-Version")
         .unwrap()
         .to_str()
-        .unwrap()
-        .to_string();
+        .unwrap();
 
     assert_eq!(
-        (leader_version.as_str(), follower_version.as_str()),
+        (leader_version, follower_version),
         ("2", "1"),
         "leader must receive the fresh response and the follower the stale one"
     );
@@ -1599,15 +1597,13 @@ async fn test_cache_stale_while_revalidate() {
         .get("Cache-Status")
         .unwrap()
         .to_str()
-        .unwrap()
-        .to_string();
+        .unwrap();
     let follower_status = follower
         .headers()
         .get("Cache-Status")
         .unwrap()
         .to_str()
-        .unwrap()
-        .to_string();
+        .unwrap();
 
     assert!(
         leader_status.contains("revalidated"),
