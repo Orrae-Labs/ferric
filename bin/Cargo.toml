@@ -10,6 +10,7 @@ ferron-entrypoint = { path = "../entrypoint", features = ["profile-default"] }
 winresource = "0.1.19"
 
 [target.'cfg(unix)'.dev-dependencies]
+ferron-kdl2ferron = { path = "../utils/kdl2ferron" }
 ferron-tls = { path = "../types/tls" }
 parking_lot = "0.12"
 rcgen = { version = "0.14.1", default-features = false, features = [

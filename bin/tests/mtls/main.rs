@@ -11,6 +11,7 @@
 )]
 
 mod affinity;
+mod migration;
 mod reload;
 mod support;
 

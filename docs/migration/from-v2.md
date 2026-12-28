@@ -114,6 +114,7 @@ The tool handles these conversions automatically:
 - `auto_tls`, into `tls { provider acme }`
 - `auto_tls_contact`, into `tls { contact ... }`
 - `tls cert key`, into `tls { provider manual cert ... key ... }`
+- `tls_client_certificate`, into `client_auth` and `client_auth_ca` in the `tls` block of each host
 - `log` / `error_log`, into `observability { provider file ... }`
 - `otlp_logs` / `otlp_metrics` / `otlp_traces`, into `observability { provider otlp ... }`
 - `location` blocks, into `location` blocks (without `remove_base`)
@@ -300,6 +301,19 @@ example.com {
     tls /path/to/cert.pem /path/to/key.pem
 }
 ```
+
+Ferron 2 asked for client certificates on the whole server, with `tls_client_certificate` in `globals` or `*`. In Ferron 3, this is a setting of the `tls` block that has the certificate of a host:
+
+```ferron
+example.com {
+    tls /path/to/cert.pem /path/to/key.pem {
+        client_auth
+        client_auth_ca /path/to/ca.pem
+    }
+}
+```
+
+The migration tool writes these settings into every host that has a `tls` block or gets its certificate automatically. If a host has no `tls` block that they can go into, the tool prints a warning and writes a `TODO` comment, because Ferron 3 doesn't ask for client certificates there.
 
 ### Observability / logging
 

@@ -348,6 +348,7 @@
 - **`log_format` placeholders are migrated**: `ferron-kdl2ferron` misread `{name}` placeholders in a Ferron 2 `log_format`. It dropped or truncated them, left stray braces, and could panic on some formats. Every placeholder is now converted in place.
 - **`status` without options has no empty block**: `ferron-kdl2ferron` wrote a Ferron 2 `status 403` as `status 403 { }`. It now writes `status 403` and adds a block only when there are options to put in it.
 - **Stable output order**: `ferron-kdl2ferron` wrote blocks such as `basic_auth` and `proxy` in a different order on each run. They are now sorted by name, so the same input gives the same output.
+- **Client certificates are migrated**: `ferron-kdl2ferron` wrote a Ferron 2 `tls_client_certificate` into a `tls` block of its own, without `client_auth` when the value was a file. Ferron 3 refused the result. The settings now go into the `tls` block of each host, together with its certificate, so clients need a certificate from the same CA as before. If a host has no `tls` block, the tool warns that client certificates are not enforced there.
 
 #### Configuration formatter
 

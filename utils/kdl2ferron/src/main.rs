@@ -1,9 +1,5 @@
 #![forbid(unsafe_code)]
 
-mod read_kdl;
-mod translate;
-
-use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,8 +7,7 @@ use std::str::FromStr;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, crate_name, crate_version};
 
-use crate::read_kdl::read_kdl_file;
-use crate::translate::translate;
+use ferron_kdl2ferron::convert_file;
 
 fn parse_arguments() -> ArgMatches {
     Command::new(crate_name!())
@@ -47,40 +42,20 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let kdl_config = match read_kdl_file(input_pathbuf) {
-        Ok(config) => config,
+    let conversion = match convert_file(input_pathbuf) {
+        Ok(conversion) => conversion,
         Err(err) => {
-            eprintln!("Error reading the input KDL configuration: {err}");
+            eprintln!("{err}");
             return ExitCode::FAILURE;
         }
     };
 
-    let mut diagnostics = crate::translate::MigrationDiagnostics::new();
-    let ferronconf_config = match translate(&kdl_config, &mut HashMap::new(), &mut diagnostics) {
-        Ok(config) => config,
-        Err(err) => {
-            eprintln!("Error converting the server configuration: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let mut output_content = String::new();
-    for todo in diagnostics.todos {
-        output_content.push_str("# TODO(ferron-kdl2ferron): ");
-        output_content.push_str(&todo);
-        output_content.push('\n');
-    }
-    if !output_content.is_empty() {
-        output_content.push('\n');
-    }
-    output_content.push_str(&ferronconf_config.to_string());
-
-    if let Err(err) = fs::write(output_pathbuf, output_content) {
+    if let Err(err) = fs::write(output_pathbuf, conversion.config) {
         eprintln!("Error writing the server configuration: {err}");
         return ExitCode::FAILURE;
     }
 
-    for warning in diagnostics.warnings {
+    for warning in conversion.warnings {
         eprintln!("Warning: {warning}");
     }
 
