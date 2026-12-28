@@ -20,17 +20,17 @@ Checks run on each pushed tree: `cargo fmt --check`, clippy (default, `--all-fea
 - Workspace tests after batch 2: 1541 passed, 0 failed.
 - e2e after batch 2: 314 passed, 2 failed (both fixed since).
 
-After batch 3 came about 180 `fix:` commits for the security bugs of batches 1 to 3 and for what their reviews found: `client_auth` and mTLS to upstreams, cache keys and purging, forwarded headers, routing of encoded paths, forward proxy, basic and forwarded authentication, CGI-type gateways, admin and metrics endpoints, DNS, health checks, reload and signals. CHANGELOG.md describes each one.
+After batch 3 came about 180 `fix:` commits for the security bugs of batches 1 to 3 and for what their reviews found: `client_auth` and mTLS to upstreams, cache keys and purging, forwarded headers, routing of encoded paths, forward proxy, basic and forwarded authentication, CGI-type gateways, admin and metrics endpoints, DNS, health checks, reload and signals. CHANGELOG.md describes each one. A second round fixed the older security entries of the list (rate limits, conditions, `tls false`, CGI, telemetry) and what a reload lost or left open.
 
 ## e2e baseline
 
-No known failures. Any e2e failure needs an explanation before a push. The integration test `a_port_can_move_between_modules` can fail in about 1 of 25 runs, because of the admin API entry at the end of BUGS.md.
+No known failures. Any e2e failure needs an explanation before a push.
 
 Docker Hub rate-limits anonymous pulls (HTTP 429). In the cloud container, `/etc/docker/daemon.json` sets `{"registry-mirrors": ["https://mirror.gcr.io"]}`; without it about 30 e2e tests fail on image pulls. Treat 429 failures as infrastructure and rerun those test files.
 
 ## Remaining units (18)
 
-Unit boundaries keep each unit under about 4,000 lines. The full list with file paths is in [units.json](units.json) (indices 35 to 52). Indices 0 to 34 are done. The file lists were made before batch 1. Refresh them before a run, because the pass has added files (for example `modules/config-ferronconf/src/error.rs`), and a unit must list every file of its crate part.
+Unit boundaries keep each unit under about 4,000 lines. The full list with file paths is in [units.json](units.json) (indices 35 to 52). Indices 0 to 34 are done. The file lists were made before batch 1 and miss about 60 newer files, among them most of the `client_auth` code in http-server. Add those to batches 4 and 5, and refresh the lists before a run, because the pass has added files (for example `modules/config-ferronconf/src/error.rs`), and a unit must list every file of its crate part.
 
 | Index | Unit | Index | Unit |
 | --- | --- | --- | --- |

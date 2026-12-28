@@ -591,7 +591,6 @@ Counts: 546 entries found, 106 fixed, 411 listed here (some of them partly fixed
 These came up during the fixes and their reviews. Most were confirmed with a test or a running server; a few come from reading only.
 
 - `limit` of a proxy upstream applies per worker thread, not per server. docs/ says so; whether it should be a global limit is open.
-- A connection that is accepted at the moment of a reload can be closed without an answer (FIXME at the code).
 - Turning HTTP/3 on, or changing the `tcp` listen options of a running port, takes effect only after a restart.
 - tls-http starts one more receive loop with each reload.
 - The metrics docs name `http_server_request_duration_seconds`; the exported name is `http_server_request_duration`.
@@ -605,7 +604,15 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - A location path with a `.` or `..` segment never matches.
 - `request.host` is the name of the matched block, so it is empty for `*`.
 - `environment` cannot override some CGI variables.
-- The admin API can be missing for about 5 seconds when its port moves in a reload that directly follows a start.
 - After a reload, open WebSocket connections and streams keep the configuration they started with.
 - `cargo shear` reports a redundant `flate2` ignore entry in `modules/http-compression/Cargo.toml`.
 - A reload that changes the options of two `unix` listeners whose paths differ only in the last character (`/run/web1`, `/run/web2`) is refused, because both use the same temporary name (`temporary_path` in `modules/http-server/src/server/unix.rs`).
+- A reload closes reused HTTP/1.1 connections after the response in progress without `Connection: close`, so a client that sends its next request at that moment gets an error. `zincio-http` 0.4.17 overwrites the header, so the fix belongs there (`src/h1/mod.rs`).
+- Up/down gauges in Prometheus are wrong after a reload: they start at zero, but later events are differences. This concerns `process_memory_usage` and `http_server_active_requests`.
+- The certificate expiry metric is sent only while a configuration loads, so it can be missing after a reload.
+- http-proxy starts another task for pool metrics and another for the DNS cleanup with each reload and never ends the old ones.
+- Two Prometheus blocks with the same address but a different `endpoint_format` compete for the port.
+- A CGI program is stopped when its client leaves or it is silent for too long, but not the processes that it started.
+- Rate limit registries grow with every hostname that a client sends to a wildcard host.
+- `ocsp { enabled false }` on its own does not turn stapling off, because the loader ignores the block. The documented form `ocsp false` works. (from reading)
+- A `status 200` directive answers before `rate_limit` runs, so such responses are not limited. Whether that is intended is open; docs/ do not say so.
