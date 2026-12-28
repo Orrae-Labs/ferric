@@ -1,5 +1,5 @@
 use super::*;
-use crate::backends::test_redis::{TEST_REDIS_URL, closed_port_url, unique_suffix};
+use crate::backends::test_redis::{TEST_REDIS_URL, closed_port_url, slow_server, unique_suffix};
 use bytes::Bytes;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::{
@@ -433,23 +433,57 @@ async fn a_refused_request_uses_no_tokens_in_redis() {
     assert_eq!(run_with_values(&config, &requests).await, expected);
 }
 
+/// Rules in the order in which they are checked, on the Redis server at `url`.
+fn redis_rules(rates: &[u64], url: &str, timeout: &str) -> LayeredConfiguration {
+    let mut backend = make_backend_block("redis", Some(url), Some(true), None);
+    let timeout = ServerConfigurationDirectiveEntry {
+        args: vec![ServerConfigurationValue::String(timeout.to_string(), None)],
+        children: None,
+        span: None,
+    };
+    Arc::make_mut(&mut backend.directives).insert("timeout".to_string(), vec![timeout]);
+    let mut config = LayeredConfiguration::new();
+    for rate in rates.iter().rev() {
+        config.add_layer(Arc::clone(&make_rate_limit_config(*rate, 0).layers[0]));
+    }
+    config.add_layer(backend_layer(backend));
+    config
+}
+
+// Requirement: a Redis server that is slow but answers in time never causes a
+// rule to be skipped, however long all checks take together.
+#[tokio::test]
+async fn a_slow_redis_is_asked_for_every_rule() {
+    for (rates, delay, timeout) in [
+        (&[4, 3, 2, 1][..], 400, "1s"),
+        // The client library has a limit of its own, which is shorter.
+        (&[1][..], 700, "2s"),
+    ] {
+        let url = slow_server(Duration::from_millis(delay), 1).await;
+        let config = redis_rules(rates, &url, timeout);
+        assert_eq!(run_with_values(&config, &[&[]]).await, [false], "{rates:?}");
+    }
+}
+
 // Requirement: a Redis server that hangs delays a request for one timeout,
-// however many values and rules the request has.
+// however many rules the request has.
 #[tokio::test]
 async fn a_hanging_redis_costs_one_timeout() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("redis://{}/0", listener.local_addr().unwrap());
-    let mut config = make_config_with_key(1, "request.header.X-Api-Key");
-    config.add_layer(Arc::clone(&make_rate_limit_config(1, 0).layers[0]));
-    let backend = make_backend_block("redis", Some(&url), Some(true), None);
-    config.add_layer(backend_layer(backend));
-    let started = Instant::now();
-    assert_eq!(run_with_values(&config, &[&["a", "b", "c"]]).await, [true]);
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed >= Duration::from_millis(200) && elapsed < Duration::from_millis(390),
-        "{elapsed:?}"
-    );
+    let hanging = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for url in [
+        // It hangs before and after the connection is set up.
+        format!("redis://{}/0", hanging.local_addr().unwrap()),
+        slow_server(Duration::from_hours(1), 1).await,
+    ] {
+        let config = redis_rules(&[4, 3, 2, 1], &url, "1s");
+        let started = Instant::now();
+        assert_eq!(run_with_values(&config, &[&[]]).await, [true]);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(1) && elapsed < Duration::from_millis(1900),
+            "{elapsed:?}"
+        );
+    }
 }
 
 // Requirement: the same value twice is one value, and uses one token.

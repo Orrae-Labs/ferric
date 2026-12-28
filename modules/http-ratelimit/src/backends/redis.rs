@@ -36,6 +36,18 @@ pub(crate) enum RedisBackendError {
     NotStarted,
 }
 
+impl RedisBackendError {
+    /// Whether the server gave no answer in time. The client library has a time limit for
+    /// connecting, which can end before the configured timeout.
+    pub(crate) fn is_timeout(&self) -> bool {
+        match self {
+            Self::Timeout => true,
+            Self::Connect(error) | Self::Script(error) => error.is_timeout(),
+            Self::MissingUrl | Self::InvalidUrl(_) | Self::Join(_) | Self::NotStarted => false,
+        }
+    }
+}
+
 impl std::fmt::Display for RedisBackendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -256,14 +268,6 @@ impl RedisBackend {
         self.client.get_connection_info().addr().to_string()
     }
 
-    /// The same backend, on the same connection, with another timeout.
-    pub(crate) fn with_timeout(&self, timeout: Duration) -> Self {
-        Self {
-            timeout,
-            ..self.clone()
-        }
-    }
-
     async fn execute(
         backend: Self,
         namespaced_keys: Vec<String>,
@@ -282,9 +286,13 @@ impl RedisBackend {
             let mut manager = backend
                 .manager
                 .get_or_try_init(|| async {
+                    // The library would give up on an answer after 500 ms, also when the
+                    // configured timeout is longer.
+                    let config =
+                        redis::aio::ConnectionManagerConfig::new().set_response_timeout(None);
                     backend
                         .client
-                        .get_connection_manager()
+                        .get_connection_manager_with_config(config)
                         .await
                         .map_err(RedisBackendError::Connect)
                 })
@@ -348,7 +356,9 @@ impl RedisBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backends::test_redis::{TEST_REDIS_URL, closed_port_url, unique_suffix};
+    use crate::backends::test_redis::{
+        TEST_REDIS_URL, closed_port_url, read_command, unique_suffix,
+    };
 
     #[test]
     fn redis_error_message_is_printed_once() {
@@ -436,28 +446,6 @@ mod tests {
                 .unwrap(),
             RateLimitDecision::Allowed
         );
-    }
-
-    /// Reads one command (an array of bulk strings) and returns its arguments.
-    async fn read_command(
-        reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
-    ) -> Option<Vec<String>> {
-        use tokio::io::AsyncBufReadExt;
-
-        let mut lines = reader.lines();
-        let count: usize = lines
-            .next_line()
-            .await
-            .ok()??
-            .strip_prefix('*')?
-            .parse()
-            .ok()?;
-        let mut args = Vec::new();
-        for _ in 0..count {
-            lines.next_line().await.ok()??;
-            args.push(lines.next_line().await.ok()??);
-        }
-        Some(args)
     }
 
     // Requirement: the script gets the time of the instance in the same unit as

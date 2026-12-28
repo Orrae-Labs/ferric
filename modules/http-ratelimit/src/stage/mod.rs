@@ -254,11 +254,8 @@ impl RateLimitEngine {
         let backend_config = parse_backend_config(&ctx.configuration);
         let backend_label = backend_config.label();
 
-        // All rules together may wait for Redis for one timeout.
-        let mut redis_time_left = match &backend_config {
-            BackendConfig::Memory => Duration::ZERO,
-            BackendConfig::Redis(redis_config) => redis_config.timeout,
-        };
+        // After a timeout, the other rules don't wait for Redis as well.
+        let mut has_redis_timed_out = false;
         for config in &rules {
             let scope = RuleScope {
                 zone_id: &zone_id,
@@ -266,7 +263,7 @@ impl RateLimitEngine {
                 backend_label,
             };
             let response = self
-                .check_rule(ctx, &scope, &backend_config, &mut redis_time_left)
+                .check_rule(ctx, &scope, &backend_config, &mut has_redis_timed_out)
                 .await;
             if response.is_some() {
                 return response;
@@ -287,7 +284,7 @@ impl RateLimitEngine {
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
         backend_config: &BackendConfig,
-        redis_time_left: &mut Duration,
+        has_redis_timed_out: &mut bool,
     ) -> Option<HttpResponse> {
         let keys = scope.config.key.extract(ctx);
         if keys.is_empty() {
@@ -306,7 +303,7 @@ impl RateLimitEngine {
                     redis_config,
                     &fingerprint,
                     &keys,
-                    redis_time_left,
+                    has_redis_timed_out,
                 )
                 .await
             }
@@ -371,10 +368,14 @@ impl RateLimitEngine {
         redis_config: &RedisConfig,
         fingerprint: &str,
         keys: &[String],
-        redis_time_left: &mut Duration,
+        has_redis_timed_out: &mut bool,
     ) -> RuleOutcome {
         let config = scope.config;
         let fail_open = redis_config.fail_open;
+        if *has_redis_timed_out {
+            let error = RedisBackendError::Timeout;
+            return Self::backend_failure(ctx, scope, fail_open, &error, false);
+        }
         let backend = match self.redis_backend(scope.zone_id, fingerprint, redis_config) {
             Ok(b) => b,
             Err(e) => {
@@ -394,9 +395,10 @@ impl RateLimitEngine {
             ttl_secs: config.bucket_ttl_secs,
         };
 
-        let decision = match request.send(&backend, redis_time_left).await {
+        let decision = match request.send(&backend).await {
             Ok(decision) => decision,
             Err(error) => {
+                *has_redis_timed_out = error.is_timeout();
                 Self::emit_backend_error(ctx, scope, &error.to_string());
                 if fail_open {
                     return RuleOutcome::Passed { throttled: false };
@@ -415,7 +417,7 @@ impl RateLimitEngine {
                 if wait > 0.0 {
                     sleep_for_throttle(std::time::Duration::from_secs_f64(wait)).await;
                 }
-                match request.send(&backend, redis_time_left).await {
+                match request.send(&backend).await {
                     Ok(RateLimitDecision::Allowed) => TokenOutcome::Taken { throttled: true },
                     Ok(RateLimitDecision::Denied {
                         retry_after_secs,
@@ -424,7 +426,10 @@ impl RateLimitEngine {
                         retry_after_secs,
                         key_index,
                     },
-                    Err(e) => return Self::backend_failure(ctx, scope, fail_open, &e, true),
+                    Err(e) => {
+                        *has_redis_timed_out = e.is_timeout();
+                        return Self::backend_failure(ctx, scope, fail_open, &e, true);
+                    }
                 }
             }
             RateLimitDecision::Denied {
@@ -846,27 +851,15 @@ struct TokenRequest<'a> {
 }
 
 impl TokenRequest<'_> {
-    /// Subtracts the time that this takes from `time_left`.
-    async fn send(
-        &self,
-        backend: &RedisBackend,
-        time_left: &mut Duration,
-    ) -> Result<RateLimitDecision, RedisBackendError> {
-        if time_left.is_zero() {
-            return Err(RedisBackendError::Timeout);
-        }
-        let started = Instant::now();
-        let decision = backend
-            .with_timeout(*time_left)
+    async fn send(&self, backend: &RedisBackend) -> Result<RateLimitDecision, RedisBackendError> {
+        backend
             .try_consume(
                 self.lookup_keys.to_vec(),
                 self.capacity,
                 self.refill_rate,
                 self.ttl_secs,
             )
-            .await;
-        *time_left = time_left.saturating_sub(started.elapsed());
-        decision
+            .await
     }
 }
 
