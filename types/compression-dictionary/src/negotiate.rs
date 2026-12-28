@@ -1,5 +1,4 @@
-//! Request-side checks that decide whether a dictionary-compressed
-//! response may be sent at all.
+//! The dictionary codings a client accepts, from `Accept-Encoding`.
 
 use crate::coding::DictionaryCoding;
 
@@ -72,53 +71,6 @@ fn parse_weight(text: &str) -> Option<u16> {
     }
 }
 
-/// `Sec-Fetch-*` and `Origin` request headers, as RFC 9842 section 9.3.3
-/// uses them. Every field `None` means a request with none of these
-/// headers, which the check allows, so there is no `Default`.
-#[derive(Clone, Copy, Debug)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "used by the offer module, a sibling; `pub` would trip unreachable_pub"
-)]
-pub(crate) struct FetchMetadata<'a> {
-    pub(crate) sec_fetch_site: Option<&'a [u8]>,
-    pub(crate) sec_fetch_mode: Option<&'a [u8]>,
-    pub(crate) origin: Option<&'a [u8]>,
-}
-
-impl FetchMetadata<'_> {
-    /// The algorithm in RFC 9842 section 9.3.3. `false` means the request is
-    /// cross-origin in a way that makes dictionary compression unsafe.
-    ///
-    /// `access_control_allow_origin` is the response's header, when the
-    /// caller knows it. A caller that cannot know it passes `None`, which
-    /// refuses every cross-origin `cors` request.
-    #[must_use]
-    pub(crate) fn allows_dictionary_compression(
-        &self,
-        access_control_allow_origin: Option<&[u8]>,
-    ) -> bool {
-        let Some(site) = self.sec_fetch_site else {
-            return true;
-        };
-        if site == b"same-origin" {
-            return true;
-        }
-        let Some(mode) = self.sec_fetch_mode else {
-            return true;
-        };
-        match mode {
-            b"navigate" | b"same-origin" => true,
-            b"cors" => match (access_control_allow_origin, self.origin) {
-                (Some(b"*"), Some(_)) => true,
-                (Some(allowed), Some(origin)) => allowed == origin,
-                (None, _) | (_, None) => false,
-            },
-            _ => false,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,57 +138,5 @@ mod tests {
             accepted_dictionary_codings("dcz;q=0.1, dcz;q=0.9, dcb;q=0.5"),
             [Zstandard, Brotli]
         );
-    }
-
-    fn metadata<'a>(
-        site: Option<&'a str>,
-        mode: Option<&'a str>,
-        origin: Option<&'a str>,
-    ) -> FetchMetadata<'a> {
-        FetchMetadata {
-            sec_fetch_site: site.map(str::as_bytes),
-            sec_fetch_mode: mode.map(str::as_bytes),
-            origin: origin.map(str::as_bytes),
-        }
-    }
-
-    #[test]
-    fn section_9_3_3_allows_same_origin_and_navigation() {
-        assert!(metadata(None, None, None).allows_dictionary_compression(None));
-        assert!(
-            metadata(Some("same-origin"), Some("cors"), None).allows_dictionary_compression(None)
-        );
-        assert!(metadata(Some("cross-site"), None, None).allows_dictionary_compression(None));
-        assert!(
-            metadata(Some("cross-site"), Some("navigate"), None)
-                .allows_dictionary_compression(None)
-        );
-        assert!(
-            metadata(Some("same-site"), Some("same-origin"), None)
-                .allows_dictionary_compression(None)
-        );
-    }
-
-    #[test]
-    fn section_9_3_3_cors_needs_a_matching_allow_origin() {
-        let request = metadata(Some("cross-site"), Some("cors"), Some("https://a.example"));
-        assert!(!request.allows_dictionary_compression(None));
-        assert!(request.allows_dictionary_compression(Some(b"*")));
-        assert!(request.allows_dictionary_compression(Some(b"https://a.example")));
-        assert!(!request.allows_dictionary_compression(Some(b"https://b.example")));
-        // No Origin request header.
-        let without_origin = metadata(Some("cross-site"), Some("cors"), None);
-        assert!(!without_origin.allows_dictionary_compression(Some(b"*")));
-    }
-
-    #[test]
-    fn section_9_3_3_refuses_other_cross_origin_modes() {
-        for mode in ["no-cors", "websocket", "unknown"] {
-            assert!(
-                !metadata(Some("cross-site"), Some(mode), None)
-                    .allows_dictionary_compression(Some(b"*")),
-                "{mode}"
-            );
-        }
     }
 }
