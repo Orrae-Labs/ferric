@@ -93,10 +93,8 @@ async fn test_pipeline_timeout() {
         .unwrap();
 
     if response.status() != reqwest::StatusCode::REQUEST_TIMEOUT {
-        let stdout =
-            String::from_utf8(ferron.stdout_to_vec().await.unwrap_or_default()).unwrap_or_default();
-        let stderr =
-            String::from_utf8(ferron.stderr_to_vec().await.unwrap_or_default()).unwrap_or_default();
+        let stdout = e2e::common::stdout_text(&ferron).await;
+        let stderr = e2e::common::stderr_text(&ferron).await;
         println!(
             "--- Ferron stdout ---\n{}\n--- Ferron stderr ---\n{}\n---",
             stdout, stderr

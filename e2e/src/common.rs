@@ -59,6 +59,21 @@ pub async fn create_ferron_container(
         .await
 }
 
+pub async fn stdout_text(container: &ContainerAsync<GenericImage>) -> String {
+    log_text(container.stdout_to_vec().await)
+}
+
+pub async fn stderr_text(container: &ContainerAsync<GenericImage>) -> String {
+    log_text(container.stderr_to_vec().await)
+}
+
+fn log_text(log: Result<Vec<u8>, TestcontainersError>) -> String {
+    match log {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) => format!("<failed to read the container log: {error}>"),
+    }
+}
+
 #[cfg(unix)]
 pub fn create_temp_dir() -> tempfile::TempDir {
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits(0o000).unwrap());
@@ -267,4 +282,22 @@ pub fn create_dir(path: PathBuf) -> Result<(), std::io::Error> {
     let result = std::fs::create_dir(path);
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: diagnostics keep the readable part of a log that is not UTF-8.
+    #[test]
+    fn log_text_keeps_text_around_invalid_utf8() {
+        assert_eq!(log_text(Ok(b"up\xffdown".to_vec())), "up\u{fffd}down");
+    }
+
+    // Requirement: a log that cannot be read does not look like an empty log.
+    #[test]
+    fn log_text_reports_a_read_error() {
+        let text = log_text(Err(TestcontainersError::other("docker is gone")));
+        assert!(text.contains("docker is gone"), "{text}");
+    }
 }

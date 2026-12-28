@@ -104,10 +104,8 @@ async fn wait_for_ferron_ready_route(port: u16, ferron: &ContainerAsync<GenericI
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
-    let stdout =
-        String::from_utf8(ferron.stdout_to_vec().await.unwrap_or_default()).unwrap_or_default();
-    let stderr =
-        String::from_utf8(ferron.stderr_to_vec().await.unwrap_or_default()).unwrap_or_default();
+    let stdout = e2e::common::stdout_text(ferron).await;
+    let stderr = e2e::common::stderr_text(ferron).await;
 
     panic!(
         "Ferron test container did not become ready at {}\nstdout:\n{}\n\nstderr:\n{}",
@@ -269,10 +267,8 @@ impl CircuitBreakerTestContext {
     }
 
     async fn ferron_logs(&self) -> String {
-        let stdout = String::from_utf8(self.ferron.stdout_to_vec().await.unwrap_or_default())
-            .unwrap_or_default();
-        let stderr = String::from_utf8(self.ferron.stderr_to_vec().await.unwrap_or_default())
-            .unwrap_or_default();
+        let stdout = e2e::common::stdout_text(&self.ferron).await;
+        let stderr = e2e::common::stderr_text(&self.ferron).await;
 
         format!("stdout:\n{stdout}\n\nstderr:\n{stderr}")
     }

@@ -71,10 +71,6 @@ async fn scrape_counter(ferron: &ContainerAsync<GenericImage>, family: &str) -> 
         .into()
 }
 
-async fn ferron_logs(ferron: &ContainerAsync<GenericImage>) -> String {
-    String::from_utf8(ferron.stdout_to_vec().await.unwrap_or_default()).unwrap_or_default()
-}
-
 async fn poll_for_ok_body(client: &reqwest::Client, url: &str) -> Option<String> {
     for _ in 0..10 {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -173,7 +169,7 @@ async fn test_half_open_trial_timeout_releases_slot() {
     let Some(recovered_body) = poll_for_ok_body(&client, &format!("{base}/unstable")).await else {
         panic!(
             "backend stayed stuck in half-open after its trial request timed out; ferron logs:\n{}",
-            ferron_logs(&ferron).await
+            common::stdout_text(&ferron).await
         );
     };
     assert_eq!(recovered_body, "backend");

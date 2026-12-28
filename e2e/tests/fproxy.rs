@@ -117,10 +117,8 @@ async fn test_forward_proxy_connect_port_80() {
     }
     let response = String::from_utf8(head).unwrap();
 
-    let stderr =
-        String::from_utf8(ctx.ferron.stderr_to_vec().await.unwrap_or_default()).unwrap_or_default();
-    let stdout =
-        String::from_utf8(ctx.ferron.stdout_to_vec().await.unwrap_or_default()).unwrap_or_default();
+    let stderr = e2e::common::stderr_text(&ctx.ferron).await;
+    let stdout = e2e::common::stdout_text(&ctx.ferron).await;
     eprintln!(
         "--- Ferron stdout:\n{}\n--- Ferron stderr:\n{}\n--- END",
         stdout, stderr

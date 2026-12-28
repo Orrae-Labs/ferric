@@ -102,19 +102,15 @@ async fn test_proxy_header_end_to_end() {
     // Ferron A should have received 1.2.3.4, then sent it to Ferron B via PROXY v1.
     // Ferron B should have blocked it.
     if !response.contains("403") {
-        let stdout = String::from_utf8(ferron_a.stdout_to_vec().await.unwrap_or_default())
-            .unwrap_or_default();
-        let stderr = String::from_utf8(ferron_a.stderr_to_vec().await.unwrap_or_default())
-            .unwrap_or_default();
+        let stdout = e2e::common::stdout_text(&ferron_a).await;
+        let stderr = e2e::common::stderr_text(&ferron_a).await;
         println!(
             "--- Ferron A stdout ---\n{}\n--- Ferron A stderr ---\n{}\n---",
             stdout, stderr
         );
 
-        let stdout_b = String::from_utf8(ferron_b.stdout_to_vec().await.unwrap_or_default())
-            .unwrap_or_default();
-        let stderr_b = String::from_utf8(ferron_b.stderr_to_vec().await.unwrap_or_default())
-            .unwrap_or_default();
+        let stdout_b = e2e::common::stdout_text(&ferron_b).await;
+        let stderr_b = e2e::common::stderr_text(&ferron_b).await;
         println!(
             "--- Ferron B stdout ---\n{}\n--- Ferron B stderr ---\n{}\n---",
             stdout_b, stderr_b
