@@ -4,7 +4,7 @@ version = "3.0.0-rc.11"
 edition = "2024"
 
 [dependencies]
-ferronconf = { version = "0.5.1", features = ["lexer-public"] }
+ferronconf = { path = "../../vendor/ferronconf", features = ["lexer-public"] }
 clap = { version = "4", features = ["derive"] }
 
 [build-dependencies]

@@ -2215,8 +2215,6 @@ dependencies = [
 [[package]]
 name = "ferronconf"
 version = "0.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fd396a3ecb2ebc449a33f756f7aa6d3e4d03616fd660a0b396d64b69f0261ef"
 dependencies = [
  "indenter",
  "visibility",
