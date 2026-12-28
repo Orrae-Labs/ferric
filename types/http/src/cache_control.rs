@@ -31,13 +31,23 @@ pub struct Directive<'a> {
     argument: Option<Cow<'a, [u8]>>,
 }
 
-/// The directives of a `Cache-Control` field, whether any element was
-/// malformed and skipped, and whether part of a line could not be read.
+/// The directives of a `Cache-Control` field, and how much of it was read.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct CacheControl<'a> {
     directives: Vec<Directive<'a>>,
-    has_malformed_element: bool,
-    has_unread_rest: bool,
+    completeness: Completeness,
+}
+
+/// How much of a field was read. A greater value means that less was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Completeness {
+    #[default]
+    Complete,
+    /// Malformed elements were skipped, each up to the next comma.
+    SkippedElements,
+    /// A malformed element opened a quoted string that its line never closed,
+    /// so the rest of that line was skipped with it.
+    UnreadRest,
 }
 
 impl<'a> CacheControl<'a> {
@@ -65,7 +75,10 @@ impl<'a> CacheControl<'a> {
     /// would have had to honor.
     #[must_use]
     pub const fn has_malformed_element(&self) -> bool {
-        self.has_malformed_element
+        match self.completeness {
+            Completeness::Complete => false,
+            Completeness::SkippedElements | Completeness::UnreadRest => true,
+        }
     }
 
     /// Whether a malformed element opened a quoted string that the line
@@ -73,7 +86,10 @@ impl<'a> CacheControl<'a> {
     /// directive there, such as `private` or `no-store`, was not read.
     #[must_use]
     pub const fn has_unread_rest(&self) -> bool {
-        self.has_unread_rest
+        match self.completeness {
+            Completeness::Complete | Completeness::SkippedElements => false,
+            Completeness::UnreadRest => true,
+        }
     }
 
     /// Reads the directives of one field line.
@@ -113,10 +129,7 @@ impl<'a> CacheControl<'a> {
 impl CacheControl<'_> {
     fn skip_malformed_element(&mut self, parser: &mut Parser<'_>, start: usize) {
         parser.at = start;
-        if !parser.skip_malformed_element() {
-            self.has_unread_rest = true;
-        }
-        self.has_malformed_element = true;
+        self.completeness = self.completeness.max(parser.skip_malformed_element());
     }
 }
 
@@ -277,20 +290,19 @@ impl<'a> Parser<'a> {
     }
 
     /// Moves past the next comma that is not inside a quoted string, or to
-    /// the end of the value. Returns `false` if a quoted string is still open
-    /// there.
+    /// the end of the value.
     ///
     /// A quoted string can only start right after `=`, where an argument
     /// goes. A `"` anywhere else in a malformed element is an invalid byte,
     /// not the start of a string, so it cannot hide the directives after
     /// it: in `x"y, no-store`, `no-store` is still read.
-    fn skip_malformed_element(&mut self) -> bool {
+    fn skip_malformed_element(&mut self) -> Completeness {
         let mut position = MalformedPosition::Unquoted;
         while let Some(byte) = self.peek() {
             self.at += 1;
             position = match (position, byte) {
                 (MalformedPosition::Unquoted | MalformedPosition::AfterEquals, b',') => {
-                    return true;
+                    return Completeness::SkippedElements;
                 }
                 (MalformedPosition::Unquoted | MalformedPosition::AfterEquals, b'=') => {
                     MalformedPosition::AfterEquals
@@ -307,8 +319,10 @@ impl<'a> Parser<'a> {
             };
         }
         match position {
-            MalformedPosition::Unquoted | MalformedPosition::AfterEquals => true,
-            MalformedPosition::Quoted | MalformedPosition::QuotedPair => false,
+            MalformedPosition::Unquoted | MalformedPosition::AfterEquals => {
+                Completeness::SkippedElements
+            }
+            MalformedPosition::Quoted | MalformedPosition::QuotedPair => Completeness::UnreadRest,
         }
     }
 }
@@ -489,6 +503,18 @@ mod tests {
         for value in [&b"max-age = 60, private"[..], br#"ext ="x", private"#] {
             assert_eq!(names(value), ["private"]);
             assert!(!parse(value).has_unread_rest());
+        }
+    }
+
+    // Requirement: a line that could not be read to its end counts, wherever it
+    // stands among the lines of the field.
+    #[test]
+    fn an_unread_rest_is_reported_from_any_line() {
+        for lines in [["a=\"b", "x y"], ["x y", "a=\"b"], ["a=\"b", "public"]] {
+            let lines = lines.map(|line| line.parse::<http::HeaderValue>().unwrap());
+            let field = CacheControl::parse_lines(&lines);
+            assert!(field.has_unread_rest(), "{lines:?}");
+            assert!(field.has_malformed_element(), "{lines:?}");
         }
     }
 
