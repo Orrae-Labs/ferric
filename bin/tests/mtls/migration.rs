@@ -276,9 +276,7 @@ fn check_requests(lab: &Lab, kdl: &str, requests: &[(&str, Option<&str>, u16)]) 
     let config = format!("{GLOBAL}\n{config}");
     let _ferron = Ferron::start(lab.path(), &format!("access-{port}"), port, &config);
     for (target, login, expected) in requests {
-        let login = login
-            .map(|login| format!("{login}\r\n"))
-            .unwrap_or_default();
+        let login = login.map_or_else(String::new, |login| format!("{login}\r\n"));
         let request =
             format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{login}\r\n");
         let status = exchange(connect(port).unwrap(), &request).unwrap().status;
