@@ -565,6 +565,28 @@ fn a_backend_can_refuse_a_tunnel() {
     assert_eq!(backend.take_asked(), []);
 }
 
+// Requirement: an upgrade that fails is no reason to end the HTTP/2 connection
+// that other requests share.
+#[test]
+fn a_failed_upgrade_keeps_the_shared_connection() {
+    let lab = Lab::new();
+    let backend = TunnelBackend::start(None, true);
+    let proxy = format!("http2_only true\nupstream \"http://{}\"", backend.address);
+    let (port, _edge) = lab.edge(&proxy);
+    let key = format!("Sec-WebSocket-Key: {KEY}\r\n");
+    for (path, key, status) in [
+        ("/chat", "Sec-WebSocket-Key: short\r\n", 400),
+        ("/no-content", key.as_str(), 502),
+    ] {
+        assert_eq!(get(port, "app.example", &[]).status, 200);
+        let (head, _stream) = upgrade(port, "websocket", path, key);
+        assert!(head.starts_with(&format!("http/1.1 {status} ")), "{head}");
+        assert_eq!(get(port, "app.example", &[]).status, 200);
+    }
+    let asked = backend.take_asked();
+    assert!(asked.iter().all(|asked| asked.connection == 1), "{asked:?}");
+}
+
 // Requirement: a backend that does no extended CONNECT gets the upgrade over
 // HTTP/1.1, if it speaks that too.
 #[test]

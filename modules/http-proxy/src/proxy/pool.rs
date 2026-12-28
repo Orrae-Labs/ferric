@@ -759,12 +759,20 @@ async fn send_via_wrapper(
         return Err(ProxyError::ExtendedConnectUnsupported);
     }
     let parts = ctx.req.as_ref().map(clone_parts);
-    let (request, handshake) = crate::proxy::request::construct_proxy_request(
+    let constructed = crate::proxy::request::construct_proxy_request(
         ctx,
         config,
         target.proxy_url,
         extended_connect,
-    )?;
+    );
+    let (request, handshake) = match constructed {
+        Ok(constructed) => constructed,
+        Err(error) => {
+            // Nothing was sent.
+            give_back(item, wrapper, enable_keepalive);
+            return Err(error);
+        }
+    };
     let body_cloned = request.body().clone();
     let extensions = request.extensions().clone();
     let is_head = request.method() == http::Method::HEAD;
@@ -808,7 +816,17 @@ async fn send_via_wrapper(
 
     let (mut parts, body) = response.into_parts();
 
-    if !handshake.finish(&mut parts)? {
+    let is_accepted = match handshake.finish(&mut parts) {
+        Ok(is_accepted) => is_accepted,
+        Err(error) => {
+            if wrapper.multiplexable() {
+                // Only the stream of this request is of no use.
+                give_back(item, wrapper, enable_keepalive);
+            }
+            return Err(error);
+        }
+    };
+    if !is_accepted {
         let expected_length = declared_length(&parts, is_head);
         return Ok(build_tracked_response(
             ctx,

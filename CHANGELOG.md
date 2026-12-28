@@ -221,6 +221,7 @@
 - **The backend gets the body length that Ferron counted**: Ferron passed the `Content-Length` of a request on as text, whether it could read the number or not. It now sends the number that it checks the body against, and answers `400` if there is none. A body over HTTP/3 that is longer than its `Content-Length` also gets `400`.
 - **A request without its body does not affect the next one**: if a request declared a body that was not there, Ferron sent only its header and used the connection to the backend again. Ferron now ends that connection, and answers with `400`.
 - **Tunnels do not hold up other requests to an HTTP/2 backend**: open WebSocket tunnels and long responses count toward the number of streams that the backend allows on a connection. Requests beyond that number waited until a stream ended. Ferron now sends them on another connection.
+- **A failed upgrade keeps the connection to an HTTP/2 backend**: if a client asked for a WebSocket with a wrong key, or the backend did not accept the upgrade, Ferron closed the connection that other requests share. It now stays open.
 
 #### Forward proxy
 
