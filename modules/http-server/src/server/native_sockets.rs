@@ -455,6 +455,7 @@ impl HttpConnection {
             host_control_plane_metadata,
             host_control_plane_span_links,
             request_received: request_received.clone(),
+            graceful_shutdown: CancellationToken::new(),
             reload: Arc::clone(&server_config.reload),
         });
         let driver = ConnectionDriver {
@@ -627,8 +628,8 @@ pub(super) async fn handle_http1_connection<S>(socket: S, connection: HttpConnec
 where
     S: Socket + tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
-    let graceful_shutdown = CancellationToken::new();
     let (handler_state, driver) = connection.into_parts();
+    let graceful_shutdown = handler_state.graceful_shutdown.clone();
     let socket = FairIo::new(socket);
     let connection_future = Http1::new(socket, build_http1_options(&driver.connection_options))
         .graceful_shutdown_token(graceful_shutdown.clone())
@@ -677,8 +678,8 @@ where
         + Unpin
         + 'static,
 {
-    let graceful_shutdown = CancellationToken::new();
     let (handler_state, driver) = connection.into_parts();
+    let graceful_shutdown = handler_state.graceful_shutdown.clone();
     let socket = FairIo::new(socket);
     let connection_future = Http1::new(socket, build_http1_options(&driver.connection_options))
         .graceful_shutdown_token(graceful_shutdown.clone())
@@ -707,8 +708,8 @@ pub(super) async fn handle_http2_connection<S>(socket: S, connection: HttpConnec
 where
     S: Socket + tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
-    let graceful_shutdown = CancellationToken::new();
     let (handler_state, driver) = connection.into_parts();
+    let graceful_shutdown = handler_state.graceful_shutdown.clone();
     let stream_error_observability = handler_state.connection_observability.clone();
     let stream_error_addr = driver.conn_addr.clone();
     let socket = FairIo::new(socket);

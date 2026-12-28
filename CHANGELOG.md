@@ -334,6 +334,7 @@
 - **Lines of an HTTP/1 request must end with CRLF**: a request with a bare LF in its header fields or trailers gets `400`, and the connection ends. An empty line before a request is ignored, also if it arrives on its own (RFC 9112 section 2.2).
 - **Ferron announces every close of an HTTP/1 connection it decides on**: if a module ends the connection with `Connection: close`, the header stays, and the connection ends. HTTP/1.0 clients that asked for `keep-alive` now also get `Connection: close` if Ferron ends the connection, for example at a restart (RFC 9112 section 9.6).
 - **Ferron refuses tunnels over HTTP/3**: a `CONNECT` or an upgrade such as WebSocket over HTTP/3 opened a tunnel that did not end correctly. Ferron now answers `501` and logs it, and no longer announces extended CONNECT over HTTP/3. `h3_enable_connect_protocol` has no effect for now. Tunnels over HTTP/1.1 and HTTP/2 work, and clients use those if HTTP/3 does not offer them
+- **Requests without a clear end are refused**: Ferron now answers `400` and closes the connection, before any module runs, if a request has more than one `Content-Length`, one that is not a plain decimal number, `Content-Length` together with `Transfer-Encoding`, or `Transfer-Encoding` in HTTP/1.0 (RFC 9112 section 6). `Transfer-Encoding` with anything but `chunked` gets `501`. The log names the reason.
 
 #### HTTP basic authentication
 

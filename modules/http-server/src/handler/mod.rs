@@ -4,6 +4,7 @@ mod bad_request;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) mod file_pipeline;
+mod framing;
 mod observability;
 mod pipeline;
 mod request_utils;
@@ -42,6 +43,7 @@ use crate::server::host_label;
 use crate::stages::resolve_client_ip;
 use crate::util::canonicalize_url::canonicalize_path;
 
+use self::framing::check_framing;
 use self::observability::{
     Endpoint, HttpAccessLog, TraceContextPolicy, build_metric_attributes, get_error_log_attributes,
     http_version_access_string, next_span_key, resolve_request_trace_context, route_template,
@@ -72,6 +74,11 @@ type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use bad_request::{RejectedConnection, bad_request_handler};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use framing::is_last_of_connection;
 
 /// Host-level control plane metadata attached to request events.
 type ControlPlaneMetadata = Option<Arc<BTreeMap<String, String>>>;
@@ -1102,6 +1109,14 @@ async fn request_handler_inner(
     scope: &RequestScope<'_>,
     request_policy: Option<&RequestPolicy>,
 ) -> InnerOutcome {
+    if let Err(error) = check_framing(request.version(), request.headers()) {
+        scope.log_error(
+            format!("Invalid request framing: {error}"),
+            "request_framing_error",
+            Some(error.to_string()),
+        );
+        return scope.reject_before_routing(error.status().as_u16()).await;
+    }
     if is_http3_tunnel(&request) {
         scope.log_error(
             "refused CONNECT over HTTP/3, which Ferron does not support".to_string(),

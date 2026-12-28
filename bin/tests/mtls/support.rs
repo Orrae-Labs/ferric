@@ -555,3 +555,38 @@ pub fn upgrade_with(connection: &str, port: u16, message: &str) -> String {
     stream.read_exact(&mut echo).unwrap();
     String::from_utf8(echo).unwrap()
 }
+
+/// Runs a client that has [`DEADLINE`] to finish.
+pub fn block_on<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async { tokio::time::timeout(DEADLINE, future).await })
+        .expect("the client got no answer")
+}
+
+pub type Http3Client = h3::client::SendRequest<h3_quinn::OpenStreams, bytes::Bytes>;
+
+pub async fn http3_client(roots: Arc<RootCertStore>, port: u16) -> Http3Client {
+    use h3_quinn::quinn;
+
+    let mut tls = ferron_tls::builder::client_config_builder()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+    let mut endpoint = quinn::Endpoint::client(([127, 0, 0, 1], 0).into()).unwrap();
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(tls)));
+    let connection = endpoint
+        .connect(([127, 0, 0, 1], port).into(), "localhost")
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut driver, client) = h3::client::new(h3_quinn::Connection::new(connection))
+        .await
+        .unwrap();
+    tokio::spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+    client
+}

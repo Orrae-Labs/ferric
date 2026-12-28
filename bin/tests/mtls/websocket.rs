@@ -16,7 +16,9 @@ use http::{Method, Request, Response, StatusCode};
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::support::{Ferron, RawBackend, connect, free_port, get, wait_until};
+use super::support::{
+    Ferron, RawBackend, block_on, connect, free_port, get, http3_client, wait_until,
+};
 use super::{GLOBAL, Lab, upstream};
 
 /// The key and its answer in RFC 6455 section 1.3.
@@ -26,20 +28,9 @@ const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
 /// More than every window and buffer on the way.
 const LARGE: usize = 3_000_000;
 
-const PATIENCE: Duration = Duration::from_secs(20);
-
 /// The body of a message whose bytes tell their place.
 fn pattern(length: usize) -> Vec<u8> {
     (0_u8..251).cycle().take(length).collect()
-}
-
-fn block_on<T>(future: impl Future<Output = T>) -> T {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async { tokio::time::timeout(PATIENCE, future).await })
-        .expect("the tunnel stalled")
 }
 
 /// Sends `bytes` as far as the peer takes them.
@@ -513,7 +504,7 @@ fn a_tunnel_over_http3_is_refused() {
     );
     let _edge = Ferron::start(lab.path(), "edge", port, &config);
     block_on(async {
-        let mut client = http3_client(&lab, port).await;
+        let mut client = http3_client(lab.ca.roots(), port).await;
         let request = Request::connect(format!("https://localhost:{port}/chat"))
             .extension(h3::ext::Protocol::CONNECT_UDP)
             .body(())
@@ -532,31 +523,6 @@ fn a_tunnel_over_http3_is_refused() {
     let asked = backend.take_asked();
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert_eq!(asked[0].method, Method::GET);
-}
-
-type Http3Client = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
-
-async fn http3_client(lab: &Lab, port: u16) -> Http3Client {
-    use h3_quinn::quinn;
-
-    let mut tls = ferron_tls::builder::client_config_builder()
-        .unwrap()
-        .with_root_certificates(lab.ca.roots())
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![b"h3".to_vec()];
-    let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
-    let mut endpoint = quinn::Endpoint::client(([127, 0, 0, 1], 0).into()).unwrap();
-    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(tls)));
-    let connection = endpoint
-        .connect(([127, 0, 0, 1], port).into(), "localhost")
-        .unwrap()
-        .await
-        .unwrap();
-    let (mut driver, client) = h3::client::new(h3_quinn::Connection::new(connection))
-        .await
-        .unwrap();
-    tokio::spawn(async move { poll_fn(|cx| driver.poll_close(cx)).await });
-    client
 }
 
 // Requirement: only an open tunnel is a success for an HTTP/2 client.

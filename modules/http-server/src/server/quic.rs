@@ -428,8 +428,8 @@ fn build_http3_options(connection_options: &HttpConnectionOptions) -> Http3Optio
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn handle_http3_connection(conn: quinn::Connection, connection: HttpConnection) {
-    let graceful_shutdown = CancellationToken::new();
     let (handler_state, driver) = connection.into_parts();
+    let graceful_shutdown = handler_state.graceful_shutdown.clone();
     let stream_error_observability = handler_state.connection_observability.clone();
     let stream_error_addr = driver.conn_addr.clone();
     let connection_future = Http3::new(

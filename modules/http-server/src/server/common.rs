@@ -19,7 +19,9 @@ use http_body_util::combinators::UnsyncBoxBody;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
-use crate::handler::{ConnectionSecurity, RequestHandlerInput, request_handler};
+use crate::handler::{
+    ConnectionSecurity, RequestHandlerInput, is_last_of_connection, request_handler,
+};
 pub(super) use crate::server::HttpServerConfig;
 use crate::server::tls_resolve::HostMap;
 
@@ -67,6 +69,8 @@ pub(super) struct RequestHandlerState {
         Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
     /// Cancelled once the connection has received a request.
     pub request_received: CancellationToken,
+    /// Ends the connection after the requests in progress.
+    pub graceful_shutdown: CancellationToken,
     pub reload: Arc<super::native_sockets::ReloadSignal>,
 }
 
@@ -419,8 +423,11 @@ pub(super) fn build_request_handler(
                 // response. The connection has to notice the reload before.
                 yield_now().await;
             }
-            let (parts, body) = request.into_parts();
-            handle_request(&state, Request::from_parts(parts, body.boxed_unsync())).await
+            let request = request.map(BodyExt::boxed_unsync);
+            if is_last_of_connection(&request) {
+                state.graceful_shutdown.cancel();
+            }
+            handle_request(&state, request).await
         })
     }
 }

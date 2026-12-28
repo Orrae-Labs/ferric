@@ -13,6 +13,7 @@
 mod affinity;
 mod circuit_metrics;
 mod connection;
+mod framing;
 mod http1;
 mod http2;
 mod intercept;
