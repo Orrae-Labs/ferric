@@ -115,12 +115,17 @@ const HTTP1_BODY_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 /// if a slow client has much to catch up with, so this is longer.
 const HTTP1_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(5);
 
+/// How long a request may still take after its HTTP/1 client has stopped sending. Most such clients
+/// have left, but some wait for the response.
+const HTTP1_CLIENT_END_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[inline]
 fn build_http1_options(connection_options: &HttpConnectionOptions) -> Http1Options {
     Http1Options::default()
         .enable_early_hints(connection_options.h1_enable_early_hints)
         .body_read_timeout(Some(HTTP1_BODY_READ_TIMEOUT))
         .write_timeout(Some(HTTP1_WRITE_TIMEOUT))
+        .client_end_timeout(Some(HTTP1_CLIENT_END_TIMEOUT))
 }
 
 #[inline]

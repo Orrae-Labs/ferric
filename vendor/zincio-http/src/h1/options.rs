@@ -19,6 +19,7 @@ pub struct Http1Options {
     pub(crate) header_read_timeout: Option<std::time::Duration>,
     pub(crate) body_read_timeout: Option<std::time::Duration>,
     pub(crate) write_timeout: Option<std::time::Duration>,
+    pub(crate) client_end_timeout: Option<std::time::Duration>,
     pub(crate) close_timeout: Option<std::time::Duration>,
     pub(crate) send_continue_response: bool,
     pub(crate) enable_early_hints: bool,
@@ -36,6 +37,7 @@ impl Http1Options {
     /// | `header_read_timeout` | 30 seconds |
     /// | `body_read_timeout` | 60 seconds |
     /// | `write_timeout` | 5 minutes |
+    /// | `client_end_timeout` | 10 seconds |
     /// | `close_timeout` | 10 seconds |
     /// | `send_continue_response` | `true` |
     /// | `enable_early_hints` | `false` |
@@ -48,6 +50,7 @@ impl Http1Options {
             header_read_timeout: Some(std::time::Duration::from_secs(30)),
             body_read_timeout: Some(std::time::Duration::from_secs(60)),
             write_timeout: Some(std::time::Duration::from_secs(300)),
+            client_end_timeout: Some(std::time::Duration::from_secs(10)),
             close_timeout: Some(std::time::Duration::from_secs(10)),
             send_continue_response: true,
             enable_early_hints: false,
@@ -128,6 +131,19 @@ impl Http1Options {
         self
     }
 
+    /// Sets how long the request handler may still take for its response after the client has
+    /// stopped sending.
+    ///
+    /// Such a client may have left, or may only have closed its sending side and wait. Nothing
+    /// tells the two apart before a response is sent. After this time, the connection handler
+    /// drops the request handler and ends the connection. It does so at once if the client resets
+    /// the connection. A response that has begun is not limited. Pass `None` to disable the
+    /// timeout. Defaults to **10 seconds**.
+    pub fn client_end_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.client_end_timeout = timeout;
+        self
+    }
+
     /// Sets how long the end of a connection may take.
     ///
     /// If the client is still sending, the connection handler reads and drops that until the client
@@ -145,6 +161,7 @@ impl Http1Options {
         self.header_read_timeout(None)
             .body_read_timeout(None)
             .write_timeout(None)
+            .client_end_timeout(None)
             .close_timeout(None)
     }
 

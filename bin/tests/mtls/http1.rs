@@ -2,6 +2,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::support::{Ferron, connect, free_port, tls_client};
@@ -260,4 +261,62 @@ fn a_last_response_arrives_whole() {
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
+}
+
+/// A backend that never answers. Tells when Ferron ends the connection.
+fn start_silent_backend() -> (u16, mpsc::Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (event_tx, event_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let event_tx = event_tx.clone();
+            std::thread::spawn(move || {
+                let mut head = [0; 1024];
+                assert_ne!(stream.read(&mut head).unwrap(), 0);
+                event_tx.send(()).unwrap();
+                while stream.read(&mut head).is_ok_and(|read| read > 0) {}
+                event_tx.send(()).unwrap();
+            });
+        }
+    });
+    (port, event_rx)
+}
+
+// Requirement: a client that has left does not keep a request to a backend that never answers.
+#[test]
+fn a_request_ends_when_its_client_leaves() {
+    const LIMIT: Duration = Duration::from_secs(20);
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, events) = start_silent_backend();
+    let port = free_port();
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\nlocation \"/silent\" {{\nproxy \"http://127.0.0.1:{backend}\"\n}}\n\
+         location \"/echo\" {{\n{ECHO}\n}}\n}}\n"
+    );
+    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    let silent = "GET /silent HTTP/1.1\r\nHost: a\r\n\r\n";
+    for (requests, earliest, latest) in [
+        // The client sends the end of the stream when it closes.
+        (silent.to_owned(), 9, 20),
+        // It resets the connection, because it has not read the first response.
+        (
+            format!("GET /echo HTTP/1.1\r\nHost: a\r\n\r\n{silent}"),
+            0,
+            5,
+        ),
+    ] {
+        let mut stream = connect(port).unwrap();
+        stream.write_all(requests.as_bytes()).unwrap();
+        events.recv_timeout(LIMIT).unwrap();
+        let start = Instant::now();
+        drop(stream);
+        events.recv_timeout(LIMIT).unwrap();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(earliest) && elapsed < Duration::from_secs(latest),
+            "{requests:?}: {elapsed:?}"
+        );
+    }
 }

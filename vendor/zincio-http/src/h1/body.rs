@@ -118,6 +118,43 @@ impl<E: Into<RequestError>> From<E> for BodyError {
     }
 }
 
+/// Watches the client while it waits for the response. Returns once it has left.
+///
+/// Keeps what the client sends meanwhile, which can be its next request.
+pub(super) async fn watch_client(
+    io: &mut (impl AsyncRead + Unpin),
+    read_buf: &mut BytesMut,
+    options: &Http1Options,
+    has_stopped_sending: bool,
+) -> ClientEnd {
+    if !has_stopped_sending {
+        loop {
+            if read_buf.len() >= options.max_header_size {
+                std::future::pending::<()>().await;
+            }
+            match fill_buf(io, read_buf).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                // Without the closure alert of TLS
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(error) => return ClientEnd::Reset(error),
+            }
+        }
+    }
+    match options.client_end_timeout {
+        Some(limit) => zincio::time::sleep(limit).await,
+        None => std::future::pending().await,
+    }
+    ClientEnd::StoppedSending
+}
+
+/// How a client left that was waiting for a response.
+pub(super) enum ClientEnd {
+    /// It sent the end of the stream, and the time after that is over. It may still be there.
+    StoppedSending,
+    Reset(std::io::Error),
+}
+
 impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     /// Passes the whole body on to the handler.
     #[inline]

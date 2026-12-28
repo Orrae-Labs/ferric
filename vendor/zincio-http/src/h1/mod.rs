@@ -20,7 +20,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes, BytesMut};
-use futures_util::{FutureExt, future::FusedFuture as _};
+use futures_util::FutureExt;
 use http::{HeaderMap, HeaderValue, Request, Response, Version, header};
 use http_body::Body;
 use http_body_util::Empty;
@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     EarlyHints, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
     h1::{
-        body::{BodyError, BodyMessage, BodyReader, ReadRequest},
+        body::{BodyError, BodyMessage, BodyReader, ClientEnd, ReadRequest, watch_client},
         head::{RequestError, find_end_of_fields, has_connection_option, is_request_line_complete},
         io::{SharedIo, fill_buf, within, write_100_continue, write_early_hints},
         write::{Framing, ResponseWriter, send_file, set_framing},
@@ -53,6 +53,14 @@ enum ConnectionEnd {
     Broken(std::io::Error),
     /// Another protocol takes the stream over.
     Upgraded(oneshot::Sender<Upgraded>),
+}
+
+/// How a request handler ended.
+enum Handled<T> {
+    Done(T),
+    /// The rest of the request is malformed or did not come.
+    Refused,
+    Abandoned(ClientEnd),
 }
 
 /// What is known about the end of a request body.
@@ -499,6 +507,9 @@ where
             let continue_sent = Cell::new(false);
             let is_body_optional = Cell::new(false);
             let body_state = RefCell::new(BodyState::Reading);
+            let is_body_passed_on = Cell::new(false);
+            let is_handler_waiting = Cell::new(false);
+            let client_end = Cell::new(None);
             let written = {
                 let mut reader = BodyReader {
                     io: SharedIo(&io),
@@ -522,33 +533,74 @@ where
                         BodyState::Failed(error) => Some(BodyMessage::Failed(error.to_io_error())),
                         BodyState::Reading | BodyState::Unwanted => None,
                     };
+                    let is_watched = matches!(state, BodyState::Complete | BodyState::Failed(_));
+                    let has_stopped_sending =
+                        matches!(&state, BodyState::Failed(error) if error.is_end_of_stream());
                     body_state.replace(state);
+                    let BodyReader {
+                        mut io,
+                        read_buf,
+                        options,
+                        body_tx,
+                        ..
+                    } = reader;
                     if let Some(message) = last_message {
                         // The handler may have dropped the body.
-                        let _unwanted = reader.body_tx.send(message).await;
+                        let _unwanted = body_tx.send(message).await;
                     }
+                    is_body_passed_on.set(true);
+
+                    // This costs a read, so not for a handler that answers at once.
+                    poll_fn(|_cx| {
+                        if is_watched && is_handler_waiting.get() {
+                            Poll::Ready(())
+                        } else {
+                            Poll::Pending
+                        }
+                    })
+                    .await;
+                    let end = watch_client(&mut io, read_buf, options, has_stopped_sending).await;
+                    client_end.set(Some(end));
                 };
                 let mut body = pin!(body.fuse());
                 let mut handler = pin!(request_fn(request));
                 let mut early_hints = pin!(early_hints.map(FutureExt::fuse));
                 let handled = poll_fn(|cx| {
-                    // This ends once the state is known.
-                    let _reading = body.as_mut().poll(cx);
+                    // This ends once the client has left.
+                    let _watching = body.as_mut().poll(cx);
                     if let BodyState::Failed(error) = &*body_state.borrow()
                         && !error.is_end_of_stream()
                     {
-                        return Poll::Ready(None);
+                        return Poll::Ready(Handled::Refused);
                     }
                     if let Some(early_hints) = early_hints.as_mut().as_pin_mut() {
                         // This ends when the handler drops the request.
                         let _sending = early_hints.poll(cx);
                     }
-                    handler.as_mut().poll(cx).map(Some)
+                    if let Poll::Ready(result) = handler.as_mut().poll(cx) {
+                        return Poll::Ready(Handled::Done(result));
+                    }
+                    if !is_handler_waiting.replace(true) {
+                        let _watching = body.as_mut().poll(cx);
+                    }
+                    match client_end.take() {
+                        Some(end) => Poll::Ready(Handled::Abandoned(end)),
+                        None => Poll::Pending,
+                    }
                 })
                 .await;
                 match handled {
-                    None => None,
-                    Some(Err(error)) => {
+                    Handled::Refused => None,
+                    Handled::Abandoned(ClientEnd::Reset(error)) => {
+                        return ConnectionEnd::Broken(error);
+                    }
+                    Handled::Abandoned(ClientEnd::StoppedSending) => {
+                        return ConnectionEnd::Broken(std::io::Error::new(
+                            std::io::ErrorKind::ConnectionAborted,
+                            "the client stopped sending and got no response in time",
+                        ));
+                    }
+                    Handled::Done(Err(error)) => {
                         return ConnectionEnd::Broken(match &*body_state.borrow() {
                             // This is why the handler failed.
                             BodyState::Failed(cause) => cause.to_io_error(),
@@ -557,7 +609,7 @@ where
                             }
                         });
                     }
-                    Some(Ok(mut response)) => {
+                    Handled::Done(Ok(mut response)) => {
                         let is_upgrade = upgraded.load(std::sync::atomic::Ordering::Relaxed);
                         // Another protocol can only start after the whole body.
                         is_body_optional.set(!is_upgrade);
@@ -648,16 +700,30 @@ where
                         let mut write = pin!(writer.write(response));
                         let written = poll_fn(|cx| {
                             // The response may need the rest of the request.
-                            let _reading = body.as_mut().poll(cx);
-                            write.as_mut().poll(cx)
+                            let _watching = body.as_mut().poll(cx);
+                            let written = write.as_mut().poll(cx);
+                            if written.is_pending()
+                                && let Some(ClientEnd::Reset(error)) = client_end.take()
+                            {
+                                return Poll::Ready(Err(error));
+                            }
+                            written
                         })
                         .await;
                         match written {
                             Ok(written) => {
                                 // Another task may still read the body. A file goes first, since
                                 // the client may wait for the response.
-                                if written.zerocopy.is_none() && !body.is_terminated() {
-                                    body.as_mut().await;
+                                if written.zerocopy.is_none() {
+                                    poll_fn(|cx| {
+                                        let _watching = body.as_mut().poll(cx);
+                                        if is_body_passed_on.get() {
+                                            Poll::Ready(())
+                                        } else {
+                                            Poll::Pending
+                                        }
+                                    })
+                                    .await;
                                 }
                                 Some((written, is_upgrade))
                             }
@@ -694,7 +760,7 @@ where
                     return ConnectionEnd::Early(Err(error.to_io_error()));
                 }
             }
-            self.connection_idle = true;
+            self.connection_idle = self.read_buf.is_empty();
         }
         ConnectionEnd::Orderly
     }
