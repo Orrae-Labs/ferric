@@ -1,7 +1,5 @@
 //! Client-side SCGI implementation.
 
-use std::future::Future;
-
 pub use cegla::client::CgiBuilder;
 
 use cegla::{
@@ -19,6 +17,10 @@ pub trait Runtime {
 }
 
 /// Handles SCGI client-side, returning the response
+///
+/// # Errors
+///
+/// Returns an error when the connection fails and when the application sends no valid response.
 pub async fn client_handle_scgi<B, R, Io>(
     request: http::Request<B>,
     runtime: R,
@@ -33,15 +35,15 @@ where
     Io: AsyncRead + AsyncWrite + Unpin + 'static,
 {
     let (cgi_environment, cgi_data) = env
-        .var("SCGI".to_string(), "1".to_string())
+        .var("SCGI", "1".to_string())
         // CONTENT_LENGTH must be always present, according to SCGI specification
-        .var_noreplace("CONTENT_LENGTH".to_string(), "0".to_string())
+        .var_noreplace("CONTENT_LENGTH", "0".to_string())
         .build(request);
     let (read_half, mut write_half) = tokio::io::split(io);
 
     // Write environment variables netstring before the request body
     write_half
-        .write_all(&construct_environment_netstring(cgi_environment))
+        .write_all(&construct_environment_netstring(&cgi_environment))
         .await?;
 
     let mut stdin = write_half;
@@ -49,40 +51,54 @@ where
 
     let mut cgi_data_reader = StreamReader::new(cgi_data);
     runtime.spawn(async move {
-        let _ = tokio::io::copy(&mut cgi_data_reader, &mut stdin).await;
+        // The response shows what the application makes of an incomplete upload.
+        tokio::io::copy(&mut cgi_data_reader, &mut stdin).await.ok();
     });
 
     convert_to_http_response(stdout).await
 }
 
-/// Constructs environment variable netstring for SCGI
-#[inline]
-fn construct_environment_netstring(cgi_environment: CgiEnvironment) -> Vec<u8> {
-    // Construct environment variables to wrap
-    let mut environment_variables_to_wrap = Vec::new();
-    for (key, value) in cgi_environment {
-        let mut environment_variable = Vec::new();
-        let is_content_length = key == "CONTENT_LENGTH";
-        environment_variable.extend(key.into_bytes());
-        environment_variable.push(b'\0');
-        environment_variable.extend(value.into_bytes());
-        environment_variable.push(b'\0');
-        if is_content_length {
-            // According to the SCGI specification, the first environment variable must be "CONTENT_LENGTH"
-            environment_variable.append(&mut environment_variables_to_wrap);
-            environment_variables_to_wrap = environment_variable;
-        } else {
-            environment_variables_to_wrap.append(&mut environment_variable);
-        }
-    }
+/// The variables as one netstring, which starts with `CONTENT_LENGTH` as the specification of
+/// SCGI requires.
+fn construct_environment_netstring(environment: &CgiEnvironment) -> Vec<u8> {
+    let (first, others): (Vec<_>, Vec<_>) = environment
+        .iter()
+        .partition(|(name, _)| *name == "CONTENT_LENGTH");
+    let variables: Vec<u8> = first
+        .into_iter()
+        .chain(others)
+        .flat_map(<[&String; 2]>::from)
+        .flat_map(|text| text.bytes().chain([0]))
+        .collect();
 
-    // Construct netstring
-    let environment_variables_to_wrap_length = environment_variables_to_wrap.len();
-    let mut netstring = Vec::new();
-    netstring.extend_from_slice(environment_variables_to_wrap_length.to_string().as_bytes());
-    netstring.push(b':');
-    netstring.append(&mut environment_variables_to_wrap);
+    let mut netstring = format!("{}:", variables.len()).into_bytes();
+    netstring.extend_from_slice(&variables);
     netstring.push(b',');
-
     netstring
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_netstring_starts_with_the_content_length() {
+        let request = http::Request::builder()
+            .uri("/")
+            .header("content-length", "4")
+            .body(http_body_util::Empty::<bytes::Bytes>::new())
+            .unwrap()
+            .map(|body| http_body_util::BodyExt::map_err(body, std::io::Error::other));
+        let (environment, _) = CgiBuilder::new()
+            .var("SCGI", "1".to_string())
+            .build(request);
+        let netstring = construct_environment_netstring(&environment);
+        let (length, rest) = netstring
+            .split_at_checked(netstring.iter().position(|&byte| byte == b':').unwrap())
+            .unwrap();
+        let length: usize = std::str::from_utf8(length).unwrap().parse().unwrap();
+        assert_eq!(rest.len(), length + 2);
+        assert!(rest.starts_with(b":CONTENT_LENGTH\x004\x00SCGI\x001\x00"));
+        assert!(rest.ends_with(b"\0,"));
+    }
 }

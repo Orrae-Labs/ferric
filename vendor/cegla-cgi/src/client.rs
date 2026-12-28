@@ -1,6 +1,6 @@
 //! CGI implementation for web servers.
 
-use std::{ffi::OsStr, future::Future, path::PathBuf};
+use std::{ffi::OsStr, path::PathBuf};
 
 pub use cegla::client::CgiBuilder;
 
@@ -20,6 +20,10 @@ pub trait Runtime {
     fn spawn(&self, future: impl Future + 'static);
 
     /// Starts a child process with the given command and arguments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the program cannot be started.
     fn start_child(
         &self,
         cmd: &OsStr,
@@ -45,6 +49,10 @@ pub trait Child {
     fn stderr(&mut self) -> Option<Self::Stderr>;
 
     /// Returns the exit status if the process has exited.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the status is not available.
     fn try_status(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
 }
 
@@ -81,15 +89,16 @@ where
 
     let mut stdin = child
         .stdin()
-        .ok_or(std::io::Error::other("Failed to take stdin"))?;
+        .ok_or_else(|| std::io::Error::other("Failed to take stdin"))?;
     let stdout = child
         .stdout()
-        .ok_or(std::io::Error::other("Failed to take stdout"))?;
+        .ok_or_else(|| std::io::Error::other("Failed to take stdout"))?;
     let stderr = child.stderr();
 
     let mut cgi_data_reader = StreamReader::new(cgi_data);
     runtime.spawn(async move {
-        let _ = tokio::io::copy(&mut cgi_data_reader, &mut stdin).await;
+        // The response shows what the program makes of an incomplete upload.
+        tokio::io::copy(&mut cgi_data_reader, &mut stdin).await.ok();
     });
 
     let response = convert_to_http_response(stdout).await;

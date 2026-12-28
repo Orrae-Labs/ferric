@@ -540,9 +540,11 @@ dependencies = [
 name = "cegla-scgi"
 version = "0.2.3"
 dependencies = [
+ "bytes",
  "cegla",
  "http",
  "http-body",
+ "http-body-util",
  "tokio",
  "tokio-util",
 ]

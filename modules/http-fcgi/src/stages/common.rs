@@ -93,7 +93,7 @@ pub(super) fn finish_environment(
     }
 
     for (env_var_key, env_var_value) in environment {
-        env_builder = env_builder.var(env_var_key.clone(), env_var_value.clone());
+        env_builder = env_builder.var(env_var_key, env_var_value.clone());
     }
 
     env_builder

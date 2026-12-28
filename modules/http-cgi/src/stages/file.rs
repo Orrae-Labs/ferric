@@ -302,11 +302,10 @@ async fn build_environment<B>(
     let path_info = ctx
         .path_info
         .as_deref()
-        .and_then(|path_info| path_info.strip_prefix('/'))
-        .map(str::to_owned);
+        .and_then(|path_info| path_info.strip_prefix('/'));
     env_builder = env_builder
         .server("Ferron".to_string())
-        .script_path(file_path, file_root, path_info)
+        .script_path(&file_path, &file_root, path_info)
         .request_uri(original_request_uri);
 
     if let Some(addr) = ctx.http.local_address {
@@ -327,7 +326,7 @@ async fn build_environment<B>(
     }
 
     for (env_var_key, env_var_value) in environment {
-        env_builder = env_builder.var(env_var_key.clone(), env_var_value.clone());
+        env_builder = env_builder.var(env_var_key, env_var_value.clone());
     }
 
     env_builder

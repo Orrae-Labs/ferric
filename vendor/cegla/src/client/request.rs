@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::PathBuf, pin::Pin, task::Poll};
+use std::{net::SocketAddr, path::Path, pin::Pin};
 
 use bytes::Bytes;
 use futures_util::Stream;
@@ -9,26 +9,27 @@ use crate::CgiEnvironment;
 /// A builder for CGI-like requests
 pub struct CgiBuilder {
     inner: hashlink::LinkedHashMap<String, String>,
-    request_uri_set: bool,
 }
 
 impl CgiBuilder {
     /// Creates a new `CgiBuilder` instance
+    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: hashlink::LinkedHashMap::new(),
-            request_uri_set: false,
         }
     }
 
     /// Inserts an environment variable
-    pub fn var(mut self, key: String, value: String) -> Self {
+    #[must_use]
+    pub fn var(mut self, key: &str, value: String) -> Self {
         self.inner.insert(key.to_uppercase(), value);
         self
     }
 
     /// Inserts an environment variable if it doesn't already exist
-    pub fn var_noreplace(mut self, key: String, value: String) -> Self {
+    #[must_use]
+    pub fn var_noreplace(mut self, key: &str, value: String) -> Self {
         if let hashlink::linked_hash_map::Entry::Vacant(entry) =
             self.inner.entry(key.to_uppercase())
         {
@@ -38,6 +39,7 @@ impl CgiBuilder {
     }
 
     /// Inserts HTTP authentication-related data
+    #[must_use]
     pub fn auth(mut self, auth_type: Option<String>, username: String) -> Self {
         if let Some(auth_type) = auth_type {
             self.inner.insert("AUTH_TYPE".to_string(), auth_type);
@@ -47,6 +49,7 @@ impl CgiBuilder {
     }
 
     /// Inserts server software information
+    #[must_use]
     pub fn server(mut self, server_software: String) -> Self {
         self.inner
             .insert("SERVER_SOFTWARE".to_string(), server_software);
@@ -54,12 +57,14 @@ impl CgiBuilder {
     }
 
     /// Inserts server administrator information
+    #[must_use]
     pub fn server_admin(mut self, server_admin: String) -> Self {
         self.inner.insert("SERVER_ADMIN".to_string(), server_admin);
         self
     }
 
     /// Inserts server address information
+    #[must_use]
     pub fn server_address(mut self, server_address: SocketAddr) -> Self {
         self.inner.insert(
             "SERVER_ADDR".to_string(),
@@ -71,6 +76,7 @@ impl CgiBuilder {
     }
 
     /// Inserts client address information
+    #[must_use]
     pub fn client_address(mut self, client_address: SocketAddr) -> Self {
         self.inner.insert(
             "REMOTE_ADDR".to_string(),
@@ -82,83 +88,67 @@ impl CgiBuilder {
     }
 
     /// Inserts server hostname information
+    #[must_use]
     pub fn hostname(mut self, server_name: String) -> Self {
         self.inner.insert("SERVER_NAME".to_string(), server_name);
         self
     }
 
     /// Inserts script path information
+    #[must_use]
     pub fn script_path(
         mut self,
-        script_path: PathBuf,
-        wwwroot: PathBuf,
-        path_info: Option<String>,
+        script_path: &Path,
+        wwwroot: &Path,
+        path_info: Option<&str>,
     ) -> Self {
         self.inner.insert(
             "SCRIPT_FILENAME".to_string(),
             script_path.to_string_lossy().to_string(),
         );
-        if let Ok(script_path) = script_path.as_path().strip_prefix(&wwwroot) {
-            self.inner.insert(
-                "SCRIPT_NAME".to_string(),
-                format!(
-                    "/{}",
-                    match cfg!(windows) {
-                        true => script_path.to_string_lossy().to_string().replace("\\", "/"),
-                        false => script_path.to_string_lossy().to_string(),
-                    }
-                ),
-            );
+        if let Ok(script_path) = script_path.strip_prefix(wwwroot) {
+            let script_path = script_path.to_string_lossy();
+            let script_name = if cfg!(windows) {
+                format!("/{}", script_path.replace('\\', "/"))
+            } else {
+                format!("/{script_path}")
+            };
+            self.inner.insert("SCRIPT_NAME".to_string(), script_name);
         }
         self.inner.insert(
             "DOCUMENT_ROOT".to_string(),
             wwwroot.to_string_lossy().to_string(),
         );
-        self.inner.insert(
-            "PATH_INFO".to_string(),
-            match &path_info {
-                Some(path_info) => format!("/{path_info}"),
-                None => "".to_string(),
-            },
-        );
-        self.inner.insert(
-            "PATH_TRANSLATED".to_string(),
-            match &path_info {
-                Some(path_info) => {
-                    let mut path_translated = script_path.clone();
-                    path_translated.push(path_info);
-                    path_translated.to_string_lossy().to_string()
-                }
-                None => "".to_string(),
-            },
-        );
+        let (path_info, path_translated) = path_info.map_or_default(|path_info| {
+            let path_translated = script_path.join(path_info);
+            (
+                format!("/{path_info}"),
+                path_translated.to_string_lossy().to_string(),
+            )
+        });
+        self.inner.insert("PATH_INFO".to_string(), path_info);
+        self.inner
+            .insert("PATH_TRANSLATED".to_string(), path_translated);
         self
     }
 
     /// Sets the HTTPS environment variable to "on"
+    #[must_use]
     pub fn https(mut self) -> Self {
         self.inner.insert("HTTPS".to_string(), "on".to_string());
         self
     }
 
-    /// Sets the REQUEST_URI environment variable
+    /// Sets the `REQUEST_URI` environment variable
+    #[must_use]
     pub fn request_uri(mut self, uri: &http::Uri) -> Self {
-        self.request_uri_set = true;
-        self.inner.insert(
-            "REQUEST_URI".to_string(),
-            format!(
-                "{}{}",
-                uri.path(),
-                match uri.query() {
-                    Some(query) => format!("?{query}"),
-                    None => String::from(""),
-                }
-            ),
-        );
+        self.inner
+            .insert("REQUEST_URI".to_string(), request_uri(uri));
         self
     }
 
     /// Builds the CGI request
+    #[must_use]
     pub fn build<B>(mut self, request: http::Request<B>) -> (CgiEnvironment, CgiRequest<B>)
     where
         B: Body,
@@ -168,26 +158,13 @@ impl CgiBuilder {
         let (parts, body) = request.into_parts();
         self.inner.insert(
             "QUERY_STRING".to_string(),
-            match parts.uri.query() {
-                Some(query) => query.to_string(),
-                None => "".to_string(),
-            },
+            parts.uri.query().unwrap_or_default().to_string(),
         );
         self.inner
             .insert("REQUEST_METHOD".to_string(), parts.method.to_string());
-        if !self.request_uri_set {
-            self.inner.insert(
-                "REQUEST_URI".to_string(),
-                format!(
-                    "{}{}",
-                    parts.uri.path(),
-                    match parts.uri.query() {
-                        Some(query) => format!("?{query}"),
-                        None => String::from(""),
-                    }
-                ),
-            );
-        }
+        self.inner
+            .entry("REQUEST_URI".to_string())
+            .or_insert_with(|| request_uri(&parts.uri));
         self.inner.insert(
             "SERVER_PROTOCOL".to_string(),
             match parts.version {
@@ -199,44 +176,24 @@ impl CgiBuilder {
                 _ => "HTTP/Unknown".to_string(),
             },
         );
-        for (header_name, header_value) in parts.headers.iter() {
-            let env_header_name = match *header_name {
+        for (header_name, header_value) in &parts.headers {
+            let value = String::from_utf8_lossy(header_value.as_bytes());
+            let variable = match *header_name {
                 http::header::CONTENT_LENGTH => "CONTENT_LENGTH".to_string(),
                 http::header::CONTENT_TYPE => "CONTENT_TYPE".to_string(),
                 _ => {
-                    let mut result = String::new();
-
-                    result.push_str("HTTP_");
-
-                    for c in header_name.as_str().to_uppercase().chars() {
-                        if c.is_alphanumeric() {
-                            result.push(c);
-                        } else {
-                            result.push('_');
-                        }
+                    let variable = header_variable(header_name);
+                    if let Some(values) = self.inner.get_mut(&variable) {
+                        // See https://stackoverflow.com/a/1801191
+                        let is_cookie = *header_name == http::header::COOKIE;
+                        values.push_str(if is_cookie { "; " } else { ", " });
+                        values.push_str(&value);
+                        continue;
                     }
-
-                    result
+                    variable
                 }
             };
-            if let Some(value) = if env_header_name.starts_with("HTTP_") {
-                self.inner.get_mut(&env_header_name)
-            } else {
-                None
-            } {
-                if env_header_name == "HTTP_COOKIE" {
-                    value.push_str("; ");
-                } else {
-                    // See https://stackoverflow.com/a/1801191
-                    value.push_str(", ");
-                }
-                value.push_str(String::from_utf8_lossy(header_value.as_bytes()).as_ref());
-            } else {
-                self.inner.insert(
-                    env_header_name,
-                    String::from_utf8_lossy(header_value.as_bytes()).to_string(),
-                );
-            }
+            self.inner.insert(variable, value.into_owned());
         }
         self.inner
             .insert("GATEWAY_INTERFACE".to_string(), "CGI/1.1".to_string());
@@ -247,6 +204,24 @@ impl CgiBuilder {
             },
         )
     }
+}
+
+fn request_uri(uri: &http::Uri) -> String {
+    let path = uri.path();
+    uri.query()
+        .map_or_else(|| path.to_string(), |query| format!("{path}?{query}"))
+}
+
+/// The variable of a header: `HTTP_` and its name, with `_` for anything but letters and digits.
+fn header_variable(name: &http::HeaderName) -> String {
+    let name = name.as_str().bytes().map(|byte| {
+        if byte.is_ascii_alphanumeric() {
+            char::from(byte.to_ascii_uppercase())
+        } else {
+            '_'
+        }
+    });
+    "HTTP_".chars().chain(name).collect()
 }
 
 impl Default for CgiBuilder {
@@ -272,17 +247,67 @@ where
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        match Pin::new(&mut self.body).poll_frame(cx) {
-            Poll::Ready(Some(Ok(frame))) => {
-                if let Ok(data) = frame.into_data() {
-                    Poll::Ready(Some(Ok(Bytes::from_owner(data))))
-                } else {
-                    Poll::Ready(None)
-                }
-            }
-            Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err.into()))),
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
+        self.body.as_mut().poll_frame(cx).map(|frame| match frame? {
+            // Only trailers have no data, and they end the body.
+            Ok(frame) => frame.into_data().ok().map(Bytes::from_owner).map(Ok),
+            Err(err) => Some(Err(err.into())),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::BodyExt;
+
+    use super::*;
+
+    fn variable(environment: &CgiEnvironment, name: &str) -> Option<String> {
+        let mut variables = environment.iter();
+        variables.find_map(|(key, value)| (key == name).then(|| value.clone()))
+    }
+
+    // Requirement: each header becomes one variable, and repeated headers are joined.
+    #[test]
+    fn headers_become_variables() {
+        let request = http::Request::builder()
+            .uri("/a?b=c")
+            .header("x-foo", "1")
+            .header("x-foo", "2")
+            .header("cookie", "a=1")
+            .header("cookie", "b=2")
+            .header("content-type", "text/plain")
+            .header("content-length", "3")
+            .body(String::new())
+            .unwrap();
+        let request = request.map(|body| body.map_err(std::io::Error::other));
+        let (environment, _) = CgiBuilder::new().build(request);
+        for (name, value) in [
+            ("HTTP_X_FOO", Some("1, 2")),
+            ("HTTP_COOKIE", Some("a=1; b=2")),
+            ("CONTENT_TYPE", Some("text/plain")),
+            ("CONTENT_LENGTH", Some("3")),
+            ("HTTP_CONTENT_LENGTH", None),
+            ("QUERY_STRING", Some("b=c")),
+            ("REQUEST_URI", Some("/a?b=c")),
+            ("GATEWAY_INTERFACE", Some("CGI/1.1")),
+        ] {
+            assert_eq!(variable(&environment, name).as_deref(), value, "{name}");
         }
+    }
+
+    #[test]
+    fn the_script_path_sets_the_path_variables() {
+        let builder = |path_info| {
+            CgiBuilder::new()
+                .script_path(Path::new("/srv/a.php"), Path::new("/srv"), path_info)
+                .inner
+        };
+        let with_path_info = builder(Some("b/c"));
+        assert_eq!(with_path_info["SCRIPT_NAME"], "/a.php");
+        assert_eq!(with_path_info["PATH_INFO"], "/b/c");
+        assert_eq!(with_path_info["PATH_TRANSLATED"], "/srv/a.php/b/c");
+        let without_path_info = builder(None);
+        assert_eq!(without_path_info["PATH_INFO"], "");
+        assert_eq!(without_path_info["PATH_TRANSLATED"], "");
     }
 }

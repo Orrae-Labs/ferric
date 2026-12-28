@@ -74,11 +74,10 @@ impl FcgiFileStage {
         let path_info = ctx
             .path_info
             .as_deref()
-            .and_then(|path_info| path_info.strip_prefix('/'))
-            .map(str::to_owned);
+            .and_then(|path_info| path_info.strip_prefix('/'));
         let env_builder = env_builder
             .server("Ferron".to_string())
-            .script_path(file_path, file_root, path_info)
+            .script_path(&file_path, &file_root, path_info)
             .request_uri(original_request_uri);
         let env_builder = finish_environment(env_builder, &ctx.http, &config.environment);
         ferron_http::cgi::remove_overridden_headers(
