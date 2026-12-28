@@ -177,3 +177,70 @@ async fn an_unclear_host_is_refused() {
         assert_eq!(serve(&[request]).await.statuses(), ["200"], "{request:?}");
     }
 }
+
+// Requirement: RFC 9112 section 7.1.2. The trailer section belongs to the request before it,
+// also if the client did not announce it.
+#[tokio::test]
+async fn trailers_belong_to_the_request_before_them() {
+    for announcement in ["", "Trailer: x\r\n"] {
+        let head = format!(
+            "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n{announcement}\r\n"
+        );
+        let body = "3\r\nabc\r\n0\r\nx:GET /trailer HTTP/1.1\r\nHost: b\r\n\r\n";
+        let whole = format!("{head}{body}{NEXT}");
+        let (start, end) = whole.split_at(whole.len() - NEXT.len() - 20);
+        for parts in [&[whole.as_str()][..], &[start, end]] {
+            let served = serve(parts).await;
+            assert_eq!(served.targets(), ["/", "/next"], "{parts:?}");
+            assert_eq!(served.statuses(), ["200", "200"]);
+            let (data, trailers) = served.handled[0].1.as_ref().unwrap();
+            assert_eq!(data, "abc");
+            let trailers = trailers.as_ref().unwrap();
+            assert_eq!(trailers.len(), 1);
+            assert_eq!(trailers["x"], "GET /trailer HTTP/1.1");
+        }
+    }
+}
+
+// Requirement: RFC 9112 section 9.3. A chunked body ends clearly, so the connection goes on.
+#[tokio::test]
+async fn chunked_requests_share_a_connection() {
+    let request = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n\
+                   3\r\nabc\r\n0\r\n\r\n";
+    for parts in [
+        &[request, request, NEXT][..],
+        &[&[request, request, NEXT].concat()],
+    ] {
+        let served = serve(parts).await;
+        assert_eq!(served.targets(), ["/", "/", "/next"]);
+        assert_eq!(served.statuses(), ["200", "200", "200"]);
+        assert_eq!(served.responses.matches("connection: close").count(), 1);
+        assert_eq!(
+            served.handled[1].1.as_ref().unwrap(),
+            &(Bytes::from("abc"), None)
+        );
+    }
+}
+
+// Requirement: RFC 9110 section 6.5.1.
+#[tokio::test]
+async fn trailers_cannot_replace_header_fields() {
+    let served = serve(&[
+        "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\
+         Content-Length: 5\r\nTransfer-Encoding: gzip\r\nHost: b\r\nAuthorization: Basic eA==\r\n\
+         Cookie: a=b\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n",
+        NEXT,
+    ])
+    .await;
+    assert_eq!(served.targets(), ["/", "/next"]);
+    assert_eq!(served.handled[0].1.as_ref().unwrap(), &(Bytes::new(), None));
+}
+
+#[tokio::test]
+async fn the_trailer_section_has_the_size_limit_of_a_head() {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n";
+    let trailer = format!("x: {}\r\n\r\n", "x".repeat(20_000));
+    let served = serve(&[head, &trailer, NEXT]).await;
+    assert!(!served.targets().contains(&"/next"));
+    assert!(served.result.is_err());
+}

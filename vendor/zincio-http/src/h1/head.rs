@@ -3,8 +3,8 @@
 use std::net::Ipv6Addr;
 
 use http::{
-    HeaderMap, HeaderValue, Version,
-    header::{CONTENT_LENGTH, HOST, TRANSFER_ENCODING},
+    HeaderMap, HeaderName, HeaderValue, Version,
+    header::{self, CONTENT_LENGTH, HOST, TRANSFER_ENCODING},
 };
 
 use crate::{FramingError, HostError, RequestRejection};
@@ -125,6 +125,42 @@ fn is_registered_name(name: &str) -> bool {
         }
     }
     true
+}
+
+/// Whether a field may come after the body. A field that decides how the message is framed,
+/// routed, authenticated or read must come before it (RFC 9110 section 6.5.1).
+pub(super) fn is_allowed_trailer(name: &HeaderName) -> bool {
+    !matches!(
+        *name,
+        header::TRANSFER_ENCODING
+            | header::CONTENT_LENGTH
+            | header::TRAILER
+            | header::TE
+            | header::CONNECTION
+            | header::UPGRADE
+            | header::HOST
+            | header::FORWARDED
+            | header::VIA
+            | header::MAX_FORWARDS
+            | header::AUTHORIZATION
+            | header::PROXY_AUTHORIZATION
+            | header::PROXY_AUTHENTICATE
+            | header::WWW_AUTHENTICATE
+            | header::COOKIE
+            | header::SET_COOKIE
+            | header::EXPECT
+            | header::RANGE
+            | header::IF_MATCH
+            | header::IF_NONE_MATCH
+            | header::IF_MODIFIED_SINCE
+            | header::IF_UNMODIFIED_SINCE
+            | header::IF_RANGE
+            | header::CACHE_CONTROL
+            | header::CONTENT_ENCODING
+            | header::CONTENT_TYPE
+            | header::CONTENT_RANGE
+    ) && !["keep-alive", "proxy-connection", "x-real-ip"].contains(&name.as_str())
+        && !name.as_str().starts_with("x-forwarded-")
 }
 
 #[cfg(test)]

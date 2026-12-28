@@ -315,6 +315,7 @@
 - **An interrupted write goes on where it stopped**: on a stream without vectored writes, an HTTP/1 response could contain some bytes twice if a new part of the body arrived while the client was slow to read. Ferron's own TCP and TLS connections use vectored writes and were not affected.
 - **Responses in thousands of small parts arrive**: the HTTP/1 response failed if more than about 340 small parts of a chunked body were ready at once. Ferron now splits them over several writes.
 - **HTTP/1 requests without a clear end or host are refused**: Ferron answers `400` and closes the connection if a request has more than one `Content-Length`, one that is not a plain decimal number, `Content-Length` together with `Transfer-Encoding`, or `Transfer-Encoding` in HTTP/1.0 (RFC 9112 section 6). `Transfer-Encoding` with anything but `chunked` gets `501`. An HTTP/1.1 request without `Host`, and any request with several or an invalid one, gets `400` (section 3.2). The log names the reason.
+- **Trailers no longer need an announcement**: Ferron reads the trailers of a chunked HTTP/1 request as part of it, also without a `Trailer` header (RFC 9112 section 7.1.2). They share the size limit of the header fields. Trailers that would decide how a request is framed, routed or authenticated, such as `Host` or `Authorization`, are dropped.
 
 #### HTTP basic authentication
 

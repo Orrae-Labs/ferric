@@ -473,11 +473,6 @@ where
                 >())
             };
 
-            let has_trailers = request
-                .headers()
-                .get(header::TRAILER)
-                .map(|v| v.to_str().ok().is_some_and(|s| !s.is_empty()))
-                .unwrap_or(false);
             let write_trailers = request
                 .headers()
                 .get(header::TE)
@@ -507,7 +502,6 @@ where
                             body_reader
                                 .read_chunked_body_fn(
                                     body_tx,
-                                    has_trailers,
                                     &send_continue_body,
                                     &mut continue_sent,
                                     version,

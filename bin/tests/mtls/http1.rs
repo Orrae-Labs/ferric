@@ -72,3 +72,19 @@ fn a_request_without_a_clear_end_or_host_is_refused() {
     }
     assert_eq!(server.statuses(NEXT), ["200"]);
 }
+
+// Requirement: RFC 9112 sections 7.1.2 and 9.3. Trailers belong to the request before them, also if
+// the client did not announce them, and the connection goes on after a chunked body.
+#[test]
+fn trailers_are_not_a_request() {
+    let server = Server::start();
+    let post = |trailers: &str| {
+        format!(
+            "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n\
+             3\r\nabc\r\n0\r\n{trailers}\r\n"
+        )
+    };
+    let trailers = post("x:GET /trailer HTTP/1.1\r\nHost: b\r\n");
+    let requests = [post(""), trailers, NEXT.to_owned()].concat();
+    assert_eq!(server.statuses(&requests), ["200", "200", "200"]);
+}

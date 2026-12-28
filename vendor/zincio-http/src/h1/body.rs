@@ -21,7 +21,7 @@ use crate::{
     channel::PollReceiver,
     h1::{
         Http1,
-        head::{BodyLength, HeadError, body_length, check_host},
+        head::{BodyLength, HeadError, body_length, check_host, is_allowed_trailer},
         io::{fill_buf, write_100_continue},
     },
 };
@@ -124,7 +124,6 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     #[inline]
     pub(crate) async fn read_body_chunk(
         &mut self,
-        would_have_trailers: bool,
         send_continue_body: &Option<Arc<ContinueSignal>>,
         continue_sent: &mut bool,
         version: Version,
@@ -187,8 +186,8 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
             }
         };
         let mut read = 0;
-        if len == 0 && would_have_trailers {
-            return Ok(bytes::Bytes::new()); // Empty terminating chunk
+        if len == 0 {
+            return Ok(bytes::Bytes::new()); // The last chunk, before the trailer section
         }
         let mut just_started = true;
         // + 2, because we need to read the trailing CRLF
@@ -229,6 +228,8 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
         Ok(chunk)
     }
 
+    /// Reads the trailer section up to its empty line, which comes whether or not the client
+    /// announced trailers (RFC 9112 section 7.1.2).
     #[inline]
     pub(crate) async fn read_trailers(&mut self) -> Result<Option<HeaderMap>, std::io::Error> {
         let mut bytes_read: usize = 0;
@@ -254,7 +255,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
             }
 
             if bytes_read >= 2 && self.read_buf[0] == b'\r' && self.read_buf[1] == b'\n' {
-                // No trailers, return None
+                self.read_buf.advance(2);
                 return Ok(None);
             }
 
@@ -277,6 +278,9 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
                         }
                         let name = HeaderName::from_bytes(header.name.as_bytes())
                             .map_err(|e| std::io::Error::other(e.to_string()))?;
+                        if !is_allowed_trailer(&name) {
+                            continue;
+                        }
                         let value_start = header.value.as_ptr() as usize - buf_ro.as_ptr() as usize;
                         let value_len = header.value.len();
                         // Safety: the header value is already validated by httparse
@@ -288,7 +292,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
                         trailers_constructed.append(name, value);
                     }
 
-                    return Ok(Some(trailers_constructed));
+                    return Ok((!trailers_constructed.is_empty()).then_some(trailers_constructed));
                 } else {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
@@ -332,19 +336,13 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     pub(crate) async fn read_chunked_body_fn(
         &mut self,
         body_tx: kanal::AsyncSender<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>,
-        would_have_trailers: bool,
         send_continue_body: &Option<Arc<ContinueSignal>>,
         continue_sent: &mut bool,
         version: Version,
     ) -> Result<(), std::io::Error> {
         loop {
             let chunk = self
-                .read_body_chunk(
-                    would_have_trailers,
-                    send_continue_body,
-                    continue_sent,
-                    version,
-                )
+                .read_body_chunk(send_continue_body, continue_sent, version)
                 .await?;
             if chunk.is_empty() {
                 break;
@@ -352,12 +350,8 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
 
             let _ = body_tx.send(Ok(http_body::Frame::data(chunk))).await;
         }
-        if would_have_trailers {
-            // Trailers
-            let trailers = self.read_trailers().await?;
-            if let Some(trailers) = trailers {
-                let _ = body_tx.send(Ok(http_body::Frame::trailers(trailers))).await;
-            }
+        if let Some(trailers) = self.read_trailers().await? {
+            let _closed = body_tx.send(Ok(http_body::Frame::trailers(trailers))).await;
         }
         Ok(())
     }
