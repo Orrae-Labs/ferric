@@ -74,6 +74,18 @@ impl ForwardProxyTestContext {
     }
 }
 
+/// The backend answers `/` with a body that the web root of the Ferron image
+/// does not have.
+async fn assert_backend_response(stream: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt;
+
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    assert_eq!(body, "Hello, World!", "{response}");
+}
+
 #[tokio::test]
 async fn test_forward_proxy_connect_port_80() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -99,10 +111,11 @@ async fn test_forward_proxy_connect_port_80() {
     stream.write_all(connect_request.as_bytes()).await.unwrap();
     stream.flush().await.unwrap();
 
-    let mut buf = vec![0u8; 4096];
-    let n = stream.read(&mut buf).await.unwrap();
-    buf.truncate(n);
-    let response = String::from_utf8_lossy(&buf);
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.unwrap());
+    }
+    let response = String::from_utf8(head).unwrap();
 
     let stderr =
         String::from_utf8(ctx.ferron.stderr_to_vec().await.unwrap_or_default()).unwrap_or_default();
@@ -114,7 +127,7 @@ async fn test_forward_proxy_connect_port_80() {
     );
 
     assert!(
-        response.contains("200") || response.contains("200 OK"),
+        response.starts_with("HTTP/1.1 200"),
         "CONNECT tunnel should return 200, got: {}",
         response
     );
@@ -123,21 +136,12 @@ async fn test_forward_proxy_connect_port_80() {
     stream.write_all(http_request.as_bytes()).await.unwrap();
     stream.flush().await.unwrap();
 
-    let mut tunnel_buf = vec![0u8; 4096];
-    let n = stream.read(&mut tunnel_buf).await.unwrap();
-    tunnel_buf.truncate(n);
-    let tunnel_response = String::from_utf8_lossy(&tunnel_buf);
-
-    assert!(
-        tunnel_response.contains("200 OK") || tunnel_response.contains("Hello, World!"),
-        "Should receive HTTP response from backend through tunnel, got: {}",
-        tunnel_response
-    );
+    assert_backend_response(&mut stream).await;
 }
 
 #[tokio::test]
 async fn test_forward_proxy_http_forwarding() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let config = br#"
 *:80 {
@@ -162,28 +166,7 @@ async fn test_forward_proxy_http_forwarding() {
     stream.write_all(request.as_bytes()).await.unwrap();
     stream.flush().await.unwrap();
 
-    let mut buf = vec![0u8; 4096];
-    let n = stream.read(&mut buf).await.unwrap();
-    buf.truncate(n);
-    let response = String::from_utf8_lossy(&buf);
-
-    assert!(
-        response.contains("200 OK") || response.contains("Hello, World!"),
-        "Forward proxy should forward to backend and return response, got: {}",
-        response
-    );
-
-    let status = response
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-
-    assert_eq!(
-        status, 200,
-        "Expected 200 from forwarded request, got: {}\nFull response: {}",
-        status, response
-    );
+    assert_backend_response(&mut stream).await;
 }
 
 // The origin gets the host that the ACLs checked, and not the credentials for the proxy.

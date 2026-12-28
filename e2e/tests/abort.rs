@@ -1,23 +1,45 @@
 mod common;
 
-async fn raw_http_expect_empty(host: &str, port: u16, request: &[u8]) -> bool {
-    use tokio::io::AsyncReadExt;
-    use tokio::io::AsyncWriteExt;
+#[derive(Debug, PartialEq, Eq)]
+enum RequestOutcome {
+    ClosedWithoutResponse,
+    Responded,
+}
+
+async fn send_raw_request(port: u16, request: &[u8]) -> RequestOutcome {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::Duration;
 
-    let mut stream = match tokio::net::TcpStream::connect((host, port)).await {
-        Ok(s) => s,
-        Err(_) => return true, // connection refused = aborted
-    };
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("Docker refused the connection");
+    stream
+        .write_all(request)
+        .await
+        .expect("Failed to send the request");
 
-    let _ = stream.write_all(request).await;
-    let _ = stream.flush().await;
+    let mut first_byte = [0u8; 1];
+    match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut first_byte))
+        .await
+        .expect("Ferron neither answered nor closed the connection")
+    {
+        Ok(0) => RequestOutcome::ClosedWithoutResponse,
+        Ok(_) => RequestOutcome::Responded,
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {
+            RequestOutcome::ClosedWithoutResponse
+        }
+        Err(error) => panic!("Failed to read from the connection: {error}"),
+    }
+}
 
-    // Try to read, it should get nothing (connection closed)
-    let mut buf = [0u8; 1];
-    let result = tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf)).await;
-
-    result.is_err() || matches!(result, Ok(Err(_))) || matches!(result, Ok(Ok(0)))
+/// Docker's proxy accepts connections also when Ferron does not, so an aborted request counts only
+/// when Ferron still serves the host without `abort`.
+async fn assert_other_host_is_served(port: u16) {
+    let response = reqwest::get(format!("http://127.0.0.1:{port}/index.html"))
+        .await
+        .expect("Ferron does not serve the host without `abort`");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "hello");
 }
 
 #[tokio::test]
@@ -59,11 +81,13 @@ abort.example.com:80 {
         "GET /index.html HTTP/1.1\r\nHost: abort.example.com:{port}\r\nConnection: close\r\n\r\n"
     );
 
-    let aborted = raw_http_expect_empty("127.0.0.1", port, request.as_bytes()).await;
-    assert!(
-        aborted,
+    let outcome = send_raw_request(port, request.as_bytes()).await;
+    assert_eq!(
+        outcome,
+        RequestOutcome::ClosedWithoutResponse,
         "Connection should be aborted (no response) for abort.example.com"
     );
+    assert_other_host_is_served(port).await;
 }
 
 #[tokio::test]
@@ -151,9 +175,11 @@ abort.example.com:80 {
         "GET /index.html HTTP/1.1\r\nHost: abort.example.com:{port}\r\nConnection: close\r\n\r\n"
     );
 
-    let aborted = raw_http_expect_empty("127.0.0.1", port, request.as_bytes()).await;
-    assert!(
-        aborted,
+    let outcome = send_raw_request(port, request.as_bytes()).await;
+    assert_eq!(
+        outcome,
+        RequestOutcome::ClosedWithoutResponse,
         "Bare abort directive should also close the connection"
     );
+    assert_other_host_is_served(port).await;
 }
