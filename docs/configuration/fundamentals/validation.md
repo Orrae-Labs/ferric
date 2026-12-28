@@ -14,7 +14,7 @@ ferron validate -c ferron.conf
 The command exits with code `0` for a valid configuration and `1` for errors.
 
 > [!note]
-> Validation is module-aware. A directive from a loaded module is valid, and a directive from no loaded module is unknown. Validation cannot prove runtime correctness, because some problems surface only at runtime.
+> Validation is module-aware. A directive from a loaded module is valid, and a directive from no loaded module is unknown. In a global block or at the top level, an unknown directive is an error. Validation cannot prove runtime correctness, because some problems surface only at runtime.
 
 ### Log output
 
@@ -83,7 +83,9 @@ Each diagnostic entry contains:
 
 ### Unknown directive
 
-A directive in the configuration belongs to no loaded module. Ferron reports this as a warning, and the server can still start.
+A directive in the configuration belongs to no loaded module, or has no effect where it is. In a host block, Ferron reports this as a warning, and the server can still start.
+
+In a global block or at the top level, a directive that no module knows is an [invalid configuration](#invalid-configuration). It can be a host without its comma, as in `localhost www` on the line before `example.com { ... }`. Without the error, `localhost` would get the settings of another block. If the directive belongs to a module that your build of Ferron does not have, remove it.
 
 ```ferron
 example.com {
@@ -107,7 +109,7 @@ example.com {
 
 ### Invalid configuration
 
-A recognized directive has invalid arguments or a misconfigured value. Ferron reports this as an error. Validation fails and the server does not start.
+A recognized directive has invalid arguments or a misconfigured value, or no module knows a directive at the top level. Ferron reports this as an error. Validation fails and the server does not start.
 
 ```ferron
 # INVALID: bogus TLS provider
@@ -230,7 +232,7 @@ ferron adapt -c ferron.conf
 The `run` command runs the same validation during startup. If validation fails, the server exits with an error.
 
 > [!note]
-> An unknown directive produces a warning. The server starts and ignores the directive. An invalid configuration produces an error and the server does not start.
+> An unknown directive in a host block produces a warning. The server starts and ignores the directive. An invalid configuration produces an error and the server does not start.
 
 ## See also
 

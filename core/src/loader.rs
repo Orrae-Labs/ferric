@@ -275,5 +275,8 @@ pub trait ModuleLoader: Send {
     /// Directives are metadata that the CLI prints as JSON for editor
     /// support (autocomplete, validation). See the
     /// [`directives`](crate::directives) module for the registration API.
+    ///
+    /// A directive in the global block that is neither registered here nor used by a
+    /// global validator is a configuration error.
     fn register_directives(&mut self, _registry: &mut DirectiveRegistry) {}
 }

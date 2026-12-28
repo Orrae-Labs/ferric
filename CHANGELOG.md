@@ -621,6 +621,7 @@
 - **A backslash joins lines in files with Windows line ends**: a `\` at the end of a line had no effect if the line ended with CRLF, so text without quotes on the next line was read as another directive or was an error.
 - **A comma at the start of a line is an error**: Ferron ignored it in most places. In a value or a list of hosts, it belongs at the end of the line before. **Check your configuration** with `ferron validate`.
 - **The last `error_page` and canary `cookie` setting counts**: of two `error_page` directives for the same status code in a block, and of a repeated setting in the `cookie` block of `canary`, Ferron used the first one. It now uses the last one, as for other directives, so one after `use <snippet-name>` overrides the one of the snippet. **Check your configuration** if it repeats them.
+- **An unknown directive at the top level is an error**: with `localhost www` on the line before `example.com { ... }`, or `localhost` at the end of an included file or before an `include`, Ferron read `localhost` as a directive that no module knows. It logged a warning, and `localhost` ran without the settings of the block, such as its access rules. Ferron now refuses a directive in a global block or at the top level that no module knows. In a host block, it still gives a warning. **Check your configuration** with `ferron validate`: this also applies to directives of modules that your build of Ferron does not have.
 
 #### Abuse protection
 

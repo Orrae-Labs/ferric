@@ -130,7 +130,7 @@ impl ConfigurationValidator for ExampleValidator {
 }
 ```
 
-Mark directives as used, so that `UnknownDirective` diagnostics stay accurate. The `validate_directive!` and `validate_nested!` helpers from `ferron-core` cover most cases.
+Mark directives as used, so that `UnknownDirective` diagnostics stay accurate. A directive in the global block that no global validator uses and that is not in `register_directives` is a configuration error. The `validate_directive!` and `validate_nested!` helpers from `ferron-core` cover most cases.
 
 ## 4. Wire the module into a binary
 

@@ -167,7 +167,7 @@ www.example.com {
 }
 ```
 
-Ferron refuses a name that stands alone on a line before a host block, because it looks like a host without its comma. If it is a directive without a value, write a semicolon after it.
+Ferron refuses a name that stands alone on a line before a host block, because it looks like a host without its comma. If it is a directive without a value, write a semicolon after it. A name at the top level that is neither a directive of a module nor followed by a block, such as `localhost www` before `example.com { ... }` or `localhost` at the end of an included file, is an error too.
 
 The protocol defaults to `http`, which also covers HTTPS. Ferron refuses a host block with a protocol that no module serves. A `*` can only be a whole label of a name, so `www*.example.org` is refused as well. An HTTP host block without a port uses port `80`.
 

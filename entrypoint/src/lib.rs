@@ -21,13 +21,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use clap::Parser;
-use ferron_core::config::ServerConfigurationSpan;
 use ferron_core::config::adapter::ConfigurationAdapter;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::validator::{
     ConfigurationValidatorContext, ConfigurationValidatorDiagnostic,
     ConfigurationValidatorDiagnosticKind,
 };
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationSpan};
+use ferron_core::directives::{DirectiveRegistry, DirectiveSubblock};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::logging::LogLevel;
 use ferron_core::registry::{Registry, RegistryBuilder};
@@ -534,6 +535,56 @@ fn push_unused_directive_diagnostics(
     }
 }
 
+/// The errors for global directives that no module knows. Such a name may be a host without its
+/// comma, as in `localhost www` on the line before `example.com {`. Requests for this host would
+/// silently get the settings of another block.
+///
+/// A module knows the directives that its validators use, and those that it registers for
+/// `ferron directives`, which may have no effect in a global block.
+fn unknown_global_directives(
+    loaders: &mut [Box<dyn ModuleLoader>],
+    config: &ServerConfigurationBlock,
+    used_directives: &HashSet<String>,
+) -> Vec<ConfigurationValidatorDiagnostic> {
+    let mut registry = DirectiveRegistry::new();
+    for loader in loaders {
+        loader.register_directives(&mut registry);
+    }
+    let registered: HashSet<&str> = registry
+        .directives
+        .get(&DirectiveSubblock::Default)
+        .into_iter()
+        .flatten()
+        .map(|directive| directive.name)
+        .collect();
+    let mut diagnostics: Vec<_> = config
+        .directives
+        .iter()
+        .filter(|(name, _)| !used_directives.contains(*name) && !registered.contains(name.as_str()))
+        .flat_map(|(name, entries)| entries.iter().map(move |entry| (name, entry)))
+        .map(|(name, entry)| ConfigurationValidatorDiagnostic {
+            kind: ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
+            message: format!(
+                "No module of this server knows the directive `{name}`. If it is a host of a host \
+                 block, separate the hosts with commas: `{name}, example.com {{ ... }}`. If it is \
+                 a directive, check its spelling, and whether this build of Ferron has its module"
+            ),
+            span: entry.span.clone().or_else(|| config.span.clone()),
+            scope: None,
+        })
+        .collect();
+    diagnostics.sort_by_cached_key(|diagnostic| {
+        let span = diagnostic.span.clone().unwrap_or_default();
+        (
+            span.file,
+            span.line,
+            span.column,
+            diagnostic.message.clone(),
+        )
+    });
+    diagnostics
+}
+
 /// The error for the first host block with a protocol that no module serves.
 /// Without it, a host with a mistyped protocol, such as `https example.com`, would silently
 /// be left out.
@@ -564,6 +615,44 @@ fn unserved_host_block(
         span: block.span.clone(),
         scope: None,
     })
+}
+
+/// Leaves the diagnostics of an accepted block in `validator_ctx`.
+///
+/// # Errors
+///
+/// Returns the result of the whole validation if the block is refused.
+fn validate_global_block(
+    loaders: &mut [Box<dyn ModuleLoader>],
+    block: &ServerConfigurationBlock,
+    validators: &[ConfigValidator],
+    validator_ctx: &mut ConfigurationValidatorContext,
+) -> Result<(), ConfigurationValidationResult> {
+    for validator in validators {
+        if let Err(err) = validator.validate_block(block, validator_ctx) {
+            let diagnostic = validator_ctx.create_diagnostic(
+                ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
+                err.to_string(),
+                err.span.or_else(|| block.span.clone()),
+            );
+            return Err(ConfigurationValidationResult::refused(
+                std::mem::take(&mut validator_ctx.diagnostics),
+                diagnostic,
+            ));
+        }
+    }
+    let unknown_directives =
+        unknown_global_directives(loaders, block, &validator_ctx.used_directives);
+    if !unknown_directives.is_empty() {
+        let mut diagnostics = std::mem::take(&mut validator_ctx.diagnostics);
+        diagnostics.extend(unknown_directives);
+        return Err(ConfigurationValidationResult {
+            valid: false,
+            diagnostics,
+        });
+    }
+    push_unused_directive_diagnostics(validator_ctx, block);
+    Ok(())
 }
 
 fn run_configuration_validators(
@@ -597,22 +686,14 @@ fn run_configuration_validators(
         diagnostics: Vec::new(),
         scope: None,
     };
-    for validator in global_validator_registry {
-        validator_ctx.is_global = true; // Reset validator ctx
-        validator_ctx.scoped_validators = scoped_validator_registry.clone();
-        validator_ctx.scope = None;
-        let validator_result = validator.validate_block(&config.global_config, &mut validator_ctx);
-        if let Err(err) = validator_result {
-            let diagnostic = validator_ctx.create_diagnostic(
-                ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                err.to_string(),
-                err.span.or_else(|| config.global_config.span.clone()),
-            );
-            all_diagnostics.extend(validator_ctx.diagnostics);
-            return ConfigurationValidationResult::refused(all_diagnostics, diagnostic);
-        }
+    if let Err(refused) = validate_global_block(
+        loaders,
+        &config.global_config,
+        global_validator_registry,
+        &mut validator_ctx,
+    ) {
+        return refused;
     }
-    push_unused_directive_diagnostics(&mut validator_ctx, &config.global_config);
     all_diagnostics.append(&mut validator_ctx.diagnostics);
 
     let mut config_blocks_registry = HashMap::new();
@@ -1469,6 +1550,99 @@ mod tests {
                 let message = &result.diagnostics[0].message;
                 assert!(message.contains("`www *.example.test:8099`"), "{message}");
             }
+        }
+    }
+
+    // Requirement: a name at the top level that no module knows, such as a host without its
+    // comma, is refused. A directive that a module knows is not, also if it has no effect there.
+    #[test]
+    fn a_global_directive_that_no_module_knows_is_refused() {
+        struct KnowsDirectives;
+
+        impl ModuleLoader for KnowsDirectives {
+            fn register_directives(&mut self, registry: &mut DirectiveRegistry) {
+                for (name, subblock) in [
+                    ("canary", DirectiveSubblock::Default),
+                    ("weight", DirectiveSubblock::custom("canary")),
+                ] {
+                    registry.register(
+                        ferron_core::directives::Directive {
+                            name,
+                            ..Default::default()
+                        },
+                        subblock,
+                    );
+                }
+            }
+        }
+
+        struct UsesRoot;
+
+        impl ferron_core::config::validator::ConfigurationValidator for UsesRoot {
+            fn validate_block(
+                &self,
+                _config: &ServerConfigurationBlock,
+                ctx: &mut ConfigurationValidatorContext,
+            ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError>
+            {
+                ctx.used_directives.insert("root".to_owned());
+                Ok(())
+            }
+        }
+
+        let run = |names: &[&str]| {
+            let entry = |line| ferron_core::config::ServerConfigurationDirectiveEntry {
+                span: Some(ServerConfigurationSpan {
+                    line,
+                    column: 1,
+                    file: None,
+                }),
+                ..Default::default()
+            };
+            let directives = (1..)
+                .zip(names)
+                .map(|(line, &name)| (name.to_owned(), vec![entry(line)]))
+                .collect();
+            let config = ferron_core::config::ServerConfiguration {
+                global_config: Arc::new(ServerConfigurationBlock {
+                    directives: Arc::new(directives),
+                    ..ServerConfigurationBlock::default()
+                }),
+                ..Default::default()
+            };
+            run_configuration_validators(
+                &mut [Box::new(KnowsDirectives)],
+                &config,
+                &[Box::new(UsesRoot)],
+                &HashMap::new(),
+                &std::rc::Rc::default(),
+            )
+        };
+
+        let result = run(&["root", "canary"]);
+        assert!(result.valid);
+        assert_eq!(result.diagnostics.len(), 1);
+        std::assert_matches!(
+            result.diagnostics[0].kind,
+            ConfigurationValidatorDiagnosticKind::UnknownDirective
+        );
+        assert!(result.diagnostics[0].message.contains("`canary`"));
+
+        let result = run(&["localhost", "root", "weight"]);
+        assert!(!result.valid);
+        assert_eq!(result.diagnostics.len(), 2);
+        for (diagnostic, (name, line)) in result
+            .diagnostics
+            .iter()
+            .zip([("localhost", 1), ("weight", 3)])
+        {
+            std::assert_matches!(
+                diagnostic.kind,
+                ConfigurationValidatorDiagnosticKind::InvalidConfiguration
+            );
+            assert_eq!(diagnostic.span.as_ref().map(|span| span.line), Some(line));
+            let host_list = format!("`{name}, example.com {{ ... }}`");
+            assert!(diagnostic.message.contains(&host_list), "{diagnostic}");
         }
     }
 }
