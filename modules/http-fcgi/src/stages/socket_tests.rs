@@ -12,6 +12,7 @@ use ferron_core::config::{
 };
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_http::{HttpContext, HttpResponse};
+use ferron_observability::{CompositeEventSink, Event, EventSink};
 use futures_util::stream::{self, StreamExt};
 use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
@@ -26,6 +27,7 @@ const END_REQUEST: u8 = 3;
 const PARAMS: u8 = 4;
 const STDIN: u8 = 5;
 const STDOUT: u8 = 6;
+const STDERR: u8 = 7;
 
 /// An application's side of a connection.
 struct Application {
@@ -309,6 +311,64 @@ fn an_early_answer_arrives() {
     });
     assert_eq!(body, "too large");
     application.join().unwrap();
+}
+
+/// Collects the messages of the log.
+#[derive(Default)]
+struct Log {
+    messages: parking_lot::Mutex<Vec<String>>,
+}
+
+impl EventSink for Log {
+    fn emit(&self, event: Event) {
+        if let Event::Log(log) = event {
+            self.messages.lock().push(log.message);
+        }
+    }
+}
+
+// Requirement: an application can write to stderr as much as it likes before it answers, and the
+// log has it even if no answer comes.
+#[test]
+fn error_output_does_not_wait_for_an_answer() {
+    const RECORDS: usize = 200;
+
+    for output in [Some("Status: 200\n\nbody"), None] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::new(&listener);
+        let application = std::thread::spawn(move || {
+            let mut application = Application::accept(&listener);
+            application.read_params().unwrap();
+            application.read_body();
+            for _ in 0..RECORDS {
+                application.send(STDERR, b"warning");
+            }
+            if let Some(output) = output {
+                application.send(STDOUT, output.as_bytes());
+                application.end_request();
+            }
+        });
+        let log = Arc::new(Log::default());
+        let mut ctx = HttpContext::default();
+        ctx.events = CompositeEventSink::new(vec![Arc::clone(&log) as Arc<dyn EventSink>]);
+        ctx.req = Some(upload(Vec::new()));
+        ctx.configuration
+            .add_layer(Arc::clone(&server.configuration));
+        let is_answered = run(async move {
+            let result = server.stage.run(&mut ctx).await;
+            // The log gets the output in the background.
+            zincio::time::sleep(Duration::from_millis(200)).await;
+            result.is_ok()
+        });
+        application.join().unwrap();
+        assert_eq!(is_answered, output.is_some());
+        let messages = std::mem::take(&mut *log.messages.lock());
+        let warnings: usize = messages
+            .iter()
+            .map(|message| message.matches("warning").count())
+            .sum();
+        assert_eq!(warnings, RECORDS, "{output:?}");
+    }
 }
 
 // Requirement: an application can tell an upload that breaks off from a complete one, before

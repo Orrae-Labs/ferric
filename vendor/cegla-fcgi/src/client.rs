@@ -140,7 +140,6 @@ impl ResponseGuard {
 /// What an application answered.
 pub struct FcgiResponse {
     pub response: http::Response<CgiIncoming<CgiResponseInner<FcgiOutput>>>,
-    pub stderr: FcgiOutput,
     pub guard: ResponseGuard,
 }
 
@@ -159,6 +158,9 @@ where
     /// Sends a request and waits for the head of the response. Dropping the future closes the
     /// connection.
     ///
+    /// `read_stderr` gets the error output of the application before the wait. It has to be read
+    /// all the time, because the application is not read any further while a part of it waits.
+    ///
     /// # Errors
     ///
     /// Returns an error when the connection is closed, and when the application sends no valid
@@ -167,6 +169,7 @@ where
         &self,
         request: http::Request<B>,
         builder: CgiBuilder,
+        read_stderr: impl FnOnce(FcgiOutput),
     ) -> Result<FcgiResponse, Error> {
         let (environment, body) = builder.build(request);
         let (stdout, output) = FcgiOutput::new(OnClose::Fail);
@@ -189,9 +192,9 @@ where
                 "the connection to the application is closed",
             ));
         }
+        read_stderr(errors);
         Ok(FcgiResponse {
             response: convert_to_http_response(output).await?,
-            stderr: errors,
             guard,
         })
     }

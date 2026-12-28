@@ -199,17 +199,13 @@ async fn send_request(
         .inner()
         .as_ref()
         .ok_or_else(|| PipelineError::custom("FastCGI connection is not available"))?;
-    let FcgiResponse {
-        response,
-        stderr,
-        guard,
-    } = conn
-        .send_request(request, env_builder)
+    let events = http.events.clone();
+    let FcgiResponse { response, guard } = conn
+        .send_request(request, env_builder, |stderr| {
+            spawn_stderr_logger(events, stderr);
+        })
         .await
         .map_err(|e| PipelineError::custom(e.to_string()))?;
-
-    spawn_stderr_logger(http.events.clone(), stderr);
-
     if !backend.keepalive {
         conn_item.inner_mut().take();
     }
