@@ -242,7 +242,7 @@ fn feed_encoder(
             .iter()
             .map(|(name, value)| (Bytes::copy_from_slice(name), Bytes::copy_from_slice(value)))
             .collect();
-        assert_headers(&section.headers, &expected);
+        assert_headers(section.headers.as_ref().expect("field section"), &expected);
     }
 }
 
@@ -288,7 +288,7 @@ fn replay_encode(story: &Story) {
         {
             let (stream_id, expected) = parked.pop_front().expect("parked section unblocked");
             assert_eq!(section.stream_id, stream_id, "unblocked stream mismatch");
-            assert_headers(&section.headers, &expected);
+            assert_headers(section.headers.as_ref().expect("field section"), &expected);
         }
         match decoder
             .decode_block(&encoded.block, case.stream_id, 0)

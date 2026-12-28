@@ -50,8 +50,9 @@ use crate::h3::transport::BidiStream;
 
 /// A failure on a request stream.
 ///
-/// [`StreamError::Transport`] with a `Reset`/`Stopped` error and
-/// [`StreamError::Message`] are stream-scoped: the driver abandons the
+/// [`StreamError::Transport`] with a `Reset`/`Stopped` error,
+/// [`StreamError::Message`] and [`StreamError::FieldsTooLarge`] are
+/// stream-scoped: the driver abandons the
 /// stream (counting it against the connection's reset budgets). Most
 /// other variants are connection-scoped protocol errors: the driver
 /// closes the connection with [`StreamError::h3_code`].
@@ -63,9 +64,10 @@ pub(crate) enum StreamError {
     Transport(TransportError),
     /// A malformed frame or payload (`H3_FRAME_ERROR`).
     Frame,
-    /// A frame longer than this endpoint buffers (`H3_EXCESSIVE_LOAD`;
-    /// RFC 9114 Section 7.1).
-    ExcessiveLoad,
+    /// The headers or trailers of the request are larger than this endpoint
+    /// accepts. They may be treated as malformed (`H3_MESSAGE_ERROR`; RFC 9114
+    /// Section 10.5.1). QPACK stays in order, as the stream is cancelled there.
+    FieldsTooLarge,
     /// An invalid message: malformed, duplicated or missing pseudo-headers,
     /// a field section that violates RFC 9114 Section 4.1, or trailers
     /// with pseudo-headers (`H3_MESSAGE_ERROR`).
@@ -91,12 +93,17 @@ impl StreamError {
             StreamError::Transport(TransportError::Closed { code }) => *code,
             StreamError::Transport(_) => H3Error::Internal.code(),
             StreamError::Frame => H3Error::FrameError.code(),
-            StreamError::ExcessiveLoad => H3Error::ExcessiveLoad.code(),
-            StreamError::Message => H3Error::Message.code(),
+            StreamError::Message | StreamError::FieldsTooLarge => H3Error::Message.code(),
             StreamError::FrameUnexpected => H3Error::FrameUnexpected.code(),
             StreamError::Qpack(err) => u64::from(err.code()),
             StreamError::HeadersTooBig { .. } => H3Error::Message.code(),
         }
+    }
+
+    /// Whether the request itself is at fault, and the connection is not.
+    #[inline]
+    pub(crate) fn is_malformed_request(&self) -> bool {
+        matches!(self, Self::Message | Self::FieldsTooLarge)
     }
 
     /// Whether the peer closed the connection without an error.
@@ -122,6 +129,18 @@ impl From<TransportError> for StreamError {
     }
 }
 
+impl From<QpackError> for StreamError {
+    #[inline]
+    fn from(error: QpackError) -> Self {
+        match error {
+            QpackError::SectionTooLarge => Self::FieldsTooLarge,
+            QpackError::DecompressionFailed
+            | QpackError::EncoderStream
+            | QpackError::DecoderStream => Self::Qpack(error),
+        }
+    }
+}
+
 impl std::fmt::Display for StreamError {
     #[inline]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -136,7 +155,8 @@ fn map_frame_error(err: FrameError) -> StreamError {
     match err {
         // A malformed frame payload anywhere is H3_FRAME_ERROR.
         FrameError::Frame => StreamError::Frame,
-        FrameError::ExcessiveLoad => StreamError::ExcessiveLoad,
+        // Only a HEADERS frame gets here.
+        FrameError::ExcessiveLoad => StreamError::FieldsTooLarge,
         // Any control-plane frame on a request stream is
         // H3_FRAME_UNEXPECTED (RFC 9114 Sections 7.2.3-7.2.7).
         FrameError::Unexpected(_) | FrameError::Settings => StreamError::FrameUnexpected,
@@ -389,17 +409,14 @@ impl RequestStream {
     /// Returns the code to close the connection with, if any.
     pub(crate) fn fail_recv(&mut self, cx: &mut Context<'_>, error: &StreamError) -> Option<u64> {
         match error {
-            StreamError::Message => {
+            StreamError::Message | StreamError::FieldsTooLarge => {
                 let code = error.h3_code();
                 // Fails only on a stream that has ended already.
                 let _: Poll<Result<(), StreamError>> = self.poll_reset(cx, code);
                 let _: Poll<Result<(), StreamError>> = self.poll_stop_sending(cx, code);
                 None
             }
-            StreamError::Frame
-            | StreamError::ExcessiveLoad
-            | StreamError::FrameUnexpected
-            | StreamError::Qpack(_) => {
+            StreamError::Frame | StreamError::FrameUnexpected | StreamError::Qpack(_) => {
                 self.shared.wake_driver();
                 Some(error.h3_code())
             }
@@ -423,7 +440,7 @@ impl RequestStream {
             if let Some(section) = section {
                 self.headers_blocked = false;
                 self.awaiting_headers = false;
-                return Poll::Ready(self.accept_request(section.headers));
+                return Poll::Ready(self.accept_request(section.headers?));
             }
             return Poll::Pending;
         }
@@ -544,7 +561,7 @@ impl RequestStream {
             if let Some(section) = take_unblocked_for(&self.shared, self.stream_id, cx) {
                 self.trailers_blocked = false;
                 self.trailers_done = true;
-                return Poll::Ready(header_map(section.headers).map(Some));
+                return Poll::Ready(header_map(section.headers?).map(Some));
             }
             return Poll::Pending;
         }
@@ -721,6 +738,19 @@ impl RequestStream {
         }
     }
 
+    /// Answers a request that has not been read with `status` alone. Without
+    /// room for that, the stream is reset.
+    pub(crate) fn refuse(&mut self, cx: &mut Context<'_>, status: StatusCode) {
+        let mut answered = self.poll_send_response(cx, status, &HeaderMap::new());
+        if matches!(answered, Poll::Ready(Ok(()))) {
+            answered = self.poll_finish(cx);
+        }
+        if !matches!(answered, Poll::Ready(Ok(()))) {
+            // Fails only on a stream that has ended already.
+            let _: Poll<Result<(), StreamError>> = self.poll_reset(cx, H3Error::Message.code());
+        }
+    }
+
     /// Finishes the response (`FIN`), after all queued data was written.
     #[inline]
     pub(crate) fn poll_finish(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), StreamError>> {
@@ -820,7 +850,7 @@ impl RequestStream {
         if acknowledged {
             self.shared.wake_driver();
         }
-        headers.map_err(StreamError::Qpack)
+        headers.map_err(StreamError::from)
     }
 
     /// Marks the stream's receive side complete: the peer ended its send

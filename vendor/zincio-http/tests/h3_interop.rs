@@ -353,7 +353,7 @@ impl Fixture {
                 .find(|section| section.stream_id == stream_id)
             {
                 self.flush_acks().await;
-                return section.headers;
+                return section.headers.expect("field section");
             }
         }
     }

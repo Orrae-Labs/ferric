@@ -241,7 +241,7 @@ fn fail_request_body(
     let mut state = conn_state.lock();
     if let Some(code) = stream.fail_recv(cx, error) {
         state.close_code = Some(code);
-    } else if matches!(error, StreamError::Message) {
+    } else if error.is_malformed_request() {
         state.count_local_reset();
         if !stream.response_started() {
             state.count_unanswered_reset();
@@ -539,6 +539,20 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             if err.is_stream_scoped() {
                 report(stream_error_callback.as_ref(), stream_id, &err);
                 conn_state.lock().count_unanswered_reset();
+                return;
+            }
+            // The request can be answered without its headers (RFC 9114
+            // Section 4.2.2). The drop of the stream tells the client that
+            // the rest is not read.
+            if matches!(err, StreamError::FieldsTooLarge) {
+                report(stream_error_callback.as_ref(), stream_id, &err);
+                let status = StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE;
+                std::future::poll_fn(|cx| {
+                    stream.lock().refuse(cx, status);
+                    Poll::Ready(())
+                })
+                .await;
+                conn_state.lock().count_local_reset();
                 return;
             }
             // A malformed request message: abort the stream with

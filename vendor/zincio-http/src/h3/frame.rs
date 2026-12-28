@@ -303,7 +303,8 @@ pub enum FrameError {
     Settings,
     /// `H3_EXCESSIVE_LOAD` (0x0107): a frame longer than this endpoint is
     /// willing to buffer (RFC 9114 Section 7.1), refused from its declared
-    /// length.
+    /// length. On a request stream this is only a field section, and only
+    /// fails the request.
     ExcessiveLoad,
 }
 

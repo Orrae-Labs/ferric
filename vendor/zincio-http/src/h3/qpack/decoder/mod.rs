@@ -106,8 +106,8 @@ pub const MAX_FIELDS_PER_SECTION: usize = 8192;
 pub struct UnblockedSection {
     /// The stream the encoded field section was received on.
     pub stream_id: u64,
-    /// The decoded header list.
-    pub headers: Vec<(Bytes, Bytes)>,
+    /// The decoded header list, or [`QpackError::SectionTooLarge`].
+    pub headers: Result<Vec<(Bytes, Bytes)>, QpackError>,
 }
 
 /// A field section buffered because its Required Insert Count had not been
@@ -162,7 +162,7 @@ pub struct Decoder {
     /// lengths of the names and values of its field lines, plus the
     /// per-field overhead of [`FIELD_OVERHEAD`]), the locally advertised
     /// `SETTINGS_MAX_FIELD_SECTION_SIZE` (RFC 9114 Section 7.2.4.1).
-    /// Exceeding it is `QPACK_DECOMPRESSION_FAILED`.
+    /// Exceeding it is [`QpackError::SectionTooLarge`].
     ///
     /// `usize::MAX` means the limit is disabled.
     max_field_section_size: usize,
@@ -423,12 +423,18 @@ impl Decoder {
             }
             self.remove_blocked_section(stream_id);
             let budget = self.remaining_budget(stream_id);
-            let (headers, size) = self.decode_ready(&section.buf, budget)?;
-            self.account_section(stream_id, size);
-            if section.ric > 0 {
-                self.acknowledge(section.ric);
-                self.emit_section_ack(stream_id);
-            }
+            let headers = match self.decode_ready(&section.buf, budget) {
+                Ok((headers, size)) => {
+                    self.account_section(stream_id, size);
+                    if section.ric > 0 {
+                        self.acknowledge(section.ric);
+                        self.emit_section_ack(stream_id);
+                    }
+                    Ok(headers)
+                }
+                Err(QpackError::SectionTooLarge) => Err(QpackError::SectionTooLarge),
+                Err(error) => return Err(error),
+            };
             sections.push(UnblockedSection { stream_id, headers });
         }
 
@@ -725,11 +731,8 @@ impl Decoder {
             // not fit is rejected while it is decoded rather than after it
             // has been materialized (RFC 9114 Section 4.2.2).
             size = size.saturating_add(name.len() + value.len() + FIELD_OVERHEAD);
-            if budget.is_some_and(|limit| size > limit) {
-                return Err(QpackError::DecompressionFailed);
-            }
-            if headers.len() >= MAX_FIELDS_PER_SECTION {
-                return Err(QpackError::DecompressionFailed);
+            if budget.is_some_and(|limit| size > limit) || headers.len() >= MAX_FIELDS_PER_SECTION {
+                return Err(QpackError::SectionTooLarge);
             }
             headers.push((name, value));
         }

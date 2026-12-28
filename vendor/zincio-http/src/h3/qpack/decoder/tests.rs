@@ -48,7 +48,7 @@ fn chromium_style_capacity_round_trip() {
     assert!(dec.decode_block(&s1.block, 0, 0).unwrap().is_none());
     let unblocked = dec.feed_encoder_stream(&s1.encoder_stream).unwrap();
     assert_eq!(unblocked.len(), 1);
-    assert_eq!(unblocked[0].headers.as_slice(), response.as_slice());
+    assert_eq!(unblocked[0].headers.as_deref(), Ok(response.as_slice()));
 
     // A second section referencing the entries from the first.
     let s2 = enc.encode_section(
@@ -215,7 +215,10 @@ fn blocked_then_unblocked() {
     let sections = dec.feed_encoder_stream(&es).unwrap();
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0].stream_id, 7);
-    assert_eq!(sections[0].headers, vec![hdr("custom-key", "custom-value")]);
+    assert_eq!(
+        sections[0].headers,
+        Ok(vec![hdr("custom-key", "custom-value")])
+    );
     assert_eq!(dec.pending_blocked(), 0);
     // Section Acknowledgment for stream 7; the increment is subsumed by
     // the acknowledgment (Known Received Count reaches the count).
@@ -271,9 +274,9 @@ fn same_stream_sections_stay_ordered() {
     assert_eq!(sections.len(), 2);
     assert_eq!(
         sections[0].headers,
-        vec![hdr(":authority", "www.example.com")]
+        Ok(vec![hdr(":authority", "www.example.com")])
     );
-    assert_eq!(sections[1].headers, vec![hdr(":method", "GET")]);
+    assert_eq!(sections[1].headers, Ok(vec![hdr(":method", "GET")]));
     // One Section Acknowledgment (the second section has RIC 0), plus an
     // Increment: the ack raised the Known Received Count to 1, but two
     // entries were inserted.
@@ -298,7 +301,8 @@ fn a_blocked_stream_holds_back_only_itself() {
         assert_eq!(dec.decode_block(block, stream_id, 0), Ok(None));
     }
     let ids = |sections: Vec<UnblockedSection>| -> Vec<(u64, Bytes)> {
-        let id = |section: UnblockedSection| (section.stream_id, section.headers[0].0.clone());
+        let id =
+            |section: UnblockedSection| (section.stream_id, section.headers.unwrap()[0].0.clone());
         sections.into_iter().map(id).collect()
     };
     let (a, b) = (Bytes::from_static(b"a"), Bytes::from_static(b"b"));
@@ -360,8 +364,7 @@ fn empty_section() {
 #[test]
 fn field_section_size_capped() {
     // A field section whose decoded size alone exceeds the advertised
-    // SETTINGS_MAX_FIELD_SECTION_SIZE is a decompression failure (RFC
-    // 9204 Section 4.5). The cap counts the decoded names and values plus
+    // SETTINGS_MAX_FIELD_SECTION_SIZE is refused. The cap counts the decoded names and values plus
     // the 32-byte per-field overhead of RFC 9114 Section 4.2.2, not the
     // encoded block.
     let mut dec = Decoder::new(220, 8);
@@ -369,7 +372,7 @@ fn field_section_size_capped() {
     dec.set_max_field_section_size(42);
     assert_eq!(
         dec.decode_block(b"\x00\x00\x21x\x0ayyyyyyyyyy", 0, 0),
-        Err(QpackError::DecompressionFailed)
+        Err(QpackError::SectionTooLarge)
     );
     // A section of exactly the cap decodes.
     let headers = dec.decode_block(b"\x00\x00\x21x\tyyyyyyyyy", 1, 0).unwrap();
@@ -378,7 +381,7 @@ fn field_section_size_capped() {
     // the 32-byte overhead.
     assert_eq!(
         dec.decode_block(b"\x00\x00\xc4", 2, 0),
-        Err(QpackError::DecompressionFailed)
+        Err(QpackError::SectionTooLarge)
     );
 }
 
@@ -398,7 +401,7 @@ fn field_section_size_charges_the_per_field_overhead() {
     }
     assert_eq!(
         dec.decode_block(&block, 0, 0),
-        Err(QpackError::DecompressionFailed)
+        Err(QpackError::SectionTooLarge)
     );
     // Two of them fit: 2 * 33 = 66.
     let mut dec = Decoder::new(220, 8);
@@ -427,7 +430,7 @@ fn zero_length_fields_still_charge_the_budget() {
     // 4 * 32 = 128 octets of field list: over the cap.
     assert_eq!(
         dec.decode_block(&block, 0, 0),
-        Err(QpackError::DecompressionFailed)
+        Err(QpackError::SectionTooLarge)
     );
     // Three of them fit: 3 * 32 = 96.
     let mut dec = Decoder::new(220, 8);
@@ -454,7 +457,7 @@ fn field_count_is_capped_even_without_a_size_limit() {
     }
     assert_eq!(
         dec.decode_block(&block, 0, 0),
-        Err(QpackError::DecompressionFailed)
+        Err(QpackError::SectionTooLarge)
     );
     // One field fewer is accepted.
     let mut dec = Decoder::new(220, 8);
@@ -485,7 +488,7 @@ fn field_section_size_budget_is_per_stream() {
     // stream over the budget.
     assert_eq!(
         dec.decode_block(b"\x00\x00\x21a\x01b", 3, 0),
-        Err(QpackError::DecompressionFailed)
+        Err(QpackError::SectionTooLarge)
     );
     // Another stream starts with a fresh budget.
     let headers = dec.decode_block(b"\x00\x00\x21a\x01b", 5, 0).unwrap();
@@ -500,7 +503,7 @@ fn stream_finished_releases_budget() {
     assert!(dec.decode_block(b"\x00\x01\xd1", 2, 0).unwrap().is_some());
     assert_eq!(
         dec.decode_block(b"\x00\x00\x21a\x01b", 2, 0),
-        Err(QpackError::DecompressionFailed)
+        Err(QpackError::SectionTooLarge)
     );
     // The HTTP/3 layer reports the stream finished (peer closed its
     // send side): the budget is released.
@@ -544,10 +547,8 @@ fn blocked_section_size_capped_on_unblock() {
     dec.set_max_field_section_size(53);
     // The section is buffered before its decoded size is known.
     assert!(dec.decode_block(&block, 7, 0).unwrap().is_none());
-    assert_eq!(
-        dec.feed_encoder_stream(&es),
-        Err(QpackError::DecompressionFailed)
-    );
+    let sections = dec.feed_encoder_stream(&es).unwrap();
+    assert_eq!(sections[0].headers, Err(QpackError::SectionTooLarge));
 }
 
 #[test]
@@ -569,10 +570,8 @@ fn blocked_section_charges_the_stream_budget() {
     assert!(dec.decode_block(b"\x00\x01\xd1", 7, 0).unwrap().is_some());
     assert!(dec.decode_block(&block, 7, 0).unwrap().is_none());
     // 42 + 54 > 95: the stream is over its budget once unblocked.
-    assert_eq!(
-        dec.feed_encoder_stream(&es),
-        Err(QpackError::DecompressionFailed)
-    );
+    let sections = dec.feed_encoder_stream(&es).unwrap();
+    assert_eq!(sections[0].headers, Err(QpackError::SectionTooLarge));
 
     // The same 54-octet section alone fits on a fresh stream.
     let mut dec = Decoder::new(220, 8);
@@ -580,7 +579,10 @@ fn blocked_section_charges_the_stream_budget() {
     assert!(dec.decode_block(&block, 9, 0).unwrap().is_none());
     let sections = dec.feed_encoder_stream(&es).unwrap();
     assert_eq!(sections.len(), 1);
-    assert_eq!(sections[0].headers, vec![hdr("custom-key", "custom-value")]);
+    assert_eq!(
+        sections[0].headers,
+        Ok(vec![hdr("custom-key", "custom-value")])
+    );
 }
 
 #[test]

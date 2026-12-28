@@ -6,15 +6,20 @@
 /// Errors raised while QPACK state is inconsistent or a representation is
 /// malformed.
 ///
-/// `DecompressionFailed` is produced by field section decoding, the other
-/// two by processing of the peer's respective QPACK stream. All three are
-/// fatal for the connection: there is no way to resynchronize.
+/// `DecompressionFailed` is produced by field section decoding, the two
+/// stream errors by processing of the peer's respective QPACK stream. These
+/// three are fatal for the connection: there is no way to resynchronize.
+/// `SectionTooLarge` is not, as field sections do not change the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QpackError {
     /// `QPACK_DECOMPRESSION_FAILED` (0x0200): a field section could not be
-    /// decoded, or references an entry that is evicted or out of range, or
-    /// exceeds the advertised `SETTINGS_MAX_FIELD_SECTION_SIZE`.
+    /// decoded, or references an entry that is evicted or out of range.
     DecompressionFailed,
+    /// A field section exceeds the advertised
+    /// `SETTINGS_MAX_FIELD_SECTION_SIZE`, or has too many fields. Only its
+    /// stream has to be abandoned ([`super::Decoder::stream_cancelled`]). An
+    /// endpoint that closes the connection uses 0x0200.
+    SectionTooLarge,
     /// `QPACK_ENCODER_STREAM_ERROR` (0x0201): an encoder stream instruction
     /// was malformed or violated table constraints.
     EncoderStream,
@@ -33,7 +38,7 @@ impl QpackError {
     #[inline]
     pub fn code(self) -> u16 {
         match self {
-            QpackError::DecompressionFailed => 0x0200,
+            QpackError::DecompressionFailed | QpackError::SectionTooLarge => 0x0200,
             QpackError::EncoderStream => 0x0201,
             QpackError::DecoderStream => 0x0202,
         }

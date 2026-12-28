@@ -1217,3 +1217,62 @@ async fn malformed_requests_are_limited_by_their_rate() {
     })
     .await;
 }
+
+// Requirement: headers over the announced limit only fail their request, with
+// 431 (RFC 9114 Section 4.2.2), whether their frame is too long or the list in
+// it. Trailers over it make the request malformed. Other requests go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn fields_over_the_limit_fail_only_their_request() {
+    within(async {
+        let (finish, finished) = kanal::bounded_async::<()>(1);
+        let pair = Pair::new(
+            Http3Options::new().max_field_section_size(Some(2000)),
+            move |request| {
+                let finished = finished.clone();
+                Box::pin(async move {
+                    if request.uri().path() == "/wait" {
+                        finished.recv().await.unwrap();
+                    }
+                    match body_len(request.into_body()).await {
+                        Ok(length) => respond(length.to_string()),
+                        Err(error) => respond(error),
+                    }
+                })
+            },
+        )
+        .await;
+        let _control = pair.settings().await;
+        let (mut waiting, reply) = pair
+            .open(&[GET[0], GET[1], GET[2], (":path", "/wait")])
+            .await;
+        waiting.finish().unwrap();
+
+        let long = "a".repeat(100_000);
+        let long: Vec<_> = GET.into_iter().chain([("x-long", long.as_str())]).collect();
+        let many: Vec<_> = GET.into_iter().chain([("x", ""); 100]).collect();
+        for fields in [&long, &many] {
+            let (mut send, recv) = pair.client.open_bi().await.unwrap();
+            // The server may stop reading in the middle.
+            let _stopped = send.write_all(&headers(fields)).await;
+            let mut refused = Reply::new(recv);
+            assert_eq!(refused.status().await.unwrap(), "431");
+            assert_eq!(refused.frame().await, Ok(None));
+        }
+
+        for (trailers, answer) in [
+            (100, Err(0x010e)),
+            (1, Ok(("200".to_owned(), b"3".to_vec()))),
+        ] {
+            let (mut send, reply) = pair.open(&POST).await;
+            send.write_all(&data(b"abc")).await.unwrap();
+            let _stopped = send.write_all(&headers(&vec![("x", ""); trailers])).await;
+            let _stopped = send.finish();
+            assert_eq!(reply.read().await, answer);
+        }
+
+        finish.send(()).await.unwrap();
+        assert_eq!(reply.read().await.unwrap(), ("200".into(), b"0".to_vec()));
+        pair.stop().await;
+    })
+    .await;
+}

@@ -985,7 +985,7 @@ fn oversized_trailer_section_is_rejected() {
     assert!(request.poll_headers(&mut cx).is_ready());
     assert_eq!(
         request.poll_recv_data(&mut cx),
-        Poll::Ready(Err(StreamError::Qpack(QpackError::DecompressionFailed)))
+        Poll::Ready(Err(StreamError::FieldsTooLarge))
     );
 }
 

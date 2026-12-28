@@ -471,6 +471,7 @@
 - **A response header list that is too large does not break an HTTP/3 connection**: when the headers of a response were over the limit of the client, Ferron reset the request, but kept them in its compression table without telling the client. The client could then not decode later responses on the connection. Ferron now checks the size first. It also counts the uncompressed headers plus 32 bytes for each, as RFC 9114 defines the limit, and not the compressed ones.
 - **Trailers without connection headers**: fields such as `Connection` or `Transfer-Encoding` make an HTTP/2 or HTTP/3 message malformed. Ferron refused them in the headers of HTTP/2 requests, but not in their trailers, and passed them on in the trailers of responses. It now resets such a request and leaves the fields out of response trailers.
 - **Compressed HTTP/3 headers wait only for what they need**: with `h3_qpack_blocked_streams`, a request can arrive before the compression table entries that its headers refer to. Ferron then also held back later requests on the connection, whose entries had arrived.
+- **HTTP/3 requests with too many headers get a response**: when the headers of a request were over `h3_max_field_section_size`, Ferron closed the whole connection, with all other requests on it. It now answers this one request with `431 Request Header Fields Too Large`.
 
 #### HTTP basic authentication
 
