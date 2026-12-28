@@ -91,7 +91,7 @@ Each `key` entry configures one baggage key:
 | -------------- | ------------------- | ----------------------------------------------------------------------------------------- | ----------------------- |
 | `key`          | `<string>`          | W3C Baggage key to extract. Required.                                                     | none                    |
 | `attribute`    | `<string>`          | Prometheus label name.                                                                    | same as the baggage key |
-| `max_distinct` | `<number> \| false` | Maximum distinct label values before dropping. Prevents high-cardinality label explosion.  | 100                     |
+| `max_distinct` | `<number> \| false` | Maximum distinct label values before dropping. Prevents high-cardinality label explosion. `false` means no limit. A negative number is a configuration error. | 100                     |
 
 > [!warning]
 > High-cardinality labels can reduce performance and increase memory use in Prometheus. Always set `max_distinct` on baggage keys with unbounded values, such as user IDs or request IDs. Values above the cap are dropped.

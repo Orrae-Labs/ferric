@@ -1299,6 +1299,26 @@ mod tests {
     }
 
     #[test]
+    fn validate_refuses_a_negative_max_distinct() {
+        use ferron_core::config::validator::{
+            ConfigurationValidator, ConfigurationValidatorContext,
+        };
+
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        let config = baggage_key_with(vec![("max_distinct", entry(vec![number(-1)], None))]);
+        let error = validator::StatsdObservabilityConfigurationValidator
+            .validate_block(&config, &mut ctx)
+            .unwrap_err();
+        assert!(error.to_string().contains("`max_distinct`"), "{error}");
+    }
+
+    #[test]
     fn validate_rejects_non_numeric_max_distinct() {
         let diagnostics = validate(&baggage_key_with(vec![(
             "max_distinct",

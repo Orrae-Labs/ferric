@@ -245,18 +245,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
 
         let signals = children.and_then(parse_signal_set);
 
-        let max_distinct = children
-            .and_then(|c| c.get_value("max_distinct"))
-            .and_then(|v| {
-                if v.as_boolean().is_some_and(|v| !v) {
-                    None
-                } else {
-                    Some(v.as_number().unwrap_or(100))
-                }
-            })
-            // FIXME: the validator accepts a negative `max_distinct`, which
-            // saturates to `usize::MAX` here and so disables the limit.
-            .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+        let max_distinct = BaggageKeyPromotion::parse_max_distinct(children);
 
         promotions.push(BaggageKeyPromotion {
             baggage_key: baggage_key.to_string(),

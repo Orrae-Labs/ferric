@@ -279,6 +279,7 @@
 - **Clients cannot add fields to DogStatsD datagrams**: a `|` in a tag value, such as a promoted `baggage` value from a request, was sent unchanged and could start a new datagram field. It is now replaced with `?`, like the other reserved characters.
 - **Long values no longer keep requests out of the log**: with several variables in one file name, such as `{{accesslog.header_host}}-{{accesslog.path}}.log`, a client could send values that made the name too long for the file system, and Ferron dropped the log line. Ferron now cuts each file or directory name after 240 bytes.
 - **The reload log no longer names the wrong configuration**: when a new configuration was in use but one of its ports could not be opened, Ferron also logged "continuing to run with the previous configuration". The message is now `The reload reported an error: {error}`. If you alert on the old text (`Can't reload the server`), change the alert.
+- **`max_distinct` has its documented default**: a baggage `key` without `max_distinct` had no limit on distinct values for StatsD, Prometheus and OTLP metrics, although the documentation says 100, so a client could create any number of time series with its `baggage` header. The limit of 100 now applies, and `max_distinct false` turns it off. A negative number, which also meant no limit, is a configuration error.
 
 #### CGI, FastCGI and SCGI
 

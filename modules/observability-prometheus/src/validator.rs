@@ -7,6 +7,7 @@ use ferron_core::config::validator::{
 use ferron_core::config::{ServerConfiguration, ServerConfigurationValue};
 use ferron_core::{validate_directive, validate_nested};
 use ferron_observability::ObservabilityConfigExtractor;
+use ferron_observability::baggage::BaggageKeyPromotion;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -171,6 +172,7 @@ fn validate_baggage_block(
                                 ),
                             );
                         }
+                        BaggageKeyPromotion::validate_max_distinct(max_entry)?;
                         if max_arg.as_boolean().is_some_and(|v| !v) {
                             validator_ctx.add_best_practice_violation(
                                 "`max_distinct` set to `false`, high cardinality might be allowed.",
@@ -311,6 +313,31 @@ mod tests {
             let error = validate(vec![host(a, Some("secret-x")), host(a, other)]).unwrap_err();
             assert!(error.contains("`endpoint_auth_token`"), "{error}");
             assert!(!error.contains("secret-"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_negative_max_distinct_is_refused() {
+        let mut key = block(
+            "key",
+            vec![ServerConfigurationValue::String("tenant".to_string(), None)],
+        );
+        for (limit, is_valid) in [(-1, false), (1, true)] {
+            let limit = block(
+                "max_distinct",
+                vec![ServerConfigurationValue::Number(limit, None)],
+            );
+            let entries = std::sync::Arc::make_mut(&mut key.directives)
+                .get_mut("key")
+                .unwrap();
+            entries.first_mut().unwrap().children = Some(limit);
+            let mut config = block("baggage", vec![]);
+            let entries = std::sync::Arc::make_mut(&mut config.directives)
+                .get_mut("baggage")
+                .unwrap();
+            entries.first_mut().unwrap().children = Some(key.clone());
+            let result = validate(&config);
+            assert_eq!(result.is_ok(), is_valid, "{result:?}");
         }
     }
 }

@@ -3,6 +3,7 @@ use ferron_core::config::validator::{
     ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
 };
 use ferron_core::{validate_directive, validate_nested};
+use ferron_observability::baggage::BaggageKeyPromotion;
 
 use crate::config::port_from_number;
 
@@ -145,6 +146,7 @@ fn validate_baggage_block(
                                 ),
                             );
                         }
+                        BaggageKeyPromotion::validate_max_distinct(max_entry)?;
                         if max_arg.as_boolean().is_some_and(|v| !v) {
                             validator_ctx.add_best_practice_violation(
                                 "`max_distinct` set to `false`, high cardinality might be allowed.",

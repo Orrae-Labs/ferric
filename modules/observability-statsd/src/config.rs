@@ -129,22 +129,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
             .and_then(|v| v.as_str())
             .map(std::string::ToString::to_string);
 
-        // FIXME: the docs give `max_distinct` a default of 100, but an absent
-        // `max_distinct` (or a `key` with no block) gives `None`, which is no
-        // cap.
-        let max_distinct = children
-            .and_then(|c| c.get_value("max_distinct"))
-            .and_then(|v| {
-                if v.as_boolean().is_some_and(|v| !v) {
-                    None
-                } else {
-                    Some(v.as_number().unwrap_or(100))
-                }
-            })
-            // A negative limit saturates to `usize::MAX`, which is no practical limit.
-            // FIXME: the validator accepts a negative `max_distinct`, which then
-            // silently means no cap; it should be rejected.
-            .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+        let max_distinct = BaggageKeyPromotion::parse_max_distinct(children);
 
         promotions.push(BaggageKeyPromotion {
             baggage_key: baggage_key.to_string(),

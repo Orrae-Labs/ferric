@@ -3,6 +3,7 @@ use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, validate_scoped_block_flat,
 };
 use ferron_core::{validate_directive, validate_nested};
+use ferron_observability::baggage::BaggageKeyPromotion;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -238,6 +239,7 @@ fn validate_baggage_block(
                                     .into();
                             Err(err.with_span(entry_span(max_entry)))?;
                         }
+                        BaggageKeyPromotion::validate_max_distinct(max_entry)?;
                         if max_arg.as_boolean().is_some_and(|v| !v) {
                             validator_ctx.add_best_practice_violation(
                                 "`max_distinct` set to `false`, high cardinality might be allowed.",
@@ -326,5 +328,28 @@ mod tests {
     #[test]
     fn a_positive_batch_size_passes() {
         assert_eq!(validate_signal("traces", 1), Ok(()));
+    }
+
+    #[test]
+    fn a_negative_max_distinct_is_refused() {
+        let entry = |args, children| ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        };
+        let limit = entry(vec![ServerConfigurationValue::Number(-1, None)], None);
+        let key = entry(
+            vec![ServerConfigurationValue::String("tenant".to_owned(), None)],
+            Some(block(vec![("max_distinct", limit)])),
+        );
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: true,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        let error = validate_baggage_block(&block(vec![("key", key)]), &mut ctx).unwrap_err();
+        assert!(error.to_string().contains("`max_distinct`"), "{error}");
     }
 }

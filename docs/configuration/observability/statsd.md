@@ -94,7 +94,7 @@ Each `key` entry configures one baggage key:
 | -------------- | ------------------- | ------------------------------------------------------------------------------------- | ----------------------- |
 | `key`          | `<string>`          | W3C Baggage key to extract. Required.                                                 | none                    |
 | `attribute`    | `<string>`          | DogStatsD tag name.                                                                   | same as the baggage key |
-| `max_distinct` | `<number> \| false` | Maximum distinct tag values before dropping. Prevents high-cardinality tag explosion.  | 100                     |
+| `max_distinct` | `<number> \| false` | Maximum distinct tag values before dropping. Prevents high-cardinality tag explosion. `false` means no limit. A negative number is a configuration error. | 100                     |
 
 > [!warning]
 > Tags with high-cardinality values can reduce performance in the receiving backend. Always set `max_distinct` on baggage keys with unbounded values, such as user IDs or request IDs. Values above the cap are dropped.

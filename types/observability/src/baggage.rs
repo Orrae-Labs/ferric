@@ -1,3 +1,8 @@
+use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
+
 /// Bitflag-style set of telemetry signal types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignalSet(u8);
@@ -45,6 +50,43 @@ pub struct BaggageKeyPromotion {
 }
 
 impl BaggageKeyPromotion {
+    /// The cap on distinct values for a key without `max_distinct`.
+    pub const DEFAULT_MAX_DISTINCT: usize = 100;
+
+    /// Reads `max_distinct` from the block of a baggage `key`. `None`, for
+    /// `max_distinct false`, means no cap.
+    #[must_use]
+    pub fn parse_max_distinct(key_block: Option<&ServerConfigurationBlock>) -> Option<usize> {
+        match key_block.and_then(|block| block.get_value("max_distinct")) {
+            Some(ServerConfigurationValue::Boolean(false, _)) => None,
+            value => Some(
+                value
+                    .and_then(ServerConfigurationValue::as_number)
+                    .and_then(|number| usize::try_from(number).ok())
+                    .unwrap_or(Self::DEFAULT_MAX_DISTINCT),
+            ),
+        }
+    }
+
+    /// Refuses a negative `max_distinct`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error that names the directive if the number is negative.
+    pub fn validate_max_distinct(
+        entry: &ServerConfigurationDirectiveEntry,
+    ) -> Result<(), ConfigurationValidationError> {
+        match entry.get_value() {
+            Some(ServerConfigurationValue::Number(number, _)) if *number < 0 => {
+                Err(ConfigurationValidationError::from(format!(
+                    "Invalid `max_distinct` - must not be negative, got {number}"
+                ))
+                .with_span(entry_span(entry)))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The effective attribute name (falls back to the baggage key).
     #[must_use]
     pub fn effective_attribute_name(&self) -> &str {
@@ -377,5 +419,48 @@ mod tests {
             tracker.canonicalize("key2", "v1", Some(1)),
             Some("v1".into())
         );
+    }
+
+    fn max_distinct_entry(value: ServerConfigurationValue) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args: vec![value],
+            children: None,
+            span: None,
+        }
+    }
+
+    // Requirement: only `max_distinct false` removes the cap.
+    #[test]
+    fn a_key_without_max_distinct_has_the_default_cap() {
+        let parse = |value| {
+            BaggageKeyPromotion::parse_max_distinct(Some(&ServerConfigurationBlock {
+                directives: std::sync::Arc::new(
+                    std::iter::once(("max_distinct".to_string(), vec![max_distinct_entry(value)]))
+                        .collect(),
+                ),
+                ..Default::default()
+            }))
+        };
+        assert_eq!(BaggageKeyPromotion::parse_max_distinct(None), Some(100));
+        assert_eq!(
+            BaggageKeyPromotion::parse_max_distinct(Some(&ServerConfigurationBlock::default())),
+            Some(100)
+        );
+        assert_eq!(parse(ServerConfigurationValue::Number(5, None)), Some(5));
+        assert_eq!(parse(ServerConfigurationValue::Number(-1, None)), Some(100));
+        assert_eq!(parse(ServerConfigurationValue::Boolean(false, None)), None);
+    }
+
+    #[test]
+    fn a_negative_max_distinct_is_refused() {
+        let validate = |number| {
+            BaggageKeyPromotion::validate_max_distinct(&max_distinct_entry(
+                ServerConfigurationValue::Number(number, None),
+            ))
+            .map_err(|error| error.to_string())
+        };
+        let error = validate(-1).unwrap_err();
+        assert!(error.contains("`max_distinct`"), "{error}");
+        assert_eq!(validate(0), Ok(()));
     }
 }
