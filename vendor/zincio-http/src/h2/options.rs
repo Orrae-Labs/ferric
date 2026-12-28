@@ -219,7 +219,7 @@ impl Http2Options {
     /// block is opened by a HEADERS (or PUSH_PROMISE) frame without
     /// END_HEADERS and continued by CONTINUATION frames. When a peer keeps
     /// one open past this many frames, it is a CONTINUATION flood and the
-    /// stream is reset with `RST_STREAM` `PROTOCOL_ERROR`.
+    /// connection is closed with `COMPRESSION_ERROR`.
     ///
     /// `None` (the default) computes a safe bound automatically: the
     /// configured `max_header_list_size` divided by `max_frame_size`,

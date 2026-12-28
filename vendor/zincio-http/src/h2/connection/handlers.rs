@@ -19,122 +19,148 @@ impl<Io> Connection<Io>
 where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    /// A HEADERS frame: the start of a request field block, a trailer
-    /// section, or a protocol violation.
+    /// A HEADERS frame: the start of a field block, and all of it when
+    /// END_HEADERS is set.
     #[inline]
-    pub(crate) fn handle_headers_frame(
+    pub(super) fn handle_headers_frame(
         &mut self,
         stream_id: u32,
         end_stream: bool,
         end_headers: bool,
-        block: &[u8],
-    ) {
-        // During graceful shutdown, the peer must not open streams beyond
-        // the id advertised in GOAWAY (RFC 9113 Section 6.8).
-        if self.graceful && stream_id > self.graceful_last_stream {
-            return;
+        block: Bytes,
+    ) -> Option<FieldBlock> {
+        if block.len() > self.opts.max_field_block_len() {
+            self.goaway(Reason::CompressionError, FIELD_BLOCK_TOO_LARGE);
+            return None;
         }
-        let (start_new, remote_ended) = match self.streams.get_mut(&stream_id) {
-            None => (true, false),
-            Some(entry) => {
-                if entry.remote_ended {
-                    (false, true)
-                } else if block.len() > self.opts.max_field_block_len() {
-                    self.goaway(Reason::CompressionError, FIELD_BLOCK_TOO_LARGE);
-                    return;
-                } else {
-                    entry.pending_end_stream = end_stream;
-                    entry.extend_block(block);
-                    if end_headers {
-                        entry.continuation_frames = 0;
-                        self.complete_blocks.push_back(stream_id);
-                    }
-                    (false, false)
-                }
-            }
-        };
-        if remote_ended {
-            self.stream_error(stream_id, Reason::StreamClosed);
-        } else if start_new {
-            self.open_request_stream(stream_id, end_stream, end_headers, block);
-        } else if !end_headers {
-            // The request field block stays open: count this frame towards
-            // the CONTINUATION-flood budget.
-            self.check_continuation_flood(stream_id);
+        if end_headers {
+            return Some(FieldBlock {
+                stream_id,
+                end_stream,
+                bytes: block,
+            });
         }
+        self.open_block = Some(OpenFieldBlock {
+            stream_id,
+            end_stream,
+            bytes: block.into(),
+            frames: 1,
+            timeout: self
+                .header_read_timeout
+                .filter(|_| !end_stream)
+                .map(zincio::time::sleep),
+        });
+        None
     }
 
-    /// A CONTINUATION fragment of the open field block.
+    /// A CONTINUATION fragment of the open field block. One that has too many
+    /// frames or octets is given up, and the connection with it, since the
+    /// decoder can't do without it (RFC 9113 Section 4.3).
     #[inline]
-    pub(crate) fn handle_continuation(&mut self, stream_id: u32, end_headers: bool, block: &[u8]) {
-        let Some(entry) = self.streams.get_mut(&stream_id) else {
+    pub(super) fn handle_continuation(
+        &mut self,
+        stream_id: u32,
+        end_headers: bool,
+        block: &[u8],
+    ) -> Option<FieldBlock> {
+        let Some(mut open) = self
+            .open_block
+            .take()
+            .filter(|open| open.stream_id == stream_id)
+        else {
             // The codec already rejects stray CONTINUATION frames;
             // this guard keeps the module safe on its own.
             self.goaway(Reason::ProtocolError, b"continuation on unknown stream");
-            return;
+            return None;
         };
-        if entry.field_block.len().saturating_add(block.len()) > self.opts.max_field_block_len() {
+        open.frames += 1;
+        if open.bytes.len().saturating_add(block.len()) > self.opts.max_field_block_len() {
             self.goaway(Reason::CompressionError, FIELD_BLOCK_TOO_LARGE);
+            return None;
+        }
+        open.bytes.extend_from_slice(block);
+        if end_headers {
+            return Some(FieldBlock {
+                stream_id,
+                end_stream: open.end_stream,
+                bytes: open.bytes.into(),
+            });
+        }
+        if open.frames > self.max_continuation_frames {
+            self.goaway(
+                Reason::CompressionError,
+                b"too many frames in a field block",
+            );
+            return None;
+        }
+        self.open_block = Some(open);
+        None
+    }
+
+    /// Decodes a complete field block and hands it to its stream: a request,
+    /// or trailers. The decoder comes first, whatever becomes of the stream,
+    /// because later blocks refer to the table it leaves (RFC 9113
+    /// Section 4.3).
+    #[inline]
+    pub(super) async fn finalize_field_block<F, Fut, ResB, ResBE, ResE>(
+        &mut self,
+        block: FieldBlock,
+        request_fn: &Arc<F>,
+    ) where
+        F: Fn(Request<Incoming>) -> Fut + 'static,
+        Fut: Future<Output = Result<Response<ResB>, ResE>> + 'static,
+        ResB: Body<Data = Bytes, Error = ResBE> + Unpin + 'static,
+        ResBE: std::error::Error + 'static,
+        ResE: std::error::Error + 'static,
+    {
+        let FieldBlock {
+            stream_id,
+            end_stream,
+            bytes,
+        } = block;
+        let fields = match self.request_decoder.decode(&bytes, &mut 0) {
+            Ok(fields) => Some(fields),
+            // The table is in order, so only the stream fails (RFC 9113
+            // Section 10.5.1).
+            Err(HpackError::HeaderListTooLarge) => None,
+            Err(_) => {
+                self.goaway(Reason::CompressionError, b"hpack decode error");
+                return;
+            }
+        };
+        if let Some(entry) = self.streams.get(&stream_id) {
+            if entry.remote_ended {
+                self.stream_error(stream_id, Reason::StreamClosed);
+            } else {
+                self.handle_trailers(stream_id, end_stream, fields).await;
+            }
             return;
         }
-        entry.extend_block(block);
-        if end_headers {
-            entry.continuation_frames = 0;
-            if let Some(cancel) = entry.header_timeout_cancel.take() {
-                cancel.cancel();
-            }
-            self.complete_blocks.push_back(stream_id);
-        } else {
-            self.check_continuation_flood(stream_id);
-        }
-    }
-
-    /// Enforces the CONTINUATION-flood limit (CVE-2024-27919) for a stream
-    /// whose field block is still open. Each frame (the opening HEADERS and
-    /// every CONTINUATION) adds one; once the count passes the connection's
-    /// allowed maximum the offending stream is reset with `RST_STREAM`
-    /// `PROTOCOL_ERROR` and the open block is abandoned so the connection
-    /// keeps serving other streams.
-    #[inline]
-    pub(crate) fn check_continuation_flood(&mut self, stream_id: u32) {
-        let over_limit = match self.streams.get_mut(&stream_id) {
-            Some(entry) => {
-                entry.continuation_frames += 1;
-                entry.continuation_frames > self.max_continuation_frames
-            }
-            None => return,
-        };
-        if over_limit {
-            if self.decoder.block_stream() == Some(stream_id) {
-                self.decoder.clear_block();
-            }
-            self.stream_error(stream_id, Reason::ProtocolError);
-        }
-    }
-
-    /// A HEADERS block arrived on a stream with no entry: validate and
-    /// open it (RFC 9113 Sections 5.1.1 and 6.2).
-    #[inline]
-    pub(crate) fn open_request_stream(
-        &mut self,
-        stream_id: u32,
-        end_stream: bool,
-        end_headers: bool,
-        block: &[u8],
-    ) {
-        if stream_id == 0 || stream_id.is_multiple_of(2) {
+        if stream_id.is_multiple_of(2) {
             self.goaway(Reason::ProtocolError, b"headers on invalid stream");
             return;
         }
         if stream_id <= self.highest_stream_id {
-            // Stream ids must increase (RFC 9113 Section 5.1.1):
-            // connection error PROTOCOL_ERROR.
-            self.goaway(Reason::ProtocolError, b"non-increasing stream id");
+            match self.closed_streams.get_mut(&stream_id) {
+                // Trailers have to end the stream (RFC 9113 Section 8.1).
+                Some(closed @ ClosedStream::PeerMaySend) => *closed = ClosedStream::Finished,
+                // Stream ids must increase (RFC 9113 Section 5.1.1).
+                Some(ClosedStream::Finished) | None => {
+                    self.goaway(Reason::ProtocolError, b"non-increasing stream id");
+                }
+            }
             return;
         }
         self.highest_stream_id = stream_id;
-        if block.len() > self.opts.max_field_block_len() {
-            self.goaway(Reason::CompressionError, FIELD_BLOCK_TOO_LARGE);
+        let closed = if end_stream {
+            ClosedStream::Finished
+        } else {
+            ClosedStream::PeerMaySend
+        };
+        if self.graceful {
+            // Opened before our GOAWAY arrived, which tells the peer that the
+            // stream was not processed (RFC 9113 Section 6.8).
+            self.mark_closed(stream_id, closed);
             return;
         }
         if self.streams.len() as u32 >= self.opts.max_concurrent_streams {
@@ -147,157 +173,52 @@ where
             );
             self.writer
                 .write_reset(&mut self.out, stream_id, Reason::RefusedStream.code());
+            self.mark_closed(stream_id, closed);
             return;
         }
-        // Bounded small: the message channel only ever holds a few
-        // messages (headers, a handful of body chunks, trailers, close)
-        // because every send wakes the drive loop, which drains it.
-        // Larger bounds only preallocate memory per stream (heap profiles
-        // showed ~76 MiB across 38k streams for 32/16).
-        let (reset_tx, reset_rx) = kanal::bounded_async(1);
-        let (msg_tx, msg_rx) = kanal::bounded_async(8);
-
-        let timeout_fut = if let Some(timeout) = self.header_read_timeout {
-            (!end_headers && !end_stream).then(|| HeaderTimeoutFut::new(stream_id, timeout))
-        } else {
-            None
-        };
-        let timeout_cancel = if let Some(timeout_fut) = timeout_fut {
-            let cancel = timeout_fut.get_cancel_token();
-            self.stream_header_timeouts.push(timeout_fut);
-            Some(cancel)
-        } else {
-            None
-        };
-
-        let mut entry = StreamEntry::new(reset_tx, msg_rx, timeout_cancel);
-        entry.send_window = self.peer.initial_window_size as i64;
-        entry.msg_tx = Some(msg_tx);
-        entry.reset_rx = Some(reset_rx);
-        // The request body channel only exists while body frames may
-        // still arrive. A request that ended with HEADERS (typical GET)
-        // gets `Incoming::Empty` in `spawn_request`, so skip the channel
-        // entirely instead of allocating it just to signal EOF through it.
-        if !end_stream {
-            let (body_tx, body_rx) = kanal::bounded_async(8);
-            entry.body_tx = Some(body_tx);
-            entry.body_rx = Some(body_rx);
-        }
-        entry.wake_tx = Some(self.wake_tx.as_ref().expect("wake sender").clone());
-        entry.pending_end_stream = end_stream;
-        entry.extend_block(block);
-        if end_headers {
-            self.complete_blocks.push_back(stream_id);
-        } else {
-            // The opening HEADERS is the first frame of the block.
-            entry.continuation_frames = 1;
-        }
-        self.streams.insert(stream_id, entry);
-    }
-
-    /// Removes the completed-block marker for a stream, if any. FIFO for fairness.
-    #[inline]
-    pub(crate) fn take_complete_block(&mut self) -> Option<u32> {
-        while let Some(stream_id) = self.complete_blocks.pop_front() {
-            // The stream may have been removed in the meantime (e.g.
-            // stream_error); skip stale completions.
-            if self.streams.contains_key(&stream_id) {
-                return Some(stream_id);
+        let parsed = fields.and_then(|fields| {
+            crate::h2::stream::parse_request(&fields, self.opts.enable_connect_protocol).ok()
+        });
+        match parsed {
+            // A request that ends without the body it declares is malformed
+            // (RFC 9113 Section 8.1.1).
+            Some(parsed) if !end_stream || parsed.content_length.unwrap_or(0) == 0 => {
+                self.open_request_stream(stream_id, end_stream, parsed, request_fn);
             }
+            Some(_) | None => self.stream_error(stream_id, Reason::ProtocolError),
         }
-        None
     }
 
-    /// The field block is complete: decode it and, depending on the
-    /// stream's phase, build and dispatch the request or the trailers.
+    /// The trailer section of a request body. `fields` is `None` when the list
+    /// was too large.
     #[inline]
-    pub(crate) async fn finalize_field_block<F, Fut, ResB, ResBE, ResE>(
+    async fn handle_trailers(
         &mut self,
         stream_id: u32,
-        request_fn: &Arc<F>,
-    ) where
-        F: Fn(Request<Incoming>) -> Fut + 'static,
-        Fut: Future<Output = Result<Response<ResB>, ResE>> + 'static,
-        ResB: Body<Data = Bytes, Error = ResBE> + Unpin + 'static,
-        ResBE: std::error::Error + 'static,
-        ResE: std::error::Error + 'static,
-    {
+        end_stream: bool,
+        fields: Option<Vec<HpackHeader>>,
+    ) {
+        let trailers = fields.and_then(|fields| crate::h2::stream::parse_trailers(&fields).ok());
+        // Trailers must end the stream (RFC 9113 Section 8.1).
+        let Some(trailers) = trailers.filter(|_| end_stream) else {
+            self.stream_error(stream_id, Reason::ProtocolError);
+            return;
+        };
         let Some(entry) = self.streams.get_mut(&stream_id) else {
             return;
         };
-        let block = entry.take_block();
-        let end_stream = entry.pending_end_stream;
-        let decoded = match self
-            .request_decoder
-            .decode(&block, &mut entry.header_list_size)
-        {
-            Ok(headers) => headers,
-            Err(e) => {
-                if matches!(e, HpackError::HeaderListTooLarge) {
-                    // A header list exceeding SETTINGS_MAX_HEADER_LIST_SIZE is
-                    // a stream error (RFC 9113 Section 10.5.1), not a
-                    // connection-level compression error.
-                    self.stream_error(stream_id, Reason::ProtocolError);
-                } else {
-                    // Other compression errors are connection errors
-                    // (RFC 9113 Section 4.3).
-                    self.goaway(Reason::CompressionError, b"hpack decode error");
-                }
-                return;
-            }
-        };
-        if entry.request_started {
-            // Trailer section (RFC 9113 Section 8.1).
-            let trailers = match crate::h2::stream::parse_trailers(&decoded) {
-                Ok(trailers) => trailers,
-                Err(MalformedRequest) => {
-                    self.stream_error(stream_id, Reason::ProtocolError);
-                    return;
-                }
-            };
-            if entry.trailers_seen {
-                self.stream_error(stream_id, Reason::ProtocolError);
-                return;
-            }
-            entry.trailers_seen = true;
-            if !end_stream {
-                // Trailers must end the stream (RFC 9113 Section 8.1).
-                self.stream_error(stream_id, Reason::ProtocolError);
-                return;
-            }
-            if !entry.send_body(BodyMsg::Trailers(trailers)).await {
-                self.mark_closed(stream_id);
-                self.streams.remove(&stream_id);
-                return;
-            }
-            if end_stream {
-                self.end_request_body(stream_id).await;
-            }
-            return;
-        }
-        let parsed =
-            match crate::h2::stream::parse_request(&decoded, self.opts.enable_connect_protocol) {
-                Ok(parsed) => parsed,
-                Err(MalformedRequest) => {
-                    self.stream_error(stream_id, Reason::ProtocolError);
-                    return;
-                }
-            };
-        if end_stream {
-            // No DATA frame will follow: close the request body now so the
-            // handler's body reader sees end-of-stream (RFC 9113 Section
-            // 8.1). A trailing DATA frame ending the stream is handled by
-            // `handle_data_frame`.
+        if entry.send_body(BodyMsg::Trailers(trailers)).await {
             self.end_request_body(stream_id).await;
+        } else {
+            self.close_stream(stream_id);
         }
-        self.spawn_request(stream_id, end_stream, parsed, request_fn);
     }
 
-    /// Spawns the stream task for a parsed request (RFC 9113
-    /// Section 8.1.1): builds the `Request<Incoming>`, boxes the
-    /// handler response, and hands the channels to a [`StreamDriver`].
+    /// Opens a stream for a parsed request (RFC 9113 Section 8.1.1): builds
+    /// the `Request<Incoming>`, boxes the handler response, and hands the
+    /// channels to a [`StreamDriver`].
     #[inline]
-    pub(crate) fn spawn_request<F, Fut, ResB, ResBE, ResE>(
+    fn open_request_stream<F, Fut, ResB, ResBE, ResE>(
         &mut self,
         stream_id: u32,
         end_stream: bool,
@@ -310,17 +231,26 @@ where
         ResBE: std::error::Error + 'static,
         ResE: std::error::Error + 'static,
     {
-        let Some(entry) = self.streams.get_mut(&stream_id) else {
-            return;
-        };
-        entry.request_started = true;
+        // Bounded small: the message channel only ever holds a few
+        // messages (headers, a handful of body chunks, trailers, close)
+        // because every send wakes the drive loop, which drains it.
+        // Larger bounds only preallocate memory per stream (heap profiles
+        // showed ~76 MiB across 38k streams for 32/16).
+        let (reset_tx, reset_rx) = kanal::bounded_async(1);
+        let (msg_tx, msg_rx) = kanal::bounded_async(8);
+        let mut entry = StreamEntry::new(reset_tx, msg_rx);
+        entry.send_window = i64::from(self.peer.initial_window_size);
         entry.content_length = parsed.content_length;
-        // Sender halves stay in the entry; receiver halves move to the
-        // task and the request body.
-        let wake_tx = entry.wake_tx.take().expect("wake sender");
-        let msg_tx = entry.msg_tx.take().expect("message sender");
-        let body_rx = entry.body_rx.take();
-        let reset_rx = entry.reset_rx.take().expect("reset receiver");
+        entry.remote_ended = end_stream;
+        // The request body channel only exists while body frames may
+        // still arrive. A request that ended with HEADERS (typical GET)
+        // gets `Incoming::Empty`.
+        let body_rx = (!end_stream).then(|| {
+            let (body_tx, body_rx) = kanal::bounded_async(8);
+            entry.body_tx = Some(body_tx);
+            body_rx
+        });
+        self.streams.insert(stream_id, entry);
 
         let is_head = parsed.method == http::Method::HEAD;
         let send_continue = self.opts.send_continue_response && parsed.expect_continue;
@@ -363,16 +293,6 @@ where
             None
         };
 
-        if end_stream && parsed.content_length.is_some_and(|cl| cl != 0) {
-            // A request that ended without delivering its declared
-            // body: stream error (RFC 9113 Section 8.1.2.6).
-            self.stream_error(stream_id, Reason::ProtocolError);
-            return;
-        }
-        if let Some(entry) = self.streams.get_mut(&stream_id) {
-            entry.remote_ended = end_stream;
-        }
-
         let date_cache = self.date_cache.clone();
         let send_date_header = self.opts.send_date_header;
         let request_fn = request_fn.clone();
@@ -396,7 +316,7 @@ where
             response_fut,
             reset_rx,
             msg_tx,
-            wake_tx,
+            self.wake_tx.clone(),
             early_hints_rx,
             send_continue,
             send_continue_body,
@@ -406,20 +326,35 @@ where
         ));
     }
 
-    /// Remembers a stream id whose stream has ended for good, so
-    /// frames for it can be told apart from idle-stream frames
+    /// Remembers how a stream ended, for the frames that may still come on it
     /// (RFC 9113 Section 5.1). Bounded to 4096 via LRU eviction to
     /// avoid bulk-clear tail spike at the boundary.
     #[inline]
-    pub(crate) fn mark_closed(&mut self, stream_id: u32) {
-        if self.closed_streams.len() >= 4096
-            && let Some(old) = self.closed_order.pop_front()
-        {
-            self.closed_streams.remove(&old);
-        }
-        if self.closed_streams.insert(stream_id) {
+    pub(super) fn mark_closed(&mut self, stream_id: u32, closed: ClosedStream) {
+        if self.closed_streams.insert(stream_id, closed).is_none() {
             self.closed_order.push_back(stream_id);
+            if self.closed_order.len() > 4096
+                && let Some(old) = self.closed_order.pop_front()
+            {
+                self.closed_streams.remove(&old);
+            }
         }
+    }
+
+    /// Ends a stream from this side and forgets it.
+    #[inline]
+    pub(super) fn close_stream(&mut self, stream_id: u32) {
+        let closed = match self.streams.remove(&stream_id) {
+            Some(entry) if entry.remote_ended => ClosedStream::Finished,
+            Some(_) | None => ClosedStream::PeerMaySend,
+        };
+        self.mark_closed(stream_id, closed);
+    }
+
+    /// Whether the peer never opened this stream (RFC 9113 Section 5.1.1).
+    #[inline]
+    const fn is_idle(&self, stream_id: u32) -> bool {
+        stream_id.is_multiple_of(2) || stream_id > self.highest_stream_id
     }
 
     /// A DATA frame: forward to the task and restore flow-control
@@ -444,16 +379,20 @@ where
             self.writer
                 .write_window_update(&mut self.out, 0, data.len() as u32);
         }
+        let idle = self.is_idle(stream_id);
         let state = match self.streams.get_mut(&stream_id) {
-            None => {
-                if self.closed_streams.contains(&stream_id) {
-                    StreamDataState::Closed
-                } else {
-                    StreamDataState::Idle
+            None => match self.closed_streams.get_mut(&stream_id) {
+                Some(closed @ ClosedStream::PeerMaySend) => {
+                    if end_stream {
+                        *closed = ClosedStream::Finished;
+                    }
+                    StreamDataState::Ignored
                 }
-            }
+                None if idle => StreamDataState::Idle,
+                Some(ClosedStream::Finished) | None => StreamDataState::Closed,
+            },
             Some(entry) => {
-                if !entry.request_started || entry.remote_ended {
+                if entry.remote_ended {
                     StreamDataState::Bad
                 } else {
                     entry.data_sum += data.len() as u64;
@@ -488,11 +427,11 @@ where
                 self.writer
                     .write_reset(&mut self.out, stream_id, Reason::StreamClosed.code());
             }
+            StreamDataState::Ignored => {}
             StreamDataState::Bad => self.stream_error(stream_id, Reason::StreamClosed),
             StreamDataState::TooLong => self.stream_error(stream_id, Reason::ProtocolError),
             StreamDataState::Gone => {
-                self.mark_closed(stream_id);
-                self.streams.remove(&stream_id);
+                self.close_stream(stream_id);
             }
             StreamDataState::Ok => {
                 if end_stream {
@@ -529,8 +468,7 @@ where
         if mismatch {
             self.stream_error(stream_id, Reason::ProtocolError);
         } else if gone {
-            self.mark_closed(stream_id);
-            self.streams.remove(&stream_id);
+            self.close_stream(stream_id);
         }
     }
 
@@ -540,8 +478,10 @@ where
         // RFC 9113 Section 5.1: RST_STREAM on a stream that never
         // existed is a connection error.
         let Some(entry) = self.streams.remove(&stream_id) else {
-            if !self.closed_streams.contains(&stream_id) {
+            if self.is_idle(stream_id) {
                 self.goaway(Reason::ProtocolError, b"rst on idle stream");
+            } else if let Some(closed) = self.closed_streams.get_mut(&stream_id) {
+                *closed = ClosedStream::Finished;
             }
             return;
         };
@@ -569,22 +509,12 @@ where
             }
             self.pending_accept_resets += 1;
         }
-        self.mark_closed(stream_id);
+        self.mark_closed(stream_id, ClosedStream::Finished);
         // Unblock the task: the body reader reports the reset and the
         // task ends. Dropping the entry also severs the message
         // channel, which finishes the task if it was parked.
         if !entry.remote_ended {
             entry.send_reset(error_code);
-        }
-    }
-
-    #[inline]
-    pub(crate) fn handle_header_timeout(&mut self, stream_id: u32) {
-        if let Some(entry) = self.streams.get_mut(&stream_id)
-            && !entry.request_started
-        {
-            self.report_stream_error(stream_id, "stream header read timeout");
-            self.stream_error(stream_id, Reason::Cancel);
         }
     }
 
@@ -650,8 +580,14 @@ where
             )));
         }
         self.closing = true;
+        // The id must not grow after a graceful GOAWAY (RFC 9113 Section 6.8).
+        let last_stream = if self.graceful {
+            self.graceful_last_stream
+        } else {
+            self.highest_stream_id
+        };
         self.writer
-            .write_goaway(&mut self.out, self.highest_stream_id, reason.code(), debug);
+            .write_goaway(&mut self.out, last_stream, reason.code(), debug);
     }
 
     /// Begins a graceful shutdown (RFC 9113 Section 6.8): advertises the
@@ -716,8 +652,7 @@ where
         }
         self.writer
             .write_reset(&mut self.out, stream_id, reason.code());
-        self.mark_closed(stream_id);
-        self.streams.remove(&stream_id);
+        self.close_stream(stream_id);
     }
 
     /// A WINDOW_UPDATE frame: grow the sender window, checking for the
@@ -740,7 +675,7 @@ where
                 // WINDOW_UPDATE on an idle stream is a connection
                 // error (RFC 9113 Section 5.1); closed streams may
                 // legitimately receive it.
-                if !self.closed_streams.contains(&stream_id) {
+                if self.is_idle(stream_id) {
                     self.goaway(Reason::ProtocolError, b"window update on idle stream");
                 }
                 return;
@@ -788,8 +723,7 @@ where
                             }
                         };
                         if retire {
-                            self.mark_closed(stream_id);
-                            self.streams.remove(&stream_id);
+                            self.close_stream(stream_id);
                             return;
                         }
                         continue;
@@ -837,8 +771,7 @@ where
                     }
                 };
                 if retire {
-                    self.mark_closed(stream_id);
-                    self.streams.remove(&stream_id);
+                    self.close_stream(stream_id);
                     return;
                 }
             } else if !limited {
@@ -938,8 +871,7 @@ where
                             }
                         };
                         if retire {
-                            self.mark_closed(stream_id);
-                            self.streams.remove(&stream_id);
+                            self.close_stream(stream_id);
                             return;
                         }
                         continue;
@@ -997,8 +929,7 @@ where
                     }
                 };
                 if retire {
-                    self.mark_closed(stream_id);
-                    self.streams.remove(&stream_id);
+                    self.close_stream(stream_id);
                     return;
                 }
             } else if !limited {
@@ -1164,8 +1095,7 @@ where
                 );
                 self.writer
                     .write_reset(&mut self.out, stream_id, error_code);
-                self.mark_closed(stream_id);
-                self.streams.remove(&stream_id);
+                self.close_stream(stream_id);
             }
             StreamMsg::Closed => {
                 // The task ended for good. If the whole response was
@@ -1179,8 +1109,7 @@ where
                 };
                 entry.task_done = true;
                 if entry.local_ended {
-                    self.mark_closed(stream_id);
-                    self.streams.remove(&stream_id);
+                    self.close_stream(stream_id);
                 }
             }
         }

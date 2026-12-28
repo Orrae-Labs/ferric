@@ -48,20 +48,13 @@ pub(crate) fn encode(out: &mut Vec<u8>, value: &[u8], huffman_len: Option<usize>
     }
 }
 
-/// Decodes a string literal from `buf` at `off`, enforcing a maximum
-/// decoded length. Returns whether the literal was Huffman-coded.
+/// Decodes a string literal from `buf` at `off`. Returns whether the literal
+/// was Huffman-coded.
 #[inline]
-pub(crate) fn decode(
-    buf: &[u8],
-    off: &mut usize,
-    max_length: usize,
-) -> Result<(bool, Vec<u8>), HpackError> {
+pub(crate) fn decode(buf: &[u8], off: &mut usize) -> Result<(bool, Vec<u8>), HpackError> {
     let first = *buf.get(*off).ok_or(HpackError::InvalidString)?;
     *off += 1;
     let len = integer::decode(buf, off, 7, first)? as usize;
-    if len > max_length {
-        return Err(HpackError::InvalidString);
-    }
     let end = off.checked_add(len).ok_or(HpackError::InvalidString)?;
     let slice = buf.get(*off..end).ok_or(HpackError::InvalidString)?;
     *off = end;
@@ -69,9 +62,6 @@ pub(crate) fn decode(
     if first & HUFFMAN_FLAG != 0 {
         let mut value = Vec::with_capacity(len);
         huffman::decode(slice, &mut value)?;
-        if value.len() > max_length {
-            return Err(HpackError::InvalidString);
-        }
         Ok((true, value))
     } else {
         Ok((false, slice.to_vec()))
@@ -97,7 +87,7 @@ mod tests {
             let mut out = Vec::new();
             encode(&mut out, value, huffman.then(|| huffman_encoded_len(value)));
             let mut off = 0;
-            let (was_huffman, decoded) = decode(&out, &mut off, 1024).unwrap();
+            let (was_huffman, decoded) = decode(&out, &mut off).unwrap();
             assert_eq!(was_huffman, huffman);
             assert_eq!(decoded, value);
             assert_eq!(off, out.len());
@@ -110,31 +100,7 @@ mod tests {
         encode(&mut out, b"", Some(0));
         assert_eq!(out, [0x80]);
         let mut off = 0;
-        assert_eq!(decode(&out, &mut off, 16).unwrap(), (true, vec![]));
-    }
-
-    #[test]
-    fn decode_enforces_max_length() {
-        let mut out = Vec::new();
-        encode(&mut out, b"toolong", None);
-        let mut off = 0;
-        assert!(matches!(
-            decode(&out, &mut off, 3),
-            Err(HpackError::InvalidString)
-        ));
-
-        // Huffman expansion is checked too: "ASDF" compresses to fewer
-        // bits than 4 bytes? No — pick a value that expands: use a string
-        // of 5-bit symbols which packs >4 chars into 4 bytes.
-        let mut out = Vec::new();
-        encode(
-            &mut out,
-            b"0123456789",
-            Some(huffman_encoded_len(b"0123456789")),
-        );
-        let mut off = 0;
-        // Wire length < 10 but decoded length is 10.
-        assert!(decode(&out, &mut off, 9).is_err());
+        assert_eq!(decode(&out, &mut off).unwrap(), (true, vec![]));
     }
 
     #[test]

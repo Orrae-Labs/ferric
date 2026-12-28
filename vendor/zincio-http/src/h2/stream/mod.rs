@@ -92,21 +92,6 @@ pub(crate) struct StreamEntry {
     pub(crate) reset_tx: kanal::AsyncSender<u32>,
     /// Outbound response messages (sender lives in the task).
     pub(crate) msg_rx: kanal::AsyncReceiver<StreamMsg>,
-    /// Driver's sender clone; moved out when the task spawns.
-    pub(crate) msg_tx: Option<kanal::AsyncSender<StreamMsg>>,
-    /// Receiver half for the request body; moved out when the task
-    /// spawns (the H2Body hands it to the user).
-    pub(crate) body_rx: Option<kanal::AsyncReceiver<BodyMsg>>,
-    /// Receiver half for peer resets; moved out when the task spawns.
-    pub(crate) reset_rx: Option<kanal::AsyncReceiver<u32>>,
-    /// Wakes the drive loop when the task's channel is full.
-    pub(crate) wake_tx: Option<kanal::AsyncSender<()>>,
-    /// Field block fragments between HEADERS and END_HEADERS.
-    pub(crate) field_block: Vec<u8>,
-    /// The END_STREAM flag of the frame that opened the field block.
-    pub(crate) pending_end_stream: bool,
-    /// The request HEADERS were parsed and the task spawned.
-    pub(crate) request_started: bool,
     /// The stream task produced a final response (HEADERS, DATA, or
     /// trailers). Interim (1xx) messages do not set this. Used for
     /// rapid-reset accounting (CVE-2023-44487): a peer reset before any
@@ -121,8 +106,6 @@ pub(crate) struct StreamEntry {
     pub(crate) content_length: Option<u64>,
     /// Sum of DATA payload lengths received so far.
     pub(crate) data_sum: u64,
-    /// A trailer section was already received (only one is allowed).
-    pub(crate) trailers_seen: bool,
     /// The stream task has finished and signalled `StreamMsg::Closed`
     /// (its message channel is now empty). The stream itself lives on
     /// until `local_ended` so any flow-controlled `pending_data` can
@@ -138,13 +121,6 @@ pub(crate) struct StreamEntry {
     /// Deficit for DRR fairness when draining `pending_data` across
     /// streams under connection flow-control.
     pub(crate) deficit: usize,
-    /// Header field size
-    pub(crate) header_list_size: usize,
-    /// Frames seen so far in the open field block (HEADERS without
-    /// END_HEADERS plus each CONTINUATION). Resets to 0 when the block
-    /// completes; bounded by the connection's continuation-flood limit.
-    pub(crate) continuation_frames: usize,
-    pub(crate) header_timeout_cancel: Option<tokio_util::sync::CancellationToken>,
 }
 
 impl StreamEntry {
@@ -152,46 +128,21 @@ impl StreamEntry {
     pub(crate) fn new(
         reset_tx: kanal::AsyncSender<u32>,
         msg_rx: kanal::AsyncReceiver<StreamMsg>,
-        header_timeout_cancel: Option<tokio_util::sync::CancellationToken>,
     ) -> Self {
         StreamEntry {
             body_tx: None,
             reset_tx,
             msg_rx,
-            msg_tx: None,
-            body_rx: None,
-            reset_rx: None,
-            wake_tx: None,
-            field_block: Vec::new(),
-            pending_end_stream: false,
-            request_started: false,
             response_started: false,
             remote_ended: false,
             local_ended: false,
             content_length: None,
             data_sum: 0,
-            trailers_seen: false,
             task_done: false,
             send_window: 65535,
             pending_data: VecDeque::new(),
             deficit: 0,
-            header_list_size: 0,
-            continuation_frames: 0,
-            header_timeout_cancel,
         }
-    }
-
-    /// Extends the in-flight field block with one fragment (HEADERS or
-    /// CONTINUATION payload).
-    #[inline]
-    pub(crate) fn extend_block(&mut self, block: &[u8]) {
-        self.field_block.extend_from_slice(block);
-    }
-
-    /// Takes and clears the accumulated field block.
-    #[inline]
-    pub(crate) fn take_block(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.field_block)
     }
 
     /// Forwards a request body message to the task; `Ok(false)` when the

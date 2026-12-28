@@ -25,10 +25,10 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::{FutureExt, StreamExt, pin_mut};
+use futures_util::{FutureExt, pin_mut};
 use http::{Request, Response, StatusCode};
 use http_body::Body;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use tokio_util::sync::CancellationToken;
 
 use super::codec::{
@@ -43,9 +43,7 @@ use super::sanitize_response;
 
 /// How long a closing connection reads on for the peer's close ([`Connection::linger`]).
 const LINGER: Duration = Duration::from_secs(2);
-use super::stream::{
-    BodyMsg, H2Body, MalformedRequest, ParsedRequest, StreamDriver, StreamEntry, StreamMsg,
-};
+use super::stream::{BodyMsg, H2Body, ParsedRequest, StreamDriver, StreamEntry, StreamMsg};
 use crate::Incoming;
 use crate::early_hints::EarlyHints;
 
@@ -85,8 +83,8 @@ pub struct ConnectionOptions {
     /// `ENHANCE_YOUR_CALM` (RFC 9113 Section 10.5.2).
     pub max_pending_accept_reset_streams: Option<usize>,
     /// Maximum number of frames that may compose a single, not-yet-finalized
-    /// header field block (HEADERS/CONTINUATION). Beyond this a stream is
-    /// reset as a CONTINUATION flood (CVE-2024-27919).
+    /// header field block (HEADERS/CONTINUATION). Beyond this the connection
+    /// is closed as a CONTINUATION flood (CVE-2024-27919).
     pub max_continuation_frames: usize,
 }
 
@@ -142,63 +140,34 @@ impl Default for PeerSettings {
     }
 }
 
-struct HeaderTimeoutFut {
+/// A field block whose END_HEADERS has not arrived yet. Nothing else may come
+/// before the rest of it (RFC 9113 Section 4.3), so a connection has at most
+/// one.
+struct OpenFieldBlock {
     stream_id: u32,
-    timed_out: bool,
-    fut: zincio::time::Sleep,
-    cancel_token: CancellationToken,
+    end_stream: bool,
+    bytes: Vec<u8>,
+    /// The HEADERS frame and each CONTINUATION frame so far.
+    frames: usize,
+    timeout: Option<zincio::time::Sleep>,
 }
 
-impl HeaderTimeoutFut {
-    fn new(stream_id: u32, timeout: Duration) -> Self {
-        let mut fut = zincio::time::sleep(timeout);
-        // `zincio`'s `Sleep` seems to register a waker on poll...
-        let timed_out = Pin::new(&mut fut)
-            .poll(&mut Context::from_waker(std::task::Waker::noop()))
-            .is_ready();
-        HeaderTimeoutFut {
-            stream_id,
-            timed_out,
-            fut,
-            cancel_token: CancellationToken::new(),
-        }
-    }
-
-    fn get_cancel_token(&self) -> CancellationToken {
-        self.cancel_token.clone()
-    }
+/// A complete field block, which has to go through the HPACK decoder.
+struct FieldBlock {
+    stream_id: u32,
+    end_stream: bool,
+    bytes: Bytes,
 }
 
-impl Future for HeaderTimeoutFut {
-    type Output = Option<u32>;
-
-    #[inline]
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        if this.timed_out {
-            return Poll::Ready(Some(this.stream_id));
-        }
-        match std::pin::pin!(this.cancel_token.cancelled()).poll(cx) {
-            Poll::Ready(_) => {
-                this.timed_out = true;
-                return Poll::Ready(None);
-            }
-            Poll::Pending => {}
-        }
-        match Pin::new(&mut this.fut).poll(cx) {
-            Poll::Ready(_) => {
-                this.timed_out = true;
-                Poll::Ready(Some(this.stream_id))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
-impl futures_util::future::FusedFuture for HeaderTimeoutFut {
-    fn is_terminated(&self) -> bool {
-        self.timed_out
-    }
+/// What may still arrive on a stream that this endpoint is done with
+/// (RFC 9113 Section 5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClosedStream {
+    /// The peer ended or reset it.
+    Finished,
+    /// This endpoint closed it first. What the peer sent before it learned
+    /// that is ignored.
+    PeerMaySend,
 }
 
 /// An HTTP/2 server connection.
@@ -234,13 +203,13 @@ pub struct Connection<Io> {
     /// Stream ids whose streams have ended (closed state per RFC 9113
     /// Section 5.1); used to tell closed-stream frames apart from
     /// idle-stream frames.
-    closed_streams: FxHashSet<u32>,
+    closed_streams: FxHashMap<u32, ClosedStream>,
     /// LRU order for `closed_streams` to avoid bulk clear at 4096.
     closed_order: VecDeque<u32>,
     /// Behavior options for this connection (used by [`Connection::handle`]).
     opts: ConnectionOptions,
     /// Maximum time to wait for a stream's header block to complete
-    /// (END_HEADERS seen) before resetting it with `RequestTimeout`.
+    /// (END_HEADERS seen) before the connection closes.
     /// `None` disables the timeout.
     header_read_timeout: Option<std::time::Duration>,
     /// RST_STREAM frames this endpoint has sent in response to the
@@ -252,13 +221,12 @@ pub struct Connection<Io> {
     pending_accept_resets: usize,
     /// Wakes the drive loop when a stream task fills its outbound
     /// channel; the loop drains channels between reads.
-    wake_tx: Option<kanal::AsyncSender<()>>,
-    /// Stream ids whose FIELD_BLOCK completed (END_HEADERS seen) and
-    /// awaits finalization; drained one per frame by
-    /// [`Connection::process_frames`] in FIFO order for fairness.
-    complete_blocks: VecDeque<u32>,
+    wake_tx: kanal::AsyncSender<()>,
+    wake_rx: kanal::AsyncReceiver<()>,
+    /// The field block that CONTINUATION frames have to complete.
+    open_block: Option<OpenFieldBlock>,
     /// Maximum number of frames a single header field block may span before
-    /// it is treated as a CONTINUATION flood and reset (CVE-2024-27919).
+    /// it is treated as a CONTINUATION flood (CVE-2024-27919).
     max_continuation_frames: usize,
     /// Scratch buffer reused by [`Connection::drain_pending_data`] to
     /// snapshot stream ids before pumping (avoids a per-call
@@ -295,8 +263,6 @@ pub struct Connection<Io> {
     stream_error_callback: Option<crate::StreamErrorCallback>,
     /// First connection-level protocol error seen (set by [`Connection::goaway`]).
     connection_error: Option<std::io::Error>,
-    stream_header_timeouts: futures_util::stream::FuturesUnordered<HeaderTimeoutFut>,
-    stream_header_timeouts_cancel: FxHashMap<u32, CancellationToken>,
 }
 
 impl<Io> Connection<Io>
@@ -316,6 +282,7 @@ where
         preface_timeout: Option<Duration>,
         header_read_timeout: Option<Duration>,
     ) -> Connection<Io> {
+        let (wake_tx, wake_rx) = kanal::bounded_async(1);
         Connection {
             io,
             decoder: FrameDecoder::new(DEFAULT_MAX_FRAME_SIZE),
@@ -331,7 +298,7 @@ where
             // RFC 9113 Section 6.9.1: connection send window starts at
             // 65535; the peer's WINDOW_UPDATEs raise it.
             conn_window: DEFAULT_CONNECTION_WINDOW_SIZE as i64,
-            closed_streams: FxHashSet::default(),
+            closed_streams: FxHashMap::default(),
             // Grows on demand up to the 4096-entry LRU bound in
             // `mark_closed`; preallocating would cost ~16 KiB per
             // connection even when it only ever holds a few ids.
@@ -339,8 +306,9 @@ where
             opts: ConnectionOptions::default(),
             local_error_resets: 0,
             pending_accept_resets: 0,
-            wake_tx: None,
-            complete_blocks: VecDeque::new(),
+            wake_tx,
+            wake_rx,
+            open_block: None,
             max_continuation_frames: 16,
             drain_ids: Vec::new(),
             outbound_ids: Vec::new(),
@@ -355,8 +323,6 @@ where
             frame_buffer: Vec::new(),
             stream_error_callback: None,
             connection_error: None,
-            stream_header_timeouts: futures_util::stream::FuturesUnordered::new(),
-            stream_header_timeouts_cancel: FxHashMap::default(),
         }
     }
 
@@ -485,8 +451,7 @@ where
         );
         self.flush().await?;
 
-        let (wake_tx, wake_rx) = kanal::bounded_async(1);
-        self.wake_tx = Some(wake_tx);
+        let wake_rx = self.wake_rx.clone();
         // Seed the output buffers modestly instead of pre-reserving tens
         // of kilobytes: typical responses are far smaller than
         // `max_frame_size`, and both buffers grow geometrically on demand.
@@ -529,24 +494,22 @@ where
             });
             let mut idle = idle_unfuse.fuse();
 
-            let stream_unfuse = std::pin::pin!(async {
-                loop {
-                    if self.stream_header_timeouts.is_empty() {
-                        futures_util::future::pending::<()>().await;
-                    } else {
-                        let stream_id = self.stream_header_timeouts.next().await;
-                        if let Some(Some(stream_id)) = stream_id {
-                            self.stream_header_timeouts_cancel.remove(&stream_id);
-                            return stream_id;
-                        }
-                    }
+            let block_timeout = self
+                .open_block
+                .as_mut()
+                .and_then(|open| open.timeout.as_mut());
+            let block_unfuse = std::pin::pin!(async move {
+                match block_timeout {
+                    Some(timeout) => timeout.await,
+                    None => futures_util::future::pending().await,
                 }
             });
-            let mut stream = stream_unfuse.fuse();
+            let mut block_timed_out = block_unfuse.fuse();
 
             futures_util::select! {
-                stream_id = stream => {
-                    self.handle_header_timeout(stream_id);
+                _ = block_timed_out => {
+                    self.goaway(Reason::CompressionError, b"field block timeout");
+                    close = true;
                     self.drain_outbound();
                     self.flush().await?;
                 }
@@ -681,6 +644,7 @@ where
                     return Ok(true);
                 }
             };
+            let mut completed = None;
             match frame {
                 Frame::Settings {
                     ack: false,
@@ -713,14 +677,15 @@ where
                     block,
                     ..
                 } => {
-                    self.handle_headers_frame(stream_id, end_stream, end_headers, &block);
+                    completed =
+                        self.handle_headers_frame(stream_id, end_stream, end_headers, block);
                 }
                 Frame::Continuation {
                     stream_id,
                     end_headers,
                     block,
                 } => {
-                    self.handle_continuation(stream_id, end_headers, &block);
+                    completed = self.handle_continuation(stream_id, end_headers, &block);
                 }
                 Frame::Data {
                     stream_id,
@@ -745,11 +710,8 @@ where
                 }
                 Frame::Unknown { .. } => {}
             }
-            // One HEADERS/CONTINUATION chain completes at most one
-            // field block per frame arrival; act on it while the
-            // handler closure is in scope.
-            if let Some(id) = self.take_complete_block() {
-                self.finalize_field_block(id, request_fn).await;
+            if let Some(block) = completed {
+                self.finalize_field_block(block, request_fn).await;
             }
             if self.closing {
                 self.flush().await?;
@@ -858,6 +820,8 @@ where
 enum StreamDataState {
     Idle,
     Closed,
+    /// Sent before the peer learned that we closed the stream.
+    Ignored,
     Bad,
     /// More data than the request's `content-length`.
     TooLong,

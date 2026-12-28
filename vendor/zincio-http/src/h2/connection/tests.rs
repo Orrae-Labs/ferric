@@ -278,8 +278,7 @@ fn stream_window_update_overflow_is_stream_error() {
     // Open a stream so it has a flow-control window.
     let (reset_tx, _) = kanal::bounded_async::<u32>(1);
     let (_, msg_rx) = kanal::bounded_async::<StreamMsg>(1);
-    conn.streams
-        .insert(1, StreamEntry::new(reset_tx, msg_rx, None));
+    conn.streams.insert(1, StreamEntry::new(reset_tx, msg_rx));
     conn.handle_window_update(1, 0x7fff_ffff);
     let decoded = decode_frames(&conn.out);
     assert!(decoded.iter().any(|f| matches!(
@@ -391,15 +390,12 @@ fn local_reset_budget_can_be_disabled() {
     ));
 }
 
-/// Injects a stream entry that is open but not yet dispatched (the
-/// peer's HEADERS arrived but the request was not accepted), the state
-/// a pending-accept reset arrives in.
+/// Injects a stream that has no response yet.
 #[inline]
 fn inject_pending_stream(conn: &mut Connection<tokio::io::DuplexStream>, id: u32) {
     let (reset_tx, _) = kanal::bounded_async::<u32>(1);
     let (_, msg_rx) = kanal::bounded_async::<StreamMsg>(1);
-    conn.streams
-        .insert(id, StreamEntry::new(reset_tx, msg_rx, None));
+    conn.streams.insert(id, StreamEntry::new(reset_tx, msg_rx));
 }
 
 #[test]
@@ -469,23 +465,11 @@ fn valid_get_block() -> Vec<u8> {
     block
 }
 
-/// Injects a dispatched-but-unresponded stream (the rapid-reset state:
-/// request accepted and task spawned, no final response yet).
-#[inline]
-fn inject_dispatched_stream(conn: &mut Connection<tokio::io::DuplexStream>, id: u32) {
-    inject_pending_stream(conn, id);
-    if let Some(entry) = conn.streams.get_mut(&id) {
-        entry.request_started = true;
-        // response_started stays false: the handler has not responded.
-    }
-}
-
 /// Injects a stream whose final response already started.
 #[inline]
 fn inject_responded_stream(conn: &mut Connection<tokio::io::DuplexStream>, id: u32) {
     inject_pending_stream(conn, id);
     if let Some(entry) = conn.streams.get_mut(&id) {
-        entry.request_started = true;
         entry.response_started = true;
     }
 }
@@ -494,7 +478,7 @@ fn inject_responded_stream(conn: &mut Connection<tokio::io::DuplexStream>, id: u
 fn rapid_reset_after_dispatch_hits_budget() {
     // CVE-2023-44487: a valid HEADERS (dispatched inline) followed by an
     // immediate RST_STREAM must count toward the reset budget even though
-    // `request_started` is already true. With a budget of 2, the third
+    // the handler already has the request. With a budget of 2, the third
     // HEADERS+RST round must close the connection with ENHANCE_YOUR_CALM.
     let block = valid_get_block();
     let mut script = client_script(|_, _| {});
@@ -525,27 +509,6 @@ fn rapid_reset_after_dispatch_hits_budget() {
 }
 
 #[test]
-fn dispatched_unresponded_reset_hits_budget_unit() {
-    // Unit-level: dispatched streams with no final response count, even
-    // though `request_started` is true.
-    let (_client, server) = tokio::io::duplex(1 << 16);
-    let mut conn = Connection::new(server, Some(Duration::from_secs(5)));
-    conn.opts.max_pending_accept_reset_streams = Some(2);
-    for id in [1u32, 3, 5] {
-        inject_dispatched_stream(&mut conn, id);
-        conn.handle_reset_frame(id, Reason::Cancel.code());
-    }
-    let decoded = decode_frames(&conn.out);
-    assert!(
-        decoded.iter().any(|f| matches!(
-            f,
-            Frame::GoAway { error_code, .. } if *error_code == Reason::EnhanceYourCalm.code()
-        )),
-        "expected ENHANCE_YOUR_CALM GOAWAY, got {decoded:?}"
-    );
-}
-
-#[test]
 fn reset_after_response_started_does_not_hit_budget() {
     // Resets after a final response started are ordinary cancellations
     // of in-flight work and must not consume the rapid-reset budget.
@@ -565,12 +528,13 @@ fn reset_after_response_started_does_not_hit_budget() {
 }
 
 #[test]
-fn continuation_flood_is_reset_without_closing_connection() {
+fn continuation_flood_closes_the_connection() {
     // A peer that opens a header field block (HEADERS without END_HEADERS)
     // and never closes it, streaming CONTINUATION frames forever, is a
     // CONTINUATION flood (CVE-2024-27919). Past `max_continuation_frames`
-    // the offending stream is reset with PROTOCOL_ERROR and the connection
-    // keeps serving other streams (no GOAWAY).
+    // the block is given up undecoded, which RFC 9113 Section 4.3 makes a
+    // connection error COMPRESSION_ERROR. This test used to expect that only
+    // the stream ends.
     let limit = 3usize;
     let writer = FrameWriter::new(DEFAULT_MAX_FRAME_SIZE);
     let mut script = Vec::new();
@@ -581,7 +545,7 @@ fn continuation_flood_is_reset_without_closing_connection() {
     for _ in 0..2 {
         writer.write_continuation(&mut script, 1, false, &[0x82]);
     }
-    // The third CONTINUATION exceeds the limit and triggers the reset.
+    // The third CONTINUATION exceeds the limit.
     writer.write_continuation(&mut script, 1, false, &[0x82]);
     let reply = run_connection_with(
         CLIENT_PREFACE,
@@ -593,19 +557,10 @@ fn continuation_flood_is_reset_without_closing_connection() {
         },
     );
     let decoded = decode_frames(&reply);
-    assert!(
-        decoded.iter().any(|f| matches!(
-            f,
-            Frame::Reset {
-                stream_id: 1,
-                error_code,
-            } if *error_code == Reason::ProtocolError.code()
-        )),
-        "expected RST_STREAM PROTOCOL_ERROR on the flooded stream, got {decoded:?}"
-    );
-    assert!(
-        decoded.iter().all(|f| !matches!(f, Frame::GoAway { .. })),
-        "connection must survive a single-stream flood, got {decoded:?}"
+    assert_eq!(
+        goaway_code(&decoded),
+        Some(Reason::CompressionError.code()),
+        "{decoded:?}"
     );
 }
 
@@ -951,5 +906,219 @@ fn the_header_list_limit_is_announced() {
             value: 16_384
         }),
         "{settings:?}"
+    );
+}
+
+/// The request `GET /` for `x`, followed by the encoded fields in `rest`.
+fn get_block(rest: &[u8]) -> Vec<u8> {
+    let mut block = vec![0x82, 0x86, 0x84, 0x01, 0x01, b'x'];
+    block.extend_from_slice(rest);
+    block
+}
+
+/// `x-probe: yes`, which this literal adds to the dynamic table.
+const PROBE_LITERAL: &[u8] = b"\x40\x07x-probe\x03yes";
+/// The newest entry of the dynamic table.
+const PROBE_INDEXED: &[u8] = &[0xbe];
+
+/// Sends `script` and returns the server's frames, and the `x-probe` header of
+/// each request that reached the handler. The handler never responds, so that
+/// each stream stays open.
+fn run_probe(script: &[u8], opts: ConnectionOptions) -> (Vec<Frame>, Vec<Option<String>>) {
+    let script = [CLIENT_PREFACE, script].concat();
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let handler_seen = seen.clone();
+    let reply = zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let server = zincio::spawn(
+                Connection::with_header_timeout(
+                    server,
+                    Some(Duration::from_secs(5)),
+                    Some(Duration::from_millis(50)),
+                )
+                .handle(
+                    Arc::new(move |request: Request<Incoming>| {
+                        let probe = request.headers().get("x-probe");
+                        handler_seen
+                            .lock()
+                            .push(probe.map(|value| value.to_str().unwrap().to_owned()));
+                        std::future::pending::<Result<Response<Incoming>, std::io::Error>>()
+                    }),
+                    opts,
+                ),
+            );
+            tokio::io::AsyncWriteExt::write_all(&mut client, &script)
+                .await
+                .unwrap();
+            let mut reply = Vec::new();
+            let read = zincio::time::timeout(
+                Duration::from_millis(200),
+                tokio::io::AsyncReadExt::read_to_end(&mut client, &mut reply),
+            )
+            .await;
+            drop(client);
+            let served = zincio::time::timeout(Duration::from_secs(2), server).await;
+            assert!(served.is_ok(), "server did not finish, read {read:?}");
+            reply
+        });
+    let seen = seen.lock().clone();
+    (decode_frames(&reply), seen)
+}
+
+#[test]
+fn every_field_block_reaches_the_decoder() {
+    // RFC 9113 Section 4.3: field blocks change the state of the decoder, so
+    // the block of a stream that is refused must be decoded too. The next
+    // request refers to the entry that it added.
+    type Script = fn(&FrameWriter, &mut Vec<u8>);
+    let too_large: Script = |writer, out| {
+        let mut fields = b"\x00\x01a\x7f\xa1\x05".to_vec();
+        fields.resize(fields.len() + 800, b'a');
+        fields.extend_from_slice(PROBE_LITERAL);
+        writer.write_headers(out, 1, true, true, None, &get_block(&fields));
+    };
+    let refused: Script = |writer, out| {
+        writer.write_headers(out, 1, true, true, None, &get_block(&[]));
+        writer.write_headers(out, 3, true, true, None, &get_block(PROBE_LITERAL));
+        writer.write_reset(out, 1, Reason::Cancel.code());
+    };
+    let half_closed: Script = |writer, out| {
+        writer.write_headers(out, 1, true, true, None, &get_block(&[]));
+        writer.write_headers(out, 1, true, true, None, PROBE_LITERAL);
+    };
+    let trailers_after_our_reset: Script = |writer, out| {
+        writer.write_headers(out, 1, false, true, None, &[0x82]);
+        writer.write_headers(out, 1, true, true, None, PROBE_LITERAL);
+    };
+    let opts = ConnectionOptions {
+        max_concurrent_streams: 1,
+        max_header_list_size: 400,
+        ..Default::default()
+    };
+    for (name, script) in [
+        ("header list too large", too_large),
+        ("stream refused", refused),
+        ("stream half-closed", half_closed),
+        ("stream closed by us", trailers_after_our_reset),
+    ] {
+        let script = client_script(|writer, out| {
+            script(writer, out);
+            writer.write_headers(out, 5, true, true, None, &get_block(PROBE_INDEXED));
+        });
+        let (decoded, seen) = run_probe(&script, opts);
+        assert_eq!(goaway_code(&decoded), None, "{name}: {decoded:?}");
+        assert_eq!(
+            seen.last(),
+            Some(&Some("yes".to_owned())),
+            "{name}: {decoded:?}"
+        );
+    }
+}
+
+#[test]
+fn a_field_block_that_never_ends_closes_the_connection() {
+    // Not decoded, so COMPRESSION_ERROR (RFC 9113 Section 4.3).
+    let script = client_script(|writer, out| {
+        writer.write_headers(out, 1, false, false, None, &[0x82]);
+    });
+    let (decoded, _) = run_probe(&script, ConnectionOptions::default());
+    assert_eq!(
+        goaway_code(&decoded),
+        Some(Reason::CompressionError.code()),
+        "{decoded:?}"
+    );
+}
+
+/// Opens stream 1, waits for the GOAWAY of a graceful shutdown, then sends
+/// `after`. Returns the frames that follow and the trailers of stream 1.
+fn run_during_shutdown(after: &[u8]) -> (Vec<Frame>, Option<http::HeaderMap>) {
+    let opening = [
+        CLIENT_PREFACE,
+        &client_script(|writer, out| {
+            writer.write_headers(out, 1, false, true, None, &get_block(&[]));
+        }),
+    ]
+    .concat();
+    let after = after.to_vec();
+    let trailers = Arc::new(parking_lot::Mutex::new(None));
+    let handler_trailers = trailers.clone();
+    let reply = zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let token = CancellationToken::new();
+            let server = zincio::spawn(
+                Connection::new(server, Some(Duration::from_secs(5)))
+                    .with_shutdown(token.clone())
+                    .handle(
+                        Arc::new(move |request: Request<Incoming>| {
+                            let trailers = handler_trailers.clone();
+                            async move {
+                                let body =
+                                    http_body_util::BodyExt::collect(request.into_body()).await?;
+                                *trailers.lock() = body.trailers().cloned();
+                                Ok::<_, std::io::Error>(Response::new(Incoming::Empty))
+                            }
+                        }),
+                        ConnectionOptions::default(),
+                    ),
+            );
+            tokio::io::AsyncWriteExt::write_all(&mut client, &opening)
+                .await
+                .unwrap();
+            zincio::time::sleep(Duration::from_millis(30)).await;
+            token.cancel();
+            zincio::time::sleep(Duration::from_millis(30)).await;
+            tokio::io::AsyncWriteExt::write_all(&mut client, &after)
+                .await
+                .unwrap();
+            let mut reply = Vec::new();
+            let read = zincio::time::timeout(
+                Duration::from_millis(200),
+                tokio::io::AsyncReadExt::read_to_end(&mut client, &mut reply),
+            )
+            .await;
+            drop(client);
+            let served = zincio::time::timeout(Duration::from_secs(2), server).await;
+            assert!(served.is_ok(), "server did not finish, read {read:?}");
+            reply
+        });
+    let trailers = trailers.lock().take();
+    (decode_frames(&reply), trailers)
+}
+
+#[test]
+fn streams_opened_during_a_shutdown_are_decoded_and_ignored() {
+    // RFC 9113 Section 6.8: frames on streams above the last id of our GOAWAY
+    // are ignored, except that their field blocks change the state of the
+    // decoder. The trailers of stream 1 refer to the entry that stream 3 added.
+    let writer = FrameWriter::new(DEFAULT_MAX_FRAME_SIZE);
+    let mut after = Vec::new();
+    writer.write_headers(&mut after, 3, false, true, None, &get_block(PROBE_LITERAL));
+    writer.write_data(&mut after, 3, false, b"late");
+    writer.write_window_update(&mut after, 3, 10);
+    writer.write_reset(&mut after, 3, Reason::Cancel.code());
+    writer.write_headers(&mut after, 1, true, true, None, PROBE_INDEXED);
+
+    let (decoded, trailers) = run_during_shutdown(&after);
+    let trailers = trailers.unwrap_or_else(|| panic!("no trailers: {decoded:?}"));
+    assert_eq!(trailers.get("x-probe").unwrap(), "yes");
+    assert_eq!(
+        goaway_code(&decoded),
+        Some(Reason::NoError.code()),
+        "{decoded:?}"
+    );
+    assert!(
+        decoded.iter().all(|frame| !matches!(
+            frame,
+            Frame::GoAway { last_stream_id, .. } if *last_stream_id != 1
+        )),
+        "{decoded:?}"
     );
 }
