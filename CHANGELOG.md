@@ -626,6 +626,7 @@
 - **A second `listen` in `admin` is an error**: the admin API listens on one address, and Ferron ignored all but the last one. **Check your configuration** with `ferron validate`.
 - **A second `purge_propagation` in another `cache` block is an error**: of two `cache` blocks in the same block that each have `purge_propagation`, only the last one counted, so a `shared_secret` in the first one was lost and Ferron refused the purge requests of its peers. **Check your configuration** with `ferron validate` and put all settings in one `purge_propagation` block.
 - **A second `trace` block in `http` is an error**: only the last one counted, so `generate false` in the first one was lost. **Check your configuration** with `ferron validate` and put all settings in one `trace` block.
+- **A warning for settings that a block with a port replaces**: if `*` and `*:80`, or `example.com` and `example.com:80`, both have `forward_proxy`, `cors` or `abuse_protection`, only the one in the block with the port counts on that port, and a setting such as `deny_ips` in the other one has no effect. Ferron now logs a security warning, also in `ferron validate` and `ferron doctor`. The same applies to two `location` blocks for the same path.
 
 #### Abuse protection
 

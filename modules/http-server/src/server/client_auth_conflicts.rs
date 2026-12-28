@@ -170,7 +170,11 @@ fn conflict(
 }
 
 /// The block as an operator would write it.
-pub(super) fn block_name(filters: &ServerConfigurationHostFilters, port: Option<u16>) -> String {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn block_name(filters: &ServerConfigurationHostFilters, port: Option<u16>) -> String {
     let mut name = match (&filters.host, filters.ip) {
         (Some(host), _) => host.clone(),
         (None, Some(IpAddr::V6(ip))) => format!("[{ip}]"),

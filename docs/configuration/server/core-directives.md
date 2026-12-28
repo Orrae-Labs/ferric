@@ -85,6 +85,7 @@ include "sites/*.ferron"
 > `example.com` and `example.com:80` are the same host on port `80` and merge as well. There, the block with the port is the more specific one:
 >
 > - Where only one value counts, as for `root`, `proxy`, `tls` or `basic_auth { realm }`, the block with the port wins. A `location` or `if` block still wins over directives directly in either host block.
+> - `forward_proxy`, `cors` and `abuse_protection` of the block with the port replace those of the other one as a whole. For example, `deny_ips` that only the block without a port has does not apply. If both blocks have such a directive, Ferron logs a security warning, also in `ferron validate` and `ferron doctor`, unless the one in the block with the port is `false`.
 > - The settings in `http { ... }` are taken one by one, so a setting that only the block without a port has still applies.
 > - Directives that add up, such as `header` and the `users` of `basic_auth`, come from both blocks.
 > - If both blocks have a `tls` directive, their [`client_auth`](/docs/configuration/security/tls#which-client_auth-applies-to-a-host) settings must be the same. Otherwise Ferron refuses the configuration.

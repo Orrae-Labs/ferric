@@ -14,13 +14,13 @@ use ferron_core::registry::RegistryBuilder;
 use ferron_http::HttpContext;
 
 use crate::client_auth::{HttpsPolicies, PolicyReader};
-use crate::config::NormalizedPorts;
+use crate::config::{NormalizedPorts, ReplacedSettings, prepare_host_config};
 #[cfg(unix)]
 use crate::server::UnixHttpModule;
 use crate::server::{
     BasicHttpModule, BlockMerging, CheckedListener, ConfiguredBlocks, Listener, PendingReload,
-    SupplierCheck, TcpPort, add_hosts_with_tls, check_merged_client_auth, check_tls_is_used,
-    https_policies, turns_tls_off,
+    SupplierCheck, TcpPort, add_hosts_with_tls, block_name, check_merged_client_auth,
+    check_tls_is_used, https_policies, turns_tls_off,
 };
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::validator::HttpConfigurationValidator;
@@ -406,6 +406,58 @@ fn check_client_auth_suppliers(
     check.finish()
 }
 
+/// The warnings for blocks of settings that another block for the same host replaces.
+fn replaced_settings(
+    config: &ferron_core::config::ServerConfiguration,
+    port_configs: &NormalizedPorts,
+) -> Result<Vec<ConfigurationValidatorDiagnostic>, ConfigurationValidationError> {
+    let mut replaced = ReplacedSettings::default();
+    for hosts in hosts_by_listener(config, port_configs) {
+        let prepared = prepare_host_config(hosts)
+            .map_err(|error| ConfigurationValidationError::from(error.to_string()))?;
+        for (ip, hosts) in prepared {
+            let default_host = hosts.default_host.map(|block| (None, block));
+            let named_hosts = hosts.named_hosts.into_iter();
+            for (host, block) in named_hosts
+                .map(|(name, block)| (Some(name), block))
+                .chain(default_host)
+            {
+                let label = block_name(&ServerConfigurationHostFilters { ip, host }, None);
+                replaced.check(&label, &block);
+            }
+        }
+    }
+    Ok(replaced.finish())
+}
+
+/// The host blocks that apply together on each listener, the most specific last.
+fn hosts_by_listener(
+    config: &ferron_core::config::ServerConfiguration,
+    port_configs: &NormalizedPorts,
+) -> Vec<Vec<HostBlock>> {
+    #[cfg(unix)]
+    if uses_unix_sockets(config) {
+        return vec![hosts_of_all_ports(port_configs)];
+    }
+    let default_http = resolve_default_http_port(config);
+    let default_https = resolve_default_https_port(config);
+    let is_served = |port: &&ServerConfigurationPort| {
+        port.port.is_some() || default_http.is_some() || default_https.is_some()
+    };
+    let served_ports: Vec<_> = port_configs.iter().filter(is_served).cloned().collect();
+    let listeners = merged_listeners(
+        None,
+        &served_ports,
+        &config.global_config,
+        default_http,
+        default_https,
+    );
+    listeners
+        .into_iter()
+        .map(|listener| listener.hosts)
+        .collect()
+}
+
 fn queue_nested_blocks<'a>(
     block_name: &str,
     block: &'a ServerConfigurationBlock,
@@ -519,7 +571,9 @@ impl ModuleLoader for BasicHttpModuleLoader {
             &config.global_config,
             block_merging(config),
         )?;
-        check_client_auth_suppliers(None, config, &normalized_ports)
+        let mut diagnostics = check_client_auth_suppliers(None, config, &normalized_ports)?;
+        diagnostics.extend(replaced_settings(config, &normalized_ports)?);
+        Ok(diagnostics)
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
@@ -1086,6 +1140,7 @@ fn register_http_server_trace_directives(registry: &mut DirectiveRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferron_core::config::validator::ConfigurationValidatorDiagnosticKind;
     use ferron_core::config::{
         ServerConfiguration, ServerConfigurationDirectiveEntry, ServerConfigurationPort,
         ServerConfigurationValue,
@@ -1202,6 +1257,97 @@ mod tests {
         let hosts =
             hosts_of_all_ports(&NormalizedPorts::new(&configuration.ports["http"]).unwrap());
         assert_eq!(values_at(&hosts, "root", "/"), ["/lower", "/upper"]);
+    }
+
+    // Requirement: `ferron validate` tells when the access rules of a block have no effect because
+    // another block for the same host and port replaces them.
+    #[test]
+    fn replaced_blocks_of_settings_are_reported() {
+        let warnings = |config: &str| {
+            let config = crate::config::testing::parse(config);
+            BasicHttpModuleLoader::default()
+                .validate_configuration(&config)
+                .map_err(|error| error.to_string())
+                .unwrap()
+        };
+        let deny = "forward_proxy {\ndeny_ips 127.0.0.0/8\n}";
+        let open = "forward_proxy {\nallow_ports 80\n}";
+        for (host, port, first, second, warned) in [
+            ("*", "80", deny, open, true),
+            (
+                "*",
+                "443",
+                "tls false\nforward_proxy",
+                "forward_proxy",
+                true,
+            ),
+            ("example.com", "80", deny, open, true),
+            ("EXAMPLE.com.", "80", "cors", "cors", true),
+            ("*", "80", "abuse_protection", "abuse_protection", true),
+            (
+                "*",
+                "80",
+                "location /a {\ncors\n}",
+                "location /a/ {\ncors\n}",
+                true,
+            ),
+            ("*", "80", "handle_error {\ncors\n}", "cors", false),
+            ("*", "80", "location /a {\ncors\n}", "cors", false),
+            ("*", "80", deny, "forward_proxy false", false),
+            ("*", "80", "forward_proxy false", open, false),
+            ("*", "80", deny, "cors", false),
+            ("*", "8080", deny, open, false),
+        ] {
+            let name = host.trim_end_matches('.').to_ascii_lowercase();
+            let without_port = format!("{host} {{\n{first}\n}}\n");
+            let with_port = format!("{name}:{port} {{\n{second}\n}}\n");
+            // The block with the port replaces the other one, whichever comes first.
+            for config in [
+                format!("{without_port}{with_port}"),
+                format!("{with_port}{without_port}"),
+            ] {
+                let warnings = warnings(&config);
+                assert_eq!(
+                    warnings.len(),
+                    usize::from(warned),
+                    "{config}: {warnings:?}"
+                );
+                for warning in warnings {
+                    std::assert_matches!(
+                        warning.kind,
+                        ConfigurationValidatorDiagnosticKind::SecurityWarning
+                    );
+                    let line = warning.span.unwrap().line;
+                    let before = config.find(&without_port).unwrap();
+                    let start = config[..before].lines().count() + 1;
+                    let block = start..start + without_port.lines().count();
+                    assert!(block.contains(&line), "{line} in {config}");
+                }
+            }
+        }
+
+        let listed = warnings(&format!("* {{\n{deny}\n}}\n*:80 {{\n{open}\n}}\n"));
+        assert!(
+            listed[0].message.contains("such as `deny_ips`"),
+            "{listed:?}"
+        );
+        assert!(listed[0].message.contains("at line 7"), "{listed:?}");
+        assert_eq!(listed[0].scope.as_deref(), Some("http *"));
+    }
+
+    // Requirement: on a socket, the blocks of all ports of a host apply together.
+    #[cfg(unix)]
+    #[test]
+    fn blocks_that_a_socket_replaces_are_reported() {
+        let hosts = "*:81 {\ncors\n}\n*:82 {\ncors\n}\n";
+        for (global, count) in [("", 0), ("{\nunix \"/nonexistent/a.sock\"\n}\n", 1)] {
+            let config = crate::config::testing::parse(&format!("{global}{hosts}"));
+            let warnings = BasicHttpModuleLoader::default()
+                .validate_configuration(&config)
+                .map_err(|error| error.to_string())
+                .unwrap();
+            assert_eq!(warnings.len(), count, "{global}{warnings:?}");
+        }
     }
 
     // Requirement: a hostname with a `*` that is not the whole first label is

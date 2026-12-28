@@ -196,12 +196,14 @@ An `include` or `use` ends at the end of its line. So a global block can follow 
 
 If a directive that takes one value, such as `root`, is in a block several times, the last one counts. So a directive after `use <snippet-name>` overrides the one of the snippet. Other directives, such as `header`, `rewrite` or `index`, add to the earlier ones. The page of a directive says so if it works in another way.
 
-These directives have their settings in a block, and Ferron never merges two such blocks. Because the settings of one of them would be lost, a second one in the same block is a configuration error. This also applies if it comes from a snippet, an included file or another block for the same host.
+These directives have their settings in a block, and Ferron never merges two such blocks. Because the settings of one of them would be lost, a second one in the same block is a configuration error. This also applies if it comes from a snippet, an included file or another block for the same host and port.
 
 - `admin`, `tcp`, `http` and `abuse_protection`
 - `trace` in `http`
 - `purge_propagation` in `cache`, also if each is in a `cache` block of its own
 - `forward_proxy` and `cors`, except that `forward_proxy false` or `cors false` may follow to turn the directive off
+
+If one block for a host names a port and another one does not, as in `*` and `*:80`, both apply on that port, and the one with the port [is more specific](/docs/configuration/server/core-directives#host-definitions). This is not an error. For `forward_proxy`, `cors` and `abuse_protection`, the block with the port replaces the settings of the other one as a whole, and Ferron logs a security warning.
 
 ## Configuration model
 

@@ -73,7 +73,7 @@ mod unix;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use client_auth_conflicts::{BlockMerging, check_merged_client_auth};
+pub(crate) use client_auth_conflicts::{BlockMerging, block_name, check_merged_client_auth};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
