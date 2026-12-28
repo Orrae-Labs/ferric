@@ -346,6 +346,13 @@ pub(crate) fn register_connection_feature_directives(
     );
     register_directive(
         registry,
+        "tunnel_timeout",
+        "tunnel_timeout <duration|false>",
+        "This directive sets how long a tunnel, such as a WebSocket, stays open without a byte in either direction.",
+        subblock("http_proxy"),
+    );
+    register_directive(
+        registry,
         "http2",
         "http2 [bool]",
         "This directive enables HTTP/2 for upstream connections.",

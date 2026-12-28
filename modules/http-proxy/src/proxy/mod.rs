@@ -8,6 +8,7 @@ mod pool;
 mod request;
 mod response;
 mod tls;
+mod tunnel;
 
 use std::sync::Arc;
 

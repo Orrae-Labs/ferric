@@ -122,6 +122,8 @@ Default: `[::]:<http-port>`.
 
 `backlog <size: integer>` sets the maximum number of pending connections on the listener socket. Default: `-1` unlimited on Windows, BSD, and macOS, and `4096` elsewhere.
 
+Ferron turns on TCP keepalive for accepted connections, so that a client that vanished without closing its connection does not hold it forever. The first probe follows after 60 seconds of silence, then one every 15 seconds, and the system closes the connection after 5 probes without an answer. OpenBSD uses its system-wide times instead.
+
 `multipath <bool>` enables Multipath TCP (MPTCP) on the listener. MPTCP lets one TCP connection use several network interfaces at once, which improves throughput and resilience. If the kernel does not support MPTCP or has it disabled, Ferron logs a warning and falls back to standard TCP.
 
 Default: disabled.

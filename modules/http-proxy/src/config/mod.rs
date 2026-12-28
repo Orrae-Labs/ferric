@@ -350,6 +350,13 @@ fn parse_proxy_block(
                     cfg.max_retries_per_upstream = u32::try_from(retries).unwrap_or(u32::MAX);
                 }
             }
+            "tunnel_timeout" => {
+                if first_flag(entries) == Some(false) {
+                    cfg.tunnel_timeout = None;
+                } else if let Some(timeout) = first_duration(entries) {
+                    cfg.tunnel_timeout = Some(timeout);
+                }
+            }
             "retry_interval" => {
                 if let Some(interval) = first_duration(entries) {
                     cfg.retry_interval = interval;

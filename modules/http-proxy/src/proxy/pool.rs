@@ -31,6 +31,7 @@ use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProto
 
 use super::client_tunnel::ClientTunnel;
 use super::ext_connect::tunnel_protocol;
+use super::tunnel::{TunnelEnd, TunnelError, TunnelLimits, copy_tunnel};
 
 /// How much of the body of a replaced error response is read.
 const MAX_DRAINED_BYTES: u64 = 256 * 1024;
@@ -365,6 +366,7 @@ async fn connect_tcp(
         Ok(s) => s,
         Err(e) => return Err(classify_connect_error(Transport::Tcp, e)),
     };
+    ferron_core::tcp::enable_keepalive(&tcp);
     Ok(tcp)
 }
 
@@ -855,6 +857,7 @@ async fn send_via_wrapper(
         ctx,
         &target.upstream,
         (item, in_use),
+        TunnelLimits::new(target.config.tunnel_timeout),
     );
 
     crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
@@ -898,13 +901,15 @@ fn give_back(item: PooledConnection, wrapper: SendRequestWrapper, keepalive: boo
 
 /// Connects the client and the backend after an accepted upgrade, such as
 /// WebSocket, in a task of its own. The tunnel counts toward the limits and the
-/// load balancing with `held` until it ends.
+/// load balancing with `held` until it ends or is silent for longer than `limits`
+/// allow.
 fn handle_upgrade(
     resp_for_upgrade: http::Response<()>,
     req_extensions: http::Extensions,
     ctx: &HttpContext,
     backend: &ResolvedUpstream,
     held: (PooledConnection, InUse),
+    limits: TunnelLimits,
 ) {
     let mut upgrade_request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
     *upgrade_request.extensions_mut() = req_extensions;
@@ -930,75 +935,52 @@ fn handle_upgrade(
     let upgrade_future = zincio_http::prepare_upgrade(&mut upgrade_request);
     zincio::spawn_detached(async move {
         let _held_until_the_end = held;
-        match hyper::upgrade::on(resp_for_upgrade).await {
+        let copied = match hyper::upgrade::on(resp_for_upgrade).await {
             Ok(upgraded_backend) => {
-                if let Some(upgraded_future) = upgrade_future {
-                    match upgraded_future.await {
-                        Some(upgraded_client) => {
-                            let mut backend = ZincioIo::new(upgraded_backend);
-                            let mut client = upgraded_client;
-                            let copied = if is_extended_connect {
-                                let mut client = ClientTunnel::new(client);
-                                tokio::io::copy_bidirectional(&mut backend, &mut client).await
-                            } else {
-                                tokio::io::copy_bidirectional(&mut backend, &mut client).await
-                            };
-
-                            if let Err(e) = copied {
-                                let mut upstream_attrs = upstream_attrs;
-                                upstream_attrs.push((
-                                    "error.message",
-                                    ferron_observability::LogAttributeValue::String(e.to_string()),
-                                ));
-                                events.emit(ferron_observability::Event::Log(
-                                    ferron_observability::LogEvent {
-                                        level: ferron_observability::LogLevel::Warn,
-                                        message: format!(
-                                            "Reverse proxy: HTTP upgrade tunneling failed: {e}"
-                                        ),
-                                        summary: "Reverse proxy: HTTP upgrade tunneling failed"
-                                            .into(),
-                                        target: "ferron-http-proxy",
-                                        attributes: upstream_attrs,
-                                        trace_context,
-                                    },
-                                ));
-                            }
-                        }
-                        None => {
-                            events.emit(ferron_observability::Event::Log(
-                                ferron_observability::LogEvent {
-                                    level: ferron_observability::LogLevel::Warn,
-                                    message: "Reverse proxy: backend HTTP upgrade failed"
-                                        .to_string(),
-                                    summary: "Reverse proxy: backend HTTP upgrade failed".into(),
-                                    target: "ferron-http-proxy",
-                                    attributes: upstream_attrs,
-                                    trace_context,
-                                },
-                            ));
-                        }
+                let Some(client) = upgrade_future else {
+                    return;
+                };
+                let backend = ZincioIo::new(upgraded_backend);
+                match client.await {
+                    Some(client) if is_extended_connect => {
+                        copy_tunnel(ClientTunnel::new(client), backend, limits).await
                     }
+                    Some(client) => copy_tunnel(client, backend, limits).await,
+                    None => Err(TunnelError::Client),
                 }
             }
-            Err(e) => {
-                let mut upstream_attrs = upstream_attrs;
-                upstream_attrs.push((
-                    "error.message",
-                    ferron_observability::LogAttributeValue::String(e.to_string()),
-                ));
-                events.emit(ferron_observability::Event::Log(
-                    ferron_observability::LogEvent {
-                        level: ferron_observability::LogLevel::Warn,
-                        message: format!("Reverse proxy: frontend HTTP upgrade failed: {e}"),
-                        summary: "Reverse proxy: frontend HTTP upgrade failed".into(),
-                        target: "ferron-http-proxy",
-                        attributes: upstream_attrs,
-                        trace_context,
-                    },
-                ));
-            }
+            Err(error) => Err(TunnelError::Backend(error)),
+        };
+        let (level, message, error) = match copied {
+            Ok(TunnelEnd::Closed) => return,
+            Ok(TunnelEnd::Silent) => (
+                ferron_observability::LogLevel::Info,
+                "Reverse proxy: closed a silent tunnel",
+                None,
+            ),
+            Err(error) => (
+                ferron_observability::LogLevel::Warn,
+                error.summary(),
+                error.detail(),
+            ),
+        };
+        if let Some(error) = &error {
+            upstream_attrs.push((
+                "error.message",
+                ferron_observability::LogAttributeValue::String(error.clone()),
+            ));
         }
+        events.emit(ferron_observability::Event::Log(
+            ferron_observability::LogEvent {
+                level,
+                message: error
+                    .map_or_else(|| message.to_owned(), |error| format!("{message}: {error}")),
+                summary: message.into(),
+                target: "ferron-http-proxy",
+                attributes: upstream_attrs,
+                trace_context,
+            },
+        ));
     });
 }
 

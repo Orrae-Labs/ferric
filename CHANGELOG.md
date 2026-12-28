@@ -239,6 +239,7 @@
 - **`connection_timeout` works as documented**: Ferron refused `connection_timeout false`, and warned that it does not know the directive in an `srv` block. Both are now accepted.
 - **Open tunnels count toward the limits**: a WebSocket or other upgraded connection now counts toward `limit`, `proxy_concurrent_conns` and the load balancing algorithms, such as `least_conn`, until it ends. Before, it stopped counting as soon as the backend had accepted it. If you set `limit`, make sure that it leaves room for the tunnels.
 - **A wrong `ttl` of the affinity cookie is refused**: Ferron ignored a value that is not a duration, and the cookie then ended with the browser session. It is now a configuration error.
+- **Abandoned tunnels no longer hold a connection of the `limit`**: when the client or the backend of a WebSocket or another tunnel vanished, or one side ended and the other ignored that, the tunnel stayed open forever. With `limit`, later requests got `503`, also after a reload. A tunnel now ends after `tunnel_timeout` without a byte in either direction, by default 1 hour, and `false` turns that off. Once one side has ended, 60 seconds of silence are enough. Ferron also uses TCP keepalive for the connections to clients and backends.
 
 #### Forward proxy
 

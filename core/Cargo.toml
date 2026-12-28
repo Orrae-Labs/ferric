@@ -17,6 +17,7 @@ zincio = { version = "0.2.22", default-features = false, features = [
     "blocking-default",
 ] }
 core_affinity = "0.8.3"
+socket2 = { version = "0.6.3", features = ["all"] }
 rustc-hash = "2.1"
 
 [target.'cfg(windows)'.dependencies]

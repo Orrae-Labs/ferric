@@ -1167,6 +1167,7 @@ dependencies = [
  "parking_lot",
  "rustc-hash",
  "serde",
+ "socket2",
  "tokio",
  "tokio-util",
  "windows",

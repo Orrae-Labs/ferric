@@ -537,6 +537,7 @@ example.com {
 | Directive          | Arguments         | Description                                                                                                                                  | Default |
 | ------------------ | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `keepalive`        | `[bool: boolean]` | Enable HTTP keep-alive connection pooling.                                                                                                   | `true`  |
+| `tunnel_timeout` | `<duration>` or `false` | How long a tunnel, such as a WebSocket, stays open without a byte in either direction. `false` turns this limit off. | `1h` |
 | `http2`            | `[bool: boolean]` | Enable HTTP/2 for upstream connections.                                                                                                      | `false` |
 | `http2_only`       | `[bool: boolean]` | Use only HTTP/2 for upstream connections.                                                                                                    | `false` |
 | `intercept_errors` | `[bool: boolean]` | Replace upstream 4xx and 5xx responses with Ferron error pages. To use the HTTP/1.x connection again, Ferron reads the rest of the replaced body, and closes the connection if that takes longer than 1 second or is more than 256 KiB. When `false`, Ferron passes the upstream body and headers through unchanged. | `false` |
@@ -616,6 +617,8 @@ Upgrades, such as WebSocket, work between all versions that the client and the b
 - Only the reverse proxy opens such a tunnel. If another module answers an extended CONNECT with a success, such as with a static file, the client gets `501`.
 - An HTTP/2 backend does not get the `Sec-WebSocket-Key` of the client. Ferron computes the `Sec-WebSocket-Accept` for an HTTP/1.1 client, and answers `400` if the client sent no valid key.
 - An open tunnel counts as one connection toward `limit`, `proxy_concurrent_conns` and the load balancing until it ends, also if it shares an HTTP/2 connection. The `timeout` of the `http` block and a reload do not end it.
+- Ferron ends a tunnel after `tunnel_timeout` without a byte in either direction. Once the client or the backend has ended its side, 60 seconds without a byte in the other direction are enough, or `tunnel_timeout` if that is shorter. This limit also applies with `tunnel_timeout false`. A tunnel that is one stream of an HTTP/2 connection counts by its own bytes. If your application can be silent for longer, let it send pings, such as those of WebSocket.
+- Ferron also turns on TCP keepalive for the connections to clients and backends, with a first probe after 60 seconds, then one every 15 seconds. After 5 probes without an answer, the system closes the connection. OpenBSD uses its system-wide times instead.
 
 `request_header` changes request headers before Ferron forwards the request. It supports three forms:
 
@@ -837,6 +840,7 @@ In the table, `backend` is the backend URL or Unix socket path. `ip` is the reso
 | Upstream flapping                                       | WARN  | `upstream.address` (string): backend server URL                                                                                                                                                                                                      |
 | Upstream flapping resolved                              | INFO  | `upstream.address` (string): backend server URL                                                                                                                                                                                                      |
 | Upstream circuit transitioned to half-open              | INFO  | `upstream.address` (string): backend server URL, `ferron.proxy.circuit.open_duration_ms`: open duration in milliseconds                                                                                                                              |
+| Reverse proxy: closed a silent tunnel | INFO | `ferron.proxy.backend_url` (string): backend server URL, `ferron.proxy.backend_unix_path` (string): backend server Unix path |
 | Upstream response truncated                             | WARN  | `ferron.proxy.backend_url` (string): backend server URL, `upstream.bytes_received` (int): bytes received, `upstream.content_length` (int): expected Content-Length                                                                                   |
 
 ### Access log fields

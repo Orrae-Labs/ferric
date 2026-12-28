@@ -224,6 +224,7 @@ async fn accept_loop(
         };
         // Disabling Nagle is a latency tweak; the connection works without it.
         let _nodelay_result = socket.set_nodelay(true);
+        ferron_core::tcp::enable_keepalive(&socket);
 
         // Set TCP buffer sizes on the accepted socket, not just the listener socket.
         // Like the listener's sizes, these are best effort.

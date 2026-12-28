@@ -87,6 +87,8 @@ pub(crate) struct ProxyConfig {
     pub retry_interval: Duration,
     pub retry_budget: Option<RetryBudgetConfig>,
     pub keepalive: bool,
+    /// How long a tunnel may be silent. `None` for no limit.
+    pub tunnel_timeout: Option<Duration>,
     pub http2: bool,
     pub http2_only: bool,
     pub intercept_errors: bool,
@@ -114,6 +116,7 @@ impl Default for ProxyConfig {
             retry_interval: Duration::from_millis(200),
             retry_budget: None,
             keepalive: true,
+            tunnel_timeout: Some(Duration::from_hours(1)),
             http2: false,
             http2_only: false,
             intercept_errors: false,

@@ -145,6 +145,7 @@ fn validate_proxy_block(
         sub.insert("retry_interval".to_string());
     }
     validate_duration(block, "retry_interval")?;
+    validate_duration_or_false(block, "tunnel_timeout", &mut sub)?;
     ferron_core::validate_nested!(block, used(sub), keepalive, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferron_core::validate_nested!(block, used(sub), http2, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferron_core::validate_nested!(block, used(sub), http2_only, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
@@ -258,16 +259,16 @@ fn validate_duration(
     Ok(())
 }
 
-/// Checks the `connection_timeout` of an `upstream` or `srv` block, which can be
-/// `false`.
-fn validate_connection_timeout(
+/// Checks the directive `name`, a duration or `false`.
+fn validate_duration_or_false(
     block: &ServerConfigurationBlock,
+    name: &str,
     used: &mut std::collections::HashSet<String>,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-    let Some(timeout) = block.directives.get("connection_timeout") else {
+    let Some(timeout) = block.directives.get(name) else {
         return Ok(());
     };
-    used.insert("connection_timeout".to_string());
+    used.insert(name.to_string());
     let is_off = |entry: &ServerConfigurationDirectiveEntry| {
         entry
             .args
@@ -278,7 +279,7 @@ fn validate_connection_timeout(
     if timeout.iter().all(is_off) {
         return Ok(());
     }
-    validate_duration(block, "connection_timeout")
+    validate_duration(block, name)
 }
 
 fn validate_request_header(
@@ -381,7 +382,7 @@ fn validate_upstream_block(
     ferron_core::validate_nested!(block, used(sub), logical_dns, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferron_core::validate_nested!(block, used(sub), dns_servers, args(1) => [ServerConfigurationValue::String(_, _)]);
     validate_dns_servers(block)?;
-    validate_connection_timeout(block, &mut sub)?;
+    validate_duration_or_false(block, "connection_timeout", &mut sub)?;
     // STUB: Intentional platform stub. The `unix` subdirective is rejected on non-Unix
     // platforms; on Unix the full validation below applies.
     #[cfg(not(unix))]
@@ -530,7 +531,7 @@ fn validate_srv_block(
         sub.insert("idle_timeout".to_string());
     }
     validate_duration(block, "idle_timeout")?;
-    validate_connection_timeout(block, &mut sub)?;
+    validate_duration_or_false(block, "connection_timeout", &mut sub)?;
     ferron_core::validate_nested!(block, used(sub), dns_servers, args(1) => [ServerConfigurationValue::String(_, _)]);
     validate_dns_servers(block)?;
     ferron_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
@@ -900,10 +901,10 @@ mod tests {
         }
     }
 
-    // Requirement: the connection timeout can be turned off, as documented, and
-    // is known in both blocks that have it.
+    // Requirement: the timeouts for connections and tunnels can be turned off, as
+    // documented, and are known in the blocks that have them.
     #[test]
-    fn a_connection_timeout_is_a_duration_or_false() {
+    fn some_timeouts_are_a_duration_or_false() {
         for (value, is_valid) in [
             (ServerConfigurationValue::Boolean(false, None), true),
             (
@@ -916,18 +917,23 @@ mod tests {
                 false,
             ),
         ] {
-            let entry = ServerConfigurationDirectiveEntry {
-                args: vec![value],
-                children: None,
-                span: None,
-            };
-            let block = ServerConfigurationBlock {
-                directives: Arc::new(
-                    std::iter::once(("connection_timeout".to_owned(), vec![entry])).collect(),
+            for (name, validate) in [
+                (
+                    "connection_timeout",
+                    validate_upstream_block as fn(&_, &mut _) -> _,
                 ),
-                ..ServerConfigurationBlock::default()
-            };
-            for validate in [validate_upstream_block, validate_srv_block] {
+                ("connection_timeout", validate_srv_block),
+                ("tunnel_timeout", validate_proxy_block),
+            ] {
+                let entry = ServerConfigurationDirectiveEntry {
+                    args: vec![value.clone()],
+                    children: None,
+                    span: None,
+                };
+                let block = ServerConfigurationBlock {
+                    directives: Arc::new(std::iter::once((name.to_owned(), vec![entry])).collect()),
+                    ..ServerConfigurationBlock::default()
+                };
                 let mut context = context();
                 let result = validate(&block, &mut context);
                 assert_eq!(result.is_ok(), is_valid, "{:?}", block.directives);

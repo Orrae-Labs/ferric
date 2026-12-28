@@ -47,6 +47,7 @@ pub mod providers;
 pub mod registry;
 pub mod runtime;
 pub mod shutdown;
+pub mod tcp;
 
 /// A server component that can be registered and started at runtime.
 ///

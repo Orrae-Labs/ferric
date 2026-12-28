@@ -3,8 +3,9 @@
 
 use std::future::poll_fn;
 use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -288,13 +289,18 @@ fn upgrade(port: u16, protocol: &str, path: &str, fields: &str) -> (String, TcpS
          Upgrade: {protocol}\r\n{fields}\r\n"
     )
     .unwrap();
+    (read_head(&mut stream), stream)
+}
+
+/// Reads the head of a message in lower case, and nothing of what follows it.
+fn read_head(stream: &mut TcpStream) -> String {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
         assert_eq!(stream.read(&mut byte).unwrap(), 1, "{head:?}");
         head.extend(byte);
     }
-    (String::from_utf8(head).unwrap().to_lowercase(), stream)
+    String::from_utf8(head).unwrap().to_lowercase()
 }
 
 fn websocket(port: u16, path: &str) -> (String, TcpStream) {
@@ -835,6 +841,126 @@ fn a_tunnel_counts_toward_the_limit() {
         });
         echo(&mut second, b"still here");
     }
+}
+
+// Requirement: a tunnel without a byte in either direction for the
+// `tunnel_timeout` gives its connection back, whatever the version of the
+// backend. Bytes keep it open.
+#[test]
+fn a_silent_tunnel_ends() {
+    let lab = Lab::new();
+    let http1 = http1_backend("http1");
+    let http2 = TunnelBackend::start(None, true);
+    for (version, address) in [("", http1), ("http2_only true\n", http2.address)] {
+        let (port, _edge) = lab.edge(&format!(
+            "{version}tunnel_timeout \"2s\"\nupstream \"http://{address}\" {{\nlimit 1\n\
+             connection_timeout \"1s\"\n}}"
+        ));
+        let (head, mut tunnel) = websocket(port, "/chat");
+        assert!(head.starts_with("http/1.1 101 "), "{head}");
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(500));
+            echo(&mut tunnel, b"still here");
+        }
+        assert_eq!(get(port, "app.example", &[]).status, 503, "{version}");
+        wait_until("the connection of the silent tunnel is free", || {
+            get(port, "app.example", &[]).status == 200
+        });
+        assert_eq!(tunnel.read(&mut [0]).unwrap(), 0, "{version}");
+    }
+}
+
+/// How many bytes go through a tunnel after one side has ended, and the time
+/// between them.
+const LATE_BYTES: usize = 10;
+const LATE_INTERVAL: Duration = Duration::from_millis(300);
+
+fn send_late_bytes(stream: &mut TcpStream) {
+    for _ in 0..LATE_BYTES {
+        stream.write_all(b"x").unwrap();
+        std::thread::sleep(LATE_INTERVAL);
+    }
+}
+
+/// An HTTP/1.1 backend that never closes the connection of a tunnel. It ends its
+/// side of `/ended` at once. In other tunnels it sends some bytes after the
+/// client has ended its side. It counts the bytes that it gets.
+fn stubborn_backend() -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let received = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&received);
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let count = Arc::clone(&count);
+            std::thread::spawn(move || {
+                let head = read_head(&mut stream);
+                if !head.contains("upgrade: websocket") {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .unwrap();
+                    return;
+                }
+                stream
+                    .write_all(
+                        b"HTTP/1.1 101 Switching Protocols\r\n\
+                          Connection: upgrade\r\nUpgrade: websocket\r\n\r\n",
+                    )
+                    .unwrap();
+                let has_ended = head.starts_with("get /ended ");
+                if has_ended {
+                    stream.shutdown(Shutdown::Write).unwrap();
+                }
+                while matches!(stream.read(&mut [0]), Ok(1)) {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                if !has_ended {
+                    send_late_bytes(&mut stream);
+                }
+                loop {
+                    std::thread::park();
+                }
+            });
+        }
+    });
+    (address, received)
+}
+
+// Requirement: once one side of a tunnel has ended, the tunnel goes on while the
+// other side sends, and then gives its connection back although that side never
+// ends its own.
+#[test]
+fn a_half_closed_tunnel_ends_once_it_is_silent() {
+    let lab = Lab::new();
+    let (address, received) = stubborn_backend();
+    let (port, _edge) = lab.edge(&format!(
+        "tunnel_timeout \"1s\"\nupstream \"http://{address}\" {{\nlimit 1\n\
+         connection_timeout \"1s\"\n}}"
+    ));
+    let is_free = || get(port, "app.example", &[]).status == 200;
+
+    let (head, mut client) = websocket(port, "/client");
+    assert!(head.starts_with("http/1.1 101 "), "{head}");
+    client.shutdown(Shutdown::Write).unwrap();
+    client.read_exact(&mut [0]).unwrap();
+    assert!(!is_free());
+    client.read_exact(&mut [0; LATE_BYTES - 1]).unwrap();
+    wait_until("the backend that ignores the end holds nothing", is_free);
+
+    let (head, mut client) = websocket(port, "/ended");
+    assert!(head.starts_with("http/1.1 101 "), "{head}");
+    assert_eq!(client.read(&mut [0]).unwrap(), 0);
+    let mut sender = client.try_clone().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || send_late_bytes(&mut sender));
+        std::thread::sleep(LATE_INTERVAL);
+        assert!(!is_free());
+    });
+    wait_until("the client that ignores the end holds nothing", is_free);
+    assert_eq!(received.load(Ordering::Relaxed), LATE_BYTES);
+    drop(client);
 }
 
 // Requirement: `least_conn` counts an open tunnel as a connection.
