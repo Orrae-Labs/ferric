@@ -169,3 +169,28 @@ async fn every_decided_close_is_announced() {
         }
     }
 }
+
+// Requirement: a client can still use its idle connection when only the next response is to be the
+// last one.
+#[tokio::test]
+async fn an_idle_connection_can_have_one_last_request() {
+    LocalSet::new()
+        .run_until(async {
+            let last = CancellationToken::new();
+            let (mut client, server) = tokio::io::duplex(4096);
+            let options = Http1Options::new().without_timeouts();
+            let connection = Http1::new(server, options).last_response_token(last.clone());
+            let served = tokio::task::spawn_local(connection.handle(|_request| async {
+                Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"served"))))
+            }));
+            client.write_all(REQUEST).await.unwrap();
+            let first = read_one_response(&mut client).await;
+            assert!(!first.contains("connection: close"), "{first}");
+            last.cancel();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            client.write_all(&REQUEST.repeat(2)).await.unwrap();
+            assert_served_and_closed(&read_all(&mut client).await);
+            within(served).await.unwrap().unwrap();
+        })
+        .await;
+}

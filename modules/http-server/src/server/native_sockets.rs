@@ -405,6 +405,9 @@ pub(super) struct ConnectionDriver {
     shutdown_token: CancellationToken,
     reload: Arc<ReloadSignal>,
     request_received: CancellationToken,
+    /// Set if the protocol can announce its last response while the client may still send a
+    /// request ([`Http1::last_response_token`]).
+    last_response: Option<CancellationToken>,
 }
 
 impl HttpConnection {
@@ -478,12 +481,20 @@ impl HttpConnection {
             shutdown_token,
             reload: Arc::clone(&server_config.reload),
             request_received,
+            last_response: None,
         };
         (state, driver)
     }
 }
 
 impl ConnectionDriver {
+    /// The token for [`Http1::last_response_token`], which a reload cancels.
+    fn last_response_token(&mut self) -> CancellationToken {
+        self.last_response
+            .get_or_insert_with(CancellationToken::new)
+            .clone()
+    }
+
     /// Runs the connection until it ends. When the listener shuts down or the
     /// configuration reloads, the connection is shut down gracefully and
     /// still awaited. A connection that has its first turn too long after a
@@ -542,8 +553,16 @@ impl ConnectionDriver {
             () = self.shutdown_token.cancelled() => return,
             deadline = self.reload.received() => deadline,
         };
-        // The first request can be on its way. Its client would get a reset
-        // connection, and could not tell this from a server that is down.
+        // A request can be on its way. Its client would get a reset connection,
+        // and could not tell this from a server that is down.
+        if let Some(last_response) = &self.last_response {
+            last_response.cancel();
+            tokio::select! {
+                () = self.shutdown_token.cancelled() => {}
+                () = zincio::time::sleep_until(deadline) => {}
+            }
+            return;
+        }
         tokio::select! {
             () = self.shutdown_token.cancelled() => {}
             () = self.request_received.cancelled() => {}
@@ -642,11 +661,12 @@ pub(super) async fn handle_http1_connection<S>(socket: S, connection: HttpConnec
 where
     S: Socket + tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
-    let (handler_state, driver) = connection.into_parts();
+    let (handler_state, mut driver) = connection.into_parts();
     let graceful_shutdown = handler_state.graceful_shutdown.clone();
     let socket = FairIo::new(socket);
     let connection_future = Http1::new(socket, build_http1_options(&driver.connection_options))
         .graceful_shutdown_token(graceful_shutdown.clone())
+        .last_response_token(driver.last_response_token())
         .handle_with_error_fn(
             build_request_handler(handler_state.clone()),
             build_bad_request_handler(handler_state.clone()),
@@ -693,11 +713,12 @@ where
         + Unpin
         + 'static,
 {
-    let (handler_state, driver) = connection.into_parts();
+    let (handler_state, mut driver) = connection.into_parts();
     let graceful_shutdown = handler_state.graceful_shutdown.clone();
     let socket = FairIo::new(socket);
     let connection_future = Http1::new(socket, build_http1_options(&driver.connection_options))
         .graceful_shutdown_token(graceful_shutdown.clone())
+        .last_response_token(driver.last_response_token())
         .zerocopy_by_io()
         .handle_with_error_fn(
             build_request_handler(handler_state.clone()),
@@ -769,6 +790,7 @@ mod tests {
             shutdown_token: CancellationToken::new(),
             reload: Arc::default(),
             request_received: CancellationToken::new(),
+            last_response: None,
         }
     }
 

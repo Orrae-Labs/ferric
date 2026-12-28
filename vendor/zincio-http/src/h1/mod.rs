@@ -107,6 +107,7 @@ pub struct Http1<Io> {
     io: Io,
     options: options::Http1Options,
     cancel_token: Option<CancellationToken>,
+    last_response_token: Option<CancellationToken>,
     parsed_headers: Box<[MaybeUninit<httparse::Header<'static>>]>,
     date: DateCache,
     cached_headers: Option<HeaderMap>,
@@ -157,6 +158,7 @@ where
             io,
             options,
             cancel_token: None,
+            last_response_token: None,
             parsed_headers,
             date: DateCache::default(),
             cached_headers: None,
@@ -178,6 +180,17 @@ where
     #[inline]
     pub fn graceful_shutdown_token(mut self, token: CancellationToken) -> Self {
         self.cancel_token = Some(token);
+        self
+    }
+
+    /// Attaches a [`CancellationToken`] that makes the next response the last one.
+    ///
+    /// Once it is cancelled, the next response announces the end of the connection. Unlike
+    /// [`graceful_shutdown_token`](Self::graceful_shutdown_token), an idle connection stays open
+    /// until then, since the client can be about to use it.
+    #[inline]
+    pub fn last_response_token(mut self, token: CancellationToken) -> Self {
+        self.last_response_token = Some(token);
         self
     }
 
@@ -656,10 +669,10 @@ where
 
                         // The client must not reuse a connection that ends after this response. If
                         // the body is not complete by now, nobody knows whether it ever will be.
-                        let is_shutting_down = self
-                            .cancel_token
-                            .as_ref()
-                            .is_some_and(CancellationToken::is_cancelled);
+                        let is_shutting_down = [&self.cancel_token, &self.last_response_token]
+                            .into_iter()
+                            .flatten()
+                            .any(CancellationToken::is_cancelled);
                         let framing = set_framing(&mut response, version, is_head, is_upgrade);
                         if is_shutting_down
                             || framing == Framing::UntilClose

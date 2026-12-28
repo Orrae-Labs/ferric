@@ -400,6 +400,7 @@
 - **A transfer coding overrides the length of a response**: if a backend or a module sends both `Transfer-Encoding` and `Content-Length`, Ferron ignores the length (RFC 9112 section 6.3). Before, it could send and cache a response that was cut to that length.
 - **A request body has 10 seconds after the response**: if a backend answers before it has read the whole body, the HTTP/1 connection now ends after that time at the latest.
 - **Timeouts are on time while Ferron is busy**: the timers of the async runtime lost a fraction of a millisecond each time a thread looked at them, so timeouts came late under load. In a test with one busy client and a debug build, a limit of 2 seconds took up to 2.8 seconds. It is now 2.0 seconds.
+- **A reload no longer closes idle HTTP/1 connections at once**: a client that sent its next request at that moment got no response. For 5 seconds, such a connection now still gets one response, which announces the close.
 
 #### HTTP basic authentication
 

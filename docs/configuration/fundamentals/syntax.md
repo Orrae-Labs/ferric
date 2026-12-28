@@ -244,7 +244,7 @@ Ferron accepts connections without a break during a reload. The ports and socket
 - A request that is in progress runs to its end. Then Ferron closes the connection. With HTTP/1.1, the response says so with `Connection: close`, unless Ferron had already started to send it when the reload came.
 - A connection without a request yet gets until 5 seconds after the reload, so that a client that has just connected gets a response. The previous configuration serves this request too, including its access rules. Ferron closes a connection whose TLS handshake ends later than that without a response.
 - The previous configuration answers only the first request of such a connection. With HTTP/2 and HTTP/3, it also answers the requests that the client has sent together with the first one.
-- Ferron closes an idle connection at once. A client that reuses its connections has to open a new one.
+- An idle HTTP/1 connection can still have one request within 5 seconds after the reload. The response has `Connection: close`. After that time, Ferron closes the connection. With HTTP/2 and HTTP/3, Ferron tells the client at once that it has to open a new connection.
 
 If Ferron cannot use the new configuration, for example because a certificate file is missing, it refuses the whole reload and keeps the previous configuration for every host. It logs an error that starts with `The configuration reload was refused`.
 

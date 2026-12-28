@@ -1020,3 +1020,44 @@ fn a_response_during_a_reload_announces_the_close() {
         response.text
     );
 }
+
+// Requirement: a client that uses its idle connection just after a reload gets a response, which
+// announces the close. A connection that stays idle ends.
+#[test]
+fn a_reload_waits_for_the_next_request_of_an_idle_connection() {
+    fn read_response(stream: &mut TcpStream, page: &str) -> String {
+        let mut text = String::new();
+        while !text.contains(page) {
+            let mut part = [0; 1024];
+            let read = stream.read(&mut part).unwrap();
+            assert_ne!(read, 0, "the connection ended after {text:?}");
+            text.push_str(std::str::from_utf8(&part[..read]).unwrap());
+        }
+        text
+    }
+
+    let lab = Lab::new();
+    let port = free_port();
+    let ferron = Ferron::start(lab.path(), "idle", port, &tcp_config(port, "page-0"));
+    let [mut used, mut silent] = [(); 2].map(|()| {
+        let mut stream = connect(port).unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let response = read_response(&mut stream, "page-0").to_lowercase();
+        assert!(!response.contains("connection: close"), "{response}");
+        stream
+    });
+    let start = Instant::now();
+    ferron.reload_with(&tcp_config(port, "page-1"));
+    wait_until("the new configuration is loaded", || {
+        get(port, "localhost", &[]).text.contains("page-1")
+    });
+    let request = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let response = exchange(&mut used, request).unwrap();
+    assert_ok(&response, "page-0");
+    let text = response.text.to_lowercase();
+    assert!(text.contains("connection: close"), "{text}");
+    assert_eq!(silent.read(&mut [0]).unwrap(), 0);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
