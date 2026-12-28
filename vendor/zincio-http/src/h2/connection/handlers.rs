@@ -236,9 +236,10 @@ where
         // because every send wakes the drive loop, which drains it.
         // Larger bounds only preallocate memory per stream (heap profiles
         // showed ~76 MiB across 38k streams for 32/16).
-        let (reset_tx, reset_rx) = kanal::bounded_async(1);
         let (msg_tx, msg_rx) = kanal::bounded_async(8);
-        let mut entry = StreamEntry::new(reset_tx, msg_rx);
+        let cancelled = CancellationToken::new();
+        let mut entry = StreamEntry::new(msg_rx);
+        entry.task = Some(cancelled.clone().drop_guard());
         entry.send_window = i64::from(self.peer.initial_window_size);
         entry.content_length = parsed.content_length;
         entry.remote_ended = end_stream;
@@ -312,9 +313,8 @@ where
             Ok::<Response<ConnBody>, std::io::Error>(response.map(ConnBody::new))
         });
 
-        zincio::spawn(StreamDriver::new(
+        let driver = StreamDriver::new(
             response_fut,
-            reset_rx,
             msg_tx,
             self.wake_tx.clone(),
             early_hints_rx,
@@ -323,7 +323,10 @@ where
             parsed.is_connect,
             is_head,
             upgrade,
-        ));
+        );
+        zincio::spawn_detached(async move {
+            cancelled.run_until_cancelled_owned(driver).await;
+        });
     }
 
     /// Remembers how a stream ended, for the frames that may still come on it
@@ -510,12 +513,6 @@ where
             self.pending_accept_resets += 1;
         }
         self.mark_closed(stream_id, ClosedStream::Finished);
-        // Unblock the task: the body reader reports the reset and the
-        // task ends. Dropping the entry also severs the message
-        // channel, which finishes the task if it was parked.
-        if !entry.remote_ended {
-            entry.send_reset(error_code);
-        }
     }
 
     #[inline]
@@ -628,8 +625,7 @@ where
     }
 
     /// Queues a RST_STREAM for a stream error and forgets the stream.
-    /// The task is severed by dropping the entry's channels, so it
-    /// ends on its next poll.
+    /// Dropping the entry ends its task.
     #[inline]
     pub(crate) fn stream_error(&mut self, stream_id: u32, reason: Reason) {
         self.report_stream_error(stream_id, format!("{reason:?} ({:#x})", reason.code()));

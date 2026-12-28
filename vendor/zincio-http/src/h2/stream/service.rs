@@ -5,12 +5,15 @@ enum ServicePoll<ResB> {
     Done,
     /// The handler failed: nothing answers the stream, so it is reset.
     Failed,
-    /// Waiting on a response, early hints, or peer reset.
+    /// Waiting on a response or early hints.
     Pending,
     /// The final response is ready to be piped to the connection.
     Body(ResB),
     /// The stream is upgraded
-    Upgrade(super::super::upgrade::UpgradedSendStreamTask),
+    Upgrade(
+        super::super::upgrade::UpgradedSendStreamTask,
+        kanal::AsyncSender<u32>,
+    ),
 }
 
 pin_project! {
@@ -18,14 +21,13 @@ pin_project! {
     /// interim and final responses to the connection, and pipes the
     /// response body as chunks.
     ///
-    /// The task stops when the response is fully handed over, when the
-    /// peer resets the stream, or when the connection goes away. On
-    /// every exit path it first enqueues [`StreamMsg::Closed`], so the
-    /// connection can drop its per-stream state.
+    /// The task stops when the response is fully handed over, and enqueues
+    /// [`StreamMsg::Closed`] first, so that the connection can drop its
+    /// per-stream state. When the peer resets the stream, or when the
+    /// connection goes away, the connection drops the task.
     pub(crate) struct StreamDriver<Fut, ResB> {
         #[pin]
         outbound: SendSlot<StreamMsg>,
-        reset_rx: kanal::AsyncReceiver<u32>,
         // Pokes the connection's drive loop when a message lands in
         // the channel, so responses are delivered even while the peer
         // idles.
@@ -72,6 +74,7 @@ pin_project! {
         Upgrade {
             #[pin]
             task: super::super::upgrade::UpgradedSendStreamTask,
+            _reset_tx: kanal::AsyncSender<u32>,
         },
     }
 }
@@ -81,7 +84,6 @@ impl<Fut, ResB> StreamDriver<Fut, ResB> {
     #[inline]
     pub(crate) fn new(
         response_fut: Fut,
-        reset_rx: kanal::AsyncReceiver<u32>,
         msg_tx: kanal::AsyncSender<StreamMsg>,
         wake_tx: kanal::AsyncSender<()>,
         early_hints_rx: EarlyHintsReceiver,
@@ -97,7 +99,6 @@ impl<Fut, ResB> StreamDriver<Fut, ResB> {
     ) -> Self {
         Self {
             outbound: SendSlot::new(msg_tx),
-            reset_rx,
             wake_tx,
             // Grows on demand; steady state holds only a few messages.
             queue: VecDeque::new(),
@@ -169,7 +170,6 @@ where
                     match Self::poll_service(
                         this.outbound.as_mut(),
                         this.wake_tx,
-                        this.reset_rx,
                         response_fut,
                         early_hints_rx,
                         response_done,
@@ -201,8 +201,11 @@ where
                             });
                             continue;
                         }
-                        ServicePoll::Upgrade(task) => {
-                            this.state.set(StreamDriverState::Upgrade { task });
+                        ServicePoll::Upgrade(task, reset_tx) => {
+                            this.state.set(StreamDriverState::Upgrade {
+                                task,
+                                _reset_tx: reset_tx,
+                            });
                             continue;
                         }
                     }
@@ -215,7 +218,6 @@ where
                 } => {
                     match Self::poll_body(
                         this.outbound.as_mut(),
-                        this.reset_rx,
                         this.wake_tx,
                         headers,
                         first_frame,
@@ -227,7 +229,7 @@ where
                         Poll::Pending => return Poll::Pending,
                     }
                 }
-                StreamDriverProj::Upgrade { task } => match task.poll(cx) {
+                StreamDriverProj::Upgrade { task, .. } => match task.poll(cx) {
                     Poll::Ready(()) => {}
                     Poll::Pending => return Poll::Pending,
                 },
@@ -248,7 +250,7 @@ where
     ResBE: std::error::Error + 'static,
     ResE: std::error::Error + 'static,
 {
-    /// Polls the service state: the response future, peer resets, the
+    /// Polls the service state: the response future, the
     /// `100 Continue` trigger and early hints. Returns only with the
     /// outbound channel drained.
     #[allow(clippy::too_many_arguments)]
@@ -256,7 +258,6 @@ where
     fn poll_service(
         mut outbound: Pin<&mut SendSlot<StreamMsg>>,
         wake_tx: &kanal::AsyncSender<()>,
-        reset_rx: &mut kanal::AsyncReceiver<u32>,
         mut response_fut: Pin<&mut Fut>,
         mut early_hints_rx: Pin<&mut EarlyHintsReceiver>,
         response_done: &mut bool,
@@ -277,17 +278,20 @@ where
     ) -> ServicePoll<ResB> {
         loop {
             if *response_done {
-                if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade.take()
-                    && upgraded.load(Ordering::Relaxed)
-                {
-                    let (upgraded, task) = super::super::upgrade::pair(
-                        recv_stream,
-                        outbound.sender().clone(),
-                        reset_rx.clone(),
-                        wake_tx.clone(),
-                    );
-                    let _ = upgrade_tx.send(crate::Upgraded::new(upgraded, None));
-                    return ServicePoll::Upgrade(task);
+                if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade.take() {
+                    if upgraded.load(Ordering::Relaxed) {
+                        // Resets arrive by dropping this driver, so nothing is
+                        // sent here. A closed channel would mean a reset.
+                        let (reset_tx, reset_rx) = kanal::bounded_async(1);
+                        let (upgraded, task) = super::super::upgrade::pair(
+                            recv_stream,
+                            outbound.sender().clone(),
+                            reset_rx,
+                            wake_tx.clone(),
+                        );
+                        let _ = upgrade_tx.send(crate::Upgraded::new(upgraded, None));
+                        return ServicePoll::Upgrade(task, reset_tx);
+                    }
                 }
 
                 match body.take() {
@@ -355,10 +359,6 @@ where
                 *body = response_body;
                 *response_done = true;
                 continue;
-            }
-            match std::pin::pin!(reset_rx.recv()).poll(cx) {
-                Poll::Ready(_) => return ServicePoll::Done,
-                Poll::Pending => {}
             }
             if *send_continue
                 && !*continue_sent
@@ -452,7 +452,6 @@ where
     #[inline]
     fn poll_body(
         mut outbound: Pin<&mut SendSlot<StreamMsg>>,
-        reset_rx: &mut kanal::AsyncReceiver<u32>,
         wake_tx: &kanal::AsyncSender<()>,
         headers: &mut Option<http::response::Parts>,
         first_frame: &mut Option<http_body::Frame<Bytes>>,
@@ -482,10 +481,6 @@ where
                 return Poll::Ready(());
             }
 
-            match std::pin::pin!(reset_rx.recv()).poll(cx) {
-                Poll::Ready(_) => return Poll::Ready(()),
-                Poll::Pending => {}
-            }
             let poll_frame = if let Some(frame) = first_frame.take() {
                 Poll::Ready(Some(Ok(frame)))
             } else {

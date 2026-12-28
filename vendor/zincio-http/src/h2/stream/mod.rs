@@ -13,9 +13,9 @@
 //!   response body back over a [`mpsc`] channel ([`StreamMsg`]). It
 //!   never touches the wire or the HPACK tables.
 //! - The request body handed to the user is [`H2Body`], fed by the
-//!   connection task over a second bounded channel ([`BodyMsg`]); peer
-//!   RST_STREAM frames arrive on a separate channel the task polls
-//!   beside the response future.
+//!   connection task over a second bounded channel ([`BodyMsg`]).
+//! - The connection task ends a stream task by dropping its
+//!   [`StreamEntry`]: on RST_STREAM, and when the connection ends.
 //!
 //! Flow control lives on the connection side (C2): this module queues
 //! DATA via `StreamEntry::pending_data` and the connection drains it
@@ -36,6 +36,7 @@ use bytes::Bytes;
 use http::{HeaderMap, Method, Response, StatusCode, Uri};
 use http_body::{Body, Frame};
 use pin_project_lite::pin_project;
+use tokio_util::sync::DropGuard;
 
 use super::hpack::Header;
 use crate::Protocol;
@@ -88,8 +89,10 @@ pub(crate) struct StreamEntry {
     /// `None` when the request ended with HEADERS (typical GET): no body
     /// frames can arrive, so no channel is allocated at all.
     pub(crate) body_tx: Option<kanal::AsyncSender<BodyMsg>>,
-    /// Peer RST_STREAM notifications (receiver lives in the task).
-    pub(crate) reset_tx: kanal::AsyncSender<u32>,
+    /// Ends the stream task when the entry is dropped, and with it the
+    /// handler or the response body: the peer reset the stream, or the
+    /// connection is gone, so nobody waits for the response.
+    pub(crate) task: Option<DropGuard>,
     /// Outbound response messages (sender lives in the task).
     pub(crate) msg_rx: kanal::AsyncReceiver<StreamMsg>,
     /// The stream task produced a final response (HEADERS, DATA, or
@@ -125,13 +128,10 @@ pub(crate) struct StreamEntry {
 
 impl StreamEntry {
     #[inline]
-    pub(crate) fn new(
-        reset_tx: kanal::AsyncSender<u32>,
-        msg_rx: kanal::AsyncReceiver<StreamMsg>,
-    ) -> Self {
+    pub(crate) fn new(msg_rx: kanal::AsyncReceiver<StreamMsg>) -> Self {
         StreamEntry {
             body_tx: None,
-            reset_tx,
+            task: None,
             msg_rx,
             response_started: false,
             remote_ended: false,
@@ -154,11 +154,6 @@ impl StreamEntry {
             Some(tx) => tx.send(msg).await.is_ok(),
             None => false,
         }
-    }
-
-    #[inline]
-    pub(crate) fn send_reset(&self, code: u32) {
-        let _ = self.reset_tx.try_send(code);
     }
 }
 

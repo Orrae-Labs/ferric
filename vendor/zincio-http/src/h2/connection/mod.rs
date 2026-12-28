@@ -548,6 +548,9 @@ where
                 }
                 _ = shutdown_fut => {
                     self.begin_graceful_shutdown();
+                    // A wake may have arrived together with the signal. Its
+                    // receiver is dropped with this iteration.
+                    self.drain_outbound();
                     self.flush().await?;
                 }
                 _ = idle => {
