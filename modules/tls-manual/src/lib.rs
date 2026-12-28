@@ -53,7 +53,7 @@ impl Provider<TlsContext> for TlsManualProvider {
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
 
-        let resumption = SessionResumption::from_config(&ctx.config)?;
+        let resumption = SessionResumption::from_config(&ctx.config, &ctx.registry)?;
 
         let certs = load_certs(&tls_config.cert_path.ok_or_else(|| {
             std::io::Error::new(

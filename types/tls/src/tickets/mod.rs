@@ -25,6 +25,7 @@ use aws_lc_rs::hmac::{self, Key as HmacKey};
 use aws_lc_rs::iv::FixedLength;
 use rustls::server::ProducesTickets;
 use rustls_pki_types::UnixTime;
+use std::collections::HashSet;
 use std::fs::TryLockError;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
@@ -381,31 +382,47 @@ fn lock_key_file(filename: &str) -> Result<fs::File, TryLockError> {
     Ok(file)
 }
 
+/// The key files whose lock was not released in time during one start or reload.
+/// Other hosts with the same file do not wait for it again.
+#[derive(Default)]
+pub(crate) struct AbandonedLocks(Mutex<HashSet<PathBuf>>);
+
 /// Creates the key file with `num_keys` random keys, unless another instance
 /// does so first.
 ///
 /// # Errors
 ///
 /// Returns an error if the file cannot be written, or if another instance holds
-/// the lock on it for several seconds.
-pub(crate) fn create_ticket_keys(filename: &str, num_keys: usize) -> std::io::Result<()> {
-    create_ticket_keys_within(filename, num_keys, Duration::from_secs(5))
+/// the lock on it for several seconds without creating it.
+pub(crate) fn create_ticket_keys(
+    filename: &str,
+    num_keys: usize,
+    abandoned: &AbandonedLocks,
+) -> std::io::Result<()> {
+    create_ticket_keys_within(filename, num_keys, abandoned, Duration::from_secs(5))
 }
 
 /// As [`create_ticket_keys`], but waits for the lock for `patience`.
 fn create_ticket_keys_within(
     filename: &str,
     num_keys: usize,
+    abandoned: &AbandonedLocks,
     patience: Duration,
 ) -> std::io::Result<()> {
+    let path = link_target(Path::new(filename))?;
     let start = Instant::now();
     let _lock = loop {
         match lock_key_file(filename) {
             Ok(lock) => break Some(lock),
-            Err(TryLockError::WouldBlock) if start.elapsed() < patience => {
+            // The file appears with all keys in it, so the lock no longer matters.
+            Err(TryLockError::WouldBlock) if path.exists() => return Ok(()),
+            Err(TryLockError::WouldBlock)
+                if start.elapsed() < patience && !abandoned.0.lock().contains(&path) =>
+            {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(TryLockError::WouldBlock) => {
+                abandoned.0.lock().insert(path);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     format!("another process holds the lock {filename}.lock"),
@@ -420,7 +437,7 @@ fn create_ticket_keys_within(
             }
         }
     };
-    if Path::new(filename).exists() {
+    if path.exists() {
         return Ok(());
     }
     ferron_core::log_info!("Generating initial ticket keys at {filename} ({num_keys} keys)");

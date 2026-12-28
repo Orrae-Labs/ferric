@@ -469,6 +469,7 @@ impl<C: 'static> TypedStageRegistry<C> {
 pub struct Registry {
     stage_registries: RwLock<HashMap<TypeId, Arc<dyn AnyStageRegistry>>>,
     provider_registries: RwLock<HashMap<TypeId, Arc<dyn AnyProviderRegistry>>>,
+    shared: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
 }
 
 impl Default for Registry {
@@ -485,7 +486,24 @@ impl Registry {
         Self {
             stage_registries: RwLock::new(HashMap::new()),
             provider_registries: RwLock::new(HashMap::new()),
+            shared: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// The `T` of this registry, which starts with its default value.
+    ///
+    /// Each start or reload has a registry of its own, so this is for what the
+    /// modules and providers of one load have in common.
+    #[must_use]
+    pub fn shared<T: Any + Send + Sync + Default>(&self) -> Arc<T> {
+        let value = Arc::clone(
+            self.shared
+                .write()
+                .entry(TypeId::of::<T>())
+                .or_insert_with(|| Arc::new(T::default())),
+        );
+        // The key is the type of the value.
+        value.downcast().unwrap_or_default()
     }
 
     /// Register a stage for a specific context type.
@@ -795,5 +813,14 @@ mod tests {
         let forward_order = ordered_names(&forward);
         assert_eq!(forward_order.len(), names.len());
         assert_eq!(forward_order, ordered_names(&backward));
+    }
+
+    // Requirement: what one load remembers is not known to the next one.
+    #[test]
+    fn a_shared_value_belongs_to_one_registry() {
+        let registry = Registry::new();
+        *registry.shared::<RwLock<u8>>().write() = 1;
+        assert_eq!(*registry.shared::<RwLock<u8>>().read(), 1);
+        assert_eq!(*Registry::new().shared::<RwLock<u8>>().read(), 0);
     }
 }

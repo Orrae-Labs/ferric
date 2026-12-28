@@ -756,7 +756,7 @@ fn servers_that_start_together_create_one_key_file() {
             let threads = [(); 4].map(|()| {
                 scope.spawn(|| {
                     start.wait();
-                    create_ticket_keys(path, 3).unwrap();
+                    create_ticket_keys(path, 3, &AbandonedLocks::default()).unwrap();
                     TicketKey::hash_all(&load_ticket_keys(path).unwrap())
                 })
             });
@@ -776,9 +776,43 @@ fn creating_a_key_file_does_not_wait_forever() {
     let path = dir.path().join("locked.keys");
     let path = path.to_str().unwrap();
     let _lock = lock_key_file(path).unwrap();
-    let error = create_ticket_keys_within(path, 3, Duration::from_millis(50)).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    let registry = ferron_core::registry::Registry::new();
+    let wait_for = |patience| {
+        let start = Instant::now();
+        let result = create_ticket_keys_within(path, 3, &registry.shared(), patience);
+        (result.map_err(|error| error.kind()), start.elapsed())
+    };
+    let timed_out = Err(std::io::ErrorKind::TimedOut);
+    assert_eq!(wait_for(Duration::from_millis(50)).0, timed_out);
     assert!(!Path::new(path).exists());
+    // The next host with this file does not wait again.
+    let (result, waited) = wait_for(Duration::from_secs(20));
+    assert_eq!(result, timed_out);
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    // The file counts, not the lock, even if there is no time left.
+    persist_ticket_keys(path, &[create_test_ticket_key()]).unwrap();
+    assert_eq!(wait_for(Duration::ZERO).0, Ok(()));
+}
+
+// Requirement: a start goes on once another server has created the file, even if
+// that server keeps the lock.
+#[test]
+fn waiting_for_a_key_file_ends_when_it_appears() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("late.keys");
+    let path = path.to_str().unwrap();
+    let _lock = lock_key_file(path).unwrap();
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            persist_ticket_keys(path, &[create_test_ticket_key()]).unwrap();
+        });
+        let patience = Duration::from_secs(20);
+        create_ticket_keys_within(path, 3, &AbandonedLocks::default(), patience).unwrap();
+    });
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(load_ticket_keys(path).unwrap().len(), 1);
 }
 
 // Requirement: a handshake does not wait for the server that writes the file.

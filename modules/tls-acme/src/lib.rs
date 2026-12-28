@@ -402,7 +402,10 @@ fn serving_options(ctx: &TlsContext) -> Result<TlsServingOptions, ConfigurationV
     Ok(TlsServingOptions {
         alpn_protocols: ctx.alpn.clone().unwrap_or_default(),
         ocsp_handle,
-        resumption: ferron_tls::builder::SessionResumption::from_config(&ctx.config)?,
+        resumption: ferron_tls::builder::SessionResumption::from_config(
+            &ctx.config,
+            &ctx.registry,
+        )?,
     })
 }
 

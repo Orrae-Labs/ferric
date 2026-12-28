@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::config::validator::ConfigurationValidationError;
+use ferron_core::registry::Registry;
 
 use crate::config::{
     ClientCaError, TlsCipherSuite, TlsClientAuthConfig, TlsCryptoConfig, TlsKxGroup, TlsVersion,
@@ -16,8 +17,8 @@ use crate::config::{
 };
 
 use crate::tickets::{
-    TicketKeyRotationConfig, TicketKeyRotator, create_ticket_keys, load_ticket_keys,
-    validate_ticket_keys, validate_ticket_keys_file,
+    AbandonedLocks, TicketKeyRotationConfig, TicketKeyRotator, create_ticket_keys,
+    load_ticket_keys, validate_ticket_keys, validate_ticket_keys_file,
 };
 
 use rustls::crypto::aws_lc_rs::cipher_suite::{
@@ -233,7 +234,8 @@ pub enum SessionResumption {
 }
 
 impl SessionResumption {
-    /// Reads the `ticket_keys` of a `tls` block.
+    /// Reads the `ticket_keys` of a `tls` block. The `registry` is the one of this
+    /// start or reload.
     ///
     /// With `client_auth`, sessions are never resumed: rustls does not look at
     /// the client certificate again when it resumes one, does not limit the age
@@ -246,6 +248,7 @@ impl SessionResumption {
     /// setting is invalid.
     pub fn from_config(
         config: &ServerConfigurationBlock,
+        registry: &Registry,
     ) -> Result<Self, ConfigurationValidationError> {
         match TlsClientAuthConfig::from_config(config)? {
             TlsClientAuthConfig::Enabled { .. } => {
@@ -253,7 +256,8 @@ impl SessionResumption {
                 Ok(Self::Disabled)
             }
             TlsClientAuthConfig::Disabled => {
-                let ticketer = build_ticketer(TicketKeyRotationConfig::from_config(config)?);
+                let rotation = TicketKeyRotationConfig::from_config(config)?;
+                let ticketer = build_ticketer(rotation, &registry.shared());
                 Ok(ticketer.map_or(Self::InMemory, Self::Tickets))
             }
         }
@@ -274,7 +278,10 @@ impl SessionResumption {
 }
 
 /// Builds the ticketer of the `ticket_keys` block, or one with random keys.
-fn build_ticketer(rot_config: Option<TicketKeyRotationConfig>) -> Option<Arc<dyn ProducesTickets>> {
+fn build_ticketer(
+    rot_config: Option<TicketKeyRotationConfig>,
+    abandoned: &AbandonedLocks,
+) -> Option<Arc<dyn ProducesTickets>> {
     let Some(rot_config) = rot_config else {
         return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
     };
@@ -288,7 +295,7 @@ fn build_ticketer(rot_config: Option<TicketKeyRotationConfig>) -> Option<Arc<dyn
             );
             return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
         }
-        if let Err(e) = create_ticket_keys(&rot_config.file, rot_config.max_keys) {
+        if let Err(e) = create_ticket_keys(&rot_config.file, rot_config.max_keys, abandoned) {
             ferron_core::log_warn!("Failed to generate initial ticket keys: {e}");
             return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
         }
