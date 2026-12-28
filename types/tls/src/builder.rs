@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::validator::ConfigurationValidationError;
 
 use crate::config::{
     ClientCaError, TlsCipherSuite, TlsClientAuthConfig, TlsCryptoConfig, TlsKxGroup, TlsVersion,
@@ -226,38 +227,45 @@ pub const fn resolve_protocol_versions(
 ///
 /// With `client_auth`, the tickets are bound to its settings, so that a ticket
 /// from a server with other settings causes a full handshake. Returns `None`
-/// when the `client_auth` settings are invalid or the client CA cannot be loaded,
-/// as such a server cannot be built either.
-#[must_use]
-pub fn build_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn ProducesTickets>> {
-    let ticketer = build_unbound_ticketer(config)?;
-    let (required, ca_source) = match TlsClientAuthConfig::from_config(config) {
-        Ok(TlsClientAuthConfig::Disabled) => return Some(ticketer),
-        Ok(TlsClientAuthConfig::Enabled {
+/// when the client CA cannot be loaded, as such a server cannot be built either.
+///
+/// # Errors
+///
+/// Returns an error with its location if a `client_auth*` or `ticket_keys`
+/// setting is invalid.
+pub fn build_ticketer(
+    config: &ServerConfigurationBlock,
+) -> Result<Option<Arc<dyn ProducesTickets>>, ConfigurationValidationError> {
+    let client_auth = TlsClientAuthConfig::from_config(config)?;
+    let ticketer = build_unbound_ticketer(TicketKeyRotationConfig::from_config(config)?);
+    let (required, ca_source) = match client_auth {
+        TlsClientAuthConfig::Disabled => return Ok(ticketer),
+        TlsClientAuthConfig::Enabled {
             required,
             ca_source,
-        }) => (required, ca_source),
-        Err(e) => {
-            ferron_core::log_warn!("TLS session tickets will not be used: {e}");
-            return None;
-        }
+        } => (required, ca_source),
+    };
+    let Some(ticketer) = ticketer else {
+        return Ok(None);
     };
     match build_root_cert_store(&ca_source) {
-        Ok(roots) => Some(Arc::new(ClientAuthTicketer::new(
+        Ok(roots) => Ok(Some(Arc::new(ClientAuthTicketer::new(
             ticketer, required, &roots,
-        ))),
+        )))),
         Err(e) => {
             ferron_core::log_warn!(
                 "TLS session tickets will not be used, because the client CA cannot be loaded: {e}"
             );
-            None
+            Ok(None)
         }
     }
 }
 
 /// Builds the ticketer of the `ticket_keys` block, or one with random keys.
-fn build_unbound_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn ProducesTickets>> {
-    let Some(rot_config) = TicketKeyRotationConfig::from_config(config) else {
+fn build_unbound_ticketer(
+    rot_config: Option<TicketKeyRotationConfig>,
+) -> Option<Arc<dyn ProducesTickets>> {
+    let Some(rot_config) = rot_config else {
         return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
     };
 

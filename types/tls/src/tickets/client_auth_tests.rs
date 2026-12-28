@@ -94,7 +94,7 @@ fn server(
         PrivateKeyDer::Pkcs8(identity.key.clone_key()),
     )
     .unwrap();
-    server.ticketer = build_ticketer(&config).unwrap();
+    server.ticketer = build_ticketer(&config).unwrap().unwrap();
     Arc::new(server)
 }
 

@@ -34,6 +34,7 @@ mod validator;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use ferron_core::config::validator::ConfigurationValidationError;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::{ProviderRegistry, RegistryBuilder};
@@ -313,6 +314,7 @@ impl Provider<TlsContext> for TlsAcmeProvider {
             &tls_config.crypto,
             &tls_config.client_auth,
         )?;
+        let serving_options = serving_options(ctx)?;
 
         match acme_result {
             AcmeConfigOrOnDemand::Eager(acme_config) => {
@@ -338,7 +340,7 @@ impl Provider<TlsContext> for TlsAcmeProvider {
                     tls_config_builder,
                     AcmeResolverInner::Eager(certified_key_lock),
                     tls_alpn_resolvers,
-                    serving_options(ctx),
+                    serving_options,
                     None,
                     error_message,
                     generation.challenge_cache_dirs.clone(),
@@ -371,7 +373,7 @@ impl Provider<TlsContext> for TlsAcmeProvider {
                     tls_config_builder,
                     AcmeResolverInner::OnDemand(sni_resolver_lock),
                     tls_alpn_resolvers,
-                    serving_options(ctx),
+                    serving_options,
                     Some((task_state.on_demand_tx.clone(), on_demand_config.block)),
                     error_message,
                     generation.challenge_cache_dirs.clone(),
@@ -394,14 +396,14 @@ fn shared_handles(task_state: &AcmeTaskState) -> crate::config::AcmeSharedHandle
 }
 
 /// Reads the ALPN, OCSP and session ticket settings for this listener.
-fn serving_options(ctx: &TlsContext) -> TlsServingOptions {
+fn serving_options(ctx: &TlsContext) -> Result<TlsServingOptions, ConfigurationValidationError> {
     let ocsp_config = ferron_tls::config::OcspConfig::from_config(&ctx.config);
     let ocsp_handle = crate::resolver::get_ocsp_handle_if_enabled(&ocsp_config);
-    TlsServingOptions {
+    Ok(TlsServingOptions {
         alpn_protocols: ctx.alpn.clone().unwrap_or_default(),
         ocsp_handle,
-        ticketer: ferron_tls::builder::build_ticketer(&ctx.config),
-    }
+        ticketer: ferron_tls::builder::build_ticketer(&ctx.config)?,
+    })
 }
 
 /// The ACME TLS module that spawns the background provisioning task.

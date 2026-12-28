@@ -148,7 +148,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
 
-        let ticketer = ferron_tls::builder::build_ticketer(&ctx.config);
+        let ticketer = ferron_tls::builder::build_ticketer(&ctx.config)?;
         let error_message = Arc::new(parking_lot::RwLock::new(None));
 
         match http_config.mode {

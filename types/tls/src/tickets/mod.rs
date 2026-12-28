@@ -34,9 +34,10 @@ use std::{fmt, fs};
 
 use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 
-use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue, parse_duration};
 
-use crate::config::ticket_keys_enabled;
+use crate::config::{first_entry, string_value, ticket_keys_enabled};
 
 mod client_auth;
 pub(crate) use client_auth::ClientAuthTicketer;
@@ -52,28 +53,31 @@ pub struct TicketKeyRotationConfig {
 impl TicketKeyRotationConfig {
     /// `None` without a `ticket_keys` block that has a `file`, and with
     /// `ticket_keys false`.
-    #[must_use]
-    pub fn from_config(config: &ServerConfigurationBlock) -> Option<Self> {
-        let ticket_keys_directive = config.directives.get("ticket_keys")?;
-        let ticket_keys_entry = ticket_keys_directive
-            .first()
-            .filter(|entry| ticket_keys_enabled(entry))?;
-        let ticket_keys_block = ticket_keys_entry.children.as_ref()?;
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`InvalidRotationInterval`] with its location.
+    pub fn from_config(
+        config: &ServerConfigurationBlock,
+    ) -> Result<Option<Self>, ConfigurationValidationError> {
+        let Some(ticket_keys_block) = enabled_ticket_keys(config) else {
+            return Ok(None);
+        };
+        let interval = rotation_interval(ticket_keys_block)?;
+        let rotation_interval = ticket_keys_block
+            .get_flag("auto_rotate")
+            .then_some(interval);
 
-        let file = ticket_keys_block
+        let Some(file) = ticket_keys_block
             .get_value("file")
-            .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))?;
-
-        let rotation_interval = ticket_keys_block.get_flag("auto_rotate").then(|| {
-            ticket_keys_block
-                .get_value("rotation_interval")
-                .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
-                .unwrap_or(Duration::from_hours(12))
-        });
+            .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))
+        else {
+            return Ok(None);
+        };
 
         let max_keys = ticket_keys_block
             .get_value("max_keys")
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .and_then(ServerConfigurationValue::as_number)
             .map_or(3, |n| {
                 if n < 2 {
                     ferron_core::log_warn!(
@@ -93,12 +97,66 @@ impl TicketKeyRotationConfig {
                 }
             });
 
-        Some(Self {
+        Ok(Some(Self {
             file,
             rotation_interval,
             max_keys,
-        })
+        }))
     }
+}
+
+/// The block of `ticket_keys`, unless it is `ticket_keys false`.
+fn enabled_ticket_keys(config: &ServerConfigurationBlock) -> Option<&ServerConfigurationBlock> {
+    first_entry(config, "ticket_keys")
+        .filter(|entry| ticket_keys_enabled(entry))?
+        .children
+        .as_ref()
+}
+
+/// Checks the settings of `ticket_keys` that [`TicketKeyRotationConfig`] needs.
+///
+/// # Errors
+///
+/// Returns an error if [`TicketKeyRotationConfig::from_config`] would.
+pub fn validate_ticket_keys(
+    config: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    enabled_ticket_keys(config).map_or(Ok(()), |block| rotation_interval(block).map(|_| ()))
+}
+
+/// A `rotation_interval` that is not one duration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidRotationInterval;
+
+impl fmt::Display for InvalidRotationInterval {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "`rotation_interval` in `ticket_keys` is not a duration. Use one value such as `12h` \
+             or `30m`, and set the variables that it uses",
+        )
+    }
+}
+
+impl std::error::Error for InvalidRotationInterval {}
+
+/// The `rotation_interval` of a `ticket_keys` block, or the default.
+pub(crate) fn rotation_interval(
+    ticket_keys: &ServerConfigurationBlock,
+) -> Result<Duration, ConfigurationValidationError> {
+    let Some(entry) = first_entry(ticket_keys, "rotation_interval") else {
+        return Ok(Duration::from_hours(12));
+    };
+    let interval = match entry.args.as_slice() {
+        [value @ ServerConfigurationValue::InterpolatedString(..)] => {
+            string_value(value).and_then(|text| parse_duration(&text).ok())
+        }
+        [value] => value.as_duration(),
+        _ => None,
+    };
+    interval.ok_or_else(|| ConfigurationValidationError {
+        inner: InvalidRotationInterval.into(),
+        span: entry_span(entry),
+    })
 }
 
 pub const TICKET_KEY_RECORD_SIZE: usize = 80;

@@ -1,5 +1,8 @@
 use super::*;
-use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+use ferron_core::config::{
+    ServerConfigurationDirectiveEntry, ServerConfigurationInterpolatedStringPart,
+    ServerConfigurationValue,
+};
 use std::io::Write;
 use tempfile::NamedTempFile;
 
@@ -759,9 +762,80 @@ fn disabled_ticket_keys_are_not_used() {
     ] {
         let config = ticket_keys_block(args.clone(), &[("auto_rotate", &[])]);
         assert_eq!(
-            TicketKeyRotationConfig::from_config(&config).is_some(),
+            TicketKeyRotationConfig::from_config(&config)
+                .unwrap()
+                .is_some(),
             is_used,
             "{args:?}"
         );
+    }
+}
+
+// Requirement: a rotation interval that cannot be read is refused, not
+// replaced by the default.
+#[test]
+fn an_unreadable_rotation_interval_is_refused() {
+    let text = |value: &str| ServerConfigurationValue::String(value.to_owned(), None);
+    let variable = |suffix: &str| {
+        ServerConfigurationValue::InterpolatedString(
+            vec![
+                ServerConfigurationInterpolatedStringPart::Variable(
+                    "env.FERRON_TEST_UNSET_INTERVAL".to_owned(),
+                ),
+                ServerConfigurationInterpolatedStringPart::String(suffix.to_owned()),
+            ],
+            None,
+        )
+    };
+    for values in [
+        vec![text("12x")],
+        vec![text("")],
+        vec![variable("h")],
+        vec![ServerConfigurationValue::Number(-1, None)],
+        vec![ServerConfigurationValue::Boolean(true, None)],
+        vec![],
+        vec![text("1h"), text("2h")],
+    ] {
+        for auto_rotate in [true, false] {
+            let auto_rotate = [ServerConfigurationValue::Boolean(auto_rotate, None)];
+            let settings: [(&str, &[_]); 2] = [
+                ("auto_rotate", &auto_rotate),
+                ("rotation_interval", &values),
+            ];
+            let config = ticket_keys_block(vec![], &settings);
+            let error = TicketKeyRotationConfig::from_config(&config).unwrap_err();
+            assert!(
+                error.to_string().contains("`rotation_interval`"),
+                "{values:?}: {error}"
+            );
+            let disabled = vec![ServerConfigurationValue::Boolean(false, None)];
+            let config = ticket_keys_block(disabled, &settings);
+            assert!(
+                TicketKeyRotationConfig::from_config(&config)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    let interpolated = ServerConfigurationValue::InterpolatedString(
+        vec![ServerConfigurationInterpolatedStringPart::String(
+            "2h".to_owned(),
+        )],
+        None,
+    );
+    for (value, hours) in [
+        (text("2h"), 2),
+        (interpolated, 2),
+        (ServerConfigurationValue::Number(3600, None), 1),
+    ] {
+        let config = ticket_keys_block(
+            vec![],
+            &[("auto_rotate", &[]), ("rotation_interval", &[value])],
+        );
+        let keys = TicketKeyRotationConfig::from_config(&config)
+            .unwrap()
+            .unwrap();
+        assert_eq!(keys.rotation_interval, Some(Duration::from_hours(hours)));
     }
 }

@@ -66,6 +66,8 @@ With `auto_rotate`, Ferron does the following:
 | `rotation_interval` | `<duration>` | `12h`   | No       | How often to rotate keys      |
 | `max_keys`          | `<int>`      | `3`     | No       | Maximum keys to retain (2-5)  |
 
+A `rotation_interval` that is not a duration, or that uses a variable that is not set, is a configuration error.
+
 ## Key file format
 
 The file size must be a multiple of 80 bytes. Ferron reads at most the first 5 keys and logs a warning when the file has more. Each 80-byte record contains:

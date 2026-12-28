@@ -322,7 +322,7 @@ impl TlsClientAuthConfig {
     }
 }
 
-fn first_entry<'a>(
+pub(crate) fn first_entry<'a>(
     config: &'a ServerConfigurationBlock,
     directive: &str,
 ) -> Option<&'a ServerConfigurationDirectiveEntry> {
@@ -460,7 +460,7 @@ impl Variables for LoadVariables {
     }
 }
 
-fn string_value(value: &ServerConfigurationValue) -> Option<String> {
+pub(crate) fn string_value(value: &ServerConfigurationValue) -> Option<String> {
     value.as_string_with_interpolations(&LoadVariables)
 }
 
@@ -683,14 +683,12 @@ pub fn add_tls_common_best_practice_diagnostics(
         }
 
         if ticket_keys_auto_rotate(block)
-            && let Some((value, span)) = directive_value(block, "rotation_interval")
-            && value
-                .as_duration()
-                .is_some_and(|duration| duration > std::time::Duration::from_hours(24))
+            && let Ok(interval) = crate::tickets::rotation_interval(block)
+            && interval > std::time::Duration::from_hours(24)
         {
             validator_ctx.add_best_practice_violation(
                             "`ticket_keys.rotation_interval` is longer than 24 hours; rotate session ticket keys every 12-24 hours in production",
-                            span,
+                            first_entry(block, "rotation_interval").and_then(entry_span),
                         );
         }
     }
@@ -754,6 +752,7 @@ macro_rules! validate_tls_common {
            let _only_checked_here =
                ($crate::config::TlsCryptoConfig::from_config($config)?,
                 $crate::config::TlsClientAuthConfig::from_config($config)?);
+           $crate::tickets::validate_ticket_keys($config)?;
            $crate::config::add_tls_common_best_practice_diagnostics($config, $validator_ctx);
        }
     };

@@ -91,7 +91,7 @@ impl Provider<TlsContext> for TlsLocalProvider {
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
 
-        let ticketer = ferron_tls::builder::build_ticketer(&ctx.config);
+        let ticketer = ferron_tls::builder::build_ticketer(&ctx.config)?;
 
         let mut config_with_tickets =
             config_builder.with_cert_resolver(Arc::new(LocalSingleCertResolver(certified_key)));

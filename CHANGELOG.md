@@ -367,6 +367,7 @@
 - **Two connections can't rotate the session ticket keys at once**: when several connections found the `rotation_interval` expired at the same time, each generated a key and wrote it to the `ticket_keys` file, but only one of these keys was used. The file could then lack the key in use, so other servers that share it couldn't resume the sessions of this one until the next rotation. One connection now rotates the keys, and the others use the current ones meanwhile.
 - **Session tickets are valid for at most 7 days**: with `ticket_keys` without `auto_rotate`, or with a long `rotation_interval`, Ferron sent clients a ticket lifetime of up to 136 years, but RFC 8446 forbids more than 7 days, and a client may treat such a ticket as invalid.
 - **`ticket_keys false` turns the key file off**: Ferron ignored `false` in `ticket_keys false { file ... }` and still read the session ticket keys from the file, and rotated them with `auto_rotate`. It now uses random keys in memory, as without the directive.
+- **An unreadable session ticket `rotation_interval` is refused**: a value that isn't a duration, such as `12x`, and any value with a variable, such as `{{env.INTERVAL}}`, passed validation, and Ferron used 12 hours instead. The value of a variable now counts, and startup, reload and `ferron validate` refuse a `rotation_interval` that isn't a duration.
 
 #### Admin API and Prometheus endpoint
 
