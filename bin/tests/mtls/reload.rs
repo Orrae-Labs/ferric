@@ -879,6 +879,45 @@ fn hosts_without_an_http_port_are_validated() {
     }
 }
 
+// Requirement: settings that protect something are not lost because their directive is there
+// again, from the same block, a snippet, an included file or another block of the host.
+#[test]
+fn a_block_of_settings_does_not_replace_another() {
+    let lab = Lab::new();
+    let included = lab.path().join("included.conf");
+    for (name, protection, other) in [
+        ("tcp", "listen 127.0.0.1", "backlog 10"),
+        ("http", "url_reject_backslash", "protocols h1"),
+        ("forward_proxy", "deny_ips 127.0.0.0/8", "allow_domains *"),
+        ("cors", "origins https://a.example", "origins *"),
+        ("abuse_protection", "allowlist 127.0.0.1", "log_rejections"),
+        ("admin", "auth_token secret", "listen 127.0.0.1:0"),
+    ] {
+        let (first, second) = (
+            format!("{name} {{\n{protection}\n}}\n"),
+            format!("{name} {{\n{other}\n}}\n"),
+        );
+        let snippet = format!("snippet other {{\n{second}}}\n");
+        std::fs::write(&included, format!("{{\n{second}}}\n")).unwrap();
+        for (config, is_valid) in [
+            (format!("{{\n{first}}}\n"), true),
+            (format!("{{\n{second}}}\n"), true),
+            (format!("{{\n{first}{second}}}\n"), false),
+            (format!("{snippet}{{\n{first}use other\n}}\n"), false),
+            (format!("{{\n{first}}}\n{{\n{second}}}\n"), false),
+            (format!("{{\n{first}}}\ninclude \"included.conf\"\n"), false),
+        ] {
+            let (accepted, output) = validate(&lab, &config);
+            assert_eq!(accepted, is_valid, "{config}\n{output}");
+            let message = format!("only one `{name}` block is allowed here");
+            assert_eq!(output.contains(&message), !is_valid, "{output}");
+        }
+    }
+    let host = "localhost {\nlocation /a {\ncors {\norigins *\n}\ncors false\n}\n}\n";
+    let (is_valid, output) = validate(&lab, host);
+    assert!(is_valid, "{output}");
+}
+
 /// A `ferron daemon` process, stopped on drop.
 struct Daemon {
     pid: String,

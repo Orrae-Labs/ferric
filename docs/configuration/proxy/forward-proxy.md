@@ -7,7 +7,7 @@ Ferron can act as an HTTP forward proxy. Clients send requests to Ferron, and Fe
 
 ## `forward_proxy`
 
-`forward_proxy` configures the forward proxy for a host.
+`forward_proxy` configures the forward proxy for a host. A second `forward_proxy` in the same block is a configuration error, unless it is `forward_proxy false`, which turns the forward proxy off.
 
 > [!note]
 > Host isolation: a named host does not inherit `forward_proxy` from the wildcard `*` host. It inherits from global defaults. A `location` block inherits it from its own host.

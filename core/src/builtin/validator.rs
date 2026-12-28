@@ -3,7 +3,9 @@
 //! Validates runtime, `strict_hosts`, TCP, Unix socket, observability, and
 //! control plane directives that are part of the core server.
 
-use crate::config::validator::{ConfigurationValidationError, entry_span, validate_scoped_block};
+use crate::config::validator::{
+    ConfigurationValidationError, entry_span, validate_scoped_block, validate_single_entry,
+};
 use crate::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
@@ -43,6 +45,7 @@ impl crate::config::validator::ConfigurationValidator for BuiltinConfigurationVa
                 let _ = strict_hosts;
             });
 
+            validate_single_entry(config, "tcp")?;
             validate_directive!(config, used_directives, tcp, no_args, {
                 let mut sub = std::collections::HashSet::new();
                 validate_nested!(tcp, used(sub), listen, args(*) => [ServerConfigurationValue::String(_, _)]);

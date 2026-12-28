@@ -4,6 +4,7 @@ use cidr::IpCidr;
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidatorContext,
     ConfigurationValidatorDiagnosticKind, entry_span, first_entry_span, validate_scoped_block,
+    validate_single_entry,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationMatcherExpr,
@@ -208,6 +209,7 @@ fn validate_http_block(
     ctx: &mut ConfigurationValidatorContext,
 ) -> Result<(), ConfigurationValidationError> {
     let is_global = ctx.is_global;
+    validate_single_entry(config, "http")?;
     validate_directive!(config, ctx.used_directives, http, no_args, {
         let mut sub = std::collections::HashSet::new();
 

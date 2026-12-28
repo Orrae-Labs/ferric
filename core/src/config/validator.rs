@@ -489,6 +489,42 @@ pub fn validate_flag(
     )
 }
 
+/// Checks a directive with settings in its block, of which only the last one in `config` would
+/// count. The settings of the others, such as the addresses in `tcp { listen }`, would be lost.
+///
+/// # Errors
+///
+/// Returns an error at the second entry if there is one, also if it comes from a snippet.
+pub fn validate_single_entry(
+    config: &ServerConfigurationBlock,
+    directive: &str,
+) -> Result<(), ConfigurationValidationError> {
+    let entries = config.directives.get(directive);
+    let Some(second) = entries.and_then(|entries| entries.get(1)) else {
+        return Ok(());
+    };
+    Err(ConfigurationValidationError::from(format!(
+        "Invalid directive '{directive}': only one `{directive}` block is allowed here; put all settings in it"
+    ))
+    .with_span(entry_span(second)))
+}
+
+/// Like [`validate_single_entry`], but accepts `false` as the last value, which turns the
+/// directive of a snippet off. This is only for directives that protect nothing.
+///
+/// # Errors
+///
+/// Returns an error at the second entry if there are several and the last one is not `false`.
+pub fn validate_single_entry_or_off(
+    config: &ServerConfigurationBlock,
+    directive: &str,
+) -> Result<(), ConfigurationValidationError> {
+    if config.directives.contains_key(directive) && !config.get_flag(directive) {
+        return Ok(());
+    }
+    validate_single_entry(config, directive)
+}
+
 /// Extract the source location span of the entry that applies for a named directive.
 ///
 /// Returns the span of the last entry for the given directive in the
@@ -506,7 +542,65 @@ pub fn first_entry_span(
 
 #[cfg(test)]
 mod tests {
-    use super::ConfigurationValidatorDiagnosticKind;
+    use super::*;
+    use crate::config::ServerConfigurationValue;
+
+    // Requirement: no block of settings replaces another one without an error, and `false` at the
+    // end is what counts, as documented.
+    #[test]
+    fn a_repeated_block_is_refused_at_its_position() {
+        let entry = |line, value: Option<bool>| ServerConfigurationDirectiveEntry {
+            args: value
+                .map(|value| ServerConfigurationValue::Boolean(value, None))
+                .into_iter()
+                .collect(),
+            children: None,
+            span: Some(ServerConfigurationSpan {
+                line,
+                column: 1,
+                file: None,
+            }),
+        };
+        let config = |values: &[Option<bool>]| ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                std::iter::once((
+                    "cors".to_owned(),
+                    (1..)
+                        .zip(values)
+                        .map(|(line, &on)| entry(line, on))
+                        .collect(),
+                ))
+                .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        for (values, is_single, is_single_or_off) in [
+            (&[None][..], true, true),
+            (&[Some(false)], true, true),
+            (&[None, None], false, false),
+            (&[Some(false), None], false, false),
+            (&[None, Some(false)], false, true),
+        ] {
+            let config = config(values);
+            validate_single_entry(&config, "tcp").unwrap();
+            validate_single_entry_or_off(&config, "tcp").unwrap();
+            for (result, is_valid) in [
+                (validate_single_entry(&config, "cors"), is_single),
+                (
+                    validate_single_entry_or_off(&config, "cors"),
+                    is_single_or_off,
+                ),
+            ] {
+                assert_eq!(result.is_ok(), is_valid, "{values:?}");
+                let Err(error) = result else { continue };
+                assert_eq!(error.span.as_ref().map(|span| span.line), Some(2));
+                assert!(
+                    error.to_string().contains("only one `cors` block"),
+                    "{error}"
+                );
+            }
+        }
+    }
 
     // Requirement: only best-practice advice is left out of `ferron run` and
     // `ferron validate`; everything else is always reported.

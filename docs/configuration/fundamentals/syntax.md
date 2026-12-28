@@ -194,6 +194,12 @@ Hostnames are case-insensitive. A hostname without an explicit port starts two l
 
 If a directive that takes one value, such as `root`, is in a block several times, the last one counts. So a directive after `use <snippet-name>` overrides the one of the snippet. Other directives, such as `header`, `rewrite` or `index`, add to the earlier ones. The page of a directive says so if it works in another way.
 
+These directives have their settings in a block, and Ferron never merges two such blocks. Because the settings of one of them would be lost, a second one in the same block is a configuration error. This also applies if it comes from a snippet, an included file or another block for the same host.
+
+- `admin`, `tcp`, `http` and `abuse_protection`
+- `purge_propagation` in `cache`
+- `forward_proxy` and `cors`, except that `forward_proxy false` or `cors false` may follow to turn the directive off
+
 ## Configuration model
 
 Ferron resolves configuration in layers, once per request, before the pipeline stages run:

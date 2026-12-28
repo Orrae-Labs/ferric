@@ -24,7 +24,7 @@ example.com {
 }
 ```
 
-Place the `abuse_protection` block inside an HTTP host block. A bare `abuse_protection` enables it with defaults.
+Place the `abuse_protection` block inside an HTTP host block. A host block can have only one. A bare `abuse_protection` enables it with defaults.
 
 | Nested directive        | Arguments                 | Description                                   | Default              |
 | ----------------------- | ------------------------- | --------------------------------------------- | -------------------- |

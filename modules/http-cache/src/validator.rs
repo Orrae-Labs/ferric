@@ -2,6 +2,7 @@ use cidr::IpCidr;
 use ferron_core::config::parse_duration;
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
+    validate_single_entry,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -327,6 +328,7 @@ fn validate_propagation_zone_and_persist_directives(
     ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     scope: CacheBlockScope,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    validate_single_entry(block, "purge_propagation")?;
     if let Some(entries) = block.directives.get("purge_propagation") {
         for entry in entries {
             if let Some(children) = &entry.children {
@@ -730,6 +732,26 @@ mod tests {
             .validate_block(&block("cache", vec![], Some(children)), &mut ctx)
             .map_err(|error| error.to_string())?;
         Ok(ctx.diagnostics.len())
+    }
+
+    // Requirement: the `shared_secret` of one block is not lost because of another one.
+    #[test]
+    fn a_second_purge_propagation_block_is_refused() {
+        let secret = block("shared_secret", vec![string("s3cret")], None);
+        let single = block("purge_propagation", vec![], Some(secret));
+        assert!(validate(single.clone()).is_ok());
+        let mut repeated = single;
+        let node = block("node_id", vec![string("a")], None);
+        let second = block("purge_propagation", vec![], Some(node));
+        Arc::make_mut(&mut repeated.directives)
+            .get_mut("purge_propagation")
+            .unwrap()
+            .extend(second.directives["purge_propagation"].iter().cloned());
+        let error = validate(repeated).unwrap_err();
+        assert!(
+            error.contains("only one `purge_propagation` block"),
+            "{error}"
+        );
     }
 
     // Requirement: every cookie name in `vary_cookies` becomes part of the

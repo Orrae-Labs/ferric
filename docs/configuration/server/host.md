@@ -157,7 +157,7 @@ With `forwarded` (RFC 7239), Ferron reads the `for` parameter of each element in
 
 ## HTTP protocol settings
 
-The `http` block holds these directives. Ferron reads them at different points in request handling, so their scope differs:
+The `http` block holds these directives. A host block or the global block can have only one, so put all settings in it. Ferron reads them at different points in request handling, so their scope differs:
 
 | Read when                   | Directives                                                                              | Scope                                                                                                                      |
 | --------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |

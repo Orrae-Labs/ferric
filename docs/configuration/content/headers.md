@@ -65,7 +65,7 @@ example.com {
 | `max_age`        | `<duration>`  | Preflight cache duration, for example `86400` (seconds) or `"1d"`. | none |
 | `expose_headers` | `<string>...` | Response headers exposed to the browser.        | none                 |
 
-`origins` accepts interpolation, for example `{{request.header.origin}}` to reflect the `Origin` header. With no `origins` value, CORS stays disabled. Only the `cors` block of the innermost matching block applies. Blocks are not merged, so repeat the options that an inner block should keep. `cors false` turns CORS off, for example in a `location`. A `max_age` that is negative or not a duration is a configuration error.
+`origins` accepts interpolation, for example `{{request.header.origin}}` to reflect the `Origin` header. With no `origins` value, CORS stays disabled. Only the `cors` block of the innermost matching block applies. Blocks are not merged, so repeat the options that an inner block should keep. A second `cors` in the same block is a configuration error, unless it is `cors false`. `cors false` turns CORS off, for example in a `location`. A `max_age` that is negative or not a duration is a configuration error.
 
 ### Preflight and response headers
 

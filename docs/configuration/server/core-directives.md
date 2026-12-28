@@ -112,6 +112,8 @@ Default: all available CPU cores.
 
 ## Network and listeners
 
+The global `tcp` block holds these directives. There can be only one, so put all of them in it.
+
 `listen <address: string>` sets the bind addresses for TCP listeners. It accepts IP addresses or full socket addresses. A socket address must use the same port that Ferron starts. To change the default HTTP ports, use `default_http_port` and `default_https_port` instead.
 
 Default: `[::]:<http-port>`.

@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, first_entry_span,
-    validate_flag,
+    validate_flag, validate_single_entry_or_off,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -62,6 +62,7 @@ impl ConfigurationValidator for HttpHeadersConfigurationValidator {
 
         if let Some(entries) = config.directives.get("cors") {
             used_directives.insert("cors".to_string());
+            validate_single_entry_or_off(config, "cors")?;
             for e in entries {
                 validate_flag(e, "cors")?;
                 if let Some(block) = &e.children {

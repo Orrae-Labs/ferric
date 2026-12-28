@@ -1,6 +1,7 @@
 use cidr::IpCidr;
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
+    validate_single_entry,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -42,6 +43,7 @@ impl ConfigurationValidator for AbuseProtectionValidator {
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         if let Some(entries) = config.directives.get("abuse_protection") {
             ctx.used_directives.insert("abuse_protection".to_string());
+            validate_single_entry(config, "abuse_protection")?;
             for entry in entries {
                 validate_flag(entry, "abuse_protection")?;
                 if !entry.get_flag() {

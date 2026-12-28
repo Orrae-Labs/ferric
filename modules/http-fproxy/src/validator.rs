@@ -1,7 +1,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ferron_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext, entry_span,
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
+    entry_span, validate_single_entry_or_off,
 };
 use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
 use ipnet::IpNet;
@@ -23,6 +24,7 @@ impl ConfigurationValidator for ForwardProxyConfigurationValidator {
         let used_directives = &mut ctx.used_directives;
         if let Some(entries) = config.directives.get("forward_proxy") {
             used_directives.insert("forward_proxy".to_string());
+            validate_single_entry_or_off(config, "forward_proxy")?;
             validate_forward_proxy_entries(entries, ctx)?;
         }
         Ok(())
