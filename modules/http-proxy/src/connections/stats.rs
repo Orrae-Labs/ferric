@@ -18,12 +18,25 @@ use crate::types::upstream::ResolvedUpstream;
 pub(crate) static POOL_STATS: LazyLock<PoolStatsCollector> = LazyLock::new(PoolStatsCollector::new);
 
 /// Key of the per-thread pool stats: (worker thread, upstream).
-type StatsKey = (ThreadId, Arc<ResolvedUpstream>);
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type StatsKey = (ThreadId, Arc<ResolvedUpstream>);
 
 #[derive(Default)]
 struct Counters {
     idle: AtomicUsize,
     outstanding: AtomicUsize,
+}
+
+impl Counters {
+    fn depth(&self) -> PoolDepth {
+        PoolDepth {
+            idle: self.idle.load(Ordering::Relaxed),
+            outstanding: self.outstanding.load(Ordering::Relaxed),
+        }
+    }
 }
 
 /// The connections of one thread to one upstream.
@@ -37,13 +50,18 @@ pub(crate) struct PoolDepth {
     pub outstanding: usize,
 }
 
+impl PoolDepth {
+    const fn is_zero(self) -> bool {
+        self.idle == 0 && self.outstanding == 0
+    }
+}
+
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct PoolStatsCollector {
     counters: DashMap<StatsKey, Counters, FxBuildHasher>,
-    local_limits: DashMap<Arc<ResolvedUpstream>, AtomicUsize, FxBuildHasher>,
 }
 
 impl PoolStatsCollector {
@@ -51,7 +69,6 @@ impl PoolStatsCollector {
     fn new() -> Self {
         Self {
             counters: DashMap::with_hasher(FxBuildHasher),
-            local_limits: DashMap::with_hasher(FxBuildHasher),
         }
     }
 
@@ -97,19 +114,6 @@ impl PoolStatsCollector {
         }
     }
 
-    #[inline]
-    pub(crate) fn record_local_limit(&self, upstream: &Arc<ResolvedUpstream>, local_limit: usize) {
-        // FIXME: `usize::MAX` stands for a limit that is not set yet. On 32-bit
-        // targets a larger configured limit saturates to it, and is not reported.
-        let entry = self.local_limits.get(upstream).unwrap_or_else(|| {
-            self.local_limits
-                .entry(upstream.clone())
-                .or_insert_with(|| AtomicUsize::new(usize::MAX))
-                .downgrade()
-        });
-        entry.value().store(local_limit, Ordering::Relaxed);
-    }
-
     /// The counters of one thread and upstream, created at zero on first use.
     fn counters(
         &self,
@@ -122,32 +126,27 @@ impl PoolStatsCollector {
             .unwrap_or_else(|| self.counters.entry(key).or_default().downgrade())
     }
 
-    #[inline]
+    /// The current counts, for a periodic report.
+    ///
+    /// Forgets the counters that are reported as zero, since the URL of an
+    /// upstream can depend on the request. The next connection creates new ones.
     #[must_use]
-    pub(crate) fn snapshot(&self) -> Vec<(StatsKey, PoolDepth)> {
-        self.counters
-            .iter()
-            .map(|entry| {
-                let key = entry.key().clone();
-                let depth = PoolDepth {
-                    idle: entry.value().idle.load(Ordering::Relaxed),
-                    outstanding: entry.value().outstanding.load(Ordering::Relaxed),
-                };
-                (key, depth)
-            })
-            .collect()
+    pub(crate) fn report(&self) -> Vec<(StatsKey, PoolDepth)> {
+        let depths = self.snapshot();
+        for (key, depth) in &depths {
+            if depth.is_zero() {
+                // Updates hold the lock of the entry, so this loses none.
+                self.counters
+                    .remove_if(key, |_, counters| counters.depth().is_zero());
+            }
+        }
+        depths
     }
 
-    #[inline]
-    #[must_use]
-    pub(crate) fn snapshot_local_limits(&self) -> Vec<(Arc<ResolvedUpstream>, usize)> {
-        self.local_limits
+    pub(super) fn snapshot(&self) -> Vec<(StatsKey, PoolDepth)> {
+        self.counters
             .iter()
-            .filter_map(|entry| {
-                let key = entry.key().clone();
-                let local_limit = entry.value().load(Ordering::Relaxed);
-                (local_limit != usize::MAX).then_some((key, local_limit))
-            })
+            .map(|entry| (entry.key().clone(), entry.value().depth()))
             .collect()
     }
 }
@@ -156,10 +155,8 @@ impl PoolStatsCollector {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_pool_stats_collector() {
-        let collector = PoolStatsCollector::new();
-        let upstream = Arc::new(ResolvedUpstream {
+    fn upstream() -> Arc<ResolvedUpstream> {
+        Arc::new(ResolvedUpstream {
             proxy_to: "http://backend".to_string(),
             connect_to: None,
             proxy_unix: None,
@@ -173,7 +170,43 @@ mod tests {
                 settings: Arc::default(),
             },
             dns_status: crate::types::upstream::DnsResolutionStatus::default(),
-        });
+        })
+    }
+
+    // Requirement: an upstream without connections takes no memory once its
+    // counts are reported, and one with connections keeps its counts.
+    #[test]
+    fn a_report_forgets_only_upstreams_without_connections() {
+        let collector = PoolStatsCollector::new();
+        let upstream = upstream();
+        let thread_id = std::thread::current().id();
+        let report = || -> Vec<(usize, usize)> {
+            collector
+                .report()
+                .into_iter()
+                .map(|(_, depth)| (depth.idle, depth.outstanding))
+                .collect()
+        };
+
+        collector.record_pull(thread_id, &upstream, false);
+        assert_eq!(report(), [(0, 1)]);
+        collector.record_return(thread_id, &upstream, true);
+        assert_eq!(report(), [(1, 0)]);
+        assert_eq!(report(), [(1, 0)]);
+        collector.record_idle_eviction(thread_id, &upstream, 1);
+        // The gauges get their last value once.
+        assert_eq!(report(), [(0, 0)]);
+        assert_eq!(report(), Vec::<(usize, usize)>::new());
+        assert!(collector.counters.is_empty());
+
+        collector.record_pull(thread_id, &upstream, false);
+        assert_eq!(report(), [(0, 1)]);
+    }
+
+    #[test]
+    fn test_pool_stats_collector() {
+        let collector = PoolStatsCollector::new();
+        let upstream = upstream();
 
         // Record some pulls and returns
         // - record_pull with had_idle = true: +1 outstanding, -1 idle

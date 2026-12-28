@@ -8,6 +8,7 @@ use ferron_observability::{
     TraceAttributeValue, UnsignedOrFloat,
 };
 
+use crate::connections::{PoolDepth, StatsKey};
 use crate::types;
 use crate::types::ConnectionsTrackState;
 use crate::types::dns_cache::{CacheUse, DnsCacheTtlStats, DnsCaches};
@@ -377,8 +378,9 @@ pub(crate) async fn emit_pool_and_dns_metrics(
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
     loop {
         interval.tick().await;
-        emit_pool_depth_gauges(&pool_sink);
-        emit_pool_limit_gauges(&pool_sink);
+        let depths = crate::connections::POOL_STATS.report();
+        emit_pool_limit_gauges(&pool_sink, &depths);
+        emit_pool_depth_gauges(&pool_sink, &depths);
         emit_dns_cache_metrics(&pool_sink, &dns_caches);
     }
 }
@@ -417,12 +419,9 @@ fn backend_attrs(
     attrs
 }
 
-fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
-    use crate::connections::PoolDepth;
-
-    let snapshot = crate::connections::POOL_STATS.snapshot();
-    for ((thread_id, upstream), PoolDepth { idle, outstanding }) in snapshot {
-        let mut attrs = backend_attrs(&upstream);
+fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink, depths: &[(StatsKey, PoolDepth)]) {
+    for ((thread_id, upstream), PoolDepth { idle, outstanding }) in depths {
+        let mut attrs = backend_attrs(upstream);
         attrs.push((
             "worker",
             MetricAttributeValue::String(format!("{thread_id:?}")),
@@ -430,7 +429,7 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
         pool_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.pool.idle",
             attributes: attrs.clone(),
-            measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(idle))),
+            measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(*idle))),
             unit: Some("{connection}"),
             description: Some("Current number of idle connections in the pool."),
             trace_context: None,
@@ -438,7 +437,7 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
         pool_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.pool.outstanding",
             attributes: attrs,
-            measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(outstanding))),
+            measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(*outstanding))),
             unit: Some("{connection}"),
             description: Some("Current number of outstanding (in-use) connections in the pool."),
             trace_context: None,
@@ -446,14 +445,18 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
     }
 }
 
-fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink) {
-    let local_limit_snapshot = crate::connections::POOL_STATS.snapshot_local_limits();
-    for (upstream, limit) in local_limit_snapshot {
+fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink, depths: &[(StatsKey, PoolDepth)]) {
+    // Each worker thread has its own entry for an upstream.
+    let limited: std::collections::HashSet<(&str, usize)> = depths
+        .iter()
+        .filter_map(|((_, upstream), _)| Some((upstream.proxy_to.as_str(), upstream.inner.limit?)))
+        .collect();
+    for (backend_url, limit) in limited {
         pool_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.pool.local_limit",
             attributes: vec![(
                 "ferron.proxy.backend_url",
-                MetricAttributeValue::String(upstream.proxy_to.clone()),
+                MetricAttributeValue::String(backend_url.to_owned()),
             )],
             measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(limit))),
             unit: Some("{connection}"),

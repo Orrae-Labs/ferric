@@ -582,11 +582,6 @@ pub(crate) async fn execute_proxy(
     )
     .await;
     let config: &ProxyConfig = config;
-    for upstream in &upstreams {
-        if let Some(limit) = upstream.inner.limit {
-            crate::connections::POOL_STATS.record_local_limit(upstream, limit);
-        }
-    }
 
     let mut metrics = ProxyMetrics::new();
 
