@@ -52,6 +52,7 @@ where
 
     let mut response_builder = http::Response::builder();
     let mut status_code = None;
+    let mut content_length = None;
     let mut is_redirect = false;
     for header in headers {
         if header.name.eq_ignore_ascii_case("status") {
@@ -63,6 +64,19 @@ where
             .any(|name| header.name.eq_ignore_ascii_case(name))
         {
             continue;
+        }
+        if header.name.eq_ignore_ascii_case("content-length") {
+            let length = parse_content_length(header.value)
+                .ok_or_else(|| invalid_response("its Content-Length is not a number"))?;
+            match content_length.replace(length) {
+                None => {}
+                Some(previous) if previous == length => continue,
+                Some(_different) => {
+                    return Err(invalid_response(
+                        "it has Content-Length headers that differ",
+                    ));
+                }
+            }
         }
         is_redirect |= header.name.eq_ignore_ascii_case("location");
         response_builder = response_builder.header(header.name, header.value);
@@ -86,6 +100,14 @@ fn invalid_response(reason: &str) -> Error {
         ErrorKind::InvalidData,
         format!("invalid response of the application: {reason}"),
     )
+}
+
+/// The value of a `Content-Length` header, which is only digits (RFC 9110 section 8.6).
+fn parse_content_length(value: &[u8]) -> Option<u64> {
+    if !value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(value).ok()?.parse().ok()
 }
 
 /// The code of a `Status` header, which can start with an HTTP version.
@@ -277,6 +299,41 @@ mod tests {
             let output = format!("Status: {status}\n\n");
             let result = convert(&[output.as_bytes()]).await;
             assert_eq!(result.is_ok(), is_final, "{status}");
+        }
+    }
+
+    // Requirement: RFC 9110 section 8.6. `Content-Length` is only digits. A repeated header with
+    // the same value counts as one, and different values are an error.
+    #[tokio::test]
+    async fn a_content_length_is_one_number() {
+        for (head, expected) in [
+            ("Content-Length: 4", Some("4")),
+            ("Content-Length: 4\ncontent-length: 4", Some("4")),
+            ("Content-Length: 0", Some("0")),
+            ("Content-Length: 4\nContent-Length: 5", None),
+            ("Content-Length: +4", None),
+            ("Content-Length: -4", None),
+            ("Content-Length: 4, 4", None),
+            ("Content-Length: 4 4", None),
+            ("Content-Length: 0x4", None),
+            ("Content-Length:", None),
+            ("Content-Length: 18446744073709551616", None),
+        ] {
+            let result = convert(&[head.as_bytes(), b"\n\nbody"]).await;
+            let lengths = result.map(|(parts, _)| {
+                let lengths = parts.headers.get_all("content-length").iter();
+                lengths
+                    .map(|length| length.to_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            });
+            match expected {
+                Some(length) => assert_eq!(lengths.unwrap(), [length], "{head}"),
+                None => assert_eq!(
+                    lengths.unwrap_err().kind(),
+                    ErrorKind::InvalidData,
+                    "{head}"
+                ),
+            }
         }
     }
 

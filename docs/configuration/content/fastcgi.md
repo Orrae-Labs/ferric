@@ -45,7 +45,7 @@ The URL supports interpolation. TCP URLs must include a host and a port. Unix so
 
 If the connection fails, for example with connection refused or an unreachable host, Ferron logs an error and returns `503 Service Unavailable`. If the backend returns a non-zero status, Ferron logs a `WARN` message with the trimmed stderr output and returns `500 Internal Server Error`.
 
-Ferron returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB.
+Ferron returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
 
 ### `extension`
 
