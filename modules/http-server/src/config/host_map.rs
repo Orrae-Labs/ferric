@@ -100,6 +100,20 @@ impl<T> HostMap<T> {
         }
     }
 
+    /// Whether `is_wanted` accepts a value for an address and a hostname.
+    pub(crate) fn any_match(
+        &self,
+        ip: Option<IpAddr>,
+        hostname: Option<&str>,
+        is_wanted: impl Fn(&T) -> bool,
+    ) -> bool {
+        let mut is_found = false;
+        self.for_each_match(ip, hostname, |value| {
+            is_found = is_found || is_wanted(value);
+        });
+        is_found
+    }
+
     #[inline]
     pub(crate) const fn root_data(&self) -> Option<&T> {
         self.root_data.as_ref()
@@ -391,6 +405,28 @@ mod tests {
         let found = host_map.lookup(Some(ip), Some("example.com"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "root-resolver");
+    }
+
+    // Requirement: every matching entry counts, not only the most specific one,
+    // and no other entry does.
+    #[test]
+    fn any_match_considers_every_matching_entry() {
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let mut host_map = HostMap::new();
+        host_map.insert(None, None, "root");
+        host_map.insert(Some(ip), None, "ip");
+        host_map.insert(None, Some("*.example.com"), "wildcard");
+        host_map.insert(None, Some("www.example.com"), "hostname");
+        host_map.insert(Some(ip), Some("www.example.com"), "both");
+        host_map.insert(None, Some("other.example"), "other");
+
+        let finds = |ip, hostname, wanted| host_map.any_match(ip, hostname, |v| *v == wanted);
+        for wanted in ["root", "ip", "wildcard", "hostname", "both"] {
+            assert!(finds(Some(ip), Some("www.example.com"), wanted), "{wanted}");
+        }
+        assert!(!finds(Some(ip), Some("www.example.com"), "other"));
+        assert!(!finds(None, Some("www.example.com"), "both"));
+        assert!(!finds(Some(ip), None, "hostname"));
     }
 
     #[test]

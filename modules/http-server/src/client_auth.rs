@@ -339,11 +339,10 @@ impl HostPolicies {
     /// `None` if there is no host block for it.
     pub(crate) fn for_request(&self, ip: Option<IpAddr>, hostname: &str) -> Option<RequestPolicy> {
         let requested = self.lookup(ip, Some(hostname))?;
-        let mut answering = None;
-        if self.has_client_auth {
-            self.blocks
-                .for_each_match(ip, Some(hostname), |block| answering = Some(block));
-        }
+        let answering = self
+            .has_client_auth
+            .then(|| self.blocks.lookup(ip, Some(hostname)))
+            .flatten();
         let answering = answering.map(|PolicyBlock { filters, .. }| {
             let policy_on = |ip| self.lookup(ip, filters.host.as_deref()).unwrap_or_default();
             AnsweringBlock {

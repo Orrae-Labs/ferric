@@ -767,23 +767,19 @@ impl<'a> SupplierCheck<'a> {
 
 /// Whether `blocks` has this very block, and not only one for the same host.
 fn contains(blocks: &Blocks<'_, '_>, block: &Block<'_>) -> bool {
-    let mut is_found = false;
-    blocks.for_each_match(block.filters.ip, block.filters.host.as_deref(), |group| {
-        is_found |= group.iter().any(|other| std::ptr::eq(*other, block));
-    });
-    is_found
+    blocks.any_match(block.filters.ip, block.filters.host.as_deref(), |group| {
+        group.iter().any(|other| std::ptr::eq(*other, block))
+    })
 }
 
 /// Whether the host of `block` also has a block for `ip`, which is checked on
 /// its own.
 fn has_block_for(blocks: &Blocks<'_, '_>, ip: Option<IpAddr>, block: &Block<'_>) -> bool {
-    let mut is_found = false;
-    blocks.for_each_match(ip, block.filters.host.as_deref(), |group| {
-        is_found |= group.iter().any(|other| {
+    blocks.any_match(ip, block.filters.host.as_deref(), |group| {
+        group.iter().any(|other| {
             other.filters.host == block.filters.host && other.filters.ip.map(ip_key) == ip
-        });
-    });
-    is_found
+        })
+    })
 }
 
 /// Compares a block without a port with itself on the other default port.
