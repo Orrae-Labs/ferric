@@ -92,7 +92,6 @@ pub(super) struct BodyReader<'a, Io> {
     pub(super) io: Io,
     pub(super) read_buf: &'a mut BytesMut,
     pub(super) options: &'a Http1Options,
-    pub(super) version: Version,
     pub(super) body_tx: BodySender,
     /// The signal that asks for the body, if the client waits for that.
     pub(super) send_continue_body: Option<Arc<ContinueSignal>>,
@@ -288,7 +287,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
                 .is_some_and(|signal| signal.is_wanted())
         {
             self.continue_sent.set(true);
-            write_100_continue(&mut self.io, self.version).await?;
+            write_100_continue(&mut self.io).await?;
         }
         Ok(())
     }
@@ -362,6 +361,7 @@ where
 
             // Detect 100-continue and create flag before building the body
             let is_100_continue = self.options.send_continue_response
+                && req.version != Some(0)
                 && req.headers.iter().any(|h| {
                     h.name.eq_ignore_ascii_case("expect")
                         && h.value.eq_ignore_ascii_case(b"100-continue")

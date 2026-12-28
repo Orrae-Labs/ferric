@@ -74,9 +74,9 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
                 });
             }
             Framing::Fixed(length) => Some(length),
-            Framing::Chunked => None,
+            Framing::Chunked | Framing::UntilClose => None,
         };
-        let is_chunked = missing.is_none();
+        let is_chunked = self.framing == Framing::Chunked;
 
         if self.has_zerocopy
             && let Some(length) = missing
@@ -194,6 +194,8 @@ pub(super) enum Framing {
     /// The length of the body is in the `Content-Length`.
     Fixed(u64),
     Chunked,
+    /// The body ends with the connection, for a client that does not know the chunked coding.
+    UntilClose,
 }
 
 /// Decides how `response` ends, and sets the header fields that say so (RFC 9112 section 6).
@@ -202,6 +204,7 @@ pub(super) enum Framing {
 #[inline]
 pub(super) fn set_framing(
     response: &mut Response<impl Body>,
+    version: Version,
     is_head: bool,
     starts_upgrade: bool,
 ) -> Framing {
@@ -230,6 +233,10 @@ pub(super) fn set_framing(
                 headers.insert(header::CONTENT_LENGTH, length.into());
             }
             Framing::Fixed(length)
+        }
+        None if version == Version::HTTP_10 => {
+            headers.remove(header::CONTENT_LENGTH);
+            Framing::UntilClose
         }
         None => {
             headers.remove(header::CONTENT_LENGTH);

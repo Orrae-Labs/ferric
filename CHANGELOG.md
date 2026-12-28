@@ -369,6 +369,7 @@
 - **Error handlers get a request without a body as such**: a `handle_error` block gets the request without its body if the request had already been sent to a backend. The request still announced the body, so a backend in that block could wait for it. Ferron now removes `Content-Length`, `Transfer-Encoding`, `Trailer` and `Expect` there.
 - **Uploads that break off are errors**: if an HTTP/1 connection ends before the whole request body has arrived, whatever reads the body, such as a backend connection, now gets an error instead of a shorter body.
 - **HTTP/1 responses always tell where they end**: Ferron sets `Transfer-Encoding` and `Content-Length` from the body itself, and drops a `Transfer-Encoding` that a module or a backend has set. If a body is longer or shorter than its `Content-Length`, Ferron sends no more than announced and closes the connection. Trailers are only sent with the chunked coding.
+- **HTTP/1.0 clients only get what HTTP/1.0 knows**: a body of unknown length is sent without the chunked coding and ends with the connection, and there are no `100 Continue` and `103 Early Hints` responses.
 
 #### HTTP basic authentication
 

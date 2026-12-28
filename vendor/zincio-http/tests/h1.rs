@@ -905,7 +905,7 @@ async fn test_100_continue_response_triggered() {
             // Use Connection: close and shutdown writer to signal end of request
             client_writer
                 .write_all(
-                    b"POST / HTTP/1.0\r\nHost: localhost\r\nContent-Length: 13\r\nExpect: 100-continue\r\n\r\nHello, World!",
+                    b"POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 13\r\nExpect: 100-continue\r\n\r\nHello, World!",
                 )
                 .await
                 .unwrap();
@@ -950,7 +950,7 @@ async fn test_100_continue_not_sent_on_error() {
             // Write a POST request with Expect: 100-continue, send body so drain completes
             client_writer
                 .write_all(
-                    b"POST / HTTP/1.0\r\nHost: localhost\r\nContent-Length: 13\r\nExpect: 100-continue\r\n\r\nHello, World!",
+                    b"POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 13\r\nExpect: 100-continue\r\n\r\nHello, World!",
                 )
                 .await
                 .unwrap();

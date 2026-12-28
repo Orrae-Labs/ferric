@@ -10,7 +10,7 @@ use http::{HeaderMap, HeaderValue, Response};
 use http_body::Frame;
 use http_body_util::{BodyExt as _, Full, StreamBody, combinators::UnsyncBoxBody};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use zincio_http::{Http1, Http1Options, HttpProtocol as _};
+use zincio_http::{Http1, Http1Options, HttpProtocol as _, send_early_hints};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -216,4 +216,43 @@ async fn a_response_to_head_does_not_invent_a_length() {
             "{fields:?} {body:?}"
         );
     }
+}
+
+// Requirement: RFC 9112 section 6.1 and RFC 9110 sections 10.1.1 and 15.2. An HTTP/1.0 client knows
+// neither the chunked coding nor interim responses.
+#[tokio::test]
+async fn an_http_1_0_client_gets_a_body_that_ends_with_the_connection() {
+    for fields in ["", "Connection: keep-alive\r\n", "Expect: 100-continue\r\n"] {
+        let request = format!("POST / HTTP/1.0\r\n{fields}Content-Length: 1\r\n\r\nx");
+        let (text, served) = exchange(&request, || {
+            response(200, &[], stream(vec![data("bo"), data("dy")]))
+        })
+        .await;
+        served.unwrap();
+        assert_eq!(
+            text, "HTTP/1.0 200 OK\r\nconnection: close\r\n\r\nbody",
+            "{fields:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_http_1_0_client_gets_no_early_hints() {
+    let (mut client, server) = tokio::io::duplex(1 << 16);
+    let options = Http1Options::new()
+        .without_timeouts()
+        .send_date_header(false)
+        .enable_early_hints(true);
+    let connection = Http1::new(server, options).handle(|mut request| async move {
+        send_early_hints(&mut request, HeaderMap::new()).await?;
+        Ok::<_, io::Error>(Response::new(full("body")))
+    });
+    client.write_all(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
+    connection.await.unwrap();
+    let mut text = String::new();
+    client.read_to_string(&mut text).await.unwrap();
+    assert_eq!(
+        text,
+        "HTTP/1.0 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbody"
+    );
 }

@@ -38,7 +38,7 @@ use crate::{
         body::{BodyError, BodyMessage, BodyReader, ReadRequest},
         head::{RequestError, find_end_of_fields, has_connection_option, is_request_line_complete},
         io::{SharedIo, fill_buf, within, write_100_continue, write_early_hints},
-        write::{ResponseWriter, send_file, set_framing},
+        write::{Framing, ResponseWriter, send_file, set_framing},
         writebuf::WriteBuf,
     },
 };
@@ -299,7 +299,7 @@ where
         if self.options.send_date_header {
             self.date.insert(response.headers_mut());
         }
-        let framing = set_framing(&mut response, false, false);
+        let framing = set_framing(&mut response, Version::HTTP_11, false, false);
         let writer = ResponseWriter {
             io: &mut self.io,
             write_buf: &mut self.write_buf,
@@ -483,6 +483,7 @@ where
 
             let io = RefCell::new(&mut self.io);
             // 103 Early Hints
+            let has_interim_responses = version != Version::HTTP_10;
             let early_hints_fut = if self.options.enable_early_hints {
                 let (early_hints, mut early_hints_rx) = EarlyHints::new_lazy();
                 request.extensions_mut().insert(early_hints);
@@ -491,10 +492,14 @@ where
                     while let Some((headers, sender)) =
                         std::future::poll_fn(|cx| early_hints_rx.poll_recv(cx)).await
                     {
-                        sender
-                            .into_inner()
-                            .send(write_early_hints(&mut io, version, headers).await)
-                            .ok();
+                        let sent = if has_interim_responses {
+                            write_early_hints(&mut io, headers).await
+                        } else {
+                            // They are only hints, so the handler need not know.
+                            Ok(())
+                        };
+                        // The handler may no longer wait for them.
+                        let _unwanted = sender.into_inner().send(sent);
                     }
                     futures_util::future::pending::<Result<(), std::io::Error>>().await
                 })
@@ -528,7 +533,6 @@ where
                     io: SharedIo(&io),
                     read_buf: &mut self.read_buf,
                     options: &self.options,
-                    version,
                     body_tx,
                     send_continue_body,
                     continue_sent: &continue_sent,
@@ -601,8 +605,7 @@ where
                             && !continue_sent.get()
                             && !response.status().is_client_error()
                             && !response.status().is_server_error()
-                            && let Err(error) =
-                                write_100_continue(&mut SharedIo(&io), version).await
+                            && let Err(error) = write_100_continue(&mut SharedIo(&io)).await
                         {
                             return ConnectionEnd::Broken(error);
                         }
@@ -613,13 +616,14 @@ where
                             .cancel_token
                             .as_ref()
                             .is_some_and(CancellationToken::is_cancelled);
+                        let framing = set_framing(&mut response, version, is_head, is_upgrade);
                         if is_shutting_down
+                            || framing == Framing::UntilClose
                             || !is_body_complete
                             || has_connection_option(response.headers(), "close")
                         {
                             keep_alive = false;
                         }
-                        let framing = set_framing(&mut response, is_head, is_upgrade);
                         let connection = if is_upgrade {
                             Some("upgrade")
                         } else if !keep_alive {

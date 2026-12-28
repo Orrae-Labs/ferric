@@ -7,7 +7,7 @@ use std::{
 };
 
 use bytes::BytesMut;
-use http::{HeaderMap, Version};
+use http::HeaderMap;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 /// A stream that the request body is read from while early hints are written to it.
@@ -104,13 +104,8 @@ pub(super) async fn fill_buf(
 #[inline]
 pub(super) async fn write_100_continue(
     io: &mut (impl AsyncWrite + Unpin),
-    version: Version,
 ) -> Result<(), std::io::Error> {
-    if version == Version::HTTP_10 {
-        io.write_all(b"HTTP/1.0 100 Continue\r\n\r\n").await?;
-    } else {
-        io.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
-    }
+    io.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
     io.flush().await?;
 
     Ok(())
@@ -119,15 +114,9 @@ pub(super) async fn write_100_continue(
 #[inline]
 pub(super) async fn write_early_hints(
     io: &mut (impl AsyncWrite + Unpin),
-    version: Version,
     headers: HeaderMap,
 ) -> Result<(), std::io::Error> {
-    let mut head = Vec::new();
-    if version == Version::HTTP_10 {
-        head.extend_from_slice(b"HTTP/1.0 103 Early Hints\r\n");
-    } else {
-        head.extend_from_slice(b"HTTP/1.1 103 Early Hints\r\n");
-    }
+    let mut head = b"HTTP/1.1 103 Early Hints\r\n".to_vec();
     let mut current_header_name = None;
     for (name, value) in headers {
         if let Some(name) = name {
