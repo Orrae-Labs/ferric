@@ -244,7 +244,7 @@ fn goaway_from_peer_ends_connection() {
 fn idle_timeout_closes_connection() {
     // With an idle timeout set, a peer that completes the handshake and
     // then goes silent must be shut down gracefully with a GOAWAY
-    // (RFC 9113 Section 10.5).
+    // (RFC 9113 Section 9.1).
     let reply = run_connection(
         CLIENT_PREFACE,
         &client_script(|_, _| {}),
@@ -1020,15 +1020,17 @@ fn every_field_block_reaches_the_decoder() {
 #[test]
 fn a_field_block_that_never_ends_closes_the_connection() {
     // Not decoded, so COMPRESSION_ERROR (RFC 9113 Section 4.3).
-    let script = client_script(|writer, out| {
-        writer.write_headers(out, 1, false, false, None, &[0x82]);
-    });
-    let (decoded, _) = run_probe(&script, ConnectionOptions::default());
-    assert_eq!(
-        goaway_code(&decoded),
-        Some(Reason::CompressionError.code()),
-        "{decoded:?}"
-    );
+    for end_stream in [false, true] {
+        let script = client_script(|writer, out| {
+            writer.write_headers(out, 1, end_stream, false, None, &[0x82]);
+        });
+        let (decoded, _) = run_probe(&script, ConnectionOptions::default());
+        assert_eq!(
+            goaway_code(&decoded),
+            Some(Reason::CompressionError.code()),
+            "{end_stream}: {decoded:?}"
+        );
+    }
 }
 
 /// Opens stream 1, waits for the GOAWAY of a graceful shutdown, then sends
@@ -1332,4 +1334,137 @@ fn the_table_for_our_fields_stays_at_4096_octets() {
         assert_eq!(table.max_size(), expected);
         assert!(table.dynamic_len() <= expected / 139, "{announced}");
     }
+}
+
+/// Sends `opening`, then a PING every 20 ms for 400 ms. Returns whether the
+/// server closed the connection, and its frames.
+fn run_with_pings(opening: &[u8], idle_timeout: Option<Duration>) -> (bool, Vec<Frame>) {
+    let opening = [CLIENT_PREFACE, opening].concat();
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let _server = zincio::spawn(
+                Connection::new(server, Some(Duration::from_secs(5))).handle(
+                    Arc::new(|_: Request<Incoming>| {
+                        std::future::pending::<Result<Response<Incoming>, std::io::Error>>()
+                    }),
+                    ConnectionOptions {
+                        idle_timeout,
+                        ..Default::default()
+                    },
+                ),
+            );
+            let (mut reader, mut writer) = tokio::io::split(client);
+            zincio::spawn_detached(async move {
+                let mut out = opening;
+                for _ in 0..20 {
+                    let sent = tokio::io::AsyncWriteExt::write_all(&mut writer, &out).await;
+                    if sent.is_err() {
+                        return;
+                    }
+                    out.clear();
+                    FrameWriter::new(DEFAULT_MAX_FRAME_SIZE).write_ping(&mut out, &[0; 8]);
+                    zincio::time::sleep(Duration::from_millis(20)).await;
+                }
+                std::future::pending::<()>().await;
+            });
+            let mut reply = Vec::new();
+            let closed = zincio::time::timeout(
+                Duration::from_millis(400),
+                tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut reply),
+            )
+            .await
+            .is_ok();
+            (closed, decode_frames(&reply))
+        })
+}
+
+#[test]
+fn an_unused_connection_closes_and_one_in_use_does_not() {
+    let timeout = Some(Duration::from_millis(100));
+    let unused = client_script(|_, _| {});
+    let (closed, decoded) = run_with_pings(&unused, timeout);
+    assert!(closed, "PING does not make it a used one");
+    assert_eq!(goaway_code(&decoded), Some(Reason::NoError.code()));
+
+    let waiting = client_script(|writer, out| {
+        writer.write_headers(out, 1, true, true, None, &get_block(&[]));
+    });
+    let (closed, decoded) = run_with_pings(&waiting, timeout);
+    assert!(!closed && goaway_code(&decoded).is_none(), "{decoded:?}");
+
+    let (closed, _) = run_with_pings(&unused, None);
+    assert!(!closed);
+}
+
+#[test]
+fn a_client_that_reads_nothing_is_disconnected() {
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(async {
+            for (reads, expected) in [(false, true), (true, false)] {
+                let (mut client, server) = tokio::io::duplex(1024);
+                let server = zincio::spawn(
+                    Connection::new(server, Some(Duration::from_secs(5))).handle(
+                        Arc::new(|_: Request<Incoming>| {
+                            let body = http_body_util::Full::new(Bytes::from(vec![0; 60_000]));
+                            std::future::ready(Ok::<_, std::io::Error>(Response::new(body)))
+                        }),
+                        ConnectionOptions {
+                            write_timeout: Some(Duration::from_millis(100)),
+                            idle_timeout: Some(Duration::from_millis(500)),
+                            ..Default::default()
+                        },
+                    ),
+                );
+                let script = client_script(|writer, out| {
+                    writer.write_headers(out, 1, true, true, None, &get_block(&[]));
+                });
+                tokio::io::AsyncWriteExt::write_all(&mut client, CLIENT_PREFACE)
+                    .await
+                    .unwrap();
+                tokio::io::AsyncWriteExt::write_all(&mut client, &script)
+                    .await
+                    .unwrap();
+                let mut buf = [0; 512];
+                if reads {
+                    // Slowly: about 300 ms in total, but always something.
+                    while zincio::time::timeout(
+                        Duration::from_millis(200),
+                        tokio::io::AsyncReadExt::read(&mut client, &mut buf),
+                    )
+                    .await
+                    .is_ok_and(|read| read.is_ok_and(|count| count > 0))
+                    {
+                        zincio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                }
+                let result = zincio::time::timeout(Duration::from_secs(5), async {
+                    if reads {
+                        while let Ok(1..) =
+                            tokio::io::AsyncReadExt::read(&mut client, &mut buf).await
+                        {
+                        }
+                    }
+                    server.await
+                })
+                .await
+                .expect("the connection ends");
+                let timed_out = result.is_err_and(|e| e.kind() == std::io::ErrorKind::TimedOut);
+                assert_eq!(timed_out, expected, "reads: {reads}");
+            }
+        });
+}
+
+#[test]
+fn slow_clients_are_limited_by_default() {
+    let options = crate::h2::Http2Options::default();
+    assert_eq!(options.idle_timeout, Some(Duration::from_secs(60)));
+    assert_eq!(options.write_timeout, Some(Duration::from_secs(60)));
+    assert_eq!(options.header_read_timeout, Some(Duration::from_secs(30)));
 }

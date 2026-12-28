@@ -3,6 +3,7 @@ use std::time::Duration;
 use crate::h2::codec::{
     DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE,
 };
+use crate::h2::connection::{DEFAULT_IDLE_TIMEOUT, DEFAULT_WRITE_TIMEOUT};
 
 /// HTTP/2 server configuration.
 ///
@@ -37,9 +38,11 @@ pub struct Http2Options {
     pub(crate) max_header_list_size: u32,
     /// Whether to enable Extended CONNECT
     pub(crate) enable_connect_protocol: bool,
-    /// Close a connection after this long with no frame from the peer
-    /// (RFC 9113 Section 10.5). `None` disables the idle timeout.
+    /// Close a connection after this long without an open stream
+    /// (RFC 9113 Section 9.1). `None` disables the idle timeout.
     pub(crate) idle_timeout: Option<Duration>,
+    /// Close a connection when the peer takes none of our output for this long.
+    pub(crate) write_timeout: Option<Duration>,
     /// Maximum number of RST_STREAM frames this endpoint sends in
     /// response to protocol errors made by the peer across the lifetime
     /// of the connection. `None` disables the limit.
@@ -74,7 +77,8 @@ impl Default for Http2Options {
             max_frame_size: DEFAULT_MAX_FRAME_SIZE as u32,
             max_header_list_size: DEFAULT_MAX_HEADER_LIST_SIZE,
             enable_connect_protocol: false,
-            idle_timeout: None,
+            idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
+            write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
             max_local_error_reset_streams: Some(1024),
             max_pending_accept_reset_streams: Some(20),
             max_continuation_frames: None,
@@ -94,7 +98,7 @@ impl Http2Options {
     /// Sets the timeout for reading the complete request head.
     ///
     /// If the client does not send a full set of request headers within this
-    /// duration the HTTP/2 stream is closed with `RST_STREAM`.
+    /// duration the connection is closed, since it can't go on without them.
     /// Pass `None` to disable the timeout entirely. Defaults to **30 seconds**.
     #[inline]
     pub fn header_read_timeout(mut self, header_read_timeout: Option<Duration>) -> Self {
@@ -177,12 +181,24 @@ impl Http2Options {
         self
     }
 
-    /// Sets the idle timeout: a connection that receives no frame from the
-    /// peer for this long is closed gracefully with a `GOAWAY` (RFC 9113
-    /// Section 10.5). Defaults to `None` (no idle timeout).
+    /// Sets how long a connection may stay without an open stream. After that it
+    /// is closed with GOAWAY `NO_ERROR` (RFC 9113 Section 9.1). Frames that
+    /// don't open a stream, such as PING, make no difference, and neither does
+    /// how long a request takes. Pass `None` to disable the timeout. Defaults to
+    /// **60 seconds**.
     #[inline]
     pub fn idle_timeout(mut self, idle_timeout: Option<Duration>) -> Self {
         self.idle_timeout = idle_timeout;
+        self
+    }
+
+    /// Sets how long the client may take none of the output that waits for it
+    /// before the connection is closed. A download that is slow, or paused by
+    /// its flow-control window, is not affected. Pass `None` to disable the
+    /// timeout. Defaults to **60 seconds**.
+    #[inline]
+    pub fn write_timeout(mut self, write_timeout: Option<Duration>) -> Self {
+        self.write_timeout = write_timeout;
         self
     }
 

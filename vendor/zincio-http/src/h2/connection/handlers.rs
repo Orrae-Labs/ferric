@@ -50,10 +50,7 @@ where
             end_stream,
             bytes: block.into(),
             frames: 1,
-            timeout: self
-                .header_read_timeout
-                .filter(|_| !end_stream)
-                .map(zincio::time::sleep),
+            timeout: self.header_read_timeout.map(zincio::time::sleep),
         });
         None
     }
@@ -1228,13 +1225,53 @@ where
             .write_field_block(&mut self.out, stream_id, end_stream, &self.frame_buffer);
     }
 
+    /// Writes what is queued. Fails when the peer takes nothing of it for the
+    /// write timeout: the connection does nothing else in the meantime.
     #[inline]
     pub(crate) async fn flush(&mut self) -> std::io::Result<()> {
-        if !self.out.is_empty() {
-            tokio::io::AsyncWriteExt::write_all(&mut self.io, &self.out).await?;
-            let _ = tokio::io::AsyncWriteExt::flush(&mut self.io).await;
-            self.out.clear();
+        if self.out.is_empty() {
+            return Ok(());
         }
+        let Self { io, out, opts, .. } = self;
+        let mut written = 0;
+        let mut stalled: Option<zincio::time::Sleep> = None;
+        std::future::poll_fn(|cx| {
+            loop {
+                let rest = out.get(written..).unwrap_or_default();
+                let waits = if rest.is_empty() {
+                    // A failure shows with the next read or write.
+                    Pin::new(&mut *io).poll_flush(cx).is_pending()
+                } else {
+                    match Pin::new(&mut *io).poll_write(cx, rest) {
+                        Poll::Ready(Ok(0)) => {
+                            return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
+                        }
+                        Poll::Ready(Ok(count)) => {
+                            written += count;
+                            stalled = None;
+                            continue;
+                        }
+                        Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                        Poll::Pending => true,
+                    }
+                };
+                if !waits {
+                    return Poll::Ready(Ok(()));
+                }
+                let Some(timeout) = opts.write_timeout else {
+                    return Poll::Pending;
+                };
+                let timer = stalled.get_or_insert_with(|| zincio::time::sleep(timeout));
+                return Pin::new(timer).poll(cx).map(|_| {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "the HTTP/2 client does not read",
+                    ))
+                });
+            }
+        })
+        .await?;
+        self.out.clear();
         Ok(())
     }
 }

@@ -41,6 +41,11 @@ use super::error::Reason;
 use super::hpack::{Decoder as HpackDecoder, Encoder, Header as HpackHeader, HpackError};
 use super::sanitize_response;
 
+/// How long a connection stays open without a stream by default.
+pub(super) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the peer may take none of our output by default.
+pub(super) const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// How long a closing connection reads on for the peer's close ([`Connection::linger`]).
 const LINGER: Duration = Duration::from_secs(2);
 use super::stream::recv::{Credits, body_channel, octets};
@@ -71,9 +76,12 @@ pub struct ConnectionOptions {
     pub max_header_list_size: u32,
     /// Whether to enable Extended CONNECT
     pub enable_connect_protocol: bool,
-    /// Close the connection after this long with no frame from the peer
-    /// (RFC 9113 Section 10.5). `None` disables the idle timeout.
+    /// Close the connection after this long without an open stream
+    /// (RFC 9113 Section 9.1). `None` disables the idle timeout.
     pub idle_timeout: Option<Duration>,
+    /// Close the connection when the peer takes none of our output for this
+    /// long. `None` disables the timeout.
+    pub write_timeout: Option<Duration>,
     /// Maximum number of RST_STREAM frames we send in response to
     /// protocol errors made by the peer over the connection's lifetime.
     /// `None` disables the limit; when it is exceeded the connection
@@ -104,7 +112,8 @@ impl Default for ConnectionOptions {
             max_frame_size: DEFAULT_MAX_FRAME_SIZE as u32,
             max_header_list_size: DEFAULT_MAX_HEADER_LIST_SIZE,
             enable_connect_protocol: false,
-            idle_timeout: None,
+            idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
+            write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
             max_local_error_reset_streams: Some(1024),
             max_pending_accept_reset_streams: Some(20),
             max_continuation_frames: 16,
@@ -491,6 +500,7 @@ where
         let mut buf = [0u8; 8192];
         let mut wake_rx_drain = Vec::new();
         let mut close = false;
+        let mut idle_timer = None;
         while !close && !((self.graceful || self.peer_goaway) && self.streams.is_empty()) {
             let wake_recv = wake_rx.recv().fuse();
             let read = tokio::io::AsyncReadExt::read(&mut self.io, &mut buf).fuse();
@@ -509,19 +519,21 @@ where
             pin_mut!(wake_recv);
             pin_mut!(read);
             pin_mut!(shutdown_fut);
-            // Idle timeout (RFC 9113 Section 10.5): no frame received from the
-            // peer within `idle_timeout` => graceful shutdown. Recreated each
-            // iteration so it measures the gap since the last received frame.
-            let timeout = self.opts.idle_timeout;
+            // Runs while no stream is open. PING and other frames don't stop
+            // it, so a client can't hold a connection that it doesn't use.
+            if !self.streams.is_empty() {
+                idle_timer = None;
+            } else if idle_timer.is_none() {
+                idle_timer = self.opts.idle_timeout.map(zincio::time::sleep);
+            }
+            let idle_timeout = idle_timer.as_mut();
             let idle_unfuse = std::pin::pin!(async move {
-                if let Some(d) = timeout {
-                    zincio::time::sleep(d).await;
-                } else {
-                    futures_util::future::pending::<()>().await;
+                match idle_timeout {
+                    Some(timeout) => timeout.await,
+                    None => futures_util::future::pending().await,
                 }
             });
             let mut idle = idle_unfuse.fuse();
-
             let block_timeout = self
                 .open_block
                 .as_mut()
@@ -582,8 +594,6 @@ where
                     self.flush().await?;
                 }
                 _ = idle => {
-                    // The peer was silent for `idle_timeout`; close the
-                    // connection gracefully (GOAWAY) and stop.
                     self.begin_graceful_shutdown();
                     self.flush().await?;
                     break;
@@ -609,9 +619,9 @@ where
     /// unread data makes the kernel reset the connection, and the peer may
     /// then lose our last frames (nginx's lingering close).
     async fn linger(&mut self) {
-        let _ = tokio::io::AsyncWriteExt::shutdown(&mut self.io).await;
         let mut buf = [0u8; 4096];
         let _ = zincio::time::timeout(LINGER, async {
+            let _ = tokio::io::AsyncWriteExt::shutdown(&mut self.io).await;
             while let Ok(1..) = tokio::io::AsyncReadExt::read(&mut self.io, &mut buf).await {}
         })
         .await;
