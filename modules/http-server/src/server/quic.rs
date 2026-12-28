@@ -589,6 +589,7 @@ mod tests {
             }
             streams.push(stream);
         }
+        assert_eq!(streams.len(), 30);
         assert!(sent > 8 * 1024 * 1024, "{sent}");
         assert!(sent <= CONNECTION_RECEIVE_WINDOW as usize, "{sent}");
     }

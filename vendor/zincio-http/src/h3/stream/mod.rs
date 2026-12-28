@@ -292,6 +292,9 @@ pub(crate) struct RequestStream {
     trailers_blocked: bool,
     trailers_done: bool,
     recv_finished: bool,
+    /// How much of the declared `content-length` has not arrived yet; `None`
+    /// without that field, and for a CONNECT request, whose stream is a tunnel.
+    content_left: Option<u64>,
 
     // Send state.
     sent_headers: bool,
@@ -327,6 +330,7 @@ impl RequestStream {
             trailers_blocked: false,
             trailers_done: false,
             recv_finished: false,
+            content_left: None,
             sent_headers: false,
             sent_trailers: false,
             sent_fin: false,
@@ -339,6 +343,56 @@ impl RequestStream {
     #[inline]
     pub(crate) fn id(&self) -> u64 {
         self.stream_id
+    }
+
+    /// Builds the request and notes how much content it announces.
+    #[inline]
+    fn accept_request(
+        &mut self,
+        headers: Vec<(Bytes, Bytes)>,
+    ) -> Result<Option<Request<()>>, StreamError> {
+        let (request, content_length) = build_request(headers, self.enable_connect)?;
+        if request.method() != Method::CONNECT {
+            self.content_left = content_length;
+        }
+        Ok(Some(request))
+    }
+
+    /// Checks at the end of the content that all of it arrived (RFC 9114
+    /// Section 4.1.2).
+    #[inline]
+    fn end_content(&self) -> Result<(), StreamError> {
+        match self.content_left {
+            None | Some(0) => Ok(()),
+            Some(_) => Err(StreamError::Message),
+        }
+    }
+
+    /// Records a failure that surfaced while the content was read. The
+    /// application may ignore its body error, so the stream or, for a
+    /// connection error, the connection is ended here.
+    ///
+    /// Returns the code to close the connection with, if any.
+    pub(crate) fn fail_recv(&mut self, cx: &mut Context<'_>, error: &StreamError) -> Option<u64> {
+        match error {
+            StreamError::Message => {
+                let code = error.h3_code();
+                // Fails only on a stream that has ended already.
+                let _: Poll<Result<(), StreamError>> = self.poll_reset(cx, code);
+                let _: Poll<Result<(), StreamError>> = self.poll_stop_sending(cx, code);
+                None
+            }
+            StreamError::Frame
+            | StreamError::ExcessiveLoad
+            | StreamError::FrameUnexpected
+            | StreamError::Qpack(_) => {
+                if let Some(driver) = self.shared.driver_waiter.lock().take() {
+                    driver.wake();
+                }
+                Some(error.h3_code())
+            }
+            StreamError::Transport(_) | StreamError::HeadersTooBig { .. } => None,
+        }
     }
 
     /// Polls for the initial HEADERS frame and decodes it into the
@@ -357,7 +411,7 @@ impl RequestStream {
             if let Some(section) = section {
                 self.headers_blocked = false;
                 self.awaiting_headers = false;
-                return Poll::Ready(build_request(section.headers, self.enable_connect).map(Some));
+                return Poll::Ready(self.accept_request(section.headers));
             }
             return Poll::Pending;
         }
@@ -371,13 +425,10 @@ impl RequestStream {
                 Poll::Ready(Ok(None))
             }
             Some(Frame::Headers(block)) => match self.decode_block(&block) {
-                Ok(Some(headers)) => match build_request(headers, self.enable_connect) {
-                    Ok(request) => {
-                        self.awaiting_headers = false;
-                        Poll::Ready(Ok(Some(request)))
-                    }
-                    Err(err) => Poll::Ready(Err(err)),
-                },
+                Ok(Some(headers)) => {
+                    self.awaiting_headers = false;
+                    Poll::Ready(self.accept_request(headers))
+                }
                 Ok(None) => {
                     self.headers_blocked = true;
                     Poll::Pending
@@ -427,10 +478,19 @@ impl RequestStream {
         match ready!(self.poll_frame(cx)?) {
             None => {
                 self.finish_recv();
-                Poll::Ready(Ok(None))
+                Poll::Ready(self.end_content().map(|()| None))
             }
-            Some(Frame::Data(data)) => Poll::Ready(Ok(Some(data))),
+            Some(Frame::Data(data)) => {
+                if let Some(left) = self.content_left {
+                    let Some(left) = left.checked_sub(data.len() as u64) else {
+                        return Poll::Ready(Err(StreamError::Message));
+                    };
+                    self.content_left = Some(left);
+                }
+                Poll::Ready(Ok(Some(data)))
+            }
             Some(Frame::Headers(block)) => {
+                self.end_content()?;
                 // Trailers: the body is over. The field section is
                 // buffered and validated by poll_recv_trailers.
                 match self.decode_block(&block) {
@@ -892,11 +952,13 @@ fn now() -> u64 {
 ///   requires only `:authority`, plus `:scheme`, `:path` and `:protocol` for
 ///   an extended CONNECT; a plain CONNECT must not carry `:scheme`/`:path`);
 /// - `:protocol` is only valid on CONNECT requests (RFC 9220).
+///
+/// Also returns the declared `content-length`.
 #[inline]
 fn build_request(
     headers: Vec<(Bytes, Bytes)>,
     enable_connect: bool,
-) -> Result<Request<()>, StreamError> {
+) -> Result<(Request<()>, Option<u64>), StreamError> {
     let mut method = None;
     let mut scheme = None;
     let mut authority = None;
@@ -904,6 +966,7 @@ fn build_request(
     let mut protocol = None;
     let mut regular = Vec::new();
     let mut pseudo_done = false;
+    let mut content_length = None;
 
     for (name, value) in headers {
         if name.first() == Some(&b':') {
@@ -924,6 +987,15 @@ fn build_request(
             pseudo_done = true;
             if connection_specific(&name, &value) {
                 return Err(StreamError::Message);
+            }
+            if name.as_ref() == b"content-length" {
+                let length = parse_content_length(&value)?;
+                match content_length.replace(length) {
+                    None => {}
+                    // A repeated value counts once (RFC 9110 Section 8.6).
+                    Some(previous) if previous == length => continue,
+                    Some(_) => return Err(StreamError::Message),
+                }
             }
             regular.push((
                 field_name(&name)?,
@@ -976,7 +1048,19 @@ fn build_request(
     {
         request.extensions_mut().insert(proto);
     }
-    Ok(request)
+    Ok((request, content_length))
+}
+
+/// RFC 9110 Section 8.6: `Content-Length` is digits only.
+#[inline]
+fn parse_content_length(value: &[u8]) -> Result<u64, StreamError> {
+    if !value.iter().all(u8::is_ascii_digit) {
+        return Err(StreamError::Message);
+    }
+    std::str::from_utf8(value)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .ok_or(StreamError::Message)
 }
 
 #[inline]

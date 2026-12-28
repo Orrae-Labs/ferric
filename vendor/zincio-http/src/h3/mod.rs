@@ -143,10 +143,11 @@ static HTTP3_INVALID_HEADERS: [http::header::HeaderName; 5] = [
 pub(crate) struct H3Body {
     stream: SharedRequest,
     data_done: bool,
+    /// An error was returned, so there is nothing more to read.
+    failed: bool,
     send_continue_body: Option<Arc<AtomicBool>>,
     /// The connection's reset accounting, so a failure that only surfaces
-    /// while the body is read (a trailer field section that fails to
-    /// decode) can still close the connection.
+    /// while the body is read can still end the stream or the connection.
     conn_state: Arc<parking_lot::Mutex<ConnResetState>>,
 }
 
@@ -160,6 +161,7 @@ impl H3Body {
         Self {
             stream,
             data_done: false,
+            failed: false,
             send_continue_body,
             conn_state,
         }
@@ -177,6 +179,9 @@ impl Body for H3Body {
     ) -> Poll<Option<Result<BodyFrame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
 
+        if this.failed {
+            return Poll::Ready(None);
+        }
         if !this.data_done {
             loop {
                 let mut stream = match std::pin::pin!(this.stream.lock()).poll_unpin(cx) {
@@ -196,7 +201,8 @@ impl Body for H3Body {
                         break;
                     }
                     Poll::Ready(Err(err)) => {
-                        report_connection_error(&this.conn_state, &err);
+                        this.failed = true;
+                        fail_request_body(&mut stream, cx, &this.conn_state, &err);
                         return Poll::Ready(Some(Err(h3_stream_error_to_io(err))));
                     }
                     Poll::Pending => {
@@ -222,7 +228,8 @@ impl Body for H3Body {
             Poll::Ready(Ok(Some(trailers))) => Poll::Ready(Some(Ok(BodyFrame::trailers(trailers)))),
             Poll::Ready(Ok(None)) => Poll::Ready(None),
             Poll::Ready(Err(err)) => {
-                report_connection_error(&this.conn_state, &err);
+                this.failed = true;
+                fail_request_body(&mut stream, cx, &this.conn_state, &err);
                 Poll::Ready(Some(Err(h3_stream_error_to_io(err))))
             }
             Poll::Pending => {
@@ -250,21 +257,23 @@ fn h3_stream_error_to_io(error: stream::StreamError) -> std::io::Error {
     std::io::Error::other(error)
 }
 
-/// Records a connection-scoped failure that surfaced while the request body
-/// was read.
-///
-/// A trailer field section is decoded while the body is read, so a failure
-/// there (an over-budget field section, for instance) is only visible to the
-/// application as a body error. RFC 9204 Section 6 makes
-/// `QPACK_DECOMPRESSION_FAILED` a connection error, so the connection has to
-/// be closed with it even when the application ignores the body error.
+/// Ends the stream or the connection for a failure that surfaced while the
+/// request body was read. The application sees it only as a body error, which
+/// it may ignore.
 #[inline]
-fn report_connection_error(
-    conn_state: &Arc<parking_lot::Mutex<ConnResetState>>,
-    error: &stream::StreamError,
+fn fail_request_body(
+    stream: &mut RequestStream,
+    cx: &mut Context<'_>,
+    conn_state: &parking_lot::Mutex<ConnResetState>,
+    error: &StreamError,
 ) {
-    if let stream::StreamError::Qpack(err) = error {
-        conn_state.lock().close_code = Some(err.code() as u64);
+    let mut state = conn_state.lock();
+    if let Some(code) = stream.fail_recv(cx, error).or_else(|| {
+        matches!(error, StreamError::Message)
+            .then(|| state.note_local_error_reset())
+            .flatten()
+    }) {
+        state.close_code = Some(code);
     }
 }
 

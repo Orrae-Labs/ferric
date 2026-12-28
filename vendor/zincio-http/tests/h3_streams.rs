@@ -165,6 +165,12 @@ fn headers(fields: &[(&str, &str)]) -> Bytes {
     wire.freeze()
 }
 
+fn data(payload: &'static [u8]) -> Bytes {
+    let mut wire = BytesMut::new();
+    Frame::Data(Bytes::from_static(payload)).encode(&mut wire);
+    wire.freeze()
+}
+
 /// The response side of a request stream.
 struct Reply {
     recv: quinn::RecvStream,
@@ -292,4 +298,90 @@ async fn a_large_response_arrives_whole() {
         pair.stop().await;
     })
     .await;
+}
+
+// Requirement: content that is longer or shorter than `content-length` makes
+// the request malformed (RFC 9114 Section 4.1.2). The application gets an
+// error, never the end of a body, and no byte beyond the declared length.
+#[tokio::test(flavor = "multi_thread")]
+async fn content_must_match_content_length() {
+    within(async {
+        let (seen_tx, seen) = kanal::unbounded_async();
+        let pair = Pair::new(Http3Options::new(), move |request| {
+            let seen_tx = seen_tx.clone();
+            Box::pin(async move {
+                let mut body = request.into_body();
+                let mut content = Vec::new();
+                let mut failed = false;
+                while let Some(frame) = body.frame().await {
+                    match frame.map(http_body::Frame::into_data) {
+                        Ok(Ok(data)) => content.extend_from_slice(&data),
+                        Ok(Err(_trailers)) => {}
+                        Err(_) => failed = true,
+                    }
+                }
+                seen_tx.send((content, failed)).await.unwrap();
+                respond("done")
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let trailers = headers(&[("x-end", "1")]);
+        for (length, body, content, malformed) in [
+            ("5", vec![data(b"hel"), data(b"lo")], &b"hello"[..], false),
+            ("5", vec![data(b"hello"), trailers.clone()], b"hello", false),
+            ("0", vec![], b"", false),
+            ("5", vec![data(b"hel")], b"hel", true),
+            ("5", vec![], b"", true),
+            ("5", vec![data(b"hel"), trailers], b"hel", true),
+            ("5", vec![data(b"hello"), data(b"x")], b"hello", true),
+        ] {
+            let mut fields = POST.to_vec();
+            fields.push(("content-length", length));
+            let (mut send, reply) = pair.open(&fields).await;
+            for frame in body {
+                send.write_all(&frame).await.unwrap();
+            }
+            // Refused when the server has already stopped the stream.
+            let _ = send.finish();
+            let expected = if malformed {
+                Err(0x010e)
+            } else {
+                Ok(("200".into(), b"done".to_vec()))
+            };
+            assert_eq!(reply.read().await, expected, "{length} {content:?}");
+            assert_eq!(seen.recv().await.unwrap(), (content.to_vec(), malformed));
+        }
+        // The connection goes on.
+        assert_eq!(pair.get().await.0, "200");
+        pair.stop().await;
+    })
+    .await;
+}
+
+// Requirement: a connection error in a request body closes the connection
+// with its code, also when the application ignores the body error.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_error_in_a_body_closes_the_connection() {
+    for (bytes, code) in [
+        // A SETTINGS frame, and a DATA frame that the end cuts short.
+        (&[0x04, 0x00][..], 0x0105),
+        (&[0x00, 0x05, b'x'], 0x0106),
+    ] {
+        within(async {
+            let pair = Pair::new(Http3Options::new(), |request| {
+                Box::pin(async move {
+                    let _ = body_len(request.into_body()).await;
+                    std::future::pending().await
+                })
+            })
+            .await;
+            let _control = pair.settings().await;
+            let (mut send, _reply) = pair.open(&POST).await;
+            send.write_all(bytes).await.unwrap();
+            send.finish().unwrap();
+            assert_eq!(pair.close_code().await, code);
+        })
+        .await;
+    }
 }

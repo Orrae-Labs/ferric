@@ -984,3 +984,38 @@ fn extended_connect_needs_scheme_authority_and_path() {
         );
     }
 }
+
+// Requirement: `content-length` is digits, and different values make the
+// request malformed (RFC 9110 Section 8.6, RFC 9114 Section 4.1.2).
+#[test]
+fn content_length_must_be_one_number() {
+    for (values, expected) in [
+        (&["0"][..], Ok(Some(0))),
+        (&["42", "42"], Ok(Some(42))),
+        (&["18446744073709551615"], Ok(Some(u64::MAX))),
+        (&["42", "43"], Err(StreamError::Message)),
+        (&["18446744073709551616"], Err(StreamError::Message)),
+        (&[""], Err(StreamError::Message)),
+        (&["+42"], Err(StreamError::Message)),
+        (&["-1"], Err(StreamError::Message)),
+        (&["0x10"], Err(StreamError::Message)),
+        (&["42, 42"], Err(StreamError::Message)),
+        (&[" 42"], Err(StreamError::Message)),
+    ] {
+        let mut fields = vec![
+            (":method", "POST"),
+            (":scheme", "https"),
+            (":authority", "example.com"),
+            (":path", "/"),
+        ];
+        fields.extend(values.iter().map(|value| ("content-length", *value)));
+        let result = build_request(lines(&fields), false).map(|(request, length)| {
+            assert_eq!(
+                request.headers().get_all("content-length").iter().count(),
+                1
+            );
+            length
+        });
+        assert_eq!(result, expected, "{values:?}");
+    }
+}
