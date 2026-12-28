@@ -30,18 +30,6 @@ use testcontainers::{
 #[derive(Debug)]
 pub struct NoServerVerifier;
 
-impl Default for NoServerVerifier {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl NoServerVerifier {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
 impl ServerCertVerifier for NoServerVerifier {
     fn verify_server_cert(
         &self,
@@ -302,7 +290,7 @@ async fn test_tls_http_3() {
 
     let mut tls_config = rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
         .with_no_client_auth();
 
     tls_config.enable_early_data = true;
@@ -360,7 +348,7 @@ async fn test_tls_http_3() {
 async fn http_1_status(port: u16, sni: &str, host: &str) -> std::io::Result<u16> {
     let tls_config = rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
         .with_no_client_auth();
     http_1_status_with(tls_config, port, sni, host).await
 }
@@ -399,7 +387,7 @@ async fn http_1_status_with(
 async fn refusal_without_certificate(port: u16, sni: &str) -> rustls::Error {
     let tls_config = rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
         .with_no_client_auth();
     let tcp = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
         .await
@@ -419,7 +407,7 @@ async fn refusal_without_certificate(port: u16, sni: &str) -> rustls::Error {
 async fn http_3_statuses(port: u16, sni: &str, hosts: &[&str]) -> Vec<u16> {
     let mut tls_config = rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
         .with_no_client_auth();
     tls_config.alpn_protocols = vec![b"h3".into()];
     let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse().unwrap()).unwrap();
@@ -716,7 +704,7 @@ public.test {
 
     let load_balancer = rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
         .with_client_auth_cert(
             vec![cert.cert.der().clone()],
             rustls::pki_types::PrivateKeyDer::try_from(cert.signing_key.serialize_der()).unwrap(),
@@ -898,7 +886,7 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
 
     client_config
         .dangerous()
-        .set_certificate_verifier(Arc::new(NoServerVerifier::new()));
+        .set_certificate_verifier(Arc::new(NoServerVerifier));
     client_config.resumption = rustls::client::Resumption::store(store.clone());
     let client_config = Arc::new(client_config);
 
@@ -1033,7 +1021,7 @@ async fn test_tls_session_tickets_auto_rotate_enabled() {
 
     client_config
         .dangerous()
-        .set_certificate_verifier(Arc::new(NoServerVerifier::new()));
+        .set_certificate_verifier(Arc::new(NoServerVerifier));
     client_config.resumption = rustls::client::Resumption::store(store.clone());
     let client_config = Arc::new(client_config);
 
@@ -1094,7 +1082,7 @@ async fn negotiated_group(
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
         .with_no_client_auth();
     let stream = tokio::net::TcpStream::connect(SocketAddr::V4(SocketAddrV4::new(
         Ipv4Addr::LOCALHOST,
