@@ -13,9 +13,9 @@ The Ferron core is small. It defines the extension points, and modules plug into
 4. Ferron builds the `Registry`: one `StageRegistry<C>` per context type and one `ProviderRegistry<P>` per provider type. `RegistryBuilder` provides `with_stage` and `with_provider` for registration.
 5. `ModuleLoader::prepare_configuration` reads the files that the configuration names. Ferron calls it for every module before the next step.
 6. `ModuleLoader::register_modules` creates `Module` instances and passes them the finalized `ServerConfiguration`.
-7. `Module::start` receives `&mut Runtime` and spawns tasks.
+7. `Module::start` receives `&mut Runtime` and spawns tasks. Modules that accept clients, such as the HTTP server, start last.
 
-If a validator, `prepare_configuration` or `register_modules` returns an error, Ferron exits before it opens sockets. A reload repeats steps 5 to 7. If a validator or `prepare_configuration` returns an error then, Ferron logs it and keeps the previous configuration.
+If a validator, `prepare_configuration` or `register_modules` returns an error, Ferron exits before it serves requests. A reload repeats steps 5 to 7. If one of them returns an error then, Ferron logs it and keeps the previous configuration.
 
 ## Pipeline and stages
 

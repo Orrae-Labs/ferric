@@ -88,6 +88,12 @@ pub trait Module: Send + Sync {
     /// across server restarts because configuration may reference it.
     fn name(&self) -> &str;
 
+    /// Whether the module lets clients in. These modules start last, so that
+    /// everything that serves a request is ready for the first one.
+    fn accepts_clients(&self) -> bool {
+        false
+    }
+
     /// Start the module after all configuration and stages have been registered.
     ///
     /// Use [`runtime::Runtime::spawn_primary_task`] for per-CPU I/O-intensive

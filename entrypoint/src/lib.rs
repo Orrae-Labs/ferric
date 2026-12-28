@@ -881,7 +881,8 @@ fn runtime_settings(config: &ferron_core::config::ServerConfiguration) -> Runtim
     settings
 }
 
-/// Starts the modules of an accepted configuration. After a reload, the server
+/// Starts the modules of an accepted configuration, the ones that let clients in
+/// last. After a reload, the server
 /// is already running with that configuration, so a module that does not start
 /// is logged and the last such error is returned.
 ///
@@ -889,10 +890,11 @@ fn runtime_settings(config: &ferron_core::config::ServerConfiguration) -> Runtim
 ///
 /// Returns the first error when the server starts.
 fn start_modules(
-    modules: Vec<Arc<dyn ferron_core::Module>>,
+    mut modules: Vec<Arc<dyn ferron_core::Module>>,
     runtime: &mut Runtime,
     first_time: bool,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    modules.sort_by_key(|module| module.accepts_clients());
     let mut start_error = None;
     for module in modules {
         log_debug!("Starting module: {}", module.name());
@@ -1156,6 +1158,46 @@ mod tests {
 
     fn file_param(path: &str) -> HashMap<String, String> {
         HashMap::from([("file".to_string(), path.to_string())])
+    }
+
+    /// Records when it starts.
+    struct RecordsStart {
+        name: &'static str,
+        accepts_clients: bool,
+        started: std::sync::mpsc::Sender<&'static str>,
+    }
+
+    impl ferron_core::Module for RecordsStart {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn accepts_clients(&self) -> bool {
+            self.accepts_clients
+        }
+
+        fn start(&self, _runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
+            Ok(self.started.send(self.name)?)
+        }
+    }
+
+    #[test]
+    fn modules_that_let_clients_in_start_last() {
+        let (sender, started) = std::sync::mpsc::channel();
+        let modules = [("server", true), ("proxy", false), ("metrics", false)]
+            .into_iter()
+            .map(|(name, accepts_clients)| {
+                Arc::new(RecordsStart {
+                    name,
+                    accepts_clients,
+                    started: sender.clone(),
+                }) as Arc<dyn ferron_core::Module>
+            })
+            .collect();
+        let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
+        assert_eq!(start_modules(modules, &mut runtime, true).unwrap(), None);
+        let order: Vec<_> = started.try_iter().collect();
+        assert_eq!(order, ["proxy", "metrics", "server"]);
     }
 
     const JSON_AND_CONF: &[(&str, &[&str])] = &[("json", &["json"]), ("ferronconf", &["conf"])];

@@ -1605,6 +1605,10 @@ impl Module for BasicHttpModule {
         "http-server"
     }
 
+    fn accepts_clients(&self) -> bool {
+        true
+    }
+
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         let (options, port, has_http3) = self.listener_options()?;
         let bound = self.bound.lock().take();
@@ -1780,6 +1784,11 @@ impl Module for UnixHttpModule {
     fn name(&self) -> &'static str {
         "http-server-unix"
     }
+
+    fn accepts_clients(&self) -> bool {
+        true
+    }
+
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         let config = self.config.load_full();
         let options = unix::resolve_unix_listener_options(&config.global_config)?;
