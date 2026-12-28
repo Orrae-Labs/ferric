@@ -71,7 +71,7 @@ type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use bad_request::{RejectedConnection, Rejection, bad_request_handler};
+pub(crate) use bad_request::{RejectedConnection, bad_request_handler};
 
 /// Host-level control plane metadata attached to request events.
 type ControlPlaneMetadata = Option<Arc<BTreeMap<String, String>>>;

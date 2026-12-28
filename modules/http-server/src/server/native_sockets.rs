@@ -10,9 +10,9 @@ use ferron_observability::{
 use ferron_tls::TlsConnectionParams;
 use ferron_tls::observability::HandshakeResult;
 use tokio_util::sync::CancellationToken;
-use zincio_http::{Http1, Http1Options, Http2, Http2Options, HttpProtocol};
+use zincio_http::{Http1, Http1Options, Http2, Http2Options, HttpProtocol, RequestRejection};
 
-use crate::handler::{ConnectionSecurity, RejectedConnection, Rejection, bad_request_handler};
+use crate::handler::{ConnectionSecurity, RejectedConnection, bad_request_handler};
 
 use super::common::{
     HttpConnectionOptions, HttpServerConfig, RequestHandlerFuture, RequestHandlerState,
@@ -137,14 +137,9 @@ fn build_http2_options(connection_options: &HttpConnectionOptions) -> Http2Optio
 #[inline]
 fn build_bad_request_handler(
     state: std::rc::Rc<RequestHandlerState>,
-) -> impl Fn(bool) -> RequestHandlerFuture {
-    move |is_timeout: bool| {
+) -> impl Fn(RequestRejection) -> RequestHandlerFuture {
+    move |rejection| {
         let state = std::rc::Rc::clone(&state);
-        let rejection = if is_timeout {
-            Rejection::Timeout
-        } else {
-            Rejection::BadRequest
-        };
         Box::pin(async move {
             let request_observability = state.connection_observability.clone();
             Ok(bad_request_handler(

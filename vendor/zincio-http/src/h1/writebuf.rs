@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, io::IoSlice, ops::Range, pin::Pin, task::Poll};
+use std::{collections::VecDeque, io::IoSlice, ops::Range, pin::Pin};
 
 use bytes::{Buf, Bytes, BytesMut};
 use tokio::io::{AsyncWrite, AsyncWriteExt};

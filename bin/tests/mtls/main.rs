@@ -13,6 +13,7 @@
 mod affinity;
 mod circuit_metrics;
 mod connection;
+mod http1;
 mod intercept;
 mod migration;
 mod reload;

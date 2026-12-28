@@ -226,11 +226,11 @@ The server attaches these attributes to structured error logs:
 | `server.address` | Server IP or Unix socket address, when available       |
 | `server.port`    | Server port, when available                            |
 
-`error.type` values include `bad_request`, `timeout`, `tcp_connection_error`, `tcp_tls_handshake_error`, `tcp_stream_error`, and `quic_stream_error`.
+`error.type` values include `bad_request`, `request_framing_error`, `timeout`, `tcp_connection_error`, `tcp_tls_handshake_error`, `tcp_stream_error`, and `quic_stream_error`.
 
 Ferron includes `client.address` and `server.address` in:
 
-- Bad request (400) and timeout (408) logs. These requests fail before handler execution.
+- Bad request (400), timeout (408) and unsupported transfer coding (501) logs. These requests fail before handler execution.
 - TLS handshake failure logs, when a TLS connection fails to establish or negotiate a protocol.
 - TCP connection error logs, when an HTTP/1.x or HTTP/2 connection has a transport-level error.
 - HTTP/2 stream error logs, with `error.type` `tcp_stream_error` or `unix_stream_error`.

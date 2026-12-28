@@ -12,6 +12,7 @@ use ferron_observability::{
     TraceEvent, UnsignedOrFloat,
 };
 use http::{HeaderValue, Response};
+use zincio_http::RequestRejection;
 
 use crate::handler::observability::get_error_log_attributes;
 
@@ -22,37 +23,20 @@ use super::request_utils::{
     execute_error_pipeline,
 };
 
-/// Why a request is rejected before request handling.
-#[derive(Clone, Copy, Debug)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) enum Rejection {
-    Timeout,
-    BadRequest,
+const fn error_type(rejection: RequestRejection) -> &'static str {
+    match rejection {
+        RequestRejection::Timeout => "timeout",
+        RequestRejection::Malformed | RequestRejection::Host(_) => "bad_request",
+        RequestRejection::Framing(_) => "request_framing_error",
+    }
 }
 
-impl Rejection {
-    const fn status_code(self) -> u16 {
-        match self {
-            Self::Timeout => 408,
-            Self::BadRequest => 400,
-        }
-    }
-
-    const fn error_type(self) -> &'static str {
-        match self {
-            Self::Timeout => "timeout",
-            Self::BadRequest => "bad_request",
-        }
-    }
-
-    const fn description(self) -> &'static str {
-        match self {
-            Self::Timeout => "request timed out",
-            Self::BadRequest => "bad request",
-        }
+fn description(rejection: RequestRejection) -> Cow<'static, str> {
+    match rejection {
+        RequestRejection::Timeout => Cow::Borrowed("request timed out"),
+        RequestRejection::Malformed => Cow::Borrowed("bad request"),
+        RequestRejection::Host(error) => Cow::Owned(format!("bad request: {error}")),
+        RequestRejection::Framing(error) => Cow::Owned(format!("Invalid request framing: {error}")),
     }
 }
 
@@ -75,8 +59,8 @@ pub(crate) struct RejectedConnection<'a> {
 /// UCUM annotation unit of the request count metric.
 const REQUEST_COUNT_UNIT: &str = "{request}";
 
-/// Builds the response for a request that was malformed (400) or timed out
-/// (408) before request handling.
+/// Builds the response for a request that the HTTP server refuses before request
+/// handling.
 ///
 /// The rejection is reported in the log, the
 /// `ferron.http.server.pre_handler_request_count` metric and a request span.
@@ -89,7 +73,7 @@ const REQUEST_COUNT_UNIT: &str = "{request}";
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn bad_request_handler(
-    rejection: Rejection,
+    rejection: RequestRejection,
     connection: RejectedConnection<'_>,
 ) -> Response<ResponseBody> {
     let RejectedConnection {
@@ -101,7 +85,7 @@ pub(crate) async fn bad_request_handler(
         control_plane_metadata,
         control_plane_span_links,
     } = connection;
-    let status_code = rejection.status_code();
+    let status_code = rejection.status().as_u16();
     ferron_core::admin::ADMIN_METRICS
         .requests_total
         .fetch_add(1, Ordering::Relaxed);
@@ -126,9 +110,9 @@ pub(crate) async fn bad_request_handler(
         });
     emit_error(
         &events,
-        format!("{status_code} request error: {}", rejection.description()),
+        format!("{status_code} request error: {}", description(rejection)),
         get_error_log_attributes(
-            rejection.error_type(),
+            error_type(rejection),
             None,
             local_address,
             remote_address,

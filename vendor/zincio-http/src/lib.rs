@@ -69,6 +69,7 @@ mod h2;
 #[cfg(feature = "h3")]
 mod h3;
 mod incoming;
+mod rejection;
 mod upgrade;
 
 #[cfg(any(feature = "h2", feature = "h3"))]
@@ -87,6 +88,7 @@ pub use h2::*;
 #[cfg(feature = "h3")]
 pub use h3::*;
 pub use incoming::*;
+pub use rejection::*;
 pub use upgrade::*;
 
 use http::{Request, Response};
@@ -122,6 +124,10 @@ pub trait HttpProtocol: Sized {
         ResE: std::error::Error + 'static,
         ResBE: std::error::Error + 'static;
 
+    /// Like [`handle`](Self::handle), with `error_fn` for the response to a request that the
+    /// connection handler refuses before `request_fn` gets it.
+    ///
+    /// Only the HTTP/1.x handlers call `error_fn`.
     #[allow(unused_variables)]
     #[inline]
     fn handle_with_error_fn<F, Fut, ResB, ResBE, ResE, EF, EFut, EResB, EResBE, EResE>(
@@ -135,7 +141,7 @@ pub trait HttpProtocol: Sized {
         ResB: Body<Data = bytes::Bytes, Error = ResBE> + Unpin + 'static,
         ResE: std::error::Error + 'static,
         ResBE: std::error::Error + 'static,
-        EF: FnOnce(bool) -> EFut,
+        EF: FnOnce(RequestRejection) -> EFut,
         EFut: std::future::Future<Output = Result<Response<EResB>, EResE>>,
         EResB: Body<Data = bytes::Bytes, Error = EResBE> + Unpin + 'static,
         EResE: std::error::Error + 'static,

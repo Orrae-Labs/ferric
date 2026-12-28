@@ -17,10 +17,11 @@ use memchr::memmem;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::{
-    Http1Options, Incoming,
+    Http1Options, Incoming, RequestRejection,
     channel::PollReceiver,
     h1::{
         Http1,
+        head::{BodyLength, HeadError, body_length, check_host},
         io::{fill_buf, write_100_continue},
     },
 };
@@ -57,12 +58,14 @@ impl ContinueSignal {
     }
 }
 
-/// A request, the sender of its body and the signal that asks for the body.
-pub(super) type ReadRequest = (
-    Request<Incoming>,
-    kanal::AsyncSender<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>,
-    Option<Arc<ContinueSignal>>,
-);
+/// A request, and what its body needs.
+pub(super) struct ReadRequest {
+    pub(super) request: Request<Incoming>,
+    pub(super) body_tx: kanal::AsyncSender<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>,
+    pub(super) body_length: BodyLength,
+    /// The signal that asks for the body, if the client waits for that.
+    pub(super) send_continue_body: Option<Arc<ContinueSignal>>,
+}
 
 /// Reads a request body from the stream and what has been read past the request head.
 pub(super) struct BodyReader<'a, Io> {
@@ -365,8 +368,8 @@ where
     Io: AsyncRead + AsyncWrite + Unpin + 'static,
 {
     #[inline]
-    pub(crate) async fn read_request(&mut self) -> Result<Option<ReadRequest>, std::io::Error> {
-        let (request, body_tx, send_continue_body) = {
+    pub(super) async fn read_request(&mut self) -> Result<Option<ReadRequest>, HeadError> {
+        let read = {
             let Some((head, headers)) = self.get_head().await? else {
                 return Ok(None);
             };
@@ -385,7 +388,8 @@ where
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "partial request head",
-                ));
+                )
+                .into());
             }
 
             // Convert httparse HTTP request to `http` one
@@ -440,11 +444,20 @@ where
                 };
                 header_map.append(name, value);
             }
+            let body_length = body_length(request.version(), &header_map)
+                .map_err(|error| HeadError::Rejected(RequestRejection::Framing(error)))?;
+            check_host(request.version(), &header_map)
+                .map_err(|error| HeadError::Rejected(RequestRejection::Host(error)))?;
             *request.headers_mut() = header_map;
 
-            (request, body_tx, send_continue_body)
+            ReadRequest {
+                request,
+                body_tx,
+                body_length,
+                send_continue_body,
+            }
         };
-        Ok(Some((request, body_tx, send_continue_body)))
+        Ok(Some(read))
     }
 }
 

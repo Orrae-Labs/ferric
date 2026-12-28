@@ -1,4 +1,5 @@
 mod body;
+mod head;
 mod io;
 mod options;
 mod write;
@@ -25,9 +26,10 @@ use memchr::memchr3_iter;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    EarlyHints, HttpProtocol, Incoming, Upgrade, Upgraded,
+    EarlyHints, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
     h1::{
-        body::BodyReader,
+        body::{BodyReader, ReadRequest},
+        head::{BodyLength, HeadError},
         io::{SharedIo, fill_buf, write_100_continue, write_early_hints},
         writebuf::WriteBuf,
     },
@@ -298,7 +300,7 @@ where
     ///
     /// A request of which some bytes have arrived when the shutdown starts is still read:
     /// the client has sent it on a connection that it was told to reuse.
-    async fn next_request(&mut self) -> Option<Result<Option<body::ReadRequest>, std::io::Error>> {
+    async fn next_request(&mut self) -> Option<Result<Option<ReadRequest>, HeadError>> {
         let Some(token) = self.cancel_token.clone() else {
             return Some(self.read_request().await);
         };
@@ -315,6 +317,26 @@ where
             return None;
         }
         Some(self.read_request().await)
+    }
+
+    /// Answers a request that is refused. The caller ends the connection.
+    async fn reject<B, E>(
+        &mut self,
+        response: impl std::future::Future<Output = Result<Response<B>, E>>,
+        zerocopy: &mut impl ZerocopySend<Io>,
+    ) where
+        B: Body<Data = Bytes, Error: std::error::Error> + Unpin,
+    {
+        let Ok(mut response) = response.await else {
+            return;
+        };
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+        // The caller reports why the request was refused, which says more.
+        let _unsent = self
+            .write_response(response, Version::HTTP_11, false, false, zerocopy)
+            .await;
     }
 
     #[inline]
@@ -342,7 +364,7 @@ where
         ResB: Body<Data = bytes::Bytes, Error = ResBE> + Unpin + 'static,
         ResE: std::error::Error + 'static,
         ResBE: std::error::Error + 'static,
-        EF: FnOnce(bool) -> EFut,
+        EF: FnOnce(RequestRejection) -> EFut,
         EFut: std::future::Future<Output = Result<Response<EResB>, EResE>>,
         EResB: Body<Data = bytes::Bytes, Error = EResBE> + Unpin + 'static,
         EResE: std::error::Error + 'static,
@@ -356,12 +378,17 @@ where
                 Some(timeout) => zincio::time::timeout(timeout, self.next_request()).await,
                 None => Ok(self.next_request().await),
             };
-            let (mut request, body_tx, send_continue_body) = match next_request {
+            let ReadRequest {
+                mut request,
+                body_tx,
+                body_length,
+                send_continue_body,
+            } = match next_request {
                 Ok(Some(Ok(Some(d)))) => d,
                 Ok(Some(Ok(None))) => {
                     return Ok(());
                 }
-                Ok(Some(Err(e)))
+                Ok(Some(Err(HeadError::Io(e))))
                     if self.connection_idle
                         && matches!(
                             e.kind(),
@@ -374,17 +401,16 @@ where
                     // HTTP/1.x abruptly closed when idle
                     return Ok(());
                 }
-                Ok(Some(Err(e))) => {
-                    if let Ok(mut response) = error_fn(false).await {
-                        response
-                            .headers_mut()
-                            .insert(header::CONNECTION, HeaderValue::from_static("close"));
-
-                        let _ = self
-                            .write_response(response, Version::HTTP_11, false, false, &mut zerocopy)
-                            .await;
-                    }
-                    return Err(e);
+                Ok(Some(Err(error))) => {
+                    let (rejection, error) = match error {
+                        HeadError::Io(error) => (RequestRejection::Malformed, error),
+                        HeadError::Rejected(rejection) => (
+                            rejection,
+                            std::io::Error::new(std::io::ErrorKind::InvalidData, rejection),
+                        ),
+                    };
+                    self.reject(error_fn(rejection), &mut zerocopy).await;
+                    return Err(error);
                 }
                 Ok(None) => {
                     // Graceful shutdown
@@ -396,15 +422,8 @@ where
                 }
                 Err(_) => {
                     // Timeout error
-                    if let Ok(mut response) = error_fn(true).await {
-                        response
-                            .headers_mut()
-                            .insert(header::CONNECTION, HeaderValue::from_static("close"));
-
-                        let _ = self
-                            .write_response(response, Version::HTTP_11, false, false, &mut zerocopy)
-                            .await;
-                    }
+                    self.reject(error_fn(RequestRejection::Timeout), &mut zerocopy)
+                        .await;
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
                         "header read timeout",
@@ -454,21 +473,6 @@ where
                 >())
             };
 
-            // Content-Length header
-            let content_length = request
-                .headers()
-                .get(header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(0);
-            let chunked = request
-                .headers()
-                .get(header::TRANSFER_ENCODING)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| {
-                    v.split(',')
-                        .any(|v| v.trim().eq_ignore_ascii_case("chunked"))
-                });
             let has_trailers = request
                 .headers()
                 .get(header::TRAILER)
@@ -498,26 +502,29 @@ where
                     options: &self.options,
                 };
                 let read_body_fut = async {
-                    if chunked {
-                        body_reader
-                            .read_chunked_body_fn(
-                                body_tx,
-                                has_trailers,
-                                &send_continue_body,
-                                &mut continue_sent,
-                                version,
-                            )
-                            .await
-                    } else {
-                        body_reader
-                            .read_body_fn(
-                                body_tx,
-                                content_length,
-                                &send_continue_body,
-                                &mut continue_sent,
-                                version,
-                            )
-                            .await
+                    match body_length {
+                        BodyLength::Chunked => {
+                            body_reader
+                                .read_chunked_body_fn(
+                                    body_tx,
+                                    has_trailers,
+                                    &send_continue_body,
+                                    &mut continue_sent,
+                                    version,
+                                )
+                                .await
+                        }
+                        BodyLength::Fixed(length) => {
+                            body_reader
+                                .read_body_fn(
+                                    body_tx,
+                                    length,
+                                    &send_continue_body,
+                                    &mut continue_sent,
+                                    version,
+                                )
+                                .await
+                        }
                     }
                 };
                 let read_body_fut_pin = std::pin::pin!(read_body_fut);
@@ -633,7 +640,7 @@ where
         ResB: Body<Data = bytes::Bytes, Error = ResBE> + Unpin + 'static,
         ResE: std::error::Error + 'static,
         ResBE: std::error::Error + 'static,
-        EF: FnOnce(bool) -> EFut,
+        EF: FnOnce(RequestRejection) -> EFut,
         EFut: std::future::Future<Output = Result<Response<EResB>, EResE>>,
         EResB: Body<Data = bytes::Bytes, Error = EResBE> + Unpin + 'static,
         EResE: std::error::Error + 'static,
@@ -654,16 +661,17 @@ where
         ResE: std::error::Error + 'static,
         ResBE: std::error::Error + 'static,
     {
-        self.handle_with_error_fn(request_fn, |is_timeout| async move {
-            let mut response = Response::builder();
-            if is_timeout {
-                response = response.status(http::StatusCode::REQUEST_TIMEOUT);
-            } else {
-                response = response.status(http::StatusCode::BAD_REQUEST);
-            }
-            response.body(Empty::new())
-        })
+        self.handle_with_error_fn(request_fn, rejection_response)
     }
+}
+
+/// The response to a refused request, unless the server has its own.
+async fn rejection_response(
+    rejection: RequestRejection,
+) -> Result<Response<Empty<Bytes>>, http::Error> {
+    Response::builder()
+        .status(rejection.status())
+        .body(Empty::new())
 }
 
 /// Searches for the header/body separator in a given slice.

@@ -376,7 +376,7 @@ async fn test_chunked_request() {
     let (mut client_reader, mut client_writer) = tokio::io::split(client_io);
 
     client_writer
-        .write_all(b"POST / HTTP/1.0\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\nD\r\nHello, World!\r\n0\r\n\r\n")
+        .write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\nD\r\nHello, World!\r\n0\r\n\r\n")
         .await
         .unwrap();
 
@@ -385,7 +385,7 @@ async fn test_chunked_request() {
     client_reader.read_to_end(&mut response_buf).await.unwrap();
 
     // Assert the response
-    assert!(response_buf.starts_with(b"HTTP/1.0 200 OK\r\n"));
+    assert!(response_buf.starts_with(b"HTTP/1.1 200 OK\r\n"));
 
     server_task.await.unwrap().unwrap();})
         .await
@@ -418,8 +418,8 @@ async fn test_chunked_request_trailers() {
 
             client_writer
                 .write_all(
-                    b"POST / HTTP/1.0\r\nHost: localhost\
-                      \r\nTransfer-Encoding: chunked\r\nTrailer: X-Something\r\n\r\nD\r\nHello, World!\r\n0\
+                    b"POST / HTTP/1.1\r\nHost: localhost\
+                      \r\nConnection: close\r\nTransfer-Encoding: chunked\r\nTrailer: X-Something\r\n\r\nD\r\nHello, World!\r\n0\
                       \r\nX-Something: value\r\n\r\n",
                 )
                 .await
@@ -430,7 +430,7 @@ async fn test_chunked_request_trailers() {
             client_reader.read_to_end(&mut response_buf).await.unwrap();
 
             // Assert the response
-            assert!(response_buf.starts_with(b"HTTP/1.0 200 OK\r\n"));
+            assert!(response_buf.starts_with(b"HTTP/1.1 200 OK\r\n"));
 
             server_task.await.unwrap().unwrap();
         })
@@ -716,15 +716,13 @@ async fn test_early_hints_before_final_response() {
 }
 
 #[tokio::test]
-async fn test_chunked_overrides_content_length() {
+async fn test_chunked_with_content_length_is_refused() {
     tokio::task::LocalSet::new()
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
             let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
-            let server_task = tokio::task::spawn_local(server.handle(|req| async {
-                let body = req.into_body().collect().await.unwrap().to_bytes();
-                assert_eq!(&*body, b"Hello, World!");
+            let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(http::Response::new(Full::new(bytes::Bytes::from_static(
                     b"",
                 ))))
@@ -746,9 +744,9 @@ async fn test_chunked_overrides_content_length() {
             client_reader.read_to_end(&mut response_buf).await.unwrap();
 
             // Assert the response
-            assert!(response_buf.starts_with(b"HTTP/1.1 200 OK\r\n"));
+            assert!(response_buf.starts_with(b"HTTP/1.1 400 Bad Request\r\n"));
 
-            server_task.await.unwrap().unwrap();
+            server_task.await.unwrap().unwrap_err();
         })
         .await
 }
@@ -773,7 +771,7 @@ async fn test_chunked_encoding_very_large() {
             client_writer
                 .write_all(
                     format!(
-                        "POST / HTTP/1.0\r\nHost: localhost\r\nTransfer-Encoding: chunked\
+                        "POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\
                         \r\n\r\n{:X}\r\ntest",
                         usize::MAX
                     )
@@ -1422,7 +1420,7 @@ async fn test_chunk_during_a_blocked_flush_does_not_repeat_bytes() {
                     }));
 
                 client_io
-                    .write_all(b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n")
+                    .write_all(b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
                     .await
                     .unwrap();
                 chunk_tx.send(b"first").unwrap();
@@ -1489,5 +1487,9 @@ fn test_many_small_frames_over_tcp() {
         });
     let response = client.join().unwrap();
     let body = "1\r\nx\r\n".repeat(FRAMES) + "0\r\n\r\n";
-    assert!(response.ends_with(body.as_bytes()), "{} bytes", response.len());
+    assert!(
+        response.ends_with(body.as_bytes()),
+        "{} bytes",
+        response.len()
+    );
 }
