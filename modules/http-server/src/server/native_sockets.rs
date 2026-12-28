@@ -681,10 +681,10 @@ where
 #[inline]
 pub(super) async fn handle_http1_connection_zerocopy<S>(socket: S, connection: HttpConnection)
 where
-    for<'a> S: Socket
+    S: Socket
         + tokio::io::AsyncRead
         + tokio::io::AsyncWrite
-        + zincio::io::AsInnerRawHandle<'a>
+        + zincio_http::ZerocopyWrite
         + Unpin
         + 'static,
 {

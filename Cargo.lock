@@ -6136,6 +6136,7 @@ dependencies = [
  "httpdate",
  "kanal",
  "memchr",
+ "nix",
  "oneshot",
  "parking_lot",
  "phf 0.14.0",

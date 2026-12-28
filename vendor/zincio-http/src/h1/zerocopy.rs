@@ -1,8 +1,19 @@
+#[cfg(unix)]
+use std::{
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    sync::Arc,
+};
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
+
 #[cfg(all(
     any(target_os = "linux", target_os = "freebsd"),
     feature = "h1-zerocopy"
 ))]
 use http::Response;
+#[cfg(unix)]
 use http_body::Body;
 
 #[cfg(all(
@@ -11,207 +22,229 @@ use http_body::Body;
 ))]
 use super::{Http1, HttpProtocol};
 
-/// A response body to be sent from a file descriptor, installed by
-/// [`install_zerocopy`] or [`install_zerocopy_fd`].
+/// A file to send as a response body, installed by [`install_zerocopy_fd`].
+#[cfg(unix)]
 #[derive(Clone)]
 pub struct ZerocopyResponse {
-    source: ZerocopySource,
+    file: Arc<OwnedFd>,
 }
-
-#[derive(Clone)]
-enum ZerocopySource {
-    /// The caller keeps the descriptor open ([`install_zerocopy`]).
-    Raw(super::RawHandle),
-    /// The response owns the descriptor ([`install_zerocopy_fd`]).
-    #[cfg(unix)]
-    Owned(std::sync::Arc<std::os::fd::OwnedFd>),
-}
-
-// A raw handle is a pointer on Windows.
-#[cfg(windows)]
-unsafe impl Send for ZerocopyResponse {}
-#[cfg(windows)]
-unsafe impl Sync for ZerocopyResponse {}
 
 #[cfg(unix)]
 impl ZerocopyResponse {
     /// The descriptor to send the body from.
     #[inline]
-    pub fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        use std::os::fd::AsFd;
-        match &self.source {
-            // Safety: `install_zerocopy`'s caller guarantees the descriptor
-            // stays open until the response body has been sent.
-            ZerocopySource::Raw(fd) => unsafe { std::os::fd::BorrowedFd::borrow_raw(*fd) },
-            ZerocopySource::Owned(fd) => fd.as_fd(),
-        }
+    pub fn as_fd(&self) -> BorrowedFd<'_> {
+        self.file.as_fd()
     }
 }
 
-/// Installs a zero-copy hint on an HTTP response, directing the connection
-/// handler to use emulated sendfile (Linux and FreeBSD only) to transmit
-/// the body.
-///
-/// [`install_zerocopy_fd`] does the same without `unsafe`, for a descriptor
-/// the response may own.
-///
-/// # Parameters
-///
-/// - `response` – the response whose extensions will receive the hint.
-/// - `handle` – the raw file descriptor of the file to send. The caller is
-///   responsible for ensuring the file descriptor remains valid and open for
-///   the entire duration of the response write.
-///
-/// # Safety
-///
-/// The caller must guarantee that `handle` is a valid, open file descriptor
-/// that will not be closed before the response body has been fully sent.
-pub unsafe fn install_zerocopy(response: &mut http::Response<impl Body>, handle: super::RawHandle) {
-    response.extensions_mut().insert(ZerocopyResponse {
-        source: ZerocopySource::Raw(handle),
-    });
-}
+/// A file to send as a response body. Nothing sends one on this platform.
+#[cfg(not(unix))]
+#[derive(Clone)]
+pub struct ZerocopyResponse;
 
-/// Installs a zero-copy hint on an HTTP response, as [`install_zerocopy`],
-/// with the response owning `fd`: it stays open while the body is sent and
-/// closes when the response is dropped.
+/// Offers the connection handler the file `fd` for sending the response body,
+/// so that the bytes need not pass through user space (Linux and FreeBSD only).
+///
+/// The file must have the content of the body from its start. Its cursor is
+/// neither used nor moved. The body stays alive until the file has been sent.
 #[cfg(unix)]
-pub fn install_zerocopy_fd(
-    response: &mut http::Response<impl Body>,
-    fd: impl Into<std::os::fd::OwnedFd>,
-) {
+pub fn install_zerocopy_fd(response: &mut http::Response<impl Body>, fd: impl Into<OwnedFd>) {
     response.extensions_mut().insert(ZerocopyResponse {
-        source: ZerocopySource::Owned(std::sync::Arc::new(fd.into())),
+        file: Arc::new(fd.into()),
     });
 }
 
-/// How a connection handler sends a response body installed with
-/// [`install_zerocopy`] or [`install_zerocopy_fd`].
-pub trait ZerocopySend<Io> {
+/// How a connection handler sends a response body from a [`ZerocopyResponse`].
+pub(crate) trait ZerocopySend<Io> {
     /// Whether such bodies are sent this way at all; otherwise the response's
     /// own body is sent.
-    #[inline]
-    fn enabled(&self) -> bool {
-        true
-    }
+    const IS_ENABLED: bool;
 
-    /// Sends exactly `len` bytes of `body`'s descriptor to `io`, after
-    /// everything written to it so far.
-    fn send<'a>(
-        &'a mut self,
-        body: &'a ZerocopyResponse,
-        io: &'a mut Io,
-        len: u64,
-    ) -> impl std::future::Future<Output = Result<(), std::io::Error>> + 'a;
+    /// Sends at most `len` bytes of `file`, starting at `offset`, and returns
+    /// how many, with 0 for the end of the file.
+    fn poll_send(
+        &self,
+        io: Pin<&mut Io>,
+        cx: &mut Context<'_>,
+        file: &ZerocopyResponse,
+        offset: u64,
+        len: usize,
+    ) -> Poll<std::io::Result<usize>>;
 }
 
-/// Responses are sent from their bodies only ([`Http1`]).
+/// Responses are sent from their bodies only ([`Http1`](super::Http1)).
 pub(crate) struct NoZerocopy;
 
 impl<Io> ZerocopySend<Io> for NoZerocopy {
-    #[inline]
-    fn enabled(&self) -> bool {
-        false
-    }
+    const IS_ENABLED: bool = false;
 
     #[inline]
-    fn send<'a>(
-        &'a mut self,
-        _body: &'a ZerocopyResponse,
-        _io: &'a mut Io,
-        _len: u64,
-    ) -> impl std::future::Future<Output = Result<(), std::io::Error>> + 'a {
-        std::future::ready(Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "zero-copy sending is not enabled",
-        )))
+    fn poll_send(
+        &self,
+        _io: Pin<&mut Io>,
+        _cx: &mut Context<'_>,
+        _file: &ZerocopyResponse,
+        _offset: u64,
+        _len: usize,
+    ) -> Poll<std::io::Result<usize>> {
+        Poll::Ready(Err(std::io::ErrorKind::Unsupported.into()))
     }
 }
 
-/// zincio's emulated sendfile ([`Http1::zerocopy`]).
-pub struct Sendfile;
+/// A stream that can send a part of a file itself.
+#[cfg(unix)]
+pub trait ZerocopyWrite {
+    /// Sends at most `len` bytes of `file`, starting at `offset`, after
+    /// everything written to the stream so far. Returns how many bytes it sent,
+    /// with 0 for the end of the file.
+    ///
+    /// Other responses can send the same file at the same time, and a duplicate
+    /// of a descriptor shares its cursor. So this must not use the cursor.
+    fn poll_send_file(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        file: BorrowedFd<'_>,
+        offset: u64,
+        len: usize,
+    ) -> Poll<std::io::Result<usize>>;
+}
+
+/// The stream's own [`ZerocopyWrite`] ([`Http1::zerocopy_by_io`]).
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    feature = "h1-zerocopy"
+))]
+pub(crate) struct ByIo;
 
 #[cfg(all(
     any(target_os = "linux", target_os = "freebsd"),
     feature = "h1-zerocopy"
 ))]
-impl<Io> ZerocopySend<Io> for Sendfile
-where
-    for<'b> Io: zincio::io::AsInnerRawHandle<'b>,
-{
-    #[inline]
-    async fn send<'a>(
-        &'a mut self,
-        body: &'a ZerocopyResponse,
-        io: &'a mut Io,
-        len: u64,
-    ) -> Result<(), std::io::Error> {
-        zincio::io::sendfile_exact(&body.as_fd(), &*io, len).await?;
-        Ok(())
-    }
-}
-
-/// An I/O stream that sends a zero-copy response body itself
-/// ([`Http1::zerocopy_by_io`]): one whose bytes need more than a plain
-/// sendfile to the socket, such as a kernel TLS stream that first hands its
-/// connection to the kernel.
-#[cfg(unix)]
-pub trait ZerocopyWrite {
-    /// Sends exactly `len` bytes from `from`, after everything written to the
-    /// stream so far.
-    fn send_zerocopy(
-        &mut self,
-        from: std::os::fd::BorrowedFd<'_>,
-        len: u64,
-    ) -> impl std::future::Future<Output = Result<(), std::io::Error>>;
-}
-
-/// The stream's own [`ZerocopyWrite`] ([`Http1::zerocopy_by_io`]).
-pub struct ByIo;
-
-#[cfg(unix)]
 impl<Io: ZerocopyWrite> ZerocopySend<Io> for ByIo {
+    const IS_ENABLED: bool = true;
+
     #[inline]
-    fn send<'a>(
-        &'a mut self,
-        body: &'a ZerocopyResponse,
-        io: &'a mut Io,
-        len: u64,
-    ) -> impl std::future::Future<Output = Result<(), std::io::Error>> + 'a {
-        io.send_zerocopy(body.as_fd(), len)
+    fn poll_send(
+        &self,
+        io: Pin<&mut Io>,
+        cx: &mut Context<'_>,
+        file: &ZerocopyResponse,
+        offset: u64,
+        len: usize,
+    ) -> Poll<std::io::Result<usize>> {
+        io.poll_send_file(cx, file.as_fd(), offset, len)
     }
 }
 
-/// An HTTP/1.x connection handler that uses emulated sendfile for zero-copy
-/// response body transmission on Linux and FreeBSD.
+/// `sendfile` with an offset of its own.
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    feature = "h1-zerocopy"
+))]
+fn send_file_at(
+    socket: BorrowedFd<'_>,
+    file: BorrowedFd<'_>,
+    offset: u64,
+    len: usize,
+) -> std::io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut offset = i64::try_from(offset).map_err(std::io::Error::other)?;
+        Ok(nix::sys::sendfile::sendfile64(
+            socket,
+            file,
+            Some(&mut offset),
+            len,
+        )?)
+    }
+    #[cfg(target_os = "freebsd")]
+    {
+        use nix::sys::sendfile::{SfFlags, sendfile};
+
+        let offset = offset.try_into().map_err(std::io::Error::other)?;
+        let (result, sent) = sendfile(
+            file,
+            socket,
+            offset,
+            Some(len),
+            None,
+            None,
+            SfFlags::empty(),
+            0,
+        );
+        // An error can come after a part has been sent.
+        if sent == 0 {
+            result?;
+        }
+        usize::try_from(sent).map_err(std::io::Error::other)
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    feature = "h1-zerocopy"
+))]
+macro_rules! impl_zerocopy_write {
+    ($socket:ty) => {
+        impl ZerocopyWrite for $socket {
+            #[inline]
+            fn poll_send_file(
+                self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                file: BorrowedFd<'_>,
+                offset: u64,
+                len: usize,
+            ) -> Poll<std::io::Result<usize>> {
+                loop {
+                    std::task::ready!(zincio::io::AsyncWritePoll::poll_writable(&*self, cx))?;
+                    match self.try_io_writable(|| send_file_at(self.as_fd(), file, offset, len)) {
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                            ) => {}
+                        sent => return Poll::Ready(sent),
+                    }
+                }
+            }
+        }
+    };
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    feature = "h1-zerocopy"
+))]
+impl_zerocopy_write!(zincio::net::PollTcpStream);
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    feature = "h1-zerocopy"
+))]
+impl_zerocopy_write!(zincio::net::PollUnixStream);
+
+/// An HTTP/1.x connection handler that has the stream send response bodies
+/// from files itself ([`ZerocopyWrite`]), without copies in user space.
 ///
-/// Obtain an instance via [`Http1::zerocopy`]. When a response has a
-/// `ZerocopyResponse` extension installed (see [`install_zerocopy`]), the
-/// handler will use an approach dependent on the runtime environment
-/// to stream the file from the kernel page cache to the socket,
-/// bypassing user-space copies.
-///
-/// For responses without that extension the behaviour is identical to the
-/// regular [`Http1`] handler.
+/// Obtain an instance via [`Http1::zerocopy_by_io`]. It sends responses that
+/// [`install_zerocopy_fd`] has marked this way, and all others like [`Http1`].
 ///
 /// Only available on Linux and FreeBSD.
 #[cfg(all(
     any(target_os = "linux", target_os = "freebsd"),
     feature = "h1-zerocopy"
 ))]
-pub struct Http1Zerocopy<Io, S = Sendfile> {
+pub struct Http1Zerocopy<Io> {
     pub(super) inner: Http1<Io>,
-    pub(super) sender: S,
 }
 
 #[cfg(all(
     any(target_os = "linux", target_os = "freebsd"),
     feature = "h1-zerocopy"
 ))]
-impl<Io, S> HttpProtocol for Http1Zerocopy<Io, S>
+impl<Io> HttpProtocol for Http1Zerocopy<Io>
 where
-    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
-    S: ZerocopySend<Io>,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + ZerocopyWrite + Unpin + 'static,
 {
     fn handle_with_error_fn<F, Fut, ResB, ResBE, ResE, EF, EFut, EResB, EResBE, EResE>(
         self,
@@ -231,7 +264,7 @@ where
         EResBE: std::error::Error + 'static,
     {
         self.inner
-            .handle_with_error_fn_and_zerocopy(request_fn, error_fn, self.sender)
+            .handle_with_error_fn_and_zerocopy(request_fn, error_fn, ByIo)
     }
 
     fn handle<F, Fut, ResB, ResBE, ResE>(

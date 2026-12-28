@@ -32,7 +32,7 @@ By default, this crate enables: `h1`, `h1-zerocopy`, and `h2`.
 | Feature       | Enables                                                                  |
 | ------------- | ------------------------------------------------------------------------ |
 | `h1`          | HTTP/1.0 / HTTP/1.1 connection handler                                   |
-| `h1-zerocopy` | Linux / FreeBSD zero-copy HTTP/1.x response sending (`splice`-based)     |
+| `h1-zerocopy` | Linux / FreeBSD zero-copy HTTP/1.x response sending (`sendfile`-based)   |
 | `h2`          | HTTP/2 connection handler (in-house)                                     |
 | `h3`          | HTTP/3 connection handler (native RFC 9114 implementation)               |
 | `h3-quinn`    | QUIC transport adapter for `h3` (`zincio_http::quinn`, built on `quinn`) |
@@ -127,8 +127,8 @@ The resolved `Upgraded` type implements `tokio::io::AsyncRead + AsyncWrite`.
 
 When built with `h1-zerocopy` on Linux or FreeBSD:
 
-1. Convert your handler with `.zerocopy()`
-2. Mark responses with `unsafe install_zerocopy(response, raw_fd)`
+1. Convert your handler with `.zerocopy_by_io()`; the stream must implement `ZerocopyWrite`
+2. Mark responses with `install_zerocopy_fd(response, fd)`
 
 Responses carrying that extension are sent via kernel-assisted transfer. Other
 responses fall back to normal HTTP/1 writes.

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{future::poll_fn, pin::Pin, time::Duration};
 
 use futures_util::FutureExt;
 use http::{HeaderMap, HeaderValue, Response, StatusCode, Version, header};
@@ -11,8 +11,8 @@ use crate::h1::{
     head::content_length_of, io::within, write_chunk_size, writebuf::WriteBuf,
 };
 
-/// How much of a file is sent before the write timeout starts again.
-const ZEROCOPY_PART: u64 = 1 << 20;
+/// How much of a file is sent with one system call, at most.
+const ZEROCOPY_PART: usize = 1 << 20;
 
 /// Writes one response to a stream, in which the client may still be sending the request.
 pub(super) struct ResponseWriter<'a, Io> {
@@ -27,19 +27,29 @@ pub(super) struct ResponseWriter<'a, Io> {
 }
 
 /// What is left of a response after [`ResponseWriter::write`].
-pub(super) struct WrittenResponse {
+pub(super) struct WrittenResponse<B> {
     /// The header fields, for the next request.
     pub(super) headers: HeaderMap,
-    /// The body and its length, if the stream has to send it itself.
-    pub(super) zerocopy: Option<(ZerocopyResponse, u64)>,
+    /// The body, if the stream has to send it from a file.
+    pub(super) zerocopy: Option<FileBody<B>>,
+}
+
+pub(super) struct FileBody<B> {
+    file: ZerocopyResponse,
+    length: u64,
+    /// The body that the file stands for. It can own the file, so it lives until that is sent.
+    _body: B,
 }
 
 impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
     #[inline]
-    pub(super) async fn write(
+    pub(super) async fn write<B>(
         mut self,
-        response: Response<impl Body<Data = bytes::Bytes, Error = impl std::error::Error> + Unpin>,
-    ) -> Result<WrittenResponse, std::io::Error> {
+        response: Response<B>,
+    ) -> Result<WrittenResponse<B>, std::io::Error>
+    where
+        B: Body<Data = bytes::Bytes, Error: std::error::Error> + Unpin,
+    {
         let (parts, mut body) = response.into_parts();
 
         let estimated_head_len = 30 + parts.headers.len() * 30; // Similar to Hyper's heuristic
@@ -84,7 +94,11 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
         {
             self.flush().await?;
             return Ok(WrittenResponse {
-                zerocopy: Some((file.clone(), length)),
+                zerocopy: Some(FileBody {
+                    file: file.clone(),
+                    length,
+                    _body: body,
+                }),
                 headers: parts.headers,
             });
         }
@@ -257,19 +271,30 @@ fn is_without_body(status: StatusCode) -> bool {
     status.is_informational() || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
 }
 
-/// Sends the first `length` bytes of `file`.
-pub(super) async fn send_file<Io: AsyncWrite + Unpin>(
-    zerocopy: &mut impl ZerocopySend<Io>,
-    file: &ZerocopyResponse,
-    length: u64,
+/// Sends a body from its file.
+pub(super) async fn send_file<Io: AsyncWrite + Unpin, B>(
+    zerocopy: &impl ZerocopySend<Io>,
+    body: FileBody<B>,
     io: &mut Io,
     limit: Option<Duration>,
 ) -> Result<(), std::io::Error> {
-    let mut left = length;
-    while left > 0 {
-        let part = left.min(ZEROCOPY_PART);
-        within(limit, zerocopy.send(file, io, part)).await?;
-        left -= part;
+    let mut offset = 0;
+    while offset < body.length {
+        let part = usize::try_from(body.length - offset)
+            .map_or(ZEROCOPY_PART, |left| left.min(ZEROCOPY_PART));
+        let sent = within(
+            limit,
+            poll_fn(|cx| zerocopy.poll_send(Pin::new(&mut *io), cx, &body.file, offset, part)),
+        )
+        .await?;
+        if sent == 0 {
+            // The next response would count as the rest of this one.
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the file is shorter than when the response began",
+            ));
+        }
+        offset += sent as u64;
     }
     within(limit, io.flush()).await
 }

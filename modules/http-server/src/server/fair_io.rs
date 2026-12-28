@@ -7,7 +7,7 @@
 
 use std::io;
 use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll};
 
 use ferron_tls::TlsInnerSocket;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -17,12 +17,6 @@ use zincio::io::{AsyncReadPoll as _, AsyncWritePoll as _};
 /// How many reads and writes a connection may do without waiting. HTTP/1 does
 /// at least one for each request.
 const TURN: u8 = 16;
-
-/// The most bytes that `sendfile` may send as one of the operations of a
-/// [`TURN`]. A turn is then 4 MiB, so that a fast client leaves the thread to
-/// others within milliseconds, and a large download is hardly slower.
-#[cfg(target_os = "linux")]
-const SENDFILE_OPERATION: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Direction {
@@ -91,52 +85,20 @@ impl<S: Socket + Unpin> FairIo<S> {
         }
     }
 
-    /// Takes one operation from the turn, or gives way if none is left.
-    fn poll_turn(&mut self, cx: &mut Context<'_>, direction: Direction) -> Poll<()> {
-        if let Some(remaining) = self.remaining.checked_sub(1) {
-            self.remaining = remaining;
-            return Poll::Ready(());
-        }
-        self.remaining = TURN;
-        self.stream.watch(cx, direction);
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    }
-
-    /// Sends `len` bytes with `send`, which gets the number of bytes to send and
-    /// returns how many there were.
-    #[cfg(target_os = "linux")]
-    async fn send_in_turns(
-        &mut self,
-        len: u64,
-        send: impl AsyncFn(&S, u64) -> io::Result<u64>,
-    ) -> io::Result<()> {
-        let mut left = len;
-        while left > 0 {
-            std::future::poll_fn(|cx| self.poll_turn(cx, Direction::Write)).await;
-            let wanted = left.min(SENDFILE_OPERATION);
-            let written = send(&self.stream, wanted).await?;
-            if written < wanted {
-                // The file is shorter now than when the response began. The
-                // next response would count as the rest of this one.
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            left -= written;
-        }
-        Ok(())
-    }
-
     fn poll_io<T>(
         &mut self,
         cx: &mut Context<'_>,
         direction: Direction,
         io: impl FnOnce(Pin<&mut S>, &mut Context<'_>) -> Poll<T>,
     ) -> Poll<T> {
-        ready!(self.poll_turn(cx, direction));
-        let result = io(Pin::new(&mut self.stream), cx);
-        if result.is_pending() {
+        let Some(remaining) = self.remaining.checked_sub(1) else {
             self.remaining = TURN;
-        }
+            self.stream.watch(cx, direction);
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        };
+        let result = io(Pin::new(&mut self.stream), cx);
+        self.remaining = if result.is_pending() { TURN } else { remaining };
         result
     }
 }
@@ -193,23 +155,18 @@ impl<S: Socket + AsyncWrite + Unpin> AsyncWrite for FairIo<S> {
 }
 
 #[cfg(target_os = "linux")]
-impl<S> zincio_http::ZerocopyWrite for FairIo<S>
-where
-    for<'a> S: Socket + Unpin + zincio::io::AsInnerRawHandle<'a>,
-{
-    #[expect(
-        clippy::future_not_send,
-        reason = "sockets of the thread-per-core runtime never move between threads"
-    )]
-    async fn send_zerocopy(
-        &mut self,
-        from: std::os::fd::BorrowedFd<'_>,
-        len: u64,
-    ) -> io::Result<()> {
-        self.send_in_turns(len, async |socket, wanted| {
-            zincio::io::sendfile_exact(&from, socket, wanted).await
+impl<S: Socket + zincio_http::ZerocopyWrite + Unpin> zincio_http::ZerocopyWrite for FairIo<S> {
+    #[inline]
+    fn poll_send_file(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        file: std::os::fd::BorrowedFd<'_>,
+        offset: u64,
+        len: usize,
+    ) -> Poll<io::Result<usize>> {
+        self.get_mut().poll_io(cx, Direction::Write, |stream, cx| {
+            stream.poll_send_file(cx, file, offset, len)
         })
-        .await
     }
 }
 
@@ -377,72 +334,5 @@ mod tests {
             *stream.stream.watched.borrow(),
             [Direction::Write, Direction::Read, Direction::Write]
         );
-    }
-
-    // Requirement: a download that the client takes as fast as Ferron sends it
-    // lets the other connections of the thread run in between.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_large_file_is_sent_in_turns() {
-        let turn = u64::from(TURN) * SENDFILE_OPERATION;
-        for (len, turns) in [(0, 1), (1, 1), (turn, 1), (turn + 1, 2), (3 * turn, 3)] {
-            let mut stream = FairIo::new(Fixed::ready());
-            let sent_in_turn = std::cell::Cell::new(0);
-            let mut sent = Vec::new();
-            {
-                let mut sending = std::pin::pin!(stream.send_in_turns(len, async |_, wanted| {
-                    sent_in_turn.set(sent_in_turn.get() + wanted);
-                    Ok(wanted)
-                }));
-                let mut cx = Context::from_waker(Waker::noop());
-                loop {
-                    let result = sending.as_mut().poll(&mut cx);
-                    sent.push(sent_in_turn.take());
-                    if let Poll::Ready(result) = result {
-                        result.unwrap();
-                        break;
-                    }
-                }
-            }
-            assert!(sent.iter().all(|sent| *sent <= turn), "{sent:?}");
-            assert_eq!((sent.len(), sent.iter().sum::<u64>()), (turns, len));
-            // The runtime has to look for finished I/O each time.
-            assert_eq!(stream.stream.watched.borrow().len(), turns - 1);
-        }
-    }
-
-    // Requirement: the client gets exactly the bytes that were announced. The
-    // connection ends if a file became shorter, as the client would take the
-    // next response for the rest of the file.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_file_is_sent_whole_or_the_connection_ends() {
-        use std::os::fd::AsFd as _;
-        use zincio_http::ZerocopyWrite as _;
-
-        let whole = 2 * u64::from(TURN) * SENDFILE_OPERATION + 1;
-        for (size, len, error) in [
-            (whole, whole, None),
-            (whole + 10, whole, None),
-            (1000, 2000, Some(io::ErrorKind::UnexpectedEof)),
-        ] {
-            let file = tempfile::tempfile().unwrap();
-            file.set_len(size).unwrap();
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let address = listener.local_addr().unwrap();
-            let client = std::thread::spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
-                io::copy(&mut socket, &mut io::sink()).unwrap()
-            });
-            let result = zincio::RuntimeBuilder::new()
-                .build()
-                .unwrap()
-                .block_on(async move {
-                    let socket = zincio::net::PollTcpStream::connect(address).await.unwrap();
-                    FairIo::new(socket).send_zerocopy(file.as_fd(), len).await
-                });
-            assert_eq!(result.err().map(|error| error.kind()), error);
-            assert_eq!(client.join().unwrap(), len.min(size));
-        }
     }
 }

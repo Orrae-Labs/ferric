@@ -10,11 +10,6 @@ pub(crate) use body::Http1Body;
 pub use options::*;
 pub use zerocopy::*;
 
-#[cfg(unix)]
-pub(crate) type RawHandle = std::os::fd::RawFd;
-#[cfg(windows)]
-pub(crate) type RawHandle = std::os::windows::io::RawHandle;
-
 use std::{
     cell::{Cell, RefCell},
     future::{Future as _, poll_fn},
@@ -120,50 +115,15 @@ pub struct Http1<Io> {
 ))]
 impl<Io> Http1<Io>
 where
-    for<'a> Io: tokio::io::AsyncRead
-        + tokio::io::AsyncWrite
-        + zincio::io::AsInnerRawHandle<'a>
-        + Unpin
-        + 'static,
-{
-    /// Converts this `Http1` into an [`Http1Zerocopy`] that uses emulated
-    /// sendfile (Linux only) to send response bodies without copying data
-    /// through user space.
-    ///
-    /// The response body must have a `ZerocopyResponse` extension installed
-    /// (via [`install_zerocopy`]) containing the file descriptor to send from.
-    /// Responses without that extension are sent normally.
-    ///
-    /// Only available on Linux and FreeBSD, and only when `Io`
-    /// implements [`zincio::io::AsInnerRawHandle`].
-    #[inline]
-    pub fn zerocopy(self) -> Http1Zerocopy<Io> {
-        Http1Zerocopy {
-            inner: self,
-            sender: Sendfile,
-        }
-    }
-}
-
-#[cfg(all(
-    any(target_os = "linux", target_os = "freebsd"),
-    feature = "h1-zerocopy"
-))]
-impl<Io> Http1<Io>
-where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + ZerocopyWrite + Unpin + 'static,
 {
     /// Converts this `Http1` into an [`Http1Zerocopy`] that has the stream
-    /// send zero-copy response bodies itself ([`ZerocopyWrite`]), for streams
-    /// that need more than a plain sendfile, such as kernel TLS.
+    /// send zero-copy response bodies itself ([`ZerocopyWrite`]).
     ///
     /// Responses without a zero-copy hint are sent normally.
     #[inline]
-    pub fn zerocopy_by_io(self) -> Http1Zerocopy<Io, ByIo> {
-        Http1Zerocopy {
-            inner: self,
-            sender: ByIo,
-        }
+    pub fn zerocopy_by_io(self) -> Http1Zerocopy<Io> {
+        Http1Zerocopy { inner: self }
     }
 }
 
@@ -370,7 +330,7 @@ where
         mut self,
         request_fn: F,
         error_fn: EF,
-        mut zerocopy: Z,
+        zerocopy: Z,
     ) -> Result<(), std::io::Error>
     where
         F: Fn(Request<Incoming>) -> Fut + 'static,
@@ -385,7 +345,7 @@ where
         EResBE: std::error::Error + 'static,
         Z: ZerocopySend<Io>,
     {
-        match self.serve(request_fn, error_fn, &mut zerocopy).await {
+        match self.serve(request_fn, error_fn, &zerocopy).await {
             ConnectionEnd::Orderly => {
                 self.close(false).await;
                 Ok(())
@@ -410,7 +370,7 @@ where
         &mut self,
         request_fn: F,
         error_fn: EF,
-        zerocopy: &mut Z,
+        zerocopy: &Z,
     ) -> ConnectionEnd
     where
         F: Fn(Request<Incoming>) -> Fut + 'static,
@@ -671,7 +631,7 @@ where
                             version,
                             framing,
                             write_trailers,
-                            has_zerocopy: zerocopy.enabled(),
+                            has_zerocopy: Z::IS_ENABLED,
                         };
                         let mut write = pin!(writer.write(response));
                         let written = poll_fn(|cx| {
@@ -706,15 +666,9 @@ where
                     }
                 };
             };
-            if let Some((file, length)) = &written.zerocopy
-                && let Err(error) = send_file(
-                    zerocopy,
-                    file,
-                    *length,
-                    &mut self.io,
-                    self.options.write_timeout,
-                )
-                .await
+            if let Some(body) = written.zerocopy
+                && let Err(error) =
+                    send_file(zerocopy, body, &mut self.io, self.options.write_timeout).await
             {
                 return ConnectionEnd::Broken(error);
             }

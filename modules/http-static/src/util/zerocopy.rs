@@ -1,6 +1,6 @@
 //! Zero-copy sending of a whole file as a response body.
 //!
-//! zincio-http sends a body with `splice` when the response carries a
+//! zincio-http sends a body with `sendfile` when the response carries a
 //! descriptor and the connection supports it, and streams the body
 //! otherwise. The response owns a duplicate of the file's descriptor, so
 //! no `unsafe` lifetime promise is needed.
@@ -27,8 +27,8 @@ pub(crate) type ZerocopyFd = std::os::fd::OwnedFd;
 pub(crate) type ZerocopyFd = std::convert::Infallible;
 
 /// A second descriptor for `file`, for zero-copy sending. The duplicate
-/// shares the file offset with `file`, so the pooled handle's rewind on
-/// drop still resets the offset that `splice` moved. `None` when the
+/// shares the file cursor with `file` and with later users of the pooled
+/// handle, but zincio-http sends with an offset of its own. `None` when the
 /// descriptor cannot be duplicated; the body is then streamed.
 #[cfg(unix)]
 #[expect(

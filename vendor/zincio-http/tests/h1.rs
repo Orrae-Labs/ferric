@@ -1062,6 +1062,7 @@ mod zerocopy {
     use std::cell::Cell;
     use std::io::{Seek, Write};
     use std::os::fd::BorrowedFd;
+    use std::os::unix::fs::FileExt as _;
     use std::pin::Pin;
     use std::rc::Rc;
     use std::task::{Context, Poll};
@@ -1110,13 +1111,19 @@ mod zerocopy {
     }
 
     impl ZerocopyWrite for SelfSending {
-        async fn send_zerocopy(&mut self, from: BorrowedFd<'_>, len: u64) -> std::io::Result<()> {
-            let mut file = std::fs::File::from(from.try_clone_to_owned()?);
-            let mut bytes = vec![0; usize::try_from(len).unwrap()];
-            std::io::Read::read_exact(&mut file, &mut bytes)?;
-            self.io.write_all(&bytes).await?;
-            self.sent.set(self.sent.get() + len);
-            Ok(())
+        fn poll_send_file(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            file: BorrowedFd<'_>,
+            offset: u64,
+            len: usize,
+        ) -> Poll<std::io::Result<usize>> {
+            let file = std::fs::File::from(file.try_clone_to_owned()?);
+            let mut bytes = vec![0; len];
+            let read = file.read_at(&mut bytes, offset)?;
+            let written = std::task::ready!(Pin::new(&mut self.io).poll_write(cx, &bytes[..read]))?;
+            self.sent.set(self.sent.get() + written as u64);
+            Poll::Ready(Ok(written))
         }
     }
 
@@ -1267,7 +1274,7 @@ mod zerocopy {
                 stream.into_poll().unwrap(),
                 Http1Options::new().without_timeouts(),
             )
-            .zerocopy();
+            .zerocopy_by_io();
             let length = body.len().to_string();
             server
                 .handle(move |_req| {
@@ -1286,6 +1293,37 @@ mod zerocopy {
                 .unwrap();
             client.join().unwrap();
         });
+    }
+
+    // Requirement: a client can tell that a file became shorter. The next response must not fill the
+    // gap.
+    #[tokio::test]
+    async fn a_file_that_is_too_short_ends_the_connection() {
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                let (mut client, server) = tokio::io::duplex(1 << 16);
+                let io = SelfSending {
+                    io: server,
+                    sent: Rc::new(Cell::new(0)),
+                };
+                let server = Http1::new(io, Http1Options::new().without_timeouts());
+                let served =
+                    tokio::task::spawn_local(server.zerocopy_by_io().handle(|_request| async {
+                        let mut response = http::Response::builder()
+                            .header(http::header::CONTENT_LENGTH, "12")
+                            .body(Full::new(bytes::Bytes::new()))?;
+                        install_zerocopy_fd(&mut response, file_with(b"from a file"));
+                        Ok::<_, http::Error>(response)
+                    }));
+                let request = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+                client.write_all(&request.repeat(2)).await.unwrap();
+                let mut text = String::new();
+                client.read_to_string(&mut text).await.unwrap();
+                assert!(text.ends_with("\r\n\r\nfrom a file"), "{text}");
+                let error = served.await.unwrap().unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+            })
+            .await
     }
 
     /// A plain `Http1` sends a hinted response's own body.
