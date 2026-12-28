@@ -2,6 +2,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
+use reqwest::StatusCode;
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt, TestcontainersError,
     core::{ContainerPort, Mount, WaitFor, wait::HttpWaitStrategy},
@@ -53,6 +54,26 @@ async fn create_ferron_container(
         .await
 }
 
+async fn wait_until_ready(client: &reqwest::Client, base_url: &str) {
+    let mut attempts_left = 60;
+    loop {
+        let outcome = client
+            .get(format!("{base_url}/"))
+            .send()
+            .await
+            .map(|response| response.status());
+        if outcome.as_ref().is_ok_and(StatusCode::is_success) {
+            return;
+        }
+        attempts_left -= 1;
+        assert!(
+            attempts_left > 0,
+            "the proxy did not become ready, last outcome: {outcome:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 struct InterceptTestContext {
     _backend: ContainerAsync<GenericImage>,
     _ferron: ContainerAsync<GenericImage>,
@@ -92,14 +113,7 @@ impl InterceptTestContext {
             .unwrap();
 
         let base_url = format!("http://localhost:{port}");
-        for _ in 0..60 {
-            if let Ok(resp) = client.get(format!("{base_url}/")).send().await
-                && resp.status().is_success()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
+        wait_until_ready(&client, &base_url).await;
 
         Self {
             _backend: backend,
