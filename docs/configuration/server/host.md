@@ -227,6 +227,8 @@ The `early_hints` block sets the links. See [Response control](/docs/configurati
 
 Enabling HTTP/3 also starts a QUIC listener on the same port. Ferron adds an `Alt-Svc` header to responses so that clients discover HTTP/3.
 
+Over HTTP/3, a client can have 100 requests open on one connection. A request body waits in memory until Ferron reads it: at most 1.25 MB for each request, and 16 MiB for all requests of the connection together.
+
 ### `url_sanitize`
 
 `url_sanitize [bool]` enables URL path sanitization based on URL canonicalization. Ferron removes or normalizes path traversal attempts (`../`, `..\`), null bytes, and invalid percent-encodings.

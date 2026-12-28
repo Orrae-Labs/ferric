@@ -6,8 +6,9 @@
 //!
 //! - [`FrameDecoder`]: an incremental, buffer-owning decoder. The driver
 //!   feeds received bytes in and pulls completed [`Frame`]s out; `Ok(None)`
-//!   means more input is needed. Unknown and reserved (grease) frame types
-//!   are skipped without surfacing, per RFC 9114 Section 7.2.8.
+//!   means more input is needed. The payload of a DATA frame comes out as it
+//!   arrives. Unknown and reserved (grease) frame types are skipped without
+//!   surfacing or being stored, per RFC 9114 Section 7.2.8.
 //! - [`Frame::encode`]: the corresponding serializer.
 //!
 //! Parse-level validation follows RFC 9114 Section 7.1: a frame payload
@@ -27,7 +28,7 @@
 //!   payloads,
 //! - push ID / stream ID semantics (`H3_ID_ERROR`).
 //!
-//! A clean end of stream (FIN) with `buffered() != 0` means the last frame
+//! A clean end of stream (FIN) while `is_mid_frame()` means the last frame
 //! was truncated; RFC 9114 Section 7.1 requires that be treated as
 //! `H3_FRAME_ERROR` by the driver.
 
@@ -58,14 +59,13 @@ pub const MAX_SETTINGS_ENTRIES: usize = 32;
 /// for (or buffering) the full payload.
 pub const MAX_SETTINGS_PAYLOAD: u64 = 4096;
 
-/// Maximum payload of any single HTTP/3 frame in bytes.
+/// Maximum payload in bytes of a frame that is parsed as a whole.
 ///
 /// QUIC varint lengths reach 2^62-1, but buffering an unbounded payload
 /// before parsing is a memory-exhaustion vector. This ceiling (parity with
 /// HTTP/2's `MAX_FRAME_SIZE_LIMIT`) bounds per-frame buffering; larger
-/// declared lengths are rejected with `H3_FRAME_ERROR` immediately.
-/// Legitimate traffic (control frames are tiny; request bodies stream as
-/// sequences of smaller DATA frames) is unaffected.
+/// declared lengths are rejected with `H3_EXCESSIVE_LOAD` immediately.
+/// DATA and unknown frames can be longer, because they are not buffered.
 pub const MAX_FRAME_PAYLOAD: u64 = 16_777_215;
 
 /// `DATA` frame type (RFC 9114 Section 7.2.1).
@@ -186,7 +186,9 @@ impl Settings {
 /// QPACK-encoded and decoded by the driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
-    /// `DATA`: a chunk of the request or response body.
+    /// `DATA`: a chunk of the request or response body. The decoder returns
+    /// one for each part of the payload that arrives, so a long frame gives
+    /// several.
     Data(Bytes),
     /// `HEADERS`: the QPACK-encoded field section.
     Headers(Bytes),
@@ -328,12 +330,15 @@ impl FrameError {
 ///
 /// The buffer is a `VecDeque<Bytes>` that keeps each QUIC chunk intact.
 /// `extend` is zero-copy (push), and `DATA` payloads are returned as
-/// refcounted slices when they lie in a single chunk, avoiding the
-/// `BytesMut` coalesce on every fragment.
+/// refcounted slices of the chunks they arrive in, never copied.
 #[derive(Debug, Default)]
 pub struct FrameDecoder {
     bufs: VecDeque<Bytes>,
     len: usize,
+    /// How much of the current `DATA` payload has not been returned yet.
+    data_left: u64,
+    /// How much of the current unknown frame's payload is still to skip.
+    skip_left: u64,
     /// The largest HEADERS or PUSH_PROMISE payload buffered: this endpoint's
     /// `SETTINGS_MAX_FIELD_SECTION_SIZE` (an encoded field section is not
     /// larger than the decoded one it counts). `None`: [`MAX_FRAME_PAYLOAD`].
@@ -373,7 +378,15 @@ impl FrameDecoder {
         self.len
     }
 
-    /// Pops the next complete frame, if any.
+    /// Whether the input so far ends inside a frame. At the end of the
+    /// stream that is `H3_FRAME_ERROR` (RFC 9114 Section 7.1).
+    #[inline]
+    pub fn is_mid_frame(&self) -> bool {
+        self.len != 0 || self.data_left != 0 || self.skip_left != 0
+    }
+
+    /// Pops the next complete frame, or the next part of a `DATA` frame, if
+    /// any.
     ///
     /// Returns `Ok(None)` when the buffer does not yet hold a complete
     /// frame; callers must extend the buffer and poll again. Unknown and
@@ -382,15 +395,27 @@ impl FrameDecoder {
     #[inline]
     pub fn next_frame(&mut self) -> Result<Option<Frame>, FrameError> {
         loop {
-            let Some((ty, type_len)) = self.parse_varint_at(0)? else {
+            if self.data_left > 0 {
+                return Ok(self.take_front(self.data_left).map(|data| {
+                    self.data_left -= data.len() as u64;
+                    Frame::Data(data)
+                }));
+            }
+            let Some((ty, type_len)) = self.next_known_type()? else {
                 return Ok(None);
             };
-            if matches!(ty, 0x02 | 0x06 | 0x08 | 0x09) {
-                return Err(FrameError::Unexpected(ty));
-            }
             let Some((len, len_len)) = self.parse_varint_at(type_len)? else {
                 return Ok(None);
             };
+            let header_len = type_len + len_len;
+            if ty == FRAME_DATA {
+                self.advance(header_len);
+                if len == 0 {
+                    return Ok(Some(Frame::Data(Bytes::new())));
+                }
+                self.data_left = len;
+                continue;
+            }
             // Bound per-frame buffering before waiting for (or allocating)
             // the payload: oversized SETTINGS are a settings violation,
             // anything else absurdly large is a frame error. Checking the
@@ -413,21 +438,15 @@ impl FrameDecoder {
             if matches!(ty, FRAME_CANCEL_PUSH | FRAME_GOAWAY | FRAME_MAX_PUSH_ID) && len > 8 {
                 return Err(FrameError::Frame);
             }
-            let header_len = type_len + len_len;
             let Some(total) = header_len.checked_add(len as usize) else {
                 return Err(FrameError::Frame);
             };
             if total > self.len {
                 return Ok(None);
             }
-            if !is_known_frame_type(ty) {
-                self.advance(total);
-                continue;
-            }
             self.advance(header_len);
             let payload = self.take_bytes(len as usize);
             let frame = match ty {
-                FRAME_DATA => Frame::Data(payload),
                 FRAME_HEADERS => Frame::Headers(payload),
                 FRAME_CANCEL_PUSH => Frame::CancelPush(take_varint(&payload)?),
                 FRAME_SETTINGS => Frame::Settings(parse_settings(&payload)?),
@@ -442,22 +461,52 @@ impl FrameDecoder {
                 }
                 FRAME_GOAWAY => Frame::Goaway(take_varint(&payload)?),
                 FRAME_MAX_PUSH_ID => Frame::MaxPushId(take_varint(&payload)?),
-                _ => unreachable!("unknown types are skipped above"),
+                _ => unreachable!("DATA and unknown types are handled above"),
             };
             return Ok(Some(frame));
         }
     }
 
-    /// Returns the type of the next frame without consuming it, or `None`
-    /// when the type varint is incomplete. Used to pre-reject control-plane
+    /// Skips unknown frames, then returns the type of the frame that follows
+    /// and the length of its type field.
+    #[inline]
+    fn next_known_type(&mut self) -> Result<Option<(u64, usize)>, FrameError> {
+        loop {
+            while self.skip_left > 0 {
+                let Some(skipped) = self.take_front(self.skip_left) else {
+                    return Ok(None);
+                };
+                self.skip_left -= skipped.len() as u64;
+            }
+            let Some((ty, type_len)) = self.parse_varint_at(0)? else {
+                return Ok(None);
+            };
+            if matches!(ty, 0x02 | 0x06 | 0x08 | 0x09) {
+                return Err(FrameError::Unexpected(ty));
+            }
+            if is_known_frame_type(ty) {
+                return Ok(Some((ty, type_len)));
+            }
+            let Some((len, len_len)) = self.parse_varint_at(type_len)? else {
+                return Ok(None);
+            };
+            self.advance(type_len + len_len);
+            self.skip_left = len;
+        }
+    }
+
+    /// Returns the type of the next known frame without consuming it, or `None`
+    /// when its type varint is incomplete or a payload comes first. Used to pre-reject control-plane
     /// frames on request streams (RFC 9114 Sections 7.2.3-7.2.7) before the
     /// decoder parses (and would otherwise accept or mismatch) them.
     #[inline]
-    pub fn peek_frame_type(&self) -> Option<u64> {
-        match self.parse_varint_at(0) {
-            Ok(Some((ty, _))) => Some(ty),
-            _ => None,
+    pub fn peek_frame_type(&mut self) -> Option<u64> {
+        if self.data_left > 0 {
+            return None;
         }
+        // `next_frame` reports the error, which is not consumed here.
+        let (ty, _) = self.next_known_type().ok().flatten()?;
+        Some(ty)
     }
 
     #[inline]
@@ -510,6 +559,22 @@ impl FrameDecoder {
             }
         }
         self.len -= n;
+    }
+
+    /// Takes the oldest chunk, or its first `max` bytes if it is longer.
+    #[inline]
+    fn take_front(&mut self, max: u64) -> Option<Bytes> {
+        let mut front = self.bufs.pop_front()?;
+        let taken = match usize::try_from(max) {
+            Ok(max) if max < front.len() => {
+                let taken = front.split_to(max);
+                self.bufs.push_front(front);
+                taken
+            }
+            _ => front,
+        };
+        self.len -= taken.len();
+        Some(taken)
     }
 
     #[inline]
@@ -771,7 +836,7 @@ mod tests {
             Frame::Data(Bytes::from_static(b"xy")),
         ]);
         let mut decoder = FrameDecoder::new();
-        let mut got = Vec::new();
+        let mut got: Vec<Frame> = Vec::new();
         for (i, &byte) in wire.iter().enumerate() {
             decoder.extend(Bytes::copy_from_slice(&[byte]));
             while let Some(frame) = decoder.next_frame().unwrap() {
@@ -790,17 +855,69 @@ mod tests {
             got,
             vec![
                 Frame::Headers(Bytes::from_static(b"abc")),
-                Frame::Data(Bytes::from_static(b"xy")),
+                Frame::Data(Bytes::from_static(b"x")),
+                Frame::Data(Bytes::from_static(b"y")),
             ]
         );
-        assert_eq!(decoder.buffered(), 0);
+        assert!(!decoder.is_mid_frame());
+    }
+
+    // Requirement: a body is delivered while it arrives, so the receive
+    // buffer never grows with the length of a frame. Slices of the received
+    // chunks are returned, not copies.
+    #[test]
+    fn data_payload_is_delivered_as_it_arrives() {
+        let mut decoder = FrameDecoder::new();
+        let mut header = BytesMut::new();
+        write_varint(FRAME_DATA, &mut header);
+        write_varint(MAX_VARINT, &mut header);
+        decoder.extend(header.freeze());
+        assert_eq!(decoder.next_frame(), Ok(None));
+        for _ in 0..3 {
+            let chunk = Bytes::from(vec![7; 1200]);
+            let address = chunk.as_ptr();
+            decoder.extend(chunk);
+            let Ok(Some(Frame::Data(data))) = decoder.next_frame() else {
+                panic!("the payload that arrived is returned");
+            };
+            assert_eq!((data.len(), data.as_ptr()), (1200, address));
+            assert_eq!(decoder.next_frame(), Ok(None));
+            assert_eq!(decoder.buffered(), 0);
+            // The end of the stream here would cut the frame short.
+            assert!(decoder.is_mid_frame());
+        }
+    }
+
+    // Requirement: unknown frames are skipped, however long they are, and
+    // nothing of them is kept (RFC 9114 Section 9).
+    #[test]
+    fn unknown_frames_are_skipped_without_being_stored() {
+        let mut wire = BytesMut::new();
+        write_varint(0x21, &mut wire);
+        write_varint(MAX_FRAME_PAYLOAD + 10, &mut wire);
+        let mut decoder = FrameDecoder::new();
+        decoder.extend(wire.freeze());
+        let chunk = Bytes::from(vec![0; 65_535]);
+        for _ in 0..(MAX_FRAME_PAYLOAD / 65_535) {
+            decoder.extend(chunk.clone());
+            assert_eq!(decoder.next_frame(), Ok(None));
+            assert_eq!(decoder.buffered(), 0);
+        }
+        assert!(decoder.is_mid_frame());
+        decoder.extend(chunk.slice(..265));
+        decoder.extend(Bytes::from_static(b"\x01\x02ok"));
+        assert_eq!(
+            decoder.next_frame(),
+            Ok(Some(Frame::Headers(Bytes::from_static(b"ok"))))
+        );
+        assert!(!decoder.is_mid_frame());
     }
 
     #[test]
     fn truncated_prefixes_are_incomplete() {
         // Type byte only.
         let mut decoder = FrameDecoder::new();
-        decoder.extend(Bytes::from_static(&[0x00]));
+        decoder.extend(Bytes::from_static(&[0x01]));
         assert_eq!(decoder.next_frame().unwrap(), None);
         // Type + length, no payload yet.
         decoder.extend(Bytes::from_static(&[0x05]));
@@ -812,7 +929,7 @@ mod tests {
         decoder.extend(Bytes::from_static(b"llo"));
         assert_eq!(
             decode_all(&mut decoder).unwrap(),
-            vec![Frame::Data(Bytes::from_static(b"hello"))]
+            vec![Frame::Headers(Bytes::from_static(b"hello"))]
         );
 
         // A frame declaring an absurd length (far beyond
@@ -1007,10 +1124,10 @@ mod tests {
 
     #[test]
     fn oversized_frames_rejected_from_header() {
-        // Any frame declaring beyond MAX_FRAME_PAYLOAD is rejected
+        // A buffered frame declaring beyond MAX_FRAME_PAYLOAD is rejected
         // immediately (H3_EXCESSIVE_LOAD) instead of buffering unboundedly.
         let mut wire = BytesMut::new();
-        write_varint(FRAME_DATA, &mut wire);
+        write_varint(FRAME_HEADERS, &mut wire);
         write_varint(MAX_FRAME_PAYLOAD + 1, &mut wire);
         let mut decoder = FrameDecoder::new();
         decoder.extend(wire.freeze());
@@ -1172,7 +1289,7 @@ mod tests {
         let mut decoder = FrameDecoder::new();
         decoder.extend(Bytes::from_static(&[0x01, 0x05, b'a', b'b']));
         assert_eq!(decoder.next_frame().unwrap(), None);
-        // Driver's clean-FIN check: buffered() != 0 -> H3_FRAME_ERROR.
-        assert_eq!(decoder.buffered(), 4);
+        // Driver's clean-FIN check -> H3_FRAME_ERROR.
+        assert!(decoder.is_mid_frame());
     }
 }

@@ -423,6 +423,7 @@
 - **The runtime compiles for musl**: the `zincio` crate did not compile for Linux with musl.
 - **Connections to backends on Windows**: a connection counts as open only once the TCP handshake is done. Until now, the first read could fail.
 - **Extended CONNECT over HTTP/3 needs a complete target**: with `h3_enable_connect_protocol`, an extended CONNECT request without `:scheme`, `:authority` or `:path` is malformed and now always resets its stream with `H3_MESSAGE_ERROR`.
+- **HTTP/3 request bodies are not collected in memory**: Ferron stored each `DATA` frame as a whole before it passed the body on, and refused frames above 16 MiB. A body is now passed on while it arrives, whatever its frame size. Unknown frames are skipped without storing them, a connection can have at most 16 MiB of unread data, and frames that are not allowed on the control stream close the connection at once.
 
 #### HTTP basic authentication
 

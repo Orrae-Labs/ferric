@@ -42,7 +42,9 @@ use bytes::{Bytes, BytesMut};
 use futures_util::ready;
 
 use crate::h3::error::{H3Error, TransportError};
-use crate::h3::frame::{self, Frame, FrameDecoder, FrameError};
+use crate::h3::frame::{
+    self, FRAME_DATA, FRAME_HEADERS, FRAME_PUSH_PROMISE, Frame, FrameDecoder, FrameError,
+};
 use crate::h3::qpack::{Encoder, QpackError, UnblockedSection};
 use crate::h3::settings::{LocalSettings, PeerSettings};
 use crate::h3::stream::SharedCodecs;
@@ -484,6 +486,17 @@ impl ControlStreams {
                         Some(control) => control,
                         None => break,
                     };
+                    // RFC 9114 Sections 7.2.1, 7.2.2 and 7.2.5: these are not
+                    // permitted here, so their payload is not awaited.
+                    if let Some(FRAME_DATA | FRAME_HEADERS | FRAME_PUSH_PROMISE) =
+                        control.decoder.peek_frame_type()
+                    {
+                        return Poll::Ready(Err(if self.settings_received {
+                            ControlError::FrameUnexpected
+                        } else {
+                            ControlError::MissingSettings
+                        }));
+                    }
                     match control.decoder.next_frame() {
                         Ok(Some(frame)) => Some(frame),
                         Ok(None) => None,

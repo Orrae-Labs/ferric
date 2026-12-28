@@ -651,3 +651,27 @@ fn send_goaway_queues_the_frame_and_marks_shutdown() {
         );
     }
 }
+
+// Requirement: a frame that is not allowed on the control stream closes the
+// connection from its type, and nothing of its payload is awaited or stored
+// (RFC 9114 Section 7.2), also behind an unknown frame.
+#[test]
+fn forbidden_frames_on_the_control_stream_are_refused_from_their_type() {
+    for ty in [0x00, 0x01, 0x05] {
+        for (settings, code) in [(true, 0x0105), (false, 0x010a)] {
+            let mut plane = ControlStreams::new(LocalSettings::default());
+            let mut conn = MockConn::new();
+            let mut peer = MockStream::new(conn.log.clone());
+            let mut wire = BytesMut::from(&[0x00][..]);
+            if settings {
+                settings_frame(&LocalSettings::default().to_frame()).encode(&mut wire);
+            }
+            wire.extend_from_slice(&[0x21, 0x01, 0x00]);
+            wire.extend_from_slice(&[ty, 0x80, 0xff, 0xff, 0xff]);
+            peer.feed(&wire);
+            conn.peer_unis.push_back(Box::new(peer));
+            let err = drain_events(&mut plane, &mut conn).unwrap_err();
+            assert_eq!(err.h3_code(), code, "type {ty}, settings first: {settings}");
+        }
+    }
+}

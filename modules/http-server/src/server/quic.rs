@@ -24,6 +24,11 @@ use crate::server::native_sockets::{
 use crate::server::tls_resolve::{HostMap, ip_key};
 use crate::util::quinn_mt::{QuinnMTRuntime, quinn_mt_endpoints};
 
+/// The most data in bytes that one connection can have waiting to be read, on
+/// all of its streams together. quinn limits only each stream (1.25 MB), and a
+/// client can have 100 of them open.
+const CONNECTION_RECEIVE_WINDOW: u32 = 16 * 1024 * 1024;
+
 /// The certificate resolvers of the hosts that serve HTTP/3.
 pub(super) type QuicCertResolvers = HostMap<Arc<dyn ResolvesServerCert>>;
 
@@ -93,9 +98,11 @@ fn quic_server_config(
     rustls_config.alpn_protocols = vec![b"h3".to_vec(), b"h3-29".to_vec()];
 
     let quinn_crypto_config: quinn::crypto::rustls::QuicServerConfig = rustls_config.try_into()?;
-    Ok(quinn::ServerConfig::with_crypto(Arc::new(
-        quinn_crypto_config,
-    )))
+    let mut transport_config = quinn::TransportConfig::default();
+    transport_config.receive_window(CONNECTION_RECEIVE_WINDOW.into());
+    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quinn_crypto_config));
+    server_config.transport_config(Arc::new(transport_config));
+    Ok(server_config)
 }
 
 /// The UDP sockets of one port, which do not serve connections yet.
@@ -519,5 +526,70 @@ mod tests {
             assert!(client_result.is_err() && server_result.is_err());
             assert_eq!(used.lock().take(), Some(expected), "{local_ip} {sni}");
         }
+    }
+
+    /// Always answers with the same certificate.
+    #[derive(Debug)]
+    struct OneCert(Arc<CertifiedKey>);
+
+    impl ResolvesServerCert for OneCert {
+        fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+            Some(Arc::clone(&self.0))
+        }
+    }
+
+    // Requirement: what a connection can have waiting to be read is limited
+    // for the connection, not only for each stream.
+    #[tokio::test]
+    async fn unread_data_is_limited_per_connection() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let cert_der = cert.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(cert.signing_key.serialize_der());
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let certified =
+            CertifiedKey::from_der(vec![cert_der.clone()], key.unwrap(), &provider).unwrap();
+        let server = quinn::Endpoint::server(
+            quic_server_config(Arc::new(OneCert(Arc::new(certified)))).unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert_der).unwrap();
+        let mut client_tls = ferron_tls::builder::client_config_builder()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client_tls.alpn_protocols = vec![b"h3".to_vec()];
+        let client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut client_config = quinn::ClientConfig::new(Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(client_tls).unwrap(),
+        ));
+        let mut transport = quinn::TransportConfig::default();
+        transport.send_window(u64::MAX);
+        client_config.transport_config(Arc::new(transport));
+        let connecting = client
+            .connect_with(client_config, server.local_addr().unwrap(), "localhost")
+            .unwrap();
+        let (connection, _server_connection) =
+            tokio::join!(async { connecting.await.unwrap() }, async {
+                server.accept().await.unwrap().await.unwrap()
+            });
+
+        let chunk = vec![0; 64 * 1024];
+        let mut sent = 0;
+        // Keeps the streams open.
+        let mut streams = Vec::new();
+        for _ in 0..30 {
+            let mut stream = connection.open_uni().await.unwrap();
+            while let Ok(written) =
+                tokio::time::timeout(std::time::Duration::from_millis(50), stream.write(&chunk))
+                    .await
+            {
+                sent += written.unwrap();
+            }
+            streams.push(stream);
+        }
+        assert!(sent > 8 * 1024 * 1024, "{sent}");
+        assert!(sent <= CONNECTION_RECEIVE_WINDOW as usize, "{sent}");
     }
 }

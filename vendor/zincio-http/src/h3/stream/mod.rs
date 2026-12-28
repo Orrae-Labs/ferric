@@ -786,7 +786,7 @@ impl RequestStream {
             match ready!(self.stream.poll_recv(cx))? {
                 Some(chunk) => self.frame_decoder.extend(chunk),
                 None => {
-                    if self.frame_decoder.buffered() != 0 {
+                    if self.frame_decoder.is_mid_frame() {
                         return Poll::Ready(Err(StreamError::Frame));
                     }
                     self.recv_finished = true;
