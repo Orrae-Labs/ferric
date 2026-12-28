@@ -148,9 +148,6 @@ async fn test_lb() {
         .unwrap();
     let client = reqwest::Client::new();
 
-    // Fix test flakiness, maybe caused by networking issues?
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
     let test_algo = |host: &'static str, count: usize, backend_order: BackendOrder| {
         let client = client.clone();
         async move {
@@ -193,7 +190,26 @@ async fn test_lb() {
     test_algo("ferron-least-conn", 3, BackendOrder::Any).await;
     test_algo("ferron-two-random", 3, BackendOrder::Any).await;
     test_algo("ferron-p2c-ewma", 33, BackendOrder::Any).await; // 10 samples per backend would be warmup...
-    test_algo("ferron-weighted-round-robin", 3, BackendOrder::Alternating).await;
+
+    let mut requests_per_backend = std::collections::BTreeMap::new();
+    for _ in 0..5 {
+        let response = client
+            .get(format!("http://localhost:{port}/whoami"))
+            .header("Host", "ferron-weighted-round-robin")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        *requests_per_backend
+            .entry(response.text().await.unwrap())
+            .or_insert(0) += 1;
+    }
+    assert_eq!(
+        requests_per_backend,
+        [("backend-1", 2), ("backend-2", 2), ("backend-3", 1)]
+            .map(|(backend, requests)| (backend.to_string(), requests))
+            .into()
+    );
 }
 
 #[tokio::test]
