@@ -100,8 +100,8 @@ pub(super) fn handle_extended_connect(
         }
     }
 
-    // FIXME: `send_via_wrapper` has already taken the connection out of `item`, so
-    // this is always `None`. An HTTP/2 connection is dropped after an extended
+    // FIXME: `try_send_with_pool` has already taken the connection out of `item`,
+    // so this is always `None`. An HTTP/2 connection is dropped after an extended
     // CONNECT instead of going back to the pool.
     let wrapper = item.inner_mut().take();
 
