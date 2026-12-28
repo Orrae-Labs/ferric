@@ -75,28 +75,14 @@ fn test_circuit_breaker_opens_after_transport_failures() {
         slow_start_duration: Duration::ZERO,
     };
 
-    record_backend_transport_failure(
-        Some(&circuit_breaker_state),
-        None,
-        &circuit_breaker,
-        &upstream,
-        &ferron_observability::CompositeEventSink::new(vec![]),
-        None,
-        false,
-    );
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_failure(&upstream);
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
     assert!(cb.is_available(&upstream));
 
-    record_backend_transport_failure(
-        Some(&circuit_breaker_state),
-        None,
-        &circuit_breaker,
-        &upstream,
-        &ferron_observability::CompositeEventSink::new(vec![]),
-        None,
-        false,
-    );
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_failure(&upstream);
 
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
@@ -261,17 +247,8 @@ fn test_circuit_breaker_transitions_to_half_open_and_closes_after_success() {
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
     assert!(!cb.is_available(&upstream));
 
-    record_backend_response(
-        Some(&circuit_breaker_state),
-        None,
-        &circuit_breaker,
-        &upstream,
-        200,
-        None,
-        &ferron_observability::CompositeEventSink::new(vec![]),
-        None,
-        false,
-    );
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(&upstream, 200, None);
 
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
@@ -305,15 +282,8 @@ fn test_circuit_breaker_reopens_after_half_open_failure() {
         },
     );
 
-    record_backend_transport_failure(
-        Some(&circuit_breaker_state),
-        None,
-        &circuit_breaker,
-        &upstream,
-        &ferron_observability::CompositeEventSink::new(vec![]),
-        None,
-        false,
-    );
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_failure(&upstream);
 
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
@@ -339,17 +309,8 @@ fn test_circuit_breaker_ignores_5xx_when_record_5xx_false() {
     };
 
     // A 500 response should NOT trip the circuit when record_5xx is false
-    record_backend_response(
-        Some(&circuit_breaker_state),
-        None,
-        &circuit_breaker,
-        &upstream,
-        500,
-        None,
-        &ferron_observability::CompositeEventSink::new(vec![]),
-        None,
-        false,
-    );
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(&upstream, 500, None);
 
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
@@ -375,17 +336,8 @@ fn test_circuit_breaker_trips_on_5xx_when_record_5xx_true() {
     };
 
     // A 500 response SHOULD trip the circuit when record_5xx is true
-    record_backend_response(
-        Some(&circuit_breaker_state),
-        None,
-        &circuit_breaker,
-        &upstream,
-        500,
-        None,
-        &ferron_observability::CompositeEventSink::new(vec![]),
-        None,
-        false,
-    );
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(&upstream, 500, None);
 
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
@@ -411,16 +363,11 @@ fn test_circuit_breaker_trips_on_high_latency() {
     };
 
     // A 200 response with 200ms latency SHOULD trip the circuit when latency_threshold is 100ms
-    record_backend_response(
-        Some(&circuit_breaker_state),
-        None,
-        &circuit_breaker,
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(
         &upstream,
         200,
         Some(0.2),
-        &ferron_observability::CompositeEventSink::new(vec![]),
-        None,
-        false,
     );
 
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
@@ -447,16 +394,11 @@ fn test_circuit_breaker_ignores_latency_when_not_configured() {
     };
 
     // A 200 response with high latency should NOT trip the circuit when latency_threshold is None
-    record_backend_response(
-        Some(&circuit_breaker_state),
-        None,
-        &circuit_breaker,
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(
         &upstream,
         200,
         Some(5.0),
-        &ferron_observability::CompositeEventSink::new(vec![]),
-        None,
-        false,
     );
 
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
@@ -483,16 +425,11 @@ fn test_circuit_breaker_latency_below_threshold_does_not_trip() {
     };
 
     // A 200 response with 50ms latency should NOT trip the circuit when latency_threshold is 100ms
-    record_backend_response(
-        Some(&circuit_breaker_state),
-        None,
-        &circuit_breaker,
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(
         &upstream,
         200,
         Some(0.05),
-        &ferron_observability::CompositeEventSink::new(vec![]),
-        None,
-        false,
     );
 
     let sink = ferron_observability::CompositeEventSink::new(vec![]);

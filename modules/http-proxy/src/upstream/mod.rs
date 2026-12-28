@@ -37,11 +37,6 @@ pub(crate) use affinity::AffinityMap;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use circuit::{record_backend_response, record_backend_transport_failure};
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
 pub(crate) use resolution::{BackendSet, SelectionOutcome, resolve_upstreams};
 
 /// Returns an [`ahash::AHasher`] with a consistent seed.

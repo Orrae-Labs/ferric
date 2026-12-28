@@ -11,7 +11,7 @@ mod tls;
 use std::sync::Arc;
 
 use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel};
+use ferron_observability::{CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel};
 use http::StatusCode;
 
 use crate::ProxyMetrics;
@@ -28,9 +28,7 @@ use crate::types::upstream::ResolvedUpstream;
 use crate::upstream::AffinityMap;
 use crate::upstream::circuit::{CircuitBreaker, CircuitBreakerHalfOpenTimeoutGuard};
 use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
-use crate::upstream::{
-    BackendSet, SelectionOutcome, record_backend_response, record_backend_transport_failure,
-};
+use crate::upstream::{BackendSet, SelectionOutcome};
 
 use self::affinity::maybe_set_affinity_cookie;
 
@@ -220,6 +218,23 @@ fn take_retry_token(
     Some(HttpResponse::BuiltinError(503, Some(headers)))
 }
 
+/// The circuit breaker of this configuration, with the current trace context.
+fn circuit_breaker<'a>(
+    config: &'a ProxyConfig,
+    shared: &'a ProxyShared<'_>,
+    ctx: &HttpContext,
+    event_sink: &'a CompositeEventSink,
+) -> CircuitBreaker<'a> {
+    CircuitBreaker::new(
+        Some(&shared.circuit_breaker_state),
+        Some(&shared.flapping_state),
+        &config.circuit_breaker,
+        event_sink,
+        ferron_http::trace_context::current_event_trace_context(ctx),
+        config.metrics_resolved_ip,
+    )
+}
+
 /// Records a successful backend response and finishes the client response.
 fn finish_success(
     scope: &RequestScope<'_>,
@@ -231,16 +246,10 @@ fn finish_success(
 ) -> HttpResponse {
     let config = scope.config;
     if let Some(status) = metrics.status_code {
-        let changed = record_backend_response(
-            Some(&scope.shared.circuit_breaker_state),
-            Some(&scope.shared.flapping_state),
-            &config.circuit_breaker,
+        let changed = circuit_breaker(config, scope.shared, ctx, &ctx.events).record_response(
             upstream,
             status,
             Some(metrics.upstream_time_secs),
-            &ctx.events,
-            ferron_http::trace_context::current_event_trace_context(ctx),
-            config.metrics_resolved_ip,
         );
         if changed {
             backend_set.mark_circuit_state_changed(upstream.clone());
@@ -351,15 +360,8 @@ fn handle_attempt_failure(
     let is_stale_reuse =
         reused_this_attempt && can_retry_same && matches!(e, ProxyError::SendRequestError(_));
     if !is_stale_reuse && !is_pool_full {
-        let changed = record_backend_transport_failure(
-            Some(&scope.shared.circuit_breaker_state),
-            Some(&scope.shared.flapping_state),
-            &config.circuit_breaker,
-            upstream,
-            &ctx.events,
-            ferron_http::trace_context::current_event_trace_context(ctx),
-            config.metrics_resolved_ip,
-        );
+        let changed =
+            circuit_breaker(config, scope.shared, ctx, &ctx.events).record_failure(upstream);
         if changed {
             backend_set.mark_circuit_state_changed(upstream.clone());
         }
@@ -581,14 +583,7 @@ pub(crate) async fn execute_proxy(
         shared.conn_state,
         shared.ewma_state,
         shared.health_check_state,
-        CircuitBreaker::new(
-            Some(&shared.circuit_breaker_state),
-            Some(&shared.flapping_state),
-            &config.circuit_breaker,
-            &event_sink,
-            ferron_http::trace_context::current_event_trace_context(ctx),
-            config.metrics_resolved_ip,
-        ),
+        circuit_breaker(config, shared, ctx, &event_sink),
         config.affinity.as_ref().map(|t| &t.affinity_type),
         affinity_key.as_deref(),
         shared.affinity_map,
