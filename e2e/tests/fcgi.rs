@@ -228,16 +228,7 @@ echo "Hello after sleep";
 
     let network = "e2e-test-fcgi-reset";
 
-    let php_fpm = GenericImage::new("php", "8.4-fpm")
-        .with_exposed_port(ContainerPort::Tcp(9000))
-        .with_wait_for(WaitFor::message_on_stderr("ready to handle connections"))
-        .with_network(network)
-        .with_mount(Mount::bind_mount(
-            wwwroot_dir.path().to_string_lossy().to_string(),
-            "/var/www/html",
-        ))
-        .with_hostname("php-fpm")
-        .start()
+    let php_fpm = create_php_fpm_container(network, wwwroot_dir.path())
         .await
         .unwrap();
 
