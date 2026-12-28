@@ -1,15 +1,4 @@
-//! Parser for `ferron.conf` configuration files.
-//!
-//! The parser consumes tokens from the [`Lexer`](crate::lexer::Lexer) and builds
-//! an abstract syntax tree (AST) representing the configuration structure.
-//!
-//! # Error Handling
-//!
-//! Parse errors include source location information via [`Span`](crate::lexer::Span)
-//! for precise error reporting.
-//!
-//! The parser is an internal implementation detail. Users should parse
-//! configuration via [`Config::from_str`](crate::Config).
+//! Builds a [`Config`] from tokens. Each rule of the grammar has its own function.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -25,15 +14,9 @@ use crate::lexer::{LexerError, Span, Token, TokenKind};
 /// The parser, and each reader of its result, needs stack space for every level.
 pub const MAX_BLOCK_DEPTH: usize = 100;
 
-/// A parse error with message and source location.
-///
-/// Errors are returned when the parser encounters invalid syntax
-/// or unexpected tokens.
 #[derive(Debug, Clone)]
 pub struct ParseError {
-    /// A human-readable error message.
     pub message: String,
-    /// The source location where the error occurred.
     pub span: Span,
 }
 
@@ -58,18 +41,16 @@ impl From<LexerError> for ParseError {
     }
 }
 
-/// The parser that builds an AST from a token stream.
-///
-/// The parser implements a recursive descent parsing strategy,
-/// where each grammar rule is implemented as a separate method.
-pub(crate) struct Parser {
-    tokens: Vec<Token>,
-    pos: usize,
-    /// How many blocks the current token is in.
-    depth: usize,
-    blank_line_counts: Vec<usize>,
-    /// No host block starts before this token, as an earlier lookahead showed.
-    first_possible_host_block: usize,
+fn error<T>(message: impl Into<String>, span: Span) -> Result<T, ParseError> {
+    Err(ParseError {
+        message: message.into(),
+        span,
+    })
+}
+
+enum ParsedNumber {
+    Integer(i64),
+    Float(f64),
 }
 
 /// The statements of a file or a block.
@@ -80,81 +61,55 @@ struct StatementList {
     blank_lines_before: HashMap<usize, usize>,
 }
 
-/// Internal enum for tracking parsed number types.
-enum ParsedNumber {
-    Integer(i64),
-    Float(f64),
+pub(crate) struct Parser {
+    tokens: std::vec::IntoIter<Token>,
+    /// Stands for all tokens after the last one.
+    end: Token,
+    /// How many blocks the next token is in.
+    depth: usize,
+    /// No host block starts while there are more tokens than this, as an earlier lookahead
+    /// showed.
+    max_tokens_at_host_block: usize,
 }
 
 impl Parser {
-    /// Creates a new parser for the given tokens.
-    ///
-    /// # Arguments
-    ///
-    /// * `tokens` - The token stream from the lexer
-    /// * `blank_line_counts` - Blank line counts from the lexer, one per token
-    pub const fn new(tokens: Vec<Token>, blank_line_counts: Vec<usize>) -> Self {
+    /// `end` is the position after the last token.
+    pub(crate) fn new(tokens: Vec<Token>, end: Span) -> Self {
         Self {
-            tokens,
-            pos: 0,
+            tokens: tokens.into_iter(),
+            end: Token {
+                kind: TokenKind::Eof,
+                lexeme: String::new(),
+                span: end,
+                had_whitespace: true,
+                had_comma: false,
+                blank_lines: 0,
+            },
             depth: 0,
-            blank_line_counts,
-            first_possible_host_block: 0,
+            max_tokens_at_host_block: usize::MAX,
         }
+    }
+
+    pub(crate) fn parse_config(mut self) -> Result<Config, ParseError> {
+        let list = self.parse_statements(TokenKind::Eof)?;
+        Ok(Config {
+            statements: list.statements,
+            trailing_comments: list.trailing_comments,
+            blank_lines_before: list.blank_lines_before,
+        })
     }
 
     fn peek(&self) -> &Token {
-        &self.tokens[self.pos]
+        self.tokens.as_slice().first().unwrap_or(&self.end)
     }
 
-    fn advance(&mut self) -> &Token {
-        self.pos += 1;
-        &self.tokens[self.pos - 1]
+    fn take(&mut self) -> Token {
+        self.tokens.next().unwrap_or_else(|| self.end.clone())
     }
 
-    fn advance_owned(&mut self) -> Token {
-        let span = self.tokens[self.pos].span;
-        let token = std::mem::replace(
-            &mut self.tokens[self.pos],
-            Token {
-                kind: TokenKind::EOF,
-                lexeme: None,
-                span,
-                had_whitespace: false,
-                had_comma: false,
-            },
-        );
-        self.pos += 1;
-        token
-    }
-
-    fn skip_semicolons(&mut self) {
-        while self.check(TokenKind::Semicolon) {
-            self.advance();
-        }
-    }
-
-    /// Takes the comments at the current position.
-    fn take_comments(&mut self, comments: &mut Vec<Statement>) {
-        while matches!(
-            self.peek().kind,
-            TokenKind::Comment | TokenKind::TrailingComment
-        ) {
-            let token = self.advance_owned();
-            comments.push(Statement::Comment(
-                token.lexeme.unwrap_or_default(),
-                token.span,
-            ));
-        }
-    }
-
-    /// Checks if the next token is a `TrailingComment` and consumes it.
-    ///
-    /// Returns the trailing comment text if present.
-    fn consume_trailing_comment(&mut self) -> Option<String> {
-        if self.peek().kind == TokenKind::TrailingComment {
-            let token = self.advance_owned();
-            token.lexeme
+    fn take_if(&mut self, is_wanted: impl FnOnce(&Token) -> bool) -> Option<Token> {
+        if is_wanted(self.peek()) {
+            self.tokens.next()
         } else {
             None
         }
@@ -164,512 +119,233 @@ impl Parser {
         self.peek().kind == kind
     }
 
-    /// Whether the next token is of `kind` and belongs to the one before it,
-    /// with neither whitespace nor a comma between them.
-    fn check_adjacent(&self, kind: TokenKind) -> bool {
-        let next = self.peek();
-        next.kind == kind && !next.had_whitespace && !next.had_comma
-    }
-
-    /// Whether a bare string that starts with `.` belongs to the token before it.
-    fn check_dotted_rest(&self) -> bool {
-        self.check_adjacent(TokenKind::StringBare)
-            && self
-                .peek()
-                .lexeme
-                .as_deref()
-                .is_some_and(|lexeme| lexeme.starts_with('.'))
-    }
-
-    fn blank_lines_before_current(&self) -> usize {
-        self.blank_line_counts.get(self.pos).copied().unwrap_or(0)
-    }
-
-    fn token_text(token: &Token) -> Result<&str, ParseError> {
-        token.lexeme.as_deref().ok_or(ParseError {
-            message: format!("Missing token text for {:?}", token.kind),
-            span: token.span,
-        })
-    }
-
-    /// Reads the number that starts with `integer_text`, together with its fraction.
-    fn parse_number_literal(
-        &mut self,
-        integer_text: &str,
-        span: Span,
-    ) -> Result<ParsedNumber, ParseError> {
-        let invalid = || ParseError {
-            message: "Invalid number".into(),
-            span,
-        };
-        let fraction = self
-            .peek()
-            .lexeme
-            .as_deref()
-            .and_then(|lexeme| lexeme.strip_prefix('.'))
-            .filter(|digits| {
-                self.check_dotted_rest() && digits.chars().all(|c| c.is_ascii_digit())
-            });
-        let Some(fraction) = fraction else {
-            let integer = integer_text.parse().map_err(|_| invalid())?;
-            return Ok(ParsedNumber::Integer(integer));
-        };
-        if fraction.is_empty() {
-            return Err(invalid());
-        }
-        let number: f64 = format!("{integer_text}.{fraction}")
-            .parse()
-            .map_err(|_| invalid())?;
-        if number.is_infinite() {
-            return Err(invalid());
-        }
-        self.advance();
-        Ok(ParsedNumber::Float(number))
-    }
-
-    fn is_value_start(&self) -> bool {
-        matches!(
-            self.peek().kind,
-            TokenKind::StringBare
-                | TokenKind::StringQuoted
-                | TokenKind::StringRaw
-                | TokenKind::Number
-                | TokenKind::Boolean
-                | TokenKind::InterpStart
-                | TokenKind::LBracket
-        )
-    }
-
-    fn expect(&mut self, kind: TokenKind) -> Result<(), ParseError> {
-        if self.check(kind) {
-            self.advance();
-            Ok(())
+    fn expect(&mut self, kind: TokenKind) -> Result<Token, ParseError> {
+        let token = self.take();
+        if token.kind == kind {
+            Ok(token)
         } else {
-            Err(ParseError {
-                message: format!("Expected {:?}, got {:?}", kind, self.peek().kind),
-                span: self.peek().span,
-            })
+            error(
+                format!("Expected {kind:?}, got {:?}", token.kind),
+                token.span,
+            )
         }
     }
 
-    fn expect_identifier(&mut self) -> Result<String, ParseError> {
-        let token = self.advance_owned();
-
-        if token.kind == TokenKind::Identifier {
-            Ok(token.lexeme.ok_or(ParseError {
-                message: "Missing token text for Identifier".into(),
-                span: token.span,
-            })?)
-        } else {
-            Err(ParseError {
-                message: format!("Expected identifier, got {:?}", token.kind),
-                span: token.span,
-            })
-        }
+    fn skip_semicolons(&mut self) {
+        while self
+            .take_if(|token| token.kind == TokenKind::Semicolon)
+            .is_some()
+        {}
     }
 
-    fn parse_operator(&mut self) -> Result<Operator, ParseError> {
-        let token = self.advance();
-
-        match token.kind {
-            TokenKind::OpEq => Ok(Operator::Eq),
-            TokenKind::OpNeq => Ok(Operator::NotEq),
-            TokenKind::OpRegex => Ok(Operator::Regex),
-            TokenKind::OpNotRegex => Ok(Operator::NotRegex),
-            TokenKind::OpIn => Ok(Operator::In),
-
-            // Bare string "in" is treated as the `in` operator
-            TokenKind::StringBare if token.lexeme.as_deref() == Some("in") => Ok(Operator::In),
-
-            _ => Err(ParseError {
-                message: "Invalid operator".into(),
-                span: token.span,
-            }),
-        }
+    fn take_comment(&mut self) -> Option<Statement> {
+        let token = self.take_if(is_comment)?;
+        Some(Statement::Comment(token.lexeme, token.span))
     }
 
-    fn parse_operand(&mut self) -> Result<Operand, ParseError> {
-        let token = self.advance_owned();
-        let span = token.span;
-
-        match token.kind {
-            TokenKind::Identifier => {
-                let mut group = Vec::new();
-                group.push(token.lexeme.ok_or(ParseError {
-                    message: "Missing token text for Identifier".into(),
-                    span,
-                })?);
-
-                while self.check_dotted_rest() {
-                    let token = self.advance_owned();
-                    let lexeme = token.lexeme.ok_or(ParseError {
-                        message: "Missing token text for StringBare".into(),
-                        span: token.span,
-                    })?;
-                    for part in lexeme.split('.').filter(|s| !s.is_empty()) {
-                        group.push(part.to_string());
-                    }
-                }
-
-                Ok(Operand::Identifier(group, span))
-            }
-
-            TokenKind::StringBare | TokenKind::StringQuoted | TokenKind::StringRaw => {
-                Ok(Operand::String(
-                    token.lexeme.ok_or(ParseError {
-                        message: format!("Missing token text for {:?}", token.kind),
-                        span,
-                    })?,
-                    span,
-                ))
-            }
-
-            TokenKind::Number => {
-                let integer_text = token.lexeme.as_deref().ok_or(ParseError {
-                    message: "Missing token text for Number".into(),
-                    span,
-                })?;
-                match self.parse_number_literal(integer_text, span)? {
-                    ParsedNumber::Integer(integer) => Ok(Operand::Integer(integer, span)),
-                    ParsedNumber::Float(number) => Ok(Operand::Float(number, span)),
-                }
-            }
-
-            _ => Err(ParseError {
-                message: "Invalid operand".into(),
-                span: token.span,
-            }),
-        }
-    }
-
-    fn parse_match_expression(&mut self) -> Result<MatcherExpression, ParseError> {
-        let left = self.parse_operand()?;
-        let op = self.parse_operator()?;
-        let right = self.parse_operand()?;
-        let span = left.span();
-
-        Ok(MatcherExpression {
-            left,
-            op,
-            right,
-            span,
-        })
-    }
-
-    /// Comments between the expressions go to `comments`, as a [`MatchBlock`] has no place
-    /// for them.
-    fn parse_match_block(
-        &mut self,
-        comments: &mut Vec<Statement>,
-    ) -> Result<MatchBlock, ParseError> {
-        let start_span = self.peek().span; // Span of the 'match' keyword
-        self.expect(TokenKind::Match)?;
-
-        let matcher = self.expect_identifier()?;
-        let mut expr = Vec::new();
-
-        self.expect(TokenKind::LBrace)?;
-
-        loop {
-            self.skip_semicolons();
-            self.take_comments(comments);
-            match self.peek().kind {
-                TokenKind::RBrace => break,
-                TokenKind::Semicolon => {}
-                _ => expr.push(self.parse_match_expression()?),
-            }
-        }
-
-        self.expect(TokenKind::RBrace)?;
-
-        Ok(MatchBlock {
-            matcher,
-            expr,
-            span: start_span,
-            trailing_comment: None,
-        })
-    }
-
-    fn parse_snippet_block(&mut self) -> Result<SnippetBlock, ParseError> {
-        let start_span = self.peek().span; // Span of the 'snippet' keyword
-        self.expect(TokenKind::Snippet)?;
-
-        let name = self.expect_identifier()?;
-        let block = self.parse_block()?;
-
-        Ok(SnippetBlock {
-            name,
-            block,
-            span: start_span,
-            trailing_comment: None,
-        })
-    }
-
-    fn parse_block(&mut self) -> Result<Block, ParseError> {
-        let start_span = self.peek().span; // Span of the '{'
-        self.expect(TokenKind::LBrace)?;
-        if self.depth == MAX_BLOCK_DEPTH {
-            return Err(ParseError {
-                message: format!("Blocks are nested deeper than {MAX_BLOCK_DEPTH} levels"),
-                span: start_span,
-            });
-        }
-        self.depth += 1;
-
+    /// Reads the statements up to the token `end`, which stays.
+    fn parse_statements(&mut self, end: TokenKind) -> Result<StatementList, ParseError> {
         let mut list = StatementList::default();
         loop {
             self.skip_semicolons();
-            if self.check(TokenKind::RBrace) {
-                break;
+            if self.check(end) {
+                return Ok(list);
             }
-            self.parse_statement(false, &mut list)?;
+            let blank_lines = self.peek().blank_lines;
+            if blank_lines > 0 {
+                list.blank_lines_before
+                    .insert(list.statements.len(), blank_lines);
+            }
+            if let Some(comment) = self.take_comment() {
+                list.statements.push(comment);
+                continue;
+            }
+
+            let is_top_level = end == TokenKind::Eof;
+            let mut statement = self.parse_statement(is_top_level, &mut list.statements)?;
+            self.skip_semicolons();
+            if let Some(comment) = self.take_if(|token| token.kind == TokenKind::TrailingComment) {
+                set_trailing_comment(&mut statement, comment.lexeme.clone());
+                list.trailing_comments
+                    .insert(list.statements.len(), comment.lexeme);
+            }
+            list.statements.push(statement);
         }
+    }
+
+    /// Comments inside of the statement that it has no place for go to `comments`.
+    fn parse_statement(
+        &mut self,
+        is_top_level: bool,
+        comments: &mut Vec<Statement>,
+    ) -> Result<Statement, ParseError> {
+        let kind = self.peek().kind;
+        let span = self.peek().span;
+        if is_top_level && can_start_host(kind) && self.is_at_host_block() {
+            return Ok(Statement::HostBlock(self.parse_host_block(comments)?));
+        }
+        match kind {
+            TokenKind::Match => Ok(Statement::MatchBlock(self.parse_match_block(comments)?)),
+            TokenKind::Identifier => Ok(Statement::Directive(self.parse_directive()?)),
+            TokenKind::LBrace => Ok(Statement::GlobalBlock(self.parse_block()?)),
+            TokenKind::Snippet => Ok(Statement::SnippetBlock(self.parse_snippet_block()?)),
+            TokenKind::Eof => error("Unexpected end of file, expected '}'", span),
+            TokenKind::Number
+            | TokenKind::StringQuoted
+            | TokenKind::StringRaw
+            | TokenKind::StringBare
+            | TokenKind::Boolean
+            | TokenKind::RBrace
+            | TokenKind::LBracket
+            | TokenKind::RBracket
+            | TokenKind::Semicolon
+            | TokenKind::Operator(_)
+            | TokenKind::InterpStart
+            | TokenKind::InterpEnd
+            | TokenKind::Comment
+            | TokenKind::TrailingComment => error(
+                format!(
+                    "Unexpected token {kind:?}, expected 'match', 'identifier', '[', '@', 'number' or '*'"
+                ),
+                span,
+            ),
+        }
+    }
+
+    fn parse_block(&mut self) -> Result<Block, ParseError> {
+        let span = self.expect(TokenKind::LBrace)?.span;
+        if self.depth == MAX_BLOCK_DEPTH {
+            return error(
+                format!("Blocks are nested deeper than {MAX_BLOCK_DEPTH} levels"),
+                span,
+            );
+        }
+        self.depth += 1;
+        let list = self.parse_statements(TokenKind::RBrace)?;
         self.expect(TokenKind::RBrace)?;
         self.depth -= 1;
-
         Ok(Block {
             statements: list.statements,
-            span: start_span,
+            span,
             trailing_comments: list.trailing_comments,
             blank_lines_before: list.blank_lines_before,
         })
     }
 
-    fn parse_string_with_interpolation(input: &str, span: Span) -> Result<Value, ParseError> {
-        let mut parts = Vec::new();
-        let bytes = input.as_bytes();
-        let mut cursor = 0;
-        let mut literal_start = 0;
+    fn parse_snippet_block(&mut self) -> Result<SnippetBlock, ParseError> {
+        let span = self.expect(TokenKind::Snippet)?.span;
+        Ok(SnippetBlock {
+            name: self.expect(TokenKind::Identifier)?.lexeme,
+            block: self.parse_block()?,
+            span,
+            trailing_comment: None,
+        })
+    }
 
-        while cursor + 1 < bytes.len() {
-            if bytes[cursor] == b'{' && bytes[cursor + 1] == b'{' {
-                if literal_start < cursor {
-                    parts.push(StringPart::Literal(
-                        input[literal_start..cursor].to_string(),
-                    ));
-                }
+    fn parse_match_block(
+        &mut self,
+        comments: &mut Vec<Statement>,
+    ) -> Result<MatchBlock, ParseError> {
+        let span = self.expect(TokenKind::Match)?.span;
+        let matcher = self.expect(TokenKind::Identifier)?.lexeme;
+        self.expect(TokenKind::LBrace)?;
 
-                let expr_start = cursor + 2;
-                cursor = expr_start;
-
-                while cursor + 1 < bytes.len()
-                    && !(bytes[cursor] == b'}' && bytes[cursor + 1] == b'}')
-                {
-                    cursor += 1;
-                }
-
-                if cursor + 1 >= bytes.len() {
-                    return Err(ParseError {
-                        message: format!(
-                            "Expected {{ ... }} pair, got {:?}",
-                            &input[expr_start - 2..]
-                        ),
-                        span,
-                    });
-                }
-
-                let expr = input[expr_start..cursor]
-                    .trim()
-                    .split('.')
-                    .map(std::string::ToString::to_string)
-                    .collect::<Vec<_>>();
-                parts.push(StringPart::Expression(expr));
-
-                cursor += 2;
-                literal_start = cursor;
+        let mut expr = Vec::new();
+        loop {
+            self.skip_semicolons();
+            if let Some(comment) = self.take_comment() {
+                comments.push(comment);
+            } else if self.check(TokenKind::RBrace) {
+                break;
             } else {
-                cursor += 1;
+                expr.push(self.parse_match_expression()?);
             }
         }
+        self.expect(TokenKind::RBrace)?;
 
-        if parts.is_empty() {
-            return Ok(Value::String(input.to_string(), span));
-        }
-
-        if literal_start < input.len() {
-            parts.push(StringPart::Literal(input[literal_start..].to_string()));
-        }
-
-        Ok(Value::InterpolatedString(parts, span))
+        Ok(MatchBlock {
+            matcher,
+            expr,
+            span,
+            trailing_comment: None,
+        })
     }
 
-    /// Adds the brackets that follow `text` without whitespace, and the text around
-    /// them, for example the `[::1]:8080/path` of `http://[::1]:8080/path`.
-    fn parse_brackets(&mut self, mut text: String) -> Result<String, ParseError> {
-        while self.check_adjacent(TokenKind::LBracket) {
-            self.advance();
-            text = self.parse_bracket(text)?;
-        }
-        Ok(text)
+    fn parse_match_expression(&mut self) -> Result<MatcherExpression, ParseError> {
+        let left = self.parse_operand()?;
+        let span = left.span();
+        Ok(MatcherExpression {
+            left,
+            op: self.parse_operator()?,
+            right: self.parse_operand()?,
+            span,
+        })
     }
 
-    /// Adds the content of the bracket that was just opened, and what follows it.
-    fn parse_bracket(&mut self, mut text: String) -> Result<String, ParseError> {
-        text.push('[');
-        while !self.check(TokenKind::RBracket) {
-            let next = self.peek();
-            let is_content = matches!(
-                next.kind,
-                TokenKind::StringBare | TokenKind::Number | TokenKind::Boolean
-            );
-            if !is_content || next.had_whitespace || next.had_comma {
-                return Err(ParseError {
-                    message: "Expected ']' after the text in brackets".into(),
-                    span: next.span,
-                });
-            }
-            text.push_str(Self::token_text(self.advance())?);
+    fn parse_operator(&mut self) -> Result<Operator, ParseError> {
+        let token = self.take();
+        if let TokenKind::Operator(operator) = token.kind {
+            Ok(operator)
+        } else if token.kind == TokenKind::StringBare && token.lexeme == "in" {
+            Ok(Operator::In)
+        } else {
+            error("Invalid operator", token.span)
         }
-        self.advance();
-        text.push(']');
-        if self.check_adjacent(TokenKind::StringBare) {
-            text.push_str(Self::token_text(self.advance())?);
-        }
-        Ok(text)
     }
 
-    fn parse_value(&mut self) -> Result<Value, ParseError> {
-        let token = self.advance_owned();
+    fn parse_operand(&mut self) -> Result<Operand, ParseError> {
+        let token = self.take();
         let span = token.span;
-
         match token.kind {
+            TokenKind::Identifier => {
+                let mut path = vec![token.lexeme];
+                while let Some(rest) = self.take_if(is_dotted_rest) {
+                    path.extend(split_path(&rest.lexeme));
+                }
+                Ok(Operand::Identifier(path, span))
+            }
             TokenKind::StringBare | TokenKind::StringQuoted | TokenKind::StringRaw => {
-                let text = token.lexeme.as_deref().ok_or(ParseError {
-                    message: format!("Missing token text for {:?}", token.kind),
-                    span,
-                })?;
-                let value = if token.kind == TokenKind::StringRaw {
-                    Value::String(text.to_string(), token.span)
-                } else {
-                    Self::parse_string_with_interpolation(text, token.span)?
-                };
-
-                match value {
-                    Value::String(text, span) => {
-                        Ok(Value::String(self.parse_brackets(text)?, span))
-                    }
-                    other => Ok(other),
-                }
+                Ok(Operand::String(token.lexeme, span))
             }
-
-            TokenKind::LBracket => {
-                let text = self.parse_bracket(String::new())?;
-                Ok(Value::String(self.parse_brackets(text)?, span))
-            }
-
-            TokenKind::InterpStart => {
-                let mut parts = Vec::new();
-
-                loop {
-                    let advanced = self.advance_owned();
-                    if advanced.kind == TokenKind::InterpEnd {
-                        break;
-                    } else if advanced.kind == TokenKind::Identifier {
-                        parts.push(advanced.lexeme.ok_or(ParseError {
-                            message: "Missing token text for Identifier".into(),
-                            span: advanced.span,
-                        })?);
-                    } else if advanced.kind == TokenKind::StringBare {
-                        // Dotted path continuation within interpolation
-                        if let Some(lexeme) = &advanced.lexeme {
-                            for part in lexeme.split('.').filter(|s| !s.is_empty()) {
-                                parts.push(part.to_string());
-                            }
-                        }
-                    } else {
-                        return Err(ParseError {
-                            message: "Invalid interpolation".into(),
-                            span: advanced.span,
-                        });
-                    }
-                }
-
-                Ok(Value::InterpolatedString(
-                    vec![StringPart::Expression(parts)],
-                    span,
-                ))
-            }
-
-            TokenKind::Number => {
-                if self.check(TokenKind::LBracket) && !self.peek().had_whitespace {
-                    return Err(ParseError {
-                        message:
-                            "Invalid bare string: a number cannot be directly followed by '[' without whitespace"
-                                .into(),
-                        span,
-                    });
-                }
-
-                let integer_text = token.lexeme.as_deref().ok_or(ParseError {
-                    message: "Missing token text for Number".into(),
-                    span,
-                })?;
-
-                // Check if this number is the start of an IP address (e.g., 192.168.1.1)
-                // by looking for StringBare starting with '.' that's NOT a pure decimal
-                if self.check_dotted_rest()
-                    && !self
-                        .peek()
-                        .lexeme
-                        .as_deref()
-                        .is_some_and(|l| l[1..].chars().all(|c| c.is_ascii_digit()))
-                {
-                    let mut full = integer_text.to_string();
-                    while self.check_adjacent(TokenKind::StringBare) {
-                        full.push_str(Self::token_text(self.advance())?);
-                    }
-                    Ok(Value::String(full, span))
-                } else {
-                    match self.parse_number_literal(integer_text, span)? {
-                        ParsedNumber::Integer(integer) => Ok(Value::Integer(integer, span)),
-                        ParsedNumber::Float(number) => Ok(Value::Float(number, span)),
-                    }
-                }
-            }
-
-            TokenKind::Boolean => Ok(Value::Boolean(
-                token.lexeme.as_deref().ok_or(ParseError {
-                    message: "Missing token text for Boolean".into(),
-                    span,
-                })? == "true",
-                span,
-            )),
-
-            _ => Err(ParseError {
-                message: "Invalid value".into(),
-                span: token.span,
-            }),
+            TokenKind::Number => match self.parse_number(&token)? {
+                ParsedNumber::Integer(integer) => Ok(Operand::Integer(integer, span)),
+                ParsedNumber::Float(number) => Ok(Operand::Float(number, span)),
+            },
+            TokenKind::Boolean
+            | TokenKind::LBrace
+            | TokenKind::RBrace
+            | TokenKind::LBracket
+            | TokenKind::RBracket
+            | TokenKind::Semicolon
+            | TokenKind::Operator(_)
+            | TokenKind::Match
+            | TokenKind::Snippet
+            | TokenKind::InterpStart
+            | TokenKind::InterpEnd
+            | TokenKind::Comment
+            | TokenKind::TrailingComment
+            | TokenKind::Eof => error("Invalid operand", span),
         }
     }
 
     fn parse_directive(&mut self) -> Result<Directive, ParseError> {
-        let name_token = self.advance_owned();
-        let span = name_token.span;
-        let name = name_token.lexeme.ok_or(ParseError {
-            message: "Missing token text for Identifier".into(),
-            span,
-        })?;
-        let mut args = Vec::new();
-
-        if self.check_adjacent(TokenKind::StringBare) {
-            return Err(ParseError {
-                message: format!("Unexpected text after the name `{name}`"),
-                span: self.peek().span,
-            });
+        let name = self.expect(TokenKind::Identifier)?;
+        let next = self.peek();
+        if is_adjacent(next, TokenKind::StringBare) {
+            return error(
+                format!("Unexpected text after the name `{}`", name.lexeme),
+                next.span,
+            );
         }
 
-        while self.is_value_start() {
-            // Reject adjacent value tokens without whitespace between them.
-            // This prevents silent token jamming (e.g. `"a""a"`, `+3.5+3.5`).
-            if !args.is_empty() && !self.peek().had_whitespace {
-                return Err(ParseError {
-                    message: "Values must be separated by whitespace".into(),
-                    span: self.peek().span,
-                });
+        let mut args = Vec::new();
+        while can_start_value(self.peek().kind) {
+            let next = self.peek();
+            if !args.is_empty() && !next.had_whitespace {
+                return error("Values must be separated by whitespace", next.span);
             }
             args.push(self.parse_value()?);
         }
-
         let block = if self.check(TokenKind::LBrace) {
             Some(self.parse_block()?)
         } else {
@@ -677,488 +353,398 @@ impl Parser {
         };
 
         Ok(Directive {
-            name,
+            name: name.lexeme,
             args,
             block,
+            span: name.span,
+            trailing_comment: None,
+        })
+    }
+
+    fn parse_value(&mut self) -> Result<Value, ParseError> {
+        let token = self.take();
+        let span = token.span;
+        match token.kind {
+            TokenKind::StringRaw => {
+                let text = self.parse_adjacent_brackets(token.lexeme)?;
+                Ok(Value::String(text, span))
+            }
+            TokenKind::StringBare | TokenKind::StringQuoted => {
+                let parts = split_interpolated_string(&token.lexeme, span)?;
+                if parts.is_empty() {
+                    let text = self.parse_adjacent_brackets(token.lexeme)?;
+                    Ok(Value::String(text, span))
+                } else {
+                    Ok(Value::InterpolatedString(parts, span))
+                }
+            }
+            TokenKind::LBracket => {
+                let text = self.parse_bracket(String::new())?;
+                let text = self.parse_adjacent_brackets(text)?;
+                Ok(Value::String(text, span))
+            }
+            TokenKind::InterpStart => {
+                let path = self.parse_variable()?;
+                let parts = vec![StringPart::Expression(path)];
+                Ok(Value::InterpolatedString(parts, span))
+            }
+            TokenKind::Number => self.parse_number_or_address(token),
+            TokenKind::Boolean => Ok(Value::Boolean(token.lexeme == "true", span)),
+            TokenKind::Identifier
+            | TokenKind::LBrace
+            | TokenKind::RBrace
+            | TokenKind::RBracket
+            | TokenKind::Semicolon
+            | TokenKind::Operator(_)
+            | TokenKind::Match
+            | TokenKind::Snippet
+            | TokenKind::InterpEnd
+            | TokenKind::Comment
+            | TokenKind::TrailingComment
+            | TokenKind::Eof => error("Invalid value", span),
+        }
+    }
+
+    /// Reads the name of a variable and the `}}` after it.
+    fn parse_variable(&mut self) -> Result<Vec<String>, ParseError> {
+        let mut path = Vec::new();
+        loop {
+            let token = self.take();
+            if token.kind == TokenKind::InterpEnd {
+                return Ok(path);
+            } else if token.kind == TokenKind::Identifier {
+                path.push(token.lexeme);
+            } else if token.kind == TokenKind::StringBare {
+                path.extend(split_path(&token.lexeme));
+            } else {
+                return error("Invalid interpolation", token.span);
+            }
+        }
+    }
+
+    /// Reads a number, or text that starts with one, such as `192.0.2.1:80`.
+    fn parse_number_or_address(&mut self, number: Token) -> Result<Value, ParseError> {
+        let span = number.span;
+        let next = self.peek();
+        if is_adjacent(next, TokenKind::LBracket) {
+            return error(
+                "Invalid bare string: a number cannot be directly followed by '[' without whitespace",
+                span,
+            );
+        }
+        if is_dotted_rest(next) && fraction_digits(next).is_none() {
+            let mut text = number.lexeme;
+            while let Some(rest) = self.take_if(|token| is_adjacent(token, TokenKind::StringBare)) {
+                text.push_str(&rest.lexeme);
+            }
+            return Ok(Value::String(text, span));
+        }
+        match self.parse_number(&number)? {
+            ParsedNumber::Integer(integer) => Ok(Value::Integer(integer, span)),
+            ParsedNumber::Float(number) => Ok(Value::Float(number, span)),
+        }
+    }
+
+    /// Reads the fraction that can follow `integer`.
+    fn parse_number(&mut self, integer: &Token) -> Result<ParsedNumber, ParseError> {
+        let Some(fraction) = self.take_if(|token| fraction_digits(token).is_some()) else {
+            return match integer.lexeme.parse() {
+                Ok(number) => Ok(ParsedNumber::Integer(number)),
+                Err(_) => error("Invalid number", integer.span),
+            };
+        };
+        match format!("{}{}", integer.lexeme, fraction.lexeme).parse::<f64>() {
+            Ok(number) if number.is_finite() && fraction.lexeme != "." => {
+                Ok(ParsedNumber::Float(number))
+            }
+            Ok(_) | Err(_) => error("Invalid number", integer.span),
+        }
+    }
+
+    /// Adds the brackets that follow `text` without whitespace, and the text around
+    /// them, for example the `[::1]:8080/path` of `http://[::1]:8080/path`.
+    fn parse_adjacent_brackets(&mut self, mut text: String) -> Result<String, ParseError> {
+        while self
+            .take_if(|token| is_adjacent(token, TokenKind::LBracket))
+            .is_some()
+        {
+            text = self.parse_bracket(text)?;
+        }
+        Ok(text)
+    }
+
+    /// Adds the bracket that was just opened to `text`, and the text that follows it.
+    fn parse_bracket(&mut self, mut text: String) -> Result<String, ParseError> {
+        text.push('[');
+        text.push_str(&self.parse_bracket_content()?);
+        text.push(']');
+        if let Some(rest) = self.take_if(|token| is_adjacent(token, TokenKind::StringBare)) {
+            text.push_str(&rest.lexeme);
+        }
+        Ok(text)
+    }
+
+    /// Reads the text up to a `]`, and this as well.
+    fn parse_bracket_content(&mut self) -> Result<String, ParseError> {
+        let mut text = String::new();
+        loop {
+            let token = self.take();
+            if token.kind == TokenKind::RBracket {
+                return Ok(text);
+            }
+            let is_content = is_adjacent(&token, TokenKind::StringBare)
+                || is_adjacent(&token, TokenKind::Number)
+                || is_adjacent(&token, TokenKind::Boolean);
+            if !is_content {
+                return error("Expected ']' after the text in brackets", token.span);
+            }
+            text.push_str(&token.lexeme);
+        }
+    }
+
+    fn parse_host_block(&mut self, comments: &mut Vec<Statement>) -> Result<HostBlock, ParseError> {
+        let span = self.peek().span;
+        let mut hosts = Vec::new();
+        while hosts.is_empty() || can_start_host(self.peek().kind) {
+            hosts.push(self.parse_host_pattern()?);
+            while let Some(comment) = self.take_comment() {
+                comments.push(comment);
+            }
+        }
+        Ok(HostBlock {
+            hosts,
+            block: self.parse_block()?,
             span,
             trailing_comment: None,
         })
     }
 
     fn parse_host_pattern(&mut self) -> Result<HostPattern, ParseError> {
-        let start_span = self.peek().span; // Span of the first token in the host pattern
-        let mut labels = Vec::new();
-        let mut port = None;
+        let span = self.peek().span;
         let mut protocol = None;
-        let mut is_ipv6 = false;
-
-        loop {
-            let token = self.advance_owned();
-
-            match &token.kind {
-                TokenKind::LBracket => {
-                    is_ipv6 = true;
-                }
-
-                TokenKind::RBracket if is_ipv6 => {
-                    labels = vec![labels.join("")];
-                    if self.check_adjacent(TokenKind::StringBare)
-                        || self.check_adjacent(TokenKind::Number)
-                    {
-                        let port_token = self.advance_owned();
-                        let port_number = Self::token_text(&port_token)?
-                            .strip_prefix(':')
-                            .and_then(|port| port.parse::<u16>().ok());
-                        port = Some(port_number.ok_or(ParseError {
-                            message: "Invalid port number".into(),
-                            span: port_token.span,
-                        })?);
-                    }
-                    break;
-                }
-
-                TokenKind::Identifier
-                | TokenKind::Number
-                | TokenKind::Match
-                | TokenKind::Snippet
-                | TokenKind::Boolean
-                | TokenKind::StringRaw => {
-                    labels.push(token.lexeme.ok_or(ParseError {
-                        message: format!("Missing token text for {:?}", token.kind),
-                        span: token.span,
-                    })?);
-                }
-
-                TokenKind::StringBare if is_ipv6 => {
-                    labels.push(token.lexeme.ok_or(ParseError {
-                        message: "Missing token text for StringBare".into(),
-                        span: token.span,
-                    })?);
-                }
-
-                TokenKind::StringBare => {
-                    let lexeme = token.lexeme.ok_or(ParseError {
-                        message: "Missing token text for StringBare".into(),
-                        span: token.span,
-                    })?;
-
-                    if is_ipv6 {
-                        // Inside IPv6 brackets, bare strings are just concatenated
-                        labels.push(lexeme);
-                    } else if lexeme.starts_with('[') && lexeme.contains(']') {
-                        // Handle IPv6 in brackets: [addr] or [addr]:port
-                        if let Some(close_pos) = lexeme.find(']') {
-                            let addr_str = &lexeme[1..close_pos];
-                            let rest = &lexeme[close_pos + 1..];
-
-                            if rest.is_empty() {
-                                let addr: Ipv6Addr = addr_str.parse().map_err(|_| ParseError {
-                                    message: "Invalid IPv6 address".into(),
-                                    span: token.span,
-                                })?;
-                                return Ok(HostPattern {
-                                    labels: HostLabels::IpAddr(IpAddr::V6(addr)),
-                                    port: None,
-                                    protocol,
-                                    span: start_span,
-                                });
-                            } else if rest.starts_with(':') && rest.len() > 1 {
-                                let port_str = &rest[1..];
-                                let port_num: u16 = port_str.parse().map_err(|_| ParseError {
-                                    message: "Invalid port number".into(),
-                                    span: token.span,
-                                })?;
-                                let addr: Ipv6Addr = addr_str.parse().map_err(|_| ParseError {
-                                    message: "Invalid IPv6 address".into(),
-                                    span: token.span,
-                                })?;
-                                return Ok(HostPattern {
-                                    labels: HostLabels::IpAddr(IpAddr::V6(addr)),
-                                    port: Some(port_num),
-                                    protocol,
-                                    span: start_span,
-                                });
-                            }
-                        }
-                        labels.extend(lexeme.split('.').map(std::string::ToString::to_string));
-                    } else {
-                        let host = match lexeme.split_once(':') {
-                            Some((host, port_text)) => {
-                                port = Some(port_text.parse::<u16>().map_err(|_| ParseError {
-                                    message: "Invalid port number".into(),
-                                    span: token.span,
-                                })?);
-                                host
-                            }
-                            None => &lexeme,
-                        };
-                        if labels.is_empty() && (host.is_empty() || host.starts_with('.')) {
-                            return Err(ParseError {
-                                message: "Invalid host label".into(),
-                                span: token.span,
-                            });
-                        }
-                        labels.extend(
-                            host.split('.')
-                                .filter(|label| !label.is_empty())
-                                .map(ToString::to_string),
-                        );
-                    }
-                }
-
-                _ => {
-                    return Err(ParseError {
-                        message: "Invalid host label".into(),
-                        span: token.span,
-                    });
-                }
+        if !self.check(TokenKind::LBracket) {
+            let (mut labels, port) = self.parse_host_name()?;
+            let next = self.peek();
+            let is_protocol = labels.len() == 1
+                && port.is_none()
+                && !next.had_comma
+                && matches!(
+                    next.kind,
+                    TokenKind::StringBare | TokenKind::Number | TokenKind::LBracket
+                );
+            if !is_protocol {
+                return Ok(HostPattern {
+                    labels: host_labels(labels, span)?,
+                    port,
+                    protocol,
+                    span,
+                });
             }
-
-            if is_ipv6 {
-                continue;
-            }
-
-            // Only a host without a port can go on, and only up to a comma.
-            if port.is_some() || self.peek().had_comma {
-                break;
-            }
-
-            if self.check(TokenKind::StringBare) || self.check(TokenKind::Number) {
-                if !is_ipv6 && labels.len() == 1 {
-                    let is_host_continuation = self.check_adjacent(TokenKind::StringBare)
-                        && self
-                            .peek()
-                            .lexeme
-                            .as_deref()
-                            .is_some_and(|l| l.starts_with('.') || l.starts_with(':'));
-                    if !is_host_continuation {
-                        if protocol.is_some() {
-                            break;
-                        }
-                        protocol = Some(labels.pop().ok_or_else(|| ParseError {
-                            message: "Invalid host label".into(),
-                            span: self.peek().span,
-                        })?);
-                    }
-                } else {
-                    break;
-                }
-            } else if !is_ipv6 && self.check(TokenKind::LBracket) {
-                if protocol.is_none() && labels.len() == 1 {
-                    protocol = Some(labels.pop().ok_or_else(|| ParseError {
-                        message: "Invalid host label".into(),
-                        span: self.peek().span,
-                    })?);
-                } else {
-                    return Err(ParseError {
-                        message: "Invalid host label".into(),
-                        span: self.peek().span,
-                    });
-                }
-            } else if is_ipv6 && self.check(TokenKind::RBracket) {
-                // IPv6 addresses are enclosed in brackets
-            } else {
-                break;
-            }
+            protocol = labels.pop();
         }
 
-        let labels = if labels.is_empty() {
-            return Err(ParseError {
-                message: "Invalid host label".into(),
-                span: start_span,
-            });
-        } else if is_ipv6 {
-            let Ok(addr) = labels.concat().parse::<Ipv6Addr>() else {
-                return Err(ParseError {
-                    message: "Invalid IPv6 address".into(),
-                    span: self.peek().span,
-                });
-            };
-            HostLabels::IpAddr(IpAddr::V6(addr))
-        } else if labels.len() == 4 {
-            let mut octets = [0; 4];
-            let mut is_ipv4 = true;
-            let mut looks_like_ipv4 = true;
-            for (i, label) in labels.iter().enumerate() {
-                if is_ipv4 {
-                    match label.parse::<u8>() {
-                        Ok(octet) => octets[i] = octet,
-                        Err(_) => {
-                            is_ipv4 = false;
-                        }
-                    }
-                }
-
-                if !is_ipv4 {
-                    if label.chars().any(|c| !c.is_ascii_digit()) {
-                        looks_like_ipv4 = false;
-                    }
-                    if !looks_like_ipv4 {
-                        break;
-                    }
-                }
-            }
-
-            if is_ipv4 {
-                HostLabels::IpAddr(IpAddr::V4(Ipv4Addr::from(octets)))
-            } else if looks_like_ipv4 {
-                return Err(ParseError {
-                    message: "Invalid IPv4 address".into(),
-                    span: self.peek().span,
-                });
-            } else {
-                HostLabels::Hostname(labels)
-            }
-        } else if labels.len() == 1 && labels[0] == "*" {
-            HostLabels::Wildcard
+        let host_span = self.peek().span;
+        let (labels, port) = if self.check(TokenKind::LBracket) {
+            self.parse_ipv6_host()?
         } else {
-            HostLabels::Hostname(labels)
+            let (labels, port) = self.parse_host_name()?;
+            (host_labels(labels, host_span)?, port)
         };
-
         Ok(HostPattern {
             labels,
             port,
             protocol,
-            span: start_span,
+            span,
         })
     }
 
-    /// Comments between the hosts go to `comments`, as a [`HostBlock`] has no place for them.
-    fn parse_host_block(&mut self, comments: &mut Vec<Statement>) -> Result<HostBlock, ParseError> {
-        let start_span = self.peek().span;
-        let mut hosts = Vec::new();
-        loop {
-            let host = self.parse_host_pattern()?;
-            hosts.push(host);
-            self.take_comments(comments);
-
-            if matches!(
-                self.peek().kind,
-                TokenKind::Identifier
-                    | TokenKind::Number
-                    | TokenKind::StringBare
-                    | TokenKind::LBracket
-            ) {
-                continue;
-            }
-            break;
+    /// Reads the labels and the port of a host without brackets.
+    fn parse_host_name(&mut self) -> Result<(Vec<String>, Option<u16>), ParseError> {
+        let first = self.take();
+        if !can_start_host(first.kind) || first.lexeme.starts_with(['.', ':']) {
+            return error("Invalid host label", first.span);
         }
-        let block = self.parse_block()?;
-
-        Ok(HostBlock {
-            hosts,
-            block,
-            span: start_span,
-            trailing_comment: None,
-        })
-    }
-
-    /// The first token from `index` on that is not a comment.
-    fn index_after_comments(&self, index: usize) -> usize {
-        let comments = self
-            .tokens
-            .iter()
-            .skip(index)
-            .take_while(|token| {
-                matches!(token.kind, TokenKind::Comment | TokenKind::TrailingComment)
-            })
-            .count();
-        index + comments
-    }
-
-    /// Looks ahead for the token that cannot be in the hosts before a block.
-    ///
-    /// This is needed to disambiguate between directives and host blocks
-    /// at the top level. `None` means that a host block starts here.
-    fn find_end_of_hosts(&self) -> Option<usize> {
-        let mut i = self.pos;
-        let mut in_ipv6 = false;
-        let mut prev_kind = None;
-
-        while i < self.tokens.len() {
-            // Without a comma, a comment ends the statement, as in
-            // `directive # comment` before a host block.
-            let after_comments = self.index_after_comments(i);
-            if after_comments > i
-                && self
-                    .tokens
-                    .get(after_comments)
-                    .is_some_and(|token| token.had_comma)
-            {
-                i = after_comments;
-                continue;
-            }
-
-            let token = &self.tokens[i];
-            match token.kind {
-                TokenKind::LBrace => return None,
-                TokenKind::Semicolon => return Some(i),
-                TokenKind::LBracket => {
-                    in_ipv6 = true;
-                }
-                TokenKind::RBracket => {
-                    in_ipv6 = false;
-                    prev_kind = Some(token.kind);
-                    i += 1;
-                    continue;
-                }
-                _ => {}
-            }
-
-            if in_ipv6 {
-                prev_kind = Some(token.kind);
-                i += 1;
-                continue;
-            }
-
-            if prev_kind.is_some_and(Self::is_host_part) && !Self::can_follow_host_part(token.kind)
-            {
-                return Some(i);
-            }
-            prev_kind = Some(token.kind);
-            i += 1;
+        let mut text = first.lexeme;
+        // The lexer splits a host behind its first label.
+        while let Some(rest) = self.take_if(|token| {
+            is_adjacent(token, TokenKind::StringBare) && token.lexeme.starts_with(['.', ':'])
+        }) {
+            text.push_str(&rest.lexeme);
         }
-        Some(i)
+        let (host, port) = match text.split_once(':') {
+            Some((host, port)) => (host, Some(parse_port(port, first.span)?)),
+            None => (text.as_str(), None),
+        };
+        Ok((split_path(host).collect(), port))
     }
 
-    /// Whether a token can be a part of a host pattern, other than its `[`.
-    const fn is_host_part(kind: TokenKind) -> bool {
-        matches!(
-            kind,
-            TokenKind::Identifier
-                | TokenKind::Match
-                | TokenKind::Snippet
-                | TokenKind::Boolean
-                | TokenKind::Number
-                | TokenKind::StringBare
-                | TokenKind::StringRaw
-                | TokenKind::RBracket
-        )
+    fn parse_ipv6_host(&mut self) -> Result<(HostLabels, Option<u16>), ParseError> {
+        let span = self.expect(TokenKind::LBracket)?.span;
+        let Ok(address) = self.parse_bracket_content()?.parse::<Ipv6Addr>() else {
+            return error("Invalid IPv6 address", span);
+        };
+        let port = self.take_if(|token| {
+            is_adjacent(token, TokenKind::StringBare) || is_adjacent(token, TokenKind::Number)
+        });
+        let port = match port {
+            Some(token) => match token.lexeme.strip_prefix(':') {
+                Some(port) => Some(parse_port(port, token.span)?),
+                None => return error("Invalid port number", token.span),
+            },
+            None => None,
+        };
+        Ok((HostLabels::IpAddr(IpAddr::V6(address)), port))
     }
 
-    /// Whether a token can come after a part of a host pattern.
-    const fn can_follow_host_part(kind: TokenKind) -> bool {
-        matches!(
-            kind,
-            TokenKind::LBracket
-                | TokenKind::LBrace
-                | TokenKind::StringBare
-                | TokenKind::StringRaw
-                | TokenKind::Number
-                | TokenKind::Identifier
-                | TokenKind::Boolean
-        )
-    }
-
-    fn looks_like_host(&mut self) -> bool {
-        if self.pos < self.first_possible_host_block {
+    /// Whether the statement that starts here is a host block and not a directive.
+    fn is_at_host_block(&mut self) -> bool {
+        if self.tokens.len() > self.max_tokens_at_host_block {
             return false;
         }
-        let end = self.find_end_of_hosts();
-        // Without this, each of many directives without a value would look at
-        // all tokens after it.
-        self.first_possible_host_block = end.unwrap_or(self.pos);
-        end.is_none()
+        let tokens_after_hosts = self.count_tokens_after_hosts();
+        // Without this, each of many directives without a value would look at all tokens
+        // after it.
+        self.max_tokens_at_host_block = tokens_after_hosts.unwrap_or(usize::MAX);
+        tokens_after_hosts.is_none()
     }
 
-    /// Parses a statement or a comment and adds it to `list`.
-    ///
-    /// Only the top level can have host blocks.
-    fn parse_statement(
-        &mut self,
-        top_level: bool,
-        list: &mut StatementList,
-    ) -> Result<(), ParseError> {
-        let blank_lines = self.blank_lines_before_current();
-        if blank_lines > 0 {
-            list.blank_lines_before
-                .insert(list.statements.len(), blank_lines);
+    /// Looks for the first token that can't be between hosts, and returns how many tokens
+    /// there are from it on. `None` means that a block follows the hosts.
+    fn count_tokens_after_hosts(&self) -> Option<usize> {
+        let mut rest = self.tokens.as_slice();
+        let mut is_in_brackets = false;
+        while let Some((token, after)) = rest.split_first() {
+            if token.kind == TokenKind::LBrace {
+                return None;
+            }
+            if is_in_brackets {
+                is_in_brackets = token.kind != TokenKind::RBracket;
+            } else if token.kind == TokenKind::LBracket {
+                is_in_brackets = true;
+            } else if is_comment(token) {
+                // Without a comma, a comment ends the statement, as in
+                // `directive # comment` before a host block.
+                let comments = after.iter().take_while(|token| is_comment(token)).count();
+                let (_, after_comments) = after.split_at_checked(comments)?;
+                if after_comments.first().is_some_and(|token| token.had_comma) {
+                    rest = after_comments;
+                    continue;
+                }
+                return Some(rest.len());
+            } else if !can_start_host(token.kind) {
+                return Some(rest.len());
+            }
+            rest = after;
         }
+        Some(0)
+    }
+}
 
-        let mut comments = Vec::new();
-        let kind = self.peek().kind;
-        let mut statement = match kind {
-            TokenKind::Comment | TokenKind::TrailingComment => {
-                let token = self.advance_owned();
-                list.statements.push(Statement::Comment(
-                    token.lexeme.unwrap_or_default(),
-                    token.span,
-                ));
-                return Ok(());
-            }
+fn set_trailing_comment(statement: &mut Statement, comment: String) {
+    match statement {
+        Statement::Directive(directive) => directive.trailing_comment = Some(comment),
+        Statement::HostBlock(block) => block.trailing_comment = Some(comment),
+        Statement::MatchBlock(block) => block.trailing_comment = Some(comment),
+        Statement::SnippetBlock(block) => block.trailing_comment = Some(comment),
+        // Only the list that has the statement keeps it.
+        Statement::GlobalBlock(_) | Statement::Comment(..) => {}
+    }
+}
 
-            TokenKind::EOF => {
-                return Err(ParseError {
-                    message: "Unexpected end of file, expected '}'".into(),
-                    span: self.peek().span,
-                });
-            }
+const fn is_comment(token: &Token) -> bool {
+    matches!(token.kind, TokenKind::Comment | TokenKind::TrailingComment)
+}
 
-            TokenKind::Number
+/// Whether the token is of `kind` and belongs to the one before it, with neither whitespace
+/// nor a comma between them.
+fn is_adjacent(token: &Token, kind: TokenKind) -> bool {
+    token.kind == kind && !token.had_whitespace && !token.had_comma
+}
+
+/// Whether the token is the rest of a name or number that the lexer split at its first dot.
+fn is_dotted_rest(token: &Token) -> bool {
+    is_adjacent(token, TokenKind::StringBare) && token.lexeme.starts_with('.')
+}
+
+/// The digits of a token such as `.25`, which belongs to the number before it.
+fn fraction_digits(token: &Token) -> Option<&str> {
+    let digits = token.lexeme.strip_prefix('.')?;
+    let is_fraction = is_dotted_rest(token) && digits.chars().all(|c| c.is_ascii_digit());
+    is_fraction.then_some(digits)
+}
+
+const fn can_start_value(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::StringBare
+            | TokenKind::StringQuoted
+            | TokenKind::StringRaw
+            | TokenKind::Number
+            | TokenKind::Boolean
+            | TokenKind::InterpStart
+            | TokenKind::LBracket
+    )
+}
+
+const fn can_start_host(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Identifier
+            | TokenKind::Number
             | TokenKind::StringBare
-            | TokenKind::Identifier
             | TokenKind::Boolean
             | TokenKind::LBracket
-                if top_level && self.looks_like_host() =>
-            {
-                Statement::HostBlock(self.parse_host_block(&mut comments)?)
-            }
+    )
+}
 
-            TokenKind::Match => Statement::MatchBlock(self.parse_match_block(&mut comments)?),
+fn split_path(text: &str) -> impl Iterator<Item = String> {
+    text.split('.')
+        .filter(|part| !part.is_empty())
+        .map(ToString::to_string)
+}
 
-            TokenKind::Identifier => Statement::Directive(self.parse_directive()?),
+fn parse_port(text: &str, span: Span) -> Result<u16, ParseError> {
+    match text.parse() {
+        Ok(port) => Ok(port),
+        Err(_) => error("Invalid port number", span),
+    }
+}
 
-            TokenKind::LBrace => Statement::GlobalBlock(self.parse_block()?),
+fn host_labels(labels: Vec<String>, span: Span) -> Result<HostLabels, ParseError> {
+    if labels == ["*"] {
+        return Ok(HostLabels::Wildcard);
+    }
+    if let [a, b, c, d] = labels.as_slice() {
+        if let (Ok(a), Ok(b), Ok(c), Ok(d)) = (a.parse(), b.parse(), c.parse(), d.parse()) {
+            return Ok(HostLabels::IpAddr(IpAddr::V4(Ipv4Addr::new(a, b, c, d))));
+        }
+        if labels.concat().chars().all(|c| c.is_ascii_digit()) {
+            return error("Invalid IPv4 address", span);
+        }
+    }
+    Ok(HostLabels::Hostname(labels))
+}
 
-            TokenKind::Snippet => Statement::SnippetBlock(self.parse_snippet_block()?),
-
-            _ => {
-                return Err(ParseError {
-                    message: format!(
-                        "Unexpected token {:?}, expected 'match', 'identifier', '[', '@', 'number' or '*'",
-                        kind
-                    ),
-                    span: self.peek().span,
-                });
-            }
+/// Splits text at its variables. The result is empty if it has none.
+fn split_interpolated_string(text: &str, span: Span) -> Result<Vec<StringPart>, ParseError> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some((literal, variable)) = rest.split_once("{{") {
+        let Some((path, after)) = variable.split_once("}}") else {
+            return error(
+                format!("Expected {{ ... }} pair, got \"{{{{{variable}\""),
+                span,
+            );
         };
-        list.statements.append(&mut comments);
-
-        self.skip_semicolons();
-        if let Some(comment) = self.consume_trailing_comment() {
-            Self::set_trailing_comment(&mut statement, comment.clone());
-            list.trailing_comments
-                .insert(list.statements.len(), comment);
+        if !literal.is_empty() {
+            parts.push(StringPart::Literal(literal.to_string()));
         }
-        list.statements.push(statement);
-        Ok(())
+        let path = path.trim().split('.').map(ToString::to_string).collect();
+        parts.push(StringPart::Expression(path));
+        rest = after;
     }
-
-    fn set_trailing_comment(statement: &mut Statement, comment: String) {
-        match statement {
-            Statement::Directive(directive) => directive.trailing_comment = Some(comment),
-            Statement::HostBlock(block) => block.trailing_comment = Some(comment),
-            Statement::MatchBlock(block) => block.trailing_comment = Some(comment),
-            Statement::SnippetBlock(block) => block.trailing_comment = Some(comment),
-            // Only the list that has the statement keeps it.
-            Statement::GlobalBlock(_) | Statement::Comment(..) => {}
-        }
+    if !parts.is_empty() && !rest.is_empty() {
+        parts.push(StringPart::Literal(rest.to_string()));
     }
-
-    pub fn parse_config(&mut self) -> Result<Config, ParseError> {
-        let mut list = StatementList::default();
-        loop {
-            self.skip_semicolons();
-            if self.check(TokenKind::EOF) {
-                break;
-            }
-            self.parse_statement(true, &mut list)?;
-        }
-
-        Ok(Config {
-            statements: list.statements,
-            trailing_comments: list.trailing_comments,
-            blank_lines_before: list.blank_lines_before,
-        })
-    }
+    Ok(parts)
 }

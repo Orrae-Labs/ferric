@@ -25,10 +25,10 @@ impl FromStr for Config {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let mut lexer = Lexer::new(text);
         let mut tokens = Vec::new();
-        while let Some(token) = lexer.next_or_error()? {
+        while let Some(token) = lexer.next_token()? {
             tokens.push(token);
         }
-        Parser::new(tokens, lexer.into_blank_line_counts()).parse_config()
+        Parser::new(tokens, lexer.position()).parse_config()
     }
 }
 

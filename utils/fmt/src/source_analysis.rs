@@ -39,12 +39,9 @@ fn analyze_raw_positions(input: &str) -> HashSet<(usize, usize)> {
     let mut lexer = Lexer::new(input);
 
     // A lexer error ends the scan; the parser reports it separately.
-    while let Ok(Some(token)) = lexer.next_or_error() {
+    while let Ok(Some(token)) = lexer.next_token() {
         if token.kind == TokenKind::StringRaw {
             positions.insert((token.span.line, token.span.column));
-        }
-        if token.kind == TokenKind::EOF {
-            break;
         }
     }
 

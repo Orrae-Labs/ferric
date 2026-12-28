@@ -1,78 +1,45 @@
-//! Lexer for `ferron.conf` configuration files.
-//!
-//! The lexer converts raw input text into a sequence of [`Token`]s,
-//! discarding whitespace and comments. Tokens are then consumed by
-//! the [`Parser`](crate::parser::Parser) to build an AST.
-//!
-//! The lexer is an internal implementation detail. Users should parse
-//! configuration via [`Config::from_str`](crate::Config).
+//! Splits the text of a `ferron.conf` file into tokens.
+
+use std::str::Chars;
+
+use crate::ast::Operator;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum TokenKind {
-    /// An identifier (e.g., directive name, hostname label).
     Identifier,
-    /// A numeric literal (integer or decimal part).
+    /// An integer, or the part of a decimal number before its point.
     Number,
-    /// A double-quoted string (e.g., `"hello world"`).
     StringQuoted,
-    /// A raw double-quoted string (e.g., `r"^/api/v1$"`) — no escape processing.
+    /// A string such as `r"^/api\."`, in which a backslash is an ordinary character.
     StringRaw,
-    /// A bare (unquoted) string (e.g., `example.com`).
+    /// Text without quotes.
     StringBare,
-    /// A boolean literal (`true` or `false`).
     Boolean,
-
-    /// Left brace `{`.
     LBrace,
-    /// Right brace `}`.
     RBrace,
-    /// Left bracket `[`.
     LBracket,
-    /// Right bracket `]`.
     RBracket,
-
-    /// Statement delimiter `;` (optional separator between statements).
     Semicolon,
-
-    /// Equality operator `==`.
-    OpEq,
-    /// Inequality operator `!=`.
-    OpNeq,
-    /// Regex match operator `~`.
-    OpRegex,
-    /// Negated regex operator `!~`.
-    OpNotRegex,
-    /// Membership operator `in`.
-    OpIn,
-
-    /// The `match` keyword.
+    Operator(Operator),
     Match,
-    /// The `snippet` keyword.
     Snippet,
-
-    /// Interpolation start `{{`.
+    /// `{{`
     InterpStart,
-    /// Interpolation end `}}`.
+    /// `}}`
     InterpEnd,
-
-    /// A comment (skipped during parsing).
+    /// A comment on a line without other tokens before it.
     Comment,
-    /// A trailing comment (on the same line as a statement).
+    /// A comment behind other tokens of its line.
     TrailingComment,
-    /// End of file marker.
-    #[allow(clippy::upper_case_acronyms)]
-    EOF,
+    /// The end of the file. The lexer returns no token there, but the parser needs one.
+    Eof,
 }
 
-/// A source location (line and column) for error reporting.
-///
-/// Spans are attached to tokens and AST nodes to track their
-/// position in the original source file.
+/// A position in a file. Both numbers start at 1.
 #[derive(Copy, Debug, Clone)]
 pub struct Span {
-    /// The 1-indexed line number.
     pub line: usize,
-    /// The 1-indexed column number.
+    /// Counts characters, not bytes.
     pub column: usize,
 }
 
@@ -85,60 +52,24 @@ impl PartialEq for Span {
 
 impl Eq for Span {}
 
-/// A token produced by the lexer.
 #[derive(Debug, Clone)]
 pub struct Token {
-    /// The type of this token.
     pub kind: TokenKind,
-    /// The optional lexeme text (for tokens with values).
-    pub lexeme: Option<String>,
-    /// The source location of this token.
+    /// The text of an identifier, number, string, boolean, keyword or comment. It is without
+    /// quotes and escapes, and empty for other tokens.
+    pub lexeme: String,
     pub span: Span,
-    /// Whether this token was preceded by whitespace in the source.
-    ///
-    /// This acts as a "whitespace token" marker: it lets the parser detect
-    /// when two tokens are jammed together without separation (e.g.
-    /// `34[::1]34`), which is invalid bare-string syntax.
     pub had_whitespace: bool,
-    /// Whether a comma separates this token from the one before it.
-    ///
-    /// The lexer skips commas, but a host after one starts a new pattern.
+    /// Whether a comma separates this token from the one before it. The lexer skips commas,
+    /// but a host after one starts a new pattern.
     pub had_comma: bool,
+    /// How many blank lines are before this token.
+    pub blank_lines: usize,
 }
 
-impl Token {
-    /// Creates a token without a lexeme (for punctuation and keywords).
-    const fn bare(kind: TokenKind, span: Span) -> Self {
-        Self {
-            kind,
-            lexeme: None,
-            span,
-            had_whitespace: false,
-            had_comma: false,
-        }
-    }
-
-    /// Creates a token with a lexeme value.
-    const fn with_lexeme(kind: TokenKind, lexeme: String, span: Span) -> Self {
-        Self {
-            kind,
-            lexeme: Some(lexeme),
-            span,
-            had_whitespace: false,
-            had_comma: false,
-        }
-    }
-}
-
-/// A lexer error with message and source location.
-///
-/// Errors are returned when the lexer encounters invalid syntax
-/// or unexpected tokens.
 #[derive(Debug, Clone)]
 pub struct LexerError {
-    /// A human-readable error message.
     pub message: String,
-    /// The source location where the error occurred.
     pub span: Span,
 }
 
@@ -154,516 +85,337 @@ impl std::fmt::Display for LexerError {
 
 impl std::error::Error for LexerError {}
 
-/// The lexer that converts source text into tokens.
-///
-/// The lexer implements [`Iterator`] to produce tokens one at a time.
-/// It tracks position (line/column) for error reporting and handles:
-/// - Whitespace skipping
-/// - Comment skipping (lines starting with `#`)
-/// - String parsing (quoted and bare)
-/// - Number parsing
-/// - Identifier and keyword recognition
+#[derive(Clone)]
+struct Cursor<'a> {
+    rest: Chars<'a>,
+    position: Span,
+}
+
+impl Cursor<'_> {
+    fn peek(&self) -> Option<char> {
+        self.rest.clone().next()
+    }
+
+    fn peek_second(&self) -> Option<char> {
+        self.rest.clone().nth(1)
+    }
+
+    fn advance(&mut self) -> Option<char> {
+        let character = self.rest.next()?;
+        if character == '\n' {
+            self.position.line += 1;
+            self.position.column = 1;
+        } else {
+            self.position.column += 1;
+        }
+        Some(character)
+    }
+
+    fn advance_if(&mut self, is_wanted: impl FnOnce(char) -> bool) -> Option<char> {
+        if is_wanted(self.peek()?) {
+            self.advance()
+        } else {
+            None
+        }
+    }
+
+    fn take_while(&mut self, is_wanted: impl Fn(char) -> bool) -> String {
+        std::iter::from_fn(|| self.advance_if(&is_wanted)).collect()
+    }
+
+    fn skip_while(&mut self, is_wanted: impl Fn(char) -> bool) {
+        while self.advance_if(&is_wanted).is_some() {}
+    }
+}
+
+/// The whitespace before a token.
+#[derive(Default)]
+struct Gap {
+    is_empty: bool,
+    /// Whether the token is on another line, unless a backslash joins the lines.
+    has_newline: bool,
+    blank_lines: usize,
+}
+
 pub struct Lexer<'a> {
-    chars: std::str::Chars<'a>,
-    current: Option<char>,
-    next: Option<char>,
-    line: usize,
-    column: usize,
-    prev_token: Option<TokenKind>,
-    last_non_comment_line: usize,
+    cursor: Cursor<'a>,
+    /// The last token that is not a comment.
+    previous: Option<TokenKind>,
+    previous_line: usize,
     /// Whether there was a comma since the last token that is not a comment.
     has_pending_comma: bool,
-    /// Blank line counts collected during lexing, one per token produced.
-    blank_line_counts: Vec<usize>,
 }
 
 impl<'a> Lexer<'a> {
-    /// Creates a new lexer for the given input string.
-    ///
-    /// # Arguments
-    ///
-    /// * `input` - The source code to tokenize
     #[must_use]
-    pub fn new(input: &'a str) -> Self {
-        let mut chars = input.chars();
-        let current = chars.next();
-        let next = chars.next();
-
-        Lexer {
-            chars,
-            current,
-            next,
-            line: 1,
-            column: 1,
-            prev_token: None,
-            last_non_comment_line: 0,
+    pub fn new(text: &'a str) -> Self {
+        Self {
+            cursor: Cursor {
+                rest: text.chars(),
+                position: Span { line: 1, column: 1 },
+            },
+            previous: None,
+            previous_line: 0,
             has_pending_comma: false,
-            blank_line_counts: Vec::new(),
         }
     }
 
-    fn advance(&mut self) {
-        if let Some(c) = self.current {
-            if c == '\n' {
-                self.line += 1;
-                self.column = 1;
-            } else {
-                self.column += 1;
-            }
-        }
-
-        self.current = self.next;
-        self.next = self.chars.next();
+    /// The position of the next character.
+    pub(crate) const fn position(&self) -> Span {
+        self.cursor.position
     }
 
-    const fn peek(&self) -> Option<char> {
-        self.next
-    }
-
-    fn skip_whitespace(&mut self) -> (bool, bool, usize) {
-        let mut had_newlines = false;
-        let mut had_whitespace = false;
-        let mut consecutive_newlines: usize = 0;
+    /// Returns `None` at the end of the text.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a character that no token starts with, an unknown escape sequence,
+    /// and a string without an end. The lexer can't go on after an error.
+    pub fn next_token(&mut self) -> Result<Option<Token>, LexerError> {
         loop {
-            while matches!(self.current, Some(c) if c.is_whitespace()) {
-                had_whitespace = true;
-                if matches!(self.current, Some('\n' | '\r')) {
-                    had_newlines = true;
-                }
-                if self.current == Some('\n') {
-                    consecutive_newlines += 1;
-                }
-                self.advance();
-            }
-
-            // Line continuation: `\` followed by optional comment + newline
-            if self.current == Some('\\') {
-                // Save state in case this isn't actually a continuation
-                let saved_line = self.line;
-                let saved_column = self.column;
-                let saved_current = self.current;
-                let saved_next = self.next;
-                let saved_chars = self.chars.clone();
-
-                self.advance(); // skip `\`
-
-                // Skip whitespace after `\`
-                while matches!(self.current, Some(c) if c.is_whitespace() && c != '\n' && c != '\r')
-                {
-                    self.advance();
-                }
-
-                // If there's a comment, skip it
-                if self.current == Some('#') {
-                    while matches!(self.current, Some(c) if c != '\n' && c != '\r') {
-                        self.advance();
-                    }
-                }
-
-                // If we reached a newline, this is a valid continuation
-                if matches!(self.current, Some('\n' | '\r')) {
-                    had_whitespace = true;
-                    // Note: do NOT set had_newlines — continuation acts as whitespace
-                    self.advance();
-                    continue; // keep skipping whitespace
-                }
-
-                // Not a continuation — restore state
-                self.line = saved_line;
-                self.column = saved_column;
-                self.current = saved_current;
-                self.next = saved_next;
-                self.chars = saved_chars;
-            }
-
-            break;
-        }
-        // blank lines = newlines - 1 (e.g., 2 newlines = 1 blank line)
-        let blank_lines = consecutive_newlines.saturating_sub(1);
-        (had_newlines, had_whitespace, blank_lines)
-    }
-
-    /// Returns the blank line counts collected during lexing.
-    ///
-    /// Each entry corresponds to the token at the same index in the token stream.
-    #[must_use]
-    pub fn into_blank_line_counts(self) -> Vec<usize> {
-        self.blank_line_counts
-    }
-
-    fn read_identifier(&mut self) -> String {
-        let mut s = String::new();
-
-        while let Some(c) = self.current {
-            if c.is_alphanumeric() || c == '_' || c == '-' {
-                s.push(c);
-                self.advance();
-            } else {
-                break;
-            }
-        }
-
-        s
-    }
-
-    fn identifier_token(&self, s: &str) -> TokenKind {
-        match s {
-            "match" => TokenKind::Match,
-            "snippet" => TokenKind::Snippet,
-            "true" | "false" => TokenKind::Boolean,
-            "in" => TokenKind::OpIn,
-            _ => TokenKind::Identifier,
-        }
-    }
-
-    fn read_number(&mut self) -> String {
-        let mut s = String::new();
-
-        while let Some(c) = self.current {
-            if c.is_ascii_digit() {
-                s.push(c);
-                self.advance();
-            } else {
-                break;
-            }
-        }
-
-        s
-    }
-
-    /// Skips the closing `"` of a string that started at `start`.
-    fn end_string(&mut self, start: Span) -> Result<(), LexerError> {
-        if self.current.is_none() {
-            return Err(LexerError {
-                message: "The string has no closing quote".into(),
-                span: start,
-            });
-        }
-        self.advance();
-        Ok(())
-    }
-
-    fn read_string(&mut self, start: Span) -> Result<String, LexerError> {
-        let mut s = String::new();
-
-        self.advance(); // skip opening "
-
-        while let Some(c) = self.current {
-            if c == '"' {
-                break;
-            }
-
-            if c == '\\' {
-                let escape_start = (self.line, self.column);
-                self.advance();
-                match self.current {
-                    Some('n') => s.push('\n'),
-                    Some('r') => s.push('\r'),
-                    Some('t') => s.push('\t'),
-                    Some('\\') => s.push('\\'),
-                    Some('"') => s.push('"'),
-                    Some(other) => {
-                        return Err(LexerError {
-                            message: format!("Invalid escape sequence \\{other}"),
-                            span: Span {
-                                line: escape_start.0,
-                                column: escape_start.1,
-                            },
-                        });
-                    }
-                    None => {
-                        return Err(LexerError {
-                            message: "Invalid escape sequence at end of file".into(),
-                            span: Span {
-                                line: escape_start.0,
-                                column: escape_start.1,
-                            },
-                        });
-                    }
-                }
-            } else {
-                s.push(c);
-            }
-
-            self.advance();
-        }
-
-        self.end_string(start)?;
-        Ok(s)
-    }
-
-    fn read_raw_string(&mut self, start: Span) -> Result<String, LexerError> {
-        let mut s = String::new();
-
-        self.advance(); // skip opening "
-
-        while let Some(c) = self.current {
-            if c == '"' {
-                break;
-            }
-            s.push(c);
-            self.advance();
-        }
-
-        self.end_string(start)?;
-        Ok(s)
-    }
-
-    fn read_comment(&mut self) -> String {
-        let mut s = String::new();
-        while let Some(c) = self.current {
-            if c == '\n' {
-                break;
-            }
-            s.push(c);
-            self.advance();
-        }
-        if s.ends_with('\r') {
-            s.pop();
-        }
-        s
-    }
-
-    const fn is_bare_string_char(c: char) -> bool {
-        !c.is_whitespace() && !matches!(c, '{' | '}' | '"' | '#' | '[' | ']' | ',' | ';')
-    }
-
-    fn read_bare_string(&mut self) -> String {
-        let mut s = String::new();
-
-        while let Some(c) = self.current {
-            if Self::is_bare_string_char(c) {
-                s.push(c);
-                self.advance();
-            } else {
-                break;
-            }
-        }
-
-        s
-    }
-
-    /// Returns `true` if a bare string is allowed at this position.
-    ///
-    /// Bare strings are only allowed after certain token types to avoid
-    /// ambiguity with host blocks.
-    const fn allow_bare_string(&self) -> bool {
-        matches!(
-            self.prev_token,
-            Some(
-                TokenKind::Identifier
-                    | TokenKind::Number
-                    | TokenKind::StringQuoted
-                    | TokenKind::StringRaw
-                    | TokenKind::StringBare
-                    | TokenKind::Boolean
-                    | TokenKind::OpRegex
-                    | TokenKind::OpNotRegex
-                    | TokenKind::OpEq
-                    | TokenKind::OpNeq
-                    | TokenKind::OpIn
-                    | TokenKind::LBracket
-                    | TokenKind::RBracket
-                    | TokenKind::InterpEnd
-            )
-        )
-    }
-
-    /// Tokenizes the next token from the input.
-    ///
-    /// This is the main tokenization loop that:
-    /// 1. Skips whitespace
-    /// 2. Matches the next token based on the current character
-    /// 3. Updates position tracking
-    ///
-    /// # Returns
-    ///
-    /// The next [`Token`], or `EOF` if at the end of input.
-    pub fn next_token(&mut self) -> Result<Token, LexerError> {
-        loop {
-            let (had_newlines, had_whitespace, blank_lines) = self.skip_whitespace();
-            let span = Span {
-                line: self.line,
-                column: self.column,
+            let gap = self.skip_whitespace();
+            let span = self.cursor.position;
+            let Some(first) = self.cursor.peek() else {
+                return Ok(None);
             };
+            // Some editors start a file with a byte order mark.
+            let is_byte_order_mark = first == '\u{feff}' && (span.line, span.column) == (1, 1);
+            if first == ',' || is_byte_order_mark {
+                self.cursor.advance();
+                self.has_pending_comma |= first == ',';
+                continue;
+            }
 
-            let mut token = match self.current {
-                Some('{') if self.peek() == Some('{') => {
-                    self.advance();
-                    self.advance();
-                    Ok::<_, LexerError>(Token::bare(TokenKind::InterpStart, span))
-                }
+            let (kind, lexeme) = if first == '#' {
+                self.read_comment(&gap)
+            } else {
+                self.read_token(first, &gap)?
+            };
+            let is_comment = matches!(kind, TokenKind::Comment | TokenKind::TrailingComment);
+            if !is_comment {
+                self.previous = Some(kind);
+                self.previous_line = span.line;
+            }
+            return Ok(Some(Token {
+                kind,
+                lexeme,
+                span,
+                had_whitespace: !gap.is_empty,
+                had_comma: !is_comment && std::mem::take(&mut self.has_pending_comma),
+                blank_lines: gap.blank_lines,
+            }));
+        }
+    }
 
-                Some('}') if self.peek() == Some('}') => {
-                    self.advance();
-                    self.advance();
-                    Ok(Token::bare(TokenKind::InterpEnd, span))
-                }
+    fn skip_whitespace(&mut self) -> Gap {
+        let mut newlines: usize = 0;
+        let mut gap = Gap {
+            is_empty: true,
+            ..Gap::default()
+        };
+        loop {
+            while let Some(character) = self.cursor.advance_if(char::is_whitespace) {
+                gap.is_empty = false;
+                gap.has_newline |= matches!(character, '\n' | '\r');
+                newlines += usize::from(character == '\n');
+            }
+            if !self.skip_line_continuation() {
+                break;
+            }
+            gap.is_empty = false;
+        }
+        gap.blank_lines = newlines.saturating_sub(1);
+        gap
+    }
 
-                Some('{') => {
-                    self.advance();
-                    Ok(Token::bare(TokenKind::LBrace, span))
-                }
+    /// Skips a backslash at the end of a line, which can have a comment behind it, together
+    /// with the end of the line.
+    fn skip_line_continuation(&mut self) -> bool {
+        let is_line_end = |character| matches!(character, '\n' | '\r');
+        let mut cursor = self.cursor.clone();
+        if cursor.advance_if(|c| c == '\\').is_none() {
+            return false;
+        }
+        cursor.skip_while(|c| c.is_whitespace() && !is_line_end(c));
+        if cursor.peek() == Some('#') {
+            cursor.skip_while(|c| !is_line_end(c));
+        }
+        let is_continuation = cursor.advance_if(is_line_end).is_some();
+        if is_continuation {
+            self.cursor = cursor;
+        }
+        is_continuation
+    }
 
-                Some('}') => {
-                    self.advance();
-                    Ok(Token::bare(TokenKind::RBrace, span))
-                }
+    fn read_comment(&mut self, gap: &Gap) -> (TokenKind, String) {
+        let is_behind_token = self.previous.is_some()
+            && !gap.has_newline
+            && self.previous_line == self.cursor.position.line;
+        let mut text = self.cursor.take_while(|c| c != '\n');
+        if text.ends_with('\r') {
+            text.pop();
+        }
+        let kind = if is_behind_token {
+            TokenKind::TrailingComment
+        } else {
+            TokenKind::Comment
+        };
+        (kind, text)
+    }
 
-                Some('[') => {
-                    self.advance();
-                    Ok(Token::bare(TokenKind::LBracket, span))
-                }
+    /// Reads the token that starts with `first`, which is the next character.
+    fn read_token(&mut self, first: char, gap: &Gap) -> Result<(TokenKind, String), LexerError> {
+        let span = self.cursor.position;
+        let second = self.cursor.peek_second();
 
-                Some(']') => {
-                    self.advance();
-                    Ok(Token::bare(TokenKind::RBracket, span))
-                }
+        if let Some((kind, length)) = symbol(first, second) {
+            for _ in 0..length {
+                self.cursor.advance();
+            }
+            return Ok((kind, String::new()));
+        }
+        if first == '"' {
+            return Ok((TokenKind::StringQuoted, self.read_quoted_string(span)?));
+        }
+        if first == 'r' && second == Some('"') {
+            self.cursor.advance();
+            return Ok((TokenKind::StringRaw, self.read_raw_string(span)?));
+        }
+        let is_signed = matches!(first, '-' | '+') && second.is_some_and(|c| c.is_ascii_digit());
+        if first.is_ascii_digit() || is_signed {
+            self.cursor.advance();
+            let digits = self.cursor.take_while(|c| c.is_ascii_digit());
+            return Ok((TokenKind::Number, format!("{first}{digits}")));
+        }
+        if !gap.has_newline && self.previous.is_some_and(can_precede_bare_string) {
+            if is_bare_string_character(first) {
+                let text = self.cursor.take_while(is_bare_string_character);
+                let kind = match text.as_str() {
+                    "true" | "false" => TokenKind::Boolean,
+                    _ => TokenKind::StringBare,
+                };
+                return Ok((kind, text));
+            }
+        } else if first == '*' {
+            self.cursor.advance();
+            return Ok((TokenKind::StringBare, first.to_string()));
+        }
+        if first.is_alphabetic() {
+            let name = self
+                .cursor
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+            let kind = match name.as_str() {
+                "match" => TokenKind::Match,
+                "snippet" => TokenKind::Snippet,
+                "true" | "false" => TokenKind::Boolean,
+                "in" => TokenKind::Operator(Operator::In),
+                _ => TokenKind::Identifier,
+            };
+            return Ok((kind, name));
+        }
+        Err(LexerError {
+            message: format!("Unexpected character {first:?}"),
+            span,
+        })
+    }
 
-                Some(';') => {
-                    self.advance();
-                    Ok(Token::bare(TokenKind::Semicolon, span))
-                }
+    /// Reads a string from its opening quote on. `start` is the position for errors.
+    fn read_quoted_string(&mut self, start: Span) -> Result<String, LexerError> {
+        self.cursor.advance();
+        let mut text = String::new();
+        loop {
+            let span = self.cursor.position;
+            match self.cursor.advance() {
+                None => return Err(unterminated_string(start)),
+                Some('"') => return Ok(text),
+                Some('\\') => text.push(self.read_escaped_character(span)?),
+                Some(character) => text.push(character),
+            }
+        }
+    }
 
-                Some('r') if self.peek() == Some('"') => {
-                    self.advance(); // skip 'r', now at '"'
-                    let value = self.read_raw_string(span)?;
-                    Ok(Token::with_lexeme(TokenKind::StringRaw, value, span))
-                }
+    /// Reads what follows the backslash at `span`.
+    fn read_escaped_character(&mut self, span: Span) -> Result<char, LexerError> {
+        match self.cursor.advance() {
+            Some('n') => Ok('\n'),
+            Some('r') => Ok('\r'),
+            Some('t') => Ok('\t'),
+            Some(character @ ('\\' | '"')) => Ok(character),
+            Some(other) => Err(LexerError {
+                message: format!("Invalid escape sequence \\{other}"),
+                span,
+            }),
+            None => Err(LexerError {
+                message: "Invalid escape sequence at end of file".into(),
+                span,
+            }),
+        }
+    }
 
-                Some('"') => {
-                    let value = self.read_string(span)?;
-                    Ok(Token::with_lexeme(TokenKind::StringQuoted, value, span))
-                }
-
-                Some('#') => {
-                    let comment_text = self.read_comment();
-                    let is_trailing = !had_newlines
-                        && self.last_non_comment_line == span.line
-                        && self.prev_token.is_some();
-                    let kind = if is_trailing {
-                        TokenKind::TrailingComment
-                    } else {
-                        TokenKind::Comment
-                    };
-                    let mut t = Token::with_lexeme(kind, comment_text, span);
-                    t.had_whitespace = had_whitespace;
-                    self.blank_line_counts.push(blank_lines);
-                    return Ok(t);
-                }
-
-                Some('=') if self.peek() == Some('=') => {
-                    self.advance();
-                    self.advance();
-                    Ok(Token::bare(TokenKind::OpEq, span))
-                }
-
-                Some('!') if self.peek() == Some('=') => {
-                    self.advance();
-                    self.advance();
-                    Ok(Token::bare(TokenKind::OpNeq, span))
-                }
-
-                Some('~') => {
-                    self.advance();
-                    Ok(Token::bare(TokenKind::OpRegex, span))
-                }
-
-                Some('!') if self.peek() == Some('~') => {
-                    self.advance();
-                    self.advance();
-                    Ok(Token::bare(TokenKind::OpNotRegex, span))
-                }
-
-                Some(c) if c.is_ascii_digit() => {
-                    let n = self.read_number();
-                    Ok(Token::with_lexeme(TokenKind::Number, n, span))
-                }
-
-                Some('-') if self.peek().is_some_and(|p| p.is_ascii_digit()) => {
-                    self.advance();
-                    let n = self.read_number();
-                    Ok(Token::with_lexeme(TokenKind::Number, format!("-{n}"), span))
-                }
-
-                Some('+') if self.peek().is_some_and(|p| p.is_ascii_digit()) => {
-                    self.advance();
-                    let n = self.read_number();
-                    Ok(Token::with_lexeme(TokenKind::Number, format!("+{n}"), span))
-                }
-
-                Some('*') if !self.allow_bare_string() || had_newlines => {
-                    self.advance();
-                    Ok(Token::with_lexeme(
-                        TokenKind::StringBare,
-                        "*".to_string(),
-                        span,
-                    ))
-                }
-
-                Some(c)
-                    if Self::is_bare_string_char(c)
-                        && self.allow_bare_string()
-                        && !had_newlines =>
-                {
-                    let value = self.read_bare_string();
-                    let kind = if value == "true" || value == "false" {
-                        TokenKind::Boolean
-                    } else {
-                        TokenKind::StringBare
-                    };
-                    Ok(Token::with_lexeme(kind, value, span))
-                }
-
-                Some(c) if c.is_alphabetic() => {
-                    let id = self.read_identifier();
-                    let kind = self.identifier_token(&id);
-                    Ok(Token::with_lexeme(kind, id, span))
-                }
-
-                None => Ok(Token::bare(TokenKind::EOF, span)),
-
-                Some(',') => {
-                    self.has_pending_comma = true;
-                    self.advance();
-                    continue;
-                }
-
-                // Some editors start a file with a byte order mark.
-                Some('\u{feff}') if span.line == 1 && span.column == 1 => {
-                    self.advance();
-                    continue;
-                }
-
-                Some(other) => Err(LexerError {
-                    message: format!("Unexpected character {other:?}"),
-                    span,
-                }),
-            }?;
-
-            token.had_whitespace = had_whitespace;
-            token.had_comma = std::mem::take(&mut self.has_pending_comma);
-            self.prev_token = Some(token.kind);
-            self.last_non_comment_line = span.line;
-            self.blank_line_counts.push(blank_lines);
-            return Ok(token);
+    /// Reads a raw string from its opening quote on. `start` is the position for errors.
+    fn read_raw_string(&mut self, start: Span) -> Result<String, LexerError> {
+        self.cursor.advance();
+        let text = self.cursor.take_while(|c| c != '"');
+        match self.cursor.advance() {
+            Some(_quote) => Ok(text),
+            None => Err(unterminated_string(start)),
         }
     }
 }
 
-impl Lexer<'_> {
-    /// Returns the next token in the input.
-    ///
-    /// Returns `None` after EOF has been returned once.
-    /// Returns `Err` on lexer errors (e.g., invalid escape sequences).
-    pub fn next_or_error(&mut self) -> Result<Option<Token>, LexerError> {
-        if self
-            .prev_token
-            .as_ref()
-            .is_some_and(|k| *k == TokenKind::EOF)
-        {
-            return Ok(None);
-        }
-        Ok(Some(self.next_token()?))
+fn unterminated_string(start: Span) -> LexerError {
+    LexerError {
+        message: "The string has no closing quote".into(),
+        span: start,
+    }
+}
+
+/// The token that is written with one or two characters which can't start another token, and
+/// how many characters it has.
+const fn symbol(first: char, second: Option<char>) -> Option<(TokenKind, usize)> {
+    Some(match (first, second) {
+        ('{', Some('{')) => (TokenKind::InterpStart, 2),
+        ('}', Some('}')) => (TokenKind::InterpEnd, 2),
+        ('=', Some('=')) => (TokenKind::Operator(Operator::Eq), 2),
+        ('!', Some('=')) => (TokenKind::Operator(Operator::NotEq), 2),
+        ('!', Some('~')) => (TokenKind::Operator(Operator::NotRegex), 2),
+        ('~', _) => (TokenKind::Operator(Operator::Regex), 1),
+        ('{', _) => (TokenKind::LBrace, 1),
+        ('}', _) => (TokenKind::RBrace, 1),
+        ('[', _) => (TokenKind::LBracket, 1),
+        (']', _) => (TokenKind::RBracket, 1),
+        (';', _) => (TokenKind::Semicolon, 1),
+        _ => return None,
+    })
+}
+
+const fn is_bare_string_character(character: char) -> bool {
+    !character.is_whitespace()
+        && !matches!(character, '{' | '}' | '"' | '#' | '[' | ']' | ',' | ';')
+}
+
+/// Whether text without quotes can come after a token on the same line. It can't start a
+/// statement, where it would look like a host.
+const fn can_precede_bare_string(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind::Identifier
+        | TokenKind::Number
+        | TokenKind::StringQuoted
+        | TokenKind::StringRaw
+        | TokenKind::StringBare
+        | TokenKind::Boolean
+        | TokenKind::Operator(_)
+        | TokenKind::LBracket
+        | TokenKind::RBracket
+        | TokenKind::InterpEnd => true,
+        TokenKind::LBrace
+        | TokenKind::RBrace
+        | TokenKind::Semicolon
+        | TokenKind::Match
+        | TokenKind::Snippet
+        | TokenKind::InterpStart
+        | TokenKind::Comment
+        | TokenKind::TrailingComment
+        | TokenKind::Eof => false,
     }
 }
