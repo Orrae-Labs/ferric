@@ -5,12 +5,7 @@
 
 use std::sync::Arc;
 
-use parking_lot::RwLock;
-
-#[cfg(target_has_atomic = "64")]
-type AtomicEffectiveWeight = std::sync::atomic::AtomicI64;
-#[cfg(not(target_has_atomic = "64"))]
-type AtomicEffectiveWeight = std::sync::atomic::AtomicI32;
+use parking_lot::Mutex;
 
 /// State for smooth weighted round-robin load balancing.
 ///
@@ -31,7 +26,7 @@ type AtomicEffectiveWeight = std::sync::atomic::AtomicI32;
 pub struct WeightedRoundRobinState {
     /// Current effective weights for each backend position.
     /// Resized dynamically to match the active backend count.
-    pub current_weights: Arc<RwLock<Vec<AtomicEffectiveWeight>>>,
+    current_weights: Arc<Mutex<Vec<i64>>>,
 }
 
 impl Default for WeightedRoundRobinState {
@@ -42,8 +37,7 @@ impl Default for WeightedRoundRobinState {
 }
 
 impl WeightedRoundRobinState {
-    /// Maximum effective weight per backend to prevent integer overflow
-    /// on 32-bit platforms and to bound internal state.
+    /// A higher configured weight counts as this one.
     const MAX_EFFECTIVE_WEIGHT: u32 = 100;
 
     /// Create a new empty state.
@@ -58,7 +52,7 @@ impl WeightedRoundRobinState {
     )]
     pub fn new() -> Self {
         Self {
-            current_weights: Arc::new(RwLock::new(Vec::new())),
+            current_weights: Arc::default(),
         }
     }
 
@@ -83,47 +77,24 @@ impl WeightedRoundRobinState {
             return 0;
         }
 
-        let mut current_weights = self.current_weights.upgradable_read();
+        let mut current_weights = self.current_weights.lock();
+        current_weights.resize(n, 0);
 
-        // Resize current_weights if backend count changed
-        if current_weights.len() != n {
-            current_weights.with_upgraded(|wu| {
-                if wu.len() == n {
-                    return;
-                }
-                wu.resize_with(n, || AtomicEffectiveWeight::new(0));
-            });
-        }
-
-        // Calculate total weight (capped to prevent overflow on 32-bit)
-        let total_weight: i64 = weights
-            .iter()
-            .map(|w| i64::from(*w.min(&Self::MAX_EFFECTIVE_WEIGHT)))
-            .sum();
+        let mut total_weight = 0;
         let mut best_index = 0;
-        #[cfg(not(target_has_atomic = "64"))]
-        let mut best_weight = i32::MIN;
-        #[cfg(target_has_atomic = "64")]
         let mut best_weight = i64::MIN;
-
-        for (i, (weight, slot)) in weights.iter().zip(current_weights.iter()).enumerate() {
-            let effective_weight = *weight.min(&Self::MAX_EFFECTIVE_WEIGHT);
-            #[cfg(not(target_has_atomic = "64"))]
-            let delta = i32::try_from(effective_weight).unwrap_or(i32::MAX);
-            #[cfg(target_has_atomic = "64")]
-            let delta = i64::from(effective_weight);
-            let old_weight = slot.fetch_add(delta, std::sync::atomic::Ordering::Relaxed);
-            let current_weight = old_weight.saturating_add(delta);
-            if current_weight > best_weight {
-                best_weight = current_weight;
+        for (i, (weight, slot)) in weights.iter().zip(current_weights.iter_mut()).enumerate() {
+            let effective_weight = i64::from(*weight.min(&Self::MAX_EFFECTIVE_WEIGHT));
+            total_weight += effective_weight;
+            *slot += effective_weight;
+            if *slot > best_weight {
+                best_weight = *slot;
                 best_index = i;
             }
         }
 
-        if let Some(best_slot) = current_weights.get(best_index) {
-            #[cfg(not(target_has_atomic = "64"))]
-            let total_weight = i32::try_from(total_weight).unwrap_or(i32::MAX);
-            best_slot.fetch_sub(total_weight, std::sync::atomic::Ordering::Relaxed);
+        if let Some(best_slot) = current_weights.get_mut(best_index) {
+            *best_slot -= total_weight;
         }
         drop(current_weights);
 

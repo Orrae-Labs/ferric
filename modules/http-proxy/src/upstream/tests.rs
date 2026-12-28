@@ -519,6 +519,29 @@ fn test_select_backend_index_weighted_round_robin_smooth_distribution() {
 }
 
 #[test]
+fn concurrent_round_robin_selections_keep_the_exact_proportions() {
+    let state = WeightedRoundRobinState::new();
+    let counts = [const { std::sync::atomic::AtomicUsize::new(0) }; 3];
+
+    // 4 threads with 700 selections each are 400 full rounds of 7.
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..700 {
+                    counts[state.next(&[5, 1, 1])]
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+
+    assert_eq!(
+        counts.map(std::sync::atomic::AtomicUsize::into_inner),
+        [2000, 400, 400]
+    );
+}
+
+#[test]
 fn test_weighted_round_robin_state_resize() {
     let state = WeightedRoundRobinState::new();
 
