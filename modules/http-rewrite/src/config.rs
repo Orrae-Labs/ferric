@@ -3,7 +3,7 @@
 //! Parses `rewrite <regex> <replacement> { ... }` entries from layered
 //! configuration into typed `RewriteRule` structures.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -214,6 +214,15 @@ async fn resolve_path_metadata(url_path: &str, root: &str) -> Option<PathKind> {
         relative = &relative[..pos];
     }
 
+    // On Windows, `join` would replace the root with a path such as `C:/Windows`.
+    let is_below_root = Path::new(relative).components().all(|part| match part {
+        Component::Normal(_) | Component::CurDir => true,
+        Component::Prefix(_) | Component::RootDir | Component::ParentDir => false,
+    });
+    if !is_below_root {
+        return None;
+    }
+
     let joined = Path::new(root).join(relative);
     let cache = metadata_cache();
     if let Some(meta) = cache.get(&joined) {
@@ -337,6 +346,35 @@ pub(crate) async fn apply_rewrite_rules(
         RewriteResult::Rewritten {
             url: rewritten,
             steps,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: the `file` and `directory` options look only below the root.
+    #[tokio::test]
+    async fn only_paths_below_the_root_are_looked_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let outside = dir.path().join("outside.txt");
+        for file in [&outside, &root.join("page.html")] {
+            std::fs::write(file, b"hello").unwrap();
+        }
+        let root = root.to_str().unwrap();
+
+        for path in ["/page.html", "//page.html?a=../b", "/./page.html"] {
+            let kind = resolve_path_metadata(path, root).await.unwrap();
+            assert!(kind.is_file, "{path}");
+        }
+        // On Windows, this path has a drive letter.
+        let absolute = format!("/{}", outside.display());
+        for path in ["/../outside.txt", "/..", &absolute] {
+            let kind = resolve_path_metadata(path, root).await;
+            assert!(kind.is_none(), "{path}");
         }
     }
 }
