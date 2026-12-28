@@ -4,6 +4,8 @@ use cidr::IpCidr;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use ferron_http::HttpContext;
+use ferron_http::util::expiry_queue::ExpiryQueue;
+use parking_lot::Mutex;
 use rustc_hash::FxBuildHasher;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -154,6 +156,13 @@ impl EventTracker {
     fn is_stale(&self, now: Instant) -> bool {
         self.count(now, self.keep_for) == 0
     }
+
+    /// The time after which no threshold counts any of the events recorded so far.
+    fn stale_after(&self, now: Instant) -> Instant {
+        let last_event = self.events.iter().max().copied().unwrap_or(now);
+        // `AbuseRegistryConfig::MAX_DURATION_SECS` keeps windows short enough to fit.
+        last_event.checked_add(self.keep_for).unwrap_or(now)
+    }
 }
 
 /// Compares ages, because `now - window` may lie before the earliest
@@ -187,6 +196,10 @@ pub(crate) struct AbuseRegistry {
     /// Active bans by IP address.
     bans: DashMap<IpAddr, BanEntry, FxBuildHasher>,
     event_trackers: DashMap<TrackerKey, EventTracker, FxBuildHasher>,
+    /// Every key of `event_trackers` once, with the time at which its tracker
+    /// could be stale. While a thread has this lock, it takes no guard of
+    /// `event_trackers`.
+    tracker_expiry: Mutex<ExpiryQueue<TrackerKey, Instant>>,
     /// Current number of active (unexpired) bans. Maintained on every
     /// insert and every lazy eviction so transition logs and gauges stay
     /// exact without scanning the map.
@@ -197,6 +210,10 @@ pub(crate) struct AbuseRegistry {
 
 /// Fewest bans for which a sweep of expired bans is worth its cost.
 const MIN_BANS_TO_SWEEP: usize = 1024;
+
+/// Most trackers that one event looks at to remove stale ones. With more than
+/// one, stale trackers go faster than new ones come.
+const MAX_EVICTIONS_PER_EVENT: usize = 32;
 
 /// Outcome of checking an IP against the ban list.
 #[derive(Debug, PartialEq, Eq)]
@@ -233,6 +250,7 @@ impl AbuseRegistry {
         Self {
             bans: DashMap::with_hasher(FxBuildHasher),
             event_trackers: DashMap::with_hasher(FxBuildHasher),
+            tracker_expiry: Mutex::default(),
             active_bans: AtomicU64::new(0),
             sweep_bans_at: AtomicUsize::new(MIN_BANS_TO_SWEEP),
         }
@@ -378,9 +396,8 @@ impl AbuseRegistry {
     /// Records one event in the tracker under `key` and bans the client once
     /// any of `thresholds` is met. All of them count the events of this key.
     ///
-    /// The tracker's shard lock is held from the count through the removal, so
-    /// a concurrent event for the same key cannot land in a tracker that is
-    /// about to be removed.
+    /// The tracker's shard lock is held from the count until the events are
+    /// cleared, so a concurrent event for the same key cannot be lost.
     fn record_tracked_event(
         &self,
         key: TrackerKey,
@@ -388,9 +405,9 @@ impl AbuseRegistry {
         event: &AbuseEvent,
         config: &AbuseRegistryConfig,
     ) -> EventResult {
-        let mut tracker = match self.event_trackers.entry(key) {
-            Entry::Occupied(tracker) => tracker,
-            Entry::Vacant(slot) => slot.insert_entry(EventTracker::new()),
+        let (mut tracker, is_new) = match self.event_trackers.entry(key) {
+            Entry::Occupied(tracker) => (tracker, false),
+            Entry::Vacant(slot) => (slot.insert_entry(EventTracker::new()), true),
         };
 
         let now = Instant::now();
@@ -401,6 +418,12 @@ impl AbuseRegistry {
             .max()
             .unwrap_or_default();
         tracker.get_mut().record(now, longest_window);
+        if is_new {
+            let stale_after = tracker.get().stale_after(now);
+            self.tracker_expiry
+                .lock()
+                .push(stale_after, tracker.key().clone());
+        }
 
         let is_met = |threshold: &&EventThreshold| {
             tracker.get().count(now, window(threshold)) >= threshold.events_count
@@ -419,7 +442,9 @@ impl AbuseRegistry {
             expires_at: Instant::now() + ban_duration,
         };
         self.insert_ban(event.ip.to_canonical(), ban_entry);
-        tracker.remove();
+        // The empty tracker stays until its key in the queue is due. Without it, the
+        // next event would queue the key a second time.
+        tracker.get_mut().events = Vec::new();
 
         EventResult::BanTriggered
     }
@@ -471,9 +496,29 @@ impl AbuseRegistry {
     /// Removes trackers whose events no threshold counts any more, so that many
     /// distinct clients do not grow the map without bound. Each tracker knows
     /// its own window, so a short window elsewhere cannot remove it early.
+    ///
+    /// Looks only at trackers that could be stale, and at no more than
+    /// `MAX_EVICTIONS_PER_EVENT` of them.
     fn evict_stale_trackers(&self, now: Instant) {
-        self.event_trackers
-            .retain(|_, tracker| !tracker.is_stale(now));
+        let due: Vec<_> = {
+            let mut expiry = self.tracker_expiry.lock();
+            std::iter::from_fn(|| expiry.pop_due(&now))
+                .take(MAX_EVICTIONS_PER_EVENT)
+                .collect()
+        };
+        for key in due {
+            let mut stale_after = None;
+            self.event_trackers.remove_if(&key, |_, tracker| {
+                let is_stale = tracker.is_stale(now);
+                if !is_stale {
+                    stale_after = Some(tracker.stale_after(now));
+                }
+                is_stale
+            });
+            if let Some(stale_after) = stale_after {
+                self.tracker_expiry.lock().push(stale_after, key);
+            }
+        }
     }
 }
 
@@ -899,6 +944,47 @@ mod tests {
         assert!(!is_banned(&registry, test_ip(), &config));
     }
 
+    // Requirement: an event pays for a bounded number of evictions, however many
+    // clients there are, and later events continue with the rest.
+    #[test]
+    fn an_event_evicts_a_bounded_number_of_trackers() {
+        const CLIENTS: u32 = 1000;
+
+        let event = |ip: u32| {
+            AbuseEvent::new(
+                AbuseEventType::RateLimitExceeded,
+                IpAddr::from(ip.to_be_bytes()),
+                "test".into(),
+                50,
+            )
+        };
+        let registry = AbuseRegistry::new();
+        let mut config = make_test_config();
+        for threshold in &mut config.thresholds {
+            threshold.window_secs = 0;
+        }
+        for ip in 0..CLIENTS {
+            registry.record_event_with_config(&event(ip), &config);
+        }
+        let left = registry.event_trackers.len();
+        assert!(left < 100, "{left} trackers left");
+
+        let start = Instant::now();
+        for threshold in &mut config.thresholds {
+            threshold.window_secs = 60;
+        }
+        for ip in 0..CLIENTS {
+            registry.record_event_with_config(&event(ip), &config);
+        }
+        let later = start + Duration::from_mins(5);
+        registry.evict_stale_trackers(later);
+        assert!(registry.event_trackers.len() > 900);
+        for _ in 0..CLIENTS {
+            registry.evict_stale_trackers(later);
+        }
+        assert_eq!(registry.event_trackers.len(), 0);
+    }
+
     #[test]
     fn evict_stale_trackers_cleans_up() {
         let registry = AbuseRegistry::new();
@@ -912,13 +998,18 @@ mod tests {
         registry.record_event_with_config(&event, &make_test_config());
         assert_eq!(registry.event_trackers.len(), 1);
 
-        // Requirement: a tracker is dropped once its threshold bans the client.
+        // Requirement: a tracker starts again once its threshold bans the client.
         registry.record_event_with_config(&event, &make_test_config());
         assert_eq!(
             registry.record_event_with_config(&event, &make_test_config()),
             EventResult::BanTriggered
         );
-        assert_eq!(registry.event_trackers.len(), 0);
+        assert!(
+            registry
+                .event_trackers
+                .iter()
+                .all(|tracker| tracker.events.is_empty())
+        );
 
         // Requirement: eviction removes a tracker with no event inside the
         // window and keeps one with a recent event.
@@ -928,14 +1019,20 @@ mod tests {
         };
         let recent_key = tracker_key("192.0.2.1");
         let stale_key = tracker_key("192.0.2.2");
-        let mut recent = EventTracker::new();
-        recent.record(Instant::now(), Duration::from_hours(1));
-        registry.event_trackers.insert(recent_key.clone(), recent);
-        registry
-            .event_trackers
-            .insert(stale_key.clone(), EventTracker::new());
+        for (key, window) in [
+            (&recent_key, Duration::from_hours(1)),
+            (&stale_key, Duration::from_mins(1)),
+        ] {
+            let mut tracker = EventTracker::new();
+            tracker.record(Instant::now(), window);
+            registry
+                .tracker_expiry
+                .lock()
+                .push(tracker.stale_after(Instant::now()), key.clone());
+            registry.event_trackers.insert(key.clone(), tracker);
+        }
 
-        registry.evict_stale_trackers(Instant::now());
+        registry.evict_stale_trackers(Instant::now() + Duration::from_mins(30));
 
         assert!(registry.event_trackers.contains_key(&recent_key));
         assert!(!registry.event_trackers.contains_key(&stale_key));

@@ -374,6 +374,7 @@
 - **`ban_duration` and `window` are checked**: a very large `ban_duration` crashed the server at the first ban, and a value below one second gave bans or windows that had no effect. Values must now be from 1 second to 100 years, otherwise configuration validation fails.
 - **Expired bans no longer pile up in memory**: a ban was only removed when the banned client came back after it expired, so an attack from many addresses kept its memory in use until a restart. New bans now clear out expired ones.
 - **Every spelling of the whole address space gives a warning**: an `allowlist` such as `::0/0` exempts all clients as `::/0` does, but `ferron doctor` reported only the exact texts `0.0.0.0/0` and `::/0`.
+- **Events no longer scan all clients**: each rate limit violation, failed login or counted error response looked at every client with recent events, so an attack from many addresses made each of its requests more expensive. An event now removes at most 32 clients whose events have expired.
 
 #### Rate limiting
 
