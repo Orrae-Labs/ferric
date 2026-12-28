@@ -11,6 +11,9 @@ mod stage;
 mod util;
 mod validator;
 
+#[cfg(test)]
+mod socket_tests;
+
 pub struct ScgiModuleLoader;
 
 impl ferron_core::loader::ModuleLoader for ScgiModuleLoader {

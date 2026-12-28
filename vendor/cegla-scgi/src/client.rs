@@ -1,61 +1,134 @@
 //! Client-side SCGI implementation.
 
+use std::{
+    io::{Error, ErrorKind},
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
+
 pub use cegla::client::CgiBuilder;
 
+use bytes::{Buf, Bytes};
 use cegla::{
     CgiEnvironment, CgiIncoming,
-    client::{CgiResponseInner, convert_to_http_response},
+    client::{CgiRequest, CgiResponseInner, convert_to_http_response},
 };
+use futures_util::Stream;
 use http_body::Body;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf};
-use tokio_util::io::StreamReader;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// Runtime trait for SCGI client.
-pub trait Runtime {
-    /// Spawns a new task to execute the given future.
-    fn spawn(&self, future: impl Future + 'static);
+/// A connection to an SCGI application.
+pub trait Connection: AsyncRead + AsyncWrite + Unpin + 'static {
+    /// Makes the application see an error instead of the normal end when the connection is
+    /// closed, if the transport can do that.
+    fn reset_on_close(&self);
 }
 
 /// Handles SCGI client-side, returning the response
 ///
 /// # Errors
 ///
-/// Returns an error when the connection fails and when the application sends no valid response.
-pub async fn client_handle_scgi<B, R, Io>(
+/// Returns an error when the connection or the upload fails, and when the application sends no
+/// valid response.
+pub async fn client_handle_scgi<B, Io>(
     request: http::Request<B>,
-    runtime: R,
     io: Io,
     env: CgiBuilder,
-) -> Result<http::Response<CgiIncoming<CgiResponseInner<ReadHalf<Io>>>>, std::io::Error>
+) -> Result<http::Response<CgiIncoming<CgiResponseInner<ScgiExchange<Io, B>>>>, Error>
 where
     B: Body + 'static,
     B::Data: AsRef<[u8]> + Send + 'static,
-    B::Error: Into<std::io::Error>,
-    R: Runtime,
-    Io: AsyncRead + AsyncWrite + Unpin + 'static,
+    B::Error: Into<Error>,
+    Io: Connection,
 {
-    let (cgi_environment, cgi_data) = env
+    let (environment, body) = env
         .var("SCGI", "1".to_string())
         // CONTENT_LENGTH must be always present, according to SCGI specification
         .var_noreplace("CONTENT_LENGTH", "0".to_string())
         .build(request);
-    let (read_half, mut write_half) = tokio::io::split(io);
+    convert_to_http_response(ScgiExchange {
+        io: Some(io),
+        unsent: construct_environment_netstring(&environment).into(),
+        body: Some(body),
+    })
+    .await
+}
 
-    // Write environment variables netstring before the request body
-    write_half
-        .write_all(&construct_environment_netstring(&cgi_environment))
-        .await?;
+/// The output of an application. Reading it sends the request as well, because an application
+/// can answer while it reads.
+pub struct ScgiExchange<Io, B> {
+    /// `None` after an upload that broke off.
+    io: Option<Io>,
+    /// Bytes of the request to send before more of the body is read, so that a slow
+    /// application slows the client down.
+    unsent: Bytes,
+    /// `None` after its end, or when the application takes no more.
+    body: Option<CgiRequest<B>>,
+}
 
-    let mut stdin = write_half;
-    let stdout = read_half;
+impl<Io, B> ScgiExchange<Io, B>
+where
+    B: Body,
+    B::Data: AsRef<[u8]> + Send + 'static,
+    B::Error: Into<Error>,
+    Io: Connection,
+{
+    /// Sends as much of the request as possible. It is ready when there is nothing more to send.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the body breaks off. The connection is closed then.
+    fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        while let (Some(io), Some(body)) = (&mut self.io, &mut self.body) {
+            if self.unsent.is_empty() {
+                match ready!(Pin::new(body).poll_next(cx)) {
+                    Some(Ok(data)) => self.unsent = data,
+                    Some(Err(error)) => {
+                        io.reset_on_close();
+                        self.io = None;
+                        return Poll::Ready(Err(Error::new(
+                            error.kind(),
+                            format!("the upload broke off: {error}"),
+                        )));
+                    }
+                    None => {
+                        // The response shows whether the application got everything.
+                        ready!(Pin::new(io).poll_flush(cx)).ok();
+                        self.body = None;
+                    }
+                }
+                continue;
+            }
+            match ready!(Pin::new(io).poll_write(cx, &self.unsent)) {
+                Ok(length) if length > 0 => self.unsent.advance(length),
+                // The application takes no more, but it can have sent a response.
+                Ok(_) | Err(_) => self.body = None,
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+}
 
-    let mut cgi_data_reader = StreamReader::new(cgi_data);
-    runtime.spawn(async move {
-        // The response shows what the application makes of an incomplete upload.
-        tokio::io::copy(&mut cgi_data_reader, &mut stdin).await.ok();
-    });
-
-    convert_to_http_response(stdout).await
+impl<Io, B> AsyncRead for ScgiExchange<Io, B>
+where
+    B: Body,
+    B::Data: AsRef<[u8]> + Send + 'static,
+    B::Error: Into<Error>,
+    Io: Connection,
+{
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if let Poll::Ready(result) = self.poll_send(cx) {
+            result?;
+        }
+        let Some(io) = &mut self.io else {
+            return Poll::Ready(Err(Error::from(ErrorKind::NotConnected)));
+        };
+        Pin::new(io).poll_read(cx, buf)
+    }
 }
 
 /// The variables as one netstring, which starts with `CONTENT_LENGTH` as the specification of

@@ -538,11 +538,11 @@ version = "0.2.3"
 dependencies = [
  "bytes",
  "cegla",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -1707,15 +1707,18 @@ name = "ferron-http-scgi"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
+ "bytes",
  "cegla-scgi",
  "ferron-core",
  "ferron-http",
  "ferron-observability",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
  "pin-project-lite",
  "send_wrapper",
+ "socket2",
  "tokio",
  "zincio",
 ]

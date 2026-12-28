@@ -43,6 +43,8 @@ When the connection fails, for example with connection refused or an unreachable
 
 Ferron returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB.
 
+If an upload breaks off, for example because the client disconnects, Ferron resets a TCP connection, so that the application gets an error instead of the end of the body. A Unix socket has no reset. An application on one must compare the length of the body with `CONTENT_LENGTH` before it uses the upload.
+
 ### `environment`
 
 | Nested directive | Arguments                        | Description                                                    | Default |

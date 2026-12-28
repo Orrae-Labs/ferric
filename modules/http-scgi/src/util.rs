@@ -141,18 +141,17 @@ impl AsyncWrite for ConnectedSocket {
     }
 }
 
-/// Runs the upload of a request next to its response.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct ScgiRuntime;
-
-impl cegla_scgi::client::Runtime for ScgiRuntime {
-    fn spawn(&self, future: impl Future + 'static) {
-        zincio::spawn_detached(async move {
-            future.await;
-        });
+impl cegla_scgi::client::Connection for ConnectedSocket {
+    fn reset_on_close(&self) {
+        let socket = match self {
+            Self::Tcp { socket } => socket2::SockRef::from(socket),
+            // There is no reset. The application has to compare the length of the body.
+            #[cfg(unix)]
+            Self::Unix { .. } => return,
+        };
+        if let Err(error) = socket.set_linger(Some(std::time::Duration::ZERO)) {
+            ferron_core::log_warn!("Cannot reset the connection to an SCGI application: {error}");
+        }
     }
 }
 
