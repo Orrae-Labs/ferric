@@ -1,7 +1,6 @@
 //! Core proxy logic: request transformation, TLS, connection establishment, and forwarding.
 
 mod affinity;
-mod client_tunnel;
 mod connect;
 mod ext_connect;
 mod pool;

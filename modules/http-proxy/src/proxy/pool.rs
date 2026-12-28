@@ -29,7 +29,6 @@ use crate::send_request::{
 use crate::types::error::{ConnectFailure, ProxyError, Transport};
 use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProtocol};
 
-use super::client_tunnel::ClientTunnel;
 use super::ext_connect::tunnel_protocol;
 use super::tunnel::{TunnelEnd, TunnelError, TunnelLimits, copy_tunnel};
 
@@ -913,10 +912,6 @@ fn handle_upgrade(
 ) {
     let mut upgrade_request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
     *upgrade_request.extensions_mut() = req_extensions;
-    let is_extended_connect = upgrade_request
-        .extensions()
-        .get::<zincio_http::Protocol>()
-        .is_some();
 
     let events = ctx.events.clone();
     let trace_context = current_event_trace_context(ctx);
@@ -942,9 +937,6 @@ fn handle_upgrade(
                 };
                 let backend = ZincioIo::new(upgraded_backend);
                 match client.await {
-                    Some(client) if is_extended_connect => {
-                        copy_tunnel(ClientTunnel::new(client), backend, limits).await
-                    }
                     Some(client) => copy_tunnel(client, backend, limits).await,
                     None => Err(TunnelError::Client),
                 }

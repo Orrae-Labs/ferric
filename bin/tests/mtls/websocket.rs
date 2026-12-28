@@ -963,6 +963,47 @@ fn a_half_closed_tunnel_ends_once_it_is_silent() {
     drop(client);
 }
 
+/// The status of a request over an HTTP/2 connection of its own.
+async fn http2_status(port: u16) -> u16 {
+    let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let (client, connection) = h2::client::handshake(stream).await.unwrap();
+    tokio::spawn(connection);
+    let request = Request::get("http://app.example/").body(()).unwrap();
+    let mut client = client.ready().await.unwrap();
+    let (response, _) = client.send_request(request, true).unwrap();
+    response.await.unwrap().status().as_u16()
+}
+
+// Requirement: a tunnel whose backend ends first, as WebSocket servers do, gives
+// its connection back as soon as the HTTP/2 client has ended its side too.
+#[test]
+fn an_http2_tunnel_that_the_backend_ends_first_is_over_at_once() {
+    let lab = Lab::new();
+    let backend = TunnelBackend::start(None, true);
+    let (port, _edge) = http2_edge(
+        &lab,
+        &format!(
+            "http2_only true\nupstream \"http://{}\" {{\nlimit 1\n\
+             connection_timeout \"1s\"\n}}",
+            backend.address
+        ),
+    );
+    block_on(async move {
+        let (response, mut to_edge) = open(port, "websocket", "/push").await;
+        assert_eq!(response.status(), 200);
+        let mut from_edge = response.into_body();
+        assert!(receive_to_end(&mut from_edge).await == pattern(LARGE));
+        // The edge may have reset its stream already.
+        let _reset = to_edge.send_data(Bytes::new(), true);
+        // The client is still connected. `block_on` limits the time.
+        while http2_status(port).await != 200 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+}
+
 // Requirement: `least_conn` counts an open tunnel as a connection.
 #[test]
 fn least_conn_avoids_the_backend_with_the_tunnel() {
