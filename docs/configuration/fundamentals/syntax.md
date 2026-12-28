@@ -158,7 +158,7 @@ Host blocks appear only at the top level. These selectors are supported:
 - `*:8080`: explicit port for the entire server
 - `*`: wildcard for the entire server at the default ports
 
-A block can be for several hosts, with commas between them. If the list goes on in the next line, the line before it ends with the comma, or with a comment after the comma:
+A block can be for several hosts, with commas between them. A line that starts with a comma is an error. If the list goes on in the next line, the line before it ends with the comma, or with a comment after the comma:
 
 ```ferron
 example.com, # main site

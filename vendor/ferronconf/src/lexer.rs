@@ -154,8 +154,8 @@ impl<'a> Lexer<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error for a character that no token starts with, an unknown escape sequence,
-    /// and a string without an end. The lexer can't go on after an error.
+    /// Returns an error for a character that no token starts with, a comma at the start of a
+    /// line, an unknown escape sequence, and a string without an end. The lexer can't go on after an error.
     pub fn next_token(&mut self) -> Result<Option<Token>, ParseError> {
         loop {
             let gap = self.skip_whitespace();
@@ -165,6 +165,9 @@ impl<'a> Lexer<'a> {
             };
             // Some editors start a file with a byte order mark.
             let is_byte_order_mark = first == '\u{feff}' && (span.line, span.column) == (1, 1);
+            if first == ',' && (gap.has_newline || self.previous.is_none()) {
+                return Err(ParseErrorKind::CommaAtLineStart.at(span));
+            }
             if first == ',' || is_byte_order_mark {
                 self.cursor.advance();
                 self.has_pending_comma |= first == ',';

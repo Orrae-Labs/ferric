@@ -124,7 +124,8 @@ http api.example.com {
 - Without a comma, the end of a line ends the statement. A directive without a block, such as `include /etc/ferron/a.conf`, can stand on the line before a host block.
 - An `include` or `use` with a value ends at the end of its line. A `{` on the next line starts a global block, and one on the same line is an error.
 - A directive with only a name before a host block is an error, also with comments between them, because it could be a host whose comma is missing. A semicolon after the name makes it a directive. A comma after the name of a directive is an error too.
-- A comment may stand after or before a comma of the list. It becomes a comment before the host block.
+- A line can't start with a comma. In a list on several lines, each line but the last ends with one.
+- A comment may stand after a comma of the list. It becomes a comment before the host block.
 
 ### 4.3 Global blocks
 

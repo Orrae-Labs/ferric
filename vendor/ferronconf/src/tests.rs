@@ -2056,7 +2056,6 @@ fn comments_between_the_hosts_of_a_list() {
     for text in [
         "a.test, # one\n[::1]:80, # two\nb.test {\n}\n",
         "a.test, # one\n# two\n[::1]:80, b.test {\n}\n",
-        "a.test # one\n, [::1]:80 # two\n, b.test {\n}\n",
         "a.test,\n# one\n[::1]:80,\n\n# two\nb.test {\n}\n",
     ] {
         let config = Config::from_str(text).unwrap();
@@ -2078,6 +2077,27 @@ fn comments_between_the_hosts_of_a_list() {
             })
             .collect();
         assert_eq!(comments, ["# one", "# two"], "{text}");
+    }
+}
+
+// Requirement: a comma at the start of a line is not ignored, as the end of the line before it
+// already ended the statement.
+#[test]
+fn a_line_does_not_start_with_a_comma() {
+    for text in [
+        "a.test\n, b.test { }",
+        "a.test # one\n    , b.test { }",
+        "a.test,\n, b.test { }",
+        "a 1\n, 2",
+        "a 1\r\n, 2",
+        ", a 1",
+        "# a\n, b 1",
+    ] {
+        let error = Config::from_str(text).unwrap_err();
+        assert_eq!(error.kind, ParseErrorKind::CommaAtLineStart, "{text}");
+    }
+    for text in ["a.test,\nb.test { }", "a 1 \\\n, 2", "a 1 , 2"] {
+        assert!(Config::from_str(text).is_ok(), "{text}");
     }
 }
 

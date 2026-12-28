@@ -13,6 +13,7 @@ pub struct ParseError {
 #[non_exhaustive]
 pub enum ParseErrorKind {
     UnexpectedCharacter(char),
+    CommaAtLineStart,
     UnterminatedString,
     /// The character after the backslash, unless the file ends there.
     InvalidEscapeSequence(Option<char>),
@@ -90,6 +91,9 @@ impl fmt::Display for ParseErrorKind {
         match self {
             Self::UnexpectedCharacter(character) => {
                 write!(f, "Unexpected character {character:?}")
+            }
+            Self::CommaAtLineStart => {
+                f.write_str("A line can't start with a comma. Put it at the end of the line before")
             }
             Self::UnterminatedString => f.write_str("The string has no closing quote"),
             Self::InvalidEscapeSequence(Some(character)) => {
