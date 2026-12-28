@@ -463,7 +463,7 @@ fn validate_subblocks(
     for directive in [BlockDirective::If, BlockDirective::IfNot] {
         validate_conditional_blocks(config, ctx, directive)?;
     }
-    if config.has_directive("location") {
+    if config.directives.contains_key("location") {
         ctx.used_directives.insert("location".to_string());
         for location_block in config
             .directives
@@ -481,7 +481,7 @@ fn validate_subblocks(
                 .map_err(|e| prepare_error(&e, location_block))?;
         }
     }
-    if config.has_directive("handle_error") {
+    if config.directives.contains_key("handle_error") {
         ctx.used_directives.insert("handle_error".to_string());
         for handle_error_block in config
             .directives

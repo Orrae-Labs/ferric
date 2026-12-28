@@ -841,7 +841,7 @@ fn applied_tls<'a>(
         if !listener
             .for_host(filters, explicit_hosts)
             .allows_implicit_tls()
-            || host_block.has_directive("tls")
+            || host_block.directives.contains_key("tls")
             || explicit_tls
                 .lookup(filters.ip, filters.host.as_deref())
                 .is_some()
@@ -881,7 +881,7 @@ fn implicit_tls_entries<'a>(
     filters: &ServerConfigurationHostFilters,
     covered_with_client_auth: bool,
 ) -> Vec<Cow<'a, ServerConfigurationDirectiveEntry>> {
-    if global_config.has_directive("tls") {
+    if global_config.directives.contains_key("tls") {
         return enabled_tls_entries(global_config)
             .map(Cow::Borrowed)
             .collect();

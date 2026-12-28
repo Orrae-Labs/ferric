@@ -1942,6 +1942,23 @@ fn tls_in_a_nested_block_is_refused() {
     check_directives(&format!("{mtls}\n location /a {{\n root x\n}}"), &[]);
 }
 
+// Requirement: only a `tls` directive of a block itself is one for its host. A
+// directive of the same name in another block does not turn off automatic TLS.
+#[test]
+fn nested_directives_do_not_supply_tls() {
+    for config in [
+        "a.test {\n other {\n tls\n}\n}",
+        "{\n other {\n tls\n}\n}\n a.test {\n}",
+    ] {
+        let listeners = listeners(&registry(true), config);
+        let (_, https) = listeners
+            .iter()
+            .find(|(port, _)| *port == Some(443))
+            .unwrap();
+        assert!(https.tls_resolver.is_some(), "{config}");
+    }
+}
+
 // Requirement: one error names every host that has to change, with the blocks
 // that concern it.
 #[test]
