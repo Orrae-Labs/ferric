@@ -6,11 +6,11 @@ pub use cegla::client::CgiBuilder;
 
 use cegla::{
     CgiEnvironment, CgiIncoming,
-    client::{CgiResponseInner, convert_to_http_response},
+    client::{CgiRequest, CgiResponseInner, convert_to_http_response},
 };
+use futures_util::StreamExt;
 use http_body::Body;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_util::io::StreamReader;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 /// Runtime trait for CGI "client".
 pub trait Runtime {
@@ -35,7 +35,7 @@ pub trait Runtime {
 
 /// Runtime trait for CGI child process.
 pub trait Child {
-    type Stdin: AsyncWrite + Unpin + 'static;
+    type Stdin: Stdin;
     type Stdout: AsyncRead + Unpin + 'static;
     type Stderr: AsyncRead + Unpin + 'static;
 
@@ -54,6 +54,13 @@ pub trait Child {
     ///
     /// Returns an error when the status is not available.
     fn try_status(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+}
+
+/// The standard input of a CGI program.
+pub trait Stdin: AsyncWrite + Unpin + 'static {
+    /// Stops the program, and closes the standard input only after that, because the program
+    /// would take the end of the input for the end of the upload.
+    fn stop_program(self) -> impl Future<Output = ()>;
 }
 
 /// What a CGI program sent.
@@ -87,7 +94,7 @@ where
     let (cgi_environment, cgi_data) = env.build(request);
     let mut child = runtime.start_child(cmd, args, cgi_environment, cwd)?;
 
-    let mut stdin = child
+    let stdin = child
         .stdin()
         .ok_or_else(|| std::io::Error::other("Failed to take stdin"))?;
     let stdout = child
@@ -95,11 +102,7 @@ where
         .ok_or_else(|| std::io::Error::other("Failed to take stdout"))?;
     let stderr = child.stderr();
 
-    let mut cgi_data_reader = StreamReader::new(cgi_data);
-    runtime.spawn(async move {
-        // The response shows what the program makes of an incomplete upload.
-        tokio::io::copy(&mut cgi_data_reader, &mut stdin).await.ok();
-    });
+    runtime.spawn(upload(cgi_data, stdin));
 
     let response = convert_to_http_response(stdout).await;
     Ok(CgiOutput {
@@ -107,4 +110,26 @@ where
         stderr,
         status: child.try_status()?,
     })
+}
+
+/// Passes the request body to the program, which is stopped if the body breaks off.
+async fn upload<B, I>(mut body: CgiRequest<B>, mut stdin: I)
+where
+    B: Body,
+    B::Data: AsRef<[u8]> + Send + 'static,
+    B::Error: Into<std::io::Error>,
+    I: Stdin,
+{
+    while let Some(data) = body.next().await {
+        let Ok(data) = data else {
+            stdin.stop_program().await;
+            return;
+        };
+        if stdin.write_all(&data).await.is_err() {
+            // The program takes no more, but it can still answer.
+            return;
+        }
+    }
+    // A failure means the same here.
+    stdin.flush().await.ok();
 }

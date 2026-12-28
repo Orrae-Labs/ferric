@@ -514,10 +514,10 @@ name = "cegla-cgi"
 version = "0.2.3"
 dependencies = [
  "cegla",
+ "futures-util",
  "http",
  "http-body",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]

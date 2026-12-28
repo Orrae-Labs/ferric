@@ -518,6 +518,7 @@
 - **`Location` no longer replaces the status of the application**: an answer such as `Status: 201 Created` with a `Location` header reached the client as a `302` when `Status` came first, as PHP sends it. The status of a CGI program or a FastCGI or SCGI backend now stays. `Location` without `Status` is still a `302`.
 - **Applications can't change the connection to the client**: a CGI program or a FastCGI or SCGI backend that sent a header such as `Transfer-Encoding: gzip`, or a status below 200, gave the client a response without a clear end. Ferron now drops `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding` and `Upgrade` from the response of an application, and answers with a `500` when the status is below 200.
 - **`PATH_TRANSLATED` is a path in the document root**: for `/a.php/b/c`, applications got the path of the script and then the path info, such as `/srv/a.php/b/c`. It is now `/srv/b/c`, as RFC 3875 section 4.1.6 defines it.
+- **A program never gets the end of an upload that breaks off**: when the client disconnected during an upload, a CGI program got the normal end of its standard input shortly before Ferron stopped it, so it could store or process a part of a file as the whole. Ferron now closes the standard input only after the program has ended.
 
 #### FastCGI
 

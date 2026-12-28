@@ -1,4 +1,5 @@
-//! CGI processes that end when nobody waits for their response any more.
+//! CGI processes that end when nobody waits for their response any more, or when their upload
+//! breaks off.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
@@ -9,6 +10,7 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use tokio::io::AsyncWrite;
 use tokio::sync::oneshot;
 use zincio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use zincio::util::AsyncWrap;
@@ -18,6 +20,9 @@ use crate::output_timeout::Activity;
 /// Time that a program has to exit after the request to do so.
 #[cfg(unix)]
 const TERMINATION_GRACE: Duration = Duration::from_secs(3);
+
+/// How often to look whether a program that has to stop is gone.
+const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Stops the program when dropped, unless [`ResponseGuard::finish`] was called.
 #[expect(
@@ -157,55 +162,120 @@ impl cegla_cgi::client::Runtime for CgiRuntime {
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        let process = Rc::new(RefCell::new(command.spawn()?));
+        let program = Rc::new(Program {
+            process: RefCell::new(command.spawn()?),
+            is_stopping: Cell::new(false),
+        });
         if let Some(finished) = self.finished.take() {
-            zincio::spawn_detached(stop_when_abandoned(Rc::clone(&process), finished));
+            let program = Rc::clone(&program);
+            zincio::spawn_detached(async move {
+                if finished.await.is_err() {
+                    program.stop().await;
+                }
+            });
         }
-        Ok(CgiChild { process })
+        Ok(CgiChild { program })
     }
 }
 
-/// Waits for the end of the response, and stops the program if the response was dropped before.
-#[expect(
-    clippy::future_not_send,
-    reason = "zincio processes belong to one thread-per-core runtime and never move between threads"
-)]
-async fn stop_when_abandoned(
-    process: Rc<RefCell<zincio::process::Child>>,
-    finished: oneshot::Receiver<()>,
-) {
-    if finished.await.is_ok() || !is_running(&process) {
-        return;
+/// The process of a CGI program, which can be stopped from more than one place.
+struct Program {
+    process: RefCell<zincio::process::Child>,
+    is_stopping: Cell<bool>,
+}
+
+impl Program {
+    /// Stops the program and waits until it is gone.
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio processes belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn stop(&self) {
+        // Only the first caller sends signals, so that nothing interrupts a program that
+        // cleans up.
+        if !self.is_stopping.replace(true) && self.is_running() {
+            #[cfg(unix)]
+            {
+                self.request_exit();
+                tokio::select! {
+                    () = self.wait() => return,
+                    () = zincio::time::sleep(TERMINATION_GRACE) => {}
+                }
+            }
+            if let Err(error) = self.process.borrow_mut().kill() {
+                ferron_core::log_warn!("Cannot stop a CGI program: {error}");
+                return;
+            }
+        }
+        self.wait().await;
     }
+
+    /// Whether the program still runs. Its process ID can't belong to another process then.
+    fn is_running(&self) -> bool {
+        matches!(self.process.borrow_mut().try_wait(), Ok(None))
+    }
+
+    /// Waits for the end of the program. `Child::wait` would keep others from using the process.
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn wait(&self) {
+        while self.is_running() {
+            zincio::time::sleep(EXIT_CHECK_INTERVAL).await;
+        }
+    }
+
+    /// Sends `SIGTERM`, so that the program can clean up.
     #[cfg(unix)]
-    {
-        request_exit(&process);
-        zincio::time::sleep(TERMINATION_GRACE).await;
-        if !is_running(&process) {
+    fn request_exit(&self) {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
+        let Ok(id) = i32::try_from(self.process.borrow().id()) else {
             return;
+        };
+        if let Err(error) = kill(Pid::from_raw(id), Signal::SIGTERM) {
+            ferron_core::log_warn!("Cannot ask a CGI program to exit: {error}");
         }
     }
-    if let Err(error) = process.borrow_mut().kill() {
-        ferron_core::log_warn!("Cannot stop an abandoned CGI program: {error}");
+}
+
+/// The standard input of a CGI program.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CgiStdin {
+    pipe: AsyncWrap<ChildStdin>,
+    program: Rc<Program>,
+}
+
+impl cegla_cgi::client::Stdin for CgiStdin {
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio processes belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn stop_program(self) {
+        self.program.stop().await;
     }
 }
 
-/// Whether the program still runs. Its process ID can't belong to another process then.
-fn is_running(process: &RefCell<zincio::process::Child>) -> bool {
-    matches!(process.borrow_mut().try_wait(), Ok(None))
-}
+impl AsyncWrite for CgiStdin {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.pipe).poll_write(cx, buf)
+    }
 
-/// Sends `SIGTERM`, so that the program can clean up.
-#[cfg(unix)]
-fn request_exit(process: &RefCell<zincio::process::Child>) {
-    use nix::sys::signal::{Signal, kill};
-    use nix::unistd::Pid;
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.pipe).poll_flush(cx)
+    }
 
-    let Ok(id) = i32::try_from(process.borrow().id()) else {
-        return;
-    };
-    if let Err(error) = kill(Pid::from_raw(id), Signal::SIGTERM) {
-        ferron_core::log_warn!("Cannot ask an abandoned CGI program to exit: {error}");
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.pipe).poll_shutdown(cx)
     }
 }
 
@@ -215,27 +285,41 @@ fn request_exit(process: &RefCell<zincio::process::Child>) {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct CgiChild {
-    process: Rc<RefCell<zincio::process::Child>>,
+    program: Rc<Program>,
 }
 
 impl cegla_cgi::client::Child for CgiChild {
-    type Stdin = AsyncWrap<ChildStdin>;
+    type Stdin = CgiStdin;
     type Stdout = AsyncWrap<ChildStdout>;
     type Stderr = AsyncWrap<ChildStderr>;
 
     fn stdin(&mut self) -> Option<Self::Stdin> {
-        self.process.borrow_mut().stdin.take().map(AsyncWrap::new)
+        let stdin = self.program.process.borrow_mut().stdin.take()?;
+        Some(CgiStdin {
+            pipe: AsyncWrap::new(stdin),
+            program: Rc::clone(&self.program),
+        })
     }
 
     fn stdout(&mut self) -> Option<Self::Stdout> {
-        self.process.borrow_mut().stdout.take().map(AsyncWrap::new)
+        self.program
+            .process
+            .borrow_mut()
+            .stdout
+            .take()
+            .map(AsyncWrap::new)
     }
 
     fn stderr(&mut self) -> Option<Self::Stderr> {
-        self.process.borrow_mut().stderr.take().map(AsyncWrap::new)
+        self.program
+            .process
+            .borrow_mut()
+            .stderr
+            .take()
+            .map(AsyncWrap::new)
     }
 
     fn try_status(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        self.process.borrow_mut().try_wait()
+        self.program.process.borrow_mut().try_wait()
     }
 }

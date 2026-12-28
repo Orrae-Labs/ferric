@@ -924,6 +924,61 @@ mod tests {
         http::Request::new(body.boxed_unsync())
     }
 
+    // Requirement: a program never takes a part of an upload for the whole, also when it needs
+    // time to clean up, and gets the end of a complete one.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_whose_upload_breaks_off_is_stopped() {
+        use http_body::Frame;
+
+        use super::*;
+
+        for breaks_off in [true, false] {
+            let program = "#!/bin/bash\ntrap 'sleep 0.5; touch stopped; exit' TERM\n\
+                           read -r -N 4 part\necho $part > part\n\
+                           while read -r -t 0.1 -N 1 _; [ $? -gt 128 ]; do :; done\n\
+                           touch complete\nprintf 'Content-Type: text/plain\\n\\ndone'\n";
+            let (root, mut ctx) = program_request(program, http::Method::POST, &[]);
+            let end = futures_util::stream::once(async move {
+                zincio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if breaks_off {
+                    Err(std::io::Error::other("the client is gone"))
+                } else {
+                    Ok(Frame::data(bytes::Bytes::new()))
+                }
+            });
+            let start_of_body =
+                futures_util::stream::iter([Ok(Frame::data(bytes::Bytes::from_static(b"part")))]);
+            let parts = futures_util::StreamExt::chain(start_of_body, end);
+            let parts = send_wrapper::SendWrapper::new(Box::pin(parts));
+            ctx.http.req = Some(http::Request::new(
+                http_body_util::StreamBody::new(parts).boxed_unsync(),
+            ));
+            zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    ctx.file = Some(
+                        ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                            .await
+                            .unwrap(),
+                    );
+                    let result = CgiStage.run(&mut ctx).await;
+                    assert_eq!(result.is_err(), breaks_off);
+                    let program_dir = root.path().join("cgi-bin");
+                    assert!(program_dir.join("part").exists());
+                    let (expected, other) = if breaks_off {
+                        ("stopped", "complete")
+                    } else {
+                        ("complete", "stopped")
+                    };
+                    assert!(wait_for(&root, expected).await);
+                    assert!(!program_dir.join(other).exists());
+                });
+        }
+    }
+
     // Requirement: a program that takes longer than the limit can finish while
     // it sends output or gets data from the client, or without a limit.
     #[cfg(unix)]

@@ -18,7 +18,7 @@ cegla-cgi = { path = "../../vendor/cegla-cgi" }
 http-body = "1.0.1"
 pin-project-lite = "0.2"
 send_wrapper = "0.6.0"
-tokio = { version = "1.52.1", features = ["io-util", "sync"] }
+tokio = { version = "1.52.1", features = ["io-util", "macros", "sync"] }
 rustc-hash = "2.1"
 
 [target.'cfg(unix)'.dependencies]
@@ -31,7 +31,6 @@ shlex = "2.0.1"
 futures-util = "0.3"
 send_wrapper = { version = "0.6.0", features = ["futures"] }
 tempfile = "3.27.0"
-tokio = { version = "1.52.1", features = ["macros"] }
 
 [lints]
 workspace = true

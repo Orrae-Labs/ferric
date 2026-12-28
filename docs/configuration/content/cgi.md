@@ -190,6 +190,8 @@ An `environment` directive overrides an automatically set variable with the same
 
 When the client goes away before the response is complete, Ferron stops the script: it sends `SIGTERM`, and `SIGKILL` if the script still runs after 3 seconds. On Windows, Ferron ends the process at once. Only the script itself is stopped, not other processes that it started. A script whose response is complete can go on running.
 
+The same happens when an upload breaks off. The script does not get the end of its standard input before it is stopped, so it can't take a part of an upload for the whole. This includes a script that has already sent its response but still reads its input.
+
 How soon Ferron notices depends on the protocol:
 
 - With HTTP/2, within about a second.
