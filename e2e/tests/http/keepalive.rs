@@ -107,10 +107,10 @@ impl KeepaliveTestContext {
                 && resp.status().is_success()
                 && let Ok(body) = resp.text().await
             {
-                last_body = body.clone();
                 if condition(&body) {
                     return body;
                 }
+                last_body = body;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
