@@ -804,7 +804,7 @@ async fn qpack_acknowledgments_do_not_wait_for_the_encoder_stream() {
         let mut acknowledgments = Vec::new();
         // The type of the stream has been read, so only instructions are left.
         let mut decoder_stream = pair.server_uni(0x03).await;
-        for (id, last) in [(0u8, 0x80), (4, 0x84), (8, 0x48)] {
+        for (id, expected) in [(0u8, 0x80), (4, 0x84), (8, 0x48)] {
             let section = encoder.encode_section(id.into(), &fields);
             assert_eq!(section.encoder_stream.is_empty(), id != 0);
             encoder_stream
@@ -818,7 +818,8 @@ async fn qpack_acknowledgments_do_not_wait_for_the_encoder_stream() {
             if id != 8 {
                 send.finish().unwrap();
             }
-            while acknowledgments.last() != Some(&last) {
+            // An Insert Count Increment may come before or after it.
+            while !acknowledgments.contains(&expected) {
                 let chunk = decoder_stream.read_chunk(64, true).await.unwrap();
                 acknowledgments.extend_from_slice(&chunk.unwrap().bytes);
             }
