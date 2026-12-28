@@ -106,23 +106,25 @@ zone "." {{
     )
 }
 
-/// A failed request counts as one that did not reach the backend.
-async fn all_requests_reach(client: &reqwest::Client, port: u16, backend_name: &str) -> bool {
-    for _ in 0..10 {
-        let Ok(response) = client
+async fn assert_requests_reach(client: &reqwest::Client, port: u16, backend_name: &str) {
+    for request_index in 0..10 {
+        let response = client
             .get(format!("http://localhost:{port}/whoami"))
             .send()
             .await
-        else {
-            return false;
-        };
-        if !response.status().is_success() || response.text().await.unwrap().trim() != backend_name
-        {
-            return false;
-        }
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::OK,
+            "request {request_index} failed"
+        );
+        assert_eq!(
+            response.text().await.unwrap().trim(),
+            backend_name,
+            "request {request_index} reached the wrong backend"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
-    true
 }
 
 #[tokio::test]
@@ -310,10 +312,7 @@ backend-low.priority.test. IN A {low_priority_ip}
         .unwrap();
     let client = reqwest::Client::new();
 
-    assert!(
-        all_requests_reach(&client, port, "priority-high").await,
-        "SRV priority selection failed: not all requests routed to the higher-priority backend"
-    );
+    assert_requests_reach(&client, port, "priority-high").await;
 
     ferron.stop().await.unwrap();
 }
