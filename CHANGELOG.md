@@ -449,6 +449,7 @@
 - **HTTP/2 clients are told when an upload is not needed**: when Ferron answered before an HTTP/2 upload was complete, for example with an error status, the client went on sending the rest. Ferron now asks it to stop after the response.
 - **HTTP/2 response header compression uses at most 4 KiB per connection**: Ferron took any table size that the client allowed, so clients decided how much memory it used. It also reports size changes in the order that the specification requires.
 - **Very long lists of HTTP/2 headers or trailers are refused**: a list with tens of thousands of entries is more than Ferron can represent. The request is now reset as malformed instead of being an internal error.
+- **HTTP/2 requests with an invalid address are refused**: Ferron resets HTTP/2 requests whose path doesn't start with `/` (except `OPTIONS *`) or contains a fragment, and requests whose authority is empty, invalid or has a user name in it. It ignored an invalid authority before and used the path as the whole address. `CONNECT` needs a port.
 
 #### HTTP basic authentication
 

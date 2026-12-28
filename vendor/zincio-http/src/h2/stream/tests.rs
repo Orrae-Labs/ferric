@@ -301,3 +301,90 @@ fn more_fields_than_a_header_map_holds_are_refused() {
         Some(1000)
     );
 }
+
+#[test]
+fn a_path_is_absolute_or_the_asterisk_of_options() {
+    // RFC 9113 Section 8.3.1, with and without :authority.
+    let parse = |method: &str, path: &str, authority: Option<&str>| {
+        let mut pairs = vec![(":method", method), (":scheme", "https"), (":path", path)];
+        pairs.extend(authority.map(|authority| (":authority", authority)));
+        parse_request(&pairs.iter().map(pair_header).collect::<Vec<_>>())
+            .map(|parsed| parsed.uri)
+            .ok()
+    };
+    for authority in [None, Some("example.com")] {
+        for path in [
+            "admin",
+            "http://other.example/",
+            "other.example:80",
+            "?query",
+            "/a#fragment",
+            "/a b",
+            "//[",
+        ] {
+            let accepted = parse("GET", path, authority);
+            if path == "//[" {
+                // Not a second authority: it stays a path.
+                assert!(accepted.is_none_or(|uri| uri.path() == path), "{path}");
+            } else {
+                assert_eq!(accepted, None, "{path} {authority:?}");
+            }
+        }
+        assert_eq!(parse("GET", "*", authority), None);
+        let all = parse("OPTIONS", "*", authority).expect("OPTIONS *");
+        assert_eq!(all.path(), "*");
+        assert_eq!(all.authority().map(|a| a.as_str()), authority);
+        let uri = parse("GET", "/a/../b?q=1", authority).expect("an absolute path");
+        assert_eq!(uri.path_and_query().unwrap(), "/a/../b?q=1");
+        let slashes = parse("GET", "//other.example/x", authority).expect("a path");
+        assert_eq!(slashes.path(), "//other.example/x");
+        assert_eq!(slashes.authority().map(|a| a.as_str()), authority);
+    }
+}
+
+#[test]
+fn an_authority_is_a_host_without_user_information() {
+    // RFC 9113 Section 8.3.1. An authority that does not parse was ignored.
+    let parse = |authority: &str| {
+        parse_request(&[
+            Header::new(":method", "GET"),
+            Header::new(":scheme", "https"),
+            Header::new(":path", "/"),
+            Header::new(":authority", authority.to_owned()),
+        ])
+        .ok()
+        .and_then(|parsed| parsed.uri.authority().cloned())
+    };
+    for invalid in [
+        "",
+        ":443",
+        "user@example.com",
+        "user:secret@example.com",
+        "@example.com",
+        "exa mple.com",
+        "example.com/path",
+        "a,b@c",
+    ] {
+        assert_eq!(parse(invalid), None, "{invalid:?}");
+    }
+    for valid in ["example.com", "example.com:8443", "[::1]:443", "192.0.2.1"] {
+        assert_eq!(parse(valid).unwrap(), valid);
+    }
+}
+
+#[test]
+fn connect_needs_a_host_and_a_port() {
+    // RFC 9113 Section 8.5.
+    let parse = |authority: &str| {
+        parse_request(&[
+            Header::new(":method", "CONNECT"),
+            Header::new(":authority", authority.to_owned()),
+        ])
+        .is_ok()
+    };
+    assert!(parse("example.com:443"));
+    assert!(parse("[::1]:443"));
+    for invalid in ["example.com", "", ":443", "user@example.com:443", "/", "*"] {
+        assert!(!parse(invalid), "{invalid:?}");
+    }
+}

@@ -367,7 +367,12 @@ pub(crate) fn parse_request(
         if content_length_conflict {
             return Err(MalformedRequest);
         }
-        let uri = Uri::try_from(authority).map_err(|_| MalformedRequest)?;
+        // The host and the port to connect to (Section 8.5).
+        let authority = parse_authority(authority)?;
+        if authority.port().is_none() {
+            return Err(MalformedRequest);
+        }
+        let uri = Uri::from(authority);
         return Ok(ParsedRequest {
             method: Method::from_bytes(method).map_err(|_| MalformedRequest)?,
             uri,
@@ -394,26 +399,7 @@ pub(crate) fn parse_request(
     let Some(path) = path else {
         return Err(MalformedRequest);
     };
-    if path.is_empty() {
-        return Err(MalformedRequest);
-    }
-
-    let uri = {
-        let scheme = std::str::from_utf8(scheme).map_err(|_| MalformedRequest)?;
-        let mut builder = Uri::builder();
-        builder = builder.scheme(scheme);
-        if let Some(authority) = authority.as_ref() {
-            let authority = std::str::from_utf8(authority).map_err(|_| MalformedRequest)?;
-            builder = builder.authority(authority);
-        }
-        let path = std::str::from_utf8(path).map_err(|_| MalformedRequest)?;
-        match builder.path_and_query(path).build() {
-            Ok(uri) => uri,
-            // :authority was omitted: fall back to the origin form so
-            // the target URI still round-trips.
-            Err(_) => Uri::try_from(path).map_err(|_| MalformedRequest)?,
-        }
-    };
+    let uri = parse_target(scheme, authority, path, method == b"OPTIONS")?;
 
     let expect_continue = regular
         .get(http::header::EXPECT)
@@ -433,6 +419,44 @@ pub(crate) fn parse_request(
         is_connect: protocol.is_some(),
         protocol,
     })
+}
+
+/// Builds the URI of a request that is not a plain CONNECT (RFC 9113
+/// Section 8.3.1). It has the origin form without `:authority`.
+fn parse_target(
+    scheme: &[u8],
+    authority: Option<&[u8]>,
+    path: &[u8],
+    is_options: bool,
+) -> Result<Uri, MalformedRequest> {
+    let scheme = http::uri::Scheme::try_from(scheme).map_err(|_| MalformedRequest)?;
+    // An absolute path and an optional query. OPTIONS may ask for "*", the
+    // server as a whole. A fragment is not part of a request.
+    let valid = path.starts_with(b"/") || (is_options && path == b"*");
+    if !valid || path.contains(&b'#') {
+        return Err(MalformedRequest);
+    }
+    let path = http::uri::PathAndQuery::try_from(path).map_err(|_| MalformedRequest)?;
+    let mut parts = http::uri::Parts::default();
+    parts.path_and_query = Some(path);
+    if let Some(authority) = authority {
+        parts.scheme = Some(scheme);
+        parts.authority = Some(parse_authority(authority)?);
+    }
+    Uri::from_parts(parts).map_err(|_| MalformedRequest)
+}
+
+/// Parses `:authority`: a host, with an optional port. The deprecated user
+/// information is not allowed (RFC 9113 Section 8.3.1).
+fn parse_authority(value: &[u8]) -> Result<http::uri::Authority, MalformedRequest> {
+    if value.contains(&b'@') {
+        return Err(MalformedRequest);
+    }
+    let authority = http::uri::Authority::try_from(value).map_err(|_| MalformedRequest)?;
+    if authority.host().is_empty() {
+        return Err(MalformedRequest);
+    }
+    Ok(authority)
 }
 
 /// The TE field is only legal with the single value "trailers"
