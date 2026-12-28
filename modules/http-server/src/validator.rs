@@ -274,6 +274,7 @@ fn validate_http_block(
         validate_nested!(http, used(sub), h3_max_field_section_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
         validate_nested!(http, used(sub), h3_enable_connect_protocol, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
 
+        validate_single_entry(http, "trace")?;
         validate_nested!(http, used(sub), trace, {
             let mut trace_sub = std::collections::HashSet::new();
             validate_nested!(trace, used(trace_sub), generate, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
@@ -751,6 +752,27 @@ mod tests {
             messages.extend(ctx.diagnostics.into_iter().map(|d| d.message));
         }
         Ok(messages)
+    }
+
+    // Requirement: no `trace` block replaces another one without an error.
+    #[test]
+    fn a_second_trace_block_is_refused() {
+        let validate = |traces: &str| {
+            let config = parse(&format!("example.com:80 {{\nhttp {{\n{traces}\n}}\n}}"));
+            let (_, block) = http_hosts(&config).remove(0);
+            let mut ctx = ConfigurationValidatorContext {
+                used_directives: HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::new(HashMap::new()),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            validate_http_block(&block, &mut ctx).map_err(|e| e.to_string())
+        };
+        let first = "trace {\ngenerate false\n}";
+        assert_eq!(validate(first), Ok(()));
+        let error = validate(&format!("{first}\ntrace {{\ntrust_request\n}}")).unwrap_err();
+        assert!(error.contains("only one `trace` block"), "{error}");
     }
 
     // Requirement: `ferron validate` tells when a client could keep `!~` from

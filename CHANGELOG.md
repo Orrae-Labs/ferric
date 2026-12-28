@@ -625,6 +625,7 @@
 - **Every `listen` in `tcp` counts**: of several `listen` directives in a `tcp` block, Ferron used only the last one, and older versions only the first one. It now listens on the addresses of all of them, as for `listen 127.0.0.1 127.0.0.2`. A `listen` without an address, which opened the ports on every address, is an error. **Check your configuration**: with several `listen` directives, Ferron opens more addresses than before.
 - **A second `listen` in `admin` is an error**: the admin API listens on one address, and Ferron ignored all but the last one. **Check your configuration** with `ferron validate`.
 - **A second `purge_propagation` in another `cache` block is an error**: of two `cache` blocks in the same block that each have `purge_propagation`, only the last one counted, so a `shared_secret` in the first one was lost and Ferron refused the purge requests of its peers. **Check your configuration** with `ferron validate` and put all settings in one `purge_propagation` block.
+- **A second `trace` block in `http` is an error**: only the last one counted, so `generate false` in the first one was lost. **Check your configuration** with `ferron validate` and put all settings in one `trace` block.
 
 #### Abuse protection
 
