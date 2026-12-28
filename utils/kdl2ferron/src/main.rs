@@ -13,7 +13,6 @@ use clap::{Arg, ArgAction, ArgMatches, Command, crate_name, crate_version};
 use crate::read_kdl::read_kdl_file;
 use crate::translate::translate;
 
-/// Parses the command-line arguments
 fn parse_arguments() -> ArgMatches {
     Command::new(crate_name!())
     .version(crate_version!())
@@ -35,7 +34,6 @@ fn parse_arguments() -> ArgMatches {
     .get_matches()
 }
 
-/// The main entry point of the application
 fn main() {
     let args = parse_arguments();
 
