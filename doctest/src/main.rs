@@ -27,6 +27,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .arg(temp_file.path())
                 .arg("--config-adapter")
                 .arg("ferronconf")
+                // An example compares a header with it, which needs a value.
+                .env("API_KEY", "example")
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .stdin(std::process::Stdio::null())
