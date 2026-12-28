@@ -239,14 +239,20 @@ impl Send {
 
     #[inline]
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {
-        let mut fut = self
+        let stopped = self
             .stopped_future
             .get_or_insert_with(|| Box::pin(self.stream.stopped()));
-        match Pin::new(&mut fut).poll(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Ok(_)) => Poll::Ready(Ok(())),
-            Poll::Ready(Err(_)) => Poll::Ready(Err(TransportError::Other)),
-        }
+        let result = ready!(stopped.as_mut().poll(cx));
+        // A future must not be polled again after it completed.
+        self.stopped_future = None;
+        Poll::Ready(match result {
+            Ok(None) => Ok(()),
+            Ok(Some(code)) => Err(TransportError::Stopped {
+                code: code.into_inner(),
+            }),
+            Err(quinn::StoppedError::ConnectionLost(err)) => Err(map_connection_error(err)),
+            Err(quinn::StoppedError::ZeroRttRejected) => Err(TransportError::Transport),
+        })
     }
 
     #[inline]

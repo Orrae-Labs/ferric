@@ -731,3 +731,76 @@ async fn qpack_acknowledgments_do_not_wait_for_the_encoder_stream() {
     })
     .await;
 }
+
+/// Reports its drop.
+struct Guard(kanal::Sender<()>);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// A body that never gets its first frame.
+struct Never(Guard);
+
+impl http_body::Body for Never {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Infallible>>> {
+        let _ = &self.0;
+        std::task::Poll::Pending
+    }
+}
+
+// Requirement: when the client no longer wants a response, or is gone, the
+// handler and the response body are dropped, so they do no more work (RFC
+// 9114 Section 4.1.1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_request_drops_its_handler_and_body() {
+    for phase in ["handler", "body"] {
+        for end in ["stop", "close"] {
+            within(async {
+                let (dropped_tx, dropped) = kanal::unbounded_async();
+                let (started_tx, started) = kanal::bounded_async(1);
+                let pair = Pair::new(Http3Options::new(), move |request| {
+                    if request.method() == http::Method::GET {
+                        return Box::pin(async { respond("ok") });
+                    }
+                    let guard = Guard(dropped_tx.clone_sync());
+                    let started_tx = started_tx.clone();
+                    Box::pin(async move {
+                        started_tx.send(()).await.unwrap();
+                        if phase == "handler" {
+                            let _guard = guard;
+                            return std::future::pending().await;
+                        }
+                        Ok(Response::new(BoxBody::new(Never(guard))))
+                    })
+                })
+                .await;
+                let _control = pair.settings().await;
+                let (_send, mut reply) = pair.open(&POST).await;
+                started.recv().await.unwrap();
+                if phase == "body" {
+                    assert_eq!(reply.status().await.unwrap(), "200");
+                }
+                assert!(dropped.is_empty());
+                if end == "stop" {
+                    reply.recv.stop(0x010cu32.into()).unwrap();
+                    dropped.recv().await.unwrap();
+                    assert_eq!(pair.get().await.1, b"ok");
+                    pair.stop().await;
+                } else {
+                    pair.client.close(0x0100u32.into(), b"");
+                    dropped.recv().await.unwrap();
+                }
+            })
+            .await;
+        }
+    }
+}

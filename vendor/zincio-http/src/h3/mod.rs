@@ -363,6 +363,56 @@ async fn send_trailers(
         .map_err(h3_stream_error_to_io)
 }
 
+/// Watches for the end of a request that comes from the client: it no longer
+/// wants the response (`STOP_SENDING`), or the connection is gone.
+struct Cancellation<'a> {
+    stream: &'a SharedRequest,
+    /// The transport has nothing to report.
+    done: bool,
+}
+
+impl<'a> Cancellation<'a> {
+    #[inline]
+    fn new(stream: &'a SharedRequest) -> Self {
+        Self {
+            stream,
+            done: false,
+        }
+    }
+
+    #[inline]
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<StreamError> {
+        if self.done {
+            return Poll::Pending;
+        }
+        match ready!(self.stream.lock().poll_stopped(cx)) {
+            Ok(()) => {
+                self.done = true;
+                Poll::Pending
+            }
+            Err(error) => Poll::Ready(error),
+        }
+    }
+}
+
+/// Ends a request that the client has cancelled (RFC 9114 Section 4.1.1).
+async fn cancel(stream: &SharedRequest) {
+    let code = H3Error::RequestCancelled.code();
+    // Fails if the connection is gone.
+    let _: Result<(), StreamError> =
+        std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
+}
+
+/// How serving a request ended.
+enum Served {
+    /// The whole response was written.
+    Finished,
+    /// The stream was reset, and the failure reported.
+    Aborted,
+    /// The application takes the stream over.
+    Tunnel(upgrade::Tunnel),
+}
+
 /// Ends a response that cannot be completed with `H3_INTERNAL_ERROR`, so
 /// the client sees it was cut short: dropping the stream finishes it, as if
 /// it were whole.
@@ -373,13 +423,9 @@ async fn abort(stream: &SharedRequest) {
 /// Finishes the response (`FIN`).
 #[inline]
 async fn send_finish(stream: &SharedRequest) -> Result<(), std::io::Error> {
-    let result = std::future::poll_fn(|cx| stream.lock().poll_finish(cx))
+    std::future::poll_fn(|cx| stream.lock().poll_finish(cx))
         .await
-        .map_err(h3_stream_error_to_io);
-    let result2 = std::future::poll_fn(|cx| stream.lock().poll_stopped(cx))
-        .await
-        .map_err(h3_stream_error_to_io);
-    result.or(result2)
+        .map_err(h3_stream_error_to_io)
 }
 
 /// A request task's end is observed by the connection driver through the
@@ -406,25 +452,24 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
     ResE: std::error::Error,
     ResBE: std::error::Error,
 {
-    #[inline]
-    fn report(
-        callback: &Option<StreamErrorCallback>,
-        stream_id: u64,
-        error: impl std::fmt::Display,
-    ) {
-        if let Some(callback) = callback.as_ref() {
-            callback(h3_stream_error(stream_id, &error));
-        }
-    }
     // Read the request.
+    let mut cancellation = Cancellation::new(&stream);
     let request_headers = {
-        let poll_headers = std::future::poll_fn(|cx| stream.lock().poll_headers(cx));
+        let poll_headers = std::future::poll_fn(|cx| {
+            // A section that waits for the QPACK encoder stream does not read
+            // the request stream, so only this notices its end.
+            let headers = stream.lock().poll_headers(cx);
+            if headers.is_pending() {
+                return cancellation.poll(cx).map(Err);
+            }
+            headers
+        });
         if let Some(timeout) = header_timeout {
             match zincio::time::timeout(timeout, poll_headers).await {
                 Ok(result) => result,
                 Err(_) => {
                     report(
-                        &stream_error_callback,
+                        stream_error_callback.as_ref(),
                         stream_id,
                         format_args!("stream header read timeout"),
                     );
@@ -453,7 +498,7 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             // stream that never reached the handler. Bound how many of
             // these a peer may churn through (RFC 9114 Section 10.5).
             if err.is_stream_scoped() {
-                report(&stream_error_callback, stream_id, &err);
+                report(stream_error_callback.as_ref(), stream_id, &err);
                 let mut state = conn_state.lock();
                 if let Some(code) = state.note_pending_accept_reset(Instant::now()) {
                     state.close_code = Some(code);
@@ -464,7 +509,7 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             // `H3_MESSAGE_ERROR` rather than the whole connection (RFC
             // 9114 Section 4.1.2), bounded by the local-reset budget.
             if matches!(err, StreamError::Message) {
-                report(&stream_error_callback, stream_id, &err);
+                report(stream_error_callback.as_ref(), stream_id, &err);
                 let code = err.h3_code();
                 let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
                 let _ = std::future::poll_fn(|cx| stream.lock().poll_stop_sending(cx, code)).await;
@@ -482,6 +527,78 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
         }
     };
 
+    let served = {
+        let mut serving = std::pin::pin!(serve_request(
+            &stream,
+            stream_id,
+            request,
+            request_fn,
+            date_cache,
+            send_continue_response,
+            send_date_header,
+            conn_state,
+            stream_error_callback.as_ref(),
+        ));
+        std::future::poll_fn(|cx| {
+            if let Poll::Ready(served) = serving.as_mut().poll(cx) {
+                return Poll::Ready(Ok(served));
+            }
+            cancellation.poll(cx).map(Err)
+        })
+        .await
+        // Here the request handler and the response body are dropped.
+    };
+    match served {
+        Ok(Served::Finished) => {
+            // The client has the whole response, or does not want the rest.
+            let _: Result<(), StreamError> =
+                std::future::poll_fn(|cx| stream.lock().poll_stopped(cx)).await;
+        }
+        Ok(Served::Aborted) => {}
+        Ok(Served::Tunnel(tunnel)) => {
+            if let Err(error) = tunnel.run(&stream).await {
+                report(stream_error_callback.as_ref(), stream_id, &error);
+            }
+        }
+        Err(error) => {
+            report(stream_error_callback.as_ref(), stream_id, &error);
+            cancel(&stream).await;
+        }
+    }
+}
+
+/// Tells the application about a failed stream.
+#[inline]
+fn report(callback: Option<&StreamErrorCallback>, stream_id: u64, error: impl std::fmt::Display) {
+    if let Some(callback) = callback {
+        callback(h3_stream_error(stream_id, &error));
+    }
+}
+
+/// Runs the request handler and writes its response. Dropping the future
+/// cancels both.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "these are the settings and the shared state of one request"
+)]
+async fn serve_request<F, Fut, ResB, ResBE, ResE>(
+    stream: &SharedRequest,
+    stream_id: u64,
+    request: Request<()>,
+    request_fn: Rc<F>,
+    date_cache: DateCache,
+    send_continue_response: bool,
+    send_date_header: bool,
+    conn_state: Arc<parking_lot::Mutex<ConnResetState>>,
+    stream_error_callback: Option<&StreamErrorCallback>,
+) -> Served
+where
+    F: Fn(Request<Incoming>) -> Fut,
+    Fut: std::future::Future<Output = Result<Response<ResB>, ResE>>,
+    ResB: Body<Data = Bytes, Error = ResBE> + Unpin,
+    ResE: std::error::Error,
+    ResBE: std::error::Error,
+{
     // 100 Continue
     let is_100_continue = send_continue_response
         && request
@@ -568,7 +685,7 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             Some(futures_util::future::Either::Right(Ok((headers, sender)))) => {
                 sender
                     .into_inner()
-                    .send(send_response(&stream, StatusCode::EARLY_HINTS, &headers).await)
+                    .send(send_response(stream, StatusCode::EARLY_HINTS, &headers).await)
                     .ok();
             }
             Some(futures_util::future::Either::Right(Err(()))) => {
@@ -576,10 +693,10 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             }
             // 100 Continue
             None => {
-                if let Err(error) = send_interim_response(&stream, StatusCode::CONTINUE).await {
-                    report(&stream_error_callback, stream_id, &error);
-                    abort(&stream).await;
-                    return;
+                if let Err(error) = send_interim_response(stream, StatusCode::CONTINUE).await {
+                    report(stream_error_callback, stream_id, &error);
+                    abort(stream).await;
+                    return Served::Aborted;
                 }
             }
         }
@@ -589,13 +706,13 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
         // Return early if the request handler returns an error
         if let Err(error) = response_result {
             report(
-                &stream_error_callback,
+                stream_error_callback,
                 stream_id,
                 format_args!("request handler error: {error}"),
             );
         }
-        abort(&stream).await;
-        return;
+        abort(stream).await;
+        return Served::Aborted;
     };
 
     {
@@ -624,16 +741,17 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
         && !continue_sent
         && !response.status().is_client_error()
         && !response.status().is_server_error()
-        && let Err(error) = send_interim_response(&stream, StatusCode::CONTINUE).await
     {
-        report(&stream_error_callback, stream_id, &error);
-        abort(&stream).await;
-        return;
+        if let Err(error) = send_interim_response(stream, StatusCode::CONTINUE).await {
+            report(stream_error_callback, stream_id, &error);
+            abort(stream).await;
+            return Served::Aborted;
+        }
     }
 
     let (response_parts, mut response_body) = response.into_parts();
     if let Err(error) = send_response(
-        &stream,
+        stream,
         if upgrade.is_some() && response_parts.status == StatusCode::SWITCHING_PROTOCOLS {
             // HTTP/3 upgrades use 200 OK, not 101 Switching Protocols
             StatusCode::OK
@@ -644,19 +762,16 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
     )
     .await
     {
-        report(&stream_error_callback, stream_id, &error);
-        abort(&stream).await;
-        return;
+        report(stream_error_callback, stream_id, &error);
+        abort(stream).await;
+        return Served::Aborted;
     }
 
     if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade {
         if upgraded.load(Ordering::Relaxed) {
             let (upgraded, tunnel) = self::upgrade::pair(recv_stream, conn_state);
             let _ = upgrade_tx.send(Upgraded::new(upgraded, None));
-            if let Err(error) = tunnel.run(&stream).await {
-                report(&stream_error_callback, stream_id, &error);
-            }
-            return;
+            return Served::Tunnel(tunnel);
         }
     }
 
@@ -671,61 +786,63 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
                                     // Don't waste bandwidth using empty frames...
                                     continue;
                                 }
-                                if let Err(error) = send_data(&stream, data).await {
-                                    report(&stream_error_callback, stream_id, &error);
-                                    abort(&stream).await;
-                                    return;
+                                if let Err(error) = send_data(stream, data).await {
+                                    report(stream_error_callback, stream_id, &error);
+                                    abort(stream).await;
+                                    return Served::Aborted;
                                 }
                             }
                             Err(_) => {
                                 report(
-                                    &stream_error_callback,
+                                    stream_error_callback,
                                     stream_id,
                                     "response body data frame error",
                                 );
-                                abort(&stream).await;
-                                return;
+                                abort(stream).await;
+                                return Served::Aborted;
                             }
                         }
                     } else if frame.is_trailers() {
                         match frame.into_trailers() {
                             Ok(mut trailers) => {
                                 remove_invalid_http3_headers(&mut trailers);
-                                if let Err(error) = send_trailers(&stream, &trailers).await {
-                                    report(&stream_error_callback, stream_id, &error);
-                                    abort(&stream).await;
-                                    return;
+                                if let Err(error) = send_trailers(stream, &trailers).await {
+                                    report(stream_error_callback, stream_id, &error);
+                                    abort(stream).await;
+                                    return Served::Aborted;
                                 }
                                 break;
                             }
                             Err(_) => {
                                 report(
-                                    &stream_error_callback,
+                                    stream_error_callback,
                                     stream_id,
                                     "response body trailers frame error",
                                 );
-                                abort(&stream).await;
-                                return;
+                                abort(stream).await;
+                                return Served::Aborted;
                             }
                         }
                     }
                 }
                 Err(error) => {
                     report(
-                        &stream_error_callback,
+                        stream_error_callback,
                         stream_id,
                         format_args!("response body error: {error}"),
                     );
-                    abort(&stream).await;
-                    return;
+                    abort(stream).await;
+                    return Served::Aborted;
                 }
             }
         }
     }
 
-    if let Err(error) = send_finish(&stream).await {
-        report(&stream_error_callback, stream_id, &error);
+    if let Err(error) = send_finish(stream).await {
+        report(stream_error_callback, stream_id, &error);
+        return Served::Aborted;
     }
+    Served::Finished
 }
 
 /// An HTTP/3 connection handler.

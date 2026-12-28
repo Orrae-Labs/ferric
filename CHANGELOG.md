@@ -434,6 +434,7 @@
 - **Tunnels over HTTP/3 work and end**: after an accepted `CONNECT` request over HTTP/3 (a tunnel or a WebSocket), the last data before the end could be lost, a write that had to wait was not always continued, and the task of a closed tunnel kept a worker thread busy. Both directions now carry all data, each one can end on its own, and the task ends with the tunnel.
 - **HTTP/3 header compression uses little memory per connection**: the dynamic table for response headers was as large as the client allowed, and Ferron remembered each response whose headers the client did not acknowledge. The table is now limited to 4 KiB and the unacknowledged responses to 1024. Ferron also no longer refers to table entries in more streams than the client allows to wait for them, which could make a client close the connection.
 - **HTTP/3 connections keep nothing for finished requests**: for each request that ended without its last part being read, Ferron kept a record until the connection closed. It now releases it with the request, tells the client to stop sending a body that nobody reads (`H3_NO_ERROR`), and acknowledges compressed headers at once.
+- **Cancelled HTTP/3 requests stop their work**: when a client cancelled a request over HTTP/3 or its connection ended, Ferron went on with the request, for example with the request to the backend, until it wrote to the client the next time. It now stops at once.
 
 #### HTTP basic authentication
 
