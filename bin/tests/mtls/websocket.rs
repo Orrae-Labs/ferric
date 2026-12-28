@@ -742,7 +742,12 @@ fn a_page_is_no_tunnel() {
             assert_eq!(response.status(), status, "{path}");
         }
     });
-    assert!(edge.log().contains("opens no tunnel"), "{}", edge.log());
+    let log = edge.log();
+    let mut refusals = log.lines().filter(|line| line.contains("opens no tunnel"));
+    // Any client can send such a request, so it is no error of the server.
+    let is_warning = |line: &str| line.contains("WARN") && !line.contains("ERROR");
+    assert!(refusals.next().is_some_and(is_warning), "{log}");
+    assert!(refusals.all(is_warning), "{log}");
 }
 
 // Requirement: a plain CONNECT gets a success only if it opens a tunnel, which

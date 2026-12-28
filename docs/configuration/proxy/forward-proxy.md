@@ -88,7 +88,7 @@ When a client sends an HTTP CONNECT request, Ferron:
 3. Returns `200 Connection Established` to the client.
 4. Forwards raw TCP data in both directions between client and target.
 
-Only the forward proxy opens a tunnel for such a request. If another module answers it with a success, such as `status 200`, the client gets `501`.
+Only the forward proxy opens a tunnel for such a request. If another module answers it with a success, such as `status 200`, the client gets `501`, and Ferron logs a warning.
 
 ### HTTP forwarding
 

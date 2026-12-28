@@ -30,8 +30,8 @@ use ferron_http::{
     HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse, trace_context,
 };
 use ferron_observability::{
-    CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue,
-    TraceEvent, UnsignedOrFloat,
+    CompositeEventSink, Event, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
+    TraceAttributeValue, TraceEvent, UnsignedOrFloat,
 };
 use http::{HeaderValue, Response};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -275,6 +275,26 @@ impl RequestScope<'_> {
         );
     }
 
+    /// Logs a CONNECT that is refused. Any client can send one, so it is no error of the server.
+    fn log_refused_connect(&self, message: &'static str, error_type: &'static str) {
+        self.input.events.emit(Event::Log(LogEvent {
+            level: LogLevel::Warn,
+            message: message.into(),
+            summary: "Refused CONNECT".into(),
+            target: LOG_TARGET,
+            attributes: get_error_log_attributes(
+                error_type,
+                None,
+                self.input.local_address,
+                self.input.remote_address,
+                self.input.unix_socket_path.clone(),
+            ),
+            trace_context: self
+                .request_trace_context
+                .map(trace_context::to_event_trace_context),
+        }));
+    }
+
     /// The built-in error page for `status`, using the global `admin_email`.
     fn builtin_error(&self, status: u16) -> Response<ResponseBody> {
         let admin_email = self.input.config_resolver.global().and_then(|g| {
@@ -349,10 +369,9 @@ impl RequestScope<'_> {
         {
             return response;
         }
-        self.log_error(
-            "refused CONNECT to a resource that opens no tunnel".to_string(),
+        self.log_refused_connect(
+            "refused CONNECT to a resource that opens no tunnel",
             "connect_error",
-            None,
         );
         self.reject_before_routing(501).await.response
     }
@@ -1178,10 +1197,9 @@ async fn request_handler_inner(
         return scope.reject_before_routing(error.status().as_u16()).await;
     }
     if is_http3_tunnel(&request) {
-        scope.log_error(
-            "refused CONNECT over HTTP/3, which Ferron does not support".to_string(),
+        scope.log_refused_connect(
+            "refused CONNECT over HTTP/3, which Ferron does not support",
             "http3_connect_error",
-            None,
         );
         return scope.reject_before_routing(501).await;
     }
