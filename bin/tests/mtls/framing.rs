@@ -5,7 +5,9 @@ use std::io::{Read as _, Write as _};
 use bytes::Bytes;
 use http::Request;
 
-use super::support::{Ferron, RawBackend, block_on, connect, free_port, get, http3_client};
+use super::support::{
+    Ferron, RawBackend, block_on, connect, free_port, get, http3_client, tls_client,
+};
 use super::{GLOBAL, Lab, upstream};
 
 struct Framing {
@@ -247,5 +249,63 @@ fn a_wrong_length_over_http2_or_http3_does_not_reach_later_requests() {
             });
             assert_clean();
         }
+    }
+}
+
+// Requirement: if a file becomes shorter during a download, the client can tell
+// that it has only a part, and does not take the next response for the rest.
+#[test]
+fn a_file_that_becomes_shorter_ends_the_connection() {
+    const SIZE: u64 = 64 << 20;
+
+    let lab = Lab::new();
+    let port = free_port();
+    let root = lab.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\ntls \"{}\" \"{}\"\nroot \"{}\"\n}}\n",
+        lab.server.cert.display(),
+        lab.server.key.display(),
+        root.display()
+    );
+    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    for coding in ["identity", "gzip"] {
+        let file = std::fs::File::create(root.join("large.txt")).unwrap();
+        // Text that does not compress well enough to fit into the buffers.
+        let mut state = 1_u32;
+        let text: Vec<u8> = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            b'0' + (state >> 26).to_le_bytes()[0]
+        })
+        .take(usize::try_from(SIZE).unwrap())
+        .collect();
+        (&file).write_all(&text).unwrap();
+
+        let mut client = tls_client(connect(port).unwrap(), &lab.ca.roots(), None);
+        for (path, connection) in [("large.txt", "keep-alive"), ("missing", "close")] {
+            let request = format!(
+                "GET /{path} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: {coding}\r\n\
+                 Connection: {connection}\r\n\r\n"
+            );
+            client.write_all(request.as_bytes()).unwrap();
+        }
+        let mut answer = vec![0; 1 << 16];
+        client.read_exact(&mut answer).unwrap();
+        file.set_len(1).unwrap();
+        // The connection can end without a TLS closure alert.
+        let _cut_off = client.read_to_end(&mut answer);
+
+        let start = String::from_utf8_lossy(&answer[..1024]).to_lowercase();
+        assert!(start.starts_with("http/1.1 200"), "{start}");
+        let announced = if coding == "gzip" {
+            assert!(!answer.ends_with(b"\r\n0\r\n\r\n"), "the body has an end");
+            "transfer-encoding: chunked".to_owned()
+        } else {
+            format!("content-length: {SIZE}")
+        };
+        assert!(start.contains(&announced), "{start}");
+        assert!(answer.len() < text.len());
+        let responses = answer.windows(9).filter(|part| part == b"HTTP/1.1 ");
+        assert_eq!(responses.count(), 1, "{coding}");
     }
 }

@@ -72,7 +72,8 @@ enum ReadPhase {
 
 impl FileStream {
     /// Create a new `FileStream` reading from `start` to `end` (exclusive).
-    /// If `end` is `None`, reads until EOF.
+    /// If `end` is `None`, reads until EOF. A file that ends before `end` is an
+    /// error.
     #[inline]
     pub(crate) fn new(file: ReusedFile, start: u64, end: Option<u64>) -> Self {
         Self::over(
@@ -198,7 +199,9 @@ async fn read_chunk(
     match result {
         (Ok(n), buffer) => {
             if n == 0 {
-                None
+                // The file is shorter now than when the response began. A body
+                // that just ends would look whole to whoever reads it.
+                remaining.map(|_| Err(io::ErrorKind::UnexpectedEof.into()))
             } else {
                 let mut bytes = Bytes::from_owner(buffer);
                 bytes.truncate(n);
@@ -272,7 +275,25 @@ mod tests {
     fn a_stream_ends_at_the_end_of_the_file_or_range() {
         let done = (0, Some(0));
         assert_eq!(read_range(10, 4, None), ((0, None), vec![6], done));
-        assert_eq!(read_range(10, 4, Some(20)), ((1, None), vec![6], done));
         assert_eq!(read_range(10, 4, Some(4)), (done, vec![], done));
+    }
+
+    // Requirement: a file that became shorter is an error, so that nobody takes
+    // what there is for the whole range.
+    #[test]
+    fn a_file_that_ends_too_early_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        std::fs::write(&path, [7; 10]).unwrap();
+        let runtime = zincio::RuntimeBuilder::new().build().unwrap();
+        runtime.block_on(async move {
+            let file = ReusedFile::open_with_symlink_mode(&path, dir.path(), SymlinkMode::Off)
+                .await
+                .unwrap();
+            let mut stream = FileStream::new(file, 4, Some(20));
+            assert_eq!(stream.try_next().await.unwrap().unwrap(), [7; 6][..]);
+            let error = stream.try_next().await.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        });
     }
 }
