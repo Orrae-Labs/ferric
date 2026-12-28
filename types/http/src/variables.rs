@@ -93,8 +93,9 @@ fn original_query(ctx: &HttpContext) -> Option<&str> {
 
 /// Resolves `request.uri.query.<name>`: the last value of that query
 /// parameter, URL-decoded.
-fn resolve_query_param(n: &str, ctx: &HttpContext) -> Option<String> {
-    let query_param = n.trim_start_matches(var::REQUEST_URI_QUERY_PREFIX);
+fn resolve_query_param(name: &str, ctx: &HttpContext) -> Option<String> {
+    // FIXME: a parameter whose own name starts with the prefix loses it.
+    let query_param = name.trim_start_matches(var::REQUEST_URI_QUERY_PREFIX);
     original_query(ctx).and_then(|query_string| {
         query_string
             .split('&')
@@ -118,8 +119,9 @@ fn resolve_query_param(n: &str, ctx: &HttpContext) -> Option<String> {
 
 /// Resolves `request.cookie.<name>`: the last value of that cookie,
 /// URL-decoded.
-fn resolve_cookie(n: &str, ctx: &HttpContext) -> Option<String> {
-    let cookie_name = n.trim_start_matches(var::REQUEST_COOKIE_PREFIX);
+fn resolve_cookie(name: &str, ctx: &HttpContext) -> Option<String> {
+    // FIXME: a cookie whose own name starts with the prefix loses it.
+    let cookie_name = name.trim_start_matches(var::REQUEST_COOKIE_PREFIX);
     let cookie_header = ctx
         .req
         .as_ref()
@@ -145,40 +147,101 @@ fn resolve_cookie(n: &str, ctx: &HttpContext) -> Option<String> {
     })
 }
 
+/// A built-in variable, parsed from its name.
+#[derive(Clone, Copy)]
+enum BuiltinVariable<'a> {
+    RequestMethod,
+    RequestUriPath,
+    RequestUriQuery,
+    RequestUri,
+    RequestVersion,
+    RequestHost,
+    RequestScheme,
+    RequestPathInfo,
+    ServerIp,
+    ServerPort,
+    RemoteIp,
+    RemotePort,
+    AuthUser,
+    TraceId,
+    TraceSpanId,
+    #[cfg(feature = "mtls")]
+    MtlsCn,
+    /// The part of the name after [`var::REQUEST_URI_QUERY_PREFIX`].
+    QueryParameter(&'a str),
+    /// The part of the name after [`var::REQUEST_COOKIE_PREFIX`].
+    Cookie(&'a str),
+    /// The part of the name after [`var::REQUEST_HEADER_PREFIX`].
+    Header(&'a str),
+}
+
+impl<'a> BuiltinVariable<'a> {
+    fn parse(name: &'a str) -> Option<Self> {
+        Some(match name {
+            var::REQUEST_METHOD => Self::RequestMethod,
+            var::REQUEST_URI_PATH => Self::RequestUriPath,
+            var::REQUEST_URI_QUERY => Self::RequestUriQuery,
+            var::REQUEST_URI => Self::RequestUri,
+            var::REQUEST_VERSION => Self::RequestVersion,
+            var::REQUEST_HOST => Self::RequestHost,
+            var::REQUEST_SCHEME => Self::RequestScheme,
+            var::REQUEST_PATH_INFO => Self::RequestPathInfo,
+            var::SERVER_IP => Self::ServerIp,
+            var::SERVER_PORT => Self::ServerPort,
+            var::REMOTE_IP => Self::RemoteIp,
+            var::REMOTE_PORT => Self::RemotePort,
+            var::AUTH_USER => Self::AuthUser,
+            var::TRACE_ID => Self::TraceId,
+            var::TRACE_SPANID => Self::TraceSpanId,
+            #[cfg(feature = "mtls")]
+            var::MTLS_CN => Self::MtlsCn,
+            _ => {
+                return name
+                    .strip_prefix(var::REQUEST_URI_QUERY_PREFIX)
+                    .map(Self::QueryParameter)
+                    .or_else(|| {
+                        name.strip_prefix(var::REQUEST_COOKIE_PREFIX)
+                            .map(Self::Cookie)
+                    })
+                    .or_else(|| {
+                        name.strip_prefix(var::REQUEST_HEADER_PREFIX)
+                            .map(Self::Header)
+                    });
+            }
+        })
+    }
+}
+
 /// Whether [`resolve_variable`] has a built-in variable of this name.
 #[must_use]
 pub fn is_variable_name(name: &str) -> bool {
-    #[cfg(feature = "mtls")]
-    if name == var::MTLS_CN {
-        return true;
+    match BuiltinVariable::parse(name) {
+        None => false,
+        Some(
+            BuiltinVariable::QueryParameter(name)
+            | BuiltinVariable::Cookie(name)
+            | BuiltinVariable::Header(name),
+        ) => !name.is_empty(),
+        Some(
+            BuiltinVariable::RequestMethod
+            | BuiltinVariable::RequestUriPath
+            | BuiltinVariable::RequestUriQuery
+            | BuiltinVariable::RequestUri
+            | BuiltinVariable::RequestVersion
+            | BuiltinVariable::RequestHost
+            | BuiltinVariable::RequestScheme
+            | BuiltinVariable::RequestPathInfo
+            | BuiltinVariable::ServerIp
+            | BuiltinVariable::ServerPort
+            | BuiltinVariable::RemoteIp
+            | BuiltinVariable::RemotePort
+            | BuiltinVariable::AuthUser
+            | BuiltinVariable::TraceId
+            | BuiltinVariable::TraceSpanId,
+        ) => true,
+        #[cfg(feature = "mtls")]
+        Some(BuiltinVariable::MtlsCn) => true,
     }
-    matches!(
-        name,
-        var::REQUEST_METHOD
-            | var::REQUEST_URI_PATH
-            | var::REQUEST_URI_QUERY
-            | var::REQUEST_URI
-            | var::REQUEST_VERSION
-            | var::REQUEST_HOST
-            | var::REQUEST_SCHEME
-            | var::REQUEST_PATH_INFO
-            | var::SERVER_IP
-            | var::SERVER_PORT
-            | var::REMOTE_IP
-            | var::REMOTE_PORT
-            | var::AUTH_USER
-            | var::TRACE_ID
-            | var::TRACE_SPANID
-    ) || [
-        var::REQUEST_HEADER_PREFIX,
-        var::REQUEST_URI_QUERY_PREFIX,
-        var::REQUEST_COOKIE_PREFIX,
-    ]
-    .iter()
-    .any(|prefix| {
-        name.strip_prefix(prefix)
-            .is_some_and(|rest| !rest.is_empty())
-    })
 }
 
 /// Resolve a variable by name from the HTTP context.
@@ -186,17 +249,20 @@ pub fn is_variable_name(name: &str) -> bool {
 /// `request.path_info` and every name that is not in [`var`] come from
 /// `ctx.variables`.
 pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
-    match name {
-        var::REQUEST_METHOD => ctx.req.as_ref().map(|r| r.method().to_string()),
-        var::REQUEST_URI_PATH => ctx
+    let Some(variable) = BuiltinVariable::parse(name) else {
+        return ctx.variables.get(name).cloned();
+    };
+    match variable {
+        BuiltinVariable::RequestMethod => ctx.req.as_ref().map(|r| r.method().to_string()),
+        BuiltinVariable::RequestUriPath => ctx
             .routing_uri
             .as_ref()
             .or(ctx.original_uri.as_ref())
             .map(http::Uri::path)
             .or_else(|| ctx.req.as_ref().map(|r| r.uri().path()))
             .map(decode_path),
-        var::REQUEST_URI_QUERY => original_query(ctx).map(str::to_string),
-        var::REQUEST_URI => ctx
+        BuiltinVariable::RequestUriQuery => original_query(ctx).map(str::to_string),
+        BuiltinVariable::RequestUri => ctx
             .original_uri
             .as_ref()
             .map(|u| {
@@ -204,7 +270,7 @@ pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
                     .map_or_else(|| u.path().to_string(), std::string::ToString::to_string)
             })
             .or_else(|| ctx.req.as_ref().map(|r| r.uri().to_string())),
-        var::REQUEST_VERSION => ctx.req.as_ref().map(|r| match r.version() {
+        BuiltinVariable::RequestVersion => ctx.req.as_ref().map(|r| match r.version() {
             http::Version::HTTP_09 => "HTTP/0.9".to_string(),
             http::Version::HTTP_10 => "HTTP/1.0".to_string(),
             http::Version::HTTP_11 => "HTTP/1.1".to_string(),
@@ -212,47 +278,51 @@ pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
             http::Version::HTTP_3 => "HTTP/3.0".to_string(),
             _ => "unknown".to_string(),
         }),
-        var::REQUEST_HOST => Some(ctx.hostname.clone().unwrap_or_default()),
-        var::REQUEST_SCHEME => Some(if ctx.encrypted { "https" } else { "http" }.to_string()),
-        var::SERVER_IP => Some(
+        BuiltinVariable::RequestHost => Some(ctx.hostname.clone().unwrap_or_default()),
+        BuiltinVariable::RequestScheme => {
+            Some(if ctx.encrypted { "https" } else { "http" }.to_string())
+        }
+        BuiltinVariable::ServerIp => Some(
             ctx.local_address
                 .map_or_default(|addr| canonicalize_ip(addr.ip())),
         ),
-        var::SERVER_PORT => Some(
+        BuiltinVariable::ServerPort => Some(
             ctx.local_address
                 .map_or_default(|addr| addr.port().to_string()),
         ),
-        var::REMOTE_IP => Some(
+        BuiltinVariable::RemoteIp => Some(
             ctx.remote_address
                 .map_or_default(|addr| canonicalize_ip(addr.ip())),
         ),
-        var::REMOTE_PORT => Some(
+        BuiltinVariable::RemotePort => Some(
             ctx.remote_address
                 .map_or_default(|addr| addr.port().to_string()),
         ),
-        var::AUTH_USER => Some(ctx.auth_user.clone().unwrap_or_default()),
-        var::TRACE_ID => Some(
+        BuiltinVariable::AuthUser => Some(ctx.auth_user.clone().unwrap_or_default()),
+        BuiltinVariable::TraceId => Some(
             crate::trace_context::current_event_trace_context(ctx)
                 .map_or_else(Default::default, |ctx| {
                     String::from_utf8_lossy(&ctx.trace_id).into_owned()
                 }),
         ),
-        var::TRACE_SPANID => Some(
+        BuiltinVariable::TraceSpanId => Some(
             crate::trace_context::current_event_trace_context(ctx)
                 .map_or_else(Default::default, |ctx| {
                     String::from_utf8_lossy(&ctx.span_id).into_owned()
                 }),
         ),
         #[cfg(feature = "mtls")]
-        var::MTLS_CN => Some(
+        BuiltinVariable::MtlsCn => Some(
             ctx.get::<crate::mtls::MtlsCertificates>()
                 .and_then(crate::mtls::MtlsCertificates::common_name)
                 .unwrap_or_default(),
         ),
-        n if n.starts_with(var::REQUEST_URI_QUERY_PREFIX) => resolve_query_param(n, ctx),
-        n if n.starts_with(var::REQUEST_COOKIE_PREFIX) => resolve_cookie(n, ctx),
-        n if n.starts_with(var::REQUEST_HEADER_PREFIX) => {
-            let header_name = n
+        BuiltinVariable::RequestPathInfo => ctx.variables.get(var::REQUEST_PATH_INFO).cloned(),
+        BuiltinVariable::QueryParameter(name) => resolve_query_param(name, ctx),
+        BuiltinVariable::Cookie(name) => resolve_cookie(name, ctx),
+        BuiltinVariable::Header(name) => {
+            // FIXME: a header whose own name starts with the prefix loses it.
+            let header_name = name
                 .trim_start_matches(var::REQUEST_HEADER_PREFIX)
                 .to_ascii_lowercase()
                 .replace('_', "-");
@@ -262,7 +332,6 @@ pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
                 .and_then(|v| v.to_str().ok())
                 .map(std::string::ToString::to_string)
         }
-        n => ctx.variables.get(n).cloned(),
     }
 }
 
@@ -285,6 +354,56 @@ mod tests {
         HttpContext {
             req: Some(request),
             ..HttpContext::default()
+        }
+    }
+
+    // Requirement: a condition that compares with the text of a built-in name
+    // is probably a mistake, so each built-in name is recognised, and the ones
+    // with a name part only when that part is there.
+    #[test]
+    fn built_in_names_are_recognised() {
+        for name in [
+            var::REQUEST_METHOD,
+            var::REQUEST_URI_PATH,
+            var::REQUEST_URI_QUERY,
+            var::REQUEST_URI,
+            var::REQUEST_VERSION,
+            var::REQUEST_HOST,
+            var::REQUEST_SCHEME,
+            var::REQUEST_PATH_INFO,
+            var::SERVER_IP,
+            var::SERVER_PORT,
+            var::REMOTE_IP,
+            var::REMOTE_PORT,
+            var::AUTH_USER,
+            var::TRACE_ID,
+            var::TRACE_SPANID,
+            "request.header.host",
+            "request.uri.query.a",
+            "request.cookie.a",
+        ] {
+            assert!(is_variable_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "request",
+            "request.header.",
+            "request.uri.query.",
+            "request.cookie.",
+            "custom",
+        ] {
+            assert!(!is_variable_name(name), "{name}");
+        }
+        assert_eq!(is_variable_name("mtls.cn"), cfg!(feature = "mtls"));
+    }
+
+    #[test]
+    fn names_that_are_not_built_in_and_path_info_come_from_the_context() {
+        let mut ctx = context("/", "");
+        for name in ["custom", var::REQUEST_PATH_INFO] {
+            assert_eq!(resolve_variable(name, &ctx), None);
+            ctx.variables.insert(name.to_string(), "/x".to_string());
+            assert_eq!(resolve_variable(name, &ctx).as_deref(), Some("/x"));
         }
     }
 
