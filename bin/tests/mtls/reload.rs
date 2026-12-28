@@ -325,6 +325,9 @@ fn a_port_that_is_lost_after_the_check_does_not_stop_the_server() {
         get_path(moved, "/health").is_ok()
     });
 
+    // The collector of reload metrics misses reloads in its first 100 ms.
+    std::thread::sleep(Duration::from_millis(300));
+
     // The admin API has the TCP port, so the UDP port is not checked before the
     // new configuration is in use.
     let udp_owner = UdpSocket::bind(("0.0.0.0", moved)).unwrap();
@@ -345,6 +348,15 @@ fn a_port_that_is_lost_after_the_check_does_not_stop_the_server() {
     assert!(get_path(port, "/").unwrap().text.contains("second"));
     wait_until("the admin API moved", || get_path(admin, "/reload").is_ok());
     assert!(ferron.log().contains(&format!("port {moved}")));
+    wait_until(
+        "the collector of reload metrics logs the failure too",
+        || {
+            ferron.log().contains(&format!(
+                "WARN] The reload reported an error: Failed to start HTTP server on port {moved}"
+            ))
+        },
+    );
+    assert!(!ferron.log().contains("previous configuration"));
 
     drop(udp_owner);
     ferron.reload_with(&with_https("third"));

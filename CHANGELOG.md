@@ -261,6 +261,7 @@
 - **OTLP blocks keep their own credentials**: two `otlp` blocks that differed only in the top-level `authorization` or in `baggage` shared one connection, so the telemetry of one block was sent with the credentials of the other. Each block now uses its own settings.
 - **Clients cannot add fields to DogStatsD datagrams**: a `|` in a tag value, such as a promoted `baggage` value from a request, was sent unchanged and could start a new datagram field. It is now replaced with `?`, like the other reserved characters.
 - **Long values no longer keep requests out of the log**: with several variables in one file name, such as `{{accesslog.header_host}}-{{accesslog.path}}.log`, a client could send values that made the name too long for the file system, and Ferron dropped the log line. Ferron now cuts each file or directory name after 240 bytes.
+- **The reload log no longer names the wrong configuration**: when a new configuration was in use but one of its ports could not be opened, Ferron also logged "continuing to run with the previous configuration". The message is now `The reload reported an error: {error}`. If you alert on the old text (`Can't reload the server`), change the alert.
 
 #### CGI, FastCGI and SCGI
 

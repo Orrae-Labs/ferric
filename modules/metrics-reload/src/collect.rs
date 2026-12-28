@@ -42,17 +42,15 @@ pub(crate) async fn collect_reload_metrics(
         let error = reload_state.1.get_state().await;
 
         if let Some(error) = &error {
+            // The reload was refused, or a part of the new configuration could
+            // not start. The main log tells which one.
+            let message = format!("The reload reported an error: {error}");
             if event_sink.is_empty() {
-                ferron_core::log_warn!(
-                    "Can't reload the server, continuing to run with the previous configuration: {error}"
-                );
+                ferron_core::log_warn!("{message}");
             } else {
                 event_sink.emit(Event::Log(LogEvent {
                     level: ferron_observability::LogLevel::Warn,
-                    message: format!(
-                        "Can't reload the server, continuing to run with the previous \
-                    configuration: {error}"
-                    ),
+                    message,
                     summary: "Configuration reload error".into(),
                     target: "ferron-metrics-reload",
                     attributes: vec![("error.message", LogAttributeValue::String(error.clone()))],

@@ -197,10 +197,12 @@ The admin API emits structured log events for these operations:
 
 The `metrics-reload` module emits application log events during configuration reloads:
 
-| Level  | Message                                                                               | Trigger                   |
-| ------ | ------------------------------------------------------------------------------------- | ------------------------- |
-| `INFO` | `Reloading configuration...`                                                          | A reload starts           |
-| `WARN` | `Can't reload the server, continuing to run with the previous configuration: {error}` | The reload attempt failed |
+| Level  | Message                                  | Trigger                                                                          |
+| ------ | ---------------------------------------- | -------------------------------------------------------------------------------- |
+| `INFO` | `Reloading configuration...`             | A reload starts                                                                  |
+| `WARN` | `The reload reported an error: {error}`  | The reload was refused, or a part of the new configuration could not be started |
+
+The main log of Ferron tells the two cases apart. After `The configuration reload was refused`, the previous configuration stays in use. After `A part of the new configuration does not work`, the rest of the new configuration is in use.
 
 These events use the `ferron-metrics-reload` target.
 
