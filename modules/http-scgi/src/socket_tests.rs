@@ -145,6 +145,64 @@ fn an_upload_that_breaks_off_resets_the_connection() {
     }
 }
 
+// Requirement: an application can also tell when the server gives a request up during its upload,
+// before and after the application has started to answer. After the whole upload, the application
+// gets the normal end.
+#[test]
+fn a_request_that_is_given_up_resets_the_connection_during_the_upload() {
+    for output in [None, Some("Status: 200\n\nfirst")] {
+        for is_complete in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let (started, has_started) = tokio::sync::oneshot::channel();
+            let application = std::thread::spawn(move || {
+                let mut socket = accept(&listener);
+                read_variables(&mut socket);
+                let mut body = [0; 4];
+                socket.read_exact(&mut body).unwrap();
+                if let Some(output) = output {
+                    socket.write_all(output.as_bytes()).unwrap();
+                }
+                started.send(()).unwrap();
+                socket.read(&mut body).map_err(|error| error.kind())
+            });
+            let start = stream::once(async { Ok(Frame::data(Bytes::from_static(b"part"))) });
+            let (length, body) = if is_complete {
+                (4, StreamBody::new(start).boxed_unsync())
+            } else {
+                let body = StreamBody::new(start.chain(stream::pending()));
+                (100, body.boxed_unsync())
+            };
+            let mut request = http::Request::new(body);
+            request
+                .headers_mut()
+                .insert(http::header::CONTENT_LENGTH, length.into());
+            run(async move {
+                let mut exchange = std::pin::pin!(async {
+                    let mut body = answer(address, request).await.unwrap().into_body();
+                    body.frame().await.unwrap().unwrap();
+                    body.frame().await
+                });
+                tokio::select! {
+                    _ = &mut exchange => panic!("the response does not end"),
+                    started = has_started => started.unwrap(),
+                }
+                let pause = std::pin::pin!(zincio::time::sleep(Duration::from_millis(200)));
+                tokio::select! {
+                    _ = &mut exchange => panic!("the response does not end"),
+                    () = pause => {}
+                }
+            });
+            let expected = if is_complete {
+                Ok(0)
+            } else {
+                Err(ErrorKind::ConnectionReset)
+            };
+            assert_eq!(application.join().unwrap(), expected, "{output:?}");
+        }
+    }
+}
+
 // Requirement: an application that does not read slows the client down, and gets everything
 // once it reads.
 #[test]

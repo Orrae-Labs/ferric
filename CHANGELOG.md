@@ -535,7 +535,7 @@
 #### SCGI
 
 - **Unreachable SCGI backend stops the request**: when a TCP SCGI backend could not be reached, the request continued to later stages, so a `proxy` in the same host could replace the 503 response. The request now stops with the 503, as it already did for Unix socket backends.
-- **An upload that breaks off no longer looks complete**: when the client disconnected during an upload, the application got the normal end of the connection, so it could store or process a part of a file as the whole. Ferron now resets the TCP connection. With a Unix socket, which has no reset, the application has to compare the length of the body with `CONTENT_LENGTH`.
+- **An upload that breaks off no longer looks complete**: when an upload ended early, the application got the normal end of the connection, so it could store or process a part of a file as the whole. Ferron now resets the TCP connection when the client disconnects or cancels the request, when the upload stalls or reaches the `timeout`, and when Ferron itself ends during the upload. With a Unix socket, which has no reset, the application has to compare the length of the body with `CONTENT_LENGTH`.
 - **A NUL character cannot change other variables**: SCGI separates variables with NUL characters, but Ferron sent a value that contains one, for example from `environment`, as it was. Its rest became the name of another variable. Ferron now refuses such a request with a `500`.
 
 #### OCSP stapling

@@ -17,11 +17,20 @@ use futures_util::Stream;
 use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+/// What the application sees when its connection is closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnClose {
+    /// An error, if the transport has one.
+    Reset,
+    /// The normal end.
+    End,
+}
+
 /// A connection to an SCGI application.
 pub trait Connection: AsyncRead + AsyncWrite + Unpin + 'static {
-    /// Makes the application see an error instead of the normal end when the connection is
-    /// closed, if the transport can do that.
-    fn reset_on_close(&self);
+    /// Decides how the connection ends from now on. This has to hold as well when the process
+    /// ends without closing the connection itself.
+    fn set_on_close(&self, on_close: OnClose);
 }
 
 /// Handles SCGI client-side, returning the response
@@ -41,6 +50,11 @@ where
     B::Error: Into<Error>,
     Io: Connection,
 {
+    // An upload can end at any point, even with this process. The application has to see each of
+    // these ends as an error, so the normal end is only allowed after the whole upload.
+    if !request.body().is_end_stream() {
+        io.set_on_close(OnClose::Reset);
+    }
     let (environment, body) = env
         .var("SCGI", "1".to_string())
         // CONTENT_LENGTH must be always present, according to SCGI specification
@@ -84,7 +98,6 @@ where
                 match ready!(Pin::new(body).poll_next(cx)) {
                     Some(Ok(data)) => self.unsent = data,
                     Some(Err(error)) => {
-                        io.reset_on_close();
                         self.io = None;
                         return Poll::Ready(Err(Error::new(
                             error.kind(),
@@ -93,7 +106,8 @@ where
                     }
                     None => {
                         // The response shows whether the application got everything.
-                        ready!(Pin::new(io).poll_flush(cx)).ok();
+                        ready!(Pin::new(&mut *io).poll_flush(cx)).ok();
+                        io.set_on_close(OnClose::End);
                         self.body = None;
                     }
                 }

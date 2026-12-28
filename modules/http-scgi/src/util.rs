@@ -1,3 +1,4 @@
+use cegla_scgi::client::OnClose;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use pin_project_lite::pin_project;
@@ -142,15 +143,22 @@ impl AsyncWrite for ConnectedSocket {
 }
 
 impl cegla_scgi::client::Connection for ConnectedSocket {
-    fn reset_on_close(&self) {
+    fn set_on_close(&self, on_close: OnClose) {
         let socket = match self {
             Self::Tcp { socket } => socket2::SockRef::from(socket),
             // There is no reset. The application has to compare the length of the body.
             #[cfg(unix)]
             Self::Unix { .. } => return,
         };
-        if let Err(error) = socket.set_linger(Some(std::time::Duration::ZERO)) {
-            ferron_core::log_warn!("Cannot reset the connection to an SCGI application: {error}");
+        // The system resets a connection that is closed while it may not linger.
+        let linger = match on_close {
+            OnClose::Reset => Some(std::time::Duration::ZERO),
+            OnClose::End => None,
+        };
+        if let Err(error) = socket.set_linger(linger) {
+            ferron_core::log_warn!(
+                "Cannot change how the connection to an SCGI application ends: {error}"
+            );
         }
     }
 }
