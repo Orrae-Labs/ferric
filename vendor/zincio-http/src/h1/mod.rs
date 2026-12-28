@@ -38,7 +38,7 @@ use crate::{
         body::{BodyError, BodyMessage, BodyReader, ReadRequest},
         head::{RequestError, find_end_of_fields, has_connection_option, is_request_line_complete},
         io::{SharedIo, fill_buf, within, write_100_continue, write_early_hints},
-        write::{ResponseWriter, send_file},
+        write::{ResponseWriter, send_file, set_framing},
         writebuf::WriteBuf,
     },
 };
@@ -299,13 +299,14 @@ where
         if self.options.send_date_header {
             self.date.insert(response.headers_mut());
         }
+        let framing = set_framing(&mut response, false, false);
         let writer = ResponseWriter {
             io: &mut self.io,
             write_buf: &mut self.write_buf,
             options: &self.options,
             version: Version::HTTP_11,
+            framing,
             write_trailers: false,
-            is_head: false,
             has_zerocopy: false,
         };
         // The caller reports why the request was refused, which says more.
@@ -618,6 +619,7 @@ where
                         {
                             keep_alive = false;
                         }
+                        let framing = set_framing(&mut response, is_head, is_upgrade);
                         let connection = if is_upgrade {
                             Some("upgrade")
                         } else if !keep_alive {
@@ -643,8 +645,8 @@ where
                             write_buf: &mut self.write_buf,
                             options: &self.options,
                             version,
+                            framing,
                             write_trailers,
-                            is_head,
                             has_zerocopy: zerocopy.enabled(),
                         };
                         let mut write = pin!(writer.write(response));

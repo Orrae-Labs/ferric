@@ -77,7 +77,7 @@ async fn an_answer_does_not_wait_for_an_unwanted_body() {
                 client.write_all(request.as_bytes()).await.unwrap();
                 assert_eq!(
                     read_all(&mut client).await,
-                    "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\nok",
+                    "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
                     "{rest:?}"
                 );
                 within(served).await.unwrap().unwrap();

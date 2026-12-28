@@ -274,11 +274,17 @@ async fn test_chunked_response() {
 
             let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
+                let body = futures_util::stream::once(async {
+                    let data = Bytes::from_static(b"Hello, World!");
+                    Ok::<_, std::io::Error>(http_body::Frame::data(data))
+                });
                 Ok::<_, http::Error>(
                     http::Response::builder()
                         .status(200)
                         .header(http::header::TRANSFER_ENCODING, "chunked")
-                        .body(Full::new(bytes::Bytes::from_static(b"Hello, World!")))
+                        .body(http_body_util::BodyExt::boxed(
+                            http_body_util::StreamBody::new(body),
+                        ))
                         .unwrap(),
                 )
             }));
@@ -286,7 +292,7 @@ async fn test_chunked_response() {
             let (mut client_reader, mut client_writer) = tokio::io::split(client_io);
 
             client_writer
-                .write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 .await
                 .unwrap();
 
@@ -295,7 +301,7 @@ async fn test_chunked_response() {
             client_reader.read_to_end(&mut response_buf).await.unwrap();
 
             // Assert the response
-            assert!(response_buf.starts_with(b"HTTP/1.0 200 OK\r\n"));
+            assert!(response_buf.starts_with(b"HTTP/1.1 200 OK\r\n"));
             assert!(response_buf.ends_with(b"\r\n\r\nD\r\nHello, World!\r\n0\r\n\r\n"));
 
             server_task.await.unwrap().unwrap();
@@ -337,7 +343,7 @@ async fn test_chunked_response_trailers() {
             let (mut client_reader, mut client_writer) = tokio::io::split(client_io);
 
             client_writer
-                .write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nTE: trailers\r\n\r\n")
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTE: trailers\r\n\r\n")
                 .await
                 .unwrap();
 
@@ -346,7 +352,7 @@ async fn test_chunked_response_trailers() {
             client_reader.read_to_end(&mut response_buf).await.unwrap();
 
             // Assert the response
-            assert!(response_buf.starts_with(b"HTTP/1.0 200 OK\r\n"));
+            assert!(response_buf.starts_with(b"HTTP/1.1 200 OK\r\n"));
             assert!(
                 response_buf.ends_with(
                     b"\r\n\r\nD\r\nHello, World!\r\n0\r\ncontent-type: text/plain\r\n\r\n"
@@ -1482,7 +1488,7 @@ async fn test_chunk_during_a_blocked_flush_does_not_repeat_bytes() {
                 client_io.read_to_end(&mut response).await.unwrap();
                 assert_eq!(
                     String::from_utf8(response).unwrap(),
-                    "HTTP/1.1 200 OK\r\nconnection: close\r\ntransfer-encoding: chunked\r\n\r\n\
+                    "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n\
                      5\r\nfirst\r\n6\r\nsecond\r\n0\r\n\r\n",
                     "vectored: {vectored}"
                 );

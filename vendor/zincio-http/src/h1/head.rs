@@ -147,6 +147,17 @@ pub(super) fn body_length(
     Ok(BodyLength::Chunked)
 }
 
+/// The length that `headers` give, if they give exactly one.
+#[inline]
+pub(super) fn content_length_of(headers: &HeaderMap) -> Option<u64> {
+    let mut lengths = headers.get_all(CONTENT_LENGTH).iter();
+    let length = lengths.next()?;
+    if lengths.next().is_some() {
+        return None;
+    }
+    content_length(length).ok()
+}
+
 fn content_length(value: &HeaderValue) -> Result<u64, FramingError> {
     value
         .to_str()

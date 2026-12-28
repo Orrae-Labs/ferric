@@ -7,8 +7,8 @@ use http_body_util::BodyExt;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::h1::{
-    Http1Options, WRITE_BUF_BATCH_THRESHOLD, ZerocopyResponse, ZerocopySend, io::within,
-    write_chunk_size, writebuf::WriteBuf,
+    Http1Options, WRITE_BUF_BATCH_THRESHOLD, ZerocopyResponse, ZerocopySend,
+    head::content_length_of, io::within, write_chunk_size, writebuf::WriteBuf,
 };
 
 /// How much of a file is sent before the write timeout starts again.
@@ -20,8 +20,8 @@ pub(super) struct ResponseWriter<'a, Io> {
     pub(super) write_buf: &'a mut WriteBuf,
     pub(super) options: &'a Http1Options,
     pub(super) version: Version,
+    pub(super) framing: Framing,
     pub(super) write_trailers: bool,
-    pub(super) is_head: bool,
     /// Whether the stream can send a body from a file itself.
     pub(super) has_zerocopy: bool,
 }
@@ -38,64 +38,9 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
     #[inline]
     pub(super) async fn write(
         mut self,
-        mut response: Response<
-            impl Body<Data = bytes::Bytes, Error = impl std::error::Error> + Unpin,
-        >,
+        response: Response<impl Body<Data = bytes::Bytes, Error = impl std::error::Error> + Unpin>,
     ) -> Result<WrittenResponse, std::io::Error> {
-        let has_no_body = is_without_body(response.status());
-        if has_no_body {
-            let is_not_modified = response.status() == StatusCode::NOT_MODIFIED;
-            let headers = response.headers_mut();
-            headers.remove(header::TRANSFER_ENCODING);
-            // A 304 may tell the length of the body that the client already has.
-            if !is_not_modified {
-                headers.remove(header::CONTENT_LENGTH);
-            }
-        } else if let Some(length) = response.body().size_hint().exact()
-            && !response.headers().contains_key(header::CONTENT_LENGTH)
-        {
-            response
-                .headers_mut()
-                .insert(header::CONTENT_LENGTH, length.into());
-        }
-
-        let chunked = !has_no_body
-            && response
-                .headers()
-                .get(header::TRANSFER_ENCODING)
-                .map(|v| {
-                    v.to_str().ok().is_some_and(|s| {
-                        s.split(',')
-                            .any(|s| s.trim().eq_ignore_ascii_case("chunked"))
-                    })
-                })
-                .unwrap_or_else(|| {
-                    response
-                        .headers()
-                        .get(header::CONTENT_LENGTH)
-                        .and_then(|v| v.to_str().ok())
-                        .is_none_or(|s| s.parse::<u64>().is_err())
-                });
-
-        if chunked {
-            response.headers_mut().insert(
-                header::TRANSFER_ENCODING,
-                HeaderValue::from_static("chunked"),
-            );
-            while response
-                .headers_mut()
-                .remove(header::CONTENT_LENGTH)
-                .is_some()
-            {}
-        }
-
-        let (parts, body, chunked) = if !self.is_head && !has_no_body {
-            let (parts, body) = response.into_parts();
-            (parts, Some(body), chunked)
-        } else {
-            let (parts, _) = response.into_parts();
-            (parts, None, false)
-        };
+        let (parts, mut body) = response.into_parts();
 
         let estimated_head_len = 30 + parts.headers.len() * 30; // Similar to Hyper's heuristic
         self.write_buf.push_written(estimated_head_len, |head| {
@@ -120,86 +65,112 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
             head.extend_from_slice(b"\r\n");
         });
 
+        let mut missing = match self.framing {
+            Framing::HeadOnly => {
+                self.flush().await?;
+                return Ok(WrittenResponse {
+                    headers: parts.headers,
+                    zerocopy: None,
+                });
+            }
+            Framing::Fixed(length) => Some(length),
+            Framing::Chunked => None,
+        };
+        let is_chunked = missing.is_none();
+
         if self.has_zerocopy
-            && body.is_some()
-            && !chunked
-            && let Some(content_length) = parts
-                .headers
-                .get(header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<u64>().ok())
+            && let Some(length) = missing
             && let Some(file) = parts.extensions.get::<ZerocopyResponse>()
         {
             self.flush().await?;
             return Ok(WrittenResponse {
-                zerocopy: Some((file.clone(), content_length)),
+                zerocopy: Some((file.clone(), length)),
                 headers: parts.headers,
             });
         }
 
-        if let Some(mut body) = body {
-            let mut trailers_written = false;
-            let mut first_chunk = true;
-            loop {
-                let chunk = futures_util::select_biased! {
-                    // Biased, to not flush the buffer before attempting to read the next chunk
-                    chunk = body.frame().fuse() => chunk,
-                    error = (async {
-                        if !first_chunk && let Err(error) = self.flush().await {
-                            return error;
+        let mut trailers_written = false;
+        let mut first_chunk = true;
+        loop {
+            let chunk = futures_util::select_biased! {
+                // Biased, to not flush the buffer before attempting to read the next chunk
+                chunk = body.frame().fuse() => chunk,
+                error = (async {
+                    if !first_chunk && let Err(error) = self.flush().await {
+                        return error;
+                    }
+                    std::future::pending().await
+                }).fuse() => return Err(error),
+            };
+            let Some(chunk) = chunk else { break };
+            first_chunk = false;
+            let chunk = chunk.map_err(|e| std::io::Error::other(e.to_string()))?;
+            match chunk.into_data() {
+                Ok(mut data) => {
+                    let is_too_long = missing.as_mut().is_some_and(|missing| {
+                        let length = data.len() as u64;
+                        if let Ok(missing) = usize::try_from(*missing) {
+                            data.truncate(missing);
                         }
-                        std::future::pending().await
-                    }).fuse() => return Err(error),
-                };
-                let Some(chunk) = chunk else {
-                    break;
-                };
-                first_chunk = false;
-                let chunk = chunk.map_err(|e| std::io::Error::other(e.to_string()))?;
-                match chunk.into_data() {
-                    Ok(data) => {
-                        if data.is_empty() {
-                            continue;
-                        }
-                        if chunked {
-                            let mut chunk_size_buf = [0u8; 18];
-                            let chunk_size = write_chunk_size(&mut chunk_size_buf, data.len());
-                            self.write_buf.push_copy(chunk_size);
-                            self.write_buf.push_bytes(data);
-                            self.write_buf.push_static(b"\r\n");
-                        } else {
-                            self.write_buf.push_bytes(data);
-                        }
-                        while self.write_buf.len() >= WRITE_BUF_BATCH_THRESHOLD {
-                            let bytes_written =
-                                self.write_buf.write(&mut self.io, self.options).await?;
-                            if bytes_written == 0 {
-                                return Err(std::io::ErrorKind::WriteZero.into());
-                            }
+                        let is_too_long = length > *missing;
+                        *missing = missing.saturating_sub(length);
+                        is_too_long
+                    });
+                    if data.is_empty() && !is_too_long {
+                        continue;
+                    }
+                    if is_chunked {
+                        let mut chunk_size_buf = [0u8; 18];
+                        let chunk_size = write_chunk_size(&mut chunk_size_buf, data.len());
+                        self.write_buf.push_copy(chunk_size);
+                        self.write_buf.push_bytes(data);
+                        self.write_buf.push_static(b"\r\n");
+                    } else {
+                        self.write_buf.push_bytes(data);
+                    }
+                    if is_too_long {
+                        // The client has what it was promised.
+                        self.flush().await?;
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "the response body is longer than its Content-Length",
+                        ));
+                    }
+                    while self.write_buf.len() >= WRITE_BUF_BATCH_THRESHOLD {
+                        let bytes_written =
+                            self.write_buf.write(&mut self.io, self.options).await?;
+                        if bytes_written == 0 {
+                            return Err(std::io::ErrorKind::WriteZero.into());
                         }
                     }
-                    Err(chunk) => {
-                        if let Ok(trailers) = chunk.into_trailers() {
-                            if self.write_trailers {
-                                self.write_buf.push_static(b"0\r\n");
-                                for (name, value) in &trailers {
-                                    self.write_buf.push_copy(name.as_str().as_bytes());
-                                    self.write_buf.push_static(b": ");
-                                    self.write_buf.push_copy(value.as_bytes());
-                                    self.write_buf.push_static(b"\r\n");
-                                }
+                }
+                Err(chunk) => {
+                    if let Ok(trailers) = chunk.into_trailers() {
+                        if is_chunked && self.write_trailers {
+                            self.write_buf.push_static(b"0\r\n");
+                            for (name, value) in &trailers {
+                                self.write_buf.push_copy(name.as_str().as_bytes());
+                                self.write_buf.push_static(b": ");
+                                self.write_buf.push_copy(value.as_bytes());
                                 self.write_buf.push_static(b"\r\n");
-                                trailers_written = true;
                             }
-                            break;
+                            self.write_buf.push_static(b"\r\n");
+                            trailers_written = true;
                         }
+                        break;
                     }
-                };
-            }
-            if chunked && !trailers_written {
-                // Terminating chunk
-                self.write_buf.push_static(b"0\r\n\r\n");
-            }
+                }
+            };
+        }
+        if is_chunked && !trailers_written {
+            // Terminating chunk
+            self.write_buf.push_static(b"0\r\n\r\n");
+        }
+        if missing.is_some_and(|missing| missing > 0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the response body is shorter than its Content-Length",
+            ));
         }
         self.flush().await?;
         Ok(WrittenResponse {
@@ -213,6 +184,63 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
         self.write_buf.flush(&mut self.io, self.options).await?;
         within(self.options.write_timeout, self.io.flush()).await
     }
+}
+
+/// How the client finds the end of a response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Framing {
+    /// The response ends with its header section.
+    HeadOnly,
+    /// The length of the body is in the `Content-Length`.
+    Fixed(u64),
+    Chunked,
+}
+
+/// Decides how `response` ends, and sets the header fields that say so (RFC 9112 section 6).
+///
+/// `starts_upgrade` tells that the stream belongs to another protocol after the header section.
+#[inline]
+pub(super) fn set_framing(
+    response: &mut Response<impl Body>,
+    is_head: bool,
+    starts_upgrade: bool,
+) -> Framing {
+    let known_length = response.body().size_hint().exact();
+    let status = response.status();
+    let headers = response.headers_mut();
+    // Only this library applies transfer codings.
+    headers.remove(header::TRANSFER_ENCODING);
+    if starts_upgrade || is_without_body(status) {
+        // A 304 may tell the length of the body that the client already has.
+        if status != StatusCode::NOT_MODIFIED {
+            headers.remove(header::CONTENT_LENGTH);
+        }
+        return Framing::HeadOnly;
+    }
+
+    let set_length = content_length_of(headers);
+    let framing = match set_length.or(known_length) {
+        // The handler can leave the body out, so its length says nothing about the one for GET.
+        Some(0) if is_head && set_length.is_none() => {
+            headers.remove(header::CONTENT_LENGTH);
+            Framing::HeadOnly
+        }
+        Some(length) => {
+            if set_length.is_none() {
+                headers.insert(header::CONTENT_LENGTH, length.into());
+            }
+            Framing::Fixed(length)
+        }
+        None => {
+            headers.remove(header::CONTENT_LENGTH);
+            headers.insert(
+                header::TRANSFER_ENCODING,
+                HeaderValue::from_static("chunked"),
+            );
+            Framing::Chunked
+        }
+    };
+    if is_head { Framing::HeadOnly } else { framing }
 }
 
 /// Whether a response always ends with its header section, because of its status
