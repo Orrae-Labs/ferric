@@ -15,6 +15,7 @@ The pass itself only changes structure. Behaviour bugs it finds are written down
 | Batch 2: ferron-core, tls-acme, observability-prometheus, observability-otlp, http-fproxy, http-fauth, admin-api, ocsp-stapler, observability-statsd, http-static (part 1) | 14 | 140 | 09052aec, then notes |
 | Batch 3: http-static (part 2), http-cache, http-basicauth, http-server, http-compression, http-canary | 14 | 110 | pushed together with the security fixes below |
 | Batch 4: http-proxy, observability, ferron-http, ferron-tls, compression-dictionary, kdl2ferron, precompress, http-server (`client_auth` code and config helpers) | 15 | 125 | pushed together with the security fixes its review led to |
+| Batch 5: the e2e test crate | 11 | 107, with the corrections of its review | pushed together with the third round of fixes |
 
 Checks run on each pushed tree: `cargo fmt --check`, clippy (default, `--all-features`, and the `x86_64-pc-windows-gnu` target), `cargo test --workspace`, `cargo doc` with `-D warnings`, `cargo shear`, fuzz clippy, the doctest crate, `rumdl`, `npx aislop scan`, and the e2e suite.
 
@@ -31,7 +32,7 @@ Docker Hub rate-limits anonymous pulls (HTTP 429). In the cloud container, `/etc
 
 ## Remaining units
 
-Batch 5 is the last one: indices 46 to 52 in [units.json](units.json), the e2e test crate. Index 46 has about 7,500 lines and should be split. Indices 0 to 45 are done.
+All units in [units.json](units.json) are done. Third-party crates that the fork brings in have to meet the full standard as well: `vendor/zincio-http` is in the workspace, and its strict lints and review are still to do.
 
 These files are in no unit yet, or were added after their unit was done:
 

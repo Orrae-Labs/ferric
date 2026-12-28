@@ -692,9 +692,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `utils/precompress/src/dictionary.rs:444` (high confidence): An earlier version whose bytes equal the current asset takes one of the max_dictionaries slots, and build_deltas filters it out afterwards (line 147). With --max-dictionaries 1, a newest earlier version identical to the asset (renamed only) yields no delta at all, even though an older, different version exists.
 - `utils/precompress/src/main.rs:163` (medium confidence): --threads takes one value but uses Append, and get_one returns the first occurrence (clap_builder-4.6.7 src/parser/matches/matched_arg.rs:102-103). `-t 64 -t 1` silently runs with 64.
 
-### ferron-tls
-
-- `types/tls/src/config.rs:244` (high confidence): `ocsp { enabled false }` yields enabled=true because the entry has no argument and the child block is ignored (commented-out code). ocsp_disabled (line 439 onwards) reads the same block and reports OCSP as disabled. The nested block is not validated either (`let _ = ocsp;`).
 
 ## Found while fixing the bugs above
 
@@ -712,15 +709,12 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - `request.host` is the name of the matched block, so it is empty for `*`.
 - `environment` cannot override some CGI variables.
 - After a reload, open WebSocket connections and streams keep the configuration they started with.
-- `cargo shear` reports a redundant `flate2` ignore entry in `modules/http-compression/Cargo.toml`.
 - A reload that changes the options of two `unix` listeners whose paths differ only in the last character (`/run/web1`, `/run/web2`) is refused, because both use the same temporary name (`temporary_path` in `modules/http-server/src/server/unix.rs`).
 - Up/down gauges in Prometheus are wrong after a reload: they start at zero, but later events are differences. This concerns `process_memory_usage` and `http_server_active_requests`.
 - The certificate expiry metric is sent only while a configuration loads, so it can be missing after a reload.
 - http-proxy starts another task for pool metrics and another for the DNS cleanup with each reload and never ends the old ones.
 - Two Prometheus blocks with the same address but a different `endpoint_format` compete for the port.
 - A CGI program is stopped when its client leaves or it is silent for too long, but not the processes that it started.
-- `ocsp { enabled false }` on its own does not turn stapling off, because the loader ignores the block. The documented form `ocsp false` works. (from reading)
-- A `status 200` directive answers before `rate_limit` runs, so such responses are not limited. Whether that is intended is open; docs/ do not say so.
 - After a reload with other Redis settings, the rate limiter keeps the old connection open until a restart (one per different setting). No request uses it.
 - WebSocket and CONNECT tunnels are 15 to 25% slower when they saturate a worker, since `FairIo` waits after 16 reads and writes. A larger `TURN` or a limit in bytes could help (`modules/http-server/src/server/fair_io.rs`).
 - http-static handles `*` in `Accept-Encoding` only when it is the whole field, and matches coding names case-sensitively, so `GZIP` or `*;q=0.5` select no compression. It also reads only the first field line. (from reading)
@@ -730,3 +724,8 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - kdl2ferron writes a `tls` block without a `provider` for settings such as `ocsp_stapling` or `tls_min_version` in `globals`, which Ferron 3 refuses. (from reading)
 - kdl2ferron drops `auto_tls #false` without a warning, so the migrated host has automatic TLS again. (from reading)
 - `types/http` depends on `rasn-pkix` in every feature set, but only the `mtls` feature uses it.
+- The environment directives of `scgi` and `fcgi` in separate blocks replace each other.
+- `rewrite` checks whether a file exists with the percent-encoded path. (from reading)
+- Ferron does not start with its default listeners if the system has IPv6 turned off.
+- A `404` that `handle_error` answers without a `status` rule may count twice for `error_rate_threshold`. (from reading)
+- kdl2ferron does not report a redirect in `globals` or `*` around a login of a host.
