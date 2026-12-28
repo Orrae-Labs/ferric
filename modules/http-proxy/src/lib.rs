@@ -266,8 +266,10 @@ impl ModuleLoader for ReverseProxyModuleLoader {
         let state = Arc::new(ProxyState::new(Arc::clone(&self.dns_caches)));
         self.state = Some(Arc::clone(&state));
         registry.with_stage::<HttpContext, _>(move || {
+            // Every configuration gets a new stage while it loads.
             Arc::new(ReverseProxyStage {
                 state: Arc::clone(&state),
+                configuration: ferron_core::shutdown::CONFIGURATION_TOKEN.load_full(),
             })
         })
     }
@@ -291,7 +293,6 @@ impl ModuleLoader for ReverseProxyModuleLoader {
             state.set_connection_limit(concurrent_connection_limit(&config.global_config));
         }
 
-        self::upstream::circuit::begin_configuration();
         std::mem::take(&mut self.tls_files).install();
         self::proxy::clear_tls_client_config_cache();
         self::connections::retire_pooled_connections();

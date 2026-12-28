@@ -209,6 +209,8 @@
 
 - **Requests without a body are sent again after a refused HTTP/2 stream**: when an HTTP/2 backend refused a stream, a `GET`, `DELETE` or empty `POST` got `502 Bad Gateway`, although the backend had done nothing with it and `retry_connection` or `max_retries_per_upstream` allowed another attempt. Ferron took the end of an empty body for a part of the body that it had already sent. It now sends such a request on a new connection, or to another backend. A request that declares no body now also ends with its headers: HTTP/2 backends see the end of the stream there, and HTTP/1.1 backends no longer get an empty chunked body for methods such as `DELETE`.
 
+- **Circuits stay in the metrics after a reload**: `ferron.proxy.circuit.partial_state` and `ferron.proxy.circuit.open_total` left out a circuit after a reload until it changed its state, so a circuit that stayed open was not counted as open. Ferron now counts it again with the first request that could use the backend. A request that was still running from before the reload could also count a circuit in metrics that nobody reads any more. Such a request now updates the metrics of the configuration in use.
+
 #### Forward proxy
 
 - **More addresses are denied by default**: without `deny_ips`, clients could reach IPv6 link-local (`fe80::/10`) and `fc00::/8` addresses, multicast, broadcast and other addresses that are not public. The built-in list now covers them, as listed in the forward proxy documentation. A deny list also applies to the IPv4 address inside a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address, which could reach a denied IPv4 address, and an IPv4-mapped range such as `::ffff:10.0.0.0/104` now works. If your clients need one of these ranges, set your own `deny_ips`.

@@ -107,6 +107,41 @@ fn circuits_stay_right_in_the_metrics_after_a_reload() {
     assert_eq!(edge.circuits("open") + edge.circuits("half_open"), 0);
 }
 
+// Requirement: a circuit that stays as it is during a reload is in the metrics
+// of the new configuration, also if it is open.
+#[test]
+fn circuits_stay_in_the_metrics_after_a_reload() {
+    let lab = Lab::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let healthy = listener.local_addr().unwrap();
+    serve(listener);
+    let closed_port = free_port();
+    let edge = Edge::start(
+        lab.path(),
+        &format!(
+            "circuit_breaker {{\nmax_fails 1\nopen_duration \"1h\"\n}}\n\
+             upstream \"http://{healthy}\"\nupstream \"http://127.0.0.1:{closed_port}\""
+        ),
+    );
+    let is_counted = || {
+        get(edge.port, "app.example", &[]);
+        edge.circuits("open") == 1 && edge.circuits("closed") == 1
+    };
+    wait_until("one circuit is open and one closed", is_counted);
+
+    let config = edge
+        .config
+        .replacen("proxy {", "header X-Config second\nproxy {", 1);
+    edge.ferron.reload_with(&config);
+    wait_until("the new configuration is in use", || {
+        get(edge.port, "app.example", &[])
+            .text
+            .to_lowercase()
+            .contains("x-config: second")
+    });
+    wait_until("the circuits count again", is_counted);
+}
+
 // Requirement: backends that Ferron has forgotten are no longer in the metrics.
 // It forgets them after a minute, so the test takes longer than that.
 #[test]

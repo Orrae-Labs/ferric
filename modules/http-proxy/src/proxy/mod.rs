@@ -13,6 +13,7 @@ use std::sync::Arc;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel};
 use http::StatusCode;
+use tokio_util::sync::CancellationToken;
 
 use crate::ProxyMetrics;
 use crate::config::ProxyConfig;
@@ -127,6 +128,8 @@ pub(crate) struct ProxyShared<'a> {
     /// Retry budget, if configured.
     pub retry_budget: Option<&'a SharedRetryBudget>,
     pub sweeper: &'a Sweeper,
+    /// The token of the configuration that the request belongs to.
+    pub configuration: &'a Arc<CancellationToken>,
 }
 
 /// Values every backend attempt of one request needs.
@@ -238,6 +241,7 @@ fn circuit_breaker<'a>(
         event_sink,
         ferron_http::trace_context::current_event_trace_context(ctx),
         config.metrics_resolved_ip,
+        shared.configuration,
     )
 }
 

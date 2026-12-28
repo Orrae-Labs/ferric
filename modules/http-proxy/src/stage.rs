@@ -13,6 +13,7 @@ use ferron_observability::TraceAttributeValue;
 use ferron_observability::{
     Measurement, MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::ProxyState;
 use crate::config::ProxyConfig;
@@ -32,6 +33,9 @@ use crate::upstream::lb::p2c_ewma;
 )]
 pub(crate) struct ReverseProxyStage {
     pub state: Arc<ProxyState>,
+    /// The token of the configuration that the stage was made for. Its requests
+    /// can go on after another configuration has replaced that one.
+    pub configuration: Arc<CancellationToken>,
 }
 
 #[async_trait::async_trait(?Send)]
@@ -111,6 +115,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             health_check_state: Some(&health_check_state),
             retry_budget: retry_budget.as_ref(),
             sweeper: &self.state.sweeper,
+            configuration: &self.configuration,
         };
         let result = crate::proxy::execute_proxy(ctx, &mut config, &shared).await;
         self.state.forget_unused_backends();

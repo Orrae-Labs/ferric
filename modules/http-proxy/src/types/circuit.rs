@@ -189,8 +189,8 @@ pub(crate) struct CountedIn {
     pub status: CircuitStatus,
     pub event_sink: ferron_observability::CompositeEventSink,
     pub metrics_resolved_ip: bool,
-    /// The token of the configuration that was in use. The metrics start anew
-    /// with the next one, and do not have the circuit then.
+    /// The token of the configuration that `event_sink` belongs to. The metrics
+    /// start anew with the next one, and do not have the circuit then.
     pub configuration: Arc<CancellationToken>,
 }
 
@@ -464,22 +464,36 @@ impl CircuitBreakerState {
         !has_trial && circuit.needed_until <= now
     }
 
-    /// Counts the circuit in its present state from now on. Returns the new
-    /// count and the one that it replaces.
-    pub(crate) fn count_in(
-        &self,
-        event_sink: &ferron_observability::CompositeEventSink,
-        metrics_resolved_ip: bool,
-        configuration: Arc<CancellationToken>,
-    ) -> (CountedIn, Option<CountedIn>) {
+    /// Whether the metrics of a configuration in use have the circuit.
+    pub(crate) fn is_counted(&self) -> bool {
+        self.0
+            .lock()
+            .counted_in
+            .as_ref()
+            .is_some_and(|count| !count.configuration.is_cancelled())
+    }
+
+    /// Counts the circuit in its present state from now on, where `count` says,
+    /// whatever `count.status` is. Returns the new count and the one that it
+    /// replaces.
+    ///
+    /// A request that outlives its configuration has a sink that nobody reads
+    /// any more. The circuit then stays with the host that has it, if any.
+    pub(crate) fn count_in(&self, count: CountedIn) -> (Option<CountedIn>, Option<CountedIn>) {
         let mut circuit = self.0.lock();
-        let count = CountedIn {
-            status: circuit.phase.status(),
-            event_sink: event_sink.clone(),
-            metrics_resolved_ip,
-            configuration,
+        let previous = circuit.counted_in.take();
+        let place = if count.configuration.is_cancelled() {
+            previous
+                .clone()
+                .filter(|previous| !previous.configuration.is_cancelled())
+        } else {
+            Some(count)
         };
-        let previous = circuit.counted_in.replace(count.clone());
+        let count = place.map(|place| CountedIn {
+            status: circuit.phase.status(),
+            ..place
+        });
+        circuit.counted_in.clone_from(&count);
         drop(circuit);
         (count, previous)
     }

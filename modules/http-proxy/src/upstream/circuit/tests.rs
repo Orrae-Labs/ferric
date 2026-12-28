@@ -60,6 +60,7 @@ struct Fixture {
     upstream: Arc<ResolvedUpstream>,
     recorder: Arc<Recorder>,
     sink: CompositeEventSink,
+    configuration: Arc<CancellationToken>,
 }
 
 impl Fixture {
@@ -71,6 +72,7 @@ impl Fixture {
             upstream: make_upstream("http://backend"),
             recorder,
             sink: CompositeEventSink::new(vec![sink]),
+            configuration: Arc::default(),
         }
     }
 
@@ -82,6 +84,7 @@ impl Fixture {
             &self.sink,
             None,
             false,
+            &self.configuration,
         )
     }
 
@@ -543,6 +546,54 @@ fn a_circuit_leaves_the_gauges_that_have_it() {
     assert_eq!([&host, &other_host].map(gauges), [[0; 3]; 2]);
 }
 
+// Requirement: the metrics of a new configuration have a circuit from before
+// the reload as soon as a request looks at it, whatever its state. A request
+// that outlives its configuration moves the circuit there, and is never the
+// reason that it is missing.
+#[test]
+fn a_reload_does_not_take_circuits_out_of_the_gauges() {
+    let gauges = |fixture: &Fixture| {
+        [
+            ("ferron.proxy.circuit.open_total", None),
+            ("ferron.proxy.circuit.partial_state", Some("closed")),
+            ("ferron.proxy.circuit.partial_state", Some("open")),
+        ]
+        .map(|(name, state)| fixture.counter(name, state))
+    };
+    let config = config(LONG);
+    let old = Fixture::new();
+    let new = Fixture {
+        circuits: Arc::clone(&old.circuits),
+        ..Fixture::new()
+    };
+    let unfinished = old.admit(&config);
+    old.configuration.cancel();
+    let counted_before = gauges(&old);
+
+    // Before and after a request of the new configuration.
+    old.admit(&config);
+    assert_eq!(gauges(&new), [0, 0, 0]);
+    for _ in 0..2 {
+        new.admit(&config);
+        assert_eq!(gauges(&new), [0, 1, 0]);
+        old.admit(&config);
+    }
+    old.fail(&config, unfinished);
+    assert_eq!(gauges(&new), [1, 0, 1]);
+    assert_eq!(gauges(&old), counted_before);
+
+    // The circuit stays open during another reload, so nobody is admitted.
+    new.configuration.cancel();
+    let newest = Fixture {
+        circuits: Arc::clone(&old.circuits),
+        ..Fixture::new()
+    };
+    for _ in 0..2 {
+        assert!(!newest.breaker(&config).is_available(&newest.upstream));
+        assert_eq!(gauges(&newest), [1, 0, 1]);
+    }
+}
+
 #[test]
 fn a_response_counts_as_a_failure_only_as_configured() {
     let threshold = Some(Duration::from_millis(100));
@@ -612,6 +663,7 @@ fn a_disabled_circuit_breaker_ignores_an_open_circuit_and_records_nothing() {
         &fixture.sink,
         None,
         false,
+        &fixture.configuration,
     );
     assert!(disabled.is_available(open));
     assert!(disabled.upstream_state(open).is_none());

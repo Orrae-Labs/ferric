@@ -52,11 +52,26 @@ fn make_upstream_with_weight(url: &str, weight: u32) -> Arc<ResolvedUpstream> {
     })
 }
 
+/// The token of a configuration that stays in use.
+fn configuration() -> &'static Arc<tokio_util::sync::CancellationToken> {
+    static TOKEN: std::sync::LazyLock<Arc<tokio_util::sync::CancellationToken>> =
+        std::sync::LazyLock::new(Arc::default);
+    &TOKEN
+}
+
 fn cb_view<'a>(
     config: &'a crate::config::CircuitBreakerConfig,
     sink: &'a ferron_observability::CompositeEventSink,
 ) -> crate::upstream::circuit::CircuitBreaker<'a> {
-    crate::upstream::circuit::CircuitBreaker::new(None, None, Some(config), sink, None, false)
+    crate::upstream::circuit::CircuitBreaker::new(
+        None,
+        None,
+        Some(config),
+        sink,
+        None,
+        false,
+        configuration(),
+    )
 }
 
 fn select_among_all(
@@ -361,6 +376,7 @@ fn test_backend_set_reports_overloaded_exclusions() {
         &sink,
         None,
         false,
+        configuration(),
     );
     let affinity_map = AffinityMap::new(false);
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(WeightedRoundRobinState::new());
@@ -409,6 +425,7 @@ fn test_backend_set_reoffers_circuit_refused_backend_on_next_round() {
         &sink,
         None,
         false,
+        configuration(),
     );
     let affinity_map = AffinityMap::new(false);
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(WeightedRoundRobinState::new());

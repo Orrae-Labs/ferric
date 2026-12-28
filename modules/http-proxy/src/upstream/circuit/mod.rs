@@ -5,7 +5,6 @@ mod tests;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ferron_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::CircuitBreakerConfig;
@@ -25,7 +24,8 @@ pub(super) struct Acquisition {
 /// A view over the circuit-breaker state and configuration for one request.
 ///
 /// `try_acquire` and the `record_*` methods can move the circuit, and emit
-/// events when they do. The other public methods only read.
+/// events when they do. The other public methods only read, but the first one
+/// that finds a circuit after a reload adds it to the metrics.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -38,6 +38,8 @@ pub(crate) struct CircuitBreaker<'a> {
     event_sink: &'a ferron_observability::CompositeEventSink,
     event_trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
+    /// The token of the configuration that `event_sink` belongs to.
+    configuration: &'a Arc<CancellationToken>,
 }
 
 impl<'a> CircuitBreaker<'a> {
@@ -50,6 +52,7 @@ impl<'a> CircuitBreaker<'a> {
         event_sink: &'a ferron_observability::CompositeEventSink,
         event_trace_context: Option<ferron_observability::EventTraceContext>,
         metrics_resolved_ip: bool,
+        configuration: &'a Arc<CancellationToken>,
     ) -> Self {
         Self {
             state,
@@ -58,6 +61,7 @@ impl<'a> CircuitBreaker<'a> {
             event_sink,
             event_trace_context,
             metrics_resolved_ip,
+            configuration,
         }
     }
 
@@ -82,7 +86,15 @@ impl<'a> CircuitBreaker<'a> {
 
     fn refusal(&self, upstream: &Arc<ResolvedUpstream>) -> Option<Refusal> {
         let config = self.config?;
-        self.state?.get(upstream)?.refusal(config.open_duration)
+        let circuit = self.state?.get(upstream)?;
+        let refusal = circuit.refusal(config.open_duration)?;
+        let is_counted = circuit.is_counted();
+        drop(circuit);
+        if !is_counted {
+            // No request is admitted that would count it after a reload.
+            self.count(upstream);
+        }
+        Some(refusal)
     }
 
     /// `None` if the circuit breaker is disabled or has no entry for the
@@ -116,21 +128,22 @@ impl<'a> CircuitBreaker<'a> {
         };
 
         let mut is_new = false;
+        let circuit = circuits.get(upstream).unwrap_or_else(|| {
+            circuits
+                .entry(Arc::clone(upstream))
+                .or_insert_with(|| {
+                    is_new = true;
+                    CircuitBreakerState::default()
+                })
+                .downgrade()
+        });
+        let admitted = circuit.admit(config);
+        let is_counted = circuit.is_counted();
         // The events are emitted after the entry is unlocked.
-        let admitted = circuits
-            .get(upstream)
-            .unwrap_or_else(|| {
-                circuits
-                    .entry(Arc::clone(upstream))
-                    .or_insert_with(|| {
-                        is_new = true;
-                        CircuitBreakerState::default()
-                    })
-                    .downgrade()
-            })
-            .admit(config);
+        drop(circuit);
 
-        if is_new {
+        // It is new, or its last configuration was replaced.
+        if !is_counted {
             self.count(upstream);
         }
         let mut state_changed = is_new;
@@ -230,11 +243,12 @@ impl<'a> CircuitBreaker<'a> {
             .state
             .and_then(|circuits| circuits.get(upstream))
             .map(|circuit| {
-                circuit.count_in(
-                    self.event_sink,
-                    self.metrics_resolved_ip,
-                    configuration_in_use(),
-                )
+                circuit.count_in(CountedIn {
+                    status: circuit.status(),
+                    event_sink: self.event_sink.clone(),
+                    metrics_resolved_ip: self.metrics_resolved_ip,
+                    configuration: Arc::clone(self.configuration),
+                })
             });
         let Some((count, previous)) = counts else {
             return;
@@ -243,7 +257,9 @@ impl<'a> CircuitBreaker<'a> {
         if let Some(previous) = previous {
             emit_count(upstream, &previous, -1, trace_context);
         }
-        emit_count(upstream, &count, 1, trace_context);
+        if let Some(count) = count {
+            emit_count(upstream, &count, 1, trace_context);
+        }
     }
 
     /// `upstream_time_secs` is `None` if the time of the backend is unknown. With
@@ -364,26 +380,6 @@ fn emit_partial_state(
         description: Some("Number of circuit breakers in each state for each backend."),
         trace_context,
     }));
-}
-
-/// Set anew by every configuration that is loaded.
-static CONFIGURATION: PerConfiguration<()> = PerConfiguration::new();
-
-/// Tells the circuits about the configuration that is being loaded.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn begin_configuration() {
-    CONFIGURATION.set(());
-}
-
-/// The token of the configuration in use. While another one loads,
-/// [`CONFIGURATION_TOKEN`] already belongs to that one.
-pub(super) fn configuration_in_use() -> Arc<CancellationToken> {
-    CONFIGURATION
-        .get()
-        .map_or_else(|| CONFIGURATION_TOKEN.load_full(), |(token, ())| token)
 }
 
 /// Adds the circuit to the metrics as `count` says, or takes it out. The
