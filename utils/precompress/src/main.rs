@@ -3,6 +3,7 @@
 pub mod dictionary;
 
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::str::FromStr;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, crate_name, crate_version};
@@ -323,9 +324,11 @@ impl std::fmt::Display for CompressError {
 impl std::error::Error for CompressError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Sidecar(error) | Self::SidecarSize(error) | Self::Report(error) => Some(error),
+            Self::Sidecar(error) | Self::SidecarSize(error) | Self::Report(error) => {
+                std::error::Error::source(error)
+            }
             Self::SidecarTooLarge { .. } => None,
-            Self::Delta(error) => Some(error),
+            Self::Delta(error) => std::error::Error::source(error),
         }
     }
 }
@@ -538,19 +541,39 @@ struct Options {
     max_dictionaries: usize,
 }
 
-fn read_options(args: &ArgMatches) -> Result<Options, &'static str> {
+/// An argument that clap requires or gives a default, but did not return.
+#[derive(Debug)]
+enum MissingArgument {
+    Assets,
+    Threads,
+    MaxDictionaries,
+}
+
+impl std::fmt::Display for MissingArgument {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Assets => "Cannot obtain the assets paths",
+            Self::Threads => "Cannot obtain the number of threads",
+            Self::MaxDictionaries => "Cannot obtain the maximum number of dictionaries",
+        })
+    }
+}
+
+impl std::error::Error for MissingArgument {}
+
+fn read_options(args: &ArgMatches) -> Result<Options, MissingArgument> {
     let assets = args
         .get_many::<PathBuf>("assets")
-        .ok_or("Cannot obtain the assets paths")?
+        .ok_or(MissingArgument::Assets)?
         .cloned()
         .collect();
     let num_threads = *args
         .get_one::<usize>("threads")
-        .ok_or("Cannot obtain the number of threads")?;
+        .ok_or(MissingArgument::Threads)?;
     let previous = args.get_one::<PathBuf>("previous").cloned();
     let max_dictionaries = *args
         .get_one::<usize>("max_dictionaries")
-        .ok_or("Cannot obtain the maximum number of dictionaries")?;
+        .ok_or(MissingArgument::MaxDictionaries)?;
     Ok(Options {
         assets,
         num_threads,
@@ -561,11 +584,50 @@ fn read_options(args: &ArgMatches) -> Result<Options, &'static str> {
     })
 }
 
+#[derive(Debug)]
+enum CollectError {
+    List {
+        argument: PathBuf,
+        error: std::io::Error,
+    },
+    ResolveDirectory {
+        asset: PathBuf,
+        error: std::io::Error,
+    },
+}
+
+impl std::fmt::Display for CollectError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::List { argument, error } => write!(
+                formatter,
+                "Error obtaining paths at {}: {error}",
+                argument.display()
+            ),
+            Self::ResolveDirectory { asset, error } => write!(
+                formatter,
+                "Error resolving the directory of {}: {error}",
+                asset.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CollectError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::List { error, .. } | Self::ResolveDirectory { error, .. } => {
+                std::error::Error::source(error)
+            }
+        }
+    }
+}
+
 /// Every asset under the arguments, each listed once, with the places its
 /// dictionaries come from.
 fn collect_paths(
     options: &Options,
-) -> Result<Vec<(PathBuf, std::sync::Arc<DictionarySources>)>, String> {
+) -> Result<Vec<(PathBuf, std::sync::Arc<DictionarySources>)>, CollectError> {
     let mut paths = Vec::new();
 
     for assets_pathbuf in &options.assets {
@@ -578,12 +640,9 @@ fn collect_paths(
             }),
             max_dictionaries: options.max_dictionaries,
         });
-        let found = get_paths(assets_pathbuf).map_err(|err| {
-            format!(
-                "Error obtaining paths at {}: {}",
-                assets_pathbuf.display(),
-                err
-            )
+        let found = get_paths(assets_pathbuf).map_err(|error| CollectError::List {
+            argument: assets_pathbuf.clone(),
+            error,
         })?;
         paths.extend(
             found
@@ -594,13 +653,8 @@ fn collect_paths(
 
     // Overlapping arguments list an asset more than once. Two jobs for one
     // asset would truncate and write the same sidecars at the same time.
-    let Deduplicated { kept, conflicts } = without_duplicates(paths).map_err(|(path, err)| {
-        format!(
-            "Error resolving the directory of {}: {}",
-            path.display(),
-            err
-        )
-    })?;
+    let Deduplicated { kept, conflicts } = without_duplicates(paths)
+        .map_err(|(asset, error)| CollectError::ResolveDirectory { asset, error })?;
     for conflict in conflicts {
         eprintln!(
             "Warning: {} is listed under two asset arguments that look up earlier versions in different places; using the first, {}",
@@ -611,21 +665,21 @@ fn collect_paths(
     Ok(kept)
 }
 
-fn main() {
+fn main() -> ExitCode {
     let args = parse_arguments();
 
     let options = match read_options(&args) {
         Ok(options) => options,
-        Err(message) => {
-            eprintln!("{message}");
-            std::process::exit(1);
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
         }
     };
     let paths = match collect_paths(&options) {
         Ok(paths) => paths,
-        Err(message) => {
-            eprintln!("{message}");
-            std::process::exit(1);
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
         }
     };
     let Options {
@@ -637,14 +691,14 @@ fn main() {
 
     if check {
         match run_check(&paths) {
-            Ok(0) => return,
+            Ok(0) => return ExitCode::SUCCESS,
             Ok(problem_count) => {
                 eprintln!("{problem_count} dictionary delta problem(s) found");
             }
             Err(CheckError::Delta(err)) => eprintln!("Error checking deltas: {err}"),
             Err(CheckError::Report(err)) => eprintln!("Error writing the check report: {err}"),
         }
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     }
 
     let thread_pool = match rayon::ThreadPoolBuilder::new()
@@ -654,7 +708,7 @@ fn main() {
         Ok(pool) => pool,
         Err(err) => {
             eprintln!("Error initializing thread pool: {err}");
-            std::process::exit(1);
+            return ExitCode::FAILURE;
         }
     };
 
@@ -668,7 +722,7 @@ fn main() {
             Ok(indexes) => Some(indexes),
             Err(err) => {
                 eprintln!("Error listing directories: {err}");
-                std::process::exit(1);
+                return ExitCode::FAILURE;
             }
         }
     } else {
@@ -694,11 +748,14 @@ fn main() {
                 let dictionaries = indexes.map(|indexes| (sources.as_ref(), indexes));
                 if let Err(err) = compress_asset(&path, dictionaries) {
                     eprintln!("Error compressing asset at {}: {}", path.display(), err);
+                    // FIXME: other workers can be in the middle of a sidecar,
+                    // which this leaves truncated under its final name.
                     std::process::exit(1);
                 }
             });
         }
     });
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -807,6 +864,40 @@ mod tests {
                 .canonicalize()
                 .expect("canonical")
                 .join("app.js")
+        );
+    }
+
+    #[test]
+    fn collect_errors_name_the_path_and_the_cause_once() {
+        use std::error::Error as _;
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let missing = directory.path().join("missing");
+        let list = collect_paths(&Options {
+            assets: vec![missing.clone()],
+            num_threads: 1,
+            previous: None,
+            build_dictionaries: false,
+            check: false,
+            max_dictionaries: 3,
+        })
+        .expect_err("refused");
+        assert_eq!(
+            list.to_string(),
+            format!(
+                "Error obtaining paths at {}: Invalid path",
+                missing.display()
+            )
+        );
+        assert!(list.source().is_none());
+
+        let resolve = CollectError::ResolveDirectory {
+            asset: PathBuf::from("dist/app.js"),
+            error: std::io::Error::new(std::io::ErrorKind::NotFound, "gone"),
+        };
+        assert_eq!(
+            resolve.to_string(),
+            "Error resolving the directory of dist/app.js: gone"
         );
     }
 
