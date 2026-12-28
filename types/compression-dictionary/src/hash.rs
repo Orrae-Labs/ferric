@@ -54,9 +54,7 @@ impl DictionaryHash {
     pub fn of_content(content: &[u8]) -> Self {
         let digest = ring::digest::digest(&ring::digest::SHA256, content);
         let mut bytes = [0_u8; HASH_LEN];
-        for (slot, byte) in bytes.iter_mut().zip(digest.as_ref()) {
-            *slot = *byte;
-        }
+        bytes.copy_from_slice(digest.as_ref());
         Self(bytes)
     }
 
