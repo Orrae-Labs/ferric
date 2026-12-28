@@ -437,6 +437,7 @@
 - **Cancelled HTTP/3 requests stop their work**: when a client cancelled a request over HTTP/3 or its connection ended, Ferron went on with the request, for example with the request to the backend, until it wrote to the client the next time. It now stops at once.
 - **HTTP/3 accepts every valid length encoding**: Ferron closed an HTTP/3 connection with `H3_FRAME_ERROR` when a client wrote a frame type or length with more bytes than necessary, which QUIC allows.
 - **HTTP/3 tolerates streams that a client opens and drops**: Ferron closed an HTTP/3 connection when the client ended or reset a unidirectional stream before its type arrived, or reset a stream of an unknown type. Such streams are now ignored.
+- **`h3_*` settings that cannot be used are refused**: `h3_qpack_max_table_capacity` above 1073741823, and `h3_qpack_blocked_streams` or `h3_max_field_section_size` above 4611686018427387903, broke every HTTP/3 connection. They are now a configuration error, and `ferron validate` reports them.
 
 #### HTTP basic authentication
 

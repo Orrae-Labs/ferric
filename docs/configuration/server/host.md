@@ -220,9 +220,9 @@ The `early_hints` block sets the links. See [Response control](/docs/configurati
 | `h2_max_concurrent_streams`    | `<count: integer>`| unset   | Maximum concurrent streams.                                                                 |
 | `h2_max_header_list_size`      | `<size: integer>` | unset   | Maximum header list size. A high value enables HPACK memory exhaustion attacks.             |
 | `h2_enable_connect_protocol`   | `[bool]`          | `false` | Extended CONNECT (RFC 8441), which clients need for WebSocket over HTTP/2.                  |
-| `h3_qpack_max_table_capacity`  | `<size: integer>` | unset   | Maximum QPACK table capacity.                                                               |
-| `h3_qpack_blocked_streams`     | `<count: integer>`| unset   | Number of blocked streams.                                                                  |
-| `h3_max_field_section_size`    | `<size: integer>` | unset   | Maximum field section size. A high value enables QPACK memory exhaustion attacks.           |
+| `h3_qpack_max_table_capacity`  | `<size: integer>` | `0`     | Maximum QPACK table capacity in bytes, for each connection. Range: `0` to `1073741823`.     |
+| `h3_qpack_blocked_streams`     | `<count: integer>`| `0`     | Number of blocked streams.                                                                  |
+| `h3_max_field_section_size`    | `<size: integer>` | `65536` | Maximum field section size in bytes. A high value enables QPACK memory exhaustion attacks.  |
 | `h3_enable_connect_protocol`   | `[bool]`          | `false` | No effect for now. Ferron answers every tunnel over HTTP/3 with `501`.                      |
 
 Enabling HTTP/3 also starts a QUIC listener on the same port. Ferron adds an `Alt-Svc` header to responses so that clients discover HTTP/3.

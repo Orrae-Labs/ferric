@@ -511,6 +511,13 @@ const H2_INITIAL_WINDOW_SIZE_RANGE: std::ops::RangeInclusive<u32> = 0..=(1 << 31
 /// Protocol-mandated bounds for `h2_max_frame_size`.
 const H2_MAX_FRAME_SIZE_RANGE: std::ops::RangeInclusive<u32> = 16_384..=16_777_215;
 
+/// Bounds for `h3_qpack_max_table_capacity`, which is memory that each
+/// connection may use.
+const H3_QPACK_MAX_TABLE_CAPACITY_RANGE: std::ops::RangeInclusive<u64> = 0..=(1 << 30) - 1;
+
+/// Bounds of an HTTP/3 setting: a variable-length integer of QUIC.
+const H3_SETTING_RANGE: std::ops::RangeInclusive<u64> = 0..=(1 << 62) - 1;
+
 fn resolve_http_u32_in_range(
     http_config: Option<&ServerConfigurationBlock>,
     directive: &str,
@@ -540,9 +547,10 @@ fn resolve_http_u32_in_range(
     Ok(Some(parsed))
 }
 
-fn resolve_http_u64(
+fn resolve_http_u64_in_range(
     http_config: Option<&ServerConfigurationBlock>,
     directive: &str,
+    valid_range: &std::ops::RangeInclusive<u64>,
 ) -> anyhow::Result<Option<u64>> {
     let Some(value) = http_config.and_then(|config| config.get_value(directive)) else {
         return Ok(None);
@@ -552,9 +560,40 @@ fn resolve_http_u64(
         anyhow::bail!("http.{directive} must be a number");
     };
 
-    Ok(Some(u64::try_from(size).map_err(|_| {
-        anyhow::anyhow!("http.{directive} must be a non-negative integer")
-    })?))
+    let parsed = u64::try_from(size)
+        .map_err(|_| anyhow::anyhow!("http.{directive} must be a non-negative integer"))?;
+    if !valid_range.contains(&parsed) {
+        anyhow::bail!(
+            "http.{directive} must be between {} and {}",
+            valid_range.start(),
+            valid_range.end()
+        );
+    }
+
+    Ok(Some(parsed))
+}
+
+/// The `h3_*` settings of an `http` block.
+fn resolve_http3_settings(
+    http_config: Option<&ServerConfigurationBlock>,
+) -> anyhow::Result<common::Http3Settings> {
+    Ok(common::Http3Settings {
+        qpack_max_table_capacity: resolve_http_u64_in_range(
+            http_config,
+            "h3_qpack_max_table_capacity",
+            &H3_QPACK_MAX_TABLE_CAPACITY_RANGE,
+        )?,
+        qpack_blocked_streams: resolve_http_u64_in_range(
+            http_config,
+            "h3_qpack_blocked_streams",
+            &H3_SETTING_RANGE,
+        )?,
+        max_field_section_size: resolve_http_u64_in_range(
+            http_config,
+            "h3_max_field_section_size",
+            &H3_SETTING_RANGE,
+        )?,
+    })
 }
 
 /// Check the `http` block settings that have protocol-mandated value ranges.
@@ -564,8 +603,8 @@ fn resolve_http_u64(
 ///
 /// # Errors
 ///
-/// Returns an error when `h2_initial_window_size` or `h2_max_frame_size` is
-/// not an integer in its protocol range.
+/// Returns an error when `h2_initial_window_size`, `h2_max_frame_size` or a
+/// numeric `h3_*` setting is not an integer in its range.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -583,6 +622,7 @@ pub(crate) fn validate_http_settings(
         "h2_max_frame_size",
         Some(H2_MAX_FRAME_SIZE_RANGE),
     )?;
+    resolve_http3_settings(http_config)?;
     Ok(())
 }
 
@@ -700,11 +740,7 @@ fn resolve_http_connection_options(
             enable_connect_protocol: http_config
                 .is_some_and(|config| config.get_flag("h2_enable_connect_protocol")),
         },
-        h3: common::Http3Settings {
-            qpack_max_table_capacity: resolve_http_u64(http_config, "h3_qpack_max_table_capacity")?,
-            qpack_blocked_streams: resolve_http_u64(http_config, "h3_qpack_blocked_streams")?,
-            max_field_section_size: resolve_http_u64(http_config, "h3_max_field_section_size")?,
-        },
+        h3: resolve_http3_settings(http_config)?,
         proxy_protocol_enabled: http_config.is_some_and(|config| config.get_flag("protocol_proxy")),
     })
 }
@@ -2107,6 +2143,28 @@ mod tests {
             err.to_string().contains("between 0 and 2147483647"),
             "unexpected error: {err}"
         );
+    }
+
+    // Requirement: a setting that cannot be sent to clients is a configuration
+    // error, also in the validator, and not a broken connection.
+    #[test]
+    fn h3_settings_outside_their_range_are_rejected() {
+        for (directive, max) in [
+            ("h3_qpack_max_table_capacity", (1_i64 << 30) - 1),
+            ("h3_qpack_blocked_streams", (1 << 62) - 1),
+            ("h3_max_field_section_size", (1 << 62) - 1),
+        ] {
+            for (value, accepted) in [(0, true), (max, true), (max + 1, false), (-1, false)] {
+                let block = http_block(vec![(directive, entry(vec![num(value)], None))]);
+                for error in [
+                    resolve_http_connection_options(&block, &block).err(),
+                    validate_http_settings(http_config(&block)).err(),
+                ] {
+                    assert_eq!(error.is_none(), accepted, "{directive} {value}: {error:?}");
+                    assert!(error.is_none_or(|error| error.to_string().contains(directive)));
+                }
+            }
+        }
     }
 
     #[test]
