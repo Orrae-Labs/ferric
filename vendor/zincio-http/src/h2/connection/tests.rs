@@ -123,9 +123,11 @@ fn valid_preface_completes_handshake() {
         Some(Frame::Settings { ack: false, .. })
     ));
     // The client's SETTINGS is acknowledged.
-    assert!(decoded
-        .iter()
-        .any(|f| matches!(f, Frame::Settings { ack: true, .. })));
+    assert!(
+        decoded
+            .iter()
+            .any(|f| matches!(f, Frame::Settings { ack: true, .. }))
+    );
 }
 
 #[test]

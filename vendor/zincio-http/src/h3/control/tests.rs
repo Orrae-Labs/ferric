@@ -1,5 +1,5 @@
 use super::*;
-use crate::h3::frame::{Settings as FrameSettings, SETTINGS_QPACK_MAX_TABLE_CAPACITY};
+use crate::h3::frame::{SETTINGS_QPACK_MAX_TABLE_CAPACITY, Settings as FrameSettings};
 use crate::h3::transport::{Accept, Connection, OpenStreams, RecvStream, SendStream};
 use futures_util::task::noop_waker_ref;
 

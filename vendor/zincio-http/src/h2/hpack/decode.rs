@@ -5,9 +5,8 @@
 //! dynamic table across blocks.
 
 use super::{
-    integer, string,
+    HpackError, integer, string,
     table::{Header, Table},
-    HpackError,
 };
 use bytes::Bytes;
 
@@ -412,7 +411,10 @@ mod tests {
             ("location".into(), "https://www.example.com".into()),
         ];
         assert_eq!(
-            block(&mut decoder, "4803333032580770726976617465611d4d6f6e2c203231204f637420323031332032303a31333a323120474d546e1768747470733a2f2f7777772e6578616d706c652e636f6d"),
+            block(
+                &mut decoder,
+                "4803333032580770726976617465611d4d6f6e2c203231204f637420323031332032303a31333a323120474d546e1768747470733a2f2f7777772e6578616d706c652e636f6d"
+            ),
             first
         );
         assert_eq!(decoder.table().dynamic_len(), 4);
@@ -474,7 +476,10 @@ mod tests {
             ("location".into(), "https://www.example.com".into()),
         ];
         assert_eq!(
-            block(&mut decoder, "488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3"),
+            block(
+                &mut decoder,
+                "488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3"
+            ),
             first
         );
         assert_eq!(decoder.table().dynamic_len(), 4);

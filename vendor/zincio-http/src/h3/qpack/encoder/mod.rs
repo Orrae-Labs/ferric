@@ -39,7 +39,7 @@ use std::collections::VecDeque;
 use bytes::Bytes;
 
 use crate::h3::qpack::table::DynamicTable;
-use crate::h3::qpack::{static_table, QpackError};
+use crate::h3::qpack::{QpackError, static_table};
 use crate::hpack::{huffman, integer};
 
 /// `001` + 5-bit capacity: Set Dynamic Table Capacity (RFC 9204 4.3.1).

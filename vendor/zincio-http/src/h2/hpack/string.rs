@@ -1,6 +1,6 @@
 //! HPACK string literals (RFC 7541 Section 5.2).
 
-use super::{huffman, integer, HpackError};
+use super::{HpackError, huffman, integer};
 
 /// The Huffman-flag bit in the string literal length octet.
 const HUFFMAN_FLAG: u8 = 0x80;

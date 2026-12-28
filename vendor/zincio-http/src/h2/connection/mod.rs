@@ -19,21 +19,21 @@ use std::{
     collections::VecDeque,
     future::Future,
     pin::Pin,
-    sync::{atomic::AtomicBool, Arc},
+    sync::{Arc, atomic::AtomicBool},
     task::{Context, Poll},
     time::Duration,
 };
 
 use bytes::Bytes;
-use futures_util::{pin_mut, FutureExt, StreamExt};
+use futures_util::{FutureExt, StreamExt, pin_mut};
 use http::{Request, Response, StatusCode};
 use http_body::Body;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio_util::sync::CancellationToken;
 
 use super::codec::{
-    Frame, FrameDecoder, FrameWriter, Setting, CLIENT_PREFACE, DEFAULT_CONNECTION_WINDOW_SIZE,
-    DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, MAX_FRAME_SIZE_LIMIT,
+    CLIENT_PREFACE, DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_INITIAL_WINDOW_SIZE,
+    DEFAULT_MAX_FRAME_SIZE, Frame, FrameDecoder, FrameWriter, MAX_FRAME_SIZE_LIMIT, Setting,
 };
 use super::date::DateCache;
 use super::error::Reason;
@@ -45,8 +45,8 @@ const LINGER: Duration = Duration::from_secs(2);
 use super::stream::{
     BodyMsg, H2Body, MalformedRequest, ParsedRequest, StreamDriver, StreamEntry, StreamMsg,
 };
-use crate::early_hints::EarlyHints;
 use crate::Incoming;
+use crate::early_hints::EarlyHints;
 
 /// Per-connection behavior options.
 #[derive(Debug, Clone, Copy)]

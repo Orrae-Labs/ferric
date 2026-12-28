@@ -21,12 +21,12 @@ use std::{
 };
 
 use quinn::{Endpoint, TransportConfig, VarInt};
+use zincio_http::TransportError;
 use zincio_http::quinn::Connection as QuinnConnection;
 use zincio_http::transport::{
     Accept, BidiStream, Connection as TransportConnection, OpenStreams, RecvStream, SendStream,
     UniStream,
 };
-use zincio_http::TransportError;
 
 const H3_NO_ERROR: u64 = 0x0100;
 const H3_REQUEST_CANCELLED: u64 = 0x010c;
@@ -413,10 +413,12 @@ async fn shutdown_closes_both_sides_gracefully() {
             }
 
             // ... and stream acceptance ends in Ok(None).
-            assert!(std::future::poll_fn(|cx| client.poll_accept(cx))
-                .await
-                .expect("accept after close")
-                .is_none());
+            assert!(
+                std::future::poll_fn(|cx| client.poll_accept(cx))
+                    .await
+                    .expect("accept after close")
+                    .is_none()
+            );
             client
         });
 

@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use http_body_util::{BodyExt, Empty, Full};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use zincio_http::{prepare_upgrade, send_early_hints, Http1, Http1Options, HttpProtocol};
+use zincio_http::{Http1, Http1Options, HttpProtocol, prepare_upgrade, send_early_hints};
 
 #[tokio::test]
 async fn test_get_request() {
@@ -162,9 +162,11 @@ async fn test_connection_close() {
 
             // Assert the response
             assert!(response_buf.starts_with(b"HTTP/1.1 200 OK\r\n"));
-            assert!(response_buf
-                .windows(19)
-                .any(|w| w == b"connection: close\r\n"));
+            assert!(
+                response_buf
+                    .windows(19)
+                    .any(|w| w == b"connection: close\r\n")
+            );
 
             // The connection should be closed by the server. A read should return 0 bytes.
             let n = client_reader.read(&mut response_buf).await.unwrap();
@@ -345,8 +347,11 @@ async fn test_chunked_response_trailers() {
 
             // Assert the response
             assert!(response_buf.starts_with(b"HTTP/1.0 200 OK\r\n"));
-            assert!(response_buf
-                .ends_with(b"\r\n\r\nD\r\nHello, World!\r\n0\r\ncontent-type: text/plain\r\n\r\n"));
+            assert!(
+                response_buf.ends_with(
+                    b"\r\n\r\nD\r\nHello, World!\r\n0\r\ncontent-type: text/plain\r\n\r\n"
+                )
+            );
 
             server_task.await.unwrap().unwrap();
         })
@@ -699,9 +704,11 @@ async fn test_early_hints_before_final_response() {
             println!("response: {:?}", response_buf);
             // Expect 103 Early Hints followed by 200 OK for the final response
             assert!(response_buf.starts_with(b"HTTP/1.1 103 Early Hints\r\n"));
-            assert!(response_buf
-                .windows(21)
-                .any(|w| w == b"\r\n\r\nHTTP/1.1 200 OK\r\n"));
+            assert!(
+                response_buf
+                    .windows(21)
+                    .any(|w| w == b"\r\n\r\nHTTP/1.1 200 OK\r\n")
+            );
 
             let _ = server_task.await;
         })
@@ -1058,7 +1065,7 @@ mod zerocopy {
     use http_body_util::Full;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 
-    use zincio_http::{install_zerocopy_fd, Http1, Http1Options, HttpProtocol, ZerocopyWrite};
+    use zincio_http::{Http1, Http1Options, HttpProtocol, ZerocopyWrite, install_zerocopy_fd};
 
     /// A stream that sends zero-copy bodies itself, by reading the descriptor, and
     /// counts what it sent that way.

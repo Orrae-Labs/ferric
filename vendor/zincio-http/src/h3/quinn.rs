@@ -33,7 +33,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes};
-use futures_util::{ready, stream, Stream, StreamExt};
+use futures_util::{Stream, StreamExt, ready, stream};
 use tokio_util::sync::ReusableBoxFuture;
 
 use crate::h3::error::TransportError;

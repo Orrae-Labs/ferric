@@ -41,9 +41,9 @@ impl Body for Incoming {
     ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
         match self.get_mut() {
             #[cfg(feature = "h1")]
-            Self::H1(ref mut inner) => Pin::new(inner).poll_frame(cx),
+            Self::H1(inner) => Pin::new(inner).poll_frame(cx),
             #[cfg(feature = "h2")]
-            Self::H2(ref mut inner) => Pin::new(inner).poll_frame(cx),
+            Self::H2(inner) => Pin::new(inner).poll_frame(cx),
             #[cfg(feature = "h3")]
             Self::Boxed(inner) => inner.as_mut().poll_frame(cx),
             #[cfg(any(feature = "h2", feature = "h3"))]

@@ -23,8 +23,8 @@ mod upgrade;
 
 pub use error::{H3Error, TransportError};
 pub use frame::{
-    Frame, FrameDecoder, FrameError, Settings, MAX_FRAME_PAYLOAD, MAX_SETTINGS_ENTRIES,
-    MAX_SETTINGS_PAYLOAD,
+    Frame, FrameDecoder, FrameError, MAX_FRAME_PAYLOAD, MAX_SETTINGS_ENTRIES, MAX_SETTINGS_PAYLOAD,
+    Settings,
 };
 pub use options::*;
 
@@ -32,8 +32,8 @@ use std::{
     pin::Pin,
     rc::Rc,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
     time::Instant,
@@ -41,19 +41,19 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::stream::FuturesUnordered;
-use futures_util::{ready, Future, FutureExt, StreamExt};
+use futures_util::{Future, FutureExt, StreamExt, ready};
 use http::{Request, Response, StatusCode};
 use http_body::{Body, Frame as BodyFrame};
 use http_body_util::BodyExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    EarlyHints, HttpProtocol, Incoming, StreamErrorCallback, Upgrade, Upgraded,
     h3::{
         control::{ControlEvent, ControlStreams},
         date::DateCache,
         stream::{RequestStream, SharedCodecs, StreamError},
     },
-    EarlyHints, HttpProtocol, Incoming, StreamErrorCallback, Upgrade, Upgraded,
 };
 
 /// Application error codes from RFC 9114 Section 8.1 used by the driver.
@@ -564,10 +564,10 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
 
             match early_hints_rx.poll_recv(cx) {
                 Poll::Ready(Some(msg)) => {
-                    return Poll::Ready(Some(futures_util::future::Either::Right(Ok(msg))))
+                    return Poll::Ready(Some(futures_util::future::Either::Right(Ok(msg))));
                 }
                 Poll::Ready(None) => {
-                    return Poll::Ready(Some(futures_util::future::Either::Right(Err(()))))
+                    return Poll::Ready(Some(futures_util::future::Either::Right(Err(()))));
                 }
                 Poll::Pending => {}
             }
@@ -956,281 +956,287 @@ where
             // Bring up the control plane (control stream plus QPACK
             // encoder/decoder streams) and write the initial SETTINGS.
             std::future::poll_fn(|cx| -> Poll<Result<(), std::io::Error>> {
-                ready!(controls
-                    .poll_init(&mut conn, cx)
-                    .map_err(h3_control_error_to_io))?;
+                ready!(
+                    controls
+                        .poll_init(&mut conn, cx)
+                        .map_err(h3_control_error_to_io)
+                )?;
                 ready!(controls.poll_flush(cx).map_err(h3_control_error_to_io))?;
                 Poll::Ready(Ok(()))
             })
             .await?;
 
-            std::future::poll_fn(|cx| loop {
-                // A request-stream task hit a connection-scoped error: close
-                // the connection with the H3 code it recorded.
-                if let Some(code) = conn_state.lock().close_code.take() {
-                    if closing_with.is_none() {
-                        closing_with = Some(code);
-                        shutdown = true;
-                        control_dead = true;
-                    }
-                }
-
-                // Accept-timeout window: it bounds how long an idle
-                // connection waits for its next request, so it only runs
-                // while no request is in flight; a request (or response)
-                // that outlasts it must not start the graceful shutdown.
-                let mut timeout_fired = false;
-                if !ongoing.is_empty() {
-                    accept_sleep = None;
-                } else if let Some(sleep) = accept_sleep.as_mut() {
-                    if let Poll::Ready(()) = Pin::new(&mut *sleep).poll(cx) {
-                        accept_sleep = None;
-                        timeout_fired = true;
-                    }
-                } else if let Some(accept_timeout) = options.accept_timeout {
-                    accept_sleep = Some(zincio::time::sleep(accept_timeout));
-                    continue;
-                }
-
-                // Shutdown backstop: while graceful shutdown is pending on
-                // in-flight requests, re-poll periodically so the close
-                // with `H3_NO_ERROR` cannot be starved by a lost wake-up.
-                if let Some(sleep) = shutdown_sleep.as_mut() {
-                    if let Poll::Ready(()) = Pin::new(&mut *sleep).poll(cx) {
-                        sleep.reset(Instant::now() + std::time::Duration::from_millis(10));
-                        // Re-register the wake-up for the new deadline.
-                        let _ = Pin::new(&mut *sleep).poll(cx);
-                    }
-                }
-
-                // Graceful shutdown trigger.
-                let mut cancel_fired = false;
-                if let Some(fut) = cancel_fut.as_mut() {
-                    if let Poll::Ready(()) = fut.as_mut().poll(cx) {
-                        cancel_fired = true;
-                    }
-                }
-                if !shutdown {
-                    if cancel_fired {
-                        shutdown = true;
-                        outcome = Some(Ok(()));
-                    } else if timeout_fired {
-                        shutdown = true;
-                        outcome = Some(Err(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "accept timeout",
-                        )));
-                    }
-                }
-
-                // If the waiter is taken and waked up:
-                //   the task would be "waken" up and run again
-                // If the waiter is taken but nothing waked up while this is polling:
-                //   the task would be still running
-                {
-                    let mut waiter = shared.driver_waiter.lock();
-                    if waiter.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
-                        *waiter = Some(cx.waker().clone());
-                    }
-                }
-
-                // Hand the request streams' queued QPACK encoder
-                // instructions to the control plane.
-                controls.queue_encoder_streams_from_shared(&shared);
-
-                // Write the control plane's outbound streams. If the peer tore
-                // it down while we were shutting down (e.g. an h3 0.0.8 client
-                // resets its receive side once it sees GOAWAY), we stop trying
-                // to flush — the connection is already draining — but we must
-                // NOT close yet: in-flight requests still need to be served so
-                // the peer receives their responses before the application
-                // close. `control_dead` records that state so we neither spin
-                // on a terminal error nor send a close prematurely.
-                if !control_dead {
-                    match controls.poll_flush(cx) {
-                        Poll::Ready(Ok(())) => {}
-                        Poll::Ready(Err(err)) => {
-                            if shutdown {
-                                control_dead = true;
-                            } else {
-                                closing_with = Some(err.h3_code());
-                                closing_detail = Some(err.to_string());
-                                shutdown = true;
-                                control_dead = true;
-                            }
+            std::future::poll_fn(|cx| {
+                loop {
+                    // A request-stream task hit a connection-scoped error: close
+                    // the connection with the H3 code it recorded.
+                    if let Some(code) = conn_state.lock().close_code.take() {
+                        if closing_with.is_none() {
+                            closing_with = Some(code);
+                            shutdown = true;
+                            control_dead = true;
                         }
-                        Poll::Pending => {}
                     }
-                }
 
-                // Read the peer's control plane and react to its events.
-                if !control_dead {
-                    loop {
-                        match controls.poll_read(&mut conn, cx) {
-                            Poll::Ready(Ok(Some(ControlEvent::Goaway { .. }))) => {
-                                // The client is going away: stop accepting new
-                                // request streams and close once the in-flight
-                                // ones drain.
-                                if !shutdown {
-                                    shutdown = true;
-                                    outcome = Some(Ok(()));
-                                }
-                            }
-                            Poll::Ready(Ok(Some(_))) => {}
-                            Poll::Ready(Ok(None)) => {}
+                    // Accept-timeout window: it bounds how long an idle
+                    // connection waits for its next request, so it only runs
+                    // while no request is in flight; a request (or response)
+                    // that outlasts it must not start the graceful shutdown.
+                    let mut timeout_fired = false;
+                    if !ongoing.is_empty() {
+                        accept_sleep = None;
+                    } else if let Some(sleep) = accept_sleep.as_mut() {
+                        if let Poll::Ready(()) = Pin::new(&mut *sleep).poll(cx) {
+                            accept_sleep = None;
+                            timeout_fired = true;
+                        }
+                    } else if let Some(accept_timeout) = options.accept_timeout {
+                        accept_sleep = Some(zincio::time::sleep(accept_timeout));
+                        continue;
+                    }
+
+                    // Shutdown backstop: while graceful shutdown is pending on
+                    // in-flight requests, re-poll periodically so the close
+                    // with `H3_NO_ERROR` cannot be starved by a lost wake-up.
+                    if let Some(sleep) = shutdown_sleep.as_mut() {
+                        if let Poll::Ready(()) = Pin::new(&mut *sleep).poll(cx) {
+                            sleep.reset(Instant::now() + std::time::Duration::from_millis(10));
+                            // Re-register the wake-up for the new deadline.
+                            let _ = Pin::new(&mut *sleep).poll(cx);
+                        }
+                    }
+
+                    // Graceful shutdown trigger.
+                    let mut cancel_fired = false;
+                    if let Some(fut) = cancel_fut.as_mut() {
+                        if let Poll::Ready(()) = fut.as_mut().poll(cx) {
+                            cancel_fired = true;
+                        }
+                    }
+                    if !shutdown {
+                        if cancel_fired {
+                            shutdown = true;
+                            outcome = Some(Ok(()));
+                        } else if timeout_fired {
+                            shutdown = true;
+                            outcome = Some(Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "accept timeout",
+                            )));
+                        }
+                    }
+
+                    // If the waiter is taken and waked up:
+                    //   the task would be "waken" up and run again
+                    // If the waiter is taken but nothing waked up while this is polling:
+                    //   the task would be still running
+                    {
+                        let mut waiter = shared.driver_waiter.lock();
+                        if waiter.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
+                            *waiter = Some(cx.waker().clone());
+                        }
+                    }
+
+                    // Hand the request streams' queued QPACK encoder
+                    // instructions to the control plane.
+                    controls.queue_encoder_streams_from_shared(&shared);
+
+                    // Write the control plane's outbound streams. If the peer tore
+                    // it down while we were shutting down (e.g. an h3 0.0.8 client
+                    // resets its receive side once it sees GOAWAY), we stop trying
+                    // to flush — the connection is already draining — but we must
+                    // NOT close yet: in-flight requests still need to be served so
+                    // the peer receives their responses before the application
+                    // close. `control_dead` records that state so we neither spin
+                    // on a terminal error nor send a close prematurely.
+                    if !control_dead {
+                        match controls.poll_flush(cx) {
+                            Poll::Ready(Ok(())) => {}
                             Poll::Ready(Err(err)) => {
                                 if shutdown {
                                     control_dead = true;
+                                } else {
+                                    closing_with = Some(err.h3_code());
+                                    closing_detail = Some(err.to_string());
+                                    shutdown = true;
+                                    control_dead = true;
+                                }
+                            }
+                            Poll::Pending => {}
+                        }
+                    }
+
+                    // Read the peer's control plane and react to its events.
+                    if !control_dead {
+                        loop {
+                            match controls.poll_read(&mut conn, cx) {
+                                Poll::Ready(Ok(Some(ControlEvent::Goaway { .. }))) => {
+                                    // The client is going away: stop accepting new
+                                    // request streams and close once the in-flight
+                                    // ones drain.
+                                    if !shutdown {
+                                        shutdown = true;
+                                        outcome = Some(Ok(()));
+                                    }
+                                }
+                                Poll::Ready(Ok(Some(_))) => {}
+                                Poll::Ready(Ok(None)) => {}
+                                Poll::Ready(Err(err)) => {
+                                    if shutdown {
+                                        control_dead = true;
+                                        break;
+                                    }
+                                    closing_with = Some(err.h3_code());
+                                    closing_detail = Some(err.to_string());
+                                    shutdown = true;
+                                    control_dead = true;
                                     break;
                                 }
-                                closing_with = Some(err.h3_code());
-                                closing_detail = Some(err.to_string());
-                                shutdown = true;
-                                control_dead = true;
-                                break;
+                                Poll::Pending => break,
                             }
-                            Poll::Pending => break,
                         }
                     }
-                }
 
-                // Shutdown: either a protocol error (close immediately with
-                // the recorded H3 code) or a graceful drain (GOAWAY, then
-                // H3_NO_ERROR once every in-flight request has drained).
-                if shutdown {
-                    if let Some(code) = closing_with {
-                        ready!(conn
-                            .poll_shutdown(cx, code)
-                            .map_err(h3_transport_error_to_io))?;
-                        if let Some(outcome) = outcome.take() {
-                            return Poll::Ready(outcome);
+                    // Shutdown: either a protocol error (close immediately with
+                    // the recorded H3 code) or a graceful drain (GOAWAY, then
+                    // H3_NO_ERROR once every in-flight request has drained).
+                    if shutdown {
+                        if let Some(code) = closing_with {
+                            ready!(
+                                conn.poll_shutdown(cx, code)
+                                    .map_err(h3_transport_error_to_io)
+                            )?;
+                            if let Some(outcome) = outcome.take() {
+                                return Poll::Ready(outcome);
+                            }
+                            return Poll::Ready(Err(h3_connection_error(
+                                code,
+                                closing_detail.as_deref(),
+                            )));
                         }
-                        return Poll::Ready(Err(h3_connection_error(
-                            code,
-                            closing_detail.as_deref(),
-                        )));
-                    }
-                    if controls.goaway_sent().is_none() {
-                        controls.send_goaway(last_request_id);
-                    }
-                    if ongoing.is_empty() {
-                        // Give the send scheduler a grace window to flush
-                        // the last response before we close. See the comment
-                        // on `drain_grace` above.
-                        // Polled as soon as it is armed, so its wake-up is
-                        // registered before this poll returns `Pending`.
-                        let grace = drain_grace.get_or_insert_with(|| {
-                            zincio::time::sleep(std::time::Duration::from_millis(50))
-                        });
-                        if Pin::new(&mut *grace).poll(cx).is_ready() {
-                            ready!(conn
-                                .poll_shutdown(cx, H3_NO_ERROR)
-                                .map_err(h3_transport_error_to_io))?;
-                            return Poll::Ready(outcome.take().unwrap_or(Ok(())));
+                        if controls.goaway_sent().is_none() {
+                            controls.send_goaway(last_request_id);
                         }
-                    } else if shutdown_sleep.is_none() {
-                        let mut backstop =
-                            zincio::time::sleep(std::time::Duration::from_millis(10));
-                        // Registers the wake-up; the top of the loop re-arms it.
-                        let _ = Pin::new(&mut backstop).poll(cx);
-                        shutdown_sleep = Some(backstop);
+                        if ongoing.is_empty() {
+                            // Give the send scheduler a grace window to flush
+                            // the last response before we close. See the comment
+                            // on `drain_grace` above.
+                            // Polled as soon as it is armed, so its wake-up is
+                            // registered before this poll returns `Pending`.
+                            let grace = drain_grace.get_or_insert_with(|| {
+                                zincio::time::sleep(std::time::Duration::from_millis(50))
+                            });
+                            if Pin::new(&mut *grace).poll(cx).is_ready() {
+                                ready!(
+                                    conn.poll_shutdown(cx, H3_NO_ERROR)
+                                        .map_err(h3_transport_error_to_io)
+                                )?;
+                                return Poll::Ready(outcome.take().unwrap_or(Ok(())));
+                            }
+                        } else if shutdown_sleep.is_none() {
+                            let mut backstop =
+                                zincio::time::sleep(std::time::Duration::from_millis(10));
+                            // Registers the wake-up; the top of the loop re-arms it.
+                            let _ = Pin::new(&mut backstop).poll(cx);
+                            shutdown_sleep = Some(backstop);
+                        }
                     }
-                }
 
-                // Accept request streams.
-                loop {
-                    match conn.poll_accept(cx) {
-                        Poll::Ready(Ok(Some(stream))) => {
-                            let id = stream.id();
-                            last_request_id = last_request_id.max(id);
-                            if let Some(sleep) = accept_sleep.as_mut() {
-                                if let Some(timeout) = options.accept_timeout {
-                                    sleep.reset(Instant::now() + timeout);
+                    // Accept request streams.
+                    loop {
+                        match conn.poll_accept(cx) {
+                            Poll::Ready(Ok(Some(stream))) => {
+                                let id = stream.id();
+                                last_request_id = last_request_id.max(id);
+                                if let Some(sleep) = accept_sleep.as_mut() {
+                                    if let Some(timeout) = options.accept_timeout {
+                                        sleep.reset(Instant::now() + timeout);
+                                    } else {
+                                        accept_sleep = None;
+                                    }
                                 } else {
                                     accept_sleep = None;
                                 }
-                            } else {
-                                accept_sleep = None;
-                            }
-                            if shutdown
-                                && (controls.goaway_sent().is_none()
-                                    || id > controls.goaway_sent().unwrap_or(u64::MAX))
-                            {
-                                // A request after our GOAWAY: reject it
-                                // (RFC 9114 Section 5.2).
-                                let mut rejected = RequestStream::new(
-                                    stream,
-                                    shared.clone(),
-                                    enable_connect_protocol,
-                                );
-                                let _ = rejected.poll_reset(cx, H3_REQUEST_REJECTED);
-                            } else {
-                                let (end_tx, end_rx) = oneshot::async_channel();
-                                ongoing.push(end_rx);
-                                let request_stream =
-                                    Arc::new(tokio::sync::Mutex::new(RequestStream::new(
+                                if shutdown
+                                    && (controls.goaway_sent().is_none()
+                                        || id > controls.goaway_sent().unwrap_or(u64::MAX))
+                                {
+                                    // A request after our GOAWAY: reject it
+                                    // (RFC 9114 Section 5.2).
+                                    let mut rejected = RequestStream::new(
                                         stream,
                                         shared.clone(),
                                         enable_connect_protocol,
-                                    )));
-                                let request_fn = request_fn.clone();
-                                let date_cache = date_cache.clone();
-                                let shared = shared.clone();
-                                let conn_state_for_task = conn_state.clone();
-                                let stream_error_callback = stream_error_callback.clone();
-                                zincio::spawn(async move {
-                                    let _end = end_tx;
-                                    handle_request(
-                                        request_stream,
-                                        shared.clone(),
-                                        id,
-                                        request_fn,
-                                        date_cache,
-                                        send_continue_response,
-                                        send_date_header,
-                                        conn_state_for_task,
-                                        stream_error_callback,
-                                        header_read_timeout,
-                                    )
-                                    .await;
-                                });
+                                    );
+                                    let _ = rejected.poll_reset(cx, H3_REQUEST_REJECTED);
+                                } else {
+                                    let (end_tx, end_rx) = oneshot::async_channel();
+                                    ongoing.push(end_rx);
+                                    let request_stream =
+                                        Arc::new(tokio::sync::Mutex::new(RequestStream::new(
+                                            stream,
+                                            shared.clone(),
+                                            enable_connect_protocol,
+                                        )));
+                                    let request_fn = request_fn.clone();
+                                    let date_cache = date_cache.clone();
+                                    let shared = shared.clone();
+                                    let conn_state_for_task = conn_state.clone();
+                                    let stream_error_callback = stream_error_callback.clone();
+                                    zincio::spawn(async move {
+                                        let _end = end_tx;
+                                        handle_request(
+                                            request_stream,
+                                            shared.clone(),
+                                            id,
+                                            request_fn,
+                                            date_cache,
+                                            send_continue_response,
+                                            send_date_header,
+                                            conn_state_for_task,
+                                            stream_error_callback,
+                                            header_read_timeout,
+                                        )
+                                        .await;
+                                    });
+                                }
+                            }
+                            // The connection closed: nothing left to do.
+                            Poll::Ready(Ok(None)) => {
+                                return Poll::Ready(Ok(()));
+                            }
+                            Poll::Ready(Err(err)) => {
+                                return Poll::Ready(Err(h3_transport_error_to_io(err)));
+                            }
+                            Poll::Pending => {
+                                break;
                             }
                         }
-                        // The connection closed: nothing left to do.
-                        Poll::Ready(Ok(None)) => {
-                            return Poll::Ready(Ok(()));
-                        }
-                        Poll::Ready(Err(err)) => {
-                            return Poll::Ready(Err(h3_transport_error_to_io(err)));
-                        }
-                        Poll::Pending => {
-                            break;
-                        }
                     }
-                }
 
-                // Collect finished request tasks. Their completion
-                // receivers were registered on first poll, so parking
-                // below wakes whenever one finishes; a completion can
-                // race the registration, so re-check before parking. An
-                // empty set yields `None` from `poll_next` (there are no
-                // completions to observe).
-                match ongoing.poll_next_unpin(cx) {
-                    Poll::Ready(Some(Ok(()))) => continue,
-                    Poll::Ready(Some(Err(_))) => continue,
-                    Poll::Ready(None) => {}
-                    Poll::Pending => {}
-                }
-                // Shutting down with nothing in flight: go round once more so
-                // the block above arms the drain-grace timer, then park on it.
-                // Looping until the timer fires instead busy-waits for the
-                // whole grace window (a timer that only completes when the
-                // runtime drives it never fires at all).
-                if ongoing.is_empty() && shutdown && drain_grace.is_none() {
-                    continue;
-                }
+                    // Collect finished request tasks. Their completion
+                    // receivers were registered on first poll, so parking
+                    // below wakes whenever one finishes; a completion can
+                    // race the registration, so re-check before parking. An
+                    // empty set yields `None` from `poll_next` (there are no
+                    // completions to observe).
+                    match ongoing.poll_next_unpin(cx) {
+                        Poll::Ready(Some(Ok(()))) => continue,
+                        Poll::Ready(Some(Err(_))) => continue,
+                        Poll::Ready(None) => {}
+                        Poll::Pending => {}
+                    }
+                    // Shutting down with nothing in flight: go round once more so
+                    // the block above arms the drain-grace timer, then park on it.
+                    // Looping until the timer fires instead busy-waits for the
+                    // whole grace window (a timer that only completes when the
+                    // runtime drives it never fires at all).
+                    if ongoing.is_empty() && shutdown && drain_grace.is_none() {
+                        continue;
+                    }
 
-                return Poll::Pending;
+                    return Poll::Pending;
+                }
             })
             .await
         }

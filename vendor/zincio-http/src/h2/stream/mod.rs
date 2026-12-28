@@ -26,8 +26,8 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
 };
@@ -38,8 +38,8 @@ use http_body::{Body, Frame};
 use pin_project_lite::pin_project;
 
 use super::hpack::Header;
-use crate::early_hints::EarlyHintsReceiver;
 use crate::Protocol;
+use crate::early_hints::EarlyHintsReceiver;
 
 /// Messages the connection task sends to a stream task: request body
 /// frames and terminal signals.

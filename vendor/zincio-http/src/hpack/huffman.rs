@@ -14,8 +14,8 @@
 //! (<https://github.com/litespeedtech/ls-hpack>), which uses the same RFC
 //! code table.
 
-use super::huffman_table::HUFF_DFA8;
 use super::HpackError;
+use super::huffman_table::HUFF_DFA8;
 
 // __HPACK_HUFFMAN_TABLE__
 
@@ -389,7 +389,9 @@ mod tests {
         encode(b"www.example.com", &mut out);
         assert_eq!(
             out,
-            [0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff]
+            [
+                0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff
+            ]
         );
         assert_eq!(dec(&out).unwrap(), b"www.example.com");
     }

@@ -4,8 +4,8 @@ use std::{
     pin::Pin,
     str::FromStr,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
 };
@@ -16,7 +16,7 @@ use http_body::Body;
 use kanal::AsyncReceiver;
 use memchr::memmem;
 
-use crate::{h1::Http1, Incoming};
+use crate::{Incoming, h1::Http1};
 
 /// Coordinates `100 Continue` between the request-body consumer and the
 /// socket reader.
@@ -352,9 +352,7 @@ where
     }
 
     #[inline]
-    pub(crate) async fn read_request(
-        &mut self,
-    ) -> Result<Option<ReadRequest>, std::io::Error> {
+    pub(crate) async fn read_request(&mut self) -> Result<Option<ReadRequest>, std::io::Error> {
         let (request, body_tx, send_continue_body) = {
             let Some((head, headers)) = self.get_head().await? else {
                 return Ok(None);

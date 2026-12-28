@@ -1,13 +1,13 @@
 use std::io::IoSlice;
 
 use futures_util::FutureExt;
-use http::{header, HeaderMap, HeaderValue, Response, Version};
+use http::{HeaderMap, HeaderValue, Response, Version, header};
 use http_body::Body;
 use http_body_util::BodyExt;
 use tokio::io::AsyncWriteExt;
 
 use crate::h1::{
-    write_chunk_size, Http1, ZerocopyResponse, ZerocopySend, WRITE_BUF_BATCH_THRESHOLD,
+    Http1, WRITE_BUF_BATCH_THRESHOLD, ZerocopyResponse, ZerocopySend, write_chunk_size,
 };
 
 impl<Io> Http1<Io>

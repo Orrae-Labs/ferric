@@ -182,10 +182,11 @@ fn fresh_name_inserted_then_referenced() {
     let out = enc.encode_section(0, &[hdr("custom-key", "custom-value")]);
 
     let mut dec = Decoder::new(220, 8);
-    assert!(dec
-        .feed_encoder_stream(&out.encoder_stream)
-        .unwrap()
-        .is_empty());
+    assert!(
+        dec.feed_encoder_stream(&out.encoder_stream)
+            .unwrap()
+            .is_empty()
+    );
     let headers = dec.decode_block(&out.block, 4, 0).unwrap();
     assert_eq!(
         headers.as_deref(),
@@ -472,10 +473,11 @@ fn stream_finished_releases_budget() {
     // The HTTP/3 layer reports the stream finished (peer closed its
     // send side): the budget is released.
     dec.stream_finished(2);
-    assert!(dec
-        .decode_block(b"\x00\x00\x21a\x01b", 2, 0)
-        .unwrap()
-        .is_some());
+    assert!(
+        dec.decode_block(b"\x00\x00\x21a\x01b", 2, 0)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -485,10 +487,11 @@ fn stream_cancelled_releases_budget() {
     assert!(dec.decode_block(b"\x00\x01\xd1", 4, 0).unwrap().is_some());
     assert_eq!(hex(&dec.stream_cancelled(4)), "44");
     // The reset stream's budget is gone; sections fit again.
-    assert!(dec
-        .decode_block(b"\x00\x00\x21a\x01b", 4, 0)
-        .unwrap()
-        .is_some());
+    assert!(
+        dec.decode_block(b"\x00\x00\x21a\x01b", 4, 0)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -764,13 +767,14 @@ fn encoder_stream_refs_evicted_entry() {
     let mut dec = Decoder::new(220, 8);
     // Set Dynamic Table Capacity 220, insert (a,a), (b,b), (c,c), then
     // reduce the capacity to 34 so only c survives.
-    assert!(dec
-        .feed_encoder_stream(&[
+    assert!(
+        dec.feed_encoder_stream(&[
             0x3f, 0xbd, 0x01, 0x41, b'a', 0x01, b'a', 0x41, b'b', 0x01, b'b', 0x41, b'c', 0x01,
             b'c',
         ])
         .unwrap()
-        .is_empty());
+        .is_empty()
+    );
     assert!(dec.feed_encoder_stream(&[0x3f, 0x03]).unwrap().is_empty());
     assert_eq!(dec.dynamic.len(), 1);
     assert_eq!(
@@ -906,10 +910,11 @@ fn multi_section_round_trip() {
     let third = enc.encode_section(0, &[hdr(":method", "GET")]);
 
     let mut dec = Decoder::new(300, 8);
-    assert!(dec
-        .feed_encoder_stream(&first.encoder_stream)
-        .unwrap()
-        .is_empty());
+    assert!(
+        dec.feed_encoder_stream(&first.encoder_stream)
+            .unwrap()
+            .is_empty()
+    );
     let headers = dec.decode_block(&first.block, 1, 0).unwrap();
     assert_eq!(
         headers.as_deref(),
@@ -920,10 +925,11 @@ fn multi_section_round_trip() {
             ][..]
         )
     );
-    assert!(dec
-        .feed_encoder_stream(&second.encoder_stream)
-        .unwrap()
-        .is_empty());
+    assert!(
+        dec.feed_encoder_stream(&second.encoder_stream)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         dec.decode_block(&second.block, 1, 0).unwrap().as_deref(),
         Some(&[hdr("custom-key", "custom-value")][..])

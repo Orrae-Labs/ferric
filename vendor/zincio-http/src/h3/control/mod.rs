@@ -331,9 +331,11 @@ impl ControlStreams {
     pub(crate) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ControlError>> {
         if let Some(stream) = self.out_control.as_mut() {
             if !self.control_buf.is_empty() {
-                ready!(stream
-                    .poll_send(cx, &self.control_buf)
-                    .map_err(ControlError::from)?);
+                ready!(
+                    stream
+                        .poll_send(cx, &self.control_buf)
+                        .map_err(ControlError::from)?
+                );
                 self.control_buf.clear();
             }
         }

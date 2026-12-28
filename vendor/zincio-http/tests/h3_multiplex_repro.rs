@@ -26,7 +26,7 @@ use std::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zincio::RuntimeBuilder;
 use zincio_http::{
-    quinn::Connection as QuinnConnection, Http3, Http3Options, HttpProtocol, Incoming,
+    Http3, Http3Options, HttpProtocol, Incoming, quinn::Connection as QuinnConnection,
 };
 
 const LARGE_TOTAL: usize = 256 * 1024 * 1024;

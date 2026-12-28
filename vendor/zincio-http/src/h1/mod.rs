@@ -16,15 +16,15 @@ pub(crate) type RawHandle = std::os::windows::io::RawHandle;
 use std::{mem::MaybeUninit, time::UNIX_EPOCH};
 
 use bytes::{Buf, Bytes, BytesMut};
-use http::{header, HeaderMap, HeaderValue, Request, Response, Version};
+use futures_util::FutureExt as _;
+use http::{HeaderMap, HeaderValue, Request, Response, Version, header};
 use http_body::Body;
 use http_body_util::Empty;
-use futures_util::FutureExt as _;
 use memchr::memchr3_iter;
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
-use crate::{h1::writebuf::WriteBuf, EarlyHints, HttpProtocol, Incoming, Upgrade, Upgraded};
+use crate::{EarlyHints, HttpProtocol, Incoming, Upgrade, Upgraded, h1::writebuf::WriteBuf};
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 const WRITE_BUF_BATCH_THRESHOLD: usize = 16384;

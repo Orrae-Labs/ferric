@@ -35,7 +35,7 @@ use rustc_hash::FxHashMap;
 use crate::h3::qpack::error::QpackError;
 use crate::h3::qpack::static_table;
 use crate::h3::qpack::table::DynamicTable;
-use crate::hpack::{huffman, integer, HpackError};
+use crate::hpack::{HpackError, huffman, integer};
 
 /// `1` + 7-bit stream ID: Section Acknowledgment (RFC 9204 4.4.1).
 const SECTION_ACK: u8 = 0x80;

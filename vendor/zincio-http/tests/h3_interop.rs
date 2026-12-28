@@ -18,7 +18,7 @@ use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     pin::Pin,
-    sync::{mpsc, Arc},
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -29,8 +29,8 @@ use quinn::Endpoint;
 use tokio_util::sync::CancellationToken;
 use zincio::RuntimeBuilder;
 use zincio_http::{
-    qpack::{Decoder, Encoder, UnblockedSection},
     Frame, FrameDecoder, Http3, Http3Options, HttpProtocol, Incoming, Settings,
+    qpack::{Decoder, Encoder, UnblockedSection},
 };
 
 const H3_NO_ERROR: u64 = 0x0100;

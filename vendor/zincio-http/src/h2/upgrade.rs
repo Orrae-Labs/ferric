@@ -223,7 +223,7 @@ impl UpgradedSendStreamTask {
                     return Poll::Ready(Err(std::io::Error::new(
                         std::io::ErrorKind::BrokenPipe,
                         "request stream reset",
-                    )))
+                    )));
                 }
                 Poll::Pending => {}
             }

@@ -89,12 +89,14 @@ fn rejects_missing_required_pseudo_headers() {
         assert!(parse_request(&pairs.iter().map(pair_header).collect::<Vec<_>>()).is_err());
     }
     // Empty :path
-    assert!(parse_request(&[
-        Header::new(":method", "GET"),
-        Header::new(":scheme", "http"),
-        Header::new(":path", ""),
-    ])
-    .is_err());
+    assert!(
+        parse_request(&[
+            Header::new(":method", "GET"),
+            Header::new(":scheme", "http"),
+            Header::new(":path", ""),
+        ])
+        .is_err()
+    );
 }
 
 #[test]
@@ -124,13 +126,15 @@ fn rejects_connection_specific_headers() {
         ];
         assert!(parse_request(&headers).is_err(), "te: {te:?}");
     }
-    assert!(parse_request(&[
-        Header::new(":method", "GET"),
-        Header::new(":scheme", "http"),
-        Header::new(":path", "/"),
-        Header::new("te", "trailers"),
-    ])
-    .is_ok());
+    assert!(
+        parse_request(&[
+            Header::new(":method", "GET"),
+            Header::new(":scheme", "http"),
+            Header::new(":path", "/"),
+            Header::new("te", "trailers"),
+        ])
+        .is_ok()
+    );
 }
 
 #[test]

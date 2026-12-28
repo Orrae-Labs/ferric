@@ -15,8 +15,8 @@ use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use http_body::Body;
 use http_body_util::Full;
-use zincio::net::TcpListener;
 use zincio::RuntimeBuilder;
+use zincio::net::TcpListener;
 use zincio_http::{Http2, Http2Options, HttpProtocol, Incoming};
 
 #[test]

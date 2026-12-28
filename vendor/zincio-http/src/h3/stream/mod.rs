@@ -42,8 +42,8 @@ use tokio::sync::Notify;
 
 use crate::h3::error::{H3Error, TransportError};
 use crate::h3::frame::{
-    write_varint, Frame, FrameDecoder, FrameError, FRAME_CANCEL_PUSH, FRAME_DATA, FRAME_GOAWAY,
-    FRAME_HEADERS, FRAME_MAX_PUSH_ID, FRAME_PUSH_PROMISE, FRAME_SETTINGS,
+    FRAME_CANCEL_PUSH, FRAME_DATA, FRAME_GOAWAY, FRAME_HEADERS, FRAME_MAX_PUSH_ID,
+    FRAME_PUSH_PROMISE, FRAME_SETTINGS, Frame, FrameDecoder, FrameError, write_varint,
 };
 use crate::h3::qpack::{Decoder, Encoder, QpackError, UnblockedSection};
 use crate::h3::settings::LocalSettings;

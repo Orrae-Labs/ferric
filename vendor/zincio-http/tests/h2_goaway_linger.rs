@@ -11,7 +11,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{Request, Response};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use zincio_http::codec::{FrameWriter, CLIENT_PREFACE, DEFAULT_MAX_FRAME_SIZE};
+use zincio_http::codec::{CLIENT_PREFACE, DEFAULT_MAX_FRAME_SIZE, FrameWriter};
 use zincio_http::{Http2, Http2Options, HttpProtocol, Incoming};
 
 #[test]
