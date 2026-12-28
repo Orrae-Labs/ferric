@@ -111,6 +111,13 @@ fn main() {
 
     let analysis = source_analysis::analyze_input(&input);
     let formatted = formatter::format_config_with_analysis(&config, &fmt_config, Some(&analysis));
+    if !tree::reads_back_as(&formatted, config) {
+        eprintln!(
+            "ferron-fmt would change what this configuration means, so it wrote nothing. This is \
+             a bug in ferron-fmt."
+        );
+        process::exit(1);
+    }
 
     if cli.check {
         if input == formatted {

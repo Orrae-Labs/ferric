@@ -27,6 +27,8 @@ Use the formatter to keep style consistent across configuration files.
 > [!tip]
 > The formatter is idempotent. Running it again on its own output produces identical output.
 
+Before it writes anything, `ferron-fmt` reads its output back and compares it with the input. If they mean different things, it exits with code 1 and an error, and leaves the file as it is.
+
 ## Installation
 
 All Ferron distributions include `ferron-fmt` alongside the main server binary. See [Getting started](/docs/getting-started) for installation options.

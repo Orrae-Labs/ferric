@@ -1,8 +1,34 @@
 //! Changes of a parsed configuration before it is written or compared.
 
 use std::collections::HashMap;
+use std::str::FromStr as _;
 
 use ferronconf::{Block, Config, Statement};
+
+/// Whether `text` is a configuration that equals `config`, except for blank lines.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn reads_back_as(text: &str, mut config: Config) -> bool {
+    let Ok(mut read_back) = Config::from_str(text) else {
+        return false;
+    };
+    for config in [&mut config, &mut read_back] {
+        config.blank_lines_before.clear();
+        for block in config.statements.iter_mut().filter_map(child_block) {
+            clear_blank_lines(block);
+        }
+    }
+    read_back == config
+}
+
+fn clear_blank_lines(block: &mut Block) {
+    block.blank_lines_before.clear();
+    for child in block.statements.iter_mut().filter_map(child_block) {
+        clear_blank_lines(child);
+    }
+}
 
 /// Sorts the directives in blocks by name. Statements stay on their side of a `use` or
 /// `include`, because of a repeated directive the last one counts, also if one of them is from
@@ -96,8 +122,6 @@ const fn child_block(statement: &mut Statement) -> Option<&mut Block> {
 
 #[cfg(test)]
 mod tests {
-    use std::str::FromStr as _;
-
     use clap::Parser as _;
 
     use super::*;
@@ -107,6 +131,26 @@ mod tests {
         sort_directives(&mut config);
         let format = crate::Cli::parse_from(["ferron-fmt"]).format_config();
         crate::formatter::format_config_with_analysis(&config, &format, None)
+    }
+
+    // Requirement: `ferron-fmt` writes nothing that means something else, or that Ferron
+    // can't read. Blank lines can change.
+    #[test]
+    fn a_changed_configuration_does_not_read_back() {
+        let input =
+            "a.example {\n\n\n    root /b # why\n\n    if m {\n\n        status 1\n    }\n}\n";
+        for (text, is_equal) in [
+            (input.to_owned(), true),
+            (input.replace("\n\n", "\n"), true),
+            (input.replace("status 1", "status \"1\""), false),
+            (input.replace("why", "how"), false),
+            (input.replace("/b", "/c"), false),
+            (input.replace("a.example", "a.example b"), false),
+            (input.replace("status 1\n    }", "status 1\n"), false),
+        ] {
+            let config = Config::from_str(input).unwrap();
+            assert_eq!(reads_back_as(&text, config), is_equal, "{text}");
+        }
     }
 
     // Requirement: sorting does not change which of several directives counts.
