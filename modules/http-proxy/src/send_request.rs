@@ -362,17 +362,6 @@ impl PoolReturnInfo {
         }
     }
 
-    /// Whether the pooled connection is already closed.
-    ///
-    /// Closed connections must not be returned to the pool; they are
-    /// discarded instead so the next pull establishes a fresh one.
-    #[inline]
-    fn is_closed(&self) -> bool {
-        self.wrapper
-            .as_ref()
-            .is_some_and(SendRequestWrapper::is_closed)
-    }
-
     /// Discard the pulled slot without returning the connection.
     ///
     /// Used when the response body was truncated or abandoned mid-stream:
@@ -389,20 +378,34 @@ impl PoolReturnInfo {
 }
 
 impl Drop for PoolReturnInfo {
+    /// Returns the connection to the pool of this thread, the one it came from.
     #[inline]
     fn drop(&mut self) {
-        if let Some(wrapper) = self.wrapper.take()
-            && let Some(ref key) = self.key
-        {
-            // Return the connection to the thread-local pool.
-            // This is safe because we're on the same thread that pulled it.
-            crate::connections::return_connection_to_pool(
-                key,
-                wrapper,
-                self.local_limit_key.as_ref(),
-            );
+        let (Some(wrapper), Some(key)) = (self.wrapper.take(), self.key.take()) else {
+            return;
+        };
+        let limit_key = self.local_limit_key.as_ref();
+        match wrapper.check_ready(None) {
+            Readiness::Ready => {
+                crate::connections::return_connection_to_pool(&key, wrapper, limit_key);
+            }
+            // After a complete response, `Busy` means that the connection is
+            // about to close, or that the request is still being sent.
+            Readiness::Busy | Readiness::Dead => {
+                drop(wrapper);
+                crate::connections::discard_connection_to_pool(&key, limit_key);
+            }
         }
     }
+}
+
+/// How far the body of a response was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyProgress {
+    Reading,
+    /// Nothing of the response is left on the connection.
+    Ended,
+    Failed,
 }
 
 /// A tracked response body that returns the connection to the pool
@@ -414,13 +417,8 @@ impl Drop for PoolReturnInfo {
 )]
 pub(crate) struct TrackedBody<B> {
     inner: B,
-    /// Whether the upstream body has been fully drained.
-    ///
-    /// Updated on every `poll_frame` (and initialized at construction for
-    /// already-ended empty bodies). `Drop` is intentionally unbounded
-    /// (`Drop` impls may not add trait bounds), so the drain state is
-    /// cached here instead of querying `is_end_stream` at drop time.
-    drained: bool,
+    /// Kept here because `Drop` cannot ask `inner`: it has no trait bounds.
+    progress: BodyProgress,
     _tracker: Option<Arc<()>>,
     truncated_tracker: Option<TruncatedTracker>,
     pool_return_info: Option<PoolReturnInfo>,
@@ -437,10 +435,14 @@ impl<B> TrackedBody<B> {
     where
         B: hyper::body::Body,
     {
-        let drained = inner.is_end_stream();
+        let progress = if inner.is_end_stream() {
+            BodyProgress::Ended
+        } else {
+            BodyProgress::Reading
+        };
         Self {
             inner,
-            drained,
+            progress,
             _tracker: tracker,
             truncated_tracker,
             pool_return_info,
@@ -454,7 +456,7 @@ impl<B> TrackedBody<B> {
     /// without touching pool globals.
     #[inline]
     fn response_fully_drained(&self) -> bool {
-        self.drained
+        self.progress == BodyProgress::Ended
             && !self
                 .truncated_tracker
                 .as_ref()
@@ -468,11 +470,10 @@ impl<B> Drop for TrackedBody<B> {
         let Some(info) = self.pool_return_info.take() else {
             return;
         };
-        // Fully-drained bodies on live connections go back to idle.
         // Truncated/abandoned bodies (e.g. downstream QUIC stall mid-stream)
         // poison HTTP/1 reuse: discard the slot instead of parking a
         // half-read connection as idle for the next pull to block on.
-        if self.response_fully_drained() && !info.is_closed() {
+        if self.response_fully_drained() {
             drop(info);
         } else {
             info.discard();
@@ -494,7 +495,24 @@ where
     ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
         let this = self.as_mut().get_mut();
         let result = std::pin::Pin::new(&mut this.inner).poll_frame(cx);
-        this.drained = this.inner.is_end_stream();
+        this.progress = match (this.progress, &result) {
+            (BodyProgress::Failed, _) | (_, std::task::Poll::Ready(Some(Err(_)))) => {
+                BodyProgress::Failed
+            }
+            // The end of a chunked body only shows as the end of the frames.
+            (_, std::task::Poll::Ready(None)) => BodyProgress::Ended,
+            // Trailers are the last frame.
+            (_, std::task::Poll::Ready(Some(Ok(frame)))) if frame.is_trailers() => {
+                BodyProgress::Ended
+            }
+            (_, std::task::Poll::Ready(Some(Ok(_))) | std::task::Poll::Pending) => {
+                if this.inner.is_end_stream() {
+                    BodyProgress::Ended
+                } else {
+                    BodyProgress::Reading
+                }
+            }
+        };
         result
     }
 
@@ -904,5 +922,271 @@ mod tests {
         drive_to_completion(&mut tracked);
         assert!(state.truncated.load(std::sync::atomic::Ordering::Relaxed));
         assert!(!tracked.response_fully_drained());
+    }
+
+    /// How much of a response the client reads.
+    #[derive(Clone, Copy)]
+    enum ClientReads {
+        /// Up to the end of the frames, or an error.
+        Everything,
+        /// The first frame, and then the client is gone.
+        OneFrame,
+        Nothing,
+    }
+
+    /// Answers each request on each connection to it with `response`, and ends
+    /// a connection after the first one if `closes` is set.
+    fn backend(response: &'static str, closes: bool) -> std::net::SocketAddr {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                std::thread::spawn(move || {
+                    let mut head = Vec::new();
+                    let mut byte = [0];
+                    // The requests have no body, or one without an empty line.
+                    while stream.read(&mut byte).is_ok_and(|read| read == 1) {
+                        head.extend(byte);
+                        if head.ends_with(b"\r\n\r\n") {
+                            head.clear();
+                            if stream.write_all(response.as_bytes()).is_err() || closes {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        address
+    }
+
+    /// Sends one request to `address` like the proxy does, on a pooled
+    /// connection if there is one. Returns whether there was, and the body.
+    #[expect(
+        clippy::future_not_send,
+        reason = "the pool belongs to one thread, and `block_on` stays on it"
+    )]
+    async fn request(
+        manager: &crate::connections::ConnectionManager,
+        address: std::net::SocketAddr,
+        upstream: &Arc<ResolvedUpstream>,
+        body: UnsyncBoxBody<Bytes, std::io::Error>,
+        reads: ClientReads,
+    ) -> (bool, Vec<u8>) {
+        use http_body_util::BodyExt as _;
+
+        let mut item = manager
+            .pull(PoolKey {
+                upstream: Arc::clone(upstream),
+                client_ip: None,
+                generation: crate::connections::current_generation(),
+            })
+            .await;
+        let pooled = item.inner_mut().take();
+        let is_reused = pooled.is_some();
+        let mut wrapper = if let Some(wrapper) = pooled {
+            wrapper
+        } else {
+            let stream = zincio::net::PollTcpStream::connect(address).await.unwrap();
+            let mut stream = crate::send_net_io::SendTcpStreamPoll::new(stream);
+            #[expect(unsafe_code, reason = "the drop guard API is unsafe")]
+            // SAFETY: this is the only guard, and the connection task gets it.
+            let guard = unsafe { stream.get_drop_guard() };
+            http1_handshake(stream, guard).await.unwrap()
+        };
+        let request = Request::builder()
+            .method("POST")
+            .header("host", "backend")
+            .body(ProxyBody::new(body))
+            .unwrap();
+        let response = wrapper.send_request(request).await.unwrap();
+        let mut body = TrackedBody::new(
+            response.into_body(),
+            None,
+            None,
+            Some(PoolReturnInfo::from_item(item, wrapper)),
+        );
+        let depth = crate::connections::POOL_STATS.depth_of(upstream);
+        assert_eq!((depth.idle, depth.outstanding), (0, 1));
+
+        let mut received = Vec::new();
+        let frames = match reads {
+            ClientReads::Everything => usize::MAX,
+            ClientReads::OneFrame => 1,
+            ClientReads::Nothing => 0,
+        };
+        for _ in 0..frames {
+            let Some(Ok(frame)) = body.frame().await else {
+                break;
+            };
+            received.extend(frame.into_data().unwrap_or_default());
+        }
+        (is_reused, received)
+    }
+
+    fn upstream_at(address: std::net::SocketAddr) -> Arc<ResolvedUpstream> {
+        Arc::new(ResolvedUpstream {
+            proxy_to: format!("http://{address}"),
+            connect_to: None,
+            proxy_unix: None,
+            inner: crate::types::upstream::UpstreamInner {
+                weight: 1,
+                mtls: None,
+                priority: 0,
+                connection_timeout: None,
+                idle_timeout: Duration::from_mins(1),
+                // A slot that is not given back blocks the next request.
+                limit: Some(1),
+                settings: Arc::default(),
+            },
+            dns_status: crate::types::upstream::DnsResolutionStatus::default(),
+        })
+    }
+
+    fn no_body() -> UnsyncBoxBody<Bytes, std::io::Error> {
+        use http_body_util::BodyExt as _;
+        http_body_util::Empty::new()
+            .map_err(std::io::Error::other)
+            .boxed_unsync()
+    }
+
+    /// Sends three requests one after the other. Returns whether each of the
+    /// last two used the connection of the one before, and the bodies.
+    fn three_requests(
+        response: &'static str,
+        closes: bool,
+        reads: ClientReads,
+        body: fn() -> UnsyncBoxBody<Bytes, std::io::Error>,
+    ) -> (Vec<bool>, Vec<String>) {
+        let address = backend(response, closes);
+        let upstream = upstream_at(address);
+        let (results, received) = std::sync::mpsc::channel();
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let manager = crate::connections::ConnectionManager::with_global_limit(1024);
+                for _ in 0..3 {
+                    let exchange = request(&manager, address, &upstream, body(), reads);
+                    let exchange = zincio::time::timeout(Duration::from_secs(10), exchange).await;
+                    let (is_reused, received) = exchange.expect("the slot is free");
+                    // Every slot is given back, with its connection or not.
+                    let depth = crate::connections::POOL_STATS.depth_of(&upstream);
+                    assert_eq!(depth.outstanding, 0);
+                    assert!(depth.idle <= 1, "{depth:?}");
+                    results
+                        .send((is_reused, String::from_utf8(received).unwrap()))
+                        .unwrap();
+                }
+            });
+        let (reused, bodies): (Vec<_>, Vec<_>) = received.iter().unzip();
+        assert_eq!(reused.first(), Some(&false));
+        (reused.into_iter().skip(1).collect(), bodies)
+    }
+
+    // Requirement: a connection is used again once nothing of the response is
+    // left on it, whatever marks the end of the body.
+    #[test]
+    fn a_connection_is_reused_after_a_complete_response() {
+        for (response, body) in [
+            ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", "hello"),
+            ("HTTP/1.1 204 No Content\r\n\r\n", ""),
+            (
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+                 5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+                "hello world",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+                "",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nTrailer: x-sum\r\nTransfer-Encoding: chunked\r\n\r\n\
+                 5\r\nhello\r\n0\r\nX-Sum: 1\r\n\r\n",
+                "hello",
+            ),
+        ] {
+            let (reused, bodies) =
+                three_requests(response, false, ClientReads::Everything, no_body);
+            assert_eq!(reused, [true, true], "{response}");
+            assert_eq!(bodies, [body; 3], "{response}");
+        }
+    }
+
+    // Requirement: bytes of one response never become part of another one.
+    #[test]
+    fn a_connection_is_not_reused_if_the_response_is_not_over() {
+        const CHUNKED: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+             5\r\nhello\r\n0\r\n\r\n";
+        for (response, closes, reads) in [
+            // The client is gone before the end.
+            (CHUNKED, false, ClientReads::Nothing),
+            (
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+                false,
+                ClientReads::OneFrame,
+            ),
+            // The body ends in the middle, or is malformed.
+            (
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+                true,
+                ClientReads::Everything,
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nzz\r\n",
+                false,
+                ClientReads::Everything,
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhello",
+                true,
+                ClientReads::Everything,
+            ),
+            // The backend does not want another request.
+            (
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n\
+                 5\r\nhello\r\n0\r\n\r\n",
+                false,
+                ClientReads::Everything,
+            ),
+            // Only the end of the connection ends the body.
+            (
+                "HTTP/1.0 200 OK\r\n\r\nhello",
+                true,
+                ClientReads::Everything,
+            ),
+            (
+                "HTTP/1.1 200 OK\r\n\r\nhello",
+                true,
+                ClientReads::Everything,
+            ),
+        ] {
+            let (reused, _) = three_requests(response, closes, reads, no_body);
+            assert_eq!(reused, [false, false], "{response}");
+        }
+    }
+
+    // Requirement: a connection on which a request is still being sent does
+    // not get another one, although the backend has answered.
+    #[test]
+    fn a_connection_is_not_reused_while_its_request_is_sent() {
+        fn endless_upload() -> UnsyncBoxBody<Bytes, std::io::Error> {
+            use futures_util::StreamExt as _;
+            use http_body_util::BodyExt as _;
+            let start = futures_util::stream::iter([Ok(Frame::data(Bytes::from_static(b"a")))]);
+            http_body_util::StreamBody::new(start.chain(futures_util::stream::pending()))
+                .boxed_unsync()
+        }
+        let (reused, _) = three_requests(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            false,
+            ClientReads::Everything,
+            endless_upload,
+        );
+        assert_eq!(reused, [false, false]);
     }
 }

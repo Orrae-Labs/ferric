@@ -526,11 +526,12 @@ mod tests {
         let ret_info = crate::send_request::PoolReturnInfo::from_item(conn, wrapper);
         drop(ret_info);
 
-        // There should be one idle connection that's just returned to the pool
+        // The wrapper of this test has no connection, so nothing is returned
+        // to the pool, but the slot is free
         assert_eq!(
             get_stats_snapshot(&up),
             PoolDepth {
-                idle: 1,
+                idle: 0,
                 outstanding: 0
             }
         );

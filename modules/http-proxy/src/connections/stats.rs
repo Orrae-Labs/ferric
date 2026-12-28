@@ -143,6 +143,24 @@ impl PoolStatsCollector {
         depths
     }
 
+    /// The connections of all threads to `upstream`.
+    #[cfg(test)]
+    pub(crate) fn depth_of(&self, upstream: &Arc<ResolvedUpstream>) -> PoolDepth {
+        self.snapshot()
+            .into_iter()
+            .filter(|((_, other), _)| other == upstream)
+            .fold(
+                PoolDepth {
+                    idle: 0,
+                    outstanding: 0,
+                },
+                |sum, (_, depth)| PoolDepth {
+                    idle: sum.idle + depth.idle,
+                    outstanding: sum.outstanding + depth.outstanding,
+                },
+            )
+    }
+
     pub(super) fn snapshot(&self) -> Vec<(StatsKey, PoolDepth)> {
         self.counters
             .iter()

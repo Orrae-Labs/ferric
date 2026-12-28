@@ -191,6 +191,7 @@
 - **A backend stream that changes threads is safe to use**: the public types `SendTcpStreamPoll` and `SendUnixStreamPoll` can move to another thread, but used the state of the first thread there. Ferron itself uses a connection only on the thread that opened it, so this affected only programs that use the crate.
 - **`proxy_concurrent_conns` follows the configuration**: a reload without the directive kept the old limit until a restart, and now restores the default of 16384. Ferron ignored `proxy_concurrent_conns 0` without a message, and now refuses the configuration. The limit must be at least 1.
 - **An invalid entry in `dns_servers` is a configuration error**: Ferron left out entries that are not IP addresses, such as a hostname or an address with a port, without a message. If none was left, it asked the DNS servers of the system instead of the configured ones.
+- **Connections are kept after chunked responses**: Ferron closed the HTTP/1.1 connection to a backend after each response with `Transfer-Encoding: chunked`, so every request needed a new connection, and with TLS a new handshake. It now uses the connection again after the last chunk and the trailers. It still closes one whose response was not read to its end or had an error, and now also one that cannot take another request yet.
 
 #### Forward proxy
 

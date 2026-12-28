@@ -15,6 +15,7 @@ mod connection;
 mod intercept;
 mod migration;
 mod reload;
+mod reuse;
 mod support;
 
 use std::fmt::Write as _;
