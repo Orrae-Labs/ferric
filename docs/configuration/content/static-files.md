@@ -31,6 +31,8 @@ If a request continues below a matched file path, Ferron carries the unmatched s
 
 Ferron tries `index` names in order. The first existing file replaces the directory path in the file context. This applies only when the resolved path is a directory and there is no `path_info`.
 
+Each name is relative to the requested directory and can include a subdirectory, such as `app/index.html`. An absolute path, such as `/index.php`, or a name with `..` is a configuration error.
+
 ```ferron
 example.com {
     root /srv/www/example

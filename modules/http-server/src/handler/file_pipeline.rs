@@ -604,6 +604,17 @@ fn resolve_index_files(ctx: &HttpContext) -> Vec<String> {
     }
 }
 
+/// Whether a value of `index` names a file below the directory it is used in.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_index_name(name: &str) -> bool {
+    Path::new(name)
+        .components()
+        .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+}
+
 #[inline]
 fn resolve_disable_symlinks(ctx: &HttpContext) -> Result<SymlinkMode, FileConfigError> {
     let value = ctx.configuration.get_entry("disable_symlinks", false);
@@ -756,7 +767,9 @@ async fn try_resolve_index_files(
     disable_symlinks: SymlinkMode,
     request_path: &str,
 ) -> Result<Option<ResolvedHttpFile>, ResolutionError> {
-    for index in index_files {
+    // Validation refuses the other names. They are skipped, not forbidden, as
+    // every path below the root is tried as a directory first.
+    for index in index_files.iter().filter(|name| is_index_name(name)) {
         let index_path = directory.join(index);
 
         let reused_file =
@@ -958,6 +971,45 @@ mod tests {
 
     fn test_dir() -> TempDir {
         TempDir::new().expect("failed to create test directory")
+    }
+
+    // Requirement: an index name that leaves the directory is never opened and
+    // does not get in the way of other files and names.
+    #[tokio::test(flavor = "current_thread")]
+    async fn index_names_outside_the_directory_are_skipped() {
+        let parent = test_dir();
+        let root = parent.path().join("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let outside = parent.path().join("outside.html");
+        for file in [&outside, &root.join("page.html"), &root.join("sub/b.html")] {
+            std::fs::write(file, b"hello").unwrap();
+        }
+        let absolute = outside.to_string_lossy().into_owned();
+        let indexes = [
+            absolute.as_str(),
+            "../outside.html",
+            "../page.html",
+            "b.html",
+        ]
+        .map(String::from);
+
+        for mode in [SymlinkMode::On, SymlinkMode::IfNotOwner, SymlinkMode::Off] {
+            for (request, expected) in [
+                ("/page.html", Some("page.html")),
+                ("/sub/", Some("sub/b.html")),
+                ("/", Some("")),
+                ("/missing", None),
+            ] {
+                let resolved = resolve_http_file_target(&root, request, Some(&indexes), mode)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resolved.map(|file| file.file_path),
+                    expected.map(|path| root.join(path)),
+                    "{request}, {mode:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -18,6 +18,7 @@ use crate::config::{
     BlockDirective, PrepareError, block_argument, check_client_ip_is_unconditional, check_matcher,
     handle_error_codes, path_segments,
 };
+use crate::handler::file_pipeline::is_index_name;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -68,6 +69,7 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
         ], {});
 
         validate_directive!(config, ctx.used_directives, index, optional args(?), {});
+        check_index_names(config)?;
 
         validate_directive!(config, ctx.used_directives, trailing_slash_redirect, optional args(1) => [
             ServerConfigurationValue::Boolean(_, _)
@@ -88,6 +90,26 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
 
         Ok(())
     }
+}
+
+/// Refuses `index` names that lead out of the requested directory.
+fn check_index_names(
+    config: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    for entry in config.directives.get("index").into_iter().flatten() {
+        let mut names = entry
+            .args
+            .iter()
+            .filter_map(ServerConfigurationValue::as_str);
+        if let Some(name) = names.find(|name| !is_index_name(name)) {
+            return Err(ConfigurationValidationError::from(format!(
+                "`index` takes names of files in the requested directory, but `{name}` is an \
+                 absolute path or has `..`"
+            ))
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a `tls` directive that turns TLS on without a provider. Only the
@@ -760,6 +782,27 @@ mod tests {
             let config = parse(&format!("{{\n{tls}\n}}")).global_config;
             let result = check_tls_providers(&config).map_err(|error| error.to_string());
             assert_eq!(result.is_ok(), valid, "{tls}: {result:?}");
+        }
+    }
+
+    // Requirement: an `index` name that would never be used is an error.
+    #[test]
+    fn index_names_outside_the_directory_are_refused() {
+        for (names, refused) in [
+            ("index.html index.htm", None),
+            ("app/index.html ./index.html ..index.html", None),
+            ("index.html /index.php", Some("/index.php")),
+            ("\"../shared/index.html\"", Some("../shared/index.html")),
+            ("app/../index.html", Some("app/../index.html")),
+            ("a.html\nindex /b.html", Some("/b.html")),
+        ] {
+            let config = parse(&format!("{{\nindex {names}\n}}")).global_config;
+            let message = check_index_names(&config).err().map(|e| e.to_string());
+            match (&message, refused) {
+                (None, None) => {}
+                (Some(message), Some(name)) => assert!(message.contains(name), "{message}"),
+                _ => panic!("{names}: {message:?}"),
+            }
         }
     }
 
