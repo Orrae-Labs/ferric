@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use crossbeam_queue::ArrayQueue;
+use ferron_core::cast::usize_to_u64;
 
 /// Per-upstream flapping detection state.
 ///
@@ -63,7 +64,9 @@ impl FlappingState {
     #[inline]
     #[must_use]
     pub(crate) fn threshold(&self) -> Option<u64> {
-        self.transitions.as_ref().map(|t| t.capacity() as u64 + 1)
+        self.transitions
+            .as_ref()
+            .map(|t| usize_to_u64(t.capacity()) + 1)
     }
 
     /// Check whether the upstream is currently flapping.

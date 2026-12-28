@@ -167,8 +167,10 @@ fn select_least_connections(
             continue;
         }
         if let Some((prev_count, prev_weight)) = min_connections {
-            let current_score = (effective_count as u64) * u64::from(prev_weight);
-            let prev_score = (prev_count as u64) * u64::from(upstream.weight);
+            let current_score =
+                ferron_core::cast::usize_to_u64(effective_count) * u64::from(prev_weight);
+            let prev_score =
+                ferron_core::cast::usize_to_u64(prev_count) * u64::from(upstream.weight);
 
             match current_score.cmp(&prev_score) {
                 std::cmp::Ordering::Less => {
@@ -240,8 +242,8 @@ fn select_two_random(
 
     let prefer_idx1 = weight1 != 0
         && (weight2 == 0
-            || (effective_count1 as u64) * u64::from(weight2)
-                <= (effective_count2 as u64) * u64::from(weight1));
+            || ferron_core::cast::usize_to_u64(effective_count1) * u64::from(weight2)
+                <= ferron_core::cast::usize_to_u64(effective_count2) * u64::from(weight1));
 
     let index = if prefer_idx1 { idx1 } else { idx2 };
     // Winner's score first, loser's second

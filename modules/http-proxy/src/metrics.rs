@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use ferron_core::cast::usize_to_u64;
 use ferron_http::HttpContext;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_observability::{
@@ -467,7 +468,7 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
             name: "ferron.proxy.pool.idle",
             attributes: attrs.clone(),
             ty: MetricType::Gauge,
-            value: MetricValue::U64(idle as u64),
+            value: MetricValue::U64(usize_to_u64(idle)),
             unit: Some("{connection}"),
             description: Some("Current number of idle connections in the pool."),
             trace_context: None,
@@ -476,7 +477,7 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
             name: "ferron.proxy.pool.outstanding",
             attributes: attrs,
             ty: MetricType::Gauge,
-            value: MetricValue::U64(outstanding as u64),
+            value: MetricValue::U64(usize_to_u64(outstanding)),
             unit: Some("{connection}"),
             description: Some("Current number of outstanding (in-use) connections in the pool."),
             trace_context: None,
@@ -495,7 +496,7 @@ fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink) {
                 MetricAttributeValue::String(upstream.proxy_to.clone()),
             )],
             ty: MetricType::Gauge,
-            value: MetricValue::U64(limit as u64),
+            value: MetricValue::U64(usize_to_u64(limit)),
             unit: Some("{connection}"),
             description: Some("Current per-upstream local connection limit for this worker."),
             trace_context: None,
@@ -508,7 +509,7 @@ fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink) {
         name: "ferron.proxy.pool.global_limit",
         attributes: Vec::new(),
         ty: MetricType::Gauge,
-        value: MetricValue::U64(global_limit as u64),
+        value: MetricValue::U64(usize_to_u64(global_limit)),
         unit: Some("{connection}"),
         description: Some("Current global connection limit for reverse proxy."),
         trace_context: None,
@@ -593,7 +594,7 @@ fn emit_dns_ttl_gauges(
         name: "ferron.proxy.dns.cache_entries",
         attributes: Vec::new(),
         ty: MetricType::Gauge,
-        value: MetricValue::U64(ttl_stats.entry_count as u64),
+        value: MetricValue::U64(usize_to_u64(ttl_stats.entry_count)),
         unit: Some("{entry}"),
         description: Some("Number of active entries in the DNS cache."),
         trace_context: None,

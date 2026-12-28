@@ -1,8 +1,8 @@
-//! Named numeric conversions that can lose information.
+//! Named numeric conversions that `From` does not cover.
 //!
-//! Each helper is the one place a given lossy `as` cast is allowed. Integer
-//! conversions do not need a helper: call sites use `TryFrom` and say what
-//! happens when the value does not fit.
+//! Each helper is the one place a given `as` cast is allowed. Integer
+//! conversions that can fail do not need a helper: call sites use `TryFrom`
+//! and say what happens when the value does not fit.
 //!
 //! Float to integer helpers saturate, which is what `as` does: NaN becomes
 //! zero, and values outside the target range clamp to its bounds.
@@ -38,6 +38,13 @@ pub const fn usize_to_f64(value: usize) -> f64 {
 )]
 pub const fn i64_to_f64(value: i64) -> f64 {
     value as f64
+}
+
+/// Converts without loss: `usize` has at most 64 bits on every target of Rust.
+#[inline]
+#[must_use]
+pub const fn usize_to_u64(value: usize) -> u64 {
+    value as u64
 }
 
 /// Converts to `u64`, truncating toward zero. NaN and negatives become 0;
@@ -105,6 +112,12 @@ mod tests {
         assert_eq!(f64_to_usize_saturating(-0.0), 0);
         assert_eq!(f64_to_i64_saturating(-1e30), i64::MIN);
         assert_eq!(f64_to_i64_saturating(f64::NAN), 0);
+    }
+
+    #[test]
+    fn usize_to_u64_keeps_the_value() {
+        assert_eq!(usize_to_u64(0), 0);
+        assert_eq!(usize::try_from(usize_to_u64(usize::MAX)), Ok(usize::MAX));
     }
 
     #[test]

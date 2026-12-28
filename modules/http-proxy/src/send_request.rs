@@ -615,7 +615,7 @@ where
         match &result {
             std::task::Poll::Ready(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
-                    let len = data.len() as u64;
+                    let len = ferron_core::cast::usize_to_u64(data.len());
                     self.state
                         .bytes_received
                         .fetch_add(len, std::sync::atomic::Ordering::Relaxed);

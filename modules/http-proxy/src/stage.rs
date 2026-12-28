@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use ferron_core::cast::usize_to_u64;
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::pipeline::StageOutcome;
@@ -442,7 +443,7 @@ fn emit_request_metrics(
                 description: "Number of backends selected for a request (including retries).",
             },
             upstream_attrs.clone(),
-            MetricValue::U64(selected_backends_len as u64),
+            MetricValue::U64(usize_to_u64(selected_backends_len)),
         );
     }
 
@@ -875,7 +876,7 @@ impl ReverseProxyStage {
                 description: "Active tracked connections for the selected backend.",
             },
             upstream_attrs.clone(),
-            MetricValue::U64(active_conns as u64),
+            MetricValue::U64(usize_to_u64(active_conns)),
         );
 
         // Emit P2C+EWMA adaptive load balancing diagnostics for the selected backend
