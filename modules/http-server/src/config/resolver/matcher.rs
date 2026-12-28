@@ -3,7 +3,7 @@ use std::fmt;
 
 use ferron_core::config::{
     ServerConfigurationMatcherExpr, ServerConfigurationMatcherOperand,
-    ServerConfigurationMatcherOperator,
+    ServerConfigurationMatcherOperator, Variables,
 };
 use ferron_http::HttpContext;
 use ferron_http::variables::resolve_variable;
@@ -89,7 +89,7 @@ impl RegexPattern {
         match self {
             Self::Static(regex) => Some(Cow::Borrowed(regex)),
             Self::Dynamic { variable } => {
-                let pattern = resolve_variable(variable, ctx)?;
+                let pattern = resolve_operand_variable(variable, ctx)?;
                 Regex::new(&pattern).ok().map(Cow::Owned)
             }
         }
@@ -229,6 +229,14 @@ fn accepts_language(header: &str, language: &str) -> bool {
         )
 }
 
+/// The value of a variable, with `env.NAME` as in interpolated strings.
+fn resolve_operand_variable(name: &str, ctx: &HttpContext) -> Option<String> {
+    name.strip_prefix("env.").map_or_else(
+        || resolve_variable(name, ctx),
+        |env_name| ctx.resolve_env(env_name),
+    )
+}
+
 #[inline]
 fn resolve_matcher_operand<'a>(
     operand: &'a ServerConfigurationMatcherOperand,
@@ -236,7 +244,7 @@ fn resolve_matcher_operand<'a>(
 ) -> Option<Cow<'a, str>> {
     match operand {
         ServerConfigurationMatcherOperand::Identifier(name) => {
-            resolve_variable(name, ctx).map(Cow::Owned)
+            resolve_operand_variable(name, ctx).map(Cow::Owned)
         }
         ServerConfigurationMatcherOperand::String(s) => Some(Cow::Borrowed(s)),
         ServerConfigurationMatcherOperand::Integer(n) => Some(Cow::Owned(n.to_string())),
@@ -369,6 +377,44 @@ mod tests {
         })
         .unwrap();
         evaluate_matcher_condition(&compiled, ctx)
+    }
+
+    // Requirement: a condition can compare with a variable on the right. Text
+    // stays text, also when it looks like the name of a variable.
+    #[test]
+    fn placeholders_in_a_configuration_are_variables() {
+        for (condition, expected) in [
+            ("\"en\" in \"{{request.header.accept_language}}\"", true),
+            ("\"de\" in \"{{request.header.accept_language}}\"", false),
+            ("request.host == \"{{ request.header.x_name }}\"", true),
+            ("\"{{request.header.x_name}}\" == \"a.example\"", true),
+            ("request.host != \"{{request.header.x_name}}\"", false),
+            ("request.host ~ \"{{request.header.x_name}}\"", true),
+            ("request.host == \"{{request.header.x_unset}}\"", false),
+            ("\"{{env.PATH}}\" ~ \"/\"", true),
+            ("\"/usr/bin\" ~ \"{{env.FERRON_TEST_UNSET}}\"", false),
+            ("request.header.x_text == request.host", true),
+            ("request.header.x_text == \"request.host\"", true),
+            ("request.header.x_braces == \"{{no variable}}\"", true),
+        ] {
+            let mut ctx = make_test_context();
+            ctx.hostname = Some("a.example".to_string());
+            let request = http::Request::builder()
+                .header("Accept-Language", "en-US, de;q=0")
+                .header("X-Name", "a.example")
+                .header("X-Text", "request.host")
+                .header("X-Braces", "{{no variable}}");
+            ctx.req = Some(request.body(HttpRequest::default().into_body()).unwrap());
+            let configuration =
+                crate::config::testing::parse(&format!("match test {{\n{condition}\n}}"));
+            let exprs = configuration.global_config.matchers["test"].exprs.clone();
+            let compiled = CompiledMatcherExpr::new(exprs.into_iter().next().unwrap()).unwrap();
+            assert_eq!(
+                evaluate_matcher_condition(&compiled, &ctx),
+                expected,
+                "{condition}"
+            );
+        }
     }
 
     // Requirement: `in` compares whole items of an ordinary list, whatever it

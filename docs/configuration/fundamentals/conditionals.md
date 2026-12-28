@@ -28,7 +28,7 @@ Match a language:
 
 ```ferron
 match english_language {
-    "en" in request.header.accept_language
+    "en" in "{{request.header.accept_language}}"
 }
 
 example.com {
@@ -48,12 +48,12 @@ Operators available inside `match` blocks:
 | `!=`     | String inequality                                                                                                             |
 | `~`      | Regex match                                                                                                                   |
 | `!~`     | Negated regex match                                                                                                           |
-| `in`     | Left value must equal one of the comma-separated items in the right value, or match a language in `request.header.accept_language` |
+| `in`     | Left value must equal one of the comma-separated items in the right value, or match a language in `"{{request.header.accept_language}}"` |
 
 > [!note]
 > `in` splits the right-hand string on commas and trims each item.
 >
-> With `request.header.accept_language` on the right, `in` matches languages instead. `en` matches `en` as well as a regional variant such as `en-US`. A language with `q=0` is not accepted, and `en;q=0` also excludes the variants of `en`. Any other value on the right is an ordinary list, whatever it looks like: `api` is not in `api-v2,web`.
+> With `"{{request.header.accept_language}}"` on the right, `in` matches languages instead. `en` matches `en` as well as a regional variant such as `en-US`. A language with `q=0` is not accepted, and `en;q=0` also excludes the variants of `en`. Any other value on the right is an ordinary list, whatever it looks like: `api` is not in `api-v2,web`.
 
 > [!note]
 > All expressions inside one `match` block must pass (AND semantics).
@@ -62,6 +62,20 @@ Operators available inside `match` blocks:
 > Ferron compiles regex patterns when it loads the configuration. If the matcher of an `if` or `if_not` block contains a pattern that does not compile, validation, startup and reload fail with an error that names the matcher.
 >
 > A pattern taken from a variable compiles during the request. If the variable is unset or its value does not compile, the condition can't be evaluated and is not met, for `!~` as well as for `~`. See [Guard content with a matcher](#guard-content-with-a-matcher).
+
+### Variables in conditions
+
+On the left of an operator, write a variable by its name: `request.host`. On the right, write it as a quoted placeholder that is the whole value:
+
+```ferron
+match same_origin {
+    request.header.x_requested_host == "{{request.host}}"
+}
+```
+
+Without the braces, the right side is always text, quoted or not: `request.method == GET` compares with the text `GET`, and `request.header.x_requested_host == request.host` with the text `request.host`. Ferron logs a warning when a condition compares with text that is the name of a variable. A placeholder inside a longer text, such as `"www.{{request.host}}"`, is text as well. A raw string works like a normal one here.
+
+If the variable is unset, `==` and `in` are not met, unless both sides of `==` are unset. `"{{env.NAME}}"` reads an environment variable.
 
 ### Guard content with a matcher
 

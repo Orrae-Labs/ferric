@@ -166,6 +166,42 @@ fn resolve_cookie(n: &str, ctx: &HttpContext) -> Option<String> {
     })
 }
 
+/// Whether [`resolve_variable`] has a built-in variable of this name.
+#[must_use]
+pub fn is_variable_name(name: &str) -> bool {
+    #[cfg(feature = "mtls")]
+    if name == var::MTLS_CN {
+        return true;
+    }
+    matches!(
+        name,
+        var::REQUEST_METHOD
+            | var::REQUEST_URI_PATH
+            | var::REQUEST_URI_QUERY
+            | var::REQUEST_URI
+            | var::REQUEST_VERSION
+            | var::REQUEST_HOST
+            | var::REQUEST_SCHEME
+            | var::REQUEST_PATH_INFO
+            | var::SERVER_IP
+            | var::SERVER_PORT
+            | var::REMOTE_IP
+            | var::REMOTE_PORT
+            | var::AUTH_USER
+            | var::TRACE_ID
+            | var::TRACE_SPANID
+    ) || [
+        var::REQUEST_HEADER_PREFIX,
+        var::REQUEST_URI_QUERY_PREFIX,
+        var::REQUEST_COOKIE_PREFIX,
+    ]
+    .iter()
+    .any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty())
+    })
+}
+
 /// Resolve a variable by name from the HTTP context.
 ///
 /// Supports:

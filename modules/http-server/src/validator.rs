@@ -2,13 +2,16 @@ use std::collections::HashMap;
 
 use cidr::IpCidr;
 use ferron_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidatorContext, entry_span, first_entry_span,
-    validate_scoped_block,
+    ConfigurationValidationError, ConfigurationValidatorContext,
+    ConfigurationValidatorDiagnosticKind, entry_span, first_entry_span, validate_scoped_block,
 };
 use ferron_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationMatcherExpr,
+    ServerConfigurationMatcherOperand, ServerConfigurationValue,
 };
 use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
+
+use ferron_http::variables::is_variable_name;
 
 use crate::config::{
     BlockDirective, PrepareError, block_argument, check_client_ip_is_unconditional, check_patterns,
@@ -450,8 +453,31 @@ fn validate_conditional_blocks(
             ))
             .with_span(entry_span(entry)));
         }
+        for expr in &matcher.exprs {
+            if let Some(message) = condition_warning(name, expr) {
+                let span = matcher.span.clone();
+                ctx.diagnostics.push(ctx.create_diagnostic(
+                    ConfigurationValidatorDiagnosticKind::SecurityWarning,
+                    message,
+                    span,
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+/// What a condition of the matcher `name` may do other than its author expects.
+fn condition_warning(name: &str, expr: &ServerConfigurationMatcherExpr) -> Option<String> {
+    match &expr.right {
+        ServerConfigurationMatcherOperand::String(text) if is_variable_name(text) => Some(format!(
+            "Matcher '{name}' compares with the text `{text}`, not with the variable of that name; to use the variable, write \"{{{{{text}}}}}\""
+        )),
+        ServerConfigurationMatcherOperand::String(_)
+        | ServerConfigurationMatcherOperand::Identifier(_)
+        | ServerConfigurationMatcherOperand::Integer(_)
+        | ServerConfigurationMatcherOperand::Float(_) => None,
+    }
 }
 
 /// Validates that `if`, `if_not`, `location` and `handle_error` directives
@@ -629,6 +655,12 @@ mod tests {
 
     /// Validates the subblocks of every host block of `config`.
     fn validate(config: &str) -> Result<(), String> {
+        warnings(config).map(drop)
+    }
+
+    /// The messages of the diagnostics for the blocks of all hosts.
+    fn warnings(config: &str) -> Result<Vec<String>, String> {
+        let mut messages = Vec::new();
         for (_, block) in http_hosts(&parse(config)) {
             let mut ctx = ConfigurationValidatorContext {
                 used_directives: HashSet::new(),
@@ -638,8 +670,30 @@ mod tests {
                 scope: None,
             };
             validate_subblocks(&block, &mut ctx).map_err(|e| e.to_string())?;
+            messages.extend(ctx.diagnostics.into_iter().map(|d| d.message));
         }
-        Ok(())
+        Ok(messages)
+    }
+
+    // Requirement: `ferron validate` tells when a condition compares with the
+    // name of a variable instead of its value.
+    #[test]
+    fn a_variable_name_as_text_is_reported() {
+        for (condition, warned) in [
+            ("\"en\" in request.header.accept_language", true),
+            ("\"en\" in \"{{request.header.accept_language}}\"", false),
+            ("request.host == \"server.ip\"", true),
+            ("request.host == server.example.com", false),
+            ("request.method in \"GET,POST\"", false),
+            ("request.uri.path ~ \"^/request.uri\"", false),
+        ] {
+            let messages = warnings(&format!(
+                "match test {{\n{condition}\n}}\nexample.com:80 {{\nif test {{\nstatus 403\n}}\n}}"
+            ))
+            .unwrap();
+            let is_reported = messages.iter().any(|m| m.contains("write \"{{"));
+            assert_eq!(is_reported, warned, "{condition}: {messages:?}");
+        }
     }
 
     // Requirement: `ferron validate` refuses a timeout that cannot be applied.
