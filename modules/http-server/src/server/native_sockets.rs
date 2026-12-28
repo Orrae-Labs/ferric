@@ -4,8 +4,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use ferron_observability::{
-    CompositeEventSink, Event, LogAttributeValue, MetricAttributeValue, MetricEvent, MetricType,
-    MetricValue,
+    CompositeEventSink, Event, LogAttributeValue, Measurement, MetricAttributeValue, MetricEvent,
+    UnsignedOrFloat,
 };
 use ferron_tls::TlsConnectionParams;
 use tokio_util::sync::CancellationToken;
@@ -101,8 +101,7 @@ pub(super) fn emit_connection_error_metric(
                 MetricAttributeValue::StaticStr(stage),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{error}"),
         description: Some("Number of connection lifecycle errors by transport and stage."),
         trace_context: None,

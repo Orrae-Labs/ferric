@@ -537,8 +537,9 @@ impl<'a> ActiveRequestGuard<'a> {
         events.emit(Event::Metric(ferron_observability::MetricEvent {
             name: "http.server.active_requests",
             attributes: attrs.clone(),
-            ty: ferron_observability::MetricType::UpDownCounter,
-            value: ferron_observability::MetricValue::I64(1),
+            measurement: ferron_observability::Measurement::UpDownCounter(
+                ferron_observability::SignedOrFloat::I64(1),
+            ),
             unit: Some("{request}"),
             description: Some("Number of active HTTP server requests."),
             trace_context: trace_ctx.clone(),
@@ -558,8 +559,9 @@ impl Drop for ActiveRequestGuard<'_> {
             .emit(Event::Metric(ferron_observability::MetricEvent {
                 name: "http.server.active_requests",
                 attributes: std::mem::take(&mut self.attrs),
-                ty: ferron_observability::MetricType::UpDownCounter,
-                value: ferron_observability::MetricValue::I64(-1),
+                measurement: ferron_observability::Measurement::UpDownCounter(
+                    ferron_observability::SignedOrFloat::I64(-1),
+                ),
                 unit: Some("{request}"),
                 description: Some("Number of active HTTP server requests."),
                 trace_context: self.trace_ctx.take(),

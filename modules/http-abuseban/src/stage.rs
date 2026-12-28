@@ -216,8 +216,9 @@ fn reject_banned(
                 "ferron.abuseban.reason",
                 ferron_observability::MetricAttributeValue::String(reason.clone()),
             )],
-            ty: ferron_observability::MetricType::Counter,
-            value: ferron_observability::MetricValue::U64(1),
+            measurement: ferron_observability::Measurement::Counter(
+                ferron_observability::UnsignedOrFloat::U64(1),
+            ),
             unit: Some("{request}"),
             description: Some("Requests rejected due to IP ban."),
             trace_context: ferron_http::trace_context::current_event_trace_context(context),

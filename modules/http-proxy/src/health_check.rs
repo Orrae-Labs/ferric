@@ -539,15 +539,17 @@ fn emit_probe_metrics(
     event_sink: &ferron_observability::CompositeEventSink,
     metrics_resolved_ip: bool,
 ) {
-    use ferron_observability::{Event, MetricEvent, MetricType, MetricValue};
+    use ferron_observability::{Event, Measurement, MetricEvent, MetricValue, UnsignedOrFloat};
 
     let health_attrs = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
 
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.proxy.health.duration",
         attributes: health_attrs.clone(),
-        ty: MetricType::Histogram(None),
-        value: MetricValue::F64(average_duration_secs),
+        measurement: Measurement::Histogram {
+            buckets: None,
+            sample: UnsignedOrFloat::F64(average_duration_secs),
+        },
         unit: Some("s"),
         description: Some("Duration of active health check probe."),
         trace_context: None,
@@ -557,8 +559,7 @@ fn emit_probe_metrics(
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.health.failure",
             attributes: health_attrs,
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{probe}"),
             description: Some("Failed active health check probes."),
             trace_context: None,
@@ -574,8 +575,7 @@ fn emit_probe_metrics(
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.health.success",
             attributes: health_attrs,
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{probe}"),
             description: Some("Successful active health check probes."),
             trace_context: None,
@@ -586,8 +586,7 @@ fn emit_probe_metrics(
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.health.partial_success",
             attributes: health_attrs,
-            ty: MetricType::Gauge,
-            value: MetricValue::F64(ratio),
+            measurement: Measurement::Gauge(MetricValue::F64(ratio)),
             unit: Some("{probe}"),
             description: Some("Partially successful active health check probes (percentage of successes in 0.0-1.0 scale)."),
             trace_context: None,

@@ -7,8 +7,8 @@ use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpFileContext, HttpResponse};
 use ferron_observability::{
-    CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent,
-    MetricAttributeValue, MetricEvent, MetricType, MetricValue, TraceAttributeValue,
+    CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, Measurement,
+    MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use http::Response;
 use http_body_util::BodyExt;
@@ -392,8 +392,7 @@ fn emit_failure_metric(ctx: &HttpFileContext, exit_code_str: String) {
                 MetricAttributeValue::String(exit_code_str),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
         description: Some("Number of CGI requests that failed with a non-zero exit code."),
         trace_context: ferron_http::trace_context::current_event_trace_context(&ctx.http),
@@ -424,8 +423,7 @@ fn emit_stderr_events(
     events.emit(Event::Metric(MetricEvent {
         name: "ferron.cgi.stderr_errors",
         attributes: vec![],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{error}"),
         description: Some("Number of CGI requests that produced non-empty stderr output."),
         trace_context,
@@ -492,8 +490,10 @@ fn record_success(
     ctx.http.events.emit(Event::Metric(MetricEvent {
         name: "ferron.cgi.process.duration",
         attributes: vec![],
-        ty: MetricType::Histogram(None),
-        value: MetricValue::F64(process_duration),
+        measurement: Measurement::Histogram {
+            buckets: None,
+            sample: UnsignedOrFloat::F64(process_duration),
+        },
         unit: Some("s"),
         description: Some("Duration of CGI process execution."),
         trace_context: ferron_http::trace_context::current_event_trace_context(&ctx.http),
@@ -501,8 +501,7 @@ fn record_success(
     ctx.http.events.emit(Event::Metric(MetricEvent {
         name: "ferron.cgi.requests",
         attributes: vec![],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
         description: Some("Number of CGI requests processed."),
         trace_context: ferron_http::trace_context::current_event_trace_context(&ctx.http),

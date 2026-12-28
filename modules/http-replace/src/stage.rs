@@ -12,7 +12,7 @@ use ferron_core::registry::StageConstraint;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{Event, MetricEvent, MetricType, MetricValue, TraceAttributeValue};
+use ferron_observability::{Event, Measurement, MetricEvent, TraceAttributeValue, UnsignedOrFloat};
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, LAST_MODIFIED};
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
@@ -161,8 +161,7 @@ impl HttpReplaceStage {
             ctx.events.emit(Event::Metric(MetricEvent {
                 name,
                 attributes: vec![],
-                ty: MetricType::Counter,
-                value: MetricValue::U64(1),
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some(RESPONSE_UNIT),
                 description: Some(description),
                 trace_context: current_event_trace_context(ctx),

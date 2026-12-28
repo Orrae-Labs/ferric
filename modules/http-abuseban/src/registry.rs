@@ -561,8 +561,9 @@ impl AbuseRecorder for AbuseRegistry {
                         "ferron.abuseban.reason",
                         ferron_observability::MetricAttributeValue::String(event.reason.clone()),
                     )],
-                    ty: ferron_observability::MetricType::Counter,
-                    value: ferron_observability::MetricValue::U64(1),
+                    measurement: ferron_observability::Measurement::Counter(
+                        ferron_observability::UnsignedOrFloat::U64(1),
+                    ),
                     unit: Some("{request}"),
                     description: Some("Requests that triggered an IP ban."),
                     trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
@@ -631,8 +632,9 @@ pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, acti
                 "ferron.abuseban.reason",
                 ferron_observability::MetricAttributeValue::String(reason.to_string()),
             )],
-            ty: ferron_observability::MetricType::Counter,
-            value: ferron_observability::MetricValue::U64(1),
+            measurement: ferron_observability::Measurement::Counter(
+                ferron_observability::UnsignedOrFloat::U64(1),
+            ),
             unit: Some("{ban}"),
             description: Some("IP bans that expired."),
             trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
@@ -647,8 +649,9 @@ fn emit_active_bans_gauge(ctx: &HttpContext, active_bans: u64) {
         ferron_observability::MetricEvent {
             name: "ferron.abuseban.active_bans",
             attributes: vec![],
-            ty: ferron_observability::MetricType::Gauge,
-            value: ferron_observability::MetricValue::U64(active_bans),
+            measurement: ferron_observability::Measurement::Gauge(
+                ferron_observability::MetricValue::U64(active_bans),
+            ),
             unit: Some("{ban}"),
             description: Some("Current number of active IP bans."),
             trace_context: ferron_http::trace_context::current_event_trace_context(ctx),

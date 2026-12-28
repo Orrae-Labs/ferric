@@ -19,8 +19,8 @@ use ferron_core::registry::RegistryBuilder;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{
-    Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, MetricEvent, MetricType,
-    MetricValue, TraceAttributeValue,
+    Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
+    TraceAttributeValue, UnsignedOrFloat,
 };
 use http_body_util::BodyExt;
 
@@ -96,8 +96,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
                         "http.response.status_code",
                         MetricAttributeValue::I64(i64::from(status_code)),
                     )],
-                    ty: MetricType::Counter,
-                    value: MetricValue::U64(1),
+                    measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                     unit: Some("{request}"),
                     description: Some(
                         "Number of CORS preflight requests handled before the rest of the HTTP pipeline.",

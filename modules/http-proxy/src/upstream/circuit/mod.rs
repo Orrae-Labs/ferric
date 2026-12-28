@@ -272,8 +272,9 @@ impl<'a> CircuitBreaker<'a> {
             self.event_sink,
             upstream,
             "ferron.proxy.circuit.open_total",
-            ferron_observability::MetricType::UpDownCounter,
-            ferron_observability::MetricValue::I64(-1),
+            ferron_observability::Measurement::UpDownCounter(
+                ferron_observability::SignedOrFloat::I64(-1),
+            ),
             self.event_trace_context.clone(),
             self.metrics_resolved_ip,
         );
@@ -329,8 +330,9 @@ impl<'a> CircuitBreaker<'a> {
             self.event_sink,
             upstream,
             "ferron.proxy.circuit.open_total",
-            ferron_observability::MetricType::UpDownCounter,
-            ferron_observability::MetricValue::I64(1),
+            ferron_observability::Measurement::UpDownCounter(
+                ferron_observability::SignedOrFloat::I64(1),
+            ),
             self.event_trace_context.clone(),
             self.metrics_resolved_ip,
         );
@@ -519,8 +521,9 @@ impl<'a> CircuitBreaker<'a> {
                 self.event_sink,
                 upstream,
                 "ferron.proxy.circuit.open_total",
-                ferron_observability::MetricType::UpDownCounter,
-                ferron_observability::MetricValue::I64(-1),
+                ferron_observability::Measurement::UpDownCounter(
+                    ferron_observability::SignedOrFloat::I64(-1),
+                ),
                 self.event_trace_context.clone(),
                 self.metrics_resolved_ip,
             );
@@ -558,8 +561,7 @@ pub(crate) fn emit_circuit_metric(
     event_sink: &ferron_observability::CompositeEventSink,
     upstream: &Arc<ResolvedUpstream>,
     name: &'static str,
-    metric_type: ferron_observability::MetricType,
-    value: ferron_observability::MetricValue,
+    measurement: ferron_observability::Measurement,
     trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
@@ -569,8 +571,7 @@ pub(crate) fn emit_circuit_metric(
     event_sink.emit(Event::Metric(MetricEvent {
         name,
         attributes,
-        ty: metric_type,
-        value,
+        measurement,
         unit: Some("{circuit}"),
         description: Some("Circuit breaker state and transitions for upstream backends."),
         trace_context,
@@ -599,8 +600,9 @@ fn emit_circuit_transition_metric(
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.circuit.partial_state",
             attributes: old_attributes,
-            ty: ferron_observability::MetricType::UpDownCounter,
-            value: ferron_observability::MetricValue::I64(-1),
+            measurement: ferron_observability::Measurement::UpDownCounter(
+                ferron_observability::SignedOrFloat::I64(-1),
+            ),
             unit: Some("{circuit}"),
             description: Some("Number of circuit breakers in each state for each backend."),
             trace_context: trace_context.clone(),
@@ -616,8 +618,9 @@ fn emit_circuit_transition_metric(
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.proxy.circuit.partial_state",
         attributes: new_attributes,
-        ty: ferron_observability::MetricType::UpDownCounter,
-        value: ferron_observability::MetricValue::I64(1),
+        measurement: ferron_observability::Measurement::UpDownCounter(
+            ferron_observability::SignedOrFloat::I64(1),
+        ),
         unit: Some("{circuit}"),
         description: Some("Number of circuit breakers in each state for each backend."),
         trace_context,
@@ -687,8 +690,9 @@ impl Drop for CircuitBreakerHalfOpenTimeoutGuard<'_> {
                 &self.event_sink,
                 self.upstream,
                 "ferron.proxy.circuit.half_open_timeouts",
-                ferron_observability::MetricType::Counter,
-                ferron_observability::MetricValue::U64(1),
+                ferron_observability::Measurement::Counter(
+                    ferron_observability::UnsignedOrFloat::U64(1),
+                ),
                 self.event_trace_context.clone(),
                 self.metrics_resolved_ip,
             );

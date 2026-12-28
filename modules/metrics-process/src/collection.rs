@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use ferron_core::cast::usize_to_f64;
 use ferron_observability::{
-    CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
+    CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
+    SignedOrFloat, UnsignedOrFloat,
 };
 
 cfg_select! {
@@ -150,8 +151,7 @@ fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
     event_sink.emit(Event::Metric(MetricEvent {
         name: "process.cpu.time",
         attributes: vec![("cpu.mode", MetricAttributeValue::String("user".to_string()))],
-        ty: MetricType::Counter,
-        value: MetricValue::F64(cpu_user_time_increase),
+        measurement: Measurement::Counter(UnsignedOrFloat::F64(cpu_user_time_increase)),
         unit: Some("s"),
         description: Some("Total CPU seconds broken down by different states."),
         trace_context: None,
@@ -163,8 +163,7 @@ fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
             "cpu.mode",
             MetricAttributeValue::String("system".to_string()),
         )],
-        ty: MetricType::Counter,
-        value: MetricValue::F64(cpu_system_time_increase),
+        measurement: Measurement::Counter(UnsignedOrFloat::F64(cpu_system_time_increase)),
         unit: Some("s"),
         description: Some("Total CPU seconds broken down by different states."),
         trace_context: None,
@@ -173,8 +172,7 @@ fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
     event_sink.emit(Event::Metric(MetricEvent {
         name: "process.cpu.utilization",
         attributes: vec![("cpu.mode", MetricAttributeValue::String("user".to_string()))],
-        ty: MetricType::Gauge,
-        value: MetricValue::F64(cpu_user_utilization),
+        measurement: Measurement::Gauge(MetricValue::F64(cpu_user_utilization)),
         unit: Some("1"),
         description: Some(
             "Difference in process.cpu.time since the last measurement, \
@@ -189,8 +187,7 @@ fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
             "cpu.mode",
             MetricAttributeValue::String("system".to_string()),
         )],
-        ty: MetricType::Gauge,
-        value: MetricValue::F64(cpu_system_utilization),
+        measurement: Measurement::Gauge(MetricValue::F64(cpu_system_utilization)),
         unit: Some("1"),
         description: Some(
             "Difference in process.cpu.time since the last measurement, \
@@ -202,8 +199,7 @@ fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
     event_sink.emit(Event::Metric(MetricEvent {
         name: "process.memory.usage",
         attributes: vec![],
-        ty: MetricType::UpDownCounter,
-        value: MetricValue::I64(rss_diff),
+        measurement: Measurement::UpDownCounter(SignedOrFloat::I64(rss_diff)),
         unit: Some("By"),
         description: Some("The amount of physical memory in use."),
         trace_context: None,
@@ -212,8 +208,7 @@ fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
     event_sink.emit(Event::Metric(MetricEvent {
         name: "process.memory.virtual",
         attributes: vec![],
-        ty: MetricType::UpDownCounter,
-        value: MetricValue::I64(vms_diff),
+        measurement: Measurement::UpDownCounter(SignedOrFloat::I64(vms_diff)),
         unit: Some("By"),
         description: Some("The amount of committed virtual memory."),
         trace_context: None,
@@ -223,8 +218,7 @@ fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
         event_sink.emit(Event::Metric(MetricEvent {
             name: "process.unix.file_descriptor.count",
             attributes: vec![],
-            ty: MetricType::UpDownCounter,
-            value: MetricValue::I64(fd_increase),
+            measurement: Measurement::UpDownCounter(SignedOrFloat::I64(fd_increase)),
             unit: Some("{file_descriptor}"),
             description: Some("Number of unix file descriptors in use by the process."),
             trace_context: None,

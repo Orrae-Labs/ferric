@@ -34,7 +34,7 @@ use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::variables::{resolve_variable, var};
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{
-    Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, TraceAttributeValue,
+    Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use parking_lot::RwLock;
 use typemap_rev::TypeMapKey;
@@ -283,8 +283,7 @@ impl Stage<HttpContext> for CanaryStage {
                     MetricAttributeValue::String(variant_name.clone()),
                 ),
             ],
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
             description: Some("Number of requests assigned to a canary variant."),
             trace_context: current_event_trace_context(ctx),

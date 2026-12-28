@@ -10,7 +10,9 @@ use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_observability::TraceAttributeValue;
-use ferron_observability::{MetricAttributeValue, MetricEvent, MetricType, MetricValue};
+use ferron_observability::{
+    Measurement, MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
+};
 
 use crate::ProxyState;
 use crate::config::ProxyConfig;
@@ -178,31 +180,28 @@ type MetricAttributes = Vec<(&'static str, MetricAttributeValue)>;
 
 struct MetricSpec {
     name: &'static str,
-    ty: MetricType,
+    measurement: Measurement,
     unit: &'static str,
     description: &'static str,
 }
 
-fn emit_metric(
-    ctx: &HttpContext,
-    spec: MetricSpec,
-    attributes: MetricAttributes,
-    value: MetricValue,
-) {
+fn emit_metric(ctx: &HttpContext, spec: MetricSpec, attributes: MetricAttributes) {
     ctx.events
         .emit(ferron_observability::Event::Metric(MetricEvent {
             name: spec.name,
             attributes,
-            ty: spec.ty,
-            value,
+            measurement: spec.measurement,
             unit: Some(spec.unit),
             description: Some(spec.description),
             trace_context: current_event_trace_context(ctx),
         }));
 }
 
-const fn histogram(buckets: &'static [f64]) -> MetricType {
-    MetricType::Histogram(Some(Cow::Borrowed(buckets)))
+const fn histogram(buckets: &'static [f64], sample: f64) -> Measurement {
+    Measurement::Histogram {
+        buckets: Some(Cow::Borrowed(buckets)),
+        sample: UnsignedOrFloat::F64(sample),
+    }
 }
 
 fn log_config_error(ctx: &HttpContext, e: &impl std::fmt::Display) {
@@ -270,12 +269,11 @@ fn emit_selected_backend_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, reso
             ctx,
             MetricSpec {
                 name: "ferron.proxy.backends.selected",
-                ty: MetricType::Counter,
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: crate::metrics::UNIT_BACKEND,
                 description: "Number of times a backend server was selected.",
             },
             attrs,
-            MetricValue::U64(1),
         );
     }
 }
@@ -320,8 +318,9 @@ fn emit_circuit_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolve
             &ctx.events,
             &backend,
             "ferron.proxy.circuit.state",
-            ferron_observability::MetricType::Gauge,
-            ferron_observability::MetricValue::U64(u64::from(status.code())),
+            ferron_observability::Measurement::Gauge(ferron_observability::MetricValue::U64(
+                u64::from(status.code()),
+            )),
             current_event_trace_context(ctx),
             resolved_ip,
         );
@@ -389,12 +388,11 @@ fn emit_request_metrics(
         ctx,
         MetricSpec {
             name: "ferron.proxy.requests",
-            ty: MetricType::Counter,
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: "{request}",
             description: "Number of reverse proxy requests.",
         },
         request_attrs,
-        MetricValue::U64(1),
     );
 
     let selected_backends_len = metrics.selected_backends.len();
@@ -403,12 +401,13 @@ fn emit_request_metrics(
             ctx,
             MetricSpec {
                 name: "ferron.proxy.backends.selected_per_request",
-                ty: MetricType::Counter,
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(usize_to_u64(
+                    selected_backends_len,
+                ))),
                 unit: crate::metrics::UNIT_BACKEND,
                 description: "Number of backends selected for a request (including retries).",
             },
             upstream_attrs.clone(),
-            MetricValue::U64(usize_to_u64(selected_backends_len)),
         );
     }
 
@@ -417,12 +416,13 @@ fn emit_request_metrics(
             ctx,
             MetricSpec {
                 name: "ferron.proxy.tls_handshake_failures",
-                ty: MetricType::Counter,
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(
+                    metrics.tls_handshake_failures,
+                )),
                 unit: "{handshake}",
                 description: "TLS handshake failures with upstream backends.",
             },
             upstream_attrs.clone(),
-            MetricValue::U64(metrics.tls_handshake_failures),
         );
     }
 
@@ -431,12 +431,11 @@ fn emit_request_metrics(
             ctx,
             MetricSpec {
                 name: "ferron.proxy.pool.waits",
-                ty: MetricType::Counter,
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(metrics.pool_waits)),
                 unit: "{wait}",
                 description: "Times the connection pool was exhausted and a request had to wait.",
             },
             upstream_attrs.clone(),
-            MetricValue::U64(metrics.pool_waits),
         );
     }
 }
@@ -472,12 +471,11 @@ fn emit_timing_metrics(
                 ctx,
                 MetricSpec {
                     name,
-                    ty: histogram(buckets),
+                    measurement: histogram(buckets, secs),
                     unit: "s",
                     description,
                 },
                 upstream_attrs.clone(),
-                MetricValue::F64(secs),
             );
         }
     }
@@ -529,24 +527,22 @@ fn emit_retry_metrics(
             ctx,
             MetricSpec {
                 name: "ferron.proxy.retry.count",
-                ty: MetricType::Counter,
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(metrics.retry_count)),
                 unit: "{attempt}",
                 description: "Number of retry attempts during backend selection.",
             },
             retry_attrs.clone(),
-            MetricValue::U64(metrics.retry_count),
         );
         retry_attrs.push(("ferron.proxy.retry.final", MetricAttributeValue::Bool(true)));
         emit_metric(
             ctx,
             MetricSpec {
                 name: "ferron.proxy.retry.final",
-                ty: MetricType::Gauge,
+                measurement: Measurement::Gauge(MetricValue::U64(1)),
                 unit: "{request}",
                 description: "Indicates the request succeeded after a retry (1) or required no retries (0).",
             },
             retry_attrs,
-            MetricValue::U64(1),
         );
     }
 
@@ -555,12 +551,13 @@ fn emit_retry_metrics(
             ctx,
             MetricSpec {
                 name: "ferron.proxy.same_upstream_retry.count",
-                ty: MetricType::Counter,
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(
+                    metrics.same_upstream_retry_count,
+                )),
                 unit: "{attempt}",
                 description: "Number of same-upstream retry attempts for a request.",
             },
             retry_attributes(metrics, upstream_attrs),
-            MetricValue::U64(metrics.same_upstream_retry_count),
         );
     }
 
@@ -569,12 +566,11 @@ fn emit_retry_metrics(
             ctx,
             MetricSpec {
                 name: "ferron.proxy.retry.budget_exhausted",
-                ty: MetricType::Counter,
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: "{request}",
                 description: "Number of requests where retry was refused due to retry budget exhaustion.",
             },
             upstream_attrs.clone(),
-            MetricValue::U64(1),
         );
     }
     if let Some(tokens) = metrics.retry_budget_tokens {
@@ -582,12 +578,11 @@ fn emit_retry_metrics(
             ctx,
             MetricSpec {
                 name: "ferron.proxy.retry.budget_tokens_available",
-                ty: MetricType::Gauge,
+                measurement: Measurement::Gauge(MetricValue::F64(tokens)),
                 unit: "{token}",
                 description: "Current available retry budget tokens.",
             },
             upstream_attrs.clone(),
-            MetricValue::F64(tokens),
         );
     }
 }
@@ -619,12 +614,11 @@ fn emit_pool_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, upstream_attrs: 
                 ctx,
                 MetricSpec {
                     name,
-                    ty: MetricType::Counter,
+                    measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                     unit,
                     description,
                 },
                 upstream_attrs.clone(),
-                MetricValue::U64(1),
             );
         }
     }
@@ -647,12 +641,11 @@ fn emit_pool_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, upstream_attrs: 
                 ctx,
                 MetricSpec {
                     name,
-                    ty: histogram(crate::metrics::PROXY_POOL_BUCKETS),
+                    measurement: histogram(crate::metrics::PROXY_POOL_BUCKETS, secs),
                     unit: "s",
                     description,
                 },
                 upstream_attrs.clone(),
-                MetricValue::F64(secs),
             );
         }
     }
@@ -824,12 +817,11 @@ impl ReverseProxyStage {
             ctx,
             MetricSpec {
                 name: "ferron.proxy.lb.active_connections",
-                ty: MetricType::Gauge,
+                measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(active_conns))),
                 unit: "{connection}",
                 description: "Active tracked connections for the selected backend.",
             },
             upstream_attrs.clone(),
-            MetricValue::U64(usize_to_u64(active_conns)),
         );
 
         if let LoadBalancerAlgorithmInner::P2cEwma(params) = algorithm {
@@ -838,12 +830,11 @@ impl ReverseProxyStage {
                 ctx,
                 MetricSpec {
                     name: "ferron.proxy.lb.ewma_latency",
-                    ty: MetricType::Gauge,
+                    measurement: Measurement::Gauge(MetricValue::F64(ewma_latency)),
                     unit: "s",
                     description: "Current EWMA response latency for the selected backend.",
                 },
                 upstream_attrs.clone(),
-                MetricValue::F64(ewma_latency),
             );
 
             let warming_up = p2c_ewma::is_warming_up(&self.state.ewma_state, backend);
@@ -851,12 +842,11 @@ impl ReverseProxyStage {
                 ctx,
                 MetricSpec {
                     name: "ferron.proxy.lb.warmup_state",
-                    ty: MetricType::Gauge,
+                    measurement: Measurement::Gauge(MetricValue::U64(u64::from(warming_up))),
                     unit: crate::metrics::UNIT_STATE,
                     description: "Whether the selected backend is still in EWMA warm-up phase (1 = warming up, 0 = settled).",
                 },
                 upstream_attrs.clone(),
-                MetricValue::U64(u64::from(warming_up)),
             );
         }
 
@@ -865,12 +855,11 @@ impl ReverseProxyStage {
                 ctx,
                 MetricSpec {
                     name: "ferron.proxy.lb.score",
-                    ty: MetricType::Gauge,
+                    measurement: Measurement::Gauge(MetricValue::F64(selected_score)),
                     unit: "{score}",
                     description: "Combined load-balancer selection score for the selected backend. Lower is more preferred.",
                 },
                 upstream_attrs.clone(),
-                MetricValue::F64(selected_score),
             );
         }
     }

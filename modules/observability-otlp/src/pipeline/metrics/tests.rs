@@ -11,12 +11,11 @@ use super::histogram::EXPO_MAX_SCALE;
 use super::*;
 use crate::transport::client::{ExportFailure, FailureReason, TransportFailure};
 
-fn event(name: &'static str, ty: MetricType, value: MetricValue) -> MetricEvent {
+fn event(name: &'static str, measurement: Measurement) -> MetricEvent {
     MetricEvent {
         name,
         attributes: Vec::new(),
-        ty,
-        value,
+        measurement,
         unit: None,
         description: None,
         trace_context: None,
@@ -110,17 +109,17 @@ async fn sums_and_gauges_export_cumulative_points() {
     let (pipeline, cancel) = spawn_pipeline(mock.clone(), Duration::from_secs(3600));
 
     pipeline.store.record(
-        &event("req.count", MetricType::Counter, MetricValue::U64(10)),
+        &event("req.count", Measurement::Counter(UnsignedOrFloat::U64(10))),
         &[],
         &mut DistinctValueTracker::new(),
     );
     pipeline.store.record(
-        &event("req.count", MetricType::Counter, MetricValue::U64(5)),
+        &event("req.count", Measurement::Counter(UnsignedOrFloat::U64(5))),
         &[],
         &mut DistinctValueTracker::new(),
     );
     pipeline.store.record(
-        &event("mem.bytes", MetricType::Gauge, MetricValue::I64(7)),
+        &event("mem.bytes", Measurement::Gauge(MetricValue::I64(7))),
         &[],
         &mut DistinctValueTracker::new(),
     );
@@ -170,17 +169,17 @@ async fn monotonic_counter_drops_negative_deltas() {
     let (pipeline, cancel) = spawn_pipeline(mock.clone(), Duration::from_secs(3600));
 
     pipeline.store.record(
-        &event("calls", MetricType::Counter, MetricValue::F64(3.0)),
+        &event("calls", Measurement::Counter(UnsignedOrFloat::F64(3.0))),
         &[],
         &mut DistinctValueTracker::new(),
     );
     pipeline.store.record(
-        &event("calls", MetricType::Counter, MetricValue::F64(-2.0)),
+        &event("calls", Measurement::Counter(UnsignedOrFloat::F64(-2.0))),
         &[],
         &mut DistinctValueTracker::new(),
     );
     pipeline.store.record(
-        &event("calls", MetricType::Counter, MetricValue::F64(1.5)),
+        &event("calls", Measurement::Counter(UnsignedOrFloat::F64(1.5))),
         &[],
         &mut DistinctValueTracker::new(),
     );
@@ -219,29 +218,23 @@ fn sums_refuse_other_instruments_and_value_kinds() {
     };
     assert!(!apply(
         &mut counter,
-        &MetricType::Counter,
-        MetricValue::U64(2)
+        &Measurement::Counter(UnsignedOrFloat::U64(2))
     ));
     assert!(!apply(
         &mut counter,
-        &MetricType::Counter,
-        MetricValue::I64(2)
+        &Measurement::Gauge(MetricValue::F64(2.0))
     ));
     assert!(!apply(
         &mut counter,
-        &MetricType::Gauge,
-        MetricValue::F64(2.0)
-    ));
-    assert!(!apply(
-        &mut counter,
-        &MetricType::Histogram(None),
-        MetricValue::F64(2.0)
+        &Measurement::Histogram {
+            buckets: None,
+            sample: UnsignedOrFloat::F64(2.0)
+        }
     ));
     assert_eq!(sum_value(&counter), Some(Scalar::Double(1.0)));
     assert!(apply(
         &mut counter,
-        &MetricType::Counter,
-        MetricValue::F64(2.0)
+        &Measurement::Counter(UnsignedOrFloat::F64(2.0))
     ));
     assert_eq!(sum_value(&counter), Some(Scalar::Double(3.0)));
 
@@ -251,13 +244,11 @@ fn sums_refuse_other_instruments_and_value_kinds() {
     };
     assert!(!apply(
         &mut uint_counter,
-        &MetricType::Counter,
-        MetricValue::U64(1)
+        &Measurement::Counter(UnsignedOrFloat::U64(1))
     ));
     assert!(!apply(
         &mut uint_counter,
-        &MetricType::Counter,
-        MetricValue::F64(1.0)
+        &Measurement::Counter(UnsignedOrFloat::F64(1.0))
     ));
     assert_eq!(sum_value(&uint_counter), Some(Scalar::Uint(u64::MAX)));
 
@@ -267,24 +258,16 @@ fn sums_refuse_other_instruments_and_value_kinds() {
     };
     assert!(!apply(
         &mut up_down,
-        &MetricType::UpDownCounter,
-        MetricValue::U64(1)
+        &Measurement::UpDownCounter(SignedOrFloat::F64(1.0))
     ));
     assert!(!apply(
         &mut up_down,
-        &MetricType::UpDownCounter,
-        MetricValue::F64(1.0)
-    ));
-    assert!(!apply(
-        &mut up_down,
-        &MetricType::UpDownCounter,
-        MetricValue::I64(i64::MAX)
+        &Measurement::UpDownCounter(SignedOrFloat::I64(i64::MAX))
     ));
     assert_eq!(sum_value(&up_down), Some(Scalar::Int(5)));
     assert!(apply(
         &mut up_down,
-        &MetricType::UpDownCounter,
-        MetricValue::I64(-7)
+        &Measurement::UpDownCounter(SignedOrFloat::I64(-7))
     ));
     assert_eq!(sum_value(&up_down), Some(Scalar::Int(-2)));
 }
@@ -292,16 +275,15 @@ fn sums_refuse_other_instruments_and_value_kinds() {
 #[test]
 fn gauges_and_histograms_refuse_other_instruments() {
     // Requirement: a gauge takes any value kind from a gauge event and
-    // nothing else; a histogram takes `F64` and `U64` histogram values only.
+    // nothing else; a histogram takes values from a histogram event only.
     let mut gauge = Aggregate::Gauge {
         value: Scalar::Double(1.0),
     };
     assert!(!apply(
         &mut gauge,
-        &MetricType::Counter,
-        MetricValue::U64(1)
+        &Measurement::Counter(UnsignedOrFloat::U64(1))
     ));
-    assert!(apply(&mut gauge, &MetricType::Gauge, MetricValue::I64(-4)));
+    assert!(apply(&mut gauge, &Measurement::Gauge(MetricValue::I64(-4))));
     std::assert_matches!(
         gauge,
         Aggregate::Gauge {
@@ -312,18 +294,14 @@ fn gauges_and_histograms_refuse_other_instruments() {
     let mut histogram = Aggregate::Histogram(HistogramAgg::Explicit(ExplicitHistogram::new()));
     assert!(!apply(
         &mut histogram,
-        &MetricType::Histogram(None),
-        MetricValue::I64(1)
-    ));
-    assert!(!apply(
-        &mut histogram,
-        &MetricType::Gauge,
-        MetricValue::F64(1.0)
+        &Measurement::Gauge(MetricValue::F64(1.0))
     ));
     assert!(apply(
         &mut histogram,
-        &MetricType::Histogram(None),
-        MetricValue::U64(1)
+        &Measurement::Histogram {
+            buckets: None,
+            sample: UnsignedOrFloat::U64(1)
+        }
     ));
     let Aggregate::Histogram(HistogramAgg::Explicit(histogram)) = histogram else {
         panic!("the aggregate stays an explicit histogram");
@@ -342,7 +320,7 @@ async fn rejected_first_sample_does_not_create_phantom_series() {
     // point with no start time would be exported on every interval forever.
     for delta in [-1.0, -2.0, -3.0] {
         pipeline.store.record(
-            &event("calls", MetricType::Counter, MetricValue::F64(delta)),
+            &event("calls", Measurement::Counter(UnsignedOrFloat::F64(delta))),
             &[],
             &mut tracker,
         );
@@ -364,7 +342,7 @@ async fn start_time_is_first_observation_and_stamps_advance() {
     let (pipeline, cancel) = spawn_pipeline(mock.clone(), Duration::from_secs(3600));
 
     pipeline.store.record(
-        &event("t", MetricType::Counter, MetricValue::U64(1)),
+        &event("t", Measurement::Counter(UnsignedOrFloat::U64(1))),
         &[],
         &mut DistinctValueTracker::new(),
     );
@@ -396,8 +374,10 @@ async fn exponential_histogram_accumulates_magnitude_statistics() {
         pipeline.store.record(
             &event(
                 "latency",
-                MetricType::Histogram(None),
-                MetricValue::U64(value),
+                Measurement::Histogram {
+                    buckets: None,
+                    sample: UnsignedOrFloat::U64(value),
+                },
             ),
             &[],
             &mut tracker,
@@ -475,8 +455,10 @@ async fn explicit_histogram_exports_fixed_buckets() {
         pipeline.store.record(
             &event(
                 "latency",
-                MetricType::Histogram(None),
-                MetricValue::U64(value),
+                Measurement::Histogram {
+                    buckets: None,
+                    sample: UnsignedOrFloat::U64(value),
+                },
             ),
             &[],
             &mut tracker,
@@ -529,8 +511,10 @@ async fn negative_and_positive_buckets_are_kept_separate() {
         pipeline.store.record(
             &event(
                 "signed",
-                MetricType::Histogram(None),
-                MetricValue::F64(f64::from(value)),
+                Measurement::Histogram {
+                    buckets: None,
+                    sample: UnsignedOrFloat::F64(f64::from(value)),
+                },
             ),
             &[],
             &mut tracker,
@@ -580,11 +564,11 @@ async fn exemplar_ring_overwrites_and_attaches_last_sample() {
         sampled: None,
     };
     let mut tracker = DistinctValueTracker::new();
-    let mut first = event("hits", MetricType::Counter, MetricValue::U64(2));
+    let mut first = event("hits", Measurement::Counter(UnsignedOrFloat::U64(2)));
     first.trace_context = Some(ctx("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"));
     pipeline.store.record(&first, &[], &mut tracker);
     // Second sample overwrites the ring.
-    let mut second = event("hits", MetricType::Counter, MetricValue::U64(3));
+    let mut second = event("hits", Measurement::Counter(UnsignedOrFloat::U64(3)));
     second.trace_context = Some(ctx("cccccccccccccccccccccccccccccccc", "dddddddddddddddd"));
     pipeline.store.record(&second, &[], &mut tracker);
 
@@ -614,7 +598,7 @@ async fn exemplars_disabled_do_not_attach_samples() {
         HistogramLayout::Exponential,
     );
 
-    let mut event = event("hits", MetricType::Counter, MetricValue::U64(2));
+    let mut event = event("hits", Measurement::Counter(UnsignedOrFloat::U64(2)));
     event.trace_context = Some(::ferron_observability::EventTraceContext {
         trace_id: "a".repeat(32).parse().unwrap(),
         span_id: "b".repeat(16).parse().unwrap(),
@@ -639,7 +623,7 @@ async fn zero_trace_ids_do_not_produce_exemplars() {
     let mock = mock_exporter();
     let (pipeline, cancel) = spawn_pipeline(mock.clone(), Duration::from_secs(3600));
 
-    let mut e = event("hits", MetricType::Counter, MetricValue::U64(2));
+    let mut e = event("hits", Measurement::Counter(UnsignedOrFloat::U64(2)));
     e.trace_context = Some(ferron_observability::EventTraceContext {
         trace_id: "0".repeat(32).parse().unwrap(),
         span_id: "0".repeat(16).parse().unwrap(),
@@ -680,14 +664,14 @@ async fn reader_flushes_on_interval_and_drains_on_shutdown() {
     let (pipeline, cancel) = spawn_pipeline(mock.clone(), Duration::from_millis(50));
 
     pipeline.store.record(
-        &event("a", MetricType::Counter, MetricValue::U64(1)),
+        &event("a", Measurement::Counter(UnsignedOrFloat::U64(1))),
         &[],
         &mut DistinctValueTracker::new(),
     );
     wait_until(|| async { mock.request_count().await == 1 }).await;
 
     pipeline.store.record(
-        &event("b", MetricType::Gauge, MetricValue::F64(2.0)),
+        &event("b", Measurement::Gauge(MetricValue::F64(2.0))),
         &[],
         &mut DistinctValueTracker::new(),
     );
@@ -705,12 +689,12 @@ async fn failed_export_retains_points_and_reexports_them() {
     let (pipeline, cancel) = spawn_pipeline(mock.clone(), Duration::from_millis(20));
 
     pipeline.store.record(
-        &event("a", MetricType::Counter, MetricValue::U64(1)),
+        &event("a", Measurement::Counter(UnsignedOrFloat::U64(1))),
         &[],
         &mut DistinctValueTracker::new(),
     );
     pipeline.store.record(
-        &event("b", MetricType::Gauge, MetricValue::F64(2.0)),
+        &event("b", Measurement::Gauge(MetricValue::F64(2.0))),
         &[],
         &mut DistinctValueTracker::new(),
     );

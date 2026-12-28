@@ -9,8 +9,8 @@ use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpRequest, HttpResponse};
 use ferron_observability::{
-    CompositeEventSink, Event, LogAttributeValue, LogEvent, MetricAttributeValue, MetricEvent,
-    MetricType, MetricValue, TraceAttributeValue,
+    CompositeEventSink, Event, LogAttributeValue, LogEvent, Measurement, MetricAttributeValue,
+    MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use http::Response;
 use http_body_util::BodyExt;
@@ -241,8 +241,7 @@ fn respond_service_unavailable(http: &mut HttpContext, err: &std::io::Error, bac
                 MetricAttributeValue::String(backend_url.to_string()),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
         description: Some(
             "Number of FastCGI requests that failed before a backend response was returned.",
@@ -293,8 +292,7 @@ where
             events.emit(Event::Metric(MetricEvent {
                 name: "ferron.fcgi.stderr_errors",
                 attributes: vec![],
-                ty: MetricType::Counter,
-                value: MetricValue::U64(1),
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{error}"),
                 description: Some(
                     "Number of FastCGI requests that produced non-empty stderr output.",
@@ -319,8 +317,10 @@ fn record_success(
             "ferron.fcgi.backend_url",
             MetricAttributeValue::String(backend_url.to_string()),
         )],
-        ty: MetricType::Histogram(None),
-        value: MetricValue::F64(upstream_duration),
+        measurement: Measurement::Histogram {
+            buckets: None,
+            sample: UnsignedOrFloat::F64(upstream_duration),
+        },
         unit: Some("s"),
         description: Some("Duration of FastCGI upstream request processing."),
         trace_context: ferron_http::trace_context::current_event_trace_context(http),
@@ -328,8 +328,7 @@ fn record_success(
     http.events.emit(Event::Metric(MetricEvent {
         name: "ferron.fcgi.requests",
         attributes: vec![],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
         description: Some("Number of FastCGI requests processed."),
         trace_context: ferron_http::trace_context::current_event_trace_context(http),

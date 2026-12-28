@@ -22,7 +22,7 @@ use ferron_observability::module::{
     try_send_event,
 };
 use ferron_observability::{
-    Event, EventSink, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
+    Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
     ObservabilityContext,
 };
 
@@ -204,11 +204,11 @@ fn format_metric_datagram(
 ) -> Option<String> {
     let name = format_metric_name(event, config);
 
-    let (type_suffix, signed_delta, scale) = match &event.ty {
-        MetricType::Counter => ("c", false, 1.0),
-        MetricType::Gauge => ("g", false, 1.0),
-        MetricType::UpDownCounter => ("g", true, 1.0),
-        MetricType::Histogram(_) => match &config.dialect {
+    let (type_suffix, signed_delta, scale) = match &event.measurement {
+        Measurement::Counter(_) => ("c", false, 1.0),
+        Measurement::Gauge(_) => ("g", false, 1.0),
+        Measurement::UpDownCounter(_) => ("g", true, 1.0),
+        Measurement::Histogram { .. } => match &config.dialect {
             Dialect::Vanilla => {
                 // Vanilla StatsD has no histogram type; timers use `ms`. Values
                 // with a seconds unit are converted to milliseconds.
@@ -222,7 +222,7 @@ fn format_metric_datagram(
         },
     };
 
-    let scaled = match event.value {
+    let scaled = match event.measurement.value() {
         MetricValue::F64(v) => MetricValue::F64(v * scale),
         other @ (MetricValue::U64(_) | MetricValue::I64(_)) => other,
     };
@@ -559,6 +559,7 @@ mod tests {
 
     use ferron_core::config::validator::ConfigurationValidatorDiagnosticKind;
     use ferron_observability::baggage::SignalSet;
+    use ferron_observability::{SignedOrFloat, UnsignedOrFloat};
 
     use super::*;
     use crate::config::StatsdBackendConfig;
@@ -609,16 +610,14 @@ mod tests {
 
     fn metric(
         name: &'static str,
-        ty: MetricType,
-        value: MetricValue,
+        measurement: Measurement,
         unit: Option<&'static str>,
         attributes: Vec<(&'static str, MetricAttributeValue)>,
     ) -> MetricEvent {
         MetricEvent {
             name,
             attributes,
-            ty,
-            value,
+            measurement,
             unit,
             description: None,
             trace_context: None,
@@ -629,8 +628,7 @@ mod tests {
     fn counter_formats_as_delta() {
         let event = metric(
             "ferron.http.server.request_count",
-            MetricType::Counter,
-            MetricValue::U64(1),
+            Measurement::Counter(UnsignedOrFloat::U64(1)),
             Some("{request}"),
             vec![],
         );
@@ -648,8 +646,7 @@ mod tests {
     fn counter_float_value() {
         let event = metric(
             "ferron.test.counter",
-            MetricType::Counter,
-            MetricValue::F64(1.5),
+            Measurement::Counter(UnsignedOrFloat::F64(1.5)),
             None,
             vec![],
         );
@@ -667,8 +664,7 @@ mod tests {
     fn gauge_formats_absolute() {
         let event = metric(
             "ferron.admin.connections_active",
-            MetricType::Gauge,
-            MetricValue::I64(42),
+            Measurement::Gauge(MetricValue::I64(42)),
             None,
             vec![],
         );
@@ -686,8 +682,7 @@ mod tests {
     fn up_down_counter_uses_signed_delta() {
         let pos = metric(
             "ferron.test.updown",
-            MetricType::UpDownCounter,
-            MetricValue::I64(3),
+            Measurement::UpDownCounter(SignedOrFloat::I64(3)),
             None,
             vec![],
         );
@@ -702,8 +697,7 @@ mod tests {
 
         let neg = metric(
             "ferron.test.updown",
-            MetricType::UpDownCounter,
-            MetricValue::I64(-3),
+            Measurement::UpDownCounter(SignedOrFloat::I64(-3)),
             None,
             vec![],
         );
@@ -718,8 +712,7 @@ mod tests {
 
         let zero = metric(
             "ferron.test.updown",
-            MetricType::UpDownCounter,
-            MetricValue::I64(0),
+            Measurement::UpDownCounter(SignedOrFloat::I64(0)),
             None,
             vec![],
         );
@@ -737,8 +730,10 @@ mod tests {
     fn histogram_uses_ms_type_vanilla() {
         let event = metric(
             "http.server.request.duration",
-            MetricType::Histogram(None),
-            MetricValue::F64(0.25),
+            Measurement::Histogram {
+                buckets: None,
+                sample: UnsignedOrFloat::F64(0.25),
+            },
             Some("s"),
             vec![],
         );
@@ -756,8 +751,10 @@ mod tests {
     fn histogram_without_seconds_unit_is_not_scaled() {
         let event = metric(
             "ferron.test.histogram",
-            MetricType::Histogram(None),
-            MetricValue::F64(12.5),
+            Measurement::Histogram {
+                buckets: None,
+                sample: UnsignedOrFloat::F64(12.5),
+            },
             None,
             vec![],
         );
@@ -775,8 +772,10 @@ mod tests {
     fn histogram_uses_h_type_in_datadog_mode() {
         let event = metric(
             "http.server.request.duration",
-            MetricType::Histogram(None),
-            MetricValue::F64(0.25),
+            Measurement::Histogram {
+                buckets: None,
+                sample: UnsignedOrFloat::F64(0.25),
+            },
             Some("s"),
             vec![],
         );
@@ -794,8 +793,7 @@ mod tests {
     fn prefix_is_prepended() {
         let event = metric(
             "ferron.http.server.request_count",
-            MetricType::Counter,
-            MetricValue::U64(1),
+            Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![],
         );
@@ -813,8 +811,7 @@ mod tests {
     fn non_finite_values_are_skipped() {
         let nan = metric(
             "ferron.test.gauge",
-            MetricType::Gauge,
-            MetricValue::F64(f64::NAN),
+            Measurement::Gauge(MetricValue::F64(f64::NAN)),
             None,
             vec![],
         );
@@ -830,8 +827,7 @@ mod tests {
 
         let inf = metric(
             "ferron.test.gauge",
-            MetricType::Gauge,
-            MetricValue::F64(f64::INFINITY),
+            Measurement::Gauge(MetricValue::F64(f64::INFINITY)),
             None,
             vec![],
         );
@@ -850,8 +846,7 @@ mod tests {
     fn no_tags_in_vanilla_mode() {
         let event = metric(
             "ferron.test.counter",
-            MetricType::Counter,
-            MetricValue::U64(1),
+            Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![("ferron.host", MetricAttributeValue::StaticStr("localhost"))],
         );
@@ -869,8 +864,7 @@ mod tests {
     fn tags_rendered_in_datadog_mode() {
         let event = metric(
             "ferron.test.counter",
-            MetricType::Counter,
-            MetricValue::U64(1),
+            Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![
                 ("ferron.host", MetricAttributeValue::StaticStr("localhost")),
@@ -895,8 +889,7 @@ mod tests {
     fn control_plane_metadata_becomes_tags() {
         let event = metric(
             "ferron.test.counter",
-            MetricType::Counter,
-            MetricValue::U64(1),
+            Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![],
         );
@@ -920,8 +913,7 @@ mod tests {
     fn tag_values_are_sanitized() {
         let event = metric(
             "ferron.test.counter",
-            MetricType::Counter,
-            MetricValue::U64(1),
+            Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![(
                 "ferron.host",
@@ -958,8 +950,7 @@ mod tests {
 
         let mut event = metric(
             "ferron.test.counter",
-            MetricType::Counter,
-            MetricValue::U64(1),
+            Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![("ferron.host", MetricAttributeValue::StaticStr("localhost"))],
         );
@@ -992,8 +983,7 @@ mod tests {
 
         let mut event = metric(
             "ferron.test.counter",
-            MetricType::Counter,
-            MetricValue::U64(1),
+            Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![],
         );
@@ -1039,8 +1029,7 @@ mod tests {
             };
             sink.emit(Event::Metric(metric(
                 "requests",
-                MetricType::Counter,
-                MetricValue::U64(1),
+                Measurement::Counter(UnsignedOrFloat::U64(1)),
                 None,
                 vec![],
             )));
@@ -1126,8 +1115,7 @@ mod tests {
 
         sink.emit(Event::Metric(metric(
             "ferron.http.server.request_count",
-            MetricType::Counter,
-            MetricValue::U64(1),
+            Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![("ferron.host", MetricAttributeValue::StaticStr("localhost"))],
         )));

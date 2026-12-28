@@ -1,8 +1,8 @@
 //! Logging and metric emission helpers.
 
 use ferron_observability::{
-    CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue,
-    MetricEvent, MetricType, MetricValue,
+    CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
+    MetricAttributeValue, MetricEvent,
 };
 
 #[expect(
@@ -34,8 +34,7 @@ pub(crate) fn emit_log(
 pub(crate) fn emit_metric(
     event_sink: &CompositeEventSink,
     name: &'static str,
-    value: MetricValue,
-    ty: MetricType,
+    measurement: Measurement,
     unit: Option<&'static str>,
     description: Option<&'static str>,
     attributes: Vec<(&'static str, MetricAttributeValue)>,
@@ -43,8 +42,7 @@ pub(crate) fn emit_metric(
     event_sink.emit(Event::Metric(MetricEvent {
         name,
         attributes,
-        ty,
-        value,
+        measurement,
         unit,
         description,
         trace_context: None,

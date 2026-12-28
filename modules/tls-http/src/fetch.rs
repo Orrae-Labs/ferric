@@ -3,8 +3,8 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use ferron_observability::{
-    LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, MetricEvent, MetricType,
-    MetricValue,
+    LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
+    MetricValue, UnsignedOrFloat,
 };
 use ferron_tls::observability;
 use ferron_tls::on_demand::{ASK_TIMEOUT, MAX_CONCURRENT_REQUESTS, RequestLog};
@@ -75,8 +75,7 @@ fn emit_log(
 fn emit_metric(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
     name: &'static str,
-    value: MetricValue,
-    ty: MetricType,
+    measurement: Measurement,
     unit: Option<&'static str>,
     description: Option<&'static str>,
     attributes: Vec<(&'static str, MetricAttributeValue)>,
@@ -84,8 +83,7 @@ fn emit_metric(
     event_sink.emit(ferron_observability::Event::Metric(MetricEvent {
         name,
         attributes,
-        ty,
-        value,
+        measurement,
         unit,
         description,
         trace_context: None,
@@ -156,8 +154,10 @@ async fn request_certified_key(
             emit_metric(
                 event_sink,
                 "ferron.tls_http.request_duration_seconds",
-                MetricValue::F64(duration),
-                MetricType::Histogram(None),
+                Measurement::Histogram {
+                    buckets: None,
+                    sample: UnsignedOrFloat::F64(duration),
+                },
                 Some("s"),
                 Some("HTTP request duration for TLS certificate endpoint"),
                 vec![("status", MetricAttributeValue::StaticStr("error"))],
@@ -173,8 +173,10 @@ async fn request_certified_key(
     emit_metric(
         event_sink,
         "ferron.tls_http.request_duration_seconds",
-        MetricValue::F64(duration),
-        MetricType::Histogram(None),
+        Measurement::Histogram {
+            buckets: None,
+            sample: UnsignedOrFloat::F64(duration),
+        },
         Some("s"),
         Some("HTTP request duration for TLS certificate endpoint"),
         vec![("status", MetricAttributeValue::StaticStr("success"))],
@@ -182,8 +184,7 @@ async fn request_certified_key(
     emit_metric(
         event_sink,
         "ferron.tls_http.requests_total",
-        MetricValue::U64(1),
-        MetricType::Counter,
+        Measurement::Counter(UnsignedOrFloat::U64(1)),
         None,
         Some("Total HTTP requests to TLS certificate endpoint"),
         vec![("status", MetricAttributeValue::StaticStr("success"))],
@@ -536,8 +537,7 @@ async fn handle_on_demand_request(
     emit_metric(
         event_sink,
         "ferron.tls_http.on_demand_requests_total",
-        MetricValue::U64(1),
-        MetricType::Counter,
+        Measurement::Counter(UnsignedOrFloat::U64(1)),
         Some("{request}"),
         Some("Total on-demand certificate requests"),
         vec![],
@@ -692,8 +692,7 @@ fn emit_refreshed_metric(event_sink: &Arc<ferron_observability::CompositeEventSi
     emit_metric(
         event_sink,
         "ferron.tls_http.certificates_refreshed_total",
-        MetricValue::U64(1),
-        MetricType::Counter,
+        Measurement::Counter(UnsignedOrFloat::U64(1)),
         None,
         Some("Total TLS certificate refresh outcomes from HTTP endpoint"),
         vec![("status", MetricAttributeValue::StaticStr("success"))],
@@ -707,8 +706,7 @@ fn emit_next_refresh_metric(
     emit_metric(
         event_sink,
         "ferron.tls_http.next_refresh_seconds",
-        MetricValue::U64(refresh_interval.as_secs()),
-        MetricType::Gauge,
+        Measurement::Gauge(MetricValue::U64(refresh_interval.as_secs())),
         Some("s"),
         Some("Seconds until next certificate refresh"),
         vec![],

@@ -26,8 +26,8 @@ use ferron_observability::module::{
     ConfiguredEvent, SharedEventChannel, provider_blocks, try_send_event,
 };
 use ferron_observability::{
-    Event, EventSink, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
-    ObservabilityContext,
+    Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
+    ObservabilityContext, SignedOrFloat, UnsignedOrFloat,
 };
 use prometheus_client::encoding::{EncodeLabelKey, EncodeLabelSet, EncodeLabelValue};
 use prometheus_client::metrics::counter::Counter;
@@ -408,35 +408,37 @@ enum MetricUpdate {
 }
 
 impl MetricUpdate {
-    /// Returns `None` for combinations the exporter does not record: a negative
-    /// float counter increment, and value kinds a metric type does not accept.
-    fn plan(ty: &MetricType, value: MetricValue) -> Option<Self> {
-        match (ty, value) {
-            (MetricType::Counter, MetricValue::F64(amount)) => {
-                if amount < 0.0 {
+    /// Returns `None` for a negative float counter increment, which the exporter
+    /// does not record.
+    fn plan(measurement: &Measurement) -> Option<Self> {
+        match measurement {
+            Measurement::Counter(UnsignedOrFloat::F64(amount)) => {
+                if *amount < 0.0 {
                     None
                 } else {
-                    Some(Self::CounterInc(f64_to_u64_saturating(amount)))
+                    Some(Self::CounterInc(f64_to_u64_saturating(*amount)))
                 }
             }
-            (MetricType::Counter, MetricValue::U64(amount)) => Some(Self::CounterInc(amount)),
-            (MetricType::UpDownCounter, MetricValue::F64(delta)) => {
-                Some(Self::GaugeInc(f64_to_i64_saturating(delta)))
+            Measurement::Counter(UnsignedOrFloat::U64(amount)) => Some(Self::CounterInc(*amount)),
+            Measurement::UpDownCounter(SignedOrFloat::F64(delta)) => {
+                Some(Self::GaugeInc(f64_to_i64_saturating(*delta)))
             }
-            (MetricType::UpDownCounter, MetricValue::I64(delta)) => Some(Self::GaugeInc(delta)),
-            (MetricType::Gauge, MetricValue::F64(level)) => {
-                Some(Self::GaugeSet(f64_to_i64_saturating(level)))
+            Measurement::UpDownCounter(SignedOrFloat::I64(delta)) => Some(Self::GaugeInc(*delta)),
+            Measurement::Gauge(MetricValue::F64(level)) => {
+                Some(Self::GaugeSet(f64_to_i64_saturating(*level)))
             }
-            (MetricType::Gauge, MetricValue::I64(level)) => Some(Self::GaugeSet(level)),
-            (MetricType::Gauge, MetricValue::U64(level)) => {
-                Some(Self::GaugeSet(i64::try_from(level).unwrap_or(i64::MAX)))
+            Measurement::Gauge(MetricValue::I64(level)) => Some(Self::GaugeSet(*level)),
+            Measurement::Gauge(MetricValue::U64(level)) => {
+                Some(Self::GaugeSet(i64::try_from(*level).unwrap_or(i64::MAX)))
             }
-            (MetricType::Histogram(_), MetricValue::F64(sample)) => Some(Self::Observe(sample)),
-            (MetricType::Histogram(_), MetricValue::U64(sample)) => {
-                Some(Self::Observe(u64_to_f64(sample)))
-            }
-            (MetricType::Counter | MetricType::Histogram(_), MetricValue::I64(_))
-            | (MetricType::UpDownCounter, MetricValue::U64(_)) => None,
+            Measurement::Histogram {
+                sample: UnsignedOrFloat::F64(sample),
+                ..
+            } => Some(Self::Observe(*sample)),
+            Measurement::Histogram {
+                sample: UnsignedOrFloat::U64(sample),
+                ..
+            } => Some(Self::Observe(u64_to_f64(*sample))),
         }
     }
 }
@@ -506,17 +508,23 @@ fn build_labels(
 /// `labelled` picks a `Family` over a bare metric. Histograms use the event's
 /// classic buckets (or the defaults when it has none), with native buckets
 /// added when `native_histograms` is set and exemplars otherwise.
-fn new_cached_metric(ty: &MetricType, native_histograms: bool, labelled: bool) -> CachedMetric {
-    match (ty, labelled) {
-        (MetricType::Counter, false) => CachedMetric::BareCounter(CounterWithExemplar::default()),
-        (MetricType::Counter, true) => CachedMetric::FamilyCounter(Family::default()),
-        (MetricType::Gauge | MetricType::UpDownCounter, false) => {
+fn new_cached_metric(
+    measurement: &Measurement,
+    native_histograms: bool,
+    labelled: bool,
+) -> CachedMetric {
+    match (measurement, labelled) {
+        (Measurement::Counter(_), false) => {
+            CachedMetric::BareCounter(CounterWithExemplar::default())
+        }
+        (Measurement::Counter(_), true) => CachedMetric::FamilyCounter(Family::default()),
+        (Measurement::Gauge(_) | Measurement::UpDownCounter(_), false) => {
             CachedMetric::BareGauge(Gauge::default())
         }
-        (MetricType::Gauge | MetricType::UpDownCounter, true) => {
+        (Measurement::Gauge(_) | Measurement::UpDownCounter(_), true) => {
             CachedMetric::FamilyGauge(Family::default())
         }
-        (MetricType::Histogram(buckets), labelled) => {
+        (Measurement::Histogram { buckets, .. }, labelled) => {
             if native_histograms {
                 let constructor = NativeHistogramConstructor {
                     buckets: buckets.clone(),
@@ -634,14 +642,15 @@ async fn emit_metric(
 ) {
     let labels = build_labels(event, promotions, tracker, control_plane_metadata);
 
-    let Some(update) = MetricUpdate::plan(&event.ty, event.value) else {
+    let Some(update) = MetricUpdate::plan(&event.measurement) else {
         return;
     };
 
     let cached = match cache.entry(event.name) {
         std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
         std::collections::hash_map::Entry::Vacant(e) => {
-            let metric = new_cached_metric(&event.ty, native_histograms, !labels.0.is_empty());
+            let metric =
+                new_cached_metric(&event.measurement, native_histograms, !labels.0.is_empty());
             register_cached_metric(&mut *registry.write().await, event, &metric);
             e.insert(metric)
         }
@@ -873,7 +882,7 @@ mod tests {
             let block = Arc::new(endpoint_block(listen, token));
             let mut context = ObservabilityContext::new(block);
             provider.execute(&mut context).unwrap();
-            let metric = event(name, MetricType::Counter, MetricValue::U64(1), vec![]);
+            let metric = event(name, Measurement::Counter(UnsignedOrFloat::U64(1)), vec![]);
             context.sink.unwrap().emit(Event::Metric(metric));
         };
         report(old_listen, "old", "old.address");
@@ -919,15 +928,13 @@ mod tests {
 
     fn event(
         name: &'static str,
-        ty: MetricType,
-        value: MetricValue,
+        measurement: Measurement,
         attributes: Vec<(&'static str, MetricAttributeValue)>,
     ) -> MetricEvent {
         MetricEvent {
             name,
             attributes,
-            ty,
-            value,
+            measurement,
             unit: None,
             description: None,
             trace_context: None,
@@ -968,14 +975,12 @@ mod tests {
         let text = render(&[
             event(
                 "req.count",
-                MetricType::Counter,
-                MetricValue::U64(2),
+                Measurement::Counter(UnsignedOrFloat::U64(2)),
                 vec![],
             ),
             event(
                 "req.count",
-                MetricType::Counter,
-                MetricValue::F64(3.7),
+                Measurement::Counter(UnsignedOrFloat::F64(3.7)),
                 vec![],
             ),
         ])
@@ -988,8 +993,7 @@ mod tests {
     async fn negative_float_counter_is_not_registered() {
         let text = render(&[event(
             "neg.count",
-            MetricType::Counter,
-            MetricValue::F64(-1.0),
+            Measurement::Counter(UnsignedOrFloat::F64(-1.0)),
             vec![],
         )])
         .await;
@@ -1000,8 +1004,7 @@ mod tests {
     async fn gauge_set_saturates_large_unsigned_values() {
         let text = render(&[event(
             "big.gauge",
-            MetricType::Gauge,
-            MetricValue::U64(u64::MAX),
+            Measurement::Gauge(MetricValue::U64(u64::MAX)),
             vec![],
         )])
         .await;
@@ -1014,14 +1017,12 @@ mod tests {
         let text = render(&[
             event(
                 "mem.use",
-                MetricType::UpDownCounter,
-                MetricValue::I64(10),
+                Measurement::UpDownCounter(SignedOrFloat::I64(10)),
                 label(),
             ),
             event(
                 "mem.use",
-                MetricType::UpDownCounter,
-                MetricValue::F64(-4.0),
+                Measurement::UpDownCounter(SignedOrFloat::F64(-4.0)),
                 label(),
             ),
         ])
@@ -1037,8 +1038,10 @@ mod tests {
         ] {
             let text = render(&[event(
                 "custom.lat",
-                MetricType::Histogram(Some(Cow::Borrowed(&[0.5, 7.0]))),
-                MetricValue::F64(3.0),
+                Measurement::Histogram {
+                    buckets: Some(Cow::Borrowed(&[0.5, 7.0])),
+                    sample: UnsignedOrFloat::F64(3.0),
+                },
                 labels,
             )])
             .await;
@@ -1058,8 +1061,10 @@ mod tests {
             let text = render_with_native_histograms(
                 &[event(
                     "custom.lat",
-                    MetricType::Histogram(Some(Cow::Borrowed(&[0.5, 7.0]))),
-                    MetricValue::F64(3.0),
+                    Measurement::Histogram {
+                        buckets: Some(Cow::Borrowed(&[0.5, 7.0])),
+                        sample: UnsignedOrFloat::F64(3.0),
+                    },
                     labels,
                 )],
                 true,
@@ -1076,12 +1081,14 @@ mod tests {
         let text = render(&[
             event(
                 "lat",
-                MetricType::Histogram(None),
-                MetricValue::U64(1),
+                Measurement::Histogram {
+                    buckets: None,
+                    sample: UnsignedOrFloat::U64(1),
+                },
                 vec![],
             ),
             // Same name, different kind: dropped, the histogram stays.
-            event("lat", MetricType::Gauge, MetricValue::I64(7), vec![]),
+            event("lat", Measurement::Gauge(MetricValue::I64(7)), vec![]),
         ])
         .await;
         assert!(text.contains("lat_count 1"), "{text}");

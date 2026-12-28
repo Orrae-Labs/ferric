@@ -6,8 +6,8 @@ use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{
-    Event, LogAttributeValue, LogEvent, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
-    TraceAttributeValue,
+    Event, LogAttributeValue, LogEvent, Measurement, MetricAttributeValue, MetricEvent,
+    TraceAttributeValue, UnsignedOrFloat,
 };
 use http::Response;
 use http_body_util::BodyExt;
@@ -247,8 +247,7 @@ fn respond_service_unavailable(
                 MetricAttributeValue::String(backend_url.to_string()),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
         description: Some(
             "Number of SCGI requests that failed before a backend \
@@ -286,8 +285,10 @@ fn record_success(
             "ferron.scgi.backend_url",
             MetricAttributeValue::String(backend_url.to_string()),
         )],
-        ty: MetricType::Histogram(None),
-        value: MetricValue::F64(upstream_duration),
+        measurement: Measurement::Histogram {
+            buckets: None,
+            sample: UnsignedOrFloat::F64(upstream_duration),
+        },
         unit: Some("s"),
         description: Some("Duration of SCGI upstream request processing."),
         trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
@@ -295,8 +296,7 @@ fn record_success(
     ctx.events.emit(Event::Metric(MetricEvent {
         name: "ferron.scgi.requests",
         attributes: vec![],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
         description: Some("Number of SCGI requests processed."),
         trace_context: ferron_http::trace_context::current_event_trace_context(ctx),

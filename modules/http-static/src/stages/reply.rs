@@ -8,7 +8,7 @@ use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::{HttpFileContext, HttpRequest, HttpResponse};
 use ferron_observability::{
-    Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, TraceAttributeValue,
+    Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use http::header::{self, HeaderValue};
 use http::response::Builder;
@@ -150,8 +150,7 @@ fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome:
                 MetricAttributeValue::StaticStr(outcome.as_str()),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{response}"),
         description: Some("Number of static file responses by outcome."),
         trace_context: current_event_trace_context(&ctx.http),

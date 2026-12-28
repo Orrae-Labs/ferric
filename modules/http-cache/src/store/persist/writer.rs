@@ -29,8 +29,8 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use ferron_observability::{
-    CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue,
-    MetricEvent, MetricType, MetricValue,
+    CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
+    MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
 };
 use parking_lot::Mutex;
 use tokio::sync::Notify;
@@ -230,8 +230,7 @@ impl ZonePersistState {
         self.dropped.fetch_add(dropped as u64, Ordering::Relaxed);
         self.emit_metric(
             "ferron.cache.persistence_dropped_records",
-            MetricType::Counter,
-            MetricValue::U64(dropped as u64),
+            Measurement::Counter(UnsignedOrFloat::U64(dropped as u64)),
             Some(RECORD_UNIT),
             "Journal records dropped because a zone's write queue overflowed under backpressure.",
         );
@@ -277,13 +276,12 @@ impl ZonePersistState {
     fn emit_metric(
         &self,
         name: &'static str,
-        ty: MetricType,
-        value: MetricValue,
+        measurement: Measurement,
         unit: Option<&'static str>,
         description: &'static str,
     ) {
         if let Some(manager) = self.manager.as_ref().and_then(Weak::upgrade) {
-            manager.emit_metric(name, self.label.clone(), ty, value, unit, description);
+            manager.emit_metric(name, self.label.clone(), measurement, unit, description);
         }
     }
 
@@ -426,15 +424,13 @@ impl ZonePersistState {
         let was_active = self.disable_reason.set(error.to_string()).is_ok();
         self.emit_metric(
             "ferron.cache.persistence_errors",
-            MetricType::Counter,
-            MetricValue::U64(1),
+            Measurement::Counter(UnsignedOrFloat::U64(1)),
             Some(ERROR_UNIT),
             "Cache persistence errors (journal flush or snapshot compaction failures).",
         );
         self.emit_metric(
             "ferron.cache.persistence_active",
-            MetricType::Gauge,
-            MetricValue::U64(0),
+            Measurement::Gauge(MetricValue::U64(0)),
             None,
             "Whether the zone's on-disk persistence is currently active (1) or disabled after a flush failure (0).",
         );
@@ -763,8 +759,7 @@ impl PersistManager {
         &self,
         name: &'static str,
         zone_label: String,
-        ty: MetricType,
-        value: MetricValue,
+        measurement: Measurement,
         unit: Option<&'static str>,
         description: &'static str,
     ) {
@@ -775,8 +770,7 @@ impl PersistManager {
                 "ferron.cache.zone",
                 MetricAttributeValue::String(zone_label),
             )],
-            ty,
-            value,
+            measurement,
             unit,
             description: Some(description),
             trace_context: None,
@@ -888,8 +882,7 @@ impl PersistManager {
                     // on the next cycle instead of disabling the zone.
                     zone.emit_metric(
                         "ferron.cache.persistence_errors",
-                        MetricType::Counter,
-                        MetricValue::U64(1),
+                        Measurement::Counter(UnsignedOrFloat::U64(1)),
                         Some(ERROR_UNIT),
                         "Cache persistence errors (journal flush or snapshot compaction failures).",
                     );

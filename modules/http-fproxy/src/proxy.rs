@@ -6,8 +6,8 @@ use std::str::FromStr;
 use bytes::Bytes;
 use ferron_http::HttpContext;
 use ferron_observability::{
-    CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue,
-    MetricEvent, MetricType, MetricValue,
+    CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
+    MetricAttributeValue, MetricEvent, UnsignedOrFloat,
 };
 use http::{HeaderName, HeaderValue, Request, Response, StatusCode, Uri, header};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -1013,8 +1013,7 @@ fn emit_forward_proxy_metric_to_events(
     events.emit(Event::Metric(MetricEvent {
         name: "ferron.forward_proxy.requests",
         attributes,
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),
         description: Some("Number of forward proxy requests by mode and outcome."),
         trace_context,

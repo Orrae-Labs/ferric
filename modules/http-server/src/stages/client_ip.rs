@@ -16,7 +16,7 @@ use ferron_http::HttpContext;
 use ferron_http::client_ip::ClientIpFromHeaderConfig;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_observability::{
-    Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, TraceAttributeValue,
+    Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use std::net::SocketAddr;
 use typemap_rev::TypeMapKey;
@@ -98,8 +98,7 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
                 "ferron.client_ip.header",
                 MetricAttributeValue::StaticStr(header),
             )],
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{rewrite}"),
             description: Some(
                 "Number of times the client IP address was rewritten from a trusted proxy header.",

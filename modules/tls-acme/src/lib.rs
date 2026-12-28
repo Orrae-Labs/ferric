@@ -41,8 +41,8 @@ use ferron_core::runtime::Runtime;
 use ferron_core::{Module, config_validator_scoped_key};
 use ferron_dns::{DnsClient, DnsContext};
 use ferron_observability::{
-    CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue,
-    MetricEvent, MetricType, MetricValue, build_composite_sink,
+    CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
+    MetricAttributeValue, MetricEvent, UnsignedOrFloat, build_composite_sink,
 };
 use ferron_tls::TlsContext;
 use ferron_tls::on_demand::{MAX_CONCURRENT_REQUESTS, REQUEST_QUEUE_LEN, RequestLog};
@@ -695,8 +695,7 @@ async fn preload_cached_on_demand_domains(
             emit_metric(
                 event_sink,
                 "ferron.acme.on_demand_requests_total",
-                MetricValue::U64(1),
-                MetricType::Counter,
+                Measurement::Counter(UnsignedOrFloat::U64(1)),
                 Some("{request}"),
                 Some("Total on-demand certificate requests"),
                 vec![],
@@ -847,8 +846,7 @@ async fn handle_on_demand_request(
     emit_metric(
         event_sink,
         "ferron.acme.on_demand_requests_total",
-        MetricValue::U64(1),
-        MetricType::Counter,
+        Measurement::Counter(UnsignedOrFloat::U64(1)),
         Some("{request}"),
         Some("Total on-demand certificate requests"),
         vec![],
@@ -966,8 +964,7 @@ async fn provision_and_report(
             emit_metric(
                 event_sink,
                 "ferron.acme.certificates_issued_total",
-                MetricValue::U64(1),
-                MetricType::Counter,
+                Measurement::Counter(UnsignedOrFloat::U64(1)),
                 Some("{certificate}"),
                 Some("Total ACME certificate issuance outcomes"),
                 vec![
@@ -1001,8 +998,7 @@ async fn provision_and_report(
             emit_metric(
                 event_sink,
                 "ferron.acme.certificates_issued_total",
-                MetricValue::U64(1),
-                MetricType::Counter,
+                Measurement::Counter(UnsignedOrFloat::U64(1)),
                 Some("{certificate}"),
                 Some("Total ACME certificate issuance outcomes"),
                 vec![
@@ -1041,8 +1037,7 @@ pub fn emit_log(
 pub(crate) fn emit_metric(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
     name: &'static str,
-    value: MetricValue,
-    ty: MetricType,
+    measurement: Measurement,
     unit: Option<&'static str>,
     description: Option<&'static str>,
     attributes: Vec<(&'static str, MetricAttributeValue)>,
@@ -1050,8 +1045,7 @@ pub(crate) fn emit_metric(
     event_sink.emit(Event::Metric(MetricEvent {
         name,
         attributes,
-        ty,
-        value,
+        measurement,
         unit,
         description,
         trace_context: None,

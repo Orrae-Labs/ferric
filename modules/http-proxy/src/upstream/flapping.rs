@@ -108,14 +108,13 @@ pub(crate) fn emit_flapping_metric(
     trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
-    use ferron_observability::{Event, MetricEvent, MetricType, MetricValue};
+    use ferron_observability::{Event, Measurement, MetricEvent, MetricValue};
 
     let attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.proxy.circuit.flapping",
         attributes,
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(value),
+        measurement: Measurement::Gauge(MetricValue::U64(value)),
         unit: Some("{circuit}"),
         description: Some("Whether an upstream backend is flapping (1 = flapping, 0 = stable)."),
         trace_context,

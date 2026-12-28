@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferron_observability::{
-    CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
+    CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
+    SignedOrFloat, UnsignedOrFloat,
 };
 use num_bigint::ToBigInt;
 use rustls_pki_types::CertificateDer;
@@ -75,8 +76,7 @@ pub fn emit_certificate_not_after(
                 MetricAttributeValue::String(serial_hex),
             ),
         ],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(not_after),
+        measurement: Measurement::Gauge(MetricValue::U64(not_after)),
         unit: Some("s"),
         description: Some("Certificate `notAfter` field as Unix epoch seconds"),
         trace_context: None,
@@ -132,8 +132,10 @@ pub fn emit_handshake_duration(
                 MetricAttributeValue::StaticStr(result),
             ),
         ],
-        ty: MetricType::Histogram(None),
-        value: MetricValue::F64(duration.as_secs_f64()),
+        measurement: Measurement::Histogram {
+            buckets: None,
+            sample: UnsignedOrFloat::F64(duration.as_secs_f64()),
+        },
         unit: Some("s"),
         description: Some("TLS handshake latency"),
         trace_context: None,
@@ -158,8 +160,7 @@ pub fn emit_handshake_total(event_sink: &CompositeEventSink, host: &str, result:
                 MetricAttributeValue::StaticStr(result),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{handshake}"),
         description: Some("Total TLS handshake attempts"),
         trace_context: None,
@@ -178,8 +179,7 @@ pub fn emit_connections_active(event_sink: &CompositeEventSink, host: &str, delt
             "ferron.host",
             MetricAttributeValue::String(host.to_string()),
         )],
-        ty: MetricType::UpDownCounter,
-        value: MetricValue::I64(delta),
+        measurement: Measurement::UpDownCounter(SignedOrFloat::I64(delta)),
         unit: Some("{connection}"),
         description: Some("Currently open TLS connections"),
         trace_context: None,

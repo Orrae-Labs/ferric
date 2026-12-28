@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ferron_core::admin::{ADMIN_METRICS, AdminMetrics, check_config_drift};
 use ferron_observability::{
-    CompositeEventSink, Event, LogEvent, MetricEvent, MetricType, MetricValue,
+    CompositeEventSink, Event, LogEvent, Measurement, MetricEvent, MetricValue,
 };
 
 /// Runs the background admin API metrics collection loop.
@@ -39,8 +39,9 @@ fn emit_core_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.uptime",
         attributes: vec![],
-        ty: MetricType::Gauge,
-        value: MetricValue::F64(metrics.start_time.elapsed().as_secs_f64()),
+        measurement: Measurement::Gauge(MetricValue::F64(
+            metrics.start_time.elapsed().as_secs_f64(),
+        )),
         unit: Some("s"),
         description: Some("Time since the server started."),
         trace_context: None,
@@ -49,12 +50,11 @@ fn emit_core_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.connections_active",
         attributes: vec![],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(
+        measurement: Measurement::Gauge(MetricValue::U64(
             metrics
                 .connections_active
                 .load(std::sync::atomic::Ordering::Relaxed),
-        ),
+        )),
         unit: Some("{connection}"),
         description: Some("Currently open TCP connections across all HTTP listeners."),
         trace_context: None,
@@ -63,12 +63,11 @@ fn emit_core_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.requests_total",
         attributes: vec![],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(
+        measurement: Measurement::Gauge(MetricValue::U64(
             metrics
                 .requests_total
                 .load(std::sync::atomic::Ordering::Relaxed),
-        ),
+        )),
         unit: Some("{request}"),
         description: Some("Total HTTP requests served across all listeners."),
         trace_context: None,
@@ -79,8 +78,9 @@ fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.reloads",
         attributes: vec![],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(metrics.reloads.load(std::sync::atomic::Ordering::Relaxed)),
+        measurement: Measurement::Gauge(MetricValue::U64(
+            metrics.reloads.load(std::sync::atomic::Ordering::Relaxed),
+        )),
         unit: Some("{reload}"),
         description: Some("Number of configuration reloads performed."),
         trace_context: None,
@@ -89,12 +89,11 @@ fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.observability_events_dropped",
         attributes: vec![],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(
+        measurement: Measurement::Gauge(MetricValue::U64(
             metrics
                 .observability_events_dropped
                 .load(std::sync::atomic::Ordering::Relaxed),
-        ),
+        )),
         unit: Some("{event}"),
         description: Some("Total number of observability events dropped due to backpressure."),
         trace_context: None,
@@ -103,12 +102,11 @@ fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.observability_event_queue_len",
         attributes: vec![],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(
+        measurement: Measurement::Gauge(MetricValue::U64(
             metrics
                 .observability_event_queue_len
                 .load(std::sync::atomic::Ordering::Relaxed),
-        ),
+        )),
         unit: Some("{event}"),
         description: Some("Approximate current length of the observability event queue."),
         trace_context: None,
@@ -120,8 +118,9 @@ fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.admin.reload.successful",
             attributes: vec![],
-            ty: MetricType::Gauge,
-            value: MetricValue::U64(u64::from(reload_metrics.last_reload_error.is_none())),
+            measurement: Measurement::Gauge(MetricValue::U64(u64::from(
+                reload_metrics.last_reload_error.is_none(),
+            ))),
             unit: Some("{enabled}"),
             description: Some("Whether the last configuration reload was successful."),
             trace_context: None,
@@ -130,8 +129,7 @@ fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.admin.reload.active_generation",
             attributes: vec![],
-            ty: MetricType::Gauge,
-            value: MetricValue::U64(reload_metrics.active_generation),
+            measurement: Measurement::Gauge(MetricValue::U64(reload_metrics.active_generation)),
             unit: Some("{generation}"),
             description: Some("Active generation of the configuration being reloaded."),
             trace_context: None,
@@ -145,8 +143,9 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.runtime.primary_threads",
         attributes: vec![],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(u64::try_from(runtime_metrics.primary_threads).unwrap_or(u64::MAX)),
+        measurement: Measurement::Gauge(MetricValue::U64(
+            u64::try_from(runtime_metrics.primary_threads).unwrap_or(u64::MAX),
+        )),
         unit: Some("{thread}"),
         description: Some("Number of primary threads."),
         trace_context: None,
@@ -155,8 +154,9 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.runtime.io_uring_supported",
         attributes: vec![],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(u64::from(runtime_metrics.io_uring.was_attempted())),
+        measurement: Measurement::Gauge(MetricValue::U64(u64::from(
+            runtime_metrics.io_uring.was_attempted(),
+        ))),
         unit: Some("{enabled}"),
         description: Some("Whether io_uring is supported."),
         trace_context: None,
@@ -165,8 +165,9 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.runtime.io_uring_runtime_enabled",
         attributes: vec![],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(u64::from(runtime_metrics.io_uring.is_enabled())),
+        measurement: Measurement::Gauge(MetricValue::U64(u64::from(
+            runtime_metrics.io_uring.is_enabled(),
+        ))),
         unit: Some("{enabled}"),
         description: Some("Whether io_uring is enabled at runtime."),
         trace_context: None,
@@ -185,8 +186,7 @@ fn emit_config_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.admin.config_mtime",
             attributes: vec![],
-            ty: MetricType::Gauge,
-            value: MetricValue::F64(mtime_epoch),
+            measurement: Measurement::Gauge(MetricValue::F64(mtime_epoch)),
             unit: Some("s"),
             description: Some(
                 "Last modification time of the configuration source (epoch seconds).",
@@ -198,12 +198,11 @@ fn emit_config_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.config_drift",
         attributes: vec![],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(u64::from(
+        measurement: Measurement::Gauge(MetricValue::U64(u64::from(
             metrics
                 .config_drift
                 .load(std::sync::atomic::Ordering::Relaxed),
-        )),
+        ))),
         unit: Some("{drift}"),
         description: Some("Whether configuration drift is detected (1 = drift, 0 = no drift)."),
         trace_context: None,

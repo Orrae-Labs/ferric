@@ -10,7 +10,9 @@ use crate::config::{CacheZoneId, PurgePropagationConfig};
 use crate::lscache::{PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
 use crate::store::{CacheStore, PrivatePurge};
-use ferron_observability::{MetricAttributeValue, MetricEvent, MetricType, MetricValue};
+use ferron_observability::{
+    Measurement, MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
+};
 
 pub(super) const PURGE_SOURCE_HEADER: HeaderName = HeaderName::from_static("x-purge-source");
 pub(super) const PURGE_SECRET_HEADER: HeaderName = HeaderName::from_static("x-purge-secret");
@@ -76,8 +78,7 @@ fn emit_purge_metric(
                 MetricAttributeValue::StaticStr(scope.as_str()),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(purged as u64),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(purged as u64)),
         unit: Some("{entry}"),
         description: Some("Number of cache entries purged via LSCache-compatible controls."),
         trace_context: trace_context::current_event_trace_context(ctx),
@@ -88,8 +89,7 @@ fn emit_purge_metric(
             "ferron.cache.zone",
             MetricAttributeValue::String(zone_id.label().to_string()),
         )],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(items as u64),
+        measurement: Measurement::Gauge(MetricValue::U64(items as u64)),
         unit: Some("{entry}"),
         description: Some("Number of entries currently stored in the HTTP cache."),
         trace_context: trace_context::current_event_trace_context(ctx),
@@ -183,8 +183,7 @@ pub(super) fn purge(
                 ),
                 ("ferron.cache.scope", MetricAttributeValue::StaticStr("all")),
             ],
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{purge}"),
             description: Some("Number of cache purge requests that did not match any entries."),
             trace_context: trace_context::current_event_trace_context(ctx),

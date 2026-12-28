@@ -10,8 +10,8 @@ use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::file_descriptor::{InvalidSymlinkMode, ReusedFile, SymlinkMode};
 use ferron_http::{HttpContext, HttpFileContext, HttpResponse};
 use ferron_observability::{
-    Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, Parent, TraceAttributeValue,
-    TraceEvent,
+    Event, Measurement, MetricAttributeValue, MetricEvent, Parent, TraceAttributeValue, TraceEvent,
+    UnsignedOrFloat,
 };
 use http_body_util::BodyExt;
 
@@ -447,8 +447,7 @@ fn redirect_to_trailing_slash(ctx: &mut HttpContext, request_path: &str) -> bool
                 MetricAttributeValue::StaticStr("trailing_slash"),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{redirect}"),
         description: Some("Number of HTTP redirects emitted by the server."),
         trace_context: ferron_http::trace_context::current_event_trace_context(ctx),

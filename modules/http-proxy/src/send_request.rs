@@ -674,8 +674,8 @@ impl TruncatedTracker {
 impl Drop for TruncatedTracker {
     fn drop(&mut self) {
         use ferron_observability::{
-            Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, MetricEvent,
-            MetricType, MetricValue,
+            Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue,
+            MetricEvent, UnsignedOrFloat,
         };
 
         if !self
@@ -698,8 +698,7 @@ impl Drop for TruncatedTracker {
                 "ferron.proxy.backend_url",
                 MetricAttributeValue::String(self.backend_url.clone()),
             )],
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some(crate::metrics::UNIT_RESPONSE),
             description: Some("Upstream responses that ended before the declared Content-Length."),
             trace_context: self.trace_context.clone(),

@@ -17,8 +17,8 @@ use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{
-    Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, MetricEvent, MetricType,
-    MetricValue, TraceAttributeValue,
+    Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
+    TraceAttributeValue, UnsignedOrFloat,
 };
 use http::header::LOCATION;
 use http::{HeaderMap, HeaderValue, Response};
@@ -78,8 +78,7 @@ impl HttpResponseStage {
             ctx.events.emit(Event::Metric(MetricEvent {
                 name: "ferron.response.aborted",
                 attributes: vec![],
-                ty: MetricType::Counter,
-                value: MetricValue::U64(1),
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{request}"),
                 description: Some("Connections aborted via the abort directive."),
                 trace_context: current_event_trace_context(ctx),
@@ -104,8 +103,7 @@ impl HttpResponseStage {
             ctx.events.emit(Event::Metric(MetricEvent {
                 name: "ferron.response.ip_blocked",
                 attributes: vec![],
-                ty: MetricType::Counter,
-                value: MetricValue::U64(1),
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{request}"),
                 description: Some(
                     "Connections blocked via block/allow directives (raw IPs not included).",
@@ -160,8 +158,7 @@ impl HttpResponseStage {
                     ),
                     ("ferron.rule_id", MetricAttributeValue::String(rule_id)),
                 ],
-                ty: MetricType::Counter,
-                value: MetricValue::U64(1),
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{request}"),
                 description: Some("Custom status codes returned via status directives."),
                 trace_context: current_event_trace_context(ctx),

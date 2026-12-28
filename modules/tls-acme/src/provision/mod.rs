@@ -46,8 +46,7 @@ fn emit_lock_metric(
     emit_metric(
         event_sink,
         name,
-        ferron_observability::MetricValue::U64(1),
-        ferron_observability::MetricType::Counter,
+        ferron_observability::Measurement::Counter(ferron_observability::UnsignedOrFloat::U64(1)),
         Some("{lock}"),
         Some(description),
         vec![
@@ -1138,7 +1137,7 @@ mod tests {
     use super::*;
 
     use ferron_observability::{
-        Event, EventSink, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
+        Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat,
     };
 
     /// Keeps every metric event it receives.
@@ -1174,8 +1173,10 @@ mod tests {
         assert_eq!(metrics.len(), 1);
         let metric = &metrics[0];
         assert_eq!(metric.name, "ferron.acme.lock_breaks_total");
-        assert_eq!(metric.ty, MetricType::Counter);
-        assert_eq!(metric.value, MetricValue::U64(1));
+        assert_eq!(
+            metric.measurement,
+            Measurement::Counter(UnsignedOrFloat::U64(1))
+        );
         assert_eq!(metric.unit, Some("{lock}"));
         assert_eq!(
             metric.description,

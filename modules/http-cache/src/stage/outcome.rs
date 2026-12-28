@@ -3,8 +3,8 @@ use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context;
 use ferron_observability::{
-    Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, MetricEvent, MetricType,
-    MetricValue, TraceAttributeValue,
+    Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
+    MetricValue, TraceAttributeValue, UnsignedOrFloat,
 };
 
 use crate::config::CacheZoneId;
@@ -314,8 +314,7 @@ pub(super) fn emit_request_metric(
     ctx.events.emit(Event::Metric(MetricEvent {
         name: "ferron.cache.requests",
         attributes: attrs,
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),
         description: Some("Number of cache lookups handled by the HTTP cache."),
         trace_context: trace_context::current_event_trace_context(ctx),
@@ -326,8 +325,7 @@ pub(super) fn emit_request_metric(
             "ferron.cache.zone",
             MetricAttributeValue::String(zone_id.label().to_string()),
         )],
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(items as u64),
+        measurement: Measurement::Gauge(MetricValue::U64(items as u64)),
         unit: Some("{entry}"),
         description: Some("Number of entries currently stored in the HTTP cache."),
         trace_context: trace_context::current_event_trace_context(ctx),
@@ -357,8 +355,7 @@ pub(super) fn emit_store_metric(
                 MetricAttributeValue::I64(i64::from(status_code)),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{response}"),
         description: Some("Number of responses stored in the HTTP cache."),
         trace_context: trace_context::current_event_trace_context(ctx),
@@ -372,8 +369,7 @@ pub(super) fn emit_singleflight_metrics(ctx: &HttpContext, store: &CacheStore) {
     ctx.events.emit(Event::Metric(MetricEvent {
         name: "ferron.cache.coalesced_requests",
         attributes: Vec::new(),
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),
         description: Some(
             "Number of requests intercepted by the singleflight deduplication layer.",
@@ -383,8 +379,7 @@ pub(super) fn emit_singleflight_metrics(ctx: &HttpContext, store: &CacheStore) {
     ctx.events.emit(Event::Metric(MetricEvent {
         name: "ferron.cache.singleflight_active_locks",
         attributes: Vec::new(),
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(store.active_locks() as u64),
+        measurement: Measurement::Gauge(MetricValue::U64(store.active_locks() as u64)),
         unit: Some("{lock}"),
         description: Some(
             "Number of active in-flight upstream fetches coordinated by singleflight.",
@@ -408,8 +403,7 @@ pub(super) fn emit_eviction_metrics(ctx: &HttpContext, zone_id: &CacheZoneId, st
                     MetricAttributeValue::StaticStr("expired"),
                 ),
             ],
-            ty: MetricType::Counter,
-            value: MetricValue::U64(stats.expired_evictions as u64),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(stats.expired_evictions as u64)),
             unit: Some("{entry}"),
             description: Some("Number of cache entries evicted from the HTTP cache."),
             trace_context: trace_context::current_event_trace_context(ctx),
@@ -455,8 +449,7 @@ pub(super) fn emit_eviction_metrics(ctx: &HttpContext, zone_id: &CacheZoneId, st
                     MetricAttributeValue::StaticStr("size"),
                 ),
             ],
-            ty: MetricType::Counter,
-            value: MetricValue::U64(stats.size_evictions as u64),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(stats.size_evictions as u64)),
             unit: Some("{entry}"),
             description: Some("Number of cache entries evicted from the HTTP cache."),
             trace_context: trace_context::current_event_trace_context(ctx),

@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferron_observability::{
-    CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
+    CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat,
 };
 use parking_lot::RwLock;
 use rustls::pki_types::CertificateDer;
@@ -236,8 +236,7 @@ impl ResolvesServerCert for OcspStapler {
             event_sink.emit(Event::Metric(MetricEvent {
                 name: "ferron.ocsp.stapling.hit_total",
                 attributes: vec![("ferron.host", MetricAttributeValue::String(host))],
-                ty: MetricType::Counter,
-                value: MetricValue::U64(1),
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{hit}"),
                 description: Some("OCSP responses served to clients"),
                 trace_context: None,

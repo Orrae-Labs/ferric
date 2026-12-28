@@ -21,8 +21,8 @@ use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_observability::{
-    Event, LogAttributeValue, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
-    TraceAttributeValue,
+    Event, LogAttributeValue, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue,
+    UnsignedOrFloat,
 };
 use rustc_hash::FxBuildHasher;
 
@@ -315,8 +315,7 @@ fn record_invalid_rewrite(ctx: &mut HttpContext, rules: &[RewriteRule], rule_ind
     ctx.events.emit(Event::Metric(MetricEvent {
         name: "ferron.rewrite.invalid",
         attributes: invalid_attrs,
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),
         description: Some("Rewrite rules that produced an invalid path (400 response)."),
         trace_context: current_event_trace_context(ctx),
@@ -386,8 +385,7 @@ fn emit_rewrite_metrics(ctx: &HttpContext, rules: &[RewriteRule], steps: &[Rewri
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.rewrite.rewrites_applied",
             attributes: metric_attrs,
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
             description: Some("Rewrite rule firings (one per matched rule)."),
             trace_context: current_event_trace_context(ctx),

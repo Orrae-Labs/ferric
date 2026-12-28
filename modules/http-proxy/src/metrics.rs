@@ -4,8 +4,8 @@ use ferron_core::cast::usize_to_u64;
 use ferron_http::HttpContext;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_observability::{
-    CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
-    TraceAttributeValue,
+    CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
+    TraceAttributeValue, UnsignedOrFloat,
 };
 
 use crate::types;
@@ -138,7 +138,9 @@ pub(crate) fn emit_proxy_failure_metric(
     error_type: &str,
     trace_context: Option<ferron_observability::EventTraceContext>,
 ) {
-    use ferron_observability::{Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue};
+    use ferron_observability::{
+        Event, Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat,
+    };
 
     ctx.events.emit(Event::Metric(MetricEvent {
         name: "ferron.proxy.failures",
@@ -152,8 +154,7 @@ pub(crate) fn emit_proxy_failure_metric(
                 MetricAttributeValue::String(error_type.to_string()),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),
         description: Some(
             "Number of reverse proxy requests that failed before a backend response was returned.",
@@ -280,7 +281,7 @@ pub(crate) fn emit_backend_excluded(
     trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
-    use ferron_observability::{MetricAttributeValue, MetricEvent, MetricType, MetricValue};
+    use ferron_observability::{Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat};
     let mut attrs = backend_metric_attributes(backend, metrics_resolved_ip);
     attrs.push((
         "ferron.proxy.reason",
@@ -289,8 +290,7 @@ pub(crate) fn emit_backend_excluded(
     events.emit(ferron_observability::Event::Metric(MetricEvent {
         name: "ferron.proxy.backends.excluded",
         attributes: attrs,
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(UNIT_BACKEND),
         description: Some(
             "Backend excluded from selection due to health, circuit breaker, or retry state.",
@@ -319,8 +319,7 @@ pub(crate) fn emit_backend_unhealthy(
     events.emit(ferron_observability::Event::Metric(MetricEvent {
         name: "ferron.proxy.backends.unhealthy",
         attributes: attrs,
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(UNIT_BACKEND),
         description: Some("Number of health check failures for a backend server."),
         trace_context,
@@ -444,8 +443,7 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
         pool_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.pool.idle",
             attributes: attrs.clone(),
-            ty: MetricType::Gauge,
-            value: MetricValue::U64(usize_to_u64(idle)),
+            measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(idle))),
             unit: Some("{connection}"),
             description: Some("Current number of idle connections in the pool."),
             trace_context: None,
@@ -453,8 +451,7 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
         pool_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.pool.outstanding",
             attributes: attrs,
-            ty: MetricType::Gauge,
-            value: MetricValue::U64(usize_to_u64(outstanding)),
+            measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(outstanding))),
             unit: Some("{connection}"),
             description: Some("Current number of outstanding (in-use) connections in the pool."),
             trace_context: None,
@@ -472,8 +469,7 @@ fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink) {
                 "ferron.proxy.backend_url",
                 MetricAttributeValue::String(upstream.proxy_to.clone()),
             )],
-            ty: MetricType::Gauge,
-            value: MetricValue::U64(usize_to_u64(limit)),
+            measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(limit))),
             unit: Some("{connection}"),
             description: Some("Current per-upstream local connection limit for this worker."),
             trace_context: None,
@@ -485,8 +481,7 @@ fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink) {
     pool_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.proxy.pool.global_limit",
         attributes: Vec::new(),
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(usize_to_u64(global_limit)),
+        measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(global_limit))),
         unit: Some("{connection}"),
         description: Some("Current global connection limit for reverse proxy."),
         trace_context: None,
@@ -503,8 +498,7 @@ fn emit_dns_cache_metrics(pool_sink: &CompositeEventSink) {
         pool_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.dns.cache_hit",
             attributes: Vec::new(),
-            ty: MetricType::Counter,
-            value: MetricValue::U64(hits),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(hits)),
             unit: Some("{request}"),
             description: Some("DNS result cache hits."),
             trace_context: None,
@@ -514,8 +508,7 @@ fn emit_dns_cache_metrics(pool_sink: &CompositeEventSink) {
         pool_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.dns.cache_miss",
             attributes: Vec::new(),
-            ty: MetricType::Counter,
-            value: MetricValue::U64(misses),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(misses)),
             unit: Some("{request}"),
             description: Some("DNS result cache misses."),
             trace_context: None,
@@ -560,8 +553,7 @@ fn emit_dns_ttl_gauges(
                 "aggregation",
                 MetricAttributeValue::String(aggregation.into()),
             )],
-            ty: MetricType::Gauge,
-            value: MetricValue::F64(value),
+            measurement: Measurement::Gauge(MetricValue::F64(value)),
             unit: Some("{second}"),
             description: Some(description),
             trace_context: None,
@@ -570,8 +562,7 @@ fn emit_dns_ttl_gauges(
     pool_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.proxy.dns.cache_entries",
         attributes: Vec::new(),
-        ty: MetricType::Gauge,
-        value: MetricValue::U64(usize_to_u64(ttl_stats.entry_count)),
+        measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(ttl_stats.entry_count))),
         unit: Some("{entry}"),
         description: Some("Number of active entries in the DNS cache."),
         trace_context: None,

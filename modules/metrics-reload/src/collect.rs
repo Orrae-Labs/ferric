@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use ferron_core::shutdown::RELOAD_STATE;
 use ferron_observability::{
-    CompositeEventSink, Event, LogAttributeValue, LogEvent, MetricAttributeValue, MetricEvent,
-    MetricType, MetricValue,
+    CompositeEventSink, Event, LogAttributeValue, LogEvent, Measurement, MetricAttributeValue,
+    MetricEvent, UnsignedOrFloat,
 };
 
 #[expect(
@@ -69,8 +69,7 @@ pub(crate) async fn collect_reload_metrics(
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.reloads",
             attributes,
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{reload}"),
             description: Some("Number of configuration reloads performed."),
             trace_context: None,

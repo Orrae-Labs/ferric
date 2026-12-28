@@ -24,8 +24,8 @@ use ferron_http::{
     HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse, trace_context,
 };
 use ferron_observability::{
-    CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
-    TraceAttributeValue, TraceEvent,
+    CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue,
+    TraceEvent, UnsignedOrFloat,
 };
 use http::{HeaderValue, Response};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -876,8 +876,10 @@ fn emit_request_metrics(
     events.emit(Event::Metric(MetricEvent {
         name: "http.server.request.duration",
         attributes: duration_attrs,
-        ty: MetricType::Histogram(Some(Cow::Borrowed(REQUEST_DURATION_BUCKETS))),
-        value: MetricValue::F64(duration_secs),
+        measurement: Measurement::Histogram {
+            buckets: Some(Cow::Borrowed(REQUEST_DURATION_BUCKETS)),
+            sample: UnsignedOrFloat::F64(duration_secs),
+        },
         unit: Some("s"),
         description: Some("Duration of HTTP server requests."),
         trace_context: trace_context.cloned(),
@@ -886,8 +888,7 @@ fn emit_request_metrics(
     events.emit(Event::Metric(MetricEvent {
         name: "ferron.http.server.request_count",
         attributes: request_count_attrs,
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_COUNT_UNIT),
         description: Some("Number of HTTP server requests."),
         trace_context: trace_context.cloned(),

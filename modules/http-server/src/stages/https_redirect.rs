@@ -13,7 +13,7 @@ use ferron_http::field_list::elements_of_lines;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{
-    Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, TraceAttributeValue,
+    Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use http::{HeaderValue, Response};
 use http_body_util::{BodyExt, Empty};
@@ -153,8 +153,7 @@ impl Stage<HttpContext> for HttpsRedirectStage {
                     MetricAttributeValue::StaticStr("https_redirect"),
                 ),
             ],
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{redirect}"),
             description: Some("Number of HTTP redirects emitted by the server."),
             trace_context: ferron_http::trace_context::current_event_trace_context(ctx),

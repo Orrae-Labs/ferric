@@ -339,7 +339,7 @@ mod tests {
     use ferron_core::shutdown::ConfigurationLoad;
 
     use super::*;
-    use crate::{MetricEvent, MetricType, MetricValue};
+    use crate::{Measurement, MetricEvent, UnsignedOrFloat};
 
     fn send(sender: &async_channel::Sender<ConfiguredEvent>, target: &str, name: &'static str) {
         let entry = ServerConfigurationDirectiveEntry {
@@ -353,8 +353,7 @@ mod tests {
         let event = Event::Metric(MetricEvent {
             name,
             attributes: Vec::new(),
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: None,
             description: None,
             trace_context: None,

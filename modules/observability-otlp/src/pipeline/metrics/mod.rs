@@ -40,7 +40,7 @@ use ferron_core::cast::u64_to_f64;
 use ferron_observability::baggage::{
     BaggageKeyPromotion, DistinctValueTracker, SignalSet, extract_promoted_keys,
 };
-use ferron_observability::{MetricEvent, MetricType, MetricValue};
+use ferron_observability::{Measurement, MetricEvent, MetricValue, SignedOrFloat, UnsignedOrFloat};
 
 use self::histogram::{ExplicitHistogram, ExpoHistogram};
 
@@ -140,148 +140,123 @@ impl HistogramAgg {
 }
 
 impl Aggregate {
-    /// Returns `None` for the instrument and value pairs that have no
-    /// aggregate (counter with `I64`, up-down counter with `U64`, histogram
-    /// with `I64`); the event is then dropped.
+    /// The aggregate of a series before its first observation.
     #[inline]
-    fn for_event(ty: &MetricType, value: MetricValue, layout: HistogramLayout) -> Option<Self> {
-        match (ty, value) {
-            (MetricType::Counter, MetricValue::F64(_)) => Some(Self::Sum {
-                value: Scalar::Double(0.0),
+    fn for_measurement(measurement: &Measurement, layout: HistogramLayout) -> Self {
+        match measurement {
+            Measurement::Counter(delta) => Self::Sum {
+                value: match delta {
+                    UnsignedOrFloat::F64(_) => Scalar::Double(0.0),
+                    UnsignedOrFloat::U64(_) => Scalar::Uint(0),
+                },
                 monotonic: true,
-            }),
-            (MetricType::Counter, MetricValue::U64(_)) => Some(Self::Sum {
-                value: Scalar::Uint(0),
-                monotonic: true,
-            }),
-            (MetricType::UpDownCounter, MetricValue::F64(_)) => Some(Self::Sum {
-                value: Scalar::Double(0.0),
+            },
+            Measurement::UpDownCounter(delta) => Self::Sum {
+                value: match delta {
+                    SignedOrFloat::F64(_) => Scalar::Double(0.0),
+                    SignedOrFloat::I64(_) => Scalar::Int(0),
+                },
                 monotonic: false,
+            },
+            Measurement::Gauge(level) => Self::Gauge {
+                value: match level {
+                    MetricValue::F64(_) => Scalar::Double(0.0),
+                    MetricValue::I64(_) => Scalar::Int(0),
+                    MetricValue::U64(_) => Scalar::Uint(0),
+                },
+            },
+            Measurement::Histogram { buckets, .. } => Self::Histogram(match layout {
+                HistogramLayout::Exponential => HistogramAgg::Expo(ExpoHistogram::new()),
+                HistogramLayout::Explicit => HistogramAgg::Explicit(
+                    buckets
+                        .to_owned()
+                        .map_or_else(ExplicitHistogram::new, ExplicitHistogram::with_buckets),
+                ),
             }),
-            (MetricType::UpDownCounter, MetricValue::I64(_)) => Some(Self::Sum {
-                value: Scalar::Int(0),
-                monotonic: false,
-            }),
-            (MetricType::Gauge, MetricValue::F64(_)) => Some(Self::Gauge {
-                value: Scalar::Double(0.0),
-            }),
-            (MetricType::Gauge, MetricValue::I64(_)) => Some(Self::Gauge {
-                value: Scalar::Int(0),
-            }),
-            (MetricType::Gauge, MetricValue::U64(_)) => Some(Self::Gauge {
-                value: Scalar::Uint(0),
-            }),
-            (MetricType::Histogram(buckets), MetricValue::F64(_) | MetricValue::U64(_)) => {
-                let aggregate = match layout {
-                    HistogramLayout::Exponential => HistogramAgg::Expo(ExpoHistogram::new()),
-                    HistogramLayout::Explicit => HistogramAgg::Explicit(
-                        buckets
-                            .to_owned()
-                            .map_or_else(ExplicitHistogram::new, ExplicitHistogram::with_buckets),
-                    ),
-                };
-                Some(Self::Histogram(aggregate))
-            }
-            (MetricType::Counter | MetricType::Histogram(_), MetricValue::I64(_))
-            | (MetricType::UpDownCounter, MetricValue::U64(_)) => None,
         }
     }
 }
 
 /// Apply one measurement to a series aggregate. Returns `false`, leaving the
 /// aggregate untouched, when the instrument type does not match the
-/// aggregate, when the value kind has no aggregate for that type, or when
-/// the sum refuses the delta (see [`add_to_counter`] and
+/// aggregate, or when the sum refuses the delta (see [`add_to_counter`] and
 /// [`add_to_up_down_counter`]). A gauge takes any value kind.
 #[inline]
-fn apply(aggregate: &mut Aggregate, ty: &MetricType, value: MetricValue) -> bool {
-    match (ty, aggregate, value) {
-        (MetricType::Counter, Aggregate::Sum { value: sum, .. }, delta) => {
-            add_to_counter(sum, delta)
+fn apply(aggregate: &mut Aggregate, measurement: &Measurement) -> bool {
+    match (measurement, aggregate) {
+        (Measurement::Counter(delta), Aggregate::Sum { value: sum, .. }) => {
+            add_to_counter(sum, *delta)
         }
-        (MetricType::UpDownCounter, Aggregate::Sum { value: sum, .. }, delta) => {
-            add_to_up_down_counter(sum, delta)
+        (Measurement::UpDownCounter(delta), Aggregate::Sum { value: sum, .. }) => {
+            add_to_up_down_counter(sum, *delta)
         }
-        (MetricType::Gauge, Aggregate::Gauge { value: last }, value) => {
-            *last = Scalar::of(value);
+        (Measurement::Gauge(level), Aggregate::Gauge { value: last }) => {
+            *last = Scalar::of(*level);
             true
         }
-        (MetricType::Histogram(_), Aggregate::Histogram(histogram), MetricValue::F64(value)) => {
-            histogram.record(value);
+        (Measurement::Histogram { sample, .. }, Aggregate::Histogram(histogram)) => {
+            histogram.record(match sample {
+                UnsignedOrFloat::F64(sample) => *sample,
+                UnsignedOrFloat::U64(sample) => u64_to_f64(*sample),
+            });
             true
         }
-        (MetricType::Histogram(_), Aggregate::Histogram(histogram), MetricValue::U64(value)) => {
-            histogram.record(u64_to_f64(value));
-            true
-        }
-        (MetricType::Histogram(_), Aggregate::Histogram(_), MetricValue::I64(_))
-        | (
-            MetricType::Counter | MetricType::UpDownCounter,
+        (
+            Measurement::Counter(_) | Measurement::UpDownCounter(_),
             Aggregate::Gauge { .. } | Aggregate::Histogram(_),
-            MetricValue::F64(_) | MetricValue::U64(_) | MetricValue::I64(_),
         )
-        | (
-            MetricType::Gauge,
-            Aggregate::Sum { .. } | Aggregate::Histogram(_),
-            MetricValue::F64(_) | MetricValue::U64(_) | MetricValue::I64(_),
-        )
-        | (
-            MetricType::Histogram(_),
-            Aggregate::Sum { .. } | Aggregate::Gauge { .. },
-            MetricValue::F64(_) | MetricValue::U64(_) | MetricValue::I64(_),
-        ) => false,
+        | (Measurement::Gauge(_), Aggregate::Sum { .. } | Aggregate::Histogram(_))
+        | (Measurement::Histogram { .. }, Aggregate::Sum { .. } | Aggregate::Gauge { .. }) => false,
     }
 }
 
 /// Add a counter delta to a sum. Returns `false`, leaving the sum
 /// untouched, for a negative delta, a value kind other than the one the sum
-/// was created with, an `I64` value, or a `U64` overflow.
+/// was created with, or a `U64` overflow.
 #[inline]
-fn add_to_counter(sum: &mut Scalar, delta: MetricValue) -> bool {
+fn add_to_counter(sum: &mut Scalar, delta: UnsignedOrFloat) -> bool {
     match (sum, delta) {
-        (Scalar::Double(sum), MetricValue::F64(delta)) => {
+        (Scalar::Double(sum), UnsignedOrFloat::F64(delta)) => {
             if delta < 0.0 {
                 return false;
             }
             *sum += delta;
             true
         }
-        (Scalar::Uint(sum), MetricValue::U64(delta)) => {
+        (Scalar::Uint(sum), UnsignedOrFloat::U64(delta)) => {
             let Some(total) = sum.checked_add(delta) else {
                 return false;
             };
             *sum = total;
             true
         }
-        (Scalar::Int(_) | Scalar::Uint(_), MetricValue::F64(_))
-        | (Scalar::Double(_) | Scalar::Int(_), MetricValue::U64(_))
-        | (Scalar::Double(_) | Scalar::Int(_) | Scalar::Uint(_), MetricValue::I64(_)) => false,
+        (Scalar::Int(_) | Scalar::Uint(_), UnsignedOrFloat::F64(_))
+        | (Scalar::Double(_) | Scalar::Int(_), UnsignedOrFloat::U64(_)) => false,
     }
 }
 
 /// Add an up-down counter delta to a sum. Returns `false`, leaving the sum
-/// untouched, for a value kind other than the one the sum was created with,
-/// a `U64` value, or an `I64` overflow.
+/// untouched, for a value kind other than the one the sum was created with
+/// or an `I64` overflow.
 // FIXME: the sum's own `monotonic` flag is not checked, so an up-down
 // counter event that shares a counter series' name and attributes adds a
 // negative delta to a monotonic sum.
 #[inline]
-fn add_to_up_down_counter(sum: &mut Scalar, delta: MetricValue) -> bool {
+fn add_to_up_down_counter(sum: &mut Scalar, delta: SignedOrFloat) -> bool {
     match (sum, delta) {
-        (Scalar::Double(sum), MetricValue::F64(delta)) => {
+        (Scalar::Double(sum), SignedOrFloat::F64(delta)) => {
             *sum += delta;
             true
         }
-        (Scalar::Int(sum), MetricValue::I64(delta)) => {
+        (Scalar::Int(sum), SignedOrFloat::I64(delta)) => {
             let Some(total) = sum.checked_add(delta) else {
                 return false;
             };
             *sum = total;
             true
         }
-        (Scalar::Int(_) | Scalar::Uint(_), MetricValue::F64(_))
-        | (Scalar::Double(_) | Scalar::Uint(_), MetricValue::I64(_))
-        | (Scalar::Double(_) | Scalar::Int(_) | Scalar::Uint(_), MetricValue::U64(_)) => false,
+        (Scalar::Int(_) | Scalar::Uint(_), SignedOrFloat::F64(_))
+        | (Scalar::Double(_) | Scalar::Uint(_), SignedOrFloat::I64(_)) => false,
     }
 }
 
@@ -306,7 +281,7 @@ impl Series {
     /// a monotonic counter); the series is left untouched.
     #[inline]
     fn record(&mut self, event: &MetricEvent, now: u64, capture: ExemplarCapture) -> bool {
-        if !apply(&mut self.aggregate, &event.ty, event.value) {
+        if !apply(&mut self.aggregate, &event.measurement) {
             return false;
         }
         // FIXME: 0 is both "no start time yet" and a clock reading before the
@@ -333,7 +308,7 @@ impl Series {
                 trace_id,
                 span_id,
                 time: now,
-                value: Scalar::of(event.value),
+                value: Scalar::of(event.measurement.value()),
             });
         }
     }
@@ -612,11 +587,7 @@ impl MetricStore {
         promotions: &[BaggageKeyPromotion],
         tracker: &mut DistinctValueTracker,
     ) {
-        let Some(aggregate) =
-            Aggregate::for_event(&event.ty, event.value, self.inner.histogram_layout)
-        else {
-            return;
-        };
+        let aggregate = Aggregate::for_measurement(&event.measurement, self.inner.histogram_layout);
         let attributes = attributes_for(event, promotions, tracker);
         let key = series_key(event.name, &attributes);
         let now = nanos(SystemTime::now());

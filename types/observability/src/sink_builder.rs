@@ -71,7 +71,7 @@ mod tests {
     use ferron_core::shutdown::ConfigurationLoad;
 
     use super::*;
-    use crate::{Event, EventSink, MetricEvent, MetricType, MetricValue};
+    use crate::{Event, EventSink, Measurement, MetricEvent, UnsignedOrFloat};
 
     /// Reports the `target` of its block for each event.
     struct ReportsTarget(Sender<String>);
@@ -152,8 +152,7 @@ mod tests {
             sink.emit(Event::Metric(MetricEvent {
                 name: "test",
                 attributes: Vec::new(),
-                ty: MetricType::Counter,
-                value: MetricValue::U64(1),
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: None,
                 description: None,
                 trace_context: None,

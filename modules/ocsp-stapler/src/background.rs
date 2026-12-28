@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use ferron_observability::{
-    CompositeEventSink, LogAttributeValue, LogLevel, MetricAttributeValue, MetricType, MetricValue,
+    CompositeEventSink, LogAttributeValue, LogLevel, Measurement, MetricAttributeValue,
+    MetricValue, UnsignedOrFloat,
 };
 use ferron_ocsp::{OcspCache, OcspHostMap};
 use http_body_util::Full;
@@ -328,8 +329,7 @@ fn emit_fetch_count(
     emit_metric(
         event_sink,
         "ferron.ocsp.fetches_total",
-        MetricValue::U64(1),
-        MetricType::Counter,
+        Measurement::Counter(UnsignedOrFloat::U64(1)),
         Some("{fetch}"),
         Some("Total OCSP fetch attempts"),
         attributes,
@@ -340,8 +340,10 @@ fn emit_fetch_duration(event_sink: &CompositeEventSink, duration: f64, host: Str
     emit_metric(
         event_sink,
         "ferron.ocsp.fetch_duration_seconds",
-        MetricValue::F64(duration),
-        MetricType::Histogram(None),
+        Measurement::Histogram {
+            buckets: None,
+            sample: UnsignedOrFloat::F64(duration),
+        },
         Some("s"),
         Some("Time to fetch OCSP response"),
         vec![("ferron.host", MetricAttributeValue::String(host))],
@@ -356,8 +358,9 @@ fn emit_cache_gauges(
     emit_metric(
         event_sink,
         "ferron.ocsp.cached_certificates",
-        MetricValue::U64(u64::try_from(tracked_cert_count).unwrap_or(u64::MAX)),
-        MetricType::Gauge,
+        Measurement::Gauge(MetricValue::U64(
+            u64::try_from(tracked_cert_count).unwrap_or(u64::MAX),
+        )),
         Some("{certificate}"),
         Some("Number of certificates in OCSP cache"),
         vec![],
@@ -365,8 +368,9 @@ fn emit_cache_gauges(
     emit_metric(
         event_sink,
         "ferron.ocsp.certificates_with_stapling",
-        MetricValue::U64(u64::try_from(stapled_count).unwrap_or(u64::MAX)),
-        MetricType::Gauge,
+        Measurement::Gauge(MetricValue::U64(
+            u64::try_from(stapled_count).unwrap_or(u64::MAX),
+        )),
         Some("{certificate}"),
         Some("Number of certificates with valid OCSP stapling"),
         vec![],

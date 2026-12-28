@@ -17,8 +17,8 @@ use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{
-    Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, MetricEvent, MetricType,
-    MetricValue, TraceAttributeValue,
+    Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
+    TraceAttributeValue, UnsignedOrFloat,
 };
 use http::{HeaderMap, HeaderValue};
 use parking_lot::Mutex;
@@ -489,8 +489,7 @@ impl RateLimitEngine {
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.ratelimit.rejected",
             attributes: scope.metric_attributes(),
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
             description: Some("Requests rejected due to rate limit registry at capacity."),
             trace_context: current_event_trace_context(ctx),
@@ -585,8 +584,7 @@ impl RateLimitEngine {
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.ratelimit.rejected",
             attributes: scope.metric_attributes(),
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
             description: Some("Requests rejected due to exhausted rate limit buckets."),
             trace_context: current_event_trace_context(ctx),
@@ -632,8 +630,7 @@ impl RateLimitEngine {
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.ratelimit.allowed",
             attributes: scope.metric_attributes(),
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
             description: Some("Requests that passed rate limiting."),
             trace_context: current_event_trace_context(ctx),
@@ -642,8 +639,7 @@ impl RateLimitEngine {
             ctx.events.emit(Event::Metric(MetricEvent {
                 name: "ferron.ratelimit.throttled",
                 attributes: scope.metric_attributes(),
-                ty: MetricType::Counter,
-                value: MetricValue::U64(1),
+                measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{request}"),
                 description: Some("Requests that were throttled by rate limiting."),
                 trace_context: current_event_trace_context(ctx),
@@ -689,8 +685,7 @@ impl RateLimitEngine {
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.ratelimit.backend_errors",
             attributes: scope.metric_attributes(),
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some(ERROR_UNIT),
             description: Some("Rate limit backend errors (e.g. Redis unavailable)."),
             trace_context: current_event_trace_context(ctx),
@@ -713,8 +708,7 @@ impl RateLimitEngine {
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.ratelimit.rejected",
             attributes: scope.metric_attributes(),
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
             description: Some("Requests rejected due to rate limit backend errors."),
             trace_context: current_event_trace_context(ctx),

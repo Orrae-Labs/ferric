@@ -76,19 +76,60 @@ pub enum LogLevel {
 pub struct MetricEvent {
     pub name: &'static str,
     pub attributes: Vec<(&'static str, MetricAttributeValue)>,
-    pub ty: MetricType,
-    pub value: MetricValue,
+    pub measurement: Measurement,
     pub unit: Option<&'static str>,
     pub description: Option<&'static str>,
     pub trace_context: Option<EventTraceContext>,
 }
 
+/// The kind of a metric with the number that the event reports for it.
 #[derive(Clone, Debug, PartialEq)]
-pub enum MetricType {
-    Counter,
-    Gauge,
-    UpDownCounter,
-    Histogram(Option<Cow<'static, [f64]>>),
+pub enum Measurement {
+    /// An amount to add to a total that only grows.
+    Counter(UnsignedOrFloat),
+    /// A change of a total that can also shrink.
+    UpDownCounter(SignedOrFloat),
+    /// The current level.
+    Gauge(MetricValue),
+    Histogram {
+        /// The upper bounds of the explicit buckets. `None` leaves them to the
+        /// backend.
+        buckets: Option<Cow<'static, [f64]>>,
+        sample: UnsignedOrFloat,
+    },
+}
+
+impl Measurement {
+    #[must_use]
+    pub const fn value(&self) -> MetricValue {
+        match self {
+            Self::Counter(UnsignedOrFloat::U64(value))
+            | Self::Histogram {
+                sample: UnsignedOrFloat::U64(value),
+                ..
+            } => MetricValue::U64(*value),
+            Self::Counter(UnsignedOrFloat::F64(value))
+            | Self::UpDownCounter(SignedOrFloat::F64(value))
+            | Self::Histogram {
+                sample: UnsignedOrFloat::F64(value),
+                ..
+            } => MetricValue::F64(*value),
+            Self::UpDownCounter(SignedOrFloat::I64(value)) => MetricValue::I64(*value),
+            Self::Gauge(value) => *value,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum UnsignedOrFloat {
+    U64(u64),
+    F64(f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SignedOrFloat {
+    I64(i64),
+    F64(f64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

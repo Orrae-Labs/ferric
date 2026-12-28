@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use ferron_core::config::ServerConfiguration;
 use ferron_observability::{
-    CompositeEventSink, Event, LogEvent, LogLevel, MetricAttributeValue, MetricEvent, MetricType,
-    MetricValue,
+    CompositeEventSink, Event, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
+    UnsignedOrFloat,
 };
 use http_body_util::Full;
 use hyper::body::Bytes;
@@ -66,13 +66,15 @@ where
         events.emit(Event::Metric(MetricEvent {
             name: "ferron.admin.request.duration",
             attributes: attrs.clone(),
-            ty: MetricType::Histogram(Some(
-                vec![
-                    0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0,
-                ]
-                .into(),
-            )),
-            value: MetricValue::F64(duration),
+            measurement: Measurement::Histogram {
+                buckets: Some(
+                    vec![
+                        0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0,
+                    ]
+                    .into(),
+                ),
+                sample: UnsignedOrFloat::F64(duration),
+            },
             unit: Some("s"),
             description: Some("Duration of admin API requests"),
             trace_context: None,
@@ -81,8 +83,7 @@ where
         events.emit(Event::Metric(MetricEvent {
             name: "ferron.admin.request.count",
             attributes: attrs,
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: None,
             description: Some("Total number of admin API requests"),
             trace_context: None,
@@ -239,8 +240,7 @@ pub(crate) async fn reload_handler(state: &AdminState) -> Response<Full<Bytes>> 
         state.events.emit(Event::Metric(MetricEvent {
             name: "ferron.admin.reload.count",
             attributes: vec![("http.response.status_code", MetricAttributeValue::I64(200))],
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: None,
             description: Some("Total admin config reload attempts"),
             trace_context: None,
@@ -259,8 +259,7 @@ pub(crate) async fn reload_handler(state: &AdminState) -> Response<Full<Bytes>> 
     state.events.emit(Event::Metric(MetricEvent {
         name: "ferron.admin.reload.count",
         attributes: vec![("http.response.status_code", MetricAttributeValue::I64(500))],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: None,
         description: Some("Total admin config reload attempts"),
         trace_context: None,

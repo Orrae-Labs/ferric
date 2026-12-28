@@ -8,8 +8,8 @@ use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::pipeline::Pipeline;
 use ferron_http::HttpErrorContext;
 use ferron_observability::{
-    CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
-    TraceAttributeValue, TraceEvent,
+    CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue,
+    TraceEvent, UnsignedOrFloat,
 };
 use http::{HeaderValue, Response};
 
@@ -186,8 +186,7 @@ fn emit_pre_handler_metric(events: &CompositeEventSink, status_code: u16) {
                 MetricAttributeValue::String(status_code.to_string()),
             ),
         ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
+        measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_COUNT_UNIT),
         description: Some(
             "Number of malformed or timed-out HTTP requests rejected before request handling.",
