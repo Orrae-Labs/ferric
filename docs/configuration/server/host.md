@@ -26,7 +26,7 @@ On the HTTPS listener, Ferron enables TLS through the ACME provider, which is Le
 
 `localhost`, `127.0.0.1`, and `::1` use the local TLS provider instead of ACME. This gives HTTPS for development without public certificates.
 
-To disable automatic TLS on the HTTPS listener:
+To serve a host over plain HTTP only, turn TLS off:
 
 ```ferron
 example.com {
@@ -34,6 +34,8 @@ example.com {
     root /var/www/html
 }
 ```
+
+Ferron then serves the host on `default_http_port` without a redirect to HTTPS, and doesn't open `default_https_port` for it. If other hosts have TLS on that port, the port stays TLS only.
 
 To use manual TLS instead:
 

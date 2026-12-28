@@ -7,6 +7,7 @@ use ferron_core::config::validator::{
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
+    ServerConfigurationValue,
 };
 use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
 use ferron_core::loader::ModuleLoader;
@@ -161,6 +162,78 @@ fn port_listeners(
     listeners
 }
 
+/// Whether the `tls` directives of a block turn TLS off. `None` without any.
+fn turns_tls_off(block: &ServerConfigurationBlock) -> Option<bool> {
+    let entries = block.directives.get("tls")?;
+    Some(entries.iter().all(|entry| {
+        entry
+            .args
+            .first()
+            .and_then(ServerConfigurationValue::as_boolean)
+            == Some(false)
+    }))
+}
+
+/// As [`turns_tls_off`], for all blocks of a host. The last one with a `tls`
+/// directive counts.
+fn host_turns_tls_off(
+    hosts: &[HostBlock],
+    filters: &ServerConfigurationHostFilters,
+) -> Option<bool> {
+    hosts
+        .iter()
+        .rev()
+        .filter(|(other, _)| other == filters)
+        .find_map(|(_, block)| turns_tls_off(block))
+}
+
+/// Applies `tls false` to the hosts without a port. They are served over plain
+/// HTTP only, so no request is redirected to HTTPS, and the default HTTPS port
+/// is not opened for them. Without this, a port that no host has TLS on would
+/// serve them in clear text.
+///
+/// A host with a block for the HTTPS port as well keeps both.
+fn apply_disabled_tls(
+    listeners: &mut Vec<MergedListener>,
+    named_https_hosts: &[ServerConfigurationHostFilters],
+    global_config: &ServerConfigurationBlock,
+    default_https: Option<u16>,
+) {
+    let is_off_globally = turns_tls_off(global_config) == Some(true);
+    listeners.retain_mut(|listener| {
+        let TcpPort::Default { port, .. } = listener.port else {
+            return true;
+        };
+        let plain_hosts: Vec<_> = listener
+            .hosts
+            .iter()
+            .map(|(filters, _)| filters)
+            .filter(|filters| {
+                !named_https_hosts.contains(filters)
+                    && !listener.explicit_hosts.contains(filters)
+                    && host_turns_tls_off(&listener.hosts, filters).unwrap_or(is_off_globally)
+            })
+            .cloned()
+            .collect();
+        if default_https != Some(port) {
+            // Hosts with a named port are not redirected.
+            listener.explicit_hosts.extend(plain_hosts);
+            return true;
+        }
+        let has_tls = listener.hosts.iter().any(|(filters, _)| {
+            // Only hosts without a named port get TLS without a directive.
+            !host_turns_tls_off(&listener.hosts, filters)
+                .unwrap_or_else(|| is_off_globally || listener.explicit_hosts.contains(filters))
+        });
+        if !has_tls {
+            listener
+                .hosts
+                .retain(|(filters, _)| !plain_hosts.contains(filters));
+        }
+        !listener.hosts.is_empty()
+    });
+}
+
 /// The hosts on `port` that have the settings of a named port. A host that also
 /// has a block without a port keeps the settings of the default port, unless
 /// the block with the port has a `tls` directive for it.
@@ -206,6 +279,7 @@ struct MergedListener {
 fn merged_listeners(
     registry: Option<&ferron_core::registry::Registry>,
     port_configs: &[ServerConfigurationPort],
+    global_config: &ServerConfigurationBlock,
     default_port: Option<u16>,
     default_https: Option<u16>,
 ) -> Vec<MergedListener> {
@@ -214,7 +288,7 @@ fn merged_listeners(
         .iter()
         .map(|listener| (listener.port, explicit_hosts(&listeners, listener.port)))
         .collect();
-    merge_listeners_by_port(listeners)
+    let mut merged = merge_listeners_by_port(listeners)
         .into_iter()
         .map(|listener| MergedListener {
             port: if listener.explicit {
@@ -232,7 +306,20 @@ fn merged_listeners(
                 .remove(&listener.port)
                 .unwrap_or_default(),
         })
-        .collect()
+        .collect();
+    let named_https_hosts: Vec<_> = port_configs
+        .iter()
+        .filter(|port_config| port_config.port.is_some() && port_config.port == default_https)
+        .flat_map(|port_config| &port_config.hosts)
+        .map(|(filters, _)| filters.clone())
+        .collect();
+    apply_disabled_tls(
+        &mut merged,
+        &named_https_hosts,
+        global_config,
+        default_https,
+    );
+    merged
 }
 
 /// The hosts of every port, for listeners without one. As on a port, a block
@@ -330,7 +417,13 @@ fn check_client_auth_suppliers(
         return check.finish();
     }
     let default_port = resolve_default_http_port(config);
-    for listener in merged_listeners(registry, port_configs, default_port, default_https) {
+    for listener in merged_listeners(
+        registry,
+        port_configs,
+        &config.global_config,
+        default_port,
+        default_https,
+    ) {
         check.check(&CheckedListener {
             listener: Listener::Tcp(listener.port),
             hosts: &listener.hosts,
@@ -559,9 +652,13 @@ impl BasicHttpModuleLoader {
 
             let default_port = resolve_default_http_port(config);
 
-            for listener in
-                merged_listeners(Some(registry), port_configs, default_port, default_https)
-            {
+            for listener in merged_listeners(
+                Some(registry),
+                port_configs,
+                &config.global_config,
+                default_port,
+                default_https,
+            ) {
                 let MergedListener {
                     port: tcp_port,
                     hosts,
@@ -1266,6 +1363,63 @@ example.test:80 {
             .collect();
         ports.sort_unstable();
         assert_eq!(ports, [(80, false), (8080, true)]);
+    }
+
+    // Requirement: `tls false` never makes the HTTPS port serve clear text, and
+    // plain HTTP requests to such a host are not redirected to HTTPS.
+    #[test]
+    fn tls_false_opens_no_https_port_and_redirects_nothing() {
+        let cert = "tls \"/c.pem\" \"/k.pem\"";
+        for (config, expected) in [
+            ("a.test {\n tls false\n}", "80: a.test(no https)"),
+            (
+                "{\n tls false\n}\na.test {\n tls false\n}\nb.test {\n}",
+                "80: a.test(no https) b.test(no https)",
+            ),
+            (
+                &format!("a.test {{\n tls false\n}}\nb.test {{\n {cert}\n}}"),
+                "80: a.test(no https) b.test | 443: a.test b.test",
+            ),
+            // A block that names the port asks for it.
+            (
+                "a.test {\n tls false\n}\nb.test:443 {\n}",
+                "80: a.test(no https) | 443: b.test(no https)",
+            ),
+            (
+                &format!("a.test {{\n tls false\n}}\na.test:443 {{\n {cert}\n}}"),
+                "80: a.test | 443: a.test(no https) a.test(no https)",
+            ),
+        ] {
+            let config = crate::config::testing::parse(config);
+            let mut listeners: Vec<_> = merged_listeners(
+                Some(&ferron_core::registry::Registry::new()),
+                &config.ports["http"],
+                &config.global_config,
+                Some(80),
+                Some(443),
+            )
+            .iter()
+            .map(|listener| {
+                let mut hosts: Vec<_> = listener
+                    .hosts
+                    .iter()
+                    .map(|(filters, _)| {
+                        let named = listener.explicit_hosts.contains(filters);
+                        let suffix = if named { "(no https)" } else { "" };
+                        format!("{}{suffix}", filters.host.as_deref().unwrap_or("*"))
+                    })
+                    .collect();
+                hosts.sort_unstable();
+                (listener.port.number(), hosts.join(" "))
+            })
+            .collect();
+            listeners.sort_unstable();
+            let listeners: Vec<_> = listeners
+                .iter()
+                .map(|(port, hosts)| format!("{port}: {hosts}"))
+                .collect();
+            assert_eq!(listeners.join(" | "), expected);
+        }
     }
 
     #[test]
