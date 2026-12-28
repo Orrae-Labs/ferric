@@ -74,8 +74,8 @@ impl hyper::body::Body for ExtendedConnectRequestBody {
 ///
 /// The tunnel runs in a detached task; failures there are logged, not returned.
 pub(super) fn handle_extended_connect(
-    upgraded_body_tx: hyper::body::Incoming,
-    upgraded_body_rx: tokio::sync::oneshot::Sender<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
+    backend_response_body: hyper::body::Incoming,
+    request_body_sender: tokio::sync::oneshot::Sender<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
     req_extensions: http::Extensions,
     ctx: &HttpContext,
     mut item: PooledConnection,
@@ -111,26 +111,26 @@ pub(super) fn handle_extended_connect(
         if let Some(upgraded_future) = upgrade_future {
             match upgraded_future.await {
                 Some(upgraded_client) => {
-                    let mut backend_tx = tokio_util::io::StreamReader::new(
-                        upgraded_body_tx
+                    let mut backend_reader = tokio_util::io::StreamReader::new(
+                        backend_response_body
                             .into_data_stream()
                             .map_err(std::io::Error::other),
                     );
-                    let (client_rx, mut client_tx) = tokio::io::split(upgraded_client);
-                    let backend_rx = http_body_util::StreamBody::new(
-                        tokio_util::io::ReaderStream::new(client_rx)
+                    let (client_reader, mut client_writer) = tokio::io::split(upgraded_client);
+                    let request_body = http_body_util::StreamBody::new(
+                        tokio_util::io::ReaderStream::new(client_reader)
                             .map_ok(hyper::body::Frame::data),
                     )
                     .boxed_unsync();
 
                     let upgrade_fut = async {
-                        upgraded_body_rx.send(backend_rx).map_err(|_| {
+                        request_body_sender.send(request_body).map_err(|_| {
                             std::io::Error::new(
                                 std::io::ErrorKind::BrokenPipe,
                                 "upgraded request stream error",
                             )
                         })?;
-                        tokio::io::copy(&mut backend_tx, &mut client_tx).await
+                        tokio::io::copy(&mut backend_reader, &mut client_writer).await
                     };
 
                     if let Err(e) = upgrade_fut.await {
