@@ -121,13 +121,11 @@ impl ClientIpFromHeaderConfig {
         client
     }
 
-    /// Check if the given IP is in the trusted proxy allowlist.
     #[must_use]
     pub fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
         self.trusted_proxies.contains(ip)
     }
 
-    /// The trusted proxy allowlist.
     #[must_use]
     pub const fn trusted_proxies(&self) -> &TrustedProxies {
         &self.trusted_proxies
@@ -149,7 +147,6 @@ impl ClientIpFromHeaderConfig {
         })
     }
 
-    /// Returns the name of the header to use for client IP resolution.
     #[inline]
     #[must_use]
     pub const fn header_name(&self) -> &'static str {

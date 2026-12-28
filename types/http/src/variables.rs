@@ -30,7 +30,8 @@ pub mod var {
     pub const REQUEST_SCHEME: &str = "request.scheme";
     /// Path info appended after a script filename (e.g. `"/test"` in `"/index.php/test"`).
     pub const REQUEST_PATH_INFO: &str = "request.path_info";
-    /// Prefix for header variables: `request.header.<name>`.
+    /// Prefix for header variables: `request.header.<name>`. The name is
+    /// case-insensitive, and `_` in it stands for `-`.
     pub const REQUEST_HEADER_PREFIX: &str = "request.header.";
     /// Prefix for query parameter variables: `request.uri.query.<name>`.
     pub const REQUEST_URI_QUERY_PREFIX: &str = "request.uri.query.";
@@ -204,16 +205,8 @@ pub fn is_variable_name(name: &str) -> bool {
 
 /// Resolve a variable by name from the HTTP context.
 ///
-/// Supports:
-/// - `request.method`, `request.uri.path`, `request.uri.query`, `request.uri`, `request.version`
-/// - `request.header.<name>`: header values (names lowercased, `_` -> `-`)
-/// - `request.host`, `request.scheme`, `request.path_info`
-/// - `server.ip`, `server.port`, `remote.ip`, `remote.port`
-/// - `auth.user`, `trace.id`, `trace.spanid`
-/// - `mtls.cn`
-/// - Custom variables stored in `ctx.variables` (e.g., `request.path_info`)
-///
-/// Unresolved variables return the variable name itself as a fallback string.
+/// `request.path_info` and every name that is not in [`var`] come from
+/// `ctx.variables`.
 pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
     match name {
         var::REQUEST_METHOD => ctx.req.as_ref().map(|r| r.method().to_string()),
@@ -299,7 +292,6 @@ pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
                 .and_then(|v| v.to_str().ok())
                 .map(std::string::ToString::to_string)
         }
-        // Fallback to custom variables in the HashMap (e.g., request.path_info)
         n => ctx.variables.get(n).cloned(),
     }
 }

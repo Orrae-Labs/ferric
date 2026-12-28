@@ -126,29 +126,23 @@ impl Variables for HttpContext {
 }
 
 impl HttpContext {
-    /// Insert a value into the extensions type map.
-    ///
-    /// If a value of this type already exists, it will be replaced.
+    /// Replaces the value stored under the key `T`, if there is one.
     pub fn insert<T: TypeMapKey>(&mut self, value: T::Value) {
         self.extensions.insert::<T>(value);
     }
 
-    /// Get a reference to a value from the extensions type map.
     pub fn get<T: TypeMapKey>(&self) -> Option<&T::Value> {
         self.extensions.get::<T>()
     }
 
-    /// Get a mutable reference to a value from the extensions type map.
     pub fn get_mut<T: TypeMapKey>(&mut self) -> Option<&mut T::Value> {
         self.extensions.get_mut::<T>()
     }
 
-    /// Remove a value from the extensions type map and return it.
     pub fn remove<T: TypeMapKey>(&mut self) -> Option<T::Value> {
         self.extensions.remove::<T>()
     }
 
-    /// Check if a value of the given type exists in the extensions type map.
     pub fn contains<T: TypeMapKey>(&self) -> bool {
         self.extensions.contains_key::<T>()
     }

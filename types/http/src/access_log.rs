@@ -11,13 +11,9 @@ use crate::HttpContext;
 
 /// A typed value for a custom access log field.
 pub enum CustomAccessLogField {
-    /// A string value.
     String(String),
-    /// An unsigned integer value.
     U64(u64),
-    /// A floating-point value.
     F64(f64),
-    /// A boolean value.
     Bool(bool),
 }
 
@@ -56,7 +52,6 @@ impl TypeMapKey for CustomAccessLogFields {
     type Value = FxHashMap<String, CustomAccessLogField>;
 }
 
-/// Returns a mutable reference to the custom access log fields in an [`HttpContext`].
 #[inline]
 pub fn custom_access_log_fields(
     ctx: &mut HttpContext,

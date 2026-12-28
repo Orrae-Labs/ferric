@@ -98,7 +98,6 @@ impl FdPool {
         }
     }
 
-    /// Total number of pooled handles across all paths.
     #[inline]
     fn total_handles(&self) -> usize {
         self.entries.values().map(|v| v.handles.len()).sum()
@@ -221,7 +220,6 @@ impl ReusedFile {
             return Err(e);
         }
 
-        // Try reusing from pool first
         let pooled = FD_REUSE_CACHE.with(|c| {
             let mut cache = c.borrow_mut();
             let path_key = (path.as_ref().to_path_buf(), symlink_mode);
@@ -257,7 +255,6 @@ impl ReusedFile {
             });
         }
 
-        // Pool miss...
         let file = match Self::open_with_symlink_mode_nocache(
             path.as_ref(),
             root_path.as_ref(),
@@ -338,14 +335,12 @@ impl ReusedFile {
         self.metadata.as_ref().map_err(clone_io_error).cloned()
     }
 
-    /// Check if the inner file handle is present.
     #[inline]
     #[must_use]
     pub const fn is_open(&self) -> bool {
         self.inner.is_some()
     }
 
-    /// Get the symlink mode for this reused file.
     #[inline]
     #[must_use]
     pub const fn symlink_mode(&self) -> SymlinkMode {
@@ -460,10 +455,6 @@ fn open_directory_fallback(
         .as_ref()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
     {
-        // On Windows, zincio::fs::File::open is basically equivalent to std::fs::File::open
-        // The reason why there's custom logic is that zincio::fs::File would be permission
-        // denied when done on a directory.
-
         let filename_hstring = windows::core::HSTRING::from(path);
         // SAFETY: `filename_hstring` is a valid NUL-terminated path that
         // outlives the call; the remaining arguments are plain flags.
@@ -509,7 +500,6 @@ async fn check_symlinks_in_path(path: &Path, root: &Path, mode: SymlinkMode) -> 
         return Ok(());
     }
 
-    // Walk the path components and check each for symlinks
     let mut current = root.to_path_buf();
 
     for component in path
@@ -519,7 +509,6 @@ async fn check_symlinks_in_path(path: &Path, root: &Path, mode: SymlinkMode) -> 
     {
         current.push(component);
 
-        // Check if this component is a symlink
         match zincio::fs::symlink_metadata(&current).await {
             Ok(metadata) if metadata.is_symlink() => {
                 match mode {
@@ -592,8 +581,6 @@ mod tests {
             let file_path = dir.join(format!("file_{i}.txt"));
             std::fs::write(&file_path, format!("content {i}")).unwrap();
             let file = std::fs::File::open(&file_path).unwrap();
-            // `zincio::fs::File`, but it isn't inside a `zincio` runtime?
-            // How is that possible!? Why does this test somehow pass?
             let std_file = zincio::fs::File::from_std(file).unwrap();
             pool.entries
                 .entry((file_path, SymlinkMode::default()))
@@ -605,7 +592,6 @@ mod tests {
                 });
         }
 
-        // Now add an expired handle; eviction should remove it
         let expired_path = dir.join("expired.txt");
         std::fs::write(&expired_path, b"expired").unwrap();
         let file = std::fs::File::open(&expired_path).unwrap();
@@ -623,7 +609,6 @@ mod tests {
         pool.evict_if_full();
         assert!(pool.total_handles() <= FD_CACHE_MAX_ENTRIES_PREEMPTIVE);
 
-        // The expired handle should be removed
         assert!(
             !pool
                 .entries

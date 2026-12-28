@@ -277,14 +277,13 @@ impl<'a> Parser<'a> {
     }
 
     /// Moves past the next comma that is not inside a quoted string, or to
-    /// the end of the value.
+    /// the end of the value. Returns `false` if a quoted string is still open
+    /// there.
     ///
     /// A quoted string can only start right after `=`, where an argument
     /// goes. A `"` anywhere else in a malformed element is an invalid byte,
     /// not the start of a string, so it cannot hide the directives after
     /// it: in `x"y, no-store`, `no-store` is still read.
-    /// Skips to the end of the element, and returns whether it ended outside
-    /// a quoted string.
     fn skip_malformed_element(&mut self) -> bool {
         let mut in_quotes = false;
         let mut previous = None;

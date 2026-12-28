@@ -85,7 +85,6 @@ pub fn generate_traceparent(sampled: bool) -> TraceContext {
     }
 }
 
-/// Format a `TraceContext` into a traceparent header value.
 #[must_use]
 pub fn format_traceparent(tc: &TraceContext) -> String {
     let flags = u8::from(tc.sampled);
@@ -119,9 +118,9 @@ pub fn format_sampling_tracestate(probability: f64) -> Option<String> {
     Some(format!("ot={rendered}"))
 }
 
-/// Inject trace headers into an http `HeaderMap`
+/// Replaces the `traceparent`, `tracestate` and `baggage` headers. One that `tc`
+/// has no value for is removed.
 pub fn inject_trace_headers(headers: &mut HeaderMap, tc: &TraceContext) {
-    // Sanitize existing traceparent/tracestate/baggage headers before injecting new ones.
     headers.remove("traceparent");
     headers.remove("tracestate");
     headers.remove("baggage");
@@ -147,7 +146,6 @@ use typemap_rev::TypeMapKey;
 /// `TypeMap` key for storing a [`TraceContext`] in [`HttpContext::extensions`](crate::HttpContext::extensions).
 pub struct TraceContextKey;
 impl TypeMapKey for TraceContextKey {
-    /// The stored value is a [`TraceContext`].
     type Value = TraceContext;
 }
 
@@ -171,7 +169,6 @@ pub fn to_event_trace_context(
     })
 }
 
-/// Return the current request trace context from an HTTP context, if available.
 pub fn current_event_trace_context(
     ctx: &crate::HttpContext,
 ) -> Option<ferron_observability::EventTraceContext> {

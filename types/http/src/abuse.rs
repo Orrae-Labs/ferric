@@ -39,9 +39,7 @@ impl AbuseEventType {
 /// An abuse event reported by the system (e.g., rate limit breach).
 #[derive(Debug, Clone)]
 pub struct AbuseEvent {
-    /// Type of abuse event.
     pub event_type: AbuseEventType,
-    /// IP address involved.
     pub ip: IpAddr,
     /// Human-readable reason (e.g., "rate limit 100 req/s exceeded").
     pub reason: String,
@@ -52,7 +50,6 @@ pub struct AbuseEvent {
 }
 
 impl AbuseEvent {
-    /// Create a new abuse event.
     #[must_use]
     pub const fn new(event_type: AbuseEventType, ip: IpAddr, reason: String, severity: u8) -> Self {
         Self {
@@ -64,7 +61,6 @@ impl AbuseEvent {
         }
     }
 
-    /// Create a new abuse event with an associated HTTP status code.
     #[must_use]
     pub const fn with_status_code(
         event_type: AbuseEventType,
@@ -97,13 +93,10 @@ pub enum EventResult {
 /// Implemented by the abuse protection registry and accessible via the
 /// global recorder for cross-module event emission.
 pub trait AbuseRecorder: Send + Sync {
-    /// Record an abuse event. Returns whether a ban was triggered.
     fn record_event(&self, event: &AbuseEvent, ctx: &HttpContext) -> EventResult;
-    /// Check if an IP address is currently banned.
     fn is_banned(&self, ip: IpAddr, ctx: &HttpContext) -> bool;
 }
 
-// Blanket impl so that Arc<T: AbuseRecorder>, Box<T: AbuseRecorder>, etc. all work
 impl<T: AbuseRecorder + ?Sized> AbuseRecorder for std::sync::Arc<T> {
     fn record_event(&self, event: &AbuseEvent, ctx: &HttpContext) -> EventResult {
         (**self).record_event(event, ctx)
@@ -114,11 +107,8 @@ impl<T: AbuseRecorder + ?Sized> AbuseRecorder for std::sync::Arc<T> {
     }
 }
 
-// Global holder for the shared abuse recorder
 static GLOBAL_ABUSE_RECORDER: OnceLock<Arc<dyn AbuseRecorder>> = OnceLock::new();
 
-/// Set the global abuse recorder.
-///
 /// # Errors
 ///
 /// Returns the rejected `recorder` if a global recorder was already set.
@@ -128,7 +118,6 @@ pub fn set_global_abuse_recorder(
     GLOBAL_ABUSE_RECORDER.set(recorder)
 }
 
-/// Get the global abuse recorder, if one has been set.
 pub fn get_global_abuse_recorder() -> Option<&'static dyn AbuseRecorder> {
     GLOBAL_ABUSE_RECORDER.get().map(|r| &**r)
 }
