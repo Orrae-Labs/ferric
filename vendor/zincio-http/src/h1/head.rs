@@ -150,6 +150,15 @@ pub(super) fn check_host(version: Version, headers: &HeaderMap) -> Result<(), Ho
     }
 }
 
+/// Whether a `Connection` header has `option` (RFC 9110 section 7.6.1).
+pub(super) fn has_connection_option(headers: &HeaderMap, option: &str) -> bool {
+    headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
+        .any(|value| value.trim_ascii().eq_ignore_ascii_case(option.as_bytes()))
+}
+
 /// Whether `value` is `uri-host [ ":" port ]`. It may be empty (RFC 9110 section 7.2).
 fn is_host(value: &str) -> bool {
     let port = if let Some(literal) = value.strip_prefix('[') {

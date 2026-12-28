@@ -125,3 +125,47 @@ async fn an_idle_connection_ends_without_a_header_timeout() {
         })
         .await;
 }
+
+// Requirement: RFC 9112 section 9.6. The end of a connection is announced with the last response,
+// whoever decides on it.
+#[tokio::test]
+async fn every_decided_close_is_announced() {
+    for version in ["1.0", "1.1"] {
+        for handler_closes in [false, true] {
+            LocalSet::new()
+                .run_until(async {
+                    let stop = CancellationToken::new();
+                    let in_handler = stop.clone();
+                    let (mut client, server) = tokio::io::duplex(4096);
+                    let options = Http1Options::new().header_read_timeout(None);
+                    let connection =
+                        Http1::new(server, options).graceful_shutdown_token(stop.clone());
+                    let served = tokio::task::spawn_local(connection.handle(move |_request| {
+                        let mut response = Response::new(Full::new(Bytes::from_static(b"served")));
+                        if handler_closes {
+                            let headers = response.headers_mut();
+                            headers.insert("connection", "x-hop, Close".parse().unwrap());
+                        } else {
+                            in_handler.cancel();
+                        }
+                        async { Ok::<_, Infallible>(response) }
+                    }));
+                    let request = format!(
+                        "GET / HTTP/{version}\r\nHost: a\r\nConnection: keep-alive\r\n\r\n"
+                    );
+                    client
+                        .write_all(request.repeat(2).as_bytes())
+                        .await
+                        .unwrap();
+                    let responses = read_all(&mut client).await;
+                    assert_eq!(responses.matches("served").count(), 1, "{responses}");
+                    let connection = responses
+                        .lines()
+                        .find(|line| line.starts_with("connection"));
+                    assert_eq!(connection, Some("connection: close"), "{responses}");
+                    within(served).await.unwrap().unwrap();
+                })
+                .await;
+        }
+    }
+}

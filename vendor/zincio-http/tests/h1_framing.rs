@@ -287,3 +287,19 @@ async fn empty_lines_before_a_request_are_ignored() {
     }
     assert_refused(&serve(&["\n", NEXT]).await, "400", "bare LF");
 }
+
+// Requirement: a refused request gets its answer at once. The client may wait with the body
+// until the server asks for it (RFC 9110 section 10.1.1), or never send it.
+#[tokio::test]
+async fn a_refused_request_does_not_wait_for_its_body() {
+    for fields in [
+        "Host: a\r\nContent-Length: 3, 3",
+        "Host: a\r\nContent-Length: 3\r\nTransfer-Encoding: chunked",
+        "Content-Length: 3",
+    ] {
+        for expect in ["", "Expect: 100-continue\r\n"] {
+            let request = format!("POST / HTTP/1.1\r\n{expect}{fields}\r\n\r\n");
+            assert_refused(&serve(&[&request]).await, "400", &request);
+        }
+    }
+}

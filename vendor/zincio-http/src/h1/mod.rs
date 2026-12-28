@@ -28,7 +28,10 @@ use crate::{
     EarlyHints, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
     h1::{
         body::{BodyReader, ReadRequest},
-        head::{BodyLength, HeadError, find_end_of_fields, is_request_line_complete},
+        head::{
+            BodyLength, HeadError, find_end_of_fields, has_connection_option,
+            is_request_line_complete,
+        },
         io::{SharedIo, fill_buf, write_100_continue, write_early_hints},
         writebuf::WriteBuf,
     },
@@ -383,19 +386,9 @@ where
                 }
             };
 
-            // Connection header detection
-            let connection_header_split = request
-                .headers()
-                .get(header::CONNECTION)
-                .and_then(|v| v.to_str().ok())
-                .map(|v| v.split(",").map(|v| v.trim()));
-            let is_connection_close = connection_header_split
-                .clone()
-                .is_some_and(|mut split| split.any(|v| v.eq_ignore_ascii_case("close")));
-            let is_connection_keep_alive = connection_header_split
-                .is_some_and(|mut split| split.any(|v| v.eq_ignore_ascii_case("keep-alive")));
-            keep_alive = !is_connection_close
-                && (is_connection_keep_alive || request.version() == http::Version::HTTP_11);
+            keep_alive = !has_connection_option(request.headers(), "close")
+                && (request.version() == Version::HTTP_11
+                    || has_connection_option(request.headers(), "keep-alive"));
 
             let version = request.version();
             let is_head = request.method() == http::Method::HEAD; // Used to inhibit body sending (to keep HTTP protocol compliance)
@@ -521,7 +514,7 @@ where
             }
 
             // The client must not reuse a connection that ends after this response.
-            if self.is_shutting_down() {
+            if self.is_shutting_down() || has_connection_option(response.headers(), "close") {
                 keep_alive = false;
             }
 
@@ -539,9 +532,7 @@ where
                         .headers_mut()
                         .insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
                 }
-            } else if version == Version::HTTP_11
-                || response.headers().contains_key(header::CONNECTION)
-            {
+            } else {
                 response
                     .headers_mut()
                     .insert(header::CONNECTION, HeaderValue::from_static("close"));
