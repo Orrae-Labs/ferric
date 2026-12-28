@@ -182,7 +182,7 @@ This is a global setting for all FastCGI backends. Setting it to `false` removes
 
 ### Per-backend limits
 
-Set `limit` inside an `fcgi` block to cap concurrent connections for that backend:
+Set `limit` inside an `fcgi` block to cap concurrent connections for that backend. The number must be at least 1:
 
 ```ferron
 example.com {

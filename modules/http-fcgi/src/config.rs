@@ -75,7 +75,7 @@ impl FcgiConfiguration {
             && let [limit_arg] = entry.args.as_slice()
             && let Some(limit) = limit_arg.as_number()
         {
-            // A negative limit has no meaning; treat it, like an oversized one, as unbounded.
+            // Validation refuses a limit below 1.
             Some(usize::try_from(limit).unwrap_or(usize::MAX))
         } else {
             None

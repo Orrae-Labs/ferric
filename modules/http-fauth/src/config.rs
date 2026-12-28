@@ -273,7 +273,7 @@ fn parse_auth_to_block(
     let connection_limit = match first_entry_args(children, "limit") {
         Some([limit_arg]) => match limit_arg {
             ServerConfigurationValue::Number(limit, _) => {
-                // A negative limit has no meaning; treat it, like an oversized one, as unbounded.
+                // Validation refuses a limit below 1.
                 Some(usize::try_from(*limit).unwrap_or(usize::MAX))
             }
             ServerConfigurationValue::Boolean(..)

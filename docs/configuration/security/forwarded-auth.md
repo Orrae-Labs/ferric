@@ -25,7 +25,7 @@ example.com {
 | ------------------ | ------------- | ----------------------------------------------------------------------------------------------- | ----------------------- |
 | `url`              | `<string>`    | Backend server URL (`http://` or `https://`). Required if you do not provide it as an argument. | none                    |
 | `unix`             | `<path>`      | Connect to the backend through a Unix domain socket instead of TCP.                             | TCP                     |
-| `limit`            | `<number>`    | Maximum concurrent connections to this backend.                                                 | No limit (per upstream) |
+| `limit`            | `<number>`    | Maximum concurrent connections to this backend, at least 1.                                     | No limit (per upstream) |
 | `idle_timeout`     | `<duration>`  | Keep-alive idle timeout. Connections idle longer than this expire from the pool.                | `60s`                   |
 | `no_verification`  | `[bool]`      | Skip TLS certificate verification for HTTPS backends.                                           | `false`                 |
 | `request_header`   | see below     | Add, replace, or remove a request header sent to the auth backend. Repeat for more headers.     | none                    |

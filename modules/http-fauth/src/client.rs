@@ -279,7 +279,9 @@ impl AuthPool {
         if let Some(index) = indices.get(upstream_url) {
             return Some(*index);
         }
-        let index = self.connections.set_local_limit(limit?);
+        let index = self
+            .connections
+            .set_local_limit(limit?.min(Semaphore::MAX_PERMITS));
         indices.insert(upstream_url.to_string(), index);
         drop(indices);
         Some(index)
@@ -465,5 +467,19 @@ impl ServerCertVerifier for NoServerVerifier {
             rustls::SignatureScheme::RSA_PKCS1_SHA384,
             rustls::SignatureScheme::RSA_PKCS1_SHA512,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AuthPool;
+
+    #[test]
+    fn an_enormous_limit_is_no_panic() {
+        let pool = AuthPool::new(Some(usize::MAX));
+        assert!(
+            pool.local_limit_index("http://a/", Some(usize::MAX))
+                .is_some()
+        );
     }
 }

@@ -140,7 +140,9 @@ impl FcgiPool {
         if let Some(index) = indices.get(url) {
             return Some(*index);
         }
-        let index = self.connections.set_local_limit(limit?);
+        let index = self
+            .connections
+            .set_local_limit(limit?.min(Semaphore::MAX_PERMITS));
         indices.insert(url.to_string(), index);
         drop(indices);
         Some(index)
@@ -224,6 +226,10 @@ mod tests {
         assert_eq!(pool.local_limit_index("tcp://a:1/", Some(5)), first);
         assert_eq!(pool.local_limit_index("tcp://a:1/", None), first);
         assert_ne!(pool.local_limit_index("tcp://b:1/", Some(2)), first);
+        assert!(
+            pool.local_limit_index("tcp://c:1/", Some(usize::MAX))
+                .is_some()
+        );
     }
 
     #[test]

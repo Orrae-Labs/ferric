@@ -73,6 +73,7 @@ impl ConfigurationValidator for ForwardedAuthenticationConfigurationValidator {
                     no_verification_warn = first_entry_span(auth_to, "no_verification");
                 }
                 validate_nested!(auth_to, used(sub), copy, args(*) => [ServerConfigurationValue::String(_, _)]);
+                validate_limit(auth_to)?;
                 validate_copy(auth_to)?;
                 if auth_to.directives.contains_key("request_header") {
                     sub.insert("request_header".to_string());
@@ -109,6 +110,25 @@ fn block_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool>
         .get(directive)
         .and_then(|entries| entries.first())
         .map(ServerConfigurationDirectiveEntry::get_flag)
+}
+
+/// The pool panics for a negative limit, and a request would wait forever for a
+/// connection with a limit of 0.
+fn validate_limit(block: &ServerConfigurationBlock) -> Result<(), ConfigurationValidationError> {
+    for entry in block.directives.get("limit").into_iter().flatten() {
+        let is_valid = match entry.args.as_slice() {
+            [ServerConfigurationValue::Number(limit, _)] => *limit > 0,
+            [ServerConfigurationValue::Boolean(false, _)] => true,
+            _ => false,
+        };
+        if !is_valid {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `limit` - expected a positive number or `false`",
+            )
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
 }
 
 /// An ignored `copy` name would let the client's own header through.
@@ -186,6 +206,17 @@ mod tests {
         ServerConfigurationBlock {
             directives: Arc::new(std::iter::once((name.to_string(), vec![entry])).collect()),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_limit_must_be_positive() {
+        for (limit, is_valid) in [(-1, false), (0, false), (1, true)] {
+            let mut block = directive("limit", &[], None);
+            for entry in Arc::make_mut(&mut block.directives).values_mut().flatten() {
+                entry.args = vec![ServerConfigurationValue::Number(limit, None)];
+            }
+            assert_eq!(validate_limit(&block).is_ok(), is_valid, "{limit}");
         }
     }
 
