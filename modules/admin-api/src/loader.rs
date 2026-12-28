@@ -124,18 +124,17 @@ impl ModuleLoader for AdminApiModuleLoader {
         let admin_config = AdminConfig::from_global(&config.global_config)
             .map_err(|error| format!("Invalid `auth_token` in the `admin` block: {error}"))?;
 
-        match (self.cache.take(), admin_config) {
+        match (&self.cache, admin_config) {
             (Some(cached), Some(new_config)) => {
                 cached.reload(&registry, new_config, config)?;
                 modules.push(cached.clone());
-                self.cache = Some(cached);
             }
             (None, Some(new_config)) => {
                 let module = Arc::new(AdminApiModule::new(&registry, new_config, config)?);
                 modules.push(module.clone());
                 self.cache = Some(module);
             }
-            (_, None) => {}
+            (_, None) => self.cache = None,
         }
 
         Ok(())

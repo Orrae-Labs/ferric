@@ -32,7 +32,9 @@ use ferron_core::loader::ModuleLoader;
 use ferron_core::logging::LogLevel;
 use ferron_core::registry::{Registry, RegistryBuilder};
 use ferron_core::runtime::{Runtime, RuntimeSettings};
-use ferron_core::shutdown::{RELOAD_STATE, RELOAD_TOKEN, ReloadState, SHUTDOWN_TOKEN};
+use ferron_core::shutdown::{
+    ConfigurationLoad, RELOAD_STATE, RELOAD_TOKEN, ReloadState, SHUTDOWN_TOKEN,
+};
 use ferron_core::{log_debug, log_info, log_warn};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -990,7 +992,7 @@ fn load_modules(
                 res = watcher_obtained.watch() => {
                     let res = res.map(|()| false);
                     if res.as_ref().is_ok_and(|r| !r) {
-                        // Notify modules the configuration is reloaded
+                        // Replaces the token like the other ways to request a reload
                         RELOAD_TOKEN
                             .swap(Arc::new(CancellationToken::new()))
                             .cancel();
@@ -1071,12 +1073,14 @@ fn load_modules_config(
     validation_result.drop_advisory_diagnostics();
     print_validation_result(validation_result, CleanResult::Silent)?;
 
+    let load = ConfigurationLoad::begin();
     for loader in &mut *loaders {
         loader.prepare_configuration(&config)?;
     }
     for loader in loaders {
         loader.register_modules(module_registry.clone(), &mut modules, config.clone())?;
     }
+    load.accept();
 
     Ok((config, watcher, modules, metadata))
 }

@@ -15,7 +15,7 @@ use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::{Registry, RegistryBuilder};
-use ferron_core::shutdown::RELOAD_TOKEN;
+use ferron_core::shutdown::CONFIGURATION_TOKEN;
 use ferron_core::{Module, config_validator_scoped_key};
 use ferron_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
 use ferron_observability::module::{
@@ -244,7 +244,8 @@ fn format_metric_datagram(
 
 struct StatsdObservabilityModule {
     inner: async_channel::Receiver<ConfiguredEvent>,
-    cancel_token: tokio_util::sync::CancellationToken,
+    /// Cancelled once another configuration has replaced this one.
+    configuration_token: Arc<tokio_util::sync::CancellationToken>,
 }
 
 impl Module for StatsdObservabilityModule {
@@ -256,11 +257,11 @@ impl Module for StatsdObservabilityModule {
         &self,
         runtime: &mut ferron_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let cancel_token = self.cancel_token.clone();
+        let configuration_token = self.configuration_token.clone();
         let rx = self.inner.clone();
 
         runtime.spawn_secondary_task(async move {
-            run_statsd_consumer(rx, cancel_token).await;
+            run_statsd_consumer(rx, configuration_token).await;
         });
 
         Ok(())
@@ -278,20 +279,14 @@ struct ConnectedTarget {
 /// changes (for example, after a configuration reload).
 async fn run_statsd_consumer(
     rx: async_channel::Receiver<ConfiguredEvent>,
-    cancel_token: tokio_util::sync::CancellationToken,
+    configuration_token: Arc<tokio_util::sync::CancellationToken>,
 ) {
-    let reload_token = RELOAD_TOKEN.load_full();
     let mut target: Option<ConnectedTarget> = None;
     let mut baggage_tracker = DistinctValueTracker::new();
 
     while let Some(msg) = tokio::select! {
-        result = async {
-            let Some(result) = reload_token.run_until_cancelled(rx.recv()).await else {
-                return std::future::pending().await;
-            };
-            result
-        } => result.ok(),
-        () = cancel_token.cancelled() => None,
+        result = rx.recv() => result.ok(),
+        () = configuration_token.cancelled() => None,
     } {
         ferron_core::admin::ADMIN_METRICS
             .observability_event_queue_len
@@ -418,7 +413,6 @@ impl Provider<ObservabilityContext> for StatsdObservabilityProvider {
 
 pub struct StatsdObservabilityModuleLoader {
     shared: Arc<SharedEventChannel>,
-    cancel_token: tokio_util::sync::CancellationToken,
 }
 
 impl Default for StatsdObservabilityModuleLoader {
@@ -427,7 +421,6 @@ impl Default for StatsdObservabilityModuleLoader {
             // Allocated lazily once the backend is selected by the
             // configuration, avoiding ~4 MB of idle memory when unused.
             shared: Arc::new(SharedEventChannel::new()),
-            cancel_token: tokio_util::sync::CancellationToken::new(),
         }
     }
 }
@@ -449,16 +442,13 @@ impl ModuleLoader for StatsdObservabilityModuleLoader {
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn Error>> {
-        self.cancel_token.cancel();
-        self.cancel_token = tokio_util::sync::CancellationToken::new();
-
         if !config_uses_provider(&config, "statsd") {
             return Ok(());
         }
 
         modules.push(Arc::new(StatsdObservabilityModule {
             inner: self.shared.get_or_init().1.clone(),
-            cancel_token: self.cancel_token.clone(),
+            configuration_token: CONFIGURATION_TOKEN.load_full(),
         }));
 
         Ok(())
@@ -1005,7 +995,7 @@ mod tests {
         let target = receiver.local_addr().unwrap();
 
         let (tx, rx) = async_channel::bounded(16);
-        let cancel = tokio_util::sync::CancellationToken::new();
+        let cancel = Arc::new(tokio_util::sync::CancellationToken::new());
         let consumer = tokio::spawn(run_statsd_consumer(rx, cancel.clone()));
 
         // Feed a metric event through the sink machinery. The consumer parses

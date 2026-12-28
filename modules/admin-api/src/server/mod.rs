@@ -69,25 +69,24 @@ impl AdminApiModule {
     /// # Errors
     ///
     /// Returns an error when the observability sink cannot be rebuilt from the
-    /// new global configuration. The old listener has already been told to shut
-    /// down at that point, and the stored configuration is left unchanged.
+    /// new global configuration. The old listener and the stored configuration
+    /// then stay in use.
     pub fn reload(
         &self,
         registry: &Arc<Registry>,
         admin_config: AdminConfig,
         full_config: Arc<ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.generation.load().reload_token.cancel();
-
         let events =
             ferron_observability::build_composite_sink(registry, &full_config.global_config, None)?;
 
-        self.generation.store(Arc::new(ListenerGeneration {
+        let previous = self.generation.swap(Arc::new(ListenerGeneration {
             admin_config: Arc::new(admin_config),
             full_config,
             events,
             reload_token: CancellationToken::new(),
         }));
+        previous.reload_token.cancel();
 
         Ok(())
     }

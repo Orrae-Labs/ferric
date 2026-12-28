@@ -89,7 +89,7 @@ pub struct AcmeTaskState {
 /// two never share configuration-scoped state during the transition.
 struct AcmeGeneration {
     /// Token identifying the configuration load this generation belongs to.
-    reload_token: Arc<CancellationToken>,
+    configuration_token: Arc<CancellationToken>,
     /// ACME configs (both eager and dynamically added on-demand).
     configs: Arc<RwLock<Vec<crate::config::AcmeConfig>>>,
     /// On-demand configurations for lazy certificate issuance.
@@ -104,9 +104,9 @@ struct AcmeGeneration {
 }
 
 impl AcmeGeneration {
-    fn new(reload_token: Arc<CancellationToken>) -> Self {
+    fn new(configuration_token: Arc<CancellationToken>) -> Self {
         Self {
-            reload_token,
+            configuration_token,
             configs: Arc::new(RwLock::new(Vec::new())),
             on_demand_configs: Arc::new(RwLock::new(Vec::new())),
             challenge_cache_dirs: Arc::new(RwLock::new(Vec::new())),
@@ -162,18 +162,21 @@ impl AcmeTaskState {
 
     /// The generation for the configuration load currently in progress.
     fn staging_generation(&self) -> Arc<AcmeGeneration> {
-        self.staging_generation_for(ferron_core::shutdown::RELOAD_TOKEN.load_full())
+        self.staging_generation_for(ferron_core::shutdown::CONFIGURATION_TOKEN.load_full())
     }
 
-    fn staging_generation_for(&self, reload_token: Arc<CancellationToken>) -> Arc<AcmeGeneration> {
+    fn staging_generation_for(
+        &self,
+        configuration_token: Arc<CancellationToken>,
+    ) -> Arc<AcmeGeneration> {
         let mut staging = self.staging.lock();
         if let Some(generation) = staging.as_ref()
-            && Arc::ptr_eq(&generation.reload_token, &reload_token)
+            && Arc::ptr_eq(&generation.configuration_token, &configuration_token)
         {
             return generation.clone();
         }
 
-        let generation = Arc::new(AcmeGeneration::new(reload_token));
+        let generation = Arc::new(AcmeGeneration::new(configuration_token));
         *staging = Some(generation.clone());
         generation
     }
@@ -183,14 +186,21 @@ impl AcmeTaskState {
     /// If no staging generation was built for this attempt (for example because
     /// all ACME configuration was removed), an empty generation is promoted.
     fn promote_generation(&self) -> Arc<AcmeGeneration> {
-        self.promote_generation_for(ferron_core::shutdown::RELOAD_TOKEN.load_full())
+        self.promote_generation_for(ferron_core::shutdown::CONFIGURATION_TOKEN.load_full())
     }
 
-    fn promote_generation_for(&self, reload_token: Arc<CancellationToken>) -> Arc<AcmeGeneration> {
+    fn promote_generation_for(
+        &self,
+        configuration_token: Arc<CancellationToken>,
+    ) -> Arc<AcmeGeneration> {
         let mut staging = self.staging.lock();
         match staging.take() {
-            Some(generation) if Arc::ptr_eq(&generation.reload_token, &reload_token) => generation,
-            _ => Arc::new(AcmeGeneration::new(reload_token)),
+            Some(generation)
+                if Arc::ptr_eq(&generation.configuration_token, &configuration_token) =>
+            {
+                generation
+            }
+            _ => Arc::new(AcmeGeneration::new(configuration_token)),
         }
     }
 
@@ -1291,10 +1301,10 @@ mod tests {
     #[test]
     fn staging_generation_is_reused_within_one_load_attempt() {
         let state = AcmeTaskState::new();
-        let reload_token = token();
+        let configuration_token = token();
 
-        let first = state.staging_generation_for(reload_token.clone());
-        let second = state.staging_generation_for(reload_token);
+        let first = state.staging_generation_for(configuration_token.clone());
+        let second = state.staging_generation_for(configuration_token);
 
         assert!(Arc::ptr_eq(&first, &second));
     }
@@ -1321,10 +1331,10 @@ mod tests {
     #[test]
     fn promotion_takes_the_staging_generation() {
         let state = AcmeTaskState::new();
-        let reload_token = token();
+        let configuration_token = token();
 
-        let staging = state.staging_generation_for(reload_token.clone());
-        let active = state.promote_generation_for(reload_token);
+        let staging = state.staging_generation_for(configuration_token.clone());
+        let active = state.promote_generation_for(configuration_token);
 
         assert!(Arc::ptr_eq(&staging, &active));
     }

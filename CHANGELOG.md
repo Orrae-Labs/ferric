@@ -336,6 +336,7 @@
 
 - **A negative or huge decimal duration no longer stops the server**: a value such as `cors { max_age -1.5 }` passed validation and crashed the server on the first request. In other directives, such as `timeout` in `rate_limit_backend`, it crashed validation, including during a reload of a running server. Such a value now counts as an invalid duration, and an invalid `max_age` fails configuration validation.
 - **Very long durations no longer stop the server**: a duration near the largest number, such as `http { timeout 9223372036854775807 }`, passed validation and crashed the server at the first request. The longest duration is now 100 years (`36500d`), and a longer one counts as invalid. A `timeout` in the `http` block that is not a duration or `false` is now a configuration error. Ferron used the default of 5 minutes for it before.
+- **A refused reload no longer stops metrics and certificate polling**: Ferron stopped some work of the running configuration at the request to reload, before it checked the new configuration. After a refused reload, Prometheus and StatsD metrics did not change any more, and the `http` TLS provider polled the certificates of the refused configuration instead of the ones in use, which could then expire. This work now stops only once the new configuration is accepted.
 
 #### Abuse protection
 

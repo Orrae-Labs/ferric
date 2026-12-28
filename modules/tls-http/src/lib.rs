@@ -200,7 +200,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     certified_key,
                     error_message,
                     host,
-                    cancel: ferron_core::shutdown::RELOAD_TOKEN.load().clone(),
+                    cancel: ferron_core::shutdown::CONFIGURATION_TOKEN.load_full(),
                 });
             }
         }

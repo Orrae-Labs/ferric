@@ -313,6 +313,11 @@ pub fn get(port: u16, host: &str, headers: &[(&str, &str)]) -> Response {
     response.unwrap()
 }
 
+/// Requests `path` over cleartext HTTP.
+pub fn get_path(port: u16, path: &str) -> std::io::Result<Response> {
+    exchange(connect(port)?, &request_text("localhost", path, &[]))
+}
+
 /// Whether the server closed the connection before it sent anything.
 fn is_closed_unanswered(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::ConnectionReset || error.to_string() == NO_RESPONSE

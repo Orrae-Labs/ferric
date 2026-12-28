@@ -19,7 +19,7 @@ use ferron_core::config::{
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::{Registry, RegistryBuilder};
-use ferron_core::shutdown::RELOAD_TOKEN;
+use ferron_core::shutdown::CONFIGURATION_TOKEN;
 use ferron_core::{Module, config_validator_scoped_key};
 use ferron_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
 use ferron_observability::module::{
@@ -198,7 +198,8 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
 
 struct PrometheusObservabilityModule {
     inner: async_channel::Receiver<ConfiguredEvent>,
-    cancel_token: tokio_util::sync::CancellationToken,
+    /// Cancelled once another configuration has replaced this one.
+    configuration_token: Arc<tokio_util::sync::CancellationToken>,
 }
 
 impl Module for PrometheusObservabilityModule {
@@ -210,22 +211,16 @@ impl Module for PrometheusObservabilityModule {
         &self,
         runtime: &mut ferron_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let cancel_token = self.cancel_token.clone();
+        let configuration_token = self.configuration_token.clone();
         let rx = self.inner.clone();
 
         runtime.spawn_secondary_task(async move {
             let mut providers: HashMap<String, PrometheusProviderCache> = HashMap::new();
-            let reload_token = RELOAD_TOKEN.load_full();
             let listener_mutex = ListenerMutexGuard::acquire().await;
 
             while let Some(msg) = tokio::select! {
-                result = async {
-                    let Some(result) = reload_token.run_until_cancelled(rx.recv()).await else {
-                        return std::future::pending().await;
-                    };
-                    result
-                } => result.ok(),
-                () = cancel_token.cancelled() => None,
+                result = rx.recv() => result.ok(),
+                () = configuration_token.cancelled() => None,
             } {
                 ferron_core::admin::ADMIN_METRICS
                     .observability_event_queue_len
@@ -240,7 +235,7 @@ impl Module for PrometheusObservabilityModule {
                 let entry = providers.entry(cache_key).or_insert_with(|| {
                     init_provider(
                         &config,
-                        cancel_token.clone(),
+                        configuration_token.clone(),
                         msg.control_plane_metadata.clone(),
                         &listener_mutex,
                     )
@@ -299,7 +294,7 @@ fn config_cache_key(config: &PrometheusBackendConfig) -> String {
 
 fn init_provider(
     config: &PrometheusBackendConfig,
-    module_cancel_token: CancellationToken,
+    configuration_token: Arc<CancellationToken>,
     control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     listener_mutex: &ListenerMutexGuard,
 ) -> PrometheusProviderCache {
@@ -344,7 +339,7 @@ fn init_provider(
         if let Err(err) = endpoint_listener_fn(
             socket_addr,
             auth_token,
-            module_cancel_token,
+            configuration_token,
             endpoint_state,
             listener_mutex,
         )
@@ -707,7 +702,6 @@ impl Provider<ObservabilityContext> for PrometheusObservabilityProvider {
 
 pub struct PrometheusObservabilityModuleLoader {
     shared: Arc<SharedEventChannel>,
-    cancel_token: tokio_util::sync::CancellationToken,
 }
 
 impl Default for PrometheusObservabilityModuleLoader {
@@ -716,7 +710,6 @@ impl Default for PrometheusObservabilityModuleLoader {
             // Allocated lazily once the backend is selected by the
             // configuration, avoiding ~4 MB of idle memory when unused.
             shared: Arc::new(SharedEventChannel::new()),
-            cancel_token: tokio_util::sync::CancellationToken::new(),
         }
     }
 }
@@ -738,16 +731,13 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn Error>> {
-        self.cancel_token.cancel();
-        self.cancel_token = tokio_util::sync::CancellationToken::new();
-
         if !config_uses_provider(&config, "prometheus") {
             return Ok(());
         }
 
         modules.push(Arc::new(PrometheusObservabilityModule {
             inner: self.shared.get_or_init().1.clone(),
-            cancel_token: self.cancel_token.clone(),
+            configuration_token: CONFIGURATION_TOKEN.load_full(),
         }));
 
         Ok(())

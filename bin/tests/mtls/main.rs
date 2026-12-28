@@ -10,6 +10,7 @@
     reason = "a failed step must fail the test"
 )]
 
+mod reload;
 mod support;
 
 use std::fmt::Write as _;

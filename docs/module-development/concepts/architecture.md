@@ -73,7 +73,7 @@ Ferron uses two runtimes:
 - Primary runtime: one zincio thread per CPU, pinned through `core_affinity`, with optional `io_uring` on Linux (`RuntimeSettings::io_uring_enabled`). Use `spawn_primary_task` for TCP accept loops and connection handling. The factory closure is called once per primary thread, so it can hold thread-local state.
 - Secondary runtime: a standard tokio multi-thread pool with `available_parallelism / 2` threads, minimum 1. Use `spawn_secondary_task` for background work: metrics, certificate renewal, and custom servers that do not need per-CPU threads.
 
-`Module::start` receives `&mut Runtime` and usually spawns one task of either kind. Long-lived tasks should watch `SHUTDOWN_TOKEN` and `RELOAD_TOKEN` for a graceful stop.
+`Module::start` receives `&mut Runtime` and usually spawns one task of either kind. Long-lived tasks should watch `SHUTDOWN_TOKEN` for a graceful stop, and `CONFIGURATION_TOKEN` if they belong to one configuration.
 
 ## Configuration lifecycle
 

@@ -71,7 +71,7 @@ fn reject_unauthorized(
 pub(crate) async fn endpoint_listener_fn(
     listen: SocketAddr,
     auth_token: Option<Arc<str>>,
-    module_cancel_token: CancellationToken,
+    configuration_token: Arc<CancellationToken>,
     endpoint_state: EndpointState,
     listener_mutex: ListenerMutexGuard,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -120,7 +120,7 @@ pub(crate) async fn endpoint_listener_fn(
     };
 
     tokio::select! {
-        () = module_cancel_token.cancelled() => {
+        () = configuration_token.cancelled() => {
             ferron_core::log_info!("Prometheus endpoint shutting down (reload)");
         }
         _ = server => {}

@@ -1,0 +1,123 @@
+//! What stays in use when a reload is refused.
+
+use std::io::{BufRead as _, BufReader};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::time::Duration;
+
+use parking_lot::Mutex;
+
+use crate::support::{Ferron, free_port, get, wait_until};
+use crate::{GLOBAL, Lab, assert_ok, hosts_config};
+
+/// A host that Ferron can only refuse, after it has set up all other hosts.
+fn unusable_host(lab: &Lab) -> String {
+    let absent = lab.path().join("absent");
+    let (absent, port) = (absent.display(), free_port());
+    format!("unusable.example:{port} {{\ntls \"{absent}\" \"{absent}\"\n}}\n")
+}
+
+/// Makes `ferron` load `config`, which it refuses for the `refusals`th time.
+fn refuse_reload(ferron: &Ferron, config: &str, refusals: usize) {
+    ferron.reload_with(config);
+    wait_until("the log reports the refused reload", || {
+        ferron.log().matches("reload was refused").count() == refusals
+    });
+}
+
+#[test]
+fn a_refused_reload_does_not_stop_the_metrics() {
+    let lab = Lab::new();
+    let (port, metrics_port) = (free_port(), free_port());
+    let config = |page: &str| {
+        let observability = format!(
+            "observability {{\nprovider prometheus\nendpoint_listen \"127.0.0.1:{metrics_port}\"\n}}"
+        );
+        hosts_config(port, page, &[]).replacen(
+            "status 200",
+            &format!("{observability}\nstatus 200"),
+            1,
+        )
+    };
+    let ferron = Ferron::start(lab.path(), "edge", port, &config("first"));
+    let served = || {
+        for _ in 0..5 {
+            assert_ok(&get(port, "load.example", &[]), "first");
+        }
+    };
+    let wait_for_requests = |count: u32| {
+        wait_until(&format!("the metrics show {count} requests"), || {
+            requests_in_metrics(metrics_port) == Some(count)
+        });
+    };
+    served();
+    wait_for_requests(5);
+
+    refuse_reload(&ferron, &(config("second") + &unusable_host(&lab)), 1);
+    served();
+    wait_for_requests(10);
+
+    // A reload that succeeds starts the metrics again.
+    ferron.reload_with(&config("third"));
+    wait_until("the new configuration is loaded", || {
+        get(port, "load.example", &[]).text.contains("third")
+    });
+    wait_until("the metrics start again", || {
+        get(port, "load.example", &[]);
+        requests_in_metrics(metrics_port).is_some_and(|count| count > 0)
+    });
+}
+
+/// The number of requests that the Prometheus endpoint reports.
+fn requests_in_metrics(port: u16) -> Option<u32> {
+    let metrics = crate::support::get_path(port, "/metrics").ok()?;
+    metrics
+        .text
+        .lines()
+        .filter(|line| line.starts_with("ferron_http_server_request_count_total"))
+        .map(|line| line.rsplit(' ').next()?.parse::<u32>().ok())
+        .sum()
+}
+
+#[test]
+fn a_refused_reload_does_not_stop_the_certificate_polling() {
+    let lab = Lab::new();
+    let endpoint = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", endpoint.local_addr().unwrap());
+    let polls = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&polls);
+    std::thread::spawn(move || {
+        for stream in endpoint.incoming() {
+            let mut line = String::new();
+            BufReader::new(stream.unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            log.lock().push(line);
+        }
+    });
+    let polled = |path: &str| polls.lock().iter().any(|line| line.contains(path));
+
+    let (port, tls_port) = (free_port(), free_port());
+    let config = |path: &str| {
+        format!(
+            "{GLOBAL}\n*:{port} {{\nstatus 200\n}}\n\
+             tls.example:{tls_port} {{\ntls {{\nprovider http\nurl \"{url}{path}\"\n\
+             refresh_interval \"0.1s\"\n}}\n}}\n"
+        )
+    };
+    let ferron = Ferron::start(lab.path(), "edge", port, &config("/first"));
+    wait_until("the certificate is polled", || polled("/first"));
+
+    refuse_reload(&ferron, &(config("/refused") + &unusable_host(&lab)), 1);
+    std::thread::sleep(Duration::from_millis(300));
+    polls.lock().clear();
+    wait_until("the polling goes on", || polls.lock().len() > 5);
+    assert!(!polled("/refused"), "{:?}", polls.lock());
+
+    ferron.reload_with(&config("/second"));
+    wait_until("the new certificate is polled", || polled("/second"));
+    std::thread::sleep(Duration::from_millis(300));
+    polls.lock().clear();
+    wait_until("the polling goes on", || polls.lock().len() > 5);
+    assert!(!polled("/first"), "{:?}", polls.lock());
+}

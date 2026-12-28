@@ -71,7 +71,7 @@ Trait: `ferron_core::Module` (`core/src/lib.rs`).
 - `runtime.spawn_secondary_task(async { ... })` for tokio tasks.
 - `runtime.spawn_primary_task_on(idx, ...)` to pin a task to a specific CPU.
 
-Read `SHUTDOWN_TOKEN` and `RELOAD_TOKEN` (from `core/src/shutdown.rs`) to handle a graceful stop.
+Read `SHUTDOWN_TOKEN` (from `core/src/shutdown.rs`) to handle a graceful stop. For a task that belongs to one configuration, call `CONFIGURATION_TOKEN.load_full()` in `register_modules` or `start` and end the task when that token is cancelled. This happens once another configuration has replaced the one of the task. `RELOAD_TOKEN` only requests a reload, which Ferron can still refuse, so don't stop work because of it.
 
 ## `ConfigurationAdapter` and `ConfigurationWatcher`
 
