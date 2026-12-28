@@ -328,6 +328,10 @@ impl ReusedFile {
         FD_REUSE_CACHE.with(move |c| {
             let mut cache = c.borrow_mut();
             cache.evict_if_full();
+            if cache.is_full() {
+                // Closes the file.
+                return;
+            }
             cache
                 .entries
                 .entry(key)
@@ -757,5 +761,23 @@ mod tests {
                 .is_ok()
         });
         assert_eq!(allowed, cfg!(unix));
+    }
+
+    // Requirement: files that are closed at the same time do not keep more
+    // descriptors open than the pool allows.
+    #[test]
+    fn the_pool_keeps_a_limited_number_of_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        std::fs::write(&path, "content").unwrap();
+        block_on(async move {
+            let mut files = Vec::new();
+            for _ in 0..FD_CACHE_MAX_ENTRIES_PREEMPTIVE + 10 {
+                files.push(ReusedFile::open(&path).await.unwrap());
+            }
+            drop(files);
+        });
+        let pooled = FD_REUSE_CACHE.with(|cache| cache.borrow().total_handles());
+        assert_eq!(pooled, FD_CACHE_MAX_ENTRIES_PREEMPTIVE);
     }
 }
