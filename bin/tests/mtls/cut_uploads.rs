@@ -381,6 +381,25 @@ fn a_cut_chunked_upload_gets_a_400() {
     }
 }
 
+// Requirement: a CGI script does not get the end of its input when Ferron is stopped during an
+// upload, because it would take the part for the whole.
+#[test]
+fn the_end_of_ferron_does_not_complete_a_cgi_upload() {
+    let mut edge = Edge::new();
+    let exists = |name| edge.cgi_dir.join(name).exists();
+    let mut stream = connect(edge.http1).unwrap();
+    let head = format!("POST {CGI_PATH} HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\n01234");
+    stream.write_all(head.as_bytes()).unwrap();
+    wait_until("the program has the part", || {
+        std::fs::read(edge.cgi_dir.join("got")).is_ok_and(|got| got == PART)
+    });
+    edge.ferron.signal("-TERM");
+    wait_until("Ferron has ended", || edge.ferron.has_ended());
+    std::thread::sleep(QUIET);
+    assert!(exists("started"));
+    assert!(!exists("whole"));
+}
+
 // Requirement: an SCGI application sees an error when Ferron ends during an upload, however it
 // ends. With the normal end, it could take the part for the whole.
 #[test]

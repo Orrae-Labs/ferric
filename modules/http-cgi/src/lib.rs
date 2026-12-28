@@ -9,6 +9,8 @@ use crate::stages::{CgiInjectStage, CgiStage};
 mod config;
 mod output_timeout;
 mod process;
+#[cfg(unix)]
+mod process_group;
 mod stages;
 mod util;
 mod validator;

@@ -22,7 +22,8 @@ tokio = { version = "1.52.1", features = ["io-util", "macros", "sync"] }
 rustc-hash = "2.1"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", features = ["signal"] }
+parking_lot = "0.12.5"
+nix = { version = "0.32", features = ["process", "signal"] }
 
 [target.'cfg(not(unix))'.dependencies]
 shlex = "2.0.1"
@@ -30,7 +31,6 @@ shlex = "2.0.1"
 [dev-dependencies]
 futures-util = "0.3"
 send_wrapper = { version = "0.6.0", features = ["futures"] }
-parking_lot = "0.12.5"
 tempfile = "3.27.0"
 
 [lints]

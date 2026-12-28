@@ -214,16 +214,24 @@ An `environment` directive overrides an automatically set variable with the same
 
 ## Disconnected clients
 
-When the client goes away before the response is complete, Ferron stops the script: it sends `SIGTERM`, and `SIGKILL` if the script still runs after 3 seconds. On Windows, Ferron ends the process at once. Only the script itself is stopped, not other processes that it started. A script whose response is complete can go on running.
+When the client goes away before the response is complete, Ferron stops the script: it sends `SIGTERM`, and `SIGKILL` if the script still runs after 3 seconds. Each script runs in its own process group, and the signals go to the whole group, so they also stop the processes that the script has started. On Windows, Ferron ends the process of the script at once, but not other processes that it has started. A script whose response is complete can go on running.
 
-The same happens when an upload breaks off. The script does not get the end of its standard input before it is stopped, so it can't take a part of an upload for the whole. This includes a script that has already sent its response but still reads its input.
+The same happens when an upload breaks off, also for a script that has already sent its response but still reads its input. The processes of the script are stopped before their standard input ends, so they don't take a part of an upload for the whole. When Ferron itself is stopped, it first stops the scripts that still get an upload, which can take up to 3 seconds. Other scripts are left alone then.
+
+In these cases, a process can still get the end of its standard input after a part of an upload:
+
+- It has left the process group, for example with `setsid`.
+- It runs on Windows and is not the script itself, or Ferron is stopped on Windows.
+- Ferron crashes or is ended with `SIGKILL`.
+
+A script for which this matters must compare the number of bytes that it got with `CONTENT_LENGTH`.
 
 How soon Ferron notices depends on the protocol:
 
 - With HTTP/2, within about a second.
 - With HTTP/1.1, only after the script has sent about 16 KB more, or closes its output. A script that sends nothing more runs until its [`output_timeout`](#output_timeout), so choose a short one if clients can start scripts that take long.
 
-To finish work regardless of the client, complete the response first, or start a separate process for the work.
+To finish work regardless of the client, complete the response first, or start a separate process for the work in its own session, for example with `setsid`. A process that is only in the background, as with `&` or `nohup`, is stopped with the script.
 
 ## Trace context injection
 

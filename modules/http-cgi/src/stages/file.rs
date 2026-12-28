@@ -1050,6 +1050,76 @@ mod tests {
         }
     }
 
+    // Requirement: the processes that a program has started never take a part of an upload for the
+    // whole either, also when the program itself has ended or when they ignore `SIGTERM`.
+    #[cfg(unix)]
+    #[test]
+    fn the_children_of_a_program_get_no_end_of_a_cut_upload() {
+        use std::time::Duration;
+
+        use http_body::Frame;
+
+        use super::*;
+
+        const HEAD: &str = "printf 'Content-Type: text/plain\\n\\n'\n";
+        for (trap, end) in [
+            ("", format!("wait\n{HEAD}")),
+            ("trap '' TERM;", format!("wait\n{HEAD}")),
+            ("", HEAD.to_string()),
+        ] {
+            for breaks_off in [true, false] {
+                let program = format!(
+                    "#!/bin/sh\nexec 3<&0\n({trap} cat <&3 > got; touch complete) &\n{end}"
+                );
+                let (root, mut ctx) = program_request(&program, http::Method::POST, &[]);
+                let start_of_body = futures_util::stream::iter([Ok(Frame::data(
+                    bytes::Bytes::from_static(b"part"),
+                ))]);
+                let rest = futures_util::stream::once(async move {
+                    zincio::time::sleep(Duration::from_millis(500)).await;
+                    if breaks_off {
+                        Err(std::io::Error::other("the client is gone"))
+                    } else {
+                        Ok(Frame::data(bytes::Bytes::new()))
+                    }
+                });
+                let parts = futures_util::StreamExt::chain(start_of_body, rest);
+                let parts = send_wrapper::SendWrapper::new(Box::pin(parts));
+                let mut request =
+                    http::Request::new(http_body_util::StreamBody::new(parts).boxed_unsync());
+                request
+                    .headers_mut()
+                    .insert(http::header::CONTENT_LENGTH, 100.into());
+                ctx.http.req = Some(request);
+                zincio::RuntimeBuilder::new()
+                    .enable_timer(true)
+                    .build()
+                    .unwrap()
+                    .block_on(async move {
+                        ctx.file = Some(
+                            ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                                .await
+                                .unwrap(),
+                        );
+                        let result = CgiStage.run(&mut ctx).await;
+                        if let Some(HttpResponse::Custom(response)) = ctx.http.res.take() {
+                            // The children keep the response open.
+                            let _collected = response.into_body().collect().await;
+                        }
+                        let complete = root.path().join("cgi-bin/complete");
+                        if breaks_off {
+                            // Longer than the program has to exit.
+                            zincio::time::sleep(Duration::from_secs(4)).await;
+                            assert!(!complete.exists(), "{program}");
+                        } else {
+                            result.unwrap();
+                            assert!(wait_for(&root, "complete").await, "{program}");
+                        }
+                    });
+            }
+        }
+    }
+
     // Requirement: RFC 3875 section 4.1.2. A program gets the length of a body that the client
     // sent without one.
     #[cfg(unix)]

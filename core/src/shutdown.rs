@@ -186,6 +186,27 @@ impl ReloadState {
     }
 }
 
+/// Work that has to be complete before the process ends.
+type ExitHook = Box<dyn FnOnce() + Send>;
+
+static EXIT_HOOKS: parking_lot::Mutex<Vec<ExitHook>> = parking_lot::Mutex::new(Vec::new());
+
+/// Runs `hook` when the server shuts down, before the process ends.
+///
+/// The process ends without dropping what other threads still use, so work that must not be left
+/// out belongs here. The shutdown waits for the hook, so it has to return after a short time.
+pub fn before_exit(hook: impl FnOnce() + Send + 'static) {
+    EXIT_HOOKS.lock().push(Box::new(hook));
+}
+
+/// Runs the hooks of [`before_exit`]. Only the end of the server calls this.
+pub fn run_exit_hooks() {
+    let hooks = std::mem::take(&mut *EXIT_HOOKS.lock());
+    for hook in hooks {
+        hook();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

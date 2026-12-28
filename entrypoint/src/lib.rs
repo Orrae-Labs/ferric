@@ -1162,6 +1162,7 @@ fn load_modules(
 
         if shutdown {
             log_info!("Shutting down the server...");
+            ferron_core::shutdown::run_exit_hooks();
             return Ok(());
         }
         ferron_core::admin::ADMIN_METRICS
