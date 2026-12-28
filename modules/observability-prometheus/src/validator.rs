@@ -82,7 +82,7 @@ pub(crate) fn validate_shared_listeners(
     let mut tokens = HashMap::new();
     for block in std::iter::once(&*config.global_config).chain(hosts) {
         for observability in ObservabilityConfigExtractor::new(block)
-            .extract_observability_blocks()?
+            .extract_observability_blocks()
             .iter()
             .filter(|block| {
                 block.get_value("provider").and_then(|v| v.as_str()) == Some("prometheus")

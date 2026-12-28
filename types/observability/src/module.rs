@@ -224,12 +224,7 @@ pub fn provider_blocks(
         .flat_map(|port| port.hosts.iter().map(|(_, host_block)| host_block));
     std::iter::once(config.global_config.as_ref())
         .chain(hosts)
-        .filter_map(|block| {
-            ObservabilityConfigExtractor::new(block)
-                .extract_observability_blocks()
-                .ok()
-        })
-        .flatten()
+        .flat_map(|block| ObservabilityConfigExtractor::new(block).extract_observability_blocks())
         .filter(|block| block.get_value("provider").and_then(|v| v.as_str()) == Some(provider_name))
         .collect()
 }

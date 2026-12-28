@@ -1081,7 +1081,7 @@ impl ModuleLoader for TlsAcmeModuleLoader {
         modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let event_sink = build_composite_sink(&registry, &config.global_config, None)?;
+        let event_sink = build_composite_sink(&registry, &config.global_config, None);
         set_event_sink(event_sink);
 
         // The actual task spawning happens in start()

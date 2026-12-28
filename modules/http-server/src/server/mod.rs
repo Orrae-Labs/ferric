@@ -1183,14 +1183,14 @@ fn global_observability_entry(
 fn global_observability_entries(
     registry: &ferron_core::registry::Registry,
     global_config: &ServerConfigurationBlock,
-) -> Result<Vec<ObservabilityProviderEntry>, Box<dyn std::error::Error>> {
-    Ok(ObservabilityConfigExtractor::new(global_config)
-        .extract_observability_blocks()?
+) -> Vec<ObservabilityProviderEntry> {
+    ObservabilityConfigExtractor::new(global_config)
+        .extract_observability_blocks()
         .into_iter()
         .filter_map(|observability_block| {
             global_observability_entry(registry, global_config, observability_block)
         })
-        .collect())
+        .collect()
 }
 
 /// Registers the observability providers of a host block (explicit blocks
@@ -1203,7 +1203,7 @@ fn register_host_observability(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let observability_extractor = ObservabilityConfigExtractor::new(host_block);
     let mut entries: Vec<ObservabilityProviderEntry> = Vec::new();
-    for observability_block in observability_extractor.extract_observability_blocks()? {
+    for observability_block in observability_extractor.extract_observability_blocks() {
         let observability_provider_name = observability_block
             .get_value("provider")
             .ok_or_else(|| {
@@ -1397,7 +1397,7 @@ impl BasicHttpModule {
         let mut proxy_protocol_enabled =
             http_config(global_config).is_some_and(|config| config.get_flag("protocol_proxy"));
 
-        let global_observability_entries = global_observability_entries(registry, global_config)?;
+        let global_observability_entries = global_observability_entries(registry, global_config);
         if !global_observability_entries.is_empty() {
             observability_resolver.insert(None, None, global_observability_entries);
         }

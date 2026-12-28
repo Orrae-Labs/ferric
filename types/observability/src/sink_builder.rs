@@ -22,23 +22,18 @@ use crate::{CompositeEventSink, ObservabilityConfigExtractor, ObservabilityConte
 /// block, the metadata key-value pairs are passed to each provider via the
 /// `ObservabilityContext` so they can be included as attributes in
 /// observability signals.
-///
-/// # Errors
-///
-/// Returns an error when an observability alias directive cannot be
-/// transformed into a block.
 pub fn build_composite_sink(
     registry: &Registry,
     global_config: &Arc<ServerConfigurationBlock>,
     trace_sampling: Option<&TraceSamplingConfig>,
-) -> Result<Arc<CompositeEventSink>, Box<dyn std::error::Error>> {
+) -> Arc<CompositeEventSink> {
     let mut sinks = Vec::new();
 
     let control_plane_metadata = ControlPlaneConfig::from_block(global_config).map(|c| c.metadata);
 
     if let Some(observability_registry) = registry.get_provider_registry::<ObservabilityContext>() {
         let extractor = ObservabilityConfigExtractor::new(global_config.as_ref());
-        let observability_blocks = extractor.extract_observability_blocks()?;
+        let observability_blocks = extractor.extract_observability_blocks();
 
         for block in observability_blocks {
             let Some(provider_name) = block.get_value("provider").and_then(|v| v.as_str()) else {
@@ -63,7 +58,7 @@ pub fn build_composite_sink(
     }
 
     let sampler = trace_sampling.map(TraceSampler::new);
-    Ok(CompositeEventSink::for_global_configuration(sinks, sampler))
+    CompositeEventSink::for_global_configuration(sinks, sampler)
 }
 
 #[cfg(test)]
@@ -149,7 +144,7 @@ mod tests {
             .build();
         let load = |target| {
             let load = ConfigurationLoad::begin();
-            let sink = build_composite_sink(&registry, &global_config(target), None).unwrap();
+            let sink = build_composite_sink(&registry, &global_config(target), None);
             (load, sink)
         };
         let target_of = |sink: &CompositeEventSink| {

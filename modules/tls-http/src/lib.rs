@@ -296,7 +296,7 @@ impl ModuleLoader for TlsHttpModuleLoader {
         modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let event_sink = build_composite_sink(&registry, &config.global_config, None)?;
+        let event_sink = build_composite_sink(&registry, &config.global_config, None);
 
         if self.loaded_module.is_none() {
             let module = Arc::new(TlsHttpModule {

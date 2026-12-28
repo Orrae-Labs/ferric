@@ -71,7 +71,7 @@ impl ModuleLoader for OcspStaplerModuleLoader {
         modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let event_sink = build_composite_sink(&registry, &config.global_config, None)?;
+        let event_sink = build_composite_sink(&registry, &config.global_config, None);
         modules.push(Arc::new(OcspStaplerModule { event_sink }));
         Ok(())
     }

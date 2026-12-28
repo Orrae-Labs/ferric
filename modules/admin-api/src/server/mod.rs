@@ -42,44 +42,34 @@ struct ListenerGeneration {
 }
 
 impl AdminApiModule {
-    /// # Errors
-    ///
-    /// Returns an error when the observability sink for the admin API cannot be
-    /// built from the global configuration.
     pub fn new(
         registry: &Arc<Registry>,
         admin_config: AdminConfig,
         full_config: Arc<ServerConfiguration>,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Self {
         let events =
-            ferron_observability::build_composite_sink(registry, &full_config.global_config, None)?;
+            ferron_observability::build_composite_sink(registry, &full_config.global_config, None);
 
-        Ok(Self {
+        Self {
             generation: ArcSwap::from_pointee(ListenerGeneration {
                 admin_config: Arc::new(admin_config),
                 full_config,
                 events,
                 reload_token: CancellationToken::new(),
             }),
-        })
+        }
     }
 
     /// Cancels the token of the running listener, which shuts it down
     /// gracefully, and publishes a new generation for the next `start`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the observability sink cannot be rebuilt from the
-    /// new global configuration. The old listener and the stored configuration
-    /// then stay in use.
     pub fn reload(
         &self,
         registry: &Arc<Registry>,
         admin_config: AdminConfig,
         full_config: Arc<ServerConfiguration>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) {
         let events =
-            ferron_observability::build_composite_sink(registry, &full_config.global_config, None)?;
+            ferron_observability::build_composite_sink(registry, &full_config.global_config, None);
 
         let previous = self.generation.swap(Arc::new(ListenerGeneration {
             admin_config: Arc::new(admin_config),
@@ -88,8 +78,6 @@ impl AdminApiModule {
             reload_token: CancellationToken::new(),
         }));
         previous.reload_token.cancel();
-
-        Ok(())
     }
 }
 
@@ -254,14 +242,11 @@ mod tests {
         let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
         let registry = RegistryBuilder::new().build();
         let config = Arc::new(ServerConfiguration::default());
-        let module =
-            AdminApiModule::new(&registry, admin_config(taken), Arc::clone(&config)).unwrap();
+        let module = AdminApiModule::new(&registry, admin_config(taken), Arc::clone(&config));
         module.start(&mut runtime).unwrap();
         std::thread::sleep(Duration::from_millis(100));
 
-        module
-            .reload(&registry, admin_config(free), config)
-            .unwrap();
+        module.reload(&registry, admin_config(free), config);
         module.start(&mut runtime).unwrap();
         let reload = Instant::now();
         while TcpStream::connect(free).is_err() {

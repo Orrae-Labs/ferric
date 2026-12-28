@@ -281,7 +281,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
         }
 
         modules.push(Arc::new(ReverseProxyModule {
-            sink: build_composite_sink(&registry, &config.global_config, None)?,
+            sink: build_composite_sink(&registry, &config.global_config, None),
         }));
         Ok(())
     }

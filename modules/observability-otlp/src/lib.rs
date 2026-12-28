@@ -144,7 +144,7 @@ struct OtlpObservabilityModule {
     inner: async_channel::Receiver<ConfiguredEvent>,
     cancel_token: tokio_util::sync::CancellationToken,
     registry: Arc<Registry>,
-    event_sink: Option<Arc<CompositeEventSink>>,
+    event_sink: Arc<CompositeEventSink>,
     /// The [`config_cache_key`] of every `otlp` block in a configuration.
     pipeline_keys: Arc<PerConfiguration<Targets<String>>>,
 }
@@ -165,7 +165,7 @@ impl TracePipelineEntry {
         config: &OtlpBackendConfig,
         control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
         cancel_token: tokio_util::sync::CancellationToken,
-        event_sink: Option<&CompositeEventSink>,
+        event_sink: &CompositeEventSink,
     ) -> Self {
         let pipeline =
             config
@@ -209,7 +209,7 @@ impl LogPipelineEntry {
         config: &OtlpBackendConfig,
         control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
         cancel_token: tokio_util::sync::CancellationToken,
-        event_sink: Option<&CompositeEventSink>,
+        event_sink: &CompositeEventSink,
     ) -> Self {
         let pipeline =
             config
@@ -251,7 +251,7 @@ impl MetricPipelineEntry {
     fn init(
         config: &OtlpBackendConfig,
         cancel_token: tokio_util::sync::CancellationToken,
-        event_sink: Option<&CompositeEventSink>,
+        event_sink: &CompositeEventSink,
     ) -> Self {
         let pipeline = config
             .metrics
@@ -304,7 +304,7 @@ impl PipelineEntries {
         config: &OtlpBackendConfig,
         control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
         cancel_token: tokio_util::sync::CancellationToken,
-        event_sink: Option<&CompositeEventSink>,
+        event_sink: &CompositeEventSink,
     ) -> Self {
         Self {
             trace: TracePipelineEntry::init(
@@ -343,20 +343,18 @@ fn end_unused(pipelines: &mut Pipelines, keys_in_use: &HashSet<String>) {
 /// Report a signal pipeline that could not be set up as a warning log event.
 #[inline]
 fn report_pipeline_error(
-    event_sink: Option<&CompositeEventSink>,
+    event_sink: &CompositeEventSink,
     signal: &'static str,
     err: &dyn std::fmt::Display,
 ) {
-    if let Some(sink) = event_sink {
-        sink.emit(Event::Log(LogEvent {
-            level: LogLevel::Warn,
-            message: format!("Error with {signal} pipeline: {err}"),
-            summary: format!("Error with {signal} pipeline").into(),
-            target: "ferron-observability-otlp",
-            attributes: vec![("error.message", LogAttributeValue::String(err.to_string()))],
-            trace_context: None,
-        }));
-    }
+    event_sink.emit(Event::Log(LogEvent {
+        level: LogLevel::Warn,
+        message: format!("Error with {signal} pipeline: {err}"),
+        summary: format!("Error with {signal} pipeline").into(),
+        target: "ferron-observability-otlp",
+        attributes: vec![("error.message", LogAttributeValue::String(err.to_string()))],
+        trace_context: None,
+    }));
 }
 
 /// Hand one event to the pipeline for its signal.
@@ -438,7 +436,7 @@ impl Module for OtlpObservabilityModule {
         let cancel_token = self.cancel_token.clone();
         let mut events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.pipeline_keys));
         let registry = self.registry.clone();
-        let event_sink = self.event_sink.clone();
+        let event_sink = Arc::clone(&self.event_sink);
 
         runtime.spawn_secondary_task(async move {
             let mut pipelines: Pipelines = HashMap::default();
@@ -465,7 +463,7 @@ impl Module for OtlpObservabilityModule {
                         &config,
                         msg.control_plane_metadata.as_ref(),
                         cancel_token.child_token(),
-                        event_sink.as_deref(),
+                        &event_sink,
                     )
                 });
 
@@ -658,7 +656,7 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
         if let Some(module) = &self.cache {
             module.pipeline_keys.set(pipeline_keys);
         } else if !pipeline_keys.is_empty() {
-            let event_sink = build_composite_sink(&registry, &config.global_config, None).ok();
+            let event_sink = build_composite_sink(&registry, &config.global_config, None);
 
             let module = Arc::new(OtlpObservabilityModule {
                 inner: self.shared.get_or_init().1.clone(),

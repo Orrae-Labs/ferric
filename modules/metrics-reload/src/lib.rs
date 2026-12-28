@@ -22,7 +22,7 @@ impl ModuleLoader for ReloadMetricsModuleLoader {
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let event_sink = build_composite_sink(&registry, &config.global_config, None)?;
+        let event_sink = build_composite_sink(&registry, &config.global_config, None);
 
         if self.cache.is_none() {
             let module = Arc::new(ReloadMetricsModule::new(event_sink));

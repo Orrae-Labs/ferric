@@ -98,7 +98,7 @@ impl ModuleLoader for HttpCacheModuleLoader {
         // Rebuild the event sink handle on every load so persistence log
         // events follow the latest observability configuration.
         let events =
-            ferron_observability::build_composite_sink(&registry, &config.global_config, None)?;
+            ferron_observability::build_composite_sink(&registry, &config.global_config, None);
         self.persist.attach_events(events);
         if self.cache.is_none() {
             let module = Arc::new(HttpCacheModule {
