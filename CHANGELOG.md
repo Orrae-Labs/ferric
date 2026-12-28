@@ -369,6 +369,7 @@
 - **`ticket_keys false` turns the key file off**: Ferron ignored `false` in `ticket_keys false { file ... }` and still read the session ticket keys from the file, and rotated them with `auto_rotate`. It now uses random keys in memory, as without the directive.
 - **An unreadable session ticket `rotation_interval` is refused**: a value that isn't a duration, such as `12x`, and any value with a variable, such as `{{env.INTERVAL}}`, passed validation, and Ferron used 12 hours instead. The value of a variable now counts, and startup, reload and `ferron validate` refuse a `rotation_interval` that isn't a duration.
 - **Zeroed session ticket keys are not used**: Ferron accepted a `ticket_keys` record with a name but an all-zero AES or HMAC key, so tickets could be encrypted with a key that everyone knows. It also skipped a record with an all-zero name without a message. It now skips records with any all-zero part and logs a warning. If no key is left, it uses random keys in memory.
+- **A session ticket key rotation that fails is not reported as successful**: when the `ticket_keys` file couldn't be read or was damaged at a rotation, Ferron used a new key in memory, never wrote it to the file and logged that the rotation succeeded, so servers that share the file couldn't resume each other's sessions. It now logs a warning with the reason, also when the file can't be written. A missing file is created again with the new key.
 
 #### Admin API and Prometheus endpoint
 

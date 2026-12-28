@@ -542,6 +542,36 @@ impl std::error::Error for TicketKeyError {
     }
 }
 
+/// What a rotation did.
+#[derive(Debug)]
+enum Rotation {
+    /// Another instance had rotated the keys in the file.
+    Reloaded,
+    /// The file has the new key.
+    Saved,
+    /// Only this instance has the new key, as the file cannot be read or
+    /// written.
+    InMemoryOnly(std::io::Error),
+}
+
+impl Rotation {
+    fn log(&self, key_file: &str) {
+        match self {
+            Self::Reloaded => ferron_core::log_info!(
+                "TLS session ticket keys already rotated, keys reloaded successfully"
+            ),
+            Self::Saved => {
+                ferron_core::log_info!("TLS session ticket keys rotated successfully");
+            }
+            Self::InMemoryOnly(error) => ferron_core::log_warn!(
+                "Rotated the TLS session ticket keys only in memory, because the key file \
+                 {key_file} cannot be updated: {error}. After a restart and on other servers that \
+                 share the file, sessions with the new key cannot be resumed"
+            ),
+        }
+    }
+}
+
 /// A ticketer whose keys are in a file that several instances can share, and
 /// are rotated at a fixed interval.
 ///
@@ -635,7 +665,7 @@ impl TicketKeyRotator {
         if let Some(_rotating) = self.rotating.try_lock() {
             let is_due = self.is_rotation_due(&self.state.read(), now);
             if is_due {
-                self.rotate(now)?;
+                self.rotate(now)?.log(&self.key_file);
             }
         }
         Some(self.state.read())
@@ -643,7 +673,7 @@ impl TicketKeyRotator {
 
     /// Takes the keys of the file if another instance has rotated them, or else
     /// adds a new one. The caller holds `rotating`.
-    fn rotate(&self, now: u64) -> Option<()> {
+    fn rotate(&self, now: u64) -> Option<Rotation> {
         let existing_keys = load_ticket_keys(&self.key_file);
         if let Ok(existing_keys) = &existing_keys {
             let stek_hash = TicketKey::hash_all(existing_keys);
@@ -663,12 +693,7 @@ impl TicketKeyRotator {
                     current_since: now,
                     stek_hash,
                 };
-
-                ferron_core::log_info!(
-                    "TLS session ticket keys already rotated, \
-                    keys reloaded successfully"
-                );
-                return Some(());
+                return Some(Rotation::Reloaded);
             }
         }
 
@@ -678,22 +703,19 @@ impl TicketKeyRotator {
 
         let new_encryptor = CustomTicketEncryptor::new(&new_ticket_key).ok()?;
 
-        let mut persisted_hash = None;
-        if let Ok(mut existing_keys) = existing_keys {
-            existing_keys.insert(0, new_ticket_key);
-            existing_keys.truncate(self.max_keys);
-
-            // Don't fail rotation if the file write fails; the new key still
-            // serves this instance.
-            match persist_ticket_keys(&self.key_file, &existing_keys) {
-                Ok(()) => {
-                    persisted_hash = Some(TicketKey::hash_all(&existing_keys));
-                }
-                Err(error) => ferron_core::log_warn!(
-                    "Failed to persist rotated TLS session ticket keys: {error}"
-                ),
-            }
+        // The new key still serves this instance if it cannot be saved.
+        let saved_hash = match existing_keys {
+            Ok(keys) => Ok(keys),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            // Whoever wrote this file can still repair it.
+            Err(error) => Err(error),
         }
+        .and_then(|mut keys| {
+            keys.insert(0, new_ticket_key);
+            keys.truncate(self.max_keys);
+            persist_ticket_keys(&self.key_file, &keys)?;
+            Ok(TicketKey::hash_all(&keys))
+        });
 
         let mut write = self.state.write();
         let old_current = std::mem::replace(&mut write.current, new_encryptor);
@@ -702,13 +724,13 @@ impl TicketKeyRotator {
         write.current_since = now;
         // Record the file as this instance wrote it, so the next rotation doesn't mistake its own
         // write for a rotation by another instance.
-        if let Some(hash) = persisted_hash {
-            write.stek_hash = hash;
-        }
-        drop(write);
-
-        ferron_core::log_info!("TLS session ticket keys rotated successfully");
-        Some(())
+        Some(match saved_hash {
+            Ok(hash) => {
+                write.stek_hash = hash;
+                Rotation::Saved
+            }
+            Err(error) => Rotation::InMemoryOnly(error),
+        })
     }
 }
 

@@ -844,3 +844,42 @@ fn records_with_an_all_zero_part_are_skipped() {
         assert_eq!(err.to_string(), "No valid ticket keys found in file");
     }
 }
+
+// Requirement: a rotation that other servers cannot see is reported as such.
+#[test]
+fn a_rotation_that_does_not_reach_the_file_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.keys");
+    let keys = [create_test_ticket_key()];
+    persist_ticket_keys(path.to_str().unwrap(), &keys).unwrap();
+    let interval = Some(Duration::from_hours(1));
+    let rotator =
+        TicketKeyRotator::new(&keys, interval, path.to_str().unwrap().to_owned(), 3).unwrap();
+    let ticket = rotator.encrypt(b"old").unwrap();
+    let now = UnixTime::now().as_secs();
+
+    std::assert_matches!(rotator.rotate(now), Some(Rotation::Saved));
+
+    // A file that someone else has to repair stays as it is.
+    std::fs::write(&path, b"cut off").unwrap();
+    std::assert_matches!(
+        rotator.rotate(now),
+        Some(Rotation::InMemoryOnly(error)) if error.kind() == std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"cut off");
+    assert_eq!(rotator.decrypt(&ticket).as_deref(), Some(&b"old"[..]));
+
+    // A missing file is written again.
+    std::fs::remove_file(&path).unwrap();
+    std::assert_matches!(rotator.rotate(now), Some(Rotation::Saved));
+    let stored = load_ticket_keys(path.to_str().unwrap()).unwrap();
+    let newest = CustomTicketEncryptor::new(&stored[0]).unwrap();
+    assert!(newest.decrypt(&rotator.encrypt(b"new").unwrap()).is_some());
+
+    // The directory is missing, and a file is in its place.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(dir.path()).unwrap();
+    std::fs::write(dir.path(), b"").unwrap();
+    std::assert_matches!(rotator.rotate(now), Some(Rotation::InMemoryOnly(_)));
+    std::fs::remove_file(dir.path()).unwrap();
+}
