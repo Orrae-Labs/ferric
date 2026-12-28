@@ -27,6 +27,7 @@ struct DictionaryTestContext {
     _ferron: ContainerAsync<GenericImage>,
     url: String,
     client: reqwest::Client,
+    _config_file: tempfile::NamedTempFile,
 }
 
 impl DictionaryTestContext {
@@ -71,6 +72,7 @@ impl DictionaryTestContext {
             _ferron: ferron,
             url: format!("http://localhost:{port}/dictionary-compressed"),
             client: reqwest::Client::new(),
+            _config_file: config_file,
         })
     }
 

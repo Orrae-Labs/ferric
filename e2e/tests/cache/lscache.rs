@@ -94,6 +94,7 @@ struct LSCacheTestContext {
     _ferron: ContainerAsync<GenericImage>,
     base_url: String,
     client: reqwest::Client,
+    _config_file: tempfile::NamedTempFile,
 }
 
 impl LSCacheTestContext {
@@ -127,6 +128,7 @@ impl LSCacheTestContext {
             _ferron: ferron,
             base_url: format!("http://localhost:{}", port),
             client: reqwest::Client::new(),
+            _config_file: config_file,
         }
     }
 
