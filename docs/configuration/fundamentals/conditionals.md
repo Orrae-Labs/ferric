@@ -48,12 +48,12 @@ Operators available inside `match` blocks:
 | `!=`     | String inequality                                                                                                             |
 | `~`      | Regex match                                                                                                                   |
 | `!~`     | Negated regex match                                                                                                           |
-| `in`     | Left value must equal one of the comma-separated items in the right value, or match a language in an `Accept-Language` header |
+| `in`     | Left value must equal one of the comma-separated items in the right value, or match a language in `request.header.accept_language` |
 
 > [!note]
 > `in` splits the right-hand string on commas and trims each item.
 >
-> When the right value looks like an `Accept-Language` header, `in` matches by base language code. For example, `en` matches `en-US`. The header must contain quality values or multiple language ranges.
+> With `request.header.accept_language` on the right, `in` matches languages instead. `en` matches `en` as well as a regional variant such as `en-US`. A language with `q=0` is not accepted, and `en;q=0` also excludes the variants of `en`. Any other value on the right is an ordinary list, whatever it looks like: `api` is not in `api-v2,web`.
 
 > [!note]
 > All expressions inside one `match` block must pass (AND semantics).

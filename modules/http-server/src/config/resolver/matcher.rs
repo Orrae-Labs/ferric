@@ -167,29 +167,66 @@ fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> 
             })
         }
         CompiledTest::In(right) => {
-            if let (Some(left), Some(right)) = (left_val, resolve_matcher_operand(right, ctx)) {
-                let is_accept_language = right.contains("q=")
-                    || (right.contains(',') && !right.split(',').any(|s| s.trim().is_empty()));
-
-                if is_accept_language {
-                    let accepted_languages: Vec<String> =
-                        ferron_http::util::parse_q_value_header::parse_q_value_header(&right);
-                    accepted_languages.iter().any(|lang| {
-                        lang.eq_ignore_ascii_case(&left)
-                            || lang.split_once('-').is_some_and(|(base, _): (&str, &str)| {
-                                base.eq_ignore_ascii_case(&left)
-                            })
-                    })
-                } else {
-                    right
-                        .split(',')
-                        .any(|item| item.trim().eq_ignore_ascii_case(&left))
-                }
-            } else {
-                false
+            let is_accept_language = is_accept_language(right);
+            match (left_val, resolve_matcher_operand(right, ctx)) {
+                (Some(left), Some(right)) if is_accept_language => accepts_language(&right, &left),
+                (Some(left), Some(right)) => right
+                    .split(',')
+                    .any(|item| item.trim().eq_ignore_ascii_case(&left)),
+                (None, _) | (_, None) => false,
             }
         }
     }
+}
+
+/// Whether the operand is the `Accept-Language` request header.
+fn is_accept_language(operand: &ServerConfigurationMatcherOperand) -> bool {
+    match operand {
+        ServerConfigurationMatcherOperand::Identifier(name) => {
+            name.strip_prefix("request.header.").is_some_and(|header| {
+                header
+                    .replace('_', "-")
+                    .eq_ignore_ascii_case("accept-language")
+            })
+        }
+        ServerConfigurationMatcherOperand::String(_)
+        | ServerConfigurationMatcherOperand::Integer(_)
+        | ServerConfigurationMatcherOperand::Float(_) => false,
+    }
+}
+
+/// Whether an `Accept-Language` value accepts `language`, either itself or in a
+/// regional variant such as `en-US` for `en`. A range with `q=0` is not
+/// acceptable (RFC 9110 section 12.4.2), and one for `language` itself decides
+/// over its variants.
+fn accepts_language(header: &str, language: &str) -> bool {
+    let ranges = || {
+        header.split(',').map(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            let range = parts.next().unwrap_or_default();
+            let weight = parts.find_map(|parameter| {
+                let (name, value) = parameter.split_once('=')?;
+                name.eq_ignore_ascii_case("q").then_some(value)
+            });
+            // An unreadable weight gives no permission.
+            let is_accepted =
+                weight.is_none_or(|weight| weight.parse::<f32>().is_ok_and(|weight| weight > 0.0));
+            (range, is_accepted)
+        })
+    };
+    ranges()
+        .find(|(range, _)| range.eq_ignore_ascii_case(language))
+        .map_or_else(
+            || {
+                ranges().any(|(range, is_accepted)| {
+                    is_accepted
+                        && range
+                            .split_once('-')
+                            .is_some_and(|(base, _)| base.eq_ignore_ascii_case(language))
+                })
+            },
+            |(_, is_accepted)| is_accepted,
+        )
 }
 
 #[inline]
@@ -324,110 +361,70 @@ mod tests {
         assert!(evaluate_matcher_condition(&compiled, &ctx));
     }
 
-    #[test]
-    fn test_in_operator_accept_language_with_q_values() {
-        let expr = ServerConfigurationMatcherExpr {
-            left: ServerConfigurationMatcherOperand::String("en".to_string()),
+    fn is_in(left: &str, right: ServerConfigurationMatcherOperand, ctx: &HttpContext) -> bool {
+        let compiled = CompiledMatcherExpr::new(ServerConfigurationMatcherExpr {
+            left: ServerConfigurationMatcherOperand::String(left.to_string()),
             op: ServerConfigurationMatcherOperator::In,
-            right: ServerConfigurationMatcherOperand::String(
-                "en-US; q=0.8, fr-FR; q=0.5, de; q=0.3".to_string(),
-            ),
-        };
-
-        let compiled = CompiledMatcherExpr::new(expr).unwrap();
-        let ctx = make_test_context();
-
-        assert!(evaluate_matcher_condition(&compiled, &ctx));
+            right,
+        })
+        .unwrap();
+        evaluate_matcher_condition(&compiled, ctx)
     }
 
+    // Requirement: `in` compares whole items of an ordinary list, whatever it
+    // looks like.
     #[test]
-    fn test_in_operator_accept_language_base_language_match() {
-        let expr = ServerConfigurationMatcherExpr {
-            left: ServerConfigurationMatcherOperand::String("en".to_string()),
-            op: ServerConfigurationMatcherOperator::In,
-            right: ServerConfigurationMatcherOperand::String(
-                "en-US; q=0.8, fr-FR; q=0.5".to_string(),
-            ),
-        };
-
-        let compiled = CompiledMatcherExpr::new(expr).unwrap();
-        let ctx = make_test_context();
-
-        // Should match "en" from "en-US" base language
-        assert!(evaluate_matcher_condition(&compiled, &ctx));
+    fn in_compares_whole_items_of_a_list() {
+        for (item, list, expected) in [
+            ("api", "web,api,admin", true),
+            ("api", "web, API , admin", true),
+            ("guest", "web,api,admin", false),
+            ("api", "api-v2,web", false),
+            ("en", "en-US,fr", false),
+            ("api", "api;q=0.5,web", false),
+            ("web", "web", true),
+        ] {
+            let mut ctx = make_test_context();
+            ctx.variables.insert("list".to_string(), list.to_string());
+            for right in [
+                ServerConfigurationMatcherOperand::String(list.to_string()),
+                ServerConfigurationMatcherOperand::Identifier("list".to_string()),
+            ] {
+                assert_eq!(is_in(item, right, &ctx), expected, "{item} in {list}");
+            }
+        }
     }
 
+    // Requirement: a language matches its regional variants in `Accept-Language`,
+    // and one with `q=0` is not acceptable (RFC 9110 section 12.4.2).
     #[test]
-    fn test_in_operator_accept_language_no_match() {
-        let expr = ServerConfigurationMatcherExpr {
-            left: ServerConfigurationMatcherOperand::String("zh".to_string()),
-            op: ServerConfigurationMatcherOperator::In,
-            right: ServerConfigurationMatcherOperand::String(
-                "en-US; q=0.8, fr-FR; q=0.5".to_string(),
-            ),
-        };
-
-        let compiled = CompiledMatcherExpr::new(expr).unwrap();
-        let ctx = make_test_context();
-
-        assert!(!evaluate_matcher_condition(&compiled, &ctx));
-    }
-
-    #[test]
-    fn test_in_operator_accept_language_case_insensitive() {
-        let expr = ServerConfigurationMatcherExpr {
-            left: ServerConfigurationMatcherOperand::String("EN".to_string()),
-            op: ServerConfigurationMatcherOperator::In,
-            right: ServerConfigurationMatcherOperand::String(
-                "en-US; q=0.8, fr-FR; q=0.5".to_string(),
-            ),
-        };
-
-        let compiled = CompiledMatcherExpr::new(expr).unwrap();
-        let ctx = make_test_context();
-
-        assert!(evaluate_matcher_condition(&compiled, &ctx));
-    }
-
-    #[test]
-    fn test_in_operator_simple_comma_separated_list() {
-        let expr = ServerConfigurationMatcherExpr {
-            left: ServerConfigurationMatcherOperand::String("api".to_string()),
-            op: ServerConfigurationMatcherOperator::In,
-            right: ServerConfigurationMatcherOperand::String("web,api,admin".to_string()),
-        };
-
-        let compiled = CompiledMatcherExpr::new(expr).unwrap();
-        let ctx = make_test_context();
-
-        assert!(evaluate_matcher_condition(&compiled, &ctx));
-    }
-
-    #[test]
-    fn test_in_operator_simple_comma_separated_list_no_match() {
-        let expr = ServerConfigurationMatcherExpr {
-            left: ServerConfigurationMatcherOperand::String("guest".to_string()),
-            op: ServerConfigurationMatcherOperator::In,
-            right: ServerConfigurationMatcherOperand::String("web,api,admin".to_string()),
-        };
-
-        let compiled = CompiledMatcherExpr::new(expr).unwrap();
-        let ctx = make_test_context();
-
-        assert!(!evaluate_matcher_condition(&compiled, &ctx));
-    }
-
-    #[test]
-    fn test_in_operator_accept_language_without_q_values() {
-        let expr = ServerConfigurationMatcherExpr {
-            left: ServerConfigurationMatcherOperand::String("fr".to_string()),
-            op: ServerConfigurationMatcherOperator::In,
-            right: ServerConfigurationMatcherOperand::String("en-US, fr-FR, de-DE".to_string()),
-        };
-
-        let compiled = CompiledMatcherExpr::new(expr).unwrap();
-        let ctx = make_test_context();
-
-        assert!(evaluate_matcher_condition(&compiled, &ctx));
+    fn in_matches_languages_in_accept_language() {
+        for (language, header, expected) in [
+            ("en", "en-US; q=0.8, fr-FR; q=0.5, de; q=0.3", true),
+            ("EN", "en-US; q=0.8", true),
+            ("zh", "en-US; q=0.8, fr-FR; q=0.5", false),
+            ("fr", "en-US, fr-FR, de-DE", true),
+            ("en", "en-US", true),
+            ("en", "en;q=0", false),
+            ("en", "fr, en ; Q=0.000", false),
+            ("en", "en-US;q=0, en-GB", true),
+            ("en", "en;q=0, en-GB", false),
+            ("en", "en;q=high", false),
+        ] {
+            let mut ctx = make_test_context();
+            let request = http::Request::builder().header("Accept-Language", header);
+            ctx.req = Some(request.body(HttpRequest::default().into_body()).unwrap());
+            for name in [
+                "request.header.accept_language",
+                "request.header.Accept-Language",
+            ] {
+                let right = ServerConfigurationMatcherOperand::Identifier(name.to_string());
+                assert_eq!(
+                    is_in(language, right, &ctx),
+                    expected,
+                    "{language}: {header}"
+                );
+            }
+        }
     }
 }
