@@ -82,7 +82,8 @@ impl MatchPattern {
     /// Builds the pattern for a request path such as `/js/app.3f9a1c2b.js`,
     /// giving `/js/app.*.js`.
     ///
-    /// Returns `None` when the last path segment has no version token, or
+    /// Returns `None` when the last path segment has no version token, when
+    /// the path starts with `//` (see [`PatternError::NetworkPath`]), or
     /// when the path has a character that is special in a URL pattern
     /// (`* : ( ) ? + { } \ #`), a quote, or a byte outside printable ASCII.
     /// Escaping those would be possible; refusing them keeps the pattern a
@@ -91,7 +92,7 @@ impl MatchPattern {
     #[must_use]
     pub fn for_request_path(path: &str) -> Option<Self> {
         let last_slash = path.rfind('/')?;
-        if !path.starts_with('/') {
+        if !path.starts_with('/') || path.starts_with("//") {
             return None;
         }
         let (directory, file_name) = path.split_at_checked(last_slash + 1)?;
@@ -223,6 +224,8 @@ mod tests {
         for path in [
             "/js/app.js",
             "js/app.3f9a1c2b.js",
+            "//js/app.3f9a1c2b.js",
+            "//app.3f9a1c2b.js",
             "/js:x/app.3f9a1c2b.js",
             "/js(1)/app.3f9a1c2b.js",
             "/js*/app.3f9a1c2b.js",
