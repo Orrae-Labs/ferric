@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU64;
 
-use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::{ServerConfiguration, ServerConfigurationBlock};
 
 use crate::key_extractor::KeyExtractor;
 
@@ -136,6 +136,37 @@ pub(crate) fn parse_backend_config(
         return BackendConfig::default();
     };
     parse_backend_block(children)
+}
+
+/// The Redis servers of a configuration, each once. Empty if there is no rule.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn redis_configs(config: &ServerConfiguration) -> Vec<RedisConfig> {
+    let hosts = config.ports.values().flatten().flat_map(|port| &port.hosts);
+    let mut blocks: Vec<_> = hosts.map(|(_, block)| block).collect();
+    blocks.push(&config.global_config);
+
+    let mut has_rule = false;
+    let mut configs: Vec<RedisConfig> = Vec::new();
+    while let Some(block) = blocks.pop() {
+        for (name, entries) in block.directives.iter() {
+            has_rule |= name == "rate_limit";
+            for children in entries.iter().filter_map(|entry| entry.children.as_ref()) {
+                if name != "rate_limit_backend" {
+                    blocks.push(children);
+                } else if let BackendConfig::Redis(redis) = parse_backend_block(children)
+                    && !configs
+                        .iter()
+                        .any(|known| known.fingerprint() == redis.fingerprint())
+                {
+                    configs.push(redis);
+                }
+            }
+        }
+    }
+    if has_rule { configs } else { Vec::new() }
 }
 
 fn parse_backend_block(block: &ServerConfigurationBlock) -> BackendConfig {
@@ -436,5 +467,78 @@ pub(crate) fn resolve_zone_id(
         RateLimitZoneId::Global
     } else {
         RateLimitZoneId::of_host(hostname)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ferron_core::config::{
+        ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters, ServerConfigurationPort,
+        ServerConfigurationValue,
+    };
+
+    use super::*;
+
+    fn block(
+        entries: Vec<(&str, Option<&str>, Option<ServerConfigurationBlock>)>,
+    ) -> ServerConfigurationBlock {
+        let directives = entries.into_iter().map(|(name, value, children)| {
+            let args = value
+                .map(|value| ServerConfigurationValue::String(value.to_string(), None))
+                .into_iter()
+                .collect();
+            let entry = ServerConfigurationDirectiveEntry {
+                args,
+                children,
+                span: None,
+            };
+            (name.to_string(), vec![entry])
+        });
+        ServerConfigurationBlock {
+            directives: Arc::new(directives.collect()),
+            ..Default::default()
+        }
+    }
+
+    fn redis(url: &str) -> ServerConfigurationBlock {
+        block(vec![
+            ("type", Some("redis"), None),
+            ("url", Some(url), None),
+        ])
+    }
+
+    // Requirement: every Redis server that a rule can use is checked once at startup.
+    #[test]
+    fn all_redis_servers_are_found_once() {
+        let rule = || Some(block(vec![("rate", None, None)]));
+        let location = |name| Some(block(vec![("rate_limit_backend", None, Some(redis(name)))]));
+        let host = |rule| {
+            let host = block(vec![
+                ("rate_limit_backend", None, Some(redis("redis://a"))),
+                ("location", None, location("redis://b")),
+                ("rate_limit", None, rule),
+            ]);
+            ServerConfigurationPort {
+                port: None,
+                hosts: vec![(ServerConfigurationHostFilters::default(), host)],
+            }
+        };
+        let mut config = ServerConfiguration {
+            global_config: Arc::new(block(vec![(
+                "rate_limit_backend",
+                None,
+                Some(redis("redis://a")),
+            )])),
+            ports: std::iter::once(("http".to_string(), vec![host(rule())])).collect(),
+        };
+        let mut urls: Vec<_> = redis_configs(&config).into_iter().map(|c| c.url).collect();
+        urls.sort_unstable();
+        assert_eq!(urls, ["redis://a", "redis://b"]);
+
+        // Without a rule, no request needs the server.
+        config.ports.clear();
+        assert_eq!(redis_configs(&config), []);
     }
 }

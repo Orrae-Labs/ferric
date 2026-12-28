@@ -137,6 +137,10 @@ Redis uses the same token bucket rules as memory, through an atomic Lua script: 
 
 If you restrict the Redis user with an ACL, allow it to use the keys under `key_prefix` and the commands `EVALSHA`, `SCRIPT LOAD`, `HMGET`, `HSET`, `PEXPIRE` and `TIME`.
 
+Buckets use the clock of the Redis server. If the user may not run `TIME`, or the server is older than Redis 3.2, Ferron logs a warning and uses the clock of each instance instead. The limits still hold, but keep the clocks in sync then: behind an instance whose clock is ahead, buckets refill later for the others.
+
+At startup and after a reload, Ferron runs the script for the limits once on each Redis server, with the key `check` under `key_prefix`. If that fails, it logs an error that says that rate limits don't work. The server starts anyway, and the limits work as soon as Redis runs the script.
+
 `fail_open true`, the default, favors availability. Traffic is allowed during a Redis outage. For high-security endpoints such as login, set `fail_open false`. Either way, Ferron emits `ferron.ratelimit.backend_errors` and a `WARN` log on backend failures.
 
 With `throttle true` over Redis, Ferron sleeps once for `Retry-After`, capped at 30 seconds, and retries once. Memory throttling can wait longer through the bucket.

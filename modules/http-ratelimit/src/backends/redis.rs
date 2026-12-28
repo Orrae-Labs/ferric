@@ -6,10 +6,12 @@
 //! requires Tokio); callers on primary `zincio` threads are bridged via the
 //! captured handle in `super::runtime`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::RateLimitDecision;
 use super::runtime::try_get_secondary_handle;
+use crate::config::RedisConfig;
 
 /// Failure of a Redis/Valkey backend operation.
 #[derive(Debug)]
@@ -74,33 +76,47 @@ impl std::error::Error for RedisBackendError {
 
 /// Lua token-bucket emulation. Takes a token from each bucket, or from none.
 ///
-/// `KEYS` = bucket hash keys, `ARGV` = `capacity, refill_per_sec, ttl_ms`.
+/// `KEYS` = bucket hash keys, `ARGV` = `capacity, refill_per_sec, ttl_ms, instance_time_ms`.
 /// Stored hash fields: `tokens` (float), `ts` (ms).
-/// Returns `{allowed, retry_after_ms, key}`, with the position of the key that has to wait longest.
+/// Returns `{allowed, retry_after_ms, key, is_instance_time}`, with the position of the key that
+/// has to wait longest.
 ///
 /// The time comes from the server, because the clocks of the instances that share a
 /// bucket differ. Servers before Redis 5 only let a script write after `TIME` when it
-/// calls `replicate_commands`; on newer ones, that call has no effect.
+/// calls `replicate_commands`; on newer ones, that call has no effect. Servers before 3.2
+/// don't have it, and refuse the writes. There, and if the user may not run `TIME`, the
+/// time of the instance is used. It never moves the time of a bucket back, because each
+/// switch between two clocks would add tokens otherwise.
 const TOKEN_BUCKET_LUA: &str = r"
 local capacity = tonumber(ARGV[1])
 local refill_rate = tonumber(ARGV[2])
 local ttl_ms = tonumber(ARGV[3])
 
-if redis.replicate_commands then redis.replicate_commands() end
-local time = redis.call('TIME')
-local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+local now_ms = tonumber(ARGV[4])
+local is_instance_time = 1
+if redis.replicate_commands or redis.REDIS_VERSION_NUM then
+  if redis.replicate_commands then redis.replicate_commands() end
+  local time = redis.pcall('TIME')
+  if not time.err then
+    now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+    is_instance_time = 0
+  end
+end
 
 local buckets = {}
+local times = {}
 local retry_after_ms = 0
 local exhausted = 0
 for i, key in ipairs(KEYS) do
   local data = redis.call('HMGET', key, 'tokens', 'ts')
   local tokens = tonumber(data[1])
   local ts = tonumber(data[2])
+  times[i] = now_ms
   if tokens == nil or ts == nil then
     tokens = capacity
   else
-    local elapsed = math.max(0, now_ms - ts) / 1000.0
+    if is_instance_time == 1 then times[i] = math.max(ts, now_ms) end
+    local elapsed = math.max(0, times[i] - ts) / 1000.0
     tokens = math.min(capacity, tokens + elapsed * refill_rate)
   end
   -- A sum of refills can be just below the exact value. Without a tolerance, a
@@ -125,11 +141,66 @@ if exhausted == 0 then
   used = 1
 end
 for i, key in ipairs(KEYS) do
-  redis.call('HSET', key, 'tokens', math.max(0, buckets[i] - used), 'ts', now_ms)
+  redis.call('HSET', key, 'tokens', math.max(0, buckets[i] - used), 'ts', times[i])
   redis.call('PEXPIRE', key, ttl_ms)
 end
-return {allowed, retry_after_ms, exhausted}
+return {allowed, retry_after_ms, exhausted, is_instance_time}
 ";
+
+/// The clock of this instance, for a server that doesn't tell the time.
+fn unix_time_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or_default()
+}
+
+/// Whether the use of the instance clock was logged since the last configuration load.
+static IS_CLOCK_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Least time for the check at startup, which includes the connection setup.
+const MIN_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Runs the script once. With `fail_open`, a server that refuses it would
+/// otherwise only show up as missing limits.
+///
+/// # Errors
+///
+/// Returns a message for the log if the script can't run.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn check(config: &RedisConfig) -> Result<(), String> {
+    IS_CLOCK_LOGGED.store(false, Ordering::Relaxed);
+    let backend = RedisBackend::new(
+        &config.url,
+        config.key_prefix.clone(),
+        config.timeout.max(MIN_CHECK_TIMEOUT),
+    );
+    let (address, result) = match backend {
+        Ok(backend) => {
+            let address = backend.address();
+            let keys = vec!["check".to_string()];
+            (
+                address,
+                RedisBackend::execute(backend, keys, 1, 1.0, 1).await,
+            )
+        }
+        Err(error) => ("an invalid address".to_string(), Err(error)),
+    };
+    let consequence = if config.fail_open {
+        "requests pass without a limit"
+    } else {
+        "requests are refused"
+    };
+    result.map(drop).map_err(|error| {
+        format!(
+            "Rate limits don't work, and {consequence}: the script for them can't run on the Redis server at {address}: {error}. Check that the server is up, and which commands and keys its user may use"
+        )
+    })
+}
 
 /// The token-bucket script with its SHA-1 computed once for the process.
 static TOKEN_BUCKET_SCRIPT: std::sync::LazyLock<redis::Script> =
@@ -180,6 +251,11 @@ impl RedisBackend {
         })
     }
 
+    /// The server without the credentials, for the log.
+    fn address(&self) -> String {
+        self.client.get_connection_info().addr().to_string()
+    }
+
     /// The same backend, on the same connection, with another timeout.
     pub(crate) fn with_timeout(&self, timeout: Duration) -> Self {
         Self {
@@ -201,6 +277,7 @@ impl RedisBackend {
             .collect();
         let ttl_ms = i64::try_from(ttl_secs.saturating_mul(1000).max(1000)).unwrap_or(i64::MAX);
 
+        let timeout = backend.timeout;
         let op = async move {
             let mut manager = backend
                 .manager
@@ -213,15 +290,22 @@ impl RedisBackend {
                 })
                 .await?
                 .clone();
-            let invoke_result: Result<(i32, i64, usize), _> = TOKEN_BUCKET_SCRIPT
+            let invoke_result: Result<(i32, i64, usize, i32), _> = TOKEN_BUCKET_SCRIPT
                 .key(redis_keys)
                 .arg(i64::try_from(capacity).unwrap_or(i64::MAX))
                 .arg(refill_rate)
                 .arg(ttl_ms)
+                .arg(unix_time_ms())
                 .invoke_async(&mut manager)
                 .await;
-            let (allowed, retry_after_ms, exhausted) =
+            let (allowed, retry_after_ms, exhausted, is_instance_time) =
                 invoke_result.map_err(RedisBackendError::Script)?;
+            if is_instance_time == 1 && !IS_CLOCK_LOGGED.swap(true, Ordering::Relaxed) {
+                ferron_core::log_warn!(
+                    "The Redis server at {} doesn't tell rate limiting the time, so the clock of this instance is used. Allow the `TIME` command for the Redis user. Until then, keep the clocks of all instances in sync",
+                    backend.address()
+                );
+            }
             Ok(if allowed == 1 {
                 RateLimitDecision::Allowed
             } else {
@@ -233,7 +317,7 @@ impl RedisBackend {
             })
         };
 
-        tokio::time::timeout(backend.timeout, op)
+        tokio::time::timeout(timeout, op)
             .await
             .map_err(|_elapsed| RedisBackendError::Timeout)?
     }
@@ -376,10 +460,10 @@ mod tests {
         Some(args)
     }
 
-    // Requirement: the clocks of the instances have no influence on a bucket.
-    // Where they differ, each switch between instances would add tokens.
+    // Requirement: the script gets the time of the instance in the same unit as
+    // it computes the time of the server.
     #[tokio::test]
-    async fn an_instance_does_not_send_its_time() {
+    async fn an_instance_sends_its_time_in_milliseconds() {
         use tokio::io::AsyncWriteExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -390,7 +474,10 @@ mod tests {
             let mut reader = tokio::io::BufReader::new(reader);
             while let Some(args) = read_command(&mut reader).await {
                 if args.first().is_some_and(|name| name == "EVALSHA") {
-                    writer.write_all(b"*3\r\n:1\r\n:0\r\n:0\r\n").await.unwrap();
+                    writer
+                        .write_all(b"*4\r\n:1\r\n:0\r\n:0\r\n:0\r\n")
+                        .await
+                        .unwrap();
                     return args;
                 }
                 writer.write_all(b"+OK\r\n").await.unwrap();
@@ -404,7 +491,9 @@ mod tests {
             .await
             .unwrap();
         let args = server.await.unwrap();
-        assert_eq!(args[2..], ["1", "p:k", "7", "2.5", "60000"]);
+        assert_eq!(args[2..7], ["1", "p:k", "7", "2.5", "60000"]);
+        let sent: i64 = args[7].parse().unwrap();
+        assert!((unix_time_ms() - 60_000..=unix_time_ms()).contains(&sent));
     }
 
     // Requirement: one slow check does not hold up the others. The server here
@@ -427,7 +516,7 @@ mod tests {
                     checks += 1;
                     if checks == CHECKS {
                         writer
-                            .write_all("*3\r\n:1\r\n:0\r\n:0\r\n".repeat(CHECKS).as_bytes())
+                            .write_all("*4\r\n:1\r\n:0\r\n:0\r\n:0\r\n".repeat(CHECKS).as_bytes())
                             .await
                             .unwrap();
                     }
@@ -492,6 +581,99 @@ mod tests {
                 .unwrap();
             assert!((server_ms..server_ms + 60_000).contains(&stored));
         }
+    }
+
+    /// A URL for a new user of the test server who may run all commands but `denied`.
+    async fn url_without(
+        connection: &mut redis::aio::MultiplexedConnection,
+        denied: &str,
+    ) -> String {
+        let user = format!("ferron-test-{}", unique_suffix());
+        redis::cmd("ACL")
+            .arg(&["SETUSER", &user, "on", ">secret", "~*", "+@all", denied])
+            .query_async::<()>(connection)
+            .await
+            .unwrap();
+        TEST_REDIS_URL.replace("redis://", &format!("redis://{user}:secret@"))
+    }
+
+    // Requirement: the limits also hold for a user who may not ask for the time,
+    // and the clock of an instance never moves the time of a bucket back.
+    #[tokio::test]
+    #[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
+    async fn limits_hold_without_the_time_command() {
+        let mut connection = redis::Client::open(TEST_REDIS_URL)
+            .unwrap()
+            .get_multiplexed_async_connection()
+            .await
+            .unwrap();
+        let url = url_without(&mut connection, "-time").await;
+        let backend = RedisBackend::new(&url, String::new(), Duration::from_secs(2)).unwrap();
+        let key = format!("test:rl:notime:{}", unique_suffix());
+        for expected in [true, false] {
+            let decision = backend.try_consume(vec![key.clone()], 1, 0.001, 60).await;
+            assert_eq!(decision.unwrap() == RateLimitDecision::Allowed, expected);
+        }
+
+        let ahead = unix_time_ms() + 3_600_000;
+        redis::cmd("HSET")
+            .arg(&key)
+            .arg(&["tokens", "0", "ts", &ahead.to_string()])
+            .query_async::<()>(&mut connection)
+            .await
+            .unwrap();
+        backend
+            .try_consume(vec![key.clone()], 1, 0.001, 60)
+            .await
+            .unwrap();
+        let stored: i64 = redis::cmd("HGET")
+            .arg(&key)
+            .arg("ts")
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(stored, ahead);
+        assert!(IS_CLOCK_LOGGED.load(Ordering::Relaxed));
+    }
+
+    // Requirement: a user who can't run the script is noticed at startup.
+    #[tokio::test]
+    #[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
+    async fn a_script_that_cannot_run_is_reported_at_startup() {
+        let mut connection = redis::Client::open(TEST_REDIS_URL)
+            .unwrap()
+            .get_multiplexed_async_connection()
+            .await
+            .unwrap();
+        for (denied, works) in [("-time", true), ("-hset", false), ("-evalsha", false)] {
+            let config = RedisConfig {
+                url: url_without(&mut connection, denied).await,
+                key_prefix: "test:rl:check:".to_string(),
+                timeout: Duration::from_millis(200),
+                fail_open: true,
+            };
+            match check(&config).await {
+                Ok(()) => assert!(works, "{denied}"),
+                Err(message) => {
+                    assert!(!works, "{denied}: {message}");
+                    assert!(message.contains("Rate limits don't work"), "{message}");
+                    assert!(message.contains("127.0.0.1:6379"), "{message}");
+                    assert!(!message.contains("secret"), "{message}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_cannot_be_used_is_reported_at_startup() {
+        let config = RedisConfig {
+            url: "redis://127.0.0.1:port".to_string(),
+            key_prefix: String::new(),
+            timeout: Duration::from_millis(200),
+            fail_open: false,
+        };
+        let message = check(&config).await.unwrap_err();
+        assert!(message.contains("requests are refused"), "{message}");
     }
 
     #[tokio::test]

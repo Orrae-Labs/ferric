@@ -6,15 +6,20 @@ use std::sync::Arc;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
 
+use crate::backends::check;
 use crate::backends::runtime::capture_secondary_handle;
+use crate::config::{RedisConfig, redis_configs};
 use crate::stage::{RateLimitEngine, RateLimitStage};
 use crate::validator::RateLimitValidator;
 
 #[derive(Default)]
 pub struct HttpRateLimitModuleLoader;
 
-/// Runtime module that captures the secondary Tokio handle for Redis I/O.
-pub struct HttpRateLimitModule;
+/// Runtime module that captures the secondary Tokio handle for Redis I/O, and
+/// checks the Redis servers.
+pub struct HttpRateLimitModule {
+    redis_configs: Vec<RedisConfig>,
+}
 
 impl ferron_core::Module for HttpRateLimitModule {
     #[inline]
@@ -27,7 +32,15 @@ impl ferron_core::Module for HttpRateLimitModule {
         &self,
         runtime: &mut ferron_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        capture_secondary_handle(runtime);
+        let handle = capture_secondary_handle(runtime);
+        // The server starts without waiting, because it also works while Redis is down.
+        for config in self.redis_configs.clone() {
+            handle.spawn(async move {
+                if let Err(message) = check(&config).await {
+                    ferron_core::log_error!("{message}");
+                }
+            });
+        }
         Ok(())
     }
 }
@@ -69,9 +82,11 @@ impl ModuleLoader for HttpRateLimitModuleLoader {
         &mut self,
         _registry: Arc<ferron_core::registry::Registry>,
         modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        _config: Arc<ferron_core::config::ServerConfiguration>,
+        config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        modules.push(Arc::new(HttpRateLimitModule));
+        modules.push(Arc::new(HttpRateLimitModule {
+            redis_configs: redis_configs(&config),
+        }));
         Ok(())
     }
 }

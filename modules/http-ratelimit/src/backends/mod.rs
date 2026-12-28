@@ -31,7 +31,7 @@ pub(crate) use memory::MemoryBackend;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use redis::{RedisBackend, RedisBackendError};
+pub(crate) use redis::{RedisBackend, RedisBackendError, check};
 
 /// Outcome of a single token-bucket consume attempt.
 #[derive(Debug, Clone, Copy, PartialEq)]
