@@ -79,11 +79,25 @@ match same_origin {
 
 Without the braces, the right side is always text, quoted or not: `request.method == GET` compares with the text `GET`, and `request.header.x_requested_host == request.host` with the text `request.host`. Ferron logs a warning when a condition compares with text that is the name of a variable. A placeholder inside a longer text, such as `"www.{{request.host}}"`, is text as well. A raw string works like a normal one here.
 
-If the variable is unset, `==` and `in` are not met, unless both sides of `==` are unset. `"{{env.NAME}}"` reads an environment variable.
+`"{{env.NAME}}"` reads an environment variable. On the right side, it must be set and not empty, because the condition can never work otherwise. Validation, startup and reload fail if it isn't. Run `ferron validate` with the same environment as the server.
+
+### Missing values
+
+A value can be missing, for example a header that the client didn't send. A missing value is equal to nothing, also not to another missing value:
+
+| Operator | Left value is missing | Right value is missing |
+| -------- | --------------------- | ---------------------- |
+| `==`     | not met               | not met                |
+| `!=`     | met                   | met                    |
+| `in`     | not met               | not met                |
+| `~`      | not met               | not met                |
+| `!~`     | met                   | not met                |
+
+A variable on the right side that is empty counts as missing, for example `"{{auth.user}}"` without a user. An empty value on the left is no item of any list, so it doesn't match `in "a,,b"`. To ask for an empty value, compare with empty text: `mtls.cn == ""` is met when the client has no certificate name.
 
 ### Guard content with a matcher
 
-A matcher that can't be evaluated is not met: an `if` block doesn't apply, and an `if_not` block does. To protect content, describe what is allowed, and refuse everything else with `if_not`. A matcher that fails then denies access:
+To protect content, describe what is allowed with `==`, `in` or `~`, and refuse everything else with `if_not`. These operators are not met when a value is missing, so the request is then denied:
 
 ```ferron
 match allowed_network {
@@ -97,7 +111,21 @@ example.com {
 }
 ```
 
-With `if` and a matcher for what is denied, a matcher that can't be evaluated lets the request through. Don't take a pattern from a value that the client chooses, such as a request header. Ferron logs a warning for each `!~` with a pattern from a variable.
+The same works for a secret in a header:
+
+```ferron
+match authorized {
+    request.header.x_api_key == "{{env.API_KEY}}"
+}
+
+example.com {
+    if_not authorized {
+        status 403
+    }
+}
+```
+
+Don't describe what is allowed with `!=` or `!~`: they are met when the client leaves the value out. With `if` and a matcher for what is denied, a missing value can let the request through as well. Don't take a pattern from a value that the client chooses, such as a request header. Ferron logs a warning for each `!~` with a pattern from a variable.
 
 ## Built-in variables
 

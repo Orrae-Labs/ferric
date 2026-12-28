@@ -15,7 +15,7 @@ use ferron_core::{check_unused_subdirectives, validate_directive, validate_neste
 use ferron_http::variables::is_variable_name;
 
 use crate::config::{
-    BlockDirective, PrepareError, block_argument, check_client_ip_is_unconditional, check_patterns,
+    BlockDirective, PrepareError, block_argument, check_client_ip_is_unconditional, check_matcher,
     handle_error_codes, path_segments,
 };
 
@@ -421,7 +421,7 @@ fn prepare_error(
 }
 
 /// Validates that `if` or `if_not` directives have blocks and name defined
-/// matchers whose regex patterns compile.
+/// matchers whose conditions can work.
 fn validate_conditional_blocks(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
@@ -448,7 +448,7 @@ fn validate_conditional_blocks(
             ))
             .with_span(entry_span(entry)));
         };
-        if let Err(error) = check_patterns(&matcher.exprs) {
+        if let Err(error) = check_matcher(&matcher.exprs) {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid matcher '{name}' for `{directive}` block: {error}"
             ))
@@ -475,7 +475,9 @@ fn condition_warning(name: &str, expr: &ServerConfigurationMatcherExpr) -> Optio
             "Matcher '{name}' compares with the text `{text}`, not with the variable of that name; to use the variable, write \"{{{{{text}}}}}\""
         )),
         ServerConfigurationMatcherOperand::Identifier(variable)
-            if expr.op == ServerConfigurationMatcherOperator::NotRegex =>
+            if expr.op == ServerConfigurationMatcherOperator::NotRegex
+                // Its value is fixed, and was checked before.
+                && !variable.starts_with("env.") =>
         {
             Some(format!(
                 "Matcher '{name}' takes the pattern of `!~` from the variable `{variable}`; the condition is not met when the variable is unset or is no valid pattern, so an `if` block that denies access can be passed"
@@ -795,6 +797,24 @@ example.com:80 {{
             assert!(
                 error.starts_with(&format!(
                     "Invalid matcher 'admin' for `{directive}` block: Invalid regex pattern"
+                )),
+                "{error}"
+            );
+        }
+    }
+
+    // Requirement: `ferron validate` refuses a guard whose secret is missing.
+    #[test]
+    fn a_missing_environment_variable_in_a_used_matcher_is_refused() {
+        for directive in ["if", "if_not"] {
+            let error = validate(&format!(
+                "match authorized {{\nrequest.header.x_api_key == \"{{{{env.FERRON_TEST_UNSET}}}}\"\n}}\n\
+                 example.com:80 {{\n{directive} authorized {{\nstatus 403\n}}\n}}"
+            ))
+            .unwrap_err();
+            assert!(
+                error.starts_with(&format!(
+                    "Invalid matcher 'authorized' for `{directive}` block: The environment variable 'FERRON_TEST_UNSET' is not set"
                 )),
                 "{error}"
             );

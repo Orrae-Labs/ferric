@@ -10,7 +10,7 @@ use ferron_core::config::{
 use rustc_hash::FxHashMap;
 
 use super::path::path_segments;
-use super::resolver::{InvalidPattern, check_patterns};
+use super::resolver::{InvalidMatcher, check_matcher};
 
 /// A directive whose child block becomes a configuration of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +53,7 @@ pub(crate) enum PrepareError {
     InvalidMatcher {
         name: String,
         directive: BlockDirective,
-        source: InvalidPattern,
+        source: InvalidMatcher,
     },
     InvalidArgument {
         directive: BlockDirective,
@@ -487,7 +487,7 @@ fn prepare_host_block(
                 })?
                 .exprs
                 .clone();
-            check_patterns(&exprs).map_err(|source| PrepareError::InvalidMatcher {
+            check_matcher(&exprs).map_err(|source| PrepareError::InvalidMatcher {
                 name: matcher_name.to_string(),
                 directive,
                 source,

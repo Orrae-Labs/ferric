@@ -9,31 +9,50 @@ use ferron_http::HttpContext;
 use ferron_http::variables::resolve_variable;
 use regex::Regex;
 
-/// A static regex pattern that does not compile.
+/// Why a condition can never work.
 #[derive(Debug, PartialEq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct InvalidPattern {
-    pattern: String,
-    source: regex::Error,
+pub(crate) enum InvalidMatcher {
+    /// A static regex pattern that does not compile.
+    Pattern {
+        pattern: String,
+        source: regex::Error,
+    },
+    /// The right side is an environment variable that is unset, empty or not valid Unicode.
+    MissingEnvironment { name: String },
+    /// The pattern is an environment variable whose value does not compile. The
+    /// value is left out, because it can be a secret.
+    EnvironmentPattern { name: String },
 }
 
-impl fmt::Display for InvalidPattern {
+impl fmt::Display for InvalidMatcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "Invalid regex pattern '{}': {}",
-            self.pattern, self.source
-        )
+        match self {
+            Self::Pattern { pattern, source } => {
+                write!(f, "Invalid regex pattern '{pattern}': {source}")
+            }
+            Self::MissingEnvironment { name } => write!(
+                f,
+                "The environment variable '{name}' is not set or empty, so a condition can't compare with it"
+            ),
+            Self::EnvironmentPattern { name } => write!(
+                f,
+                "The environment variable '{name}' is not a valid regex pattern"
+            ),
+        }
     }
 }
 
-impl std::error::Error for InvalidPattern {
+impl std::error::Error for InvalidMatcher {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        // `Display` already prints the regex error.
-        self.source.source()
+        match self {
+            // `Display` already prints the regex error.
+            Self::Pattern { source, .. } => source.source(),
+            Self::MissingEnvironment { .. } | Self::EnvironmentPattern { .. } => None,
+        }
     }
 }
 
@@ -65,10 +84,17 @@ enum RegexPattern {
 }
 
 impl RegexPattern {
-    fn new(operand: ServerConfigurationMatcherOperand) -> Result<Self, InvalidPattern> {
+    fn new(operand: ServerConfigurationMatcherOperand) -> Result<Self, InvalidMatcher> {
         match operand {
             ServerConfigurationMatcherOperand::Identifier(variable) => {
-                Ok(Self::Dynamic { variable })
+                match variable.strip_prefix(ENVIRONMENT_PREFIX) {
+                    Some(name) => Regex::new(&environment_value(name)?)
+                        .map(Self::Static)
+                        .map_err(|_| InvalidMatcher::EnvironmentPattern {
+                            name: name.to_owned(),
+                        }),
+                    None => Ok(Self::Dynamic { variable }),
+                }
             }
             ServerConfigurationMatcherOperand::String(pattern) => Self::compile(pattern),
             ServerConfigurationMatcherOperand::Integer(n) => Self::compile(n.to_string()),
@@ -76,20 +102,21 @@ impl RegexPattern {
         }
     }
 
-    fn compile(pattern: String) -> Result<Self, InvalidPattern> {
+    fn compile(pattern: String) -> Result<Self, InvalidMatcher> {
         match Regex::new(&pattern) {
             Ok(regex) => Ok(Self::Static(regex)),
-            Err(source) => Err(InvalidPattern { pattern, source }),
+            Err(source) => Err(InvalidMatcher::Pattern { pattern, source }),
         }
     }
 
-    /// The pattern for the request. `None` for a dynamic pattern that is unset
-    /// or does not compile.
+    /// The pattern for the request. `None` for a dynamic pattern that is unset,
+    /// empty or does not compile.
     fn resolve(&self, ctx: &HttpContext) -> Option<Cow<'_, Regex>> {
         match self {
             Self::Static(regex) => Some(Cow::Borrowed(regex)),
             Self::Dynamic { variable } => {
-                let pattern = resolve_operand_variable(variable, ctx)?;
+                let pattern = resolve_operand_variable(variable, ctx)
+                    .filter(|pattern| !pattern.is_empty())?;
                 Regex::new(&pattern).ok().map(Cow::Owned)
             }
         }
@@ -99,13 +126,15 @@ impl RegexPattern {
 impl CompiledMatcherExpr {
     /// # Errors
     ///
-    /// Returns an error naming the pattern if the expression is a
-    /// `Regex`/`NotRegex` operation with a static pattern that does not compile.
+    /// Returns an error if a static pattern does not compile, or if the right side
+    /// is an environment variable without a usable value.
     #[inline]
-    pub(super) fn new(expr: ServerConfigurationMatcherExpr) -> Result<Self, InvalidPattern> {
+    pub(super) fn new(expr: ServerConfigurationMatcherExpr) -> Result<Self, InvalidMatcher> {
         let test = match expr.op {
-            ServerConfigurationMatcherOperator::Eq => CompiledTest::Eq(expr.right),
-            ServerConfigurationMatcherOperator::NotEq => CompiledTest::NotEq(expr.right),
+            ServerConfigurationMatcherOperator::Eq => CompiledTest::Eq(fixed_operand(expr.right)?),
+            ServerConfigurationMatcherOperator::NotEq => {
+                CompiledTest::NotEq(fixed_operand(expr.right)?)
+            }
             ServerConfigurationMatcherOperator::Regex => CompiledTest::Regex {
                 negated: false,
                 pattern: RegexPattern::new(expr.right)?,
@@ -114,7 +143,7 @@ impl CompiledMatcherExpr {
                 negated: true,
                 pattern: RegexPattern::new(expr.right)?,
             },
-            ServerConfigurationMatcherOperator::In => CompiledTest::In(expr.right),
+            ServerConfigurationMatcherOperator::In => CompiledTest::In(fixed_operand(expr.right)?),
         };
 
         Ok(Self {
@@ -124,18 +153,43 @@ impl CompiledMatcherExpr {
     }
 }
 
-/// Checks that the static regex patterns of a matcher compile.
+/// Prefix of the variables that read the environment.
+const ENVIRONMENT_PREFIX: &str = "env.";
+
+/// The value of an environment variable, which stays the same while Ferron runs.
+fn environment_value(name: &str) -> Result<String, InvalidMatcher> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| InvalidMatcher::MissingEnvironment {
+            name: name.to_owned(),
+        })
+}
+
+/// Replaces an environment variable on the right side with its value.
+fn fixed_operand(
+    operand: ServerConfigurationMatcherOperand,
+) -> Result<ServerConfigurationMatcherOperand, InvalidMatcher> {
+    if let ServerConfigurationMatcherOperand::Identifier(name) = &operand
+        && let Some(name) = name.strip_prefix(ENVIRONMENT_PREFIX)
+    {
+        return environment_value(name).map(ServerConfigurationMatcherOperand::String);
+    }
+    Ok(operand)
+}
+
+/// Checks that every condition of a matcher can work.
 ///
 /// # Errors
 ///
-/// Returns an error naming the first pattern that does not compile.
+/// Returns an error for the first condition that can't.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn check_patterns(
+pub(crate) fn check_matcher(
     exprs: &[ServerConfigurationMatcherExpr],
-) -> Result<(), InvalidPattern> {
+) -> Result<(), InvalidMatcher> {
     exprs
         .iter()
         .cloned()
@@ -157,8 +211,8 @@ fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> 
     let left_val = resolve_matcher_operand(&expr.left, ctx);
 
     match &expr.test {
-        CompiledTest::Eq(right) => left_val == resolve_matcher_operand(right, ctx),
-        CompiledTest::NotEq(right) => left_val != resolve_matcher_operand(right, ctx),
+        CompiledTest::Eq(right) => is_equal(left_val.as_deref(), right, ctx),
+        CompiledTest::NotEq(right) => !is_equal(left_val.as_deref(), right, ctx),
         CompiledTest::Regex { negated, pattern } => {
             // A client can choose a pattern that comes from the request. If it
             // could meet `!~` with a broken one, it could pass any such guard.
@@ -167,6 +221,9 @@ fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> 
             })
         }
         CompiledTest::In(right) => match (left_val, resolve_matcher_operand(right, ctx)) {
+            // An empty value, such as `auth.user` without a user, is no item of
+            // `a,,b`.
+            (Some(left), Some(_)) if left.is_empty() => false,
             (Some(left), Some(list)) => match ListKind::of(right) {
                 ListKind::Languages => accepts_language(&list, &left),
                 ListKind::Weighted => weighted_items(&list)
@@ -178,6 +235,24 @@ fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> 
             (None, _) | (_, None) => false,
         },
     }
+}
+
+/// Whether both values exist and are the same.
+///
+/// A missing value is equal to nothing, so that a request without a credential
+/// does not meet a comparison with one that is missing on the server. Some
+/// variables, such as `auth.user` and `mtls.cn`, are empty when there is no
+/// value. An empty variable on the right thus counts as missing, while the
+/// literal `""` still asks for an empty value.
+fn is_equal(
+    left: Option<&str>,
+    right: &ServerConfigurationMatcherOperand,
+    ctx: &HttpContext,
+) -> bool {
+    let is_variable = matches!(right, ServerConfigurationMatcherOperand::Identifier(_));
+    let right =
+        resolve_matcher_operand(right, ctx).filter(|value| !is_variable || !value.is_empty());
+    matches!((left, right), (Some(left), Some(right)) if left == right)
 }
 
 /// How `in` reads the items of a list.
@@ -245,7 +320,7 @@ fn accepts_language(header: &str, language: &str) -> bool {
 
 /// The value of a variable, with `env.NAME` as in interpolated strings.
 fn resolve_operand_variable(name: &str, ctx: &HttpContext) -> Option<String> {
-    name.strip_prefix("env.").map_or_else(
+    name.strip_prefix(ENVIRONMENT_PREFIX).map_or_else(
         || resolve_variable(name, ctx),
         |env_name| ctx.resolve_env(env_name),
     )
@@ -310,11 +385,14 @@ mod tests {
         assert!(CompiledMatcherExpr::new(regex_expr("(a)")).is_ok());
 
         let error = CompiledMatcherExpr::new(regex_expr("(a")).unwrap_err();
-        assert_eq!(error.pattern, "(a");
-        std::assert_matches!(error.source, regex::Error::Syntax(_));
+        let InvalidMatcher::Pattern { pattern, source } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(pattern, "(a");
+        std::assert_matches!(source, regex::Error::Syntax(_));
         assert_eq!(
             error.to_string(),
-            format!("Invalid regex pattern '(a': {}", error.source)
+            format!("Invalid regex pattern '(a': {source}")
         );
     }
 
@@ -393,6 +471,84 @@ mod tests {
         evaluate_matcher_condition(&compiled, ctx)
     }
 
+    fn compile_condition(condition: &str) -> Result<CompiledMatcherExpr, InvalidMatcher> {
+        let configuration =
+            crate::config::testing::parse(&format!("match test {{\n{condition}\n}}"));
+        let exprs = configuration.global_config.matchers["test"].exprs.clone();
+        CompiledMatcherExpr::new(exprs.into_iter().next().unwrap())
+    }
+
+    // Requirement: a condition that describes what is allowed is not met when a
+    // value it compares with is missing, so that `if_not` denies the request.
+    // An empty variable counts as missing, and `!=` is the opposite of `==`.
+    #[test]
+    fn a_missing_value_is_equal_to_nothing() {
+        for (condition, expected) in [
+            (
+                r#"request.header.x_unset == "{{request.header.x_other}}""#,
+                false,
+            ),
+            (
+                r#"request.header.x_unset != "{{request.header.x_other}}""#,
+                true,
+            ),
+            (r#"request.host == "{{request.header.x_other}}""#, false),
+            (r#"request.host != "{{request.header.x_other}}""#, true),
+            (r#"request.header.x_unset == "{{request.host}}""#, false),
+            (r#"request.header.x_unset != "{{request.host}}""#, true),
+            (r#"request.header.x_unset == """#, false),
+            (r#"request.header.x_unset != """#, true),
+            // No user and no certificate are empty strings, and the client can
+            // send an empty header.
+            (r#"request.header.x_empty == "{{auth.user}}""#, false),
+            (r#"request.header.x_empty != "{{auth.user}}""#, true),
+            (r#"auth.user == "{{request.header.x_empty}}""#, false),
+            (r#"auth.user == """#, true),
+            (r#"auth.user != """#, false),
+            (
+                r#"request.header.x_unset in "{{request.header.x_other}}""#,
+                false,
+            ),
+            (r#"request.host in "{{request.header.x_other}}""#, false),
+            (r#"auth.user in "{{request.header.x_empty}}""#, false),
+            (r#"auth.user in "alice,,bob,""#, false),
+            (r#"request.header.x_unset ~ ".*""#, false),
+            (r#"request.host ~ "{{request.header.x_other}}""#, false),
+            (r#"request.host !~ "{{request.header.x_other}}""#, false),
+            (r#"request.host ~ "{{request.header.x_empty}}""#, false),
+            (r#"request.host !~ "{{request.header.x_empty}}""#, false),
+        ] {
+            let mut ctx = make_test_context();
+            ctx.hostname = Some("a.example".to_string());
+            let request = http::Request::builder().header("X-Empty", "");
+            ctx.req = Some(request.body(HttpRequest::default().into_body()).unwrap());
+            let compiled = compile_condition(condition).unwrap();
+            assert_eq!(
+                evaluate_matcher_condition(&compiled, &ctx),
+                expected,
+                "{condition}"
+            );
+        }
+    }
+
+    // Requirement: a configuration that compares with a missing environment
+    // variable is refused, because the condition can never work.
+    #[test]
+    fn a_missing_environment_variable_is_refused() {
+        for operator in ["==", "!=", "~", "!~", "in"] {
+            let error = compile_condition(&format!(
+                r#"request.header.x_api_key {operator} "{{{{env.FERRON_TEST_UNSET}}}}""#
+            ))
+            .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "The environment variable 'FERRON_TEST_UNSET' is not set or empty, so a condition can't compare with it"
+            );
+        }
+        // On the left, a missing variable has a meaning.
+        assert!(compile_condition(r#""{{env.FERRON_TEST_UNSET}}" == "production""#).is_ok());
+    }
+
     // Requirement: a condition can compare with a variable on the right. Text
     // stays text, also when it looks like the name of a variable.
     #[test]
@@ -406,7 +562,6 @@ mod tests {
             ("request.host ~ \"{{request.header.x_name}}\"", true),
             ("request.host == \"{{request.header.x_unset}}\"", false),
             ("\"{{env.PATH}}\" ~ \"/\"", true),
-            ("\"/usr/bin\" ~ \"{{env.FERRON_TEST_UNSET}}\"", false),
             ("request.header.x_text == request.host", true),
             ("request.header.x_text == \"request.host\"", true),
             ("request.header.x_braces == \"{{no variable}}\"", true),
@@ -419,10 +574,7 @@ mod tests {
                 .header("X-Text", "request.host")
                 .header("X-Braces", "{{no variable}}");
             ctx.req = Some(request.body(HttpRequest::default().into_body()).unwrap());
-            let configuration =
-                crate::config::testing::parse(&format!("match test {{\n{condition}\n}}"));
-            let exprs = configuration.global_config.matchers["test"].exprs.clone();
-            let compiled = CompiledMatcherExpr::new(exprs.into_iter().next().unwrap()).unwrap();
+            let compiled = compile_condition(condition).unwrap();
             assert_eq!(
                 evaluate_matcher_condition(&compiled, &ctx),
                 expected,
