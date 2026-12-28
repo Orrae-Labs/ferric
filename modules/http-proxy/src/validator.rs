@@ -259,7 +259,34 @@ fn validate_duration(
     Ok(())
 }
 
-/// Checks the directive `name`, a duration or `false`.
+/// Checks the directive `name`, a duration that breaks what it limits if it is
+/// zero.
+fn validate_positive_duration(
+    block: &ServerConfigurationBlock,
+    name: &str,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    validate_duration(block, name)?;
+    let zero = block
+        .directives
+        .get(name)
+        .into_iter()
+        .flatten()
+        .find(|entry| {
+            entry
+                .args
+                .first()
+                .and_then(ServerConfigurationValue::as_duration)
+                .is_some_and(|duration| duration.is_zero())
+        });
+    zero.map_or(Ok(()), |entry| {
+        Err(ConfigurationValidationError::from(format!(
+            "Invalid `{name}` duration: it must be longer than zero"
+        ))
+        .with_span(entry_span(entry)))
+    })
+}
+
+/// Checks the directive `name`, a duration longer than zero or `false`.
 fn validate_duration_or_false(
     block: &ServerConfigurationBlock,
     name: &str,
@@ -279,7 +306,7 @@ fn validate_duration_or_false(
     if timeout.iter().all(is_off) {
         return Ok(());
     }
-    validate_duration(block, name)
+    validate_positive_duration(block, name)
 }
 
 fn validate_request_header(
@@ -554,11 +581,11 @@ fn validate_active_check_directives(
             if active_block.directives.contains_key("interval") {
                 sub.insert("interval".to_string());
             }
-            validate_duration(active_block, "interval")?;
+            validate_positive_duration(active_block, "interval")?;
             if active_block.directives.contains_key("timeout") {
                 sub.insert("timeout".to_string());
             }
-            validate_duration(active_block, "timeout")?;
+            validate_positive_duration(active_block, "timeout")?;
             ferron_core::validate_nested!(active_block, used(sub), expect_status, args(1) => [ServerConfigurationValue::String(_, _)]);
             if active_block
                 .directives
@@ -566,7 +593,7 @@ fn validate_active_check_directives(
             {
                 sub.insert("response_time_threshold".to_string());
             }
-            validate_duration(active_block, "response_time_threshold")?;
+            validate_positive_duration(active_block, "response_time_threshold")?;
             ferron_core::validate_nested!(active_block, used(sub), body_match, args(1) => [ServerConfigurationValue::String(_, _)]);
             if active_block.directives.contains_key("consecutive_fails") {
                 sub.insert("consecutive_fails".to_string());
@@ -617,7 +644,7 @@ fn validate_circuit_breaker_directives(
             if cb_block.directives.contains_key("window") {
                 sub.insert("window".to_string());
             }
-            validate_duration(cb_block, "window")?;
+            validate_positive_duration(cb_block, "window")?;
             if cb_block.directives.contains_key("open_duration") {
                 sub.insert("open_duration".to_string());
             }
@@ -630,7 +657,7 @@ fn validate_circuit_breaker_directives(
             if cb_block.directives.contains_key("latency_threshold") {
                 sub.insert("latency_threshold".to_string());
             }
-            validate_duration(cb_block, "latency_threshold")?;
+            validate_positive_duration(cb_block, "latency_threshold")?;
             if cb_block.directives.contains_key("flapping_transitions") {
                 sub.insert("flapping_transitions".to_string());
             }
@@ -638,7 +665,7 @@ fn validate_circuit_breaker_directives(
             if cb_block.directives.contains_key("flapping_window") {
                 sub.insert("flapping_window".to_string());
             }
-            validate_duration(cb_block, "flapping_window")?;
+            validate_positive_duration(cb_block, "flapping_window")?;
             if cb_block.directives.contains_key("slow_start") {
                 sub.insert("slow_start".to_string());
             }
@@ -961,6 +988,98 @@ mod tests {
                 let result = validate(&block, &mut context);
                 assert_eq!(result.is_ok(), is_valid, "{:?}", block.directives);
                 assert!(context.diagnostics.is_empty());
+            }
+        }
+    }
+
+    // Requirement: a zero that would break every request, tunnel or probe, or turn
+    // off a circuit breaker without a word, is refused. Other zeros have a meaning.
+    #[test]
+    fn a_duration_is_not_zero_where_that_breaks_something() {
+        fn block(
+            name: &str,
+            args: &[&str],
+            children: Option<ServerConfigurationBlock>,
+        ) -> ServerConfigurationBlock {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: args
+                    .iter()
+                    .map(|arg| ServerConfigurationValue::String((*arg).to_owned(), None))
+                    .collect(),
+                children,
+                span: None,
+            };
+            ServerConfigurationBlock {
+                directives: Arc::new(std::iter::once((name.to_owned(), vec![entry])).collect()),
+                ..ServerConfigurationBlock::default()
+            }
+        }
+        type Validate = fn(
+            &ServerConfigurationBlock,
+            &mut ConfigurationValidatorContext,
+        ) -> Result<(), ConfigurationValidationError>;
+        let cases: [(Validate, Option<&str>, &str, bool); 12] = [
+            (validate_proxy_block, None, "tunnel_timeout", false),
+            (validate_upstream_block, None, "connection_timeout", false),
+            (validate_srv_block, None, "connection_timeout", false),
+            (
+                validate_upstream_block,
+                Some("active_check"),
+                "interval",
+                false,
+            ),
+            (
+                validate_upstream_block,
+                Some("active_check"),
+                "timeout",
+                false,
+            ),
+            (
+                validate_upstream_block,
+                Some("active_check"),
+                "response_time_threshold",
+                false,
+            ),
+            (
+                validate_proxy_block,
+                Some("circuit_breaker"),
+                "window",
+                false,
+            ),
+            (
+                validate_proxy_block,
+                Some("circuit_breaker"),
+                "latency_threshold",
+                false,
+            ),
+            (
+                validate_proxy_block,
+                Some("circuit_breaker"),
+                "flapping_window",
+                false,
+            ),
+            (
+                validate_proxy_block,
+                Some("circuit_breaker"),
+                "slow_start",
+                true,
+            ),
+            (validate_proxy_block, None, "retry_interval", true),
+            (validate_upstream_block, None, "idle_timeout", true),
+        ];
+        for (validate, parent, name, is_zero_valid) in cases {
+            for (value, is_valid) in [("0.1s", true), ("0s", is_zero_valid)] {
+                let mut config = block(name, &[value], None);
+                if let Some(parent) = parent {
+                    config = block(parent, &[], Some(config));
+                }
+                match validate(&config, &mut context()) {
+                    Ok(()) => assert!(is_valid, "{name} {value}"),
+                    Err(error) => {
+                        assert!(!is_valid, "{name} {value}: {error}");
+                        assert!(error.to_string().contains("longer than zero"), "{error}");
+                    }
+                }
             }
         }
     }

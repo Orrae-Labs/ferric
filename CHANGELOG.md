@@ -247,6 +247,7 @@
 - **Abandoned tunnels no longer hold a connection of the `limit`**: when the client or the backend of a WebSocket or another tunnel vanished, or one side ended and the other ignored that, the tunnel stayed open forever. With `limit`, later requests got `503`, also after a reload. A tunnel now ends after `tunnel_timeout` without a byte in either direction, by default 1 hour, and `false` turns that off. Once one side has ended, 60 seconds of silence are enough. Ferron also uses TCP keepalive for the connections to clients and backends.
 - **WebSockets over HTTP/2 end at once**: when the backend ended a WebSocket first, as servers usually do, and the client used HTTP/2, the tunnel kept its connection of the `limit` although both sides had ended.
 - **`idle_timeout false` is refused**: Ferron accepted it in an `upstream` block, but still closed idle connections after 60 seconds. It is now a configuration error, as in an `srv` block. Set a duration instead.
+- **Durations of zero that break the proxy are refused**: with `connection_timeout "0s"` every connection failed, with `active_check` a zero `interval` probed without a pause, a zero `timeout` or `response_time_threshold` failed every probe, and in `circuit_breaker` a zero `latency_threshold` counted every response as a failure, while a zero `window` or `flapping_window` turned the check off. These are now configuration errors, also for `tunnel_timeout`. To turn off `connection_timeout` or `tunnel_timeout`, use `false`.
 
 #### Forward proxy
 

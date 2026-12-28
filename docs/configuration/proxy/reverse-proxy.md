@@ -47,6 +47,8 @@ example.com {
 
 ### Circuit breaker nested directives
 
+`window`, `latency_threshold` and `flapping_window` have to be longer than zero.
+
 | Nested directive       | Arguments            | Description                                                                                                                                                                                                                                | Default  |
 | ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
 | `max_fails`            | `<count: integer>`   | Transport failures, and `5xx` responses when `record_5xx` is enabled, within the rolling `window` needed to open the circuit.                                                                                                              | 5        |
@@ -177,7 +179,7 @@ example.com {
 | -------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
 | `limit`              | `<number>`          | Maximum concurrent connections to this upstream for each worker thread.                                                                                                            | unlimited |
 | `idle_timeout`       | `<duration>`        | Keep-alive idle timeout. Ferron evicts connections idle longer than this from the pool.                                                                     | `60s`     |
-| `connection_timeout` | `<duration\|false>` | Maximum time to connect, and before that to wait for a free connection if a limit is reached. Set to `false` to disable.                                                                                       | `2s`      |
+| `connection_timeout` | `<duration\|false>` | Maximum time to connect, and before that to wait for a free connection if a limit is reached. Has to be longer than zero. Set to `false` to disable.                                                                                       | `2s`      |
 | `unix`               | `<path>`            | Connect through a Unix domain socket instead of TCP. The URL scheme is still required.                                                                      | TCP       |
 | `weight`             | `<number>`          | Weight for weighted load balancing. Higher values receive more requests. Supported by all algorithms and by session affinity.                               | 1         |
 | `priority`           | `<number>`          | Priority for tiered failover. Lower values are higher priority. When the highest-priority tier has no available backends, Ferron tries the next tier. Range: 0 to 65535.       | 0         |
@@ -209,7 +211,7 @@ A name that starts with `_https.`, such as `_https._tcp.example.com`, makes Ferr
 | `dns_servers`        | `<string>`          | Comma-separated DNS server IPs. Uses the system resolver if empty. An entry that is not an IP address, or that has a port, is a configuration error. Ferron skips empty entries, but refuses a value with only commas.                                                                                                     | system    |
 | `limit`              | `<number>`          | Maximum concurrent connections per resolved backend for each worker thread.                                                                                                                   | unlimited |
 | `idle_timeout`       | `<duration>`        | Keep-alive idle timeout per resolved backend.                                                                                                                          | `60s`     |
-| `connection_timeout` | `<duration\|false>` | Maximum time to connect, and before that to wait for a free connection if a limit is reached. Set to `false` to disable.                                                                                                  | `2s`      |
+| `connection_timeout` | `<duration\|false>` | Maximum time to connect, and before that to wait for a free connection if a limit is reached. Has to be longer than zero. Set to `false` to disable.                                                                                                  | `2s`      |
 | `weight`             | `<number>`          | Multiplier for DNS SRV weights. Effective weight is `dns_weight × config_weight`. `1` uses the DNS weights as-is. Supported by all algorithms and by session affinity. | 1         |
 | `priority`           | `<number>`          | Additive offset for DNS SRV priorities. Effective priority is `dns_priority + offset`. Ferron tries lower values first. Range: 0 to 65535.                                                | 0         |
 | `cert`               | `<path: string>`    | PEM file with the client certificate chain to present to resolved backends for mTLS. Use together with `key`.                                                          | disabled  |
@@ -537,7 +539,7 @@ example.com {
 | Directive          | Arguments         | Description                                                                                                                                  | Default |
 | ------------------ | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `keepalive`        | `[bool: boolean]` | Enable HTTP keep-alive connection pooling.                                                                                                   | `true`  |
-| `tunnel_timeout` | `<duration>` or `false` | How long a tunnel, such as a WebSocket, stays open without a byte in either direction. `false` turns this limit off. | `1h` |
+| `tunnel_timeout` | `<duration>` or `false` | How long a tunnel, such as a WebSocket, stays open without a byte in either direction. It has to be longer than zero. `false` turns this limit off. | `1h` |
 | `http2`            | `[bool: boolean]` | Enable HTTP/2 for upstream connections.                                                                                                      | `false` |
 | `http2_only`       | `[bool: boolean]` | Use only HTTP/2 for upstream connections.                                                                                                    | `false` |
 | `intercept_errors` | `[bool: boolean]` | Replace upstream 4xx and 5xx responses with Ferron error pages. To use the HTTP/1.x connection again, Ferron reads the rest of the replaced body, and closes the connection if that takes longer than 1 second or is more than 256 KiB. When `false`, Ferron passes the upstream body and headers through unchanged. | `false` |
@@ -698,6 +700,8 @@ For an upstream with `unix`, probes connect to the socket. Otherwise, Ferron pro
 Configure active health checks per upstream with an `active_check` block.
 
 #### `active_check` nested directives
+
+`interval`, `timeout` and `response_time_threshold` have to be longer than zero.
 
 | Nested directive          | Arguments             | Description                                                                                                                           | Default   |
 | ------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | --------- |
