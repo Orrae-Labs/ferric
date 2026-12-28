@@ -1,3 +1,4 @@
+use std::fmt;
 use std::path::Path;
 
 fn kdlite_error_near(pos: usize, file_contents: &str) -> String {
@@ -104,15 +105,89 @@ fn display_kdlite_error(err: &kdlite::stream::Error, file_contents: &str) -> Str
     }
 }
 
+#[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn read_kdl_file(
-    path: &Path,
-) -> Result<kdlite::dom::Document<'static>, Box<dyn std::error::Error>> {
-    let contents = std::fs::read_to_string(path)?;
-    Ok(kdlite::dom::Document::parse(&contents)
-        .map_err(|e| anyhow::anyhow!(display_kdlite_error(&e, &contents)))?
-        .into_owned())
+pub(crate) enum ReadKdlError {
+    Io(std::io::Error),
+    Syntax {
+        error: kdlite::stream::Error,
+        file_contents: String,
+    },
+}
+
+impl fmt::Display for ReadKdlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::Syntax {
+                error,
+                file_contents,
+            } => f.write_str(&display_kdlite_error(error, file_contents)),
+        }
+    }
+}
+
+impl std::error::Error for ReadKdlError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => error.source(),
+            Self::Syntax { .. } => None,
+        }
+    }
+}
+
+fn parse_kdl(file_contents: String) -> Result<kdlite::dom::Document<'static>, ReadKdlError> {
+    match kdlite::dom::Document::parse(&file_contents).map(kdlite::dom::Document::into_owned) {
+        Ok(document) => Ok(document),
+        Err(error) => Err(ReadKdlError::Syntax {
+            error,
+            file_contents,
+        }),
+    }
+}
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn read_kdl_file(path: &Path) -> Result<kdlite::dom::Document<'static>, ReadKdlError> {
+    parse_kdl(std::fs::read_to_string(path).map_err(ReadKdlError::Io)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_file_is_an_io_error_with_the_io_message() {
+        let error = read_kdl_file(Path::new("")).unwrap_err();
+        let expected = std::fs::read_to_string("").unwrap_err().to_string();
+
+        assert_eq!(error.to_string(), expected);
+        std::assert_matches!(error, ReadKdlError::Io(_));
+    }
+
+    #[test]
+    fn malformed_kdl_is_a_syntax_error_that_quotes_the_input() {
+        let error = parse_kdl("}rest".to_string()).unwrap_err();
+
+        assert_eq!(error.to_string(), "Unexpected `}` near \"}rest\"");
+        std::assert_matches!(
+            error,
+            ReadKdlError::Syntax {
+                error: kdlite::stream::Error::UnexpectedCloseBracket(0),
+                ..
+            }
+        );
+    }
+
+    #[test]
+    fn well_formed_kdl_parses() {
+        let document = parse_kdl("globals {}".to_string()).unwrap();
+
+        assert_eq!(document.nodes.len(), 1);
+    }
 }

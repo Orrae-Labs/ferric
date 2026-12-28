@@ -6,6 +6,7 @@ mod translate;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::str::FromStr;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, crate_name, crate_version};
@@ -34,23 +35,23 @@ fn parse_arguments() -> ArgMatches {
     .get_matches()
 }
 
-fn main() {
+fn main() -> ExitCode {
     let args = parse_arguments();
 
     let Some(input_pathbuf) = args.get_one::<PathBuf>("input") else {
         eprintln!("Cannot obtain the input file path");
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     };
     let Some(output_pathbuf) = args.get_one::<PathBuf>("output") else {
         eprintln!("Cannot obtain the output file path");
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     };
 
     let kdl_config = match read_kdl_file(input_pathbuf) {
         Ok(config) => config,
         Err(err) => {
             eprintln!("Error reading the input KDL configuration: {err}");
-            std::process::exit(1);
+            return ExitCode::FAILURE;
         }
     };
 
@@ -59,7 +60,7 @@ fn main() {
         Ok(config) => config,
         Err(err) => {
             eprintln!("Error converting the server configuration: {err}");
-            std::process::exit(1);
+            return ExitCode::FAILURE;
         }
     };
 
@@ -76,10 +77,12 @@ fn main() {
 
     if let Err(err) = fs::write(output_pathbuf, output_content) {
         eprintln!("Error writing the server configuration: {err}");
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     }
 
     for warning in diagnostics.warnings {
         eprintln!("Warning: {warning}");
     }
+
+    ExitCode::SUCCESS
 }
