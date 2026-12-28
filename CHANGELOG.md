@@ -592,6 +592,7 @@
 - **`include` before a host block**: `include /etc/ferron/a.conf` without quotes, followed by a host block, was read as a part of the list of hosts. The file was not included, or the configuration was refused. The end of a line ends a list of hosts now, unless a comma stands there.
 - **Variables without quotes**: `{{ a b }}` was read as the variable `a.b`, and `{{ }}` as one without a name. Both are errors now.
 - **Host named `true` or `false`**: `http true { }` is the host `true` with the protocol `http`, not two hosts.
+- **Text on the line after an operator**: In a `match` block, text without quotes on the line after its operator is an error. It was read as a variable there, but as text on the line of the operator.
 
 #### Abuse protection
 

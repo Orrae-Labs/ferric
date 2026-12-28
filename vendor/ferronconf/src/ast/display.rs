@@ -240,7 +240,13 @@ impl fmt::Display for Value {
                 for part in parts {
                     match part {
                         StringPart::Literal(literal) => write_escaped(f, literal)?,
-                        StringPart::Expression(_) => write_escaped(f, &part.as_str())?,
+                        StringPart::Expression(path) => {
+                            let name = path.join(".");
+                            f.write_str("{{")?;
+                            write_escaped(f, &name)?;
+                            // Whitespace around a name doesn't count.
+                            f.write_str(if name.ends_with('}') { " }}" } else { "}}" })?;
+                        }
                     }
                 }
                 f.write_char('"')

@@ -30,6 +30,8 @@ pub enum ParseErrorKind {
     ExpectedOperand {
         found: TokenKind,
     },
+    /// Text without quotes that is not on the line of its operator.
+    OperandOnNextLine,
     ExpectedValue {
         found: TokenKind,
     },
@@ -95,6 +97,9 @@ impl fmt::Display for ParseErrorKind {
             }
             Self::ExpectedOperand { found } => {
                 write!(f, "Expected a variable, text or a number, got {found}")
+            }
+            Self::OperandOnNextLine => {
+                f.write_str("Text without quotes must be on the line of its operator")
             }
             Self::ExpectedValue { found } => write!(f, "Expected a value, got {found}"),
             Self::ExpectedVariableName { found } => {

@@ -2469,6 +2469,7 @@ fn the_name_of_a_variable_has_no_whitespace() {
         ("a {{ env.HOME }}", "{{env.HOME}}"),
         ("a {{env.x/y.z}}", "{{env.x/y.z}}"),
         (r#"a "{{x\"y}}""#, "{{x\"y}}"),
+        (r#"a "{{x} }}""#, "{{x}}}"),
     ] {
         let config = Config::from_str(text).unwrap();
         let value = &config.find_directives("a")[0].args[0];
@@ -2483,4 +2484,18 @@ fn the_name_of_a_variable_has_no_whitespace() {
     for text in ["a {{ b c }}", "a {{ }}", "a {{b, c}}"] {
         assert!(Config::from_str(text).is_err(), "{text}");
     }
+}
+
+#[test]
+fn text_without_quotes_is_on_the_line_of_its_operator() {
+    for text in [
+        "match a { x == b }",
+        "match a { x == \\\n b }",
+        "match a { x == \n \"b\" }",
+    ] {
+        let config = Config::from_str(text).unwrap();
+        let expression = &config.find_match_blocks()[0].expr[0];
+        assert_eq!(expression.right.as_str(), Some("b"), "{text}");
+    }
+    assert!(Config::from_str("match a { x ==\n b }").is_err());
 }

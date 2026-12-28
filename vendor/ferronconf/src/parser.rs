@@ -245,9 +245,15 @@ impl Parser {
     fn parse_match_expression(&mut self) -> Result<MatcherExpression, ParseError> {
         let left = self.parse_operand()?;
         let span = left.span();
+        let op = self.parse_operator()?;
+        // Behind an operator, a name is text. The lexer doesn't know this on the next line.
+        let next = self.peek();
+        if next.had_newline && next.kind == TokenKind::Identifier {
+            return Err(ParseErrorKind::OperandOnNextLine.at(next.span));
+        }
         Ok(MatcherExpression {
             left,
-            op: self.parse_operator()?,
+            op,
             right: self.parse_operand()?,
             span,
         })
