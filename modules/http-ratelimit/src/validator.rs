@@ -1,5 +1,6 @@
 use ferron_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, entry_span, first_entry_span,
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
+    entry_span, first_entry_span,
 };
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
 
@@ -382,7 +383,7 @@ impl RateLimitValidator {
         sub.insert("rate".to_string());
 
         Self::validate_number_directive(block, &mut sub, "burst", 0)?;
-        Self::validate_key(block, &mut sub)?;
+        Self::validate_key(block, ctx, &mut sub)?;
         Self::validate_deny_status(block, &mut sub)?;
         Self::validate_number_directive(block, &mut sub, "bucket_ttl", 1)?;
         Self::validate_number_directive(block, &mut sub, "max_buckets", 1)?;
@@ -406,6 +407,7 @@ impl RateLimitValidator {
     /// Returns an error if a `key` argument is not a string or not a known key type.
     fn validate_key(
         block: &ServerConfigurationBlock,
+        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
         sub: &mut SeenDirectives,
     ) -> Result<(), ConfigurationValidationError> {
         let Some(entries) = block.directives.get("key") else {
@@ -418,11 +420,23 @@ impl RateLimitValidator {
                     ConfigurationValidationError::from("Invalid `key` — must be a string value")
                         .with_span(entry_span(entry))
                 })?;
-                if KeyExtractor::parse(key_str).is_none() {
+                let Some(key) = KeyExtractor::parse(key_str) else {
                     return Err(ConfigurationValidationError::from(format!(
                         "Invalid `key` — must be one of: remote_address, uri, request.header.<name> (got '{key_str}')"
                     ))
                     .with_span(entry_span(entry)));
+                };
+                if let KeyExtractor::Header(name) = key
+                    && [http::header::FORWARDED.as_str(), "x-forwarded-for"]
+                        .contains(&name.as_str())
+                {
+                    ctx.diagnostics.push(ctx.create_diagnostic(
+                        ConfigurationValidatorDiagnosticKind::SecurityWarning,
+                        format!(
+                            "`key {key_str}` limits by the text of the header, which clients can choose and in which a proxy can add the same line for all of them; use `client_ip_from_header` and `key remote_address` instead"
+                        ),
+                        entry_span(entry),
+                    ));
                 }
             }
         }
@@ -551,6 +565,7 @@ mod tests {
     use super::*;
     use ferron_core::config::ServerConfigurationValue;
     use ferron_core::config::validator::ConfigurationValidatorContext;
+    use rustc_hash::FxHashMap;
 
     fn block(
         name: &str,
@@ -571,6 +586,11 @@ mod tests {
     }
 
     fn validate(config: &ServerConfigurationBlock, is_global: bool) -> Result<(), String> {
+        warnings(config, is_global).map(drop)
+    }
+
+    /// The messages of the diagnostics.
+    fn warnings(config: &ServerConfigurationBlock, is_global: bool) -> Result<Vec<String>, String> {
         let mut ctx = ConfigurationValidatorContext {
             used_directives: std::collections::HashSet::new(),
             is_global,
@@ -580,7 +600,48 @@ mod tests {
         };
         RateLimitValidator
             .validate_block(config, &mut ctx)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(ctx.diagnostics.into_iter().map(|d| d.message).collect())
+    }
+
+    // Requirement: `ferron validate` tells that the lines of a header with
+    // client addresses are no good keys.
+    #[test]
+    fn a_header_with_client_addresses_as_key_is_reported() {
+        for (key, warned) in [
+            ("request.header.X-Forwarded-For", true),
+            ("request.header.forwarded", true),
+            ("request.header.X-Api-Key", false),
+            ("remote_address", false),
+        ] {
+            let mut rule = FxHashMap::default();
+            for (name, value) in [
+                ("rate", ServerConfigurationValue::Number(1, None)),
+                (
+                    "key",
+                    ServerConfigurationValue::String(key.to_string(), None),
+                ),
+            ] {
+                let entry = ServerConfigurationDirectiveEntry {
+                    args: vec![value],
+                    children: None,
+                    span: None,
+                };
+                rule.insert(name.to_string(), vec![entry]);
+            }
+            let rule = ServerConfigurationBlock {
+                directives: std::sync::Arc::new(rule),
+                ..Default::default()
+            };
+            let config = block("rate_limit", vec![], Some(rule));
+            for is_global in [false, true] {
+                let messages = warnings(&config, is_global).unwrap();
+                let is_reported = messages
+                    .iter()
+                    .any(|message| message.contains("`client_ip_from_header`"));
+                assert_eq!(is_reported, warned, "{key}: {messages:?}");
+            }
+        }
     }
 
     #[test]

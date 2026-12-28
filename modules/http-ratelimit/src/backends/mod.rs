@@ -42,9 +42,11 @@ pub(crate) use redis::{RedisBackend, RedisBackendError};
 pub(crate) enum RateLimitDecision {
     /// A token was taken.
     Allowed,
-    /// No token was available.
+    /// A key had no token.
     Denied {
         /// Seconds until a token is available.
         retry_after_secs: f64,
+        /// The key that has to wait longest.
+        key_index: usize,
     },
 }

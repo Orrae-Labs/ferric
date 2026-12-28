@@ -13,6 +13,7 @@ mod token_bucket;
 use std::time::Instant;
 
 use registry::TokenBucketRegistry;
+use token_bucket::{ConcurrentTokenBucket, consume_all, try_consume_all};
 
 use super::RateLimitDecision;
 
@@ -53,27 +54,37 @@ impl MemoryBackend {
         }
     }
 
-    pub(crate) fn try_consume(&self, key: &str) -> Result<RateLimitDecision, AtCapacity> {
+    /// Takes a token for each key, or none at all. The keys must be sorted.
+    pub(crate) fn try_consume(&self, keys: &[String]) -> Result<RateLimitDecision, AtCapacity> {
         let now = Instant::now();
-        let Some(bucket) = self.registry.get_or_create(key, now) else {
-            return Err(AtCapacity);
-        };
-        Ok(match bucket.try_consume_or_wait_time(1, now) {
+        let buckets = self.buckets(keys, now)?;
+        Ok(match try_consume_all(&buckets, now) {
             Ok(()) => RateLimitDecision::Allowed,
-            Err(retry_after_secs) => RateLimitDecision::Denied { retry_after_secs },
+            Err(shortage) => RateLimitDecision::Denied {
+                retry_after_secs: shortage.wait_secs,
+                key_index: shortage.index,
+            },
         })
     }
 
-    /// Waits in the bucket until a token is available, and returns whether it had to wait.
+    /// Waits until there is a token for each key, and returns whether it had to wait. The keys
+    /// must be sorted.
     #[expect(
         clippy::future_not_send,
         reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
     )]
-    pub(crate) async fn consume_throttled(&self, key: &str) -> Result<bool, AtCapacity> {
-        let Some(bucket) = self.registry.get_or_create(key, Instant::now()) else {
-            return Err(AtCapacity);
-        };
-        let throttled = bucket.consume(1).await;
-        Ok(throttled)
+    pub(crate) async fn consume_throttled(&self, keys: &[String]) -> Result<bool, AtCapacity> {
+        let buckets = self.buckets(keys, Instant::now())?;
+        Ok(consume_all(&buckets).await)
+    }
+
+    fn buckets(
+        &self,
+        keys: &[String],
+        now: Instant,
+    ) -> Result<Vec<ConcurrentTokenBucket>, AtCapacity> {
+        keys.iter()
+            .map(|key| self.registry.get_or_create(key, now).ok_or(AtCapacity))
+            .collect()
     }
 }

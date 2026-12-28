@@ -39,6 +39,7 @@ impl TokenBucket {
     }
 
     #[inline]
+    #[cfg(any(test, feature = "fuzz"))]
     fn try_consume(&mut self, n: u64, now: Instant) -> bool {
         self.refill(now);
         let needed = u64_to_f64(n);
@@ -119,44 +120,63 @@ impl ConcurrentTokenBucket {
     pub fn try_consume(&self, n: u64, now: Instant) -> bool {
         self.inner.lock().try_consume(n, now)
     }
+}
 
-    /// Consumes `n` tokens, or returns the seconds until `n` tokens are available.
-    #[inline]
-    pub(super) fn try_consume_or_wait_time(&self, n: u64, now: Instant) -> Result<(), f64> {
-        let mut bucket = self.inner.lock();
-        if bucket.try_consume(n, now) {
-            Ok(())
-        } else {
-            Err(bucket.secs_until_available(n, now))
+/// The bucket that makes a request wait longest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Shortage {
+    pub(super) index: usize,
+    pub(super) wait_secs: f64,
+}
+
+/// Takes a token from each bucket if all of them have one, and from none otherwise.
+///
+/// The locks are held at the same time, so all callers must name the buckets in the same order.
+///
+/// # Errors
+///
+/// Returns the bucket without a token that needs the longest time to get one.
+pub(super) fn try_consume_all(
+    buckets: &[ConcurrentTokenBucket],
+    now: Instant,
+) -> Result<(), Shortage> {
+    let mut locked: Vec<_> = buckets.iter().map(|bucket| bucket.inner.lock()).collect();
+    let mut shortage: Option<Shortage> = None;
+    for (index, bucket) in locked.iter_mut().enumerate() {
+        bucket.refill(now);
+        let wait_secs = bucket.secs_until_available(1, now);
+        if wait_secs > 0.0 && shortage.is_none_or(|longest| wait_secs > longest.wait_secs) {
+            shortage = Some(Shortage { index, wait_secs });
         }
     }
-
-    /// Consume `n` tokens, blocking until available. Return `true` if throttled.
-    #[inline]
-    #[expect(
-        clippy::future_not_send,
-        reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
-    )]
-    pub(super) async fn consume(&self, n: u64) -> bool {
-        let Err(mut wait_time) = self.try_consume_or_wait_time(n, Instant::now()) else {
-            return false;
-        };
-        loop {
-            if !wait_time.is_finite() {
-                // FIXME: with a zero refill rate this reports a throttled success
-                // without taking a token. The stage never gets here because its
-                // rates are `NonZeroU64`, but the bucket accepts a zero rate.
-                return true;
-            }
-            if wait_time > 0.0 {
-                sleep_for_throttle(std::time::Duration::from_secs_f64(wait_time)).await;
-            }
-            match self.try_consume_or_wait_time(n, Instant::now()) {
-                Ok(()) => return true,
-                Err(next_wait_time) => wait_time = next_wait_time,
-            }
-        }
+    if let Some(shortage) = shortage {
+        return Err(shortage);
     }
+    for bucket in &mut locked {
+        bucket.tokens -= 1.0;
+    }
+    Ok(())
+}
+
+/// Takes a token from each bucket, and waits until all of them have one. Returns `true` if
+/// throttled.
+#[expect(
+    clippy::future_not_send,
+    reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
+)]
+pub(super) async fn consume_all(buckets: &[ConcurrentTokenBucket]) -> bool {
+    let mut throttled = false;
+    while let Err(shortage) = try_consume_all(buckets, Instant::now()) {
+        throttled = true;
+        if !shortage.wait_secs.is_finite() {
+            // FIXME: with a zero refill rate this reports a throttled success
+            // without taking a token. The stage never gets here because its
+            // rates are `NonZeroU64`, but the bucket accepts a zero rate.
+            break;
+        }
+        sleep_for_throttle(std::time::Duration::from_secs_f64(shortage.wait_secs)).await;
+    }
+    throttled
 }
 
 #[cfg(test)]

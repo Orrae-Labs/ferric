@@ -72,16 +72,16 @@ impl std::error::Error for RedisBackendError {
     }
 }
 
-/// Lua token-bucket emulation.
+/// Lua token-bucket emulation. Takes a token from each bucket, or from none.
 ///
-/// `KEYS[1]` = bucket hash key, `ARGV` = `capacity, refill_per_sec, ttl_ms`.
-/// Stored hash fields: `tokens` (float), `ts` (ms). Returns `{allowed, retry_after_ms}`.
+/// `KEYS` = bucket hash keys, `ARGV` = `capacity, refill_per_sec, ttl_ms`.
+/// Stored hash fields: `tokens` (float), `ts` (ms).
+/// Returns `{allowed, retry_after_ms, key}`, with the position of the key that has to wait longest.
 ///
 /// The time comes from the server, because the clocks of the instances that share a
 /// bucket differ. Servers before Redis 5 only let a script write after `TIME` when it
 /// calls `replicate_commands`; on newer ones, that call has no effect.
 const TOKEN_BUCKET_LUA: &str = r"
-local key = KEYS[1]
 local capacity = tonumber(ARGV[1])
 local refill_rate = tonumber(ARGV[2])
 local ttl_ms = tonumber(ARGV[3])
@@ -90,35 +90,45 @@ if redis.replicate_commands then redis.replicate_commands() end
 local time = redis.call('TIME')
 local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 
-local data = redis.call('HMGET', key, 'tokens', 'ts')
-local tokens = tonumber(data[1])
-local ts = tonumber(data[2])
-
-if tokens == nil or ts == nil then
-  tokens = capacity
-  ts = now_ms
-else
-  local elapsed = math.max(0, now_ms - ts) / 1000.0
-  tokens = math.min(capacity, tokens + elapsed * refill_rate)
-  ts = now_ms
+local buckets = {}
+local retry_after_ms = 0
+local exhausted = 0
+for i, key in ipairs(KEYS) do
+  local data = redis.call('HMGET', key, 'tokens', 'ts')
+  local tokens = tonumber(data[1])
+  local ts = tonumber(data[2])
+  if tokens == nil or ts == nil then
+    tokens = capacity
+  else
+    local elapsed = math.max(0, now_ms - ts) / 1000.0
+    tokens = math.min(capacity, tokens + elapsed * refill_rate)
+  end
+  -- A sum of refills can be just below the exact value. Without a tolerance, a
+  -- client that waited for the reported time would be refused again.
+  if tokens < 1 - 1e-6 then
+    local wait_ms = ttl_ms
+    if refill_rate > 0 then
+      wait_ms = math.ceil((1 - tokens) / refill_rate * 1000)
+    end
+    if exhausted == 0 or wait_ms > retry_after_ms then
+      retry_after_ms = wait_ms
+      exhausted = i
+    end
+  end
+  buckets[i] = tokens
 end
 
 local allowed = 0
-local retry_after_ms = 0
-if tokens >= 1 then
-  tokens = tokens - 1
+local used = 0
+if exhausted == 0 then
   allowed = 1
-else
-  if refill_rate > 0 then
-    retry_after_ms = math.ceil((1 - tokens) / refill_rate * 1000)
-  else
-    retry_after_ms = ttl_ms
-  end
+  used = 1
 end
-
-redis.call('HSET', key, 'tokens', tokens, 'ts', ts)
-redis.call('PEXPIRE', key, ttl_ms)
-return {allowed, retry_after_ms}
+for i, key in ipairs(KEYS) do
+  redis.call('HSET', key, 'tokens', math.max(0, buckets[i] - used), 'ts', now_ms)
+  redis.call('PEXPIRE', key, ttl_ms)
+end
+return {allowed, retry_after_ms, exhausted}
 ";
 
 /// The token-bucket script with its SHA-1 computed once for the process.
@@ -170,14 +180,25 @@ impl RedisBackend {
         })
     }
 
+    /// The same backend, on the same connection, with another timeout.
+    pub(crate) fn with_timeout(&self, timeout: Duration) -> Self {
+        Self {
+            timeout,
+            ..self.clone()
+        }
+    }
+
     async fn execute(
         backend: Self,
-        namespaced_key: String,
+        namespaced_keys: Vec<String>,
         capacity: u64,
         refill_rate: f64,
         ttl_secs: u64,
     ) -> Result<RateLimitDecision, RedisBackendError> {
-        let redis_key = format!("{}{}", backend.key_prefix, namespaced_key);
+        let redis_keys: Vec<_> = namespaced_keys
+            .iter()
+            .map(|key| format!("{}{key}", backend.key_prefix))
+            .collect();
         let ttl_ms = i64::try_from(ttl_secs.saturating_mul(1000).max(1000)).unwrap_or(i64::MAX);
 
         let op = async move {
@@ -192,19 +213,22 @@ impl RedisBackend {
                 })
                 .await?
                 .clone();
-            let invoke_result: Result<(i32, i64), _> = TOKEN_BUCKET_SCRIPT
-                .key(redis_key)
+            let invoke_result: Result<(i32, i64, usize), _> = TOKEN_BUCKET_SCRIPT
+                .key(redis_keys)
                 .arg(i64::try_from(capacity).unwrap_or(i64::MAX))
                 .arg(refill_rate)
                 .arg(ttl_ms)
                 .invoke_async(&mut manager)
                 .await;
-            let (allowed, retry_after_ms) = invoke_result.map_err(RedisBackendError::Script)?;
+            let (allowed, retry_after_ms, exhausted) =
+                invoke_result.map_err(RedisBackendError::Script)?;
             Ok(if allowed == 1 {
                 RateLimitDecision::Allowed
             } else {
                 RateLimitDecision::Denied {
                     retry_after_secs: ferron_core::cast::i64_to_f64(retry_after_ms.max(0)) / 1000.0,
+                    // Lua counts from one.
+                    key_index: exhausted.saturating_sub(1),
                 }
             })
         };
@@ -214,20 +238,15 @@ impl RedisBackend {
             .map_err(|_elapsed| RedisBackendError::Timeout)?
     }
 
+    /// Takes a token for each key, or none at all.
     pub(crate) async fn try_consume(
         &self,
-        key: &str,
+        keys: Vec<String>,
         capacity: u64,
         refill_rate: f64,
         ttl_secs: u64,
     ) -> Result<RateLimitDecision, RedisBackendError> {
-        let fut = Self::execute(
-            self.clone(),
-            key.to_string(),
-            capacity,
-            refill_rate,
-            ttl_secs,
-        );
+        let fut = Self::execute(self.clone(), keys, capacity, refill_rate, ttl_secs);
 
         match try_get_secondary_handle() {
             Some(handle) => handle.spawn(fut).await.map_err(RedisBackendError::Join)?,
@@ -277,13 +296,19 @@ mod tests {
         let key = format!("k1:{}", unique_suffix());
         // capacity 3, refill 10/sec
         for _ in 0..3 {
-            let d = backend.try_consume(&key, 3, 10.0, 60).await.unwrap();
+            let d = backend
+                .try_consume(vec![key.clone()], 3, 10.0, 60)
+                .await
+                .unwrap();
             assert_eq!(d, RateLimitDecision::Allowed);
         }
-        let denied = backend.try_consume(&key, 3, 10.0, 60).await.unwrap();
+        let denied = backend
+            .try_consume(vec![key.clone()], 3, 10.0, 60)
+            .await
+            .unwrap();
         std::assert_matches!(
             denied,
-            RateLimitDecision::Denied { retry_after_secs } if retry_after_secs > 0.0
+            RateLimitDecision::Denied { retry_after_secs, .. } if retry_after_secs > 0.0
         );
     }
 
@@ -299,20 +324,32 @@ mod tests {
         let key = format!("k2:{}", unique_suffix());
         // capacity 2, refill 20/sec => ~1 token per 50ms
         assert_eq!(
-            backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
+            backend
+                .try_consume(vec![key.clone()], 2, 20.0, 60)
+                .await
+                .unwrap(),
             RateLimitDecision::Allowed
         );
         assert_eq!(
-            backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
+            backend
+                .try_consume(vec![key.clone()], 2, 20.0, 60)
+                .await
+                .unwrap(),
             RateLimitDecision::Allowed
         );
         std::assert_matches!(
-            backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
+            backend
+                .try_consume(vec![key.clone()], 2, 20.0, 60)
+                .await
+                .unwrap(),
             RateLimitDecision::Denied { .. }
         );
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(
-            backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
+            backend
+                .try_consume(vec![key.clone()], 2, 20.0, 60)
+                .await
+                .unwrap(),
             RateLimitDecision::Allowed
         );
     }
@@ -353,7 +390,7 @@ mod tests {
             let mut reader = tokio::io::BufReader::new(reader);
             while let Some(args) = read_command(&mut reader).await {
                 if args.first().is_some_and(|name| name == "EVALSHA") {
-                    writer.write_all(b"*2\r\n:1\r\n:0\r\n").await.unwrap();
+                    writer.write_all(b"*3\r\n:1\r\n:0\r\n:0\r\n").await.unwrap();
                     return args;
                 }
                 writer.write_all(b"+OK\r\n").await.unwrap();
@@ -362,7 +399,10 @@ mod tests {
         });
 
         let backend = RedisBackend::new(&url, "p:".into(), Duration::from_secs(5)).unwrap();
-        backend.try_consume("k", 7, 2.5, 60).await.unwrap();
+        backend
+            .try_consume(vec!["k".to_string()], 7, 2.5, 60)
+            .await
+            .unwrap();
         let args = server.await.unwrap();
         assert_eq!(args[2..], ["1", "p:k", "7", "2.5", "60000"]);
     }
@@ -387,7 +427,7 @@ mod tests {
                     checks += 1;
                     if checks == CHECKS {
                         writer
-                            .write_all("*2\r\n:1\r\n:0\r\n".repeat(CHECKS).as_bytes())
+                            .write_all("*3\r\n:1\r\n:0\r\n:0\r\n".repeat(CHECKS).as_bytes())
                             .await
                             .unwrap();
                     }
@@ -401,9 +441,11 @@ mod tests {
         let checks: Vec<_> = (0..CHECKS)
             .map(|index| {
                 let backend = backend.clone();
-                tokio::spawn(
-                    async move { backend.try_consume(&format!("k{index}"), 1, 1.0, 60).await },
-                )
+                tokio::spawn(async move {
+                    backend
+                        .try_consume(vec![format!("k{index}")], 1, 1.0, 60)
+                        .await
+                })
             })
             .collect();
         for check in checks {
@@ -437,7 +479,10 @@ mod tests {
                 .query_async::<()>(&mut connection)
                 .await
                 .unwrap();
-            let decision = backend.try_consume(&key, 1, 0.001, 60).await.unwrap();
+            let decision = backend
+                .try_consume(vec![key.clone()], 1, 0.001, 60)
+                .await
+                .unwrap();
             assert_eq!(decision == RateLimitDecision::Allowed, allowed, "{ts}");
             let stored: i64 = redis::cmd("HGET")
                 .arg(&key)
@@ -459,7 +504,7 @@ mod tests {
         )
         .unwrap();
         let err = backend
-            .try_consume("any", 10, 10.0, 60)
+            .try_consume(vec!["any".to_string()], 10, 10.0, 60)
             .await
             .expect_err("expected unavailable");
         std::assert_matches!(err, RedisBackendError::Timeout);

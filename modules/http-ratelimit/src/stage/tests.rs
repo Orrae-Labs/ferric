@@ -329,7 +329,7 @@ fn make_config_with_key(rate: i64, key: &str) -> LayeredConfiguration {
 // request counts once in the metrics.
 #[tokio::test]
 async fn a_repeated_header_uses_the_limit_of_every_value() {
-    for (values_per_request, key_position) in [(2, 1), (2, 0), (8, 7), (9, 8), (50, 25)] {
+    for (values_per_request, key_position) in [(2, 1), (2, 0), (3, 2), (4, 3), (50, 25)] {
         let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
         let config = make_config_with_key(2, "request.header.X-Api-Key");
         let recorder = Arc::new(RecordingSink::default());
@@ -365,6 +365,91 @@ async fn a_repeated_header_uses_the_limit_of_every_value() {
             .count();
         assert_eq!(allowed, 2, "{values_per_request} values");
     }
+}
+
+/// A layer with this `rate_limit_backend` block.
+fn backend_layer(backend: ServerConfigurationBlock) -> Arc<ServerConfigurationBlock> {
+    let entry = ServerConfigurationDirectiveEntry {
+        args: Vec::new(),
+        children: Some(backend),
+        span: None,
+    };
+    let mut directives = FxHashMap::default();
+    directives.insert("rate_limit_backend".to_string(), vec![entry]);
+    Arc::new(ServerConfigurationBlock {
+        directives: Arc::new(directives),
+        ..Default::default()
+    })
+}
+
+/// Whether requests with these values of the key header pass one after another.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+)]
+async fn run_with_values(config: &LayeredConfiguration, requests: &[&[&str]]) -> Vec<bool> {
+    let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
+    let mut passed = Vec::new();
+    for values in requests {
+        let mut ctx = make_test_context("192.0.2.1:12345", Some(config.clone()));
+        let headers = ctx.req.as_mut().unwrap().headers_mut();
+        for value in *values {
+            headers.append("x-api-key", value.parse().unwrap());
+        }
+        passed.push(stage.run(&mut ctx).await.unwrap() == StageOutcome::Continue);
+    }
+    passed
+}
+
+// Requirement: a refused request uses no tokens, whichever value is out of
+// them, so that a client can't use up the limits of others with its own.
+const REFUSALS: [(&[&str], bool); 6] = [
+    (&["b"], true),
+    (&["a", "b", "c"], false),
+    (&["c", "b"], false),
+    (&["a"], true),
+    (&["c"], true),
+    (&["a"], false),
+];
+
+#[tokio::test]
+async fn a_refused_request_uses_no_tokens() {
+    let config = make_config_with_key(1, "request.header.X-Api-Key");
+    let (requests, expected): (Vec<_>, Vec<_>) = REFUSALS.into_iter().unzip();
+    assert_eq!(run_with_values(&config, &requests).await, expected);
+}
+
+#[tokio::test]
+#[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
+async fn a_refused_request_uses_no_tokens_in_redis() {
+    let mut config = make_config_with_key(1, "request.header.X-Api-Key");
+    config.add_layer(backend_layer(make_backend_block(
+        "redis",
+        Some(TEST_REDIS_URL),
+        Some(false),
+        Some(unique_prefix("refused")),
+    )));
+    let (requests, expected): (Vec<_>, Vec<_>) = REFUSALS.into_iter().unzip();
+    assert_eq!(run_with_values(&config, &requests).await, expected);
+}
+
+// Requirement: a Redis server that hangs delays a request for one timeout,
+// however many values and rules the request has.
+#[tokio::test]
+async fn a_hanging_redis_costs_one_timeout() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("redis://{}/0", listener.local_addr().unwrap());
+    let mut config = make_config_with_key(1, "request.header.X-Api-Key");
+    config.add_layer(Arc::clone(&make_rate_limit_config(1, 0).layers[0]));
+    let backend = make_backend_block("redis", Some(&url), Some(true), None);
+    config.add_layer(backend_layer(backend));
+    let started = Instant::now();
+    assert_eq!(run_with_values(&config, &[&["a", "b", "c"]]).await, [true]);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(200) && elapsed < Duration::from_millis(390),
+        "{elapsed:?}"
+    );
 }
 
 // Requirement: the same value twice is one value, and uses one token.

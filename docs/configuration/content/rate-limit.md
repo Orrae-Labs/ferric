@@ -55,7 +55,10 @@ Without `log_rejections`, Ferron logs only the first rejection for a key, then a
 
 Every value of a header has its own bucket, also an empty one and one that is not valid text. In logs, bytes outside printable ASCII appear as escapes such as `\xff`.
 
-If a request has the header several times, it needs a token from the bucket of each different value, because the backend may use any of them. Requests with more than 8 different values share one bucket.
+If a request has the header several times, it needs a token from the bucket of each different value, because the backend may use any of them. If one of the buckets is empty, the request is refused and uses no tokens. Requests with more than 3 different values share one bucket.
+
+> [!warning]
+> Don't use `request.header.X-Forwarded-For` or `request.header.Forwarded` to limit each client. Clients can send these headers themselves, and some proxies add their own line, which is the same for all clients, so that all of them share one limit. Set [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers) with the address of the proxy as `trusted_proxy`, and use `key remote_address`. Ferron logs a warning for these two headers.
 
 A request without the header skips the rule. Clients decide which headers they send, so add a second `rate_limit` block with `key remote_address` to limit requests without the header too:
 
@@ -127,6 +130,8 @@ example.com {
 | `fail_open`      | `<bool>`     | Allow (`true`) or deny (`false`) requests on Redis errors.                  | `true`       |
 
 `url` must start with `redis://` or `valkey://`. TLS connections (`rediss://`) are not supported and are a configuration error. Keep the traffic on a trusted network, or send it through a TLS tunnel such as `stunnel` or a VPN.
+
+All rules for one request share the `timeout`. When it is used up, the remaining rules count as failed. Waiting for `throttle` doesn't count.
 
 Redis uses the same token bucket rules as memory, through an atomic Lua script: capacity `rate + burst`, refill `rate` per second, and key TTL `bucket_ttl`. The script uses the clock of the Redis server, so the clocks of the Ferron instances don't need to match.
 

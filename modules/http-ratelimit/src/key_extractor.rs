@@ -21,7 +21,7 @@ pub(crate) enum KeyExtractor {
 }
 
 /// Most values of a header that have their own keys in one request.
-const MAX_HEADER_KEYS: usize = 8;
+const MAX_HEADER_KEYS: usize = 3;
 
 /// The key of all requests with more different values. It is no escaped value.
 const TOO_MANY_VALUES_KEY: &str = r"\* (too many values)";
@@ -43,7 +43,7 @@ impl KeyExtractor {
         }
     }
 
-    /// Extract the rate limit keys from the given HTTP context. The request
+    /// Extract the rate limit keys from the given HTTP context, sorted. The request
     /// needs a token for each of them.
     ///
     /// Returns nothing if the request has no key, because the header is absent or the
@@ -87,6 +87,7 @@ fn header_keys(headers: &http::HeaderMap, name: &HeaderName) -> Vec<String> {
         }
         keys.push(key);
     }
+    keys.sort_unstable();
     keys
 }
 
