@@ -9,10 +9,6 @@ pub enum DnsResolutionStatus {
     NotApplicable,
     /// DNS resolution succeeded (`connect_to` contains the resolved IP).
     Resolved,
-    /// DNS lookup failed: domain not found (NXDOMAIN).
-    Nxdomain,
-    /// DNS lookup failed: other error (SERVFAIL, timeout, etc.).
-    DnsError,
     /// Logical DNS mode: resolution deferred to TCP connect time.
     LogicalDns,
 }
@@ -24,8 +20,6 @@ impl DnsResolutionStatus {
         match self {
             Self::NotApplicable => "static",
             Self::Resolved => "resolved",
-            Self::Nxdomain => "nxdomain",
-            Self::DnsError => "dns_error",
             Self::LogicalDns => "logical_dns",
         }
     }

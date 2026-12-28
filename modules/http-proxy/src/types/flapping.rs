@@ -19,16 +19,6 @@ pub(crate) struct FlappingState {
     pub is_flapping: Arc<AtomicBool>,
 }
 
-impl Default for FlappingState {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            transitions: Some(Arc::new(ArrayQueue::new(15))), // 16 - 1 = 15
-            is_flapping: Arc::new(AtomicBool::new(false)),
-        }
-    }
-}
-
 /// Number of past transitions to keep for a threshold (`threshold - 1`),
 /// saturating where `threshold` does not fit in `usize`.
 fn history_len(threshold: u64) -> usize {
