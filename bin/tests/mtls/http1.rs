@@ -5,7 +5,7 @@ use std::net::TcpListener;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::support::{Ferron, connect, free_port, get_path, tls_client};
+use super::support::{Ferron, connect, free_port, get_path, tls_client, wait_until};
 use super::{ECHO, GLOBAL, Lab};
 
 const NEXT: &str = "GET /next HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
@@ -65,13 +65,12 @@ fn a_request_without_a_clear_end_or_host_is_refused() {
         let request = format!("POST / HTTP/1.1\r\n{fields}\r\n\r\n{NEXT}");
         assert_eq!(server.statuses(&request), [status], "{fields:?}");
     }
-    let log = server.process.log();
     for reason in [
         "400 request error: Invalid request framing: more than one Content-Length header",
         "501 request error: Invalid request framing: the Transfer-Encoding is not just `chunked`",
         "400 request error: bad request: no Host header",
     ] {
-        assert!(log.contains(reason), "{log}");
+        wait_until(reason, || server.process.log().contains(reason));
     }
     assert_eq!(server.statuses(NEXT), ["200"]);
 }
