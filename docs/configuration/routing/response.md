@@ -51,6 +51,8 @@ example.com {
 
 You can define multiple `status` directives. Ferron evaluates them in order, and the first matching rule wins.
 
+`url` and `regex` are compared with one spelling of the request path, whatever the client sent: `.` and `..` segments are resolved, characters that a path can hold (letters, digits and `-._~!$&'()*+,;=:@`) are decoded, and all other characters are escaped with uppercase digits. In `url` you can write the other characters either way, so `/ż` and `/%C5%BC` are the same. In `regex`, write them escaped, for example `^/%C5%BC`.
+
 ### `status` and authentication
 
 With [`basic_auth`](/docs/configuration/security/basic-auth) or [`auth_to`](/docs/configuration/security/forwarded-auth), it depends on the rule whether a client has to log in first:
@@ -74,8 +76,6 @@ example.com {
 ```
 
 Use `basic_auth false` in the same way. A `status` with a `body` in a `handle_error` block needs it too, if clients without a login must see that page.
-
-`url` and `regex` are compared with one spelling of the request path, whatever the client sent: `.` and `..` segments are resolved, characters that a path can hold (letters, digits and `-._~!$&'()*+,;=:@`) are decoded, and all other characters are escaped with uppercase digits. In `url` you can write the other characters either way, so `/ż` and `/%C5%BC` are the same. In `regex`, write them escaped, for example `^/%C5%BC`.
 
 ## Abort a connection
 
@@ -144,6 +144,8 @@ example.com {
     }
 }
 ```
+
+With `basic_auth` or `auth_to`, Ferron sends the early hints only after authentication.
 
 You can define multiple `link` entries in one `early_hints` block. You can also define multiple `early_hints` blocks at different scopes: host, `location`, and `if` or `if_not`.
 

@@ -88,6 +88,7 @@
 #### HTTP response control
 
 - **`status` content needs the login**: with `basic_auth` or `auth_to`, a client without a login got the `body` of a `status` rule, because Ferron looked at `status` first. A `2xx` status, and any status with a `body`, now comes after authentication. Redirects, denials without a `body`, `block` and `abort` still come before it. If a health check or another public page is a `status` rule on a protected host, put it in a `location` with `basic_auth false` or `auth_to false`. `ferron-kdl2ferron` reports the rules that moved.
+- **Early hints come after the login**: with `basic_auth` or `auth_to`, a client without a login could get the `103` response with the `Link` headers of `early_hints` before the `401`. Ferron now sends it only after authentication.
 
 #### Precompression utility
 

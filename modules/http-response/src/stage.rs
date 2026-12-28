@@ -438,6 +438,10 @@ impl Stage<HttpContext> for EarlyHintsStage {
     fn constraints(&self) -> Vec<StageConstraint> {
         vec![
             StageConstraint::After("http_response".to_string()),
+            // The links tell about content that needs the login.
+            StageConstraint::After("basicauth".to_string()),
+            StageConstraint::After("forwarded_auth".to_string()),
+            StageConstraint::After("status_content".to_string()),
             StageConstraint::Before("reverse_proxy".to_string()),
         ]
     }
@@ -803,6 +807,35 @@ mod tests {
         } else {
             panic!("Expected custom response with body");
         }
+    }
+
+    struct NamedStage(&'static str);
+
+    #[async_trait::async_trait(?Send)]
+    impl Stage<HttpContext> for NamedStage {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        async fn run(&self, _ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+            Ok(StageOutcome::Continue)
+        }
+    }
+
+    // Requirement: a client without a login gets no early hints.
+    #[test]
+    fn early_hints_run_after_authentication() {
+        let registry = ferron_core::registry::StageRegistry::<HttpContext>::new();
+        registry.register(|| Arc::new(EarlyHintsStage));
+        for name in ["basicauth", "forwarded_auth", "status_content"] {
+            registry.register(move || Arc::new(NamedStage(name)));
+        }
+        let order: Vec<String> = registry
+            .get_ordered_factories()
+            .iter()
+            .map(|factory| factory().name().to_string())
+            .collect();
+        assert_eq!(order.last().unwrap(), "early_hints", "{order:?}");
     }
 
     // Requirement: a denial or a redirect needs no login, and a success or a body of the
