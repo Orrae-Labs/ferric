@@ -2,12 +2,13 @@
 
 use std::io::{BufRead as _, BufReader};
 use std::net::TcpListener;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use crate::support::{Ferron, free_port, get, wait_until};
+use crate::support::{Ferron, free_port, get, get_path, get_unix, wait_until};
 use crate::{GLOBAL, Lab, assert_ok, hosts_config};
 
 /// A host that Ferron can only refuse, after it has set up all other hosts.
@@ -70,7 +71,7 @@ fn a_refused_reload_does_not_stop_the_metrics() {
 
 /// The number of requests that the Prometheus endpoint reports.
 fn requests_in_metrics(port: u16) -> Option<u32> {
-    let metrics = crate::support::get_path(port, "/metrics").ok()?;
+    let metrics = get_path(port, "/metrics").ok()?;
     metrics
         .text
         .lines()
@@ -120,4 +121,50 @@ fn a_refused_reload_does_not_stop_the_certificate_polling() {
     polls.lock().clear();
     wait_until("the polling goes on", || polls.lock().len() > 5);
     assert!(!polled("/first"), "{:?}", polls.lock());
+}
+
+/// A page on the Unix socket `socket`.
+fn unix_config(socket: &Path, page: &str) -> String {
+    format!(
+        "{{\nunix \"{}\"\n}}\n{}",
+        socket.display(),
+        page_config(8080, page)
+    )
+}
+
+/// A page on `port`.
+fn tcp_config(port: u16, page: &str) -> String {
+    format!("{GLOBAL}\n{}", page_config(port, page))
+}
+
+fn page_config(port: u16, page: &str) -> String {
+    format!("*:{port} {{\nstatus 200 {{\nbody \"<{page}>\"\n}}\n}}\n")
+}
+
+#[test]
+fn a_refused_reload_keeps_the_unix_listener() {
+    let lab = Lab::new();
+    let socket = lab.path().join("ferron.sock");
+    let port = free_port();
+    let unusable = unusable_host(&lab);
+    let on_unix = |page| get_unix(&socket, "localhost").is_ok_and(|r| r.text.contains(page));
+    let on_tcp = |page| get_path(port, "/").is_ok_and(|r| r.text.contains(page));
+
+    let first = unix_config(&socket, "first");
+    let ferron = Ferron::start_unix(lab.path(), "edge", &socket, &first);
+    assert!(on_unix("first"));
+    refuse_reload(&ferron, &(unix_config(&socket, "refused") + &unusable), 1);
+    assert!(on_unix("first"));
+    refuse_reload(&ferron, &(tcp_config(port, "refused") + &unusable), 2);
+    assert!(on_unix("first"));
+
+    ferron.reload_with(&tcp_config(port, "tcp"));
+    wait_until("the TCP listener replaces the Unix one", || on_tcp("tcp"));
+    wait_until("the socket file is removed", || !socket.exists());
+    refuse_reload(&ferron, &(unix_config(&socket, "refused") + &unusable), 3);
+    assert!(on_tcp("tcp"));
+
+    ferron.reload_with(&unix_config(&socket, "unix"));
+    wait_until("the Unix listener replaces the TCP one", || on_unix("unix"));
+    wait_until("the port is closed", || get_path(port, "/").is_err());
 }

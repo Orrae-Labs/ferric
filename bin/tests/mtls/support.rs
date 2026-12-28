@@ -7,6 +7,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -165,14 +166,29 @@ impl Ferron {
         config: &str,
         roots: Option<&Path>,
     ) -> Self {
-        let mut ferron = Self::spawn(dir, name, config, roots);
-        wait_until(&format!("{name} listens on {port}"), || {
-            if let Some(status) = ferron.child.try_wait().unwrap() {
-                panic!("{name} ended with {status}:\n{}", ferron.log());
-            }
+        let ferron = Self::spawn(dir, name, config, roots);
+        ferron.wait_for(&format!("{name} listens on {port}"), || {
             TcpStream::connect(("127.0.0.1", port)).is_ok()
+        })
+    }
+
+    /// Starts Ferron with `config` and waits for it to listen on `socket`.
+    pub fn start_unix(dir: &Path, name: &str, socket: &Path, config: &str) -> Self {
+        let ferron = Self::spawn(dir, name, config, None);
+        ferron.wait_for(&format!("{name} listens on {}", socket.display()), || {
+            UnixStream::connect(socket).is_ok()
+        })
+    }
+
+    /// Waits until the new process is `ready`.
+    fn wait_for(mut self, what: &str, mut ready: impl FnMut() -> bool) -> Self {
+        wait_until(what, || {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                panic!("ended with {status}:\n{}", self.log());
+            }
+            ready()
         });
-        ferron
+        self
     }
 
     /// Starts Ferron with a `config` it must refuse, and returns its log.
@@ -316,6 +332,13 @@ pub fn get(port: u16, host: &str, headers: &[(&str, &str)]) -> Response {
 /// Requests `path` over cleartext HTTP.
 pub fn get_path(port: u16, path: &str) -> std::io::Result<Response> {
     exchange(connect(port)?, &request_text("localhost", path, &[]))
+}
+
+/// Sends a request over cleartext HTTP on a Unix socket.
+pub fn get_unix(socket: &Path, host: &str) -> std::io::Result<Response> {
+    let stream = UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(DEADLINE))?;
+    exchange(stream, &request_text(host, "/", &[]))
 }
 
 /// Whether the server closed the connection before it sent anything.

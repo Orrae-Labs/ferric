@@ -498,7 +498,6 @@ impl ModuleLoader for BasicHttpModuleLoader {
                     self.cache.clear();
                     return Ok(());
                 }
-                self.unix_cache = None;
             }
 
             let default_port = resolve_default_http_port(&config);
@@ -565,10 +564,9 @@ impl BasicHttpModuleLoader {
     ) -> Result<(), Box<dyn std::error::Error>> {
         UnixHttpModule::validate_listeners(&config.global_config)?;
         let all_hosts = hosts_of_all_ports(port_configs);
-        if let Some(cached) = self.unix_cache.take() {
+        if let Some(cached) = &self.unix_cache {
             cached.reload(registry, &config.global_config, &all_hosts, https_policies)?;
             modules.push(cached.clone());
-            self.unix_cache = Some(cached);
         } else {
             let unix_module = Arc::new(UnixHttpModule::new(
                 registry,
