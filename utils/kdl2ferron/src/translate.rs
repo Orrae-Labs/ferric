@@ -4793,8 +4793,10 @@ mod tests {
         let output = translate_source(
             "example.com {\n  condition \"NOT_ADMIN\" {\n    is_not_equal \"{path}\" \"/admin\"\n  }\n  if \"NOT_ADMIN\" {\n    status 403\n  }\n}\n",
         );
-        assert!(output.contains("!= \"/admin\""), "{output}");
-        assert!(!output.contains("\"/admin\" != \"/admin\""), "{output}");
+        assert!(
+            output.contains("request.uri.path != \"/admin\""),
+            "{output}"
+        );
     }
 
     #[test]
