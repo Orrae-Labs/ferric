@@ -33,8 +33,7 @@ pub(crate) enum ExpectedStatusCodes {
     SuccessfulOrRedirect,
     Specific(u16),
     Any(Vec<u16>),
-    /// From the first code to the second, both included.
-    Range(u16, u16),
+    Range(StatusRange),
 }
 
 impl ExpectedStatusCodes {
@@ -46,8 +45,38 @@ impl ExpectedStatusCodes {
             Self::SuccessfulOrRedirect => (200..400).contains(&status),
             Self::Specific(code) => status == *code,
             Self::Any(codes) => codes.contains(&status),
-            Self::Range(start, end) => (*start..=*end).contains(&status),
+            Self::Range(range) => range.contains(status),
         }
+    }
+}
+
+/// Codes from `first` to `last`, both included. They are in order, and within
+/// 100 to 599.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct StatusRange {
+    first: u16,
+    last: u16,
+}
+
+impl StatusRange {
+    #[inline]
+    #[must_use]
+    pub(crate) const fn new(first: u16, last: u16) -> Option<Self> {
+        if first >= 100 && first <= last && last < 600 {
+            Some(Self { first, last })
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    const fn contains(self, status: u16) -> bool {
+        self.first <= status && status <= self.last
     }
 }
 
@@ -268,3 +297,27 @@ pub(crate) type HealthCheckStateMap = std::sync::Arc<
         rustc_hash::FxBuildHasher,
     >,
 >;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a range includes both of its ends, and is made only of
+    // ordered status codes from 100 to 599.
+    #[test]
+    fn a_status_range_is_ordered_and_includes_its_ends() {
+        let range = ExpectedStatusCodes::Range(StatusRange::new(200, 204).unwrap());
+        for status in [200, 202, 204] {
+            assert!(range.matches(status), "{status}");
+        }
+        for status in [199, 205] {
+            assert!(!range.matches(status), "{status}");
+        }
+
+        assert!(StatusRange::new(100, 599).is_some());
+        assert!(StatusRange::new(200, 200).is_some());
+        for (first, last) in [(204, 200), (99, 200), (200, 600)] {
+            assert_eq!(StatusRange::new(first, last), None);
+        }
+    }
+}

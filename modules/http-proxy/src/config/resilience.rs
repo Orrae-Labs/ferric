@@ -4,7 +4,9 @@ use ferron_core::config::ServerConfigurationBlock;
 
 use super::types::{CircuitBreakerConfig, RetryBudgetConfig};
 use super::{first_duration, first_flag, first_float, first_number, first_positive_u64, first_str};
-use crate::types::health::{ExpectedStatusCodes, HealthCheckMethod, UpstreamHealthCheckConfig};
+use crate::types::health::{
+    ExpectedStatusCodes, HealthCheckMethod, StatusRange, UpstreamHealthCheckConfig,
+};
 
 #[inline]
 pub(super) fn parse_expected_status(
@@ -24,11 +26,9 @@ pub(super) fn parse_expected_status(
             start_str.trim().parse::<u16>(),
             end_str.trim().parse::<u16>(),
         )
-        && start <= end
-        && start >= 100
-        && end < 600
+        && let Some(range) = StatusRange::new(start, end)
     {
-        return Ok(ExpectedStatusCodes::Range(start, end));
+        return Ok(ExpectedStatusCodes::Range(range));
     }
 
     if s.contains(',') {
