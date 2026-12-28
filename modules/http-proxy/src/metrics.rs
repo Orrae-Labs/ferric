@@ -432,8 +432,10 @@ fn backend_attrs(
 
 /// Emit idle/outstanding connection gauges for each backend and worker thread.
 fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
+    use crate::connections::PoolDepth;
+
     let snapshot = crate::connections::POOL_STATS.snapshot();
-    for ((thread_id, upstream), (idle, outstanding)) in snapshot {
+    for ((thread_id, upstream), PoolDepth { idle, outstanding }) in snapshot {
         let mut attrs = backend_attrs(&upstream);
         attrs.push((
             "worker",

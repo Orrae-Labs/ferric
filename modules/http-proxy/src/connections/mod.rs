@@ -448,7 +448,7 @@ mod tests {
         (conn, cm, upstream)
     }
 
-    fn get_stats_snapshot(upstream: &Arc<ResolvedUpstream>) -> (usize, usize) {
+    fn get_stats_snapshot(upstream: &Arc<ResolvedUpstream>) -> PoolDepth {
         let snapshot = POOL_STATS.snapshot();
         let snapshot_for_upstream = snapshot
             .iter()
@@ -462,24 +462,48 @@ mod tests {
         let (conn, _cm, up) = obtain_test_connection();
 
         // There should be one outstanding connection that's just pulled
-        assert_eq!(get_stats_snapshot(&up), (0, 1)); // stats: (idle, outstanding)
+        assert_eq!(
+            get_stats_snapshot(&up),
+            PoolDepth {
+                idle: 0,
+                outstanding: 1
+            }
+        );
 
         drop(conn);
 
         // There should be one idle connection that's just returned to the pool
-        assert_eq!(get_stats_snapshot(&up), (1, 0));
+        assert_eq!(
+            get_stats_snapshot(&up),
+            PoolDepth {
+                idle: 1,
+                outstanding: 0
+            }
+        );
     }
 
     #[test]
     fn test_pooled_connection_lifecycle_take() {
         let (conn, _cm, up) = obtain_test_connection();
-        assert_eq!(get_stats_snapshot(&up), (0, 1)); // stats: (idle, outstanding)
+        assert_eq!(
+            get_stats_snapshot(&up),
+            PoolDepth {
+                idle: 0,
+                outstanding: 1
+            }
+        );
 
         let wrapper = conn.take();
         assert!(wrapper.is_some());
 
         // The taken connection is no longer outstanding and was not stored.
-        assert_eq!(get_stats_snapshot(&up), (0, 0));
+        assert_eq!(
+            get_stats_snapshot(&up),
+            PoolDepth {
+                idle: 0,
+                outstanding: 0
+            }
+        );
     }
 
     #[test]
@@ -487,14 +511,26 @@ mod tests {
         let (mut conn, _cm, up) = obtain_test_connection();
 
         // There should be one outstanding connection that's just pulled
-        assert_eq!(get_stats_snapshot(&up), (0, 1)); // stats: (idle, outstanding)
+        assert_eq!(
+            get_stats_snapshot(&up),
+            PoolDepth {
+                idle: 0,
+                outstanding: 1
+            }
+        );
 
         let wrapper = conn.inner_mut().take().expect("invalid connection state");
         let ret_info = crate::send_request::PoolReturnInfo::from_item(conn, wrapper);
         drop(ret_info);
 
         // There should be one idle connection that's just returned to the pool
-        assert_eq!(get_stats_snapshot(&up), (1, 0));
+        assert_eq!(
+            get_stats_snapshot(&up),
+            PoolDepth {
+                idle: 1,
+                outstanding: 0
+            }
+        );
     }
 
     #[test]
@@ -502,13 +538,25 @@ mod tests {
         let (mut conn, _cm, up) = obtain_test_connection();
 
         // There should be one outstanding connection that's just pulled
-        assert_eq!(get_stats_snapshot(&up), (0, 1)); // stats: (idle, outstanding)
+        assert_eq!(
+            get_stats_snapshot(&up),
+            PoolDepth {
+                idle: 0,
+                outstanding: 1
+            }
+        );
 
         let wrapper = conn.inner_mut().take().expect("invalid connection state");
         let ret_info = crate::send_request::PoolReturnInfo::from_item(conn, wrapper);
         ret_info.discard();
 
         // There should be zero idle connections (the connection is discarded earlier)
-        assert_eq!(get_stats_snapshot(&up), (0, 0));
+        assert_eq!(
+            get_stats_snapshot(&up),
+            PoolDepth {
+                idle: 0,
+                outstanding: 0
+            }
+        );
     }
 }

@@ -20,14 +20,29 @@ pub(crate) static POOL_STATS: LazyLock<PoolStatsCollector> = LazyLock::new(PoolS
 /// Key of the per-thread pool stats: (worker thread, upstream).
 type StatsKey = (ThreadId, Arc<ResolvedUpstream>);
 
+#[derive(Default)]
+struct Counters {
+    idle: AtomicUsize,
+    outstanding: AtomicUsize,
+}
+
+/// The connections of one thread to one upstream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PoolDepth {
+    pub idle: usize,
+    pub outstanding: usize,
+}
+
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct PoolStatsCollector {
-    // AtomicUsize #1 - idle connections
-    // AtomicUsize #2 - outstanding connections
-    inner: DashMap<StatsKey, (AtomicUsize, AtomicUsize), FxBuildHasher>,
+    counters: DashMap<StatsKey, Counters, FxBuildHasher>,
     local_limits: DashMap<Arc<ResolvedUpstream>, AtomicUsize, FxBuildHasher>,
 }
 
@@ -35,7 +50,7 @@ impl PoolStatsCollector {
     #[inline]
     fn new() -> Self {
         Self {
-            inner: DashMap::with_hasher(FxBuildHasher),
+            counters: DashMap::with_hasher(FxBuildHasher),
             local_limits: DashMap::with_hasher(FxBuildHasher),
         }
     }
@@ -51,7 +66,7 @@ impl PoolStatsCollector {
             return;
         }
         let entry = self.counters(thread_id, upstream);
-        entry.value().0.fetch_sub(evicted, Ordering::Relaxed);
+        entry.value().idle.fetch_sub(evicted, Ordering::Relaxed);
     }
 
     #[inline]
@@ -62,9 +77,9 @@ impl PoolStatsCollector {
         had_idle: bool,
     ) {
         let entry = self.counters(thread_id, upstream);
-        entry.value().1.fetch_add(1, Ordering::Relaxed);
+        entry.value().outstanding.fetch_add(1, Ordering::Relaxed);
         if had_idle {
-            entry.value().0.fetch_sub(1, Ordering::Relaxed);
+            entry.value().idle.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
@@ -76,14 +91,16 @@ impl PoolStatsCollector {
         stored: bool,
     ) {
         let entry = self.counters(thread_id, upstream);
-        entry.value().1.fetch_sub(1, Ordering::Relaxed);
+        entry.value().outstanding.fetch_sub(1, Ordering::Relaxed);
         if stored {
-            entry.value().0.fetch_add(1, Ordering::Relaxed);
+            entry.value().idle.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     #[inline]
     pub(crate) fn record_local_limit(&self, upstream: &Arc<ResolvedUpstream>, local_limit: usize) {
+        // FIXME: `usize::MAX` stands for a limit that is not set yet. On 32-bit
+        // targets a larger configured limit saturates to it, and is not reported.
         let entry = self.local_limits.get(upstream).unwrap_or_else(|| {
             self.local_limits
                 .entry(upstream.clone())
@@ -93,32 +110,30 @@ impl PoolStatsCollector {
         entry.value().store(local_limit, Ordering::Relaxed);
     }
 
-    /// The (idle, outstanding) counters of one thread and upstream, created
-    /// at zero on first use.
+    /// The counters of one thread and upstream, created at zero on first use.
     fn counters(
         &self,
         thread_id: ThreadId,
         upstream: &Arc<ResolvedUpstream>,
-    ) -> dashmap::mapref::one::Ref<'_, StatsKey, (AtomicUsize, AtomicUsize)> {
+    ) -> dashmap::mapref::one::Ref<'_, StatsKey, Counters> {
         let key = (thread_id, upstream.clone());
-        self.inner.get(&key).unwrap_or_else(|| {
-            self.inner
-                .entry(key)
-                .or_insert_with(|| (AtomicUsize::new(0), AtomicUsize::new(0)))
-                .downgrade()
-        })
+        self.counters
+            .get(&key)
+            .unwrap_or_else(|| self.counters.entry(key).or_default().downgrade())
     }
 
     #[inline]
     #[must_use]
-    pub(crate) fn snapshot(&self) -> Vec<(StatsKey, (usize, usize))> {
-        self.inner
+    pub(crate) fn snapshot(&self) -> Vec<(StatsKey, PoolDepth)> {
+        self.counters
             .iter()
             .map(|entry| {
                 let key = entry.key().clone();
-                let idle = entry.value().0.load(Ordering::Relaxed);
-                let outstanding = entry.value().1.load(Ordering::Relaxed);
-                (key, (idle, outstanding))
+                let depth = PoolDepth {
+                    idle: entry.value().idle.load(Ordering::Relaxed),
+                    outstanding: entry.value().outstanding.load(Ordering::Relaxed),
+                };
+                (key, depth)
             })
             .collect()
     }
@@ -174,9 +189,14 @@ mod tests {
 
         let snapshot = collector.snapshot();
         assert_eq!(snapshot.len(), 1);
-        let ((_thread_id, recorded_upstream), (idle, outstanding)) = &snapshot[0];
+        let ((_thread_id, recorded_upstream), depth) = &snapshot[0];
         assert_eq!(recorded_upstream.proxy_to, "http://backend");
-        assert_eq!(*idle, 0);
-        assert_eq!(*outstanding, 1);
+        assert_eq!(
+            *depth,
+            PoolDepth {
+                idle: 0,
+                outstanding: 1
+            }
+        );
     }
 }
