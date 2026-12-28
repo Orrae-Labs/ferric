@@ -1,5 +1,6 @@
 use std::{io::Write, path::Path};
 
+use futures_util::StreamExt;
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt, TestcontainersError,
     core::{ContainerPort, Mount, WaitFor, wait::HttpWaitStrategy},
@@ -54,6 +55,30 @@ fn cache_status_header(response: &reqwest::Response) -> String {
         .to_string()
 }
 
+/// Requests `path` with `urls` different queries on both hosts, twice, and returns how many of the
+/// second requests were cache hits. This is at most the number of entries that the zones of the two
+/// hosts hold together.
+async fn count_cached(client: &reqwest::Client, port: u16, path: &str, urls: usize) -> usize {
+    let request_all = async || {
+        let hosts = ["host-a.example.com", "host-b.example.com"];
+        let requests = hosts
+            .into_iter()
+            .flat_map(|host| (0..urls).map(move |n| (host, format!("{path}?n={n}"))));
+        futures_util::stream::iter(requests)
+            .map(|(host, uri)| async move {
+                let response = get(client, port, host, &uri).await;
+                assert_eq!(response.status(), reqwest::StatusCode::OK);
+                is_cache_hit(&response)
+            })
+            .buffered(32)
+            .filter(|is_hit| std::future::ready(*is_hit))
+            .count()
+            .await
+    };
+    assert_eq!(request_all().await, 0);
+    request_all().await
+}
+
 #[tokio::test]
 async fn test_cache_zone_global_shared() {
     common::ensure_crypto_provider();
@@ -68,7 +93,7 @@ async fn test_cache_zone_global_shared() {
             r#"
       {
         cache {
-          max_entries 1024
+          max_entries 128
         }
       }
 
@@ -139,6 +164,12 @@ async fn test_cache_zone_global_shared() {
         "expected hit for host-b, got: {cache_status}"
     );
 
+    let cached = count_cached(&client, port, "/test.txt", 100).await;
+    assert!(
+        (1..=128).contains(&cached),
+        "the hosts do not share the global zone: {cached} entries"
+    );
+
     container.stop().await.unwrap();
 }
 
@@ -156,7 +187,7 @@ async fn test_cache_zone_per_host_opt_out() {
             r#"
       {
         cache {
-          max_entries 1024
+          max_entries 128
         }
       }
 
@@ -171,7 +202,7 @@ async fn test_cache_zone_per_host_opt_out() {
         file_cache_control "public, max-age=60"
         cache true
         cache {
-          max_entries 512
+          max_entries 128
         }
       }
     "#
@@ -223,6 +254,12 @@ async fn test_cache_zone_per_host_opt_out() {
         "host-b expected hit, got: {cache_status}"
     );
 
+    let cached = count_cached(&client, port, "/test.txt", 100).await;
+    assert!(
+        cached > 128,
+        "host-b stores in the global zone: {cached} entries"
+    );
+
     container.stop().await.unwrap();
 }
 
@@ -242,7 +279,7 @@ async fn test_cache_zone_named_shared() {
         cache {
           max_entries 1024
           zone "shared" {
-            max_entries 1024
+            max_entries 128
           }
         }
       }
@@ -320,6 +357,12 @@ async fn test_cache_zone_named_shared() {
         "host-b second request should hit, got: {cache_status}"
     );
 
+    let cached = count_cached(&client, port, "/page.txt", 100).await;
+    assert!(
+        (1..=128).contains(&cached),
+        "the hosts do not share the named zone: {cached} entries"
+    );
+
     container.stop().await.unwrap();
 }
 
@@ -394,6 +437,10 @@ async fn test_cache_zone_per_host_default() {
         is_cache_hit(&resp),
         "host-b expected hit, got: {cache_status}"
     );
+
+    // A zone holds 1024 entries by default.
+    let cached = count_cached(&client, port, "/item.txt", 800).await;
+    assert!(cached > 1024, "the hosts share one zone: {cached} entries");
 
     container.stop().await.unwrap();
 }
