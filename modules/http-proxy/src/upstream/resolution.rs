@@ -54,14 +54,11 @@ pub(crate) struct SelectionExclusions {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct SelectionOutcome {
-    /// The selected upstream.
     pub upstream: Arc<ResolvedUpstream>,
-    /// Connection tracker for LeastConnections/TwoRandomChoices.
-    /// `None` for Random/RoundRobin algorithms.
+    /// Counts as an active connection while a clone is alive.
     pub tracker: Option<Arc<()>>,
     /// `None` unless the algorithm compared the scores of two candidates.
     pub selected_score: Option<f64>,
-    /// Backends skipped during this selection round.
     pub exclusions: SelectionExclusions,
 }
 
@@ -137,7 +134,6 @@ impl ChangedCircuits {
 }
 
 impl<'a> BackendSet<'a> {
-    /// Create a backend set over the given selection state.
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is one independent borrowed piece of selection state; a parameter struct would repeat the fields of `BackendSet`"
@@ -171,7 +167,6 @@ impl<'a> BackendSet<'a> {
         }
     }
 
-    /// Count how many backends are currently available for selection.
     #[inline]
     #[must_use]
     pub(crate) fn available_count(&self) -> usize {
@@ -365,7 +360,6 @@ impl<'a> BackendSet<'a> {
             // half-open slot freed) and are re-offered on later retry rounds.
             self.tried.insert(Arc::clone(&upstream));
 
-            // Get the tracker (already initialized by select_backend_index)
             super::lb::selector::initialize_tracker(self.conn_state, &upstream);
             let tracker = super::lb::selector::get_tracker(self.conn_state, &upstream);
             return Some(SelectionOutcome {
@@ -379,13 +373,11 @@ impl<'a> BackendSet<'a> {
         None
     }
 
-    /// Mark that the circuit breaker state of a backend has changed, so metrics can be updated.
     #[inline]
     pub(crate) fn mark_circuit_state_changed(&mut self, upstream: Arc<ResolvedUpstream>) {
         self.changed_circuits.insert(upstream);
     }
 
-    /// Obtain circuit breaker metrics for backends whose circuit breaker state has been changed
     #[inline]
     #[must_use]
     pub(crate) fn get_circuit_metrics(&self) -> crate::metrics::CircuitBreakerMetrics {

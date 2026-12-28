@@ -65,21 +65,18 @@ impl<'a> CircuitBreaker<'a> {
         }
     }
 
-    /// The underlying state map, used by the load-balancer selectors.
     #[inline]
     #[must_use]
     pub(super) const fn state(&self) -> Option<&'a CircuitBreakerStateMap> {
         self.state
     }
 
-    /// The slow-start duration from the circuit-breaker configuration.
     #[inline]
     #[must_use]
     pub(super) const fn slow_start_duration(&self) -> Duration {
         self.config.slow_start_duration
     }
 
-    /// Whether a backend is currently available for new circuit-breaker traffic.
     #[inline]
     #[must_use]
     pub(super) fn is_available(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
@@ -133,12 +130,6 @@ impl<'a> CircuitBreaker<'a> {
         })
     }
 
-    /// Record a circuit breaker slot acquisition attempt.
-    ///
-    /// The decision is delegated to `refusal`: backends that
-    /// are unavailable (closed-circuit cooldown, half-open slot busy) are
-    /// rejected without any state transitions. Otherwise the state machine
-    /// advances (open -> half-open) and the acquisition is emitted.
     #[inline]
     #[must_use]
     pub(super) fn try_acquire(&self, upstream: &Arc<ResolvedUpstream>) -> Acquisition {
@@ -233,6 +224,11 @@ impl<'a> CircuitBreaker<'a> {
         upstream: &Arc<ResolvedUpstream>,
         opened_at: Instant,
     ) {
+        // FIXME: the phase is spread over fields that are stored one by one. Two
+        // requests can both get here and both be admitted, with the events
+        // emitted twice. A failure that reopens the circuit between the next two
+        // lines loses its `opened_at`, and `refusal` then refuses every request
+        // until another failure is recorded.
         state.status.store(CircuitStatus::HalfOpen);
         *state.opened_at.write() = None;
         state.half_open_in_flight.store(true, Ordering::Relaxed);

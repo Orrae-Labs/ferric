@@ -1,7 +1,4 @@
 //! Upstream resolution and load balancing logic.
-//!
-//! This module re-exports types from `crate::types` and provides upstream-specific
-//! functions (affinity, circuit breaker, resolution).
 
 mod affinity;
 #[expect(
@@ -27,7 +24,6 @@ mod tests;
 use ferron_observability::LogAttributeValue;
 use std::hash::BuildHasher;
 
-// Re-export upstream-specific functions
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

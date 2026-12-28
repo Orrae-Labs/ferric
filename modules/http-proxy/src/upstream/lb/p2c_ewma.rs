@@ -2,13 +2,8 @@
 //! adaptive load balancing state and functions.
 //!
 //! Each backend maintains an EWMA of its response latency. The selection
-//! algorithm picks two random backends and compares their combined score:
-//!
-//! ```text
-//! score = decayed_ewma + active_connections * connection_penalty
-//! ```
-//!
-//! The backend with the lower score is selected. New backends (fewer than
+//! algorithm picks two random backends and selects the one with the lower
+//! score. New backends (fewer than
 //! `WARMUP_SAMPLES` samples) use a simple running average to build a baseline
 //! before switching to exponential smoothing.
 
