@@ -328,13 +328,14 @@ fn only_the_listed_users_can_log_in_after_a_migration() {
         "Every configured user of an outer block is accepted for `status 401 users=\"alice\"`";
     assert!(warnings[0].starts_with(expected), "{warnings:?}");
     let siblings = "localhost:PORT {\nALICE\nBOB\nlocation \"/a\" {\nstatus 401 users=\"alice\"\n}\nlocation \"/a/b\" {\nstatus 401 users=\"bob\"\n}\n}\n";
-    let warnings = check_requests(&lab, siblings, &[("/a", BOB, 401), ("/a/b", None, 401)]);
-    assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.contains("`location \"/a\"` and `location \"/a/b\"`")),
-        "{warnings:?}"
-    );
+    let requests = [
+        ("/a", BOB, 401),
+        ("/a", ALICE, 404),
+        ("/a/b", ALICE, 401),
+        ("/a/b", BOB, 404),
+    ];
+    let warnings = check_requests(&lab, siblings, &requests);
+    assert_eq!(warnings, Vec::<String>::new());
 }
 
 // Requirement: a warning names each `status` that needs a login in only one of Ferron 2 and
@@ -752,6 +753,11 @@ struct Backend {
 
 impl Backend {
     fn start(status: &'static str) -> Self {
+        Self::start_for(None, status)
+    }
+
+    /// Answers requests for other paths than `path` with 404.
+    fn start_for(path: Option<&'static str>, status: &'static str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let requests = Arc::new(AtomicUsize::new(0));
@@ -760,7 +766,10 @@ impl Backend {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut head = BufReader::new(&stream).lines();
+                let start = head.next().map_or_else(String::new, Result::unwrap);
                 while head.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+                let is_known = path.is_none_or(|path| start.split(' ').nth(1) == Some(path));
+                let status = if is_known { status } else { "404 Not Found" };
                 counter.fetch_add(1, Ordering::Relaxed);
                 let answer =
                     format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -1147,7 +1156,6 @@ fn overlapping_blocks_are_reported_in_a_migration() {
             (admin, "if \"C\""),
             ("if \"C\"", "if \"D\""),
             ("if \"C\"", "if_not \"D\""),
-            ("location \"/admin\"", "location \"/admin//x/\""),
         ] {
             let warnings = warnings_for(&format!(
                 "{one} {{\nroot \"/a\"\n}}\n{other} {{\n{setting}\n}}"
@@ -1281,4 +1289,81 @@ fn variables_on_the_right_stay_variables_after_a_migration() {
         );
         check_requests(&lab, &kdl, &[("/", Some(header), status)]);
     }
+}
+
+// Requirement: a request gets the settings of only the longest `location` for it, as
+// in Ferron 2, whatever the order of the blocks is.
+#[test]
+fn only_the_longest_location_counts_after_a_migration() {
+    let lab = Lab::new();
+    let site = lab.path().join("site");
+    std::fs::create_dir_all(site.join("api")).unwrap();
+    for file in ["index.html", "page", "api/file", "file"] {
+        std::fs::write(site.join(file), "").unwrap();
+    }
+    let root = format!("root \"{}\"", site.display());
+
+    // The example of the documentation of Ferron 2.
+    let backend = Backend::start_for(Some("/api/users"), "202 Accepted");
+    let proxy = |path: &str| format!("proxy \"http://127.0.0.1:{}{path}\"", backend.port);
+    let page = format!(
+        "location \"/\" {{\n{root}\nrewrite \"^/.*\" \"/\" directory=#false file=#false last=#true\n}}"
+    );
+    for api in [
+        format!(
+            "location \"/api\" remove_base=#true {{\n{}\n}}",
+            proxy("/api")
+        ),
+        format!("location \"/api\" {{\n{}\n}}", proxy("/")),
+    ] {
+        for blocks in [format!("{api}\n{page}"), format!("{page}\n{api}")] {
+            let kdl = format!("localhost:PORT {{\n{blocks}\n}}\n");
+            let requests = [
+                ("/api/users", None, 202),
+                ("/api/other", None, 404),
+                ("/some/view", None, 200),
+                ("/apis", None, 200),
+            ];
+            let warnings = check_requests(&lab, &kdl, &requests);
+            assert_eq!(warnings, Vec::<String>::new());
+        }
+    }
+
+    // Escapes and slashes do not lead around the longer location.
+    let secret = "location \"/api\"REMOVE {\nblock \"127.0.0.1\"\n}";
+    let others = format!("location \"/\"REMOVE {{\n{root}\nblock #null\n}}");
+    let deeper = format!("location \"/api/file\"REMOVE {{\n{root}\n}}");
+    for (first, second) in [
+        ("", ""),
+        (" remove_base=#true", " remove_base=#true"),
+        ("", " remove_base=#true"),
+    ] {
+        let mut blocks = [
+            others.replace("REMOVE", first),
+            secret.replace("REMOVE", second),
+            deeper.replace("REMOVE", " remove_base=#true"),
+        ];
+        for _ in 0..2 {
+            blocks.reverse();
+            let kdl = format!("localhost:PORT {{\n{}\n}}\n", blocks.join("\n"));
+            let requests = [
+                ("/page", None, 200),
+                ("/api", None, 403),
+                ("/api/page", None, 403),
+                ("/%61pi/page", None, 403),
+                ("//api/page", None, 403),
+                ("/api%2Fpage", None, 403),
+                ("/api/file", None, 200),
+            ];
+            check_requests(&lab, &kdl, &requests);
+        }
+    }
+
+    // Ferron 2 did not remove `/a` from the URL here.
+    let kdl = "app.test {\nlocation \"/a\" remove_base=#true {\ncgi\n}\nlocation \"/a/b\" {\nroot \"/a\"\n}\n}\n";
+    let warnings = convert(&lab, kdl).warnings;
+    assert!(
+        warnings[0].starts_with("Ferron 3 removes `/a` from the URL"),
+        "{warnings:?}"
+    );
 }

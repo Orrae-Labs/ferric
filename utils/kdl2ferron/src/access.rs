@@ -41,8 +41,8 @@ const LOST_IN_NAMED_HOSTS: [&str; 14] = [
 /// Other directives that decide who gets what. Overlapping blocks can differ in them.
 const OTHER_ACCESS_DIRECTIVES: [&str; 3] = ["abort", "disable_url_sanitizer", "user"];
 
-/// The access directives of a block and of those in it, by name.
-type AccessSettings = BTreeMap<String, Vec<String>>;
+/// The directives of a block and of those in it, by name.
+type Settings = BTreeMap<String, Vec<String>>;
 
 #[derive(Clone)]
 struct User {
@@ -101,7 +101,8 @@ pub(crate) struct Access {
 enum Scope {
     If(String),
     IfNot(String),
-    Location { path: String, is_simulated: bool },
+    /// Its [`hosts::path`].
+    Location(String),
 }
 
 /// The settings for the whole server.
@@ -368,33 +369,33 @@ impl Access {
 }
 
 /// Reports where Ferron 2 used one of several blocks in `nodes` for a request, and
-/// Ferron 3 uses all of them, if this can change who gets access.
+/// Ferron 3 uses all of them, if they differ.
 fn report_overlaps(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnostics) {
-    let mut scopes: Vec<(Scope, AccessSettings)> = Vec::new();
+    let mut scopes: Vec<(Scope, Settings)> = Vec::new();
     for node in nodes {
         let Some(children) = &node.children else {
             continue;
         };
-        let settings = access_settings(&children.nodes);
-        if node.name() == "error_config" && !settings.is_empty() {
+        let access = access_settings(&children.nodes);
+        if node.name() == "error_config" && !access.is_empty() {
             diagnostics.report(&format!(
                 "Review the access rules in the `handle_error` block that `error_config` became: {}.",
-                names_of(settings.keys())
+                names_of(access.keys())
             ));
         }
         let Some(scope) = Scope::of(node) else {
             continue;
         };
-        let own = |node: &&Node<'static>| is_access_directive(node.name());
+        let own = |node: &&Node<'static>| is_setting(node);
         let own: BTreeSet<_> = children.nodes.iter().filter(own).map(Node::name).collect();
         if !own.is_empty() && children.nodes.iter().any(|node| Scope::of(node).is_some()) {
             diagnostics.report(&format!(
                 "In Ferron 2, the blocks in {scope} did not get its own settings. In Ferron 3, they \
-                 do. Review the access rules in them: {}.",
+                 do. Review the settings of these blocks: {}.",
                 names_of(own.into_iter())
             ));
         }
-        scopes.push((scope, settings));
+        scopes.push((scope, settings(&children.nodes, &is_setting)));
     }
     for (index, (scope, settings)) in scopes.iter().enumerate() {
         for (other_scope, other) in scopes.iter().skip(index + 1) {
@@ -408,7 +409,7 @@ fn report_overlaps(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnosti
             diagnostics.report(&format!(
                 "For a request that both {scope} and {other_scope} are for, Ferron 2 used only one \
                  of the two blocks. Ferron 3 uses both, and adds up users and addresses. Review \
-                 their access rules: {}.",
+                 their settings: {}.",
                 names_of(different.into_iter())
             ));
         }
@@ -424,20 +425,32 @@ fn is_access_directive(name: &str) -> bool {
     LOST_IN_NAMED_HOSTS.contains(&name) || OTHER_ACCESS_DIRECTIVES.contains(&name)
 }
 
-fn access_settings(nodes: &[Node<'static>]) -> AccessSettings {
-    let mut settings = AccessSettings::new();
+/// Whether `node` sets something for requests, unlike a `condition` or a block that
+/// is for some of them.
+fn is_setting(node: &Node<'static>) -> bool {
+    !matches!(node.name(), "condition" | "error_config") && Scope::of(node).is_none()
+}
+
+fn access_settings(nodes: &[Node<'static>]) -> Settings {
+    settings(nodes, &|node| is_access_directive(node.name()))
+}
+
+/// The directives in `nodes`, and in the blocks for some of the requests, that are
+/// `wanted`.
+fn settings(nodes: &[Node<'static>], wanted: &dyn Fn(&Node<'static>) -> bool) -> Settings {
+    let mut found = Settings::new();
     for node in nodes {
-        if is_access_directive(node.name()) {
-            let values = settings.entry(node.name().to_owned()).or_default();
+        if wanted(node) {
+            let values = found.entry(node.name().to_owned()).or_default();
             values.push(description(node));
         } else if let (Some(scope), Some(children)) = (Scope::of(node), &node.children) {
-            for (name, values) in access_settings(&children.nodes) {
+            for (name, values) in settings(&children.nodes, wanted) {
                 let values = values.into_iter().map(|value| format!("{scope} {value}"));
-                settings.entry(name).or_default().extend(values);
+                found.entry(name).or_default().extend(values);
             }
         }
     }
-    settings
+    found
 }
 
 /// The content of `node`, without its layout.
@@ -487,10 +500,7 @@ impl Scope {
         match node.name() {
             "if" => Some(Self::If(name)),
             "if_not" => Some(Self::IfNot(name)),
-            "location" => Some(Self::Location {
-                path: hosts::path(&name),
-                is_simulated: !is_location_without_base(node),
-            }),
+            "location" => Some(Self::Location(hosts::path(&name))),
             _ => None,
         }
     }
@@ -500,18 +510,9 @@ impl Scope {
             (Self::If(name), Self::IfNot(other)) | (Self::IfNot(name), Self::If(other)) => {
                 name != other
             }
-            (
-                Self::Location { path, is_simulated },
-                Self::Location {
-                    path: other,
-                    is_simulated: is_other_simulated,
-                },
-            ) => {
-                // Ferron 3 uses only one `location` for a request.
-                (*is_simulated || *is_other_simulated)
-                    && (is_below(path, other) || is_below(other, path))
-            }
-            (Self::If(_) | Self::IfNot(_) | Self::Location { .. }, _) => true,
+            // The converted blocks exclude the requests for longer locations.
+            (Self::Location(_), Self::Location(_)) => false,
+            (Self::If(_) | Self::IfNot(_) | Self::Location(_), _) => true,
         }
     }
 }
@@ -521,13 +522,18 @@ impl std::fmt::Display for Scope {
         match self {
             Self::If(name) => write!(f, "`if \"{name}\"`"),
             Self::IfNot(name) => write!(f, "`if_not \"{name}\"`"),
-            Self::Location { path, .. } if path.is_empty() => write!(f, "`location \"/\"`"),
-            Self::Location { path, .. } => write!(f, "`location \"{path}\"`"),
+            Self::Location(path) if path.is_empty() => write!(f, "`location \"/\"`"),
+            Self::Location(path) => write!(f, "`location \"{path}\"`"),
         }
     }
 }
 
-fn is_below(path: &str, base: &str) -> bool {
+/// Whether `path` is `base` or below it, both as [`hosts::path`] writes them.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_below(path: &str, base: &str) -> bool {
     path.strip_prefix(base)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
@@ -987,7 +993,7 @@ fn report_redirect_of_inner_logins(
             continue;
         };
         let can_be_inside = match &scope {
-            Scope::Location { path, .. } => {
+            Scope::Location(path) => {
                 redirected.is_empty()
                     || redirected.iter().any(|filter| match filter {
                         Filter::Url(url) => is_below(&percent_decoded(url), path),

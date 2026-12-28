@@ -1847,6 +1847,7 @@ dependencies = [
  "rand 0.10.4",
  "regex",
  "regex-syntax",
+ "urlencoding",
  "winresource",
 ]
 

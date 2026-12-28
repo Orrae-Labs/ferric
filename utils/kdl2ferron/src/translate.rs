@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use crate::access::{Access, ServerAccess, translate_address_status};
+use crate::access::{
+    Access, ServerAccess, first_value, is_below, is_location_without_base, text,
+    translate_address_status,
+};
 use crate::addresses::{Addresses, RangeNote, UnsupportedEntry, canonical_address};
 use crate::client_certificates;
 use crate::host_tls;
@@ -3640,92 +3643,119 @@ fn condition_operand(
     }
 }
 
+/// Translates a `location`, for which Ferron 2 used no settings of another one.
+///
+/// Ferron 3 uses those of every location that the path of a request begins with, so
+/// a condition keeps requests for a longer location away from a shorter one.
 fn translate_location(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
 ) -> Result<(), anyhow::Error> {
-    let BlockContext {
-        statements,
-        access,
-        diagnostics,
-        ..
-    } = ctx;
-    let location_path = node
-        .entries
-        .first()
-        .and_then(|e| kdl_str(&e.value))
+    let location_path = first_value(node)
+        .and_then(text)
         .ok_or_else(|| anyhow::anyhow!("location condition must be a string name"))?;
-    let remove_base = node
-        .entries
+    let children = node
+        .children
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("location block must have children"))?;
+    let removes_base = is_location_without_base(node);
+    let path = hosts::path(&location_path);
+    let longer: Vec<_> = ctx
+        .nodes
         .iter()
-        .find(|e| e.key() == Some("remove_base"))
-        .and_then(|e| kdl_bool(&e.value))
-        .unwrap_or(false);
-    if remove_base {
-        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-            trailing_comment: None,
-            name: "location".to_string(),
-            args: vec![ferronconf::Value::String(
-                location_path.to_string(),
-                ferronconf::Span { line: 0, column: 0 },
-            )],
-            block: Some(process_block(
-                &node
-                    .children
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("location block must have children"))?
-                    .nodes,
-                access,
-                diagnostics,
-            )?),
-            span: ferronconf::Span { line: 0, column: 0 },
-        }));
-    } else {
-        // Since in Ferron 3 "location" blocks always strip base paths,
-        // we have to use "if" with custom "match" block.
-        diagnostics.todo(format!("'location {location_path}' (with remove_base: false) is simulated using 'if' and 'match' blocks in Ferron 3."));
-        let match_id = rand::random::<u64>();
-        let match_id_str = format!("ferron2__location_{match_id:x}");
-        statements.push(ferronconf::Statement::MatchBlock(ferronconf::MatchBlock {
-            trailing_comment: None,
-            matcher: match_id_str.clone(),
-            expr: vec![ferronconf::MatcherExpression {
-                left: ferronconf::Operand::Identifier(
-                    vec!["request".to_string(), "uri".to_string(), "path".to_string()],
-                    ferronconf::Span { line: 0, column: 0 },
-                ),
-                right: ferronconf::Operand::String(
-                    format!(
-                        "^{}(?:$|/)",
-                        regex_syntax::escape(location_path.trim_end_matches('/'))
-                    ),
-                    ferronconf::Span { line: 0, column: 0 },
-                ),
-                op: ferronconf::Operator::Regex,
-                span: ferronconf::Span { line: 0, column: 0 },
-            }],
-            span: ferronconf::Span { line: 0, column: 0 },
-        }));
-        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-            trailing_comment: None,
-            name: "if".to_string(),
-            args: vec![ferronconf::Value::String(
-                match_id_str,
-                ferronconf::Span { line: 0, column: 0 },
-            )],
-            block: Some(process_block(
-                &node
-                    .children
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("location block must have children"))?
-                    .nodes,
-                access,
-                diagnostics,
-            )?),
-            span: ferronconf::Span { line: 0, column: 0 },
-        }));
+        .filter(|other| other.name() == "location")
+        .filter_map(|other| Some((hosts::path(&first_value(other).and_then(text)?), other)))
+        .filter(|(other, _)| *other != path && is_below(other, &path))
+        .collect();
+    if removes_base {
+        for (other, _) in longer
+            .iter()
+            .filter(|(_, node)| !is_location_without_base(node))
+        {
+            ctx.diagnostics.report(&format!(
+                "Ferron 3 removes `{path}` from the URL of requests for `location \"{other}\"`, \
+                 too, as `location \"{path}\"` has `remove_base=#true`. Ferron 2 did not. Check the \
+                 URLs that `location \"{other}\"` uses."
+            ));
+        }
     }
+
+    let mut expr = Vec::new();
+    if !removes_base && !path.is_empty() {
+        expr.push(path_expression(&path, ferronconf::Operator::Regex));
+    }
+    expr.extend(
+        longer
+            .iter()
+            .map(|(other, _)| path_expression(other, ferronconf::Operator::NotRegex)),
+    );
+    let mut block = process_block(&children.nodes, &ctx.access, ctx.diagnostics)?;
+    if !expr.is_empty() {
+        let name = format!("ferron2__location_{:x}", rand::random::<u64>());
+        let matcher = ferronconf::Statement::MatchBlock(ferronconf::MatchBlock {
+            trailing_comment: None,
+            matcher: name.clone(),
+            expr,
+            span: ferronconf::Span { line: 0, column: 0 },
+        });
+        let conditional = block_directive("if", name, block);
+        if !removes_base {
+            // A `location` of Ferron 3 always removes its path from the URL.
+            ctx.diagnostics.todo(format!(
+                "'location {location_path}' (with remove_base: false) is simulated using 'if' and \
+                 'match' blocks in Ferron 3."
+            ));
+            ctx.statements.extend([matcher, conditional]);
+            return Ok(());
+        }
+        block = empty_block();
+        block.statements = vec![matcher, conditional];
+    }
+    ctx.statements
+        .push(block_directive("location", location_path, block));
     Ok(())
+}
+
+fn block_directive(
+    name: &str,
+    argument: String,
+    block: ferronconf::Block,
+) -> ferronconf::Statement {
+    ferronconf::Statement::Directive(ferronconf::Directive {
+        trailing_comment: None,
+        name: name.to_owned(),
+        args: vec![ferronconf::Value::String(
+            argument,
+            ferronconf::Span { line: 0, column: 0 },
+        )],
+        block: Some(block),
+        span: ferronconf::Span { line: 0, column: 0 },
+    })
+}
+
+/// Compares the path of a request with that of a `location`, like Ferron 3 does:
+/// by segments, and also if characters are escaped.
+fn path_expression(location: &str, op: ferronconf::Operator) -> ferronconf::MatcherExpression {
+    let mut pattern = "^".to_owned();
+    for segment in location.split('/').filter(|segment| !segment.is_empty()) {
+        pattern.push_str(r"(?:[/\\]|%2[fF]|%5[cC])+");
+        let segment = urlencoding::decode(segment).unwrap_or_else(|_| segment.into());
+        for character in segment.chars() {
+            let literal = regex_syntax::escape(character.encode_utf8(&mut [0; 4]));
+            pattern.push_str("(?:");
+            pattern.push_str(&literal);
+            pattern.push_str("|(?i:");
+            let escapes = character.encode_utf8(&mut [0; 4]).to_owned().into_bytes();
+            pattern.extend(escapes.iter().map(|byte| format!("%{byte:02X}")));
+            pattern.push_str("))");
+        }
+    }
+    pattern.push_str(r"(?:$|[/\\]|%2[fF]|%5[cC])");
+    matcher_expression(
+        identifier_operand(&["request", "uri", "path"]),
+        ferronconf::Operand::String(pattern, ferronconf::Span { line: 0, column: 0 }),
+        op,
+    )
 }
 
 fn translate_default_http_port(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
