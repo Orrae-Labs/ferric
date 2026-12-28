@@ -141,14 +141,14 @@ pub enum TlsClientAuthCaSource {
 
 /// Client authentication (mTLS) configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TlsClientAuthConfig {
-    /// Whether client authentication is enabled.
-    pub enabled: bool,
-    /// Whether client certificates are required (`true`) or optional (`false`).
-    /// When optional, the server offers client certs but allows anonymous connections.
-    pub required: bool,
-    /// Source of trusted CA certificates for verifying client certificates.
-    pub ca_source: TlsClientAuthCaSource,
+pub enum TlsClientAuthConfig {
+    Disabled,
+    /// The server asks for a certificate that a CA of `ca_source` issued.
+    Enabled {
+        /// Whether a client without a certificate is refused.
+        required: bool,
+        ca_source: TlsClientAuthCaSource,
+    },
 }
 
 impl TlsClientAuthConfig {
@@ -166,21 +166,20 @@ impl TlsClientAuthConfig {
     /// If `client_auth_ca` is omitted, defaults to `webpki`.
     #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Self {
-        let enabled = config.get_flag("client_auth");
-        let required = enabled
-            && config
-                .get_value("client_auth_required")
-                .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
-                .unwrap_or(true);
-
+        if !config.get_flag("client_auth") {
+            return Self::Disabled;
+        }
+        let required = config
+            .get_value("client_auth_required")
+            .and_then(ServerConfigurationValue::as_boolean)
+            .unwrap_or(true);
         let ca_source = match collect_first_string(config, "client_auth_ca").as_deref() {
             Some("system") => TlsClientAuthCaSource::SystemRoots,
             Some("webpki") | None => TlsClientAuthCaSource::WebPkiRoots,
             Some(path) => TlsClientAuthCaSource::SingleCaCert(path.to_string()),
         };
 
-        Self {
-            enabled,
+        Self::Enabled {
             required,
             ca_source,
         }
@@ -638,5 +637,62 @@ mod crypto_validation_tests {
         assert!(validate_tls_crypto(&block(&[("cipher_suite", suite)])).is_err());
         assert!(validate_tls_crypto(&block(&[("min_version", "TLSv1.2")])).is_err());
         assert!(validate_tls_crypto(&block(&[("max_version", "TLSv1.2")])).is_err());
+    }
+}
+
+#[cfg(test)]
+mod client_auth_config_tests {
+    use super::*;
+
+    fn parse(directives: &[(&str, ServerConfigurationValue)]) -> TlsClientAuthConfig {
+        let directives = directives.iter().map(|(name, value)| {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![value.clone()],
+                children: None,
+                span: None,
+            };
+            ((*name).to_owned(), vec![entry])
+        });
+        TlsClientAuthConfig::from_config(&ServerConfigurationBlock {
+            directives: Arc::new(directives.collect()),
+            matchers: rustc_hash::FxHashMap::default(),
+            span: None,
+        })
+    }
+
+    // Requirement: the other settings have no effect without `client_auth`,
+    // and with it a certificate is required and checked against the WebPKI
+    // roots unless they say otherwise.
+    #[test]
+    fn client_auth_settings_count_only_when_it_is_on() {
+        let flag = |value| ServerConfigurationValue::Boolean(value, None);
+        let ca = || ServerConfigurationValue::String("/ca.pem".to_owned(), None);
+        assert_eq!(parse(&[]), TlsClientAuthConfig::Disabled);
+        assert_eq!(
+            parse(&[
+                ("client_auth", flag(false)),
+                ("client_auth_required", flag(true)),
+                ("client_auth_ca", ca()),
+            ]),
+            TlsClientAuthConfig::Disabled
+        );
+        assert_eq!(
+            parse(&[("client_auth", flag(true))]),
+            TlsClientAuthConfig::Enabled {
+                required: true,
+                ca_source: TlsClientAuthCaSource::WebPkiRoots,
+            }
+        );
+        assert_eq!(
+            parse(&[
+                ("client_auth", flag(true)),
+                ("client_auth_required", flag(false)),
+                ("client_auth_ca", ca()),
+            ]),
+            TlsClientAuthConfig::Enabled {
+                required: false,
+                ca_source: TlsClientAuthCaSource::SingleCaCert("/ca.pem".to_owned()),
+            }
+        );
     }
 }

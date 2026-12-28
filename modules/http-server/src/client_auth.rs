@@ -146,18 +146,21 @@ impl PolicyReader {
         config: TlsClientAuthConfig,
         origin: impl FnOnce() -> String,
     ) -> Arc<ClientAuthPolicy> {
-        // Without client authentication, a configured CA has no effect.
-        if !config.enabled {
-            return Arc::default();
-        }
-        let authorities = match &config.ca_source {
+        let (required, ca_source) = match config {
+            TlsClientAuthConfig::Disabled => return Arc::default(),
+            TlsClientAuthConfig::Enabled {
+                required,
+                ca_source,
+            } => (required, ca_source),
+        };
+        let authorities = match &ca_source {
             TlsClientAuthCaSource::SystemRoots => Authorities::System,
             TlsClientAuthCaSource::WebPkiRoots => Authorities::WebPki,
             TlsClientAuthCaSource::SingleCaCert(path) => self
                 .ca_files
                 .entry(path.clone())
                 .or_insert_with(|| {
-                    build_root_cert_store(&config.ca_source).map_or_else(
+                    build_root_cert_store(&ca_source).map_or_else(
                         |_| Authorities::UnreadableFile(path.clone()),
                         |roots| Authorities::File(TrustAnchors::of(&roots)),
                     )
@@ -165,9 +168,9 @@ impl PolicyReader {
                 .clone(),
         };
         Arc::new(ClientAuthPolicy::Enabled(ClientAuthRequirement {
-            required: config.required,
+            required,
             authorities,
-            ca_source: config.ca_source,
+            ca_source,
             origin: origin(),
         }))
     }

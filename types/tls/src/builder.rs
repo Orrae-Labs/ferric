@@ -192,15 +192,16 @@ pub const fn resolve_protocol_versions(
 #[must_use]
 pub fn build_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn ProducesTickets>> {
     let ticketer = build_unbound_ticketer(config)?;
-    let client_auth = TlsClientAuthConfig::from_config(config);
-    if !client_auth.enabled {
-        return Some(ticketer);
-    }
-    match build_root_cert_store(&client_auth.ca_source) {
+    let (required, ca_source) = match TlsClientAuthConfig::from_config(config) {
+        TlsClientAuthConfig::Disabled => return Some(ticketer),
+        TlsClientAuthConfig::Enabled {
+            required,
+            ca_source,
+        } => (required, ca_source),
+    };
+    match build_root_cert_store(&ca_source) {
         Ok(roots) => Some(Arc::new(ClientAuthTicketer::new(
-            ticketer,
-            client_auth.required,
-            &roots,
+            ticketer, required, &roots,
         ))),
         Err(e) => {
             ferron_core::log_warn!(
@@ -292,11 +293,9 @@ fn build_unbound_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn P
 
 /// Build a `ClientCertVerifier` from [`TlsClientAuthConfig`].
 ///
-/// When `client_auth.enabled` is `false`, returns `WebPkiClientVerifier::no_client_auth()`.
-///
-/// When enabled:
-/// - `required = true` → clients must present a valid cert
-/// - `required = false` → clients may present a cert (optional / `.allow_unauthenticated()`)
+/// When client authentication is disabled, returns
+/// `WebPkiClientVerifier::no_client_auth()`. When it is enabled but not
+/// `required`, clients may connect without a certificate.
 ///
 /// The `provider` is forwarded to `WebPkiClientVerifier::builder_with_provider`
 /// so the verifier uses the same crypto backend.
@@ -309,15 +308,19 @@ pub fn build_client_cert_verifier(
     client_auth: &TlsClientAuthConfig,
     provider: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn ClientCertVerifier>, Box<dyn std::error::Error>> {
-    if !client_auth.enabled {
-        return Ok(WebPkiClientVerifier::no_client_auth());
-    }
+    let (required, ca_source) = match client_auth {
+        TlsClientAuthConfig::Disabled => return Ok(WebPkiClientVerifier::no_client_auth()),
+        TlsClientAuthConfig::Enabled {
+            required,
+            ca_source,
+        } => (*required, ca_source),
+    };
 
-    let root_store = build_root_cert_store(&client_auth.ca_source)?;
+    let root_store = build_root_cert_store(ca_source)?;
 
     let mut builder = WebPkiClientVerifier::builder_with_provider(root_store, provider.clone());
 
-    if !client_auth.required {
+    if !required {
         builder = builder.allow_unauthenticated();
     }
 
