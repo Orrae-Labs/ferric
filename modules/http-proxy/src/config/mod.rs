@@ -130,7 +130,7 @@ fn depends_on_request(value: &ServerConfigurationValue) -> bool {
 pub(crate) fn backends_depend_on_request(ctx: &ferron_http::HttpContext) -> bool {
     ctx.configuration
         .get_entry("proxy", false)
-        .is_some_and(|proxy| upstreams_have_variables(proxy))
+        .is_some_and(upstreams_have_variables)
 }
 
 fn upstreams_have_variables(proxy: &ServerConfigurationDirectiveEntry) -> bool {
