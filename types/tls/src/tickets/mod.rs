@@ -25,7 +25,6 @@ use aws_lc_rs::hmac::{self, Key as HmacKey};
 use aws_lc_rs::iv::FixedLength;
 use rustls::server::ProducesTickets;
 use rustls_pki_types::UnixTime;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::Path;
@@ -35,9 +34,12 @@ use std::{fmt, fs};
 use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 
 use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue, parse_duration};
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    parse_duration,
+};
 
-use crate::config::{first_entry, string_value, ticket_keys_enabled};
+use crate::config::{first_entry, string_value, ticket_keys_enabled, unset_variable};
 
 mod client_auth;
 pub(crate) use client_auth::ClientAuthTicketer;
@@ -51,66 +53,73 @@ pub struct TicketKeyRotationConfig {
 }
 
 impl TicketKeyRotationConfig {
-    /// `None` without a `ticket_keys` block that has a `file`, and with
-    /// `ticket_keys false`.
+    /// `None` without `ticket_keys`, and with `ticket_keys false`.
     ///
     /// # Errors
     ///
-    /// Returns an [`InvalidRotationInterval`] with its location.
+    /// Returns an [`UnusableTicketKeys`] with its location.
     pub fn from_config(
         config: &ServerConfigurationBlock,
     ) -> Result<Option<Self>, ConfigurationValidationError> {
-        let Some(ticket_keys_block) = enabled_ticket_keys(config) else {
+        let Some(settings) = TicketKeySettings::from_config(config)? else {
             return Ok(None);
         };
-        let interval = rotation_interval(ticket_keys_block)?;
-        let rotation_interval = ticket_keys_block
-            .get_flag("auto_rotate")
-            .then_some(interval);
-
-        let Some(file) = ticket_keys_block
-            .get_value("file")
-            .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))
-        else {
-            return Ok(None);
+        let max_keys = match settings.max_keys {
+            0..=1 => {
+                ferron_core::log_warn!(
+                    "ticket_keys.max_keys={} is too small, using minimum of 2",
+                    settings.max_keys
+                );
+                2
+            }
+            in_range @ 2..=MAX_TICKET_KEYS => in_range,
+            _ => {
+                ferron_core::log_warn!(
+                    "ticket_keys.max_keys={} is too large, using maximum of 5",
+                    settings.max_keys
+                );
+                MAX_TICKET_KEYS
+            }
         };
-
-        let max_keys = ticket_keys_block
-            .get_value("max_keys")
-            .and_then(ServerConfigurationValue::as_number)
-            .map_or(3, |n| {
-                if n < 2 {
-                    ferron_core::log_warn!(
-                        "ticket_keys.max_keys={} is too small, using minimum of 2",
-                        n
-                    );
-                    2
-                } else if n > 5 {
-                    ferron_core::log_warn!(
-                        "ticket_keys.max_keys={} is too large, using maximum of 5",
-                        n
-                    );
-                    5
-                } else {
-                    // `n` is in 2..=5 here, so the conversion cannot fail.
-                    usize::try_from(n).unwrap_or(3)
-                }
-            });
 
         Ok(Some(Self {
-            file,
-            rotation_interval,
+            file: settings.file,
+            rotation_interval: settings.auto_rotate.then_some(settings.rotation_interval),
             max_keys,
         }))
     }
 }
 
-/// The block of `ticket_keys`, unless it is `ticket_keys false`.
-fn enabled_ticket_keys(config: &ServerConfigurationBlock) -> Option<&ServerConfigurationBlock> {
-    first_entry(config, "ticket_keys")
-        .filter(|entry| ticket_keys_enabled(entry))?
-        .children
-        .as_ref()
+/// The settings of `ticket_keys` as they are written.
+struct TicketKeySettings {
+    file: String,
+    auto_rotate: bool,
+    rotation_interval: Duration,
+    /// At least 1.
+    max_keys: usize,
+}
+
+impl TicketKeySettings {
+    /// `None` without `ticket_keys`, and with `ticket_keys false`.
+    fn from_config(
+        config: &ServerConfigurationBlock,
+    ) -> Result<Option<Self>, ConfigurationValidationError> {
+        let Some(entry) =
+            first_entry(config, "ticket_keys").filter(|entry| ticket_keys_enabled(entry))
+        else {
+            return Ok(None);
+        };
+        let file = entry.children.as_ref().and_then(|b| first_entry(b, "file"));
+        let (Some(block), Some(file)) = (&entry.children, file) else {
+            return Err(unusable(entry, UnusableTicketKeys::NoFile));
+        };
+        Ok(Some(Self {
+            file: key_file(file).map_err(|error| unusable(file, error))?,
+            auto_rotate: block.get_flag("auto_rotate"),
+            rotation_interval: rotation_interval(block)?,
+            max_keys: max_keys(block)?,
+        }))
+    }
 }
 
 /// Checks the settings of `ticket_keys` that [`TicketKeyRotationConfig`] needs.
@@ -121,23 +130,90 @@ fn enabled_ticket_keys(config: &ServerConfigurationBlock) -> Option<&ServerConfi
 pub fn validate_ticket_keys(
     config: &ServerConfigurationBlock,
 ) -> Result<(), ConfigurationValidationError> {
-    enabled_ticket_keys(config).map_or(Ok(()), |block| rotation_interval(block).map(|_| ()))
+    TicketKeySettings::from_config(config).map(|_| ())
 }
 
-/// A `rotation_interval` that is not one duration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InvalidRotationInterval;
+/// A setting of `ticket_keys` that cannot be applied. With a default in its
+/// place, other servers and the next start would not have the same keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnusableTicketKeys {
+    NoFile,
+    /// `file` has no value, several ones, an empty one or one that is not text.
+    FileNotOnePath,
+    /// The value of `file` has a variable that is not set.
+    FileWithUnsetVariable(String),
+    IntervalNotADuration,
+    IntervalTooShort,
+    MaxKeysNotPositive,
+}
 
-impl fmt::Display for InvalidRotationInterval {
+impl fmt::Display for UnusableTicketKeys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            "`rotation_interval` in `ticket_keys` is not a duration. Use one value such as `12h` \
-             or `30m`, and set the variables that it uses",
-        )
+        match self {
+            Self::NoFile => f.write_str(
+                "`ticket_keys` needs `file`, the path of the file with the keys. Without \
+                 `ticket_keys`, Ferron uses random keys that it keeps in memory",
+            ),
+            Self::FileNotOnePath => {
+                f.write_str("`file` in `ticket_keys` takes one path that is not empty")
+            }
+            Self::FileWithUnsetVariable(variable) => write!(
+                f,
+                "`file` in `ticket_keys` uses the variable `{variable}`, which is not set"
+            ),
+            Self::IntervalNotADuration => f.write_str(
+                "`rotation_interval` in `ticket_keys` is not a duration. Use one value such as \
+                 `12h` or `30m`, and set the variables that it uses",
+            ),
+            Self::IntervalTooShort => {
+                f.write_str("`rotation_interval` in `ticket_keys` must be at least one second")
+            }
+            Self::MaxKeysNotPositive => f.write_str(
+                "`max_keys` in `ticket_keys` takes one whole number from 2 to 5, the number of \
+                 keys to keep",
+            ),
+        }
     }
 }
 
-impl std::error::Error for InvalidRotationInterval {}
+impl std::error::Error for UnusableTicketKeys {}
+
+fn unusable(
+    entry: &ServerConfigurationDirectiveEntry,
+    error: UnusableTicketKeys,
+) -> ConfigurationValidationError {
+    ConfigurationValidationError {
+        inner: error.into(),
+        span: entry_span(entry),
+    }
+}
+
+fn key_file(entry: &ServerConfigurationDirectiveEntry) -> Result<String, UnusableTicketKeys> {
+    let [value] = entry.args.as_slice() else {
+        return Err(UnusableTicketKeys::FileNotOnePath);
+    };
+    if let Some(variable) = unset_variable(value) {
+        let variable = variable.to_owned();
+        return Err(UnusableTicketKeys::FileWithUnsetVariable(variable));
+    }
+    string_value(value)
+        .filter(|path| !path.is_empty())
+        .ok_or(UnusableTicketKeys::FileNotOnePath)
+}
+
+/// The `max_keys` of a `ticket_keys` block, or the default.
+fn max_keys(ticket_keys: &ServerConfigurationBlock) -> Result<usize, ConfigurationValidationError> {
+    let Some(entry) = first_entry(ticket_keys, "max_keys") else {
+        return Ok(3);
+    };
+    let number = match entry.args.as_slice() {
+        [value] => value.as_number().filter(|number| *number > 0),
+        _ => None,
+    };
+    number
+        .map(|number| usize::try_from(number).unwrap_or(usize::MAX))
+        .ok_or_else(|| unusable(entry, UnusableTicketKeys::MaxKeysNotPositive))
+}
 
 /// The `rotation_interval` of a `ticket_keys` block, or the default.
 pub(crate) fn rotation_interval(
@@ -153,10 +229,14 @@ pub(crate) fn rotation_interval(
         [value] => value.as_duration(),
         _ => None,
     };
-    interval.ok_or_else(|| ConfigurationValidationError {
-        inner: InvalidRotationInterval.into(),
-        span: entry_span(entry),
-    })
+    match interval {
+        None => Err(unusable(entry, UnusableTicketKeys::IntervalNotADuration)),
+        // Rotation times and ticket lifetimes are whole seconds.
+        Some(interval) if interval < Duration::from_secs(1) => {
+            Err(unusable(entry, UnusableTicketKeys::IntervalTooShort))
+        }
+        Some(interval) => Ok(interval),
+    }
 }
 
 pub const TICKET_KEY_RECORD_SIZE: usize = 80;

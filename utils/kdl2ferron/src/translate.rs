@@ -388,7 +388,9 @@ fn tls_directive_translator(name: &str) -> Option<DirectiveTranslator> {
             DirectiveTranslator::Infallible(translate_tls_client_certificate)
         }
         "ocsp_stapling" => DirectiveTranslator::Infallible(translate_ocsp_stapling),
-        "session_tickets" => DirectiveTranslator::Infallible(translate_session_tickets),
+        // Ferron 3 uses session tickets without a setting. `ticket_keys` is only
+        // for keys in a file.
+        "session_tickets" => DirectiveTranslator::Infallible(|_, _| {}),
         _ => return None,
     };
     Some(translator)
@@ -1169,39 +1171,6 @@ fn translate_ocsp_stapling(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
             block: Some(ocsp_block),
             span: ferronconf::Span { line: 0, column: 0 },
         }));
-}
-
-fn translate_session_tickets(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext {
-        nested_directives, ..
-    } = ctx;
-    let enabled = node
-        .entries
-        .first()
-        .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
-    if enabled {
-        nested_directives
-            .entry("tls".to_string())
-            .or_insert_with(|| ferronconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
-                statements: vec![],
-                span: ferronconf::Span { line: 0, column: 0 },
-            })
-            .statements
-            .push(ferronconf::Statement::Directive(ferronconf::Directive {
-                trailing_comment: None,
-                name: "ticket_keys".to_string(),
-                args: vec![],
-                block: Some(ferronconf::Block {
-                    trailing_comments: HashMap::new(),
-                    blank_lines_before: HashMap::new(),
-                    statements: vec![],
-                    span: ferronconf::Span { line: 0, column: 0 },
-                }),
-                span: ferronconf::Span { line: 0, column: 0 },
-            }));
-    }
 }
 
 fn translate_cgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
@@ -4750,6 +4719,17 @@ mod tests {
         let output = translate_source("example.com {\n  tls_client_certificate #false\n}\n");
         assert!(output.contains("client_auth false"), "{output}");
         assert!(!output.contains("client_auth_ca"), "{output}");
+    }
+
+    #[test]
+    fn session_tickets_need_no_key_file() {
+        // Requirement: the result has no `ticket_keys` without a `file`, which
+        // Ferron 3 refuses.
+        for value in ["", " #true", " #false"] {
+            let source = format!("example.com {{\n  session_tickets{value}\n}}\n");
+            let output = translate_source(&source);
+            assert!(!output.contains("ticket_keys"), "{output}");
+        }
     }
 
     #[test]

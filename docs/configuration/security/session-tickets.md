@@ -66,7 +66,11 @@ With `auto_rotate`, Ferron does the following:
 | `rotation_interval` | `<duration>` | `12h`   | No       | How often to rotate keys      |
 | `max_keys`          | `<int>`      | `3`     | No       | Maximum keys to retain (2-5)  |
 
-A `rotation_interval` that is not a duration, or that uses a variable that is not set, is a configuration error.
+These are configuration errors, except with `ticket_keys false`:
+
+- `ticket_keys` without `file`, or with a `file` that is empty, not text, or uses a variable that is not set. To use random keys that Ferron keeps in memory, leave out `ticket_keys`.
+- A `rotation_interval` that is not a duration, is shorter than one second, or uses a variable that is not set.
+- A `max_keys` that is not a whole number, or is less than 1. Ferron uses 2 instead of 1, and 5 instead of a larger number, and logs a warning.
 
 ## Key file format
 

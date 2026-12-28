@@ -392,7 +392,7 @@ fn parse_client_ca_source(
 
 /// The first variable of an interpolated string that [`string_value`] would
 /// leave in the text as `{{name}}`.
-fn unset_variable(value: &ServerConfigurationValue) -> Option<&str> {
+pub(crate) fn unset_variable(value: &ServerConfigurationValue) -> Option<&str> {
     let ServerConfigurationValue::InterpolatedString(parts, _) = value else {
         return None;
     };

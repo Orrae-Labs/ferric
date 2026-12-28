@@ -709,6 +709,18 @@ fn ticket_keys_block(
     args: Vec<ServerConfigurationValue>,
     settings: &[(&str, &[ServerConfigurationValue])],
 ) -> ServerConfigurationBlock {
+    let file = [ServerConfigurationValue::String("/a.keys".to_owned(), None)];
+    let settings: Vec<_> = std::iter::once(("file", file.as_slice()))
+        .chain(settings.iter().copied())
+        .collect();
+    ticket_keys_without_file(args, Some(&settings))
+}
+
+/// A `tls` block with `ticket_keys <args> { <settings> }`.
+fn ticket_keys_without_file(
+    args: Vec<ServerConfigurationValue>,
+    settings: Option<&[(&str, &[ServerConfigurationValue])]>,
+) -> ServerConfigurationBlock {
     let block = |directives: Vec<(String, ServerConfigurationDirectiveEntry)>| {
         let directives = directives.into_iter();
         ServerConfigurationBlock {
@@ -716,20 +728,19 @@ fn ticket_keys_block(
             ..Default::default()
         }
     };
-    let file = ServerConfigurationValue::String("/a.keys".to_owned(), None);
-    let settings = std::iter::once(&("file", std::slice::from_ref(&file)))
-        .chain(settings)
-        .map(|(name, args)| {
+    let children = settings.map(|settings| {
+        let settings = settings.iter().map(|(name, args)| {
             let entry = ServerConfigurationDirectiveEntry {
                 args: args.to_vec(),
                 ..Default::default()
             };
             ((*name).to_owned(), entry)
-        })
-        .collect();
+        });
+        block(settings.collect())
+    });
     let ticket_keys = ServerConfigurationDirectiveEntry {
         args,
-        children: Some(block(settings)),
+        children,
         span: None,
     };
     block(vec![("ticket_keys".to_owned(), ticket_keys)])
@@ -779,6 +790,11 @@ fn an_unreadable_rotation_interval_is_refused() {
         vec![ServerConfigurationValue::Boolean(true, None)],
         vec![],
         vec![text("1h"), text("2h")],
+        // Tickets have a lifetime in whole seconds.
+        vec![text("0s")],
+        vec![text("999ms")],
+        vec![text("0.5s")],
+        vec![ServerConfigurationValue::Number(0, None)],
     ] {
         for auto_rotate in [true, false] {
             let auto_rotate = [ServerConfigurationValue::Boolean(auto_rotate, None)];
@@ -812,6 +828,7 @@ fn an_unreadable_rotation_interval_is_refused() {
         (text("2h"), 2),
         (interpolated, 2),
         (ServerConfigurationValue::Number(3600, None), 1),
+        (text("3600s"), 1),
     ] {
         let config = ticket_keys_block(
             vec![],
@@ -821,6 +838,77 @@ fn an_unreadable_rotation_interval_is_refused() {
             .unwrap()
             .unwrap();
         assert_eq!(keys.rotation_interval, Some(Duration::from_hours(hours)));
+    }
+}
+
+// Requirement: ticket keys that are on have a file, as other servers and the
+// next start would otherwise not know the keys, without a hint.
+#[test]
+fn ticket_keys_without_a_usable_file_are_refused() {
+    let text = |value: &str| ServerConfigurationValue::String(value.to_owned(), None);
+    let unset = ServerConfigurationValue::InterpolatedString(
+        vec![ServerConfigurationInterpolatedStringPart::Variable(
+            "env.FERRON_TEST_UNSET_TICKET_KEYS".to_owned(),
+        )],
+        None,
+    );
+    let files: [&[_]; 6] = [
+        &[],
+        &[text("")],
+        &[unset],
+        &[ServerConfigurationValue::Number(1, None)],
+        &[ServerConfigurationValue::Boolean(true, None)],
+        &[text("/a.keys"), text("/b.keys")],
+    ];
+    let with_file: Vec<_> = files.iter().map(|file| [("file", *file)]).collect();
+    let settings = [None, Some([].as_slice())]
+        .into_iter()
+        .chain(with_file.iter().map(|settings| Some(settings.as_slice())));
+    for settings in settings {
+        for is_on in [None, Some(true)] {
+            let args = is_on.map(|value| ServerConfigurationValue::Boolean(value, None));
+            let config = ticket_keys_without_file(args.into_iter().collect(), settings);
+            for error in [
+                TicketKeyRotationConfig::from_config(&config).err(),
+                validate_ticket_keys(&config).err(),
+            ] {
+                let error = error.unwrap_or_else(|| panic!("{settings:?} is accepted"));
+                assert!(error.to_string().contains("`file`"), "{error}");
+            }
+        }
+        // Random keys are what `ticket_keys false` is documented to use.
+        let disabled = vec![ServerConfigurationValue::Boolean(false, None)];
+        let config = ticket_keys_without_file(disabled, settings);
+        std::assert_matches!(TicketKeyRotationConfig::from_config(&config), Ok(None));
+        validate_ticket_keys(&config).unwrap();
+    }
+}
+
+// Requirement: a number of keys that cannot be used is refused. The nearest
+// supported number is used for the others.
+#[test]
+fn unusable_max_keys_are_refused() {
+    let number = |value| ServerConfigurationValue::Number(value, None);
+    let refused: [&[_]; 7] = [
+        &[],
+        &[number(0)],
+        &[number(-1)],
+        &[number(i64::MIN)],
+        &[ServerConfigurationValue::Float(2.5, None)],
+        &[ServerConfigurationValue::String("3".to_owned(), None)],
+        &[number(2), number(3)],
+    ];
+    for values in refused {
+        let config = ticket_keys_block(vec![], &[("max_keys", values)]);
+        let error = TicketKeyRotationConfig::from_config(&config).unwrap_err();
+        assert!(error.to_string().contains("`max_keys`"), "{error}");
+        assert!(validate_ticket_keys(&config).is_err(), "{values:?}");
+    }
+    for (value, expected) in [(1, 2), (2, 2), (5, 5), (6, 5), (i64::MAX, 5)] {
+        let config = ticket_keys_block(vec![], &[("max_keys", &[number(value)])]);
+        validate_ticket_keys(&config).unwrap();
+        let keys = TicketKeyRotationConfig::from_config(&config).unwrap();
+        assert_eq!(keys.unwrap().max_keys, expected, "{value}");
     }
 }
 
