@@ -195,7 +195,8 @@ async fn run_scenario_inner(tiny: bool, cancel_large: bool) {
                     // Abort the download once it is clearly in flight,
                     // simulating the user blocking the large `.mp4`.
                     if cancel_large && got >= 8 * 1024 * 1024 {
-                        stream.stop_sending(h3::error::Code::H3_NO_ERROR);
+                        // Dropping the stream sends STOP_SENDING. `stop_sending` of
+                        // the h3-quinn client panics while a read is under way.
                         break;
                     }
                 }
