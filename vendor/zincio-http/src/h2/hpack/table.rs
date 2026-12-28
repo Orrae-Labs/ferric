@@ -416,7 +416,6 @@ impl Table {
         self.size
     }
 
-    #[cfg(test)]
     #[inline]
     pub(crate) fn max_size(&self) -> usize {
         self.max_size

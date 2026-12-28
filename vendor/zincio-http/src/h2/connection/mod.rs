@@ -298,7 +298,7 @@ where
             decoder: FrameDecoder::new(DEFAULT_MAX_FRAME_SIZE),
             writer: FrameWriter::new(DEFAULT_MAX_FRAME_SIZE),
             out: Vec::new(),
-            encoder: Encoder::new(4096),
+            encoder: Encoder::new(handlers::ENCODER_TABLE_SIZE),
             request_decoder: HpackDecoder::new(4096),
             peer: PeerSettings::default(),
             local: PeerSettings::default(),

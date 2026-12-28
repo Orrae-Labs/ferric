@@ -447,6 +447,7 @@
 - **A slow HTTP/2 upload no longer holds up the other requests**: Ferron stopped reading a connection when the backend or handler of one request body was slow, so every other request on it waited. Clients could also send request data much faster than it was used. Ferron now keeps at most 256 KiB per request body and 1 MiB per connection waiting (before, the announced limit for a request was 1 MiB), and lets the client send more only as the data is used. Data beyond the limits is refused. `h2_initial_window_size` changes the limit for a request, and the one for a connection is four times that, at least 1 MiB.
 - **Interrupted HTTP/2 uploads are errors**: when a client cancelled an HTTP/2 upload or its connection ended, the part that had arrived could look like the whole request body. The body now ends with an error.
 - **HTTP/2 clients are told when an upload is not needed**: when Ferron answered before an HTTP/2 upload was complete, for example with an error status, the client went on sending the rest. Ferron now asks it to stop after the response.
+- **HTTP/2 response header compression uses at most 4 KiB per connection**: Ferron took any table size that the client allowed, so clients decided how much memory it used. It also reports size changes in the order that the specification requires.
 
 #### HTTP basic authentication
 

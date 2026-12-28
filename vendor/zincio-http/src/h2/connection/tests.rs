@@ -1311,3 +1311,25 @@ fn data_that_nobody_reads_is_credited_to_the_connection() {
         "{announced}"
     );
 }
+
+#[test]
+fn the_table_for_our_fields_stays_at_4096_octets() {
+    // RFC 7541 Section 4.2: SETTINGS_HEADER_TABLE_SIZE is the most that the
+    // encoder may use, not what it has to use.
+    for (announced, expected) in [(u32::MAX, 4096), (1000, 1000), (0, 0)] {
+        let (_client, server) = tokio::io::duplex(1 << 16);
+        let mut conn = Connection::new(server, None);
+        conn.apply_peer_settings(&[Setting {
+            id: 0x01,
+            value: announced,
+        }]);
+        for i in 0..200 {
+            let mut headers = http::HeaderMap::new();
+            headers.insert("x-value", format!("{i:0100}").parse().unwrap());
+            conn.encode_field_block(1, false, StatusCode::OK, &headers);
+        }
+        let table = conn.encoder.table();
+        assert_eq!(table.max_size(), expected);
+        assert!(table.dynamic_len() <= expected / 139, "{announced}");
+    }
+}

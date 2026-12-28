@@ -26,6 +26,13 @@ const SIZE_UPDATE: u8 = 0b0010_0000;
 /// (RFC 7541 Section 7.1.3).
 const NEVER_INDEXED: [&[u8]; 3] = [b"authorization", b"proxy-authorization", b"cookie"];
 
+/// Changes of the table size since the last header block.
+#[derive(Debug, Clone, Copy)]
+struct QueuedSizeUpdate {
+    smallest: usize,
+    last: usize,
+}
+
 /// Encodes HPACK header blocks.
 #[derive(Debug)]
 pub struct Encoder {
@@ -33,7 +40,7 @@ pub struct Encoder {
     table: Table,
     /// A size update queued by the protocol layer (SETTINGS) and emitted
     /// at the start of the next header block.
-    queued_size_update: Option<usize>,
+    queued_size_update: Option<QueuedSizeUpdate>,
     /// Whether string literals are Huffman-coded when shorter.
     use_huffman: bool,
 }
@@ -52,12 +59,16 @@ impl Encoder {
     }
 
     /// Queues a protocol-level table size update (from SETTINGS) to be
-    /// applied and emitted at the start of the next header block.
+    /// applied and emitted at the start of the next header block. Of several,
+    /// the smallest and the last count (RFC 7541 Section 4.2).
     #[inline]
     pub fn queue_size_update(&mut self, size: usize) {
-        self.queued_size_update = Some(match self.queued_size_update {
-            Some(current) => current.max(size),
-            None => size,
+        let smallest = self
+            .queued_size_update
+            .map_or(size, |queued| queued.smallest.min(size));
+        self.queued_size_update = Some(QueuedSizeUpdate {
+            smallest,
+            last: size,
         });
     }
 
@@ -84,9 +95,14 @@ impl Encoder {
     /// 6.2.3) and never added to the table.
     #[inline]
     pub fn encode(&mut self, headers: &[Header], out: &mut Vec<u8>) {
-        if let Some(size) = self.queued_size_update.take() {
-            self.table.set_max_size(size);
-            integer::encode(out, size as u64, 5, SIZE_UPDATE);
+        if let Some(queued) = self.queued_size_update.take() {
+            // The decoder evicted what does not fit the smallest size.
+            if queued.smallest < self.table.max_size() {
+                self.resize(queued.smallest, out);
+            }
+            if queued.last != self.table.max_size() {
+                self.resize(queued.last, out);
+            }
         }
 
         for header in headers {
@@ -123,6 +139,11 @@ impl Encoder {
                 }
             }
         }
+    }
+
+    fn resize(&mut self, size: usize, out: &mut Vec<u8>) {
+        self.table.set_max_size(size);
+        integer::encode(out, size as u64, 5, SIZE_UPDATE);
     }
 
     #[inline]
@@ -489,6 +510,26 @@ mod tests {
         encoder.queue_size_update(32);
         let _ = encode(&mut encoder, &[(":method", "GET")]);
         assert_eq!(encoder.table().dynamic_len(), 0);
+    }
+
+    /// RFC 7541 Section 4.2: after several changes, the smallest size is
+    /// signalled first, then the last one, and nothing when neither changes
+    /// the table.
+    #[test]
+    fn several_size_updates_signal_the_smallest_and_the_last() {
+        for (queued, expected) in [
+            (&[100, 0, 200][..], "203fa90182"),
+            (&[200, 100], "3f4582"),
+            (&[4096], "82"),
+            (&[4096, 100, 4096], "3f453fe11f82"),
+        ] {
+            let mut encoder = Encoder::new(4096);
+            for size in queued {
+                encoder.queue_size_update(*size);
+            }
+            let out = encode(&mut encoder, &[(":method", "GET")]);
+            assert_eq!(out, hex_to_bytes(expected), "{queued:?}");
+        }
     }
 
     /// Growing the table again restarts indexing at 62.

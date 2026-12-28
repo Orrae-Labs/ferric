@@ -5,6 +5,11 @@ use smallvec::SmallVec;
 /// valid: it is not kept, so it cannot be decoded (RFC 9113 Section 4.3).
 const FIELD_BLOCK_TOO_LARGE: &[u8] = b"field block too large";
 
+/// The largest table for the fields we send, whatever the peer allows: it takes
+/// memory of this endpoint (RFC 7541 Section 4.2). Also the size that the peer
+/// expects before its SETTINGS.
+pub(super) const ENCODER_TABLE_SIZE: usize = 4096;
+
 impl ConnectionOptions {
     /// The most octets of an encoded field block that are kept. A literal is
     /// never longer than what it counts in the header list, so any list within
@@ -570,7 +575,8 @@ where
             match setting.id {
                 0x01 => {
                     self.peer.header_table_size = setting.value;
-                    self.encoder.queue_size_update(setting.value as usize);
+                    self.encoder
+                        .queue_size_update((setting.value as usize).min(ENCODER_TABLE_SIZE));
                 }
                 0x02 => self.peer.enable_push = setting.value,
                 0x04 => {
