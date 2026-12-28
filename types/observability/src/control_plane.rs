@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use ferron_core::config::layer::LayeredConfiguration;
 
+use crate::{HexId, SpanId, TraceId};
+
 /// A single OpenTelemetry span link configuration.
 ///
 /// Span links connect causally related spans that do not have a direct
@@ -11,10 +13,8 @@ use ferron_core::config::layer::LayeredConfiguration;
 /// request span.
 #[derive(Clone, Debug)]
 pub struct SpanLinkConfig {
-    /// The trace ID of the linked span (32 hex chars).
-    pub trace_id: String,
-    /// The span ID of the linked span (16 hex chars).
-    pub span_id: String,
+    pub trace_id: TraceId,
+    pub span_id: SpanId,
     /// Whether the linked span was sampled (defaults to false).
     pub sampled: bool,
     pub attributes: Arc<BTreeMap<String, String>>,
@@ -103,7 +103,8 @@ impl ControlPlaneConfig {
     /// Extract span links from `span_links { ... }` sub-blocks.
     ///
     /// Each `span_links` block defines one link with `trace_id`, `span_id`,
-    /// optional `sampled`, and optional `attributes`.
+    /// optional `sampled`, and optional `attributes`. A block without two valid
+    /// ids defines none.
     fn extract_span_links(
         cp_children: &ferron_core::config::ServerConfigurationBlock,
     ) -> Arc<Vec<SpanLinkConfig>> {
@@ -117,17 +118,12 @@ impl ControlPlaneConfig {
                 continue;
             };
 
-            let trace_id = children
-                .get_value("trace_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-
-            let span_id = children
-                .get_value("span_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let (Some(trace_id), Some(span_id)) = (
+                configured_id(children, "trace_id"),
+                configured_id(children, "span_id"),
+            ) else {
+                continue;
+            };
 
             // `sampled` is a boolean flag, so the bare directive form means
             // `true`, the same as every other boolean directive.
@@ -160,5 +156,79 @@ impl ControlPlaneConfig {
         }
 
         Arc::new(links)
+    }
+}
+
+fn configured_id<const DIGITS: usize>(
+    link: &ferron_core::config::ServerConfigurationBlock,
+    name: &str,
+) -> Option<HexId<DIGITS>> {
+    link.get_value(name)?.as_str()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use ferron_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
+
+    use super::*;
+
+    const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const SPAN_ID: &str = "00f067aa0ba902b7";
+
+    fn block(
+        directives: Vec<(&str, Vec<ServerConfigurationDirectiveEntry>)>,
+    ) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: Arc::new(
+                directives
+                    .into_iter()
+                    .map(|(name, entries)| (name.to_owned(), entries))
+                    .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    fn nested(children: ServerConfigurationBlock) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            children: Some(children),
+            ..ServerConfigurationDirectiveEntry::default()
+        }
+    }
+
+    fn link(ids: &[(&str, &str)]) -> ServerConfigurationDirectiveEntry {
+        let id = |value: &str| ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::String(value.to_owned(), None)],
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        nested(block(
+            ids.iter()
+                .map(|(name, value)| (*name, vec![id(value)]))
+                .collect(),
+        ))
+    }
+
+    // Requirement: a span link needs a trace id of 32 and a span id of 16 hex
+    // digits, and a bad link does not affect the others.
+    #[test]
+    fn a_link_without_two_valid_ids_is_left_out() {
+        let links = vec![
+            link(&[("trace_id", "zzzz"), ("span_id", "zzzz")]),
+            link(&[("trace_id", TRACE_ID)]),
+            link(&[("trace_id", SPAN_ID), ("span_id", TRACE_ID)]),
+            link(&[("trace_id", TRACE_ID), ("span_id", SPAN_ID)]),
+        ];
+        let control_plane = nested(block(vec![("span_links", links)]));
+        let config = block(vec![("control_plane", vec![control_plane])]);
+
+        let parsed = ControlPlaneConfig::from_block(&config).unwrap();
+        let ids: Vec<_> = parsed
+            .span_links
+            .iter()
+            .map(|link| (link.trace_id.to_string(), link.span_id.to_string()))
+            .collect();
+        assert_eq!(ids, [(TRACE_ID.to_owned(), SPAN_ID.to_owned())]);
     }
 }

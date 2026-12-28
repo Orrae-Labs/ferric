@@ -506,8 +506,8 @@ pub(super) fn convert_control_plane_span_links(
     links
         .iter()
         .map(|link| SpanLink {
-            trace_id: link.trace_id.clone(),
-            span_id: link.span_id.clone(),
+            trace_id: link.trace_id,
+            span_id: link.span_id,
             sampled: Some(link.sampled),
             attributes: link
                 .attributes

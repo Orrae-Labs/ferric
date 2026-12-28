@@ -348,8 +348,7 @@ impl Provider<ApplicationLogFormatterContext> for TextFormatApplicationObservabi
             .log_event
             .trace_context
             .as_ref()
-            .and_then(|t| str::from_utf8(&t.trace_id).ok())
-            .map_or_default(|tid| format!("[trace={tid}] "));
+            .map_or_default(|t| format!("[trace={}] ", t.trace_id));
         let line = format!(
             "[{} {}] {}{}",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),

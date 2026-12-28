@@ -573,8 +573,8 @@ async fn exemplar_ring_overwrites_and_attaches_last_sample() {
     let (pipeline, cancel) = spawn_pipeline(mock.clone(), Duration::from_secs(3600));
 
     let ctx = |trace: &str, span: &str| ::ferron_observability::EventTraceContext {
-        trace_id: trace.as_bytes().try_into().unwrap(),
-        span_id: span.as_bytes().try_into().unwrap(),
+        trace_id: trace.parse().unwrap(),
+        span_id: span.parse().unwrap(),
         baggage: None,
         tracestate: None,
         sampled: None,
@@ -616,8 +616,8 @@ async fn exemplars_disabled_do_not_attach_samples() {
 
     let mut event = event("hits", MetricType::Counter, MetricValue::U64(2));
     event.trace_context = Some(::ferron_observability::EventTraceContext {
-        trace_id: *b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        span_id: *b"bbbbbbbbbbbbbbbb",
+        trace_id: "a".repeat(32).parse().unwrap(),
+        span_id: "b".repeat(16).parse().unwrap(),
         baggage: None,
         tracestate: None,
         sampled: None,
@@ -641,8 +641,8 @@ async fn zero_trace_ids_do_not_produce_exemplars() {
 
     let mut e = event("hits", MetricType::Counter, MetricValue::U64(2));
     e.trace_context = Some(ferron_observability::EventTraceContext {
-        trace_id: [b'0'; 32],
-        span_id: [b'0'; 16],
+        trace_id: "0".repeat(32).parse().unwrap(),
+        span_id: "0".repeat(16).parse().unwrap(),
         baggage: None,
         tracestate: None,
         sampled: None,

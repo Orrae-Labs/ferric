@@ -411,12 +411,11 @@ fn log_event_variables(log_event: &LogEvent) -> HashMap<String, String> {
     }
 
     if let Some(trace_context) = &log_event.trace_context {
-        if let Ok(trace_id) = std::str::from_utf8(&trace_context.trace_id) {
-            fields.insert("log.trace_id".to_string(), trace_id.to_string());
-        }
-        if let Ok(span_id) = std::str::from_utf8(&trace_context.span_id) {
-            fields.insert("log.span_id".to_string(), span_id.to_string());
-        }
+        fields.insert(
+            "log.trace_id".to_string(),
+            trace_context.trace_id.to_string(),
+        );
+        fields.insert("log.span_id".to_string(), trace_context.span_id.to_string());
     }
 
     fields

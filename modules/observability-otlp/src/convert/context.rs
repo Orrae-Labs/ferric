@@ -1,33 +1,31 @@
-use ferron_observability::EventTraceContext;
+use ferron_observability::{EventTraceContext, HexId, SpanId, TraceId};
 
 use crate::proto::opentelemetry::proto::trace::v1::Span;
 
-/// Decode a 32-char hex-ASCII trace ID into its 16 raw bytes.
 #[inline]
 #[must_use]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn decode_trace_id(hex_ascii: &[u8]) -> Option<[u8; 16]> {
-    decode_hex_id(hex_ascii)
+pub(crate) fn decode_trace_id(id: &TraceId) -> Option<[u8; 16]> {
+    decode_hex_id(id)
 }
 
-/// Decode a 16-char hex-ASCII span ID into its 8 raw bytes.
 #[inline]
 #[must_use]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn decode_span_id(hex_ascii: &[u8]) -> Option<[u8; 8]> {
-    decode_hex_id(hex_ascii)
+pub(crate) fn decode_span_id(id: &SpanId) -> Option<[u8; 8]> {
+    decode_hex_id(id)
 }
 
 #[inline]
-fn decode_hex_id<const N: usize>(hex_ascii: &[u8]) -> Option<[u8; N]> {
+fn decode_hex_id<const DIGITS: usize, const N: usize>(id: &HexId<DIGITS>) -> Option<[u8; N]> {
     let mut bytes = [0; N];
-    hex::decode_to_slice(hex_ascii, &mut bytes).ok()?;
+    hex::decode_to_slice(id.as_bytes(), &mut bytes).ok()?;
     if bytes == [0; N] {
         // Zero IDs are invalid in OTLP.
         return None;

@@ -157,8 +157,8 @@ impl Provider<ApplicationLogFormatterContext> for JsonApplicationFormatObservabi
             json_map.insert(
                 "trace_context".to_string(),
                 serde_json::json!({
-                    "trace_id": std::str::from_utf8(&trace_context.trace_id).ok(),
-                    "span_id": std::str::from_utf8(&trace_context.span_id).ok(),
+                    "trace_id": trace_context.trace_id.to_string(),
+                    "span_id": trace_context.span_id.to_string(),
                     "sampled": trace_context.sampled
                 }),
             );

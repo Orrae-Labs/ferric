@@ -111,8 +111,8 @@ fn correlation_context_tracks_active_spans() {
         name: Cow::Borrowed("ferron.request_handler"),
         parent: None,
         trace_context: Some(EventTraceContext {
-            trace_id: [b'0'; 32],
-            span_id: [b'0'; 16],
+            trace_id: "0".repeat(32).parse().unwrap(),
+            span_id: "0".repeat(16).parse().unwrap(),
             baggage: Some("a=b".to_string()),
             tracestate: None,
             sampled: Some(true),
@@ -221,8 +221,8 @@ fn start_span_carries_tracestate_for_extrapolation() {
         name: Cow::Borrowed("ferron.request"),
         parent: None,
         trace_context: Some(EventTraceContext {
-            trace_id: TRACE_ID_HEX.as_bytes().try_into().unwrap(),
-            span_id: SPAN_ID_HEX.as_bytes().try_into().unwrap(),
+            trace_id: TRACE_ID_HEX.parse().unwrap(),
+            span_id: SPAN_ID_HEX.parse().unwrap(),
             baggage: None,
             sampled: Some(true),
             // `ot` is the OpenTelemetry sampling probability a backend reads to
@@ -249,8 +249,8 @@ fn start_span_flags_follow_the_sampling_decision() {
             name: Cow::Borrowed("ferron.request"),
             parent: None,
             trace_context: Some(EventTraceContext {
-                trace_id: TRACE_ID_HEX.as_bytes().try_into().unwrap(),
-                span_id: SPAN_ID_HEX.as_bytes().try_into().unwrap(),
+                trace_id: TRACE_ID_HEX.parse().unwrap(),
+                span_id: SPAN_ID_HEX.parse().unwrap(),
                 baggage: None,
                 sampled,
                 tracestate: None,
@@ -279,8 +279,8 @@ fn start_span_without_tracestate_leaves_trace_state_empty() {
         name: Cow::Borrowed("ferron.request"),
         parent: None,
         trace_context: Some(EventTraceContext {
-            trace_id: TRACE_ID_HEX.as_bytes().try_into().unwrap(),
-            span_id: SPAN_ID_HEX.as_bytes().try_into().unwrap(),
+            trace_id: TRACE_ID_HEX.parse().unwrap(),
+            span_id: SPAN_ID_HEX.parse().unwrap(),
             baggage: None,
             sampled: Some(true),
             tracestate: None,
@@ -304,8 +304,8 @@ fn start_span_uses_requested_trace_and_span_ids() {
         name: Cow::Borrowed("test.span"),
         parent: None,
         trace_context: Some(EventTraceContext {
-            trace_id: [b'0'; 32],
-            span_id: [b'0'; 16],
+            trace_id: "0".repeat(32).parse().unwrap(),
+            span_id: "0".repeat(16).parse().unwrap(),
             baggage: None,
             sampled: Some(true),
             tracestate: None,
@@ -327,8 +327,8 @@ fn start_span_uses_requested_trace_and_span_ids() {
         name: Cow::Borrowed("test.span"),
         parent: None,
         trace_context: Some(EventTraceContext {
-            trace_id: TRACE_ID_HEX.as_bytes().try_into().unwrap(),
-            span_id: SPAN_ID_HEX.as_bytes().try_into().unwrap(),
+            trace_id: TRACE_ID_HEX.parse().unwrap(),
+            span_id: SPAN_ID_HEX.parse().unwrap(),
             baggage: None,
             sampled: Some(true),
             tracestate: None,
@@ -382,8 +382,8 @@ fn start_span_child_by_id_sets_parent_span_id() {
         key: Cow::Borrowed("child.span"),
         name: Cow::Borrowed("child.span"),
         parent: Some(Parent::ById {
-            trace_id: TRACE_ID_HEX.to_string(),
-            span_id: SPAN_ID_HEX.to_string(),
+            trace_id: TRACE_ID_HEX.parse().unwrap(),
+            span_id: SPAN_ID_HEX.parse().unwrap(),
             sampled: Some(true),
             baggage: None,
         }),
@@ -423,8 +423,8 @@ fn start_span_promotes_baggage_per_signal() {
         name: Cow::Borrowed("test.span"),
         parent: None,
         trace_context: Some(EventTraceContext {
-            trace_id: TRACE_ID_HEX.as_bytes().try_into().unwrap(),
-            span_id: SPAN_ID_HEX.as_bytes().try_into().unwrap(),
+            trace_id: TRACE_ID_HEX.parse().unwrap(),
+            span_id: SPAN_ID_HEX.parse().unwrap(),
             baggage: Some("tenant.id=acme,user.role=admin,other=skip".to_string()),
             sampled: Some(true),
             tracestate: None,
@@ -448,7 +448,7 @@ fn start_span_promotes_baggage_per_signal() {
 }
 
 #[test]
-fn start_span_includes_links_and_drops_malformed_ones() {
+fn start_span_includes_links_and_drops_all_zero_ones() {
     let mut correlation = CorrelationContext::new();
     let event = TraceEvent::StartSpan {
         key: Cow::Borrowed("test.span"),
@@ -459,8 +459,8 @@ fn start_span_includes_links_and_drops_malformed_ones() {
         attributes: vec![],
         links: vec![
             SpanLink {
-                trace_id: TRACE_ID_HEX.to_string(),
-                span_id: SPAN_ID_HEX.to_string(),
+                trace_id: TRACE_ID_HEX.parse().unwrap(),
+                span_id: SPAN_ID_HEX.parse().unwrap(),
                 sampled: Some(true),
                 attributes: vec![(
                     "link.key".into(),
@@ -468,8 +468,8 @@ fn start_span_includes_links_and_drops_malformed_ones() {
                 )],
             },
             SpanLink {
-                trace_id: "zzzz".to_string(),
-                span_id: "zzzz".to_string(),
+                trace_id: "0".repeat(32).parse().unwrap(),
+                span_id: "0".repeat(16).parse().unwrap(),
                 sampled: None,
                 attributes: vec![],
             },
@@ -776,8 +776,8 @@ fn build_log_record_sets_trace_context() {
         target: "t",
         attributes: vec![],
         trace_context: Some(EventTraceContext {
-            trace_id: TRACE_ID_HEX.as_bytes().try_into().unwrap(),
-            span_id: SPAN_ID_HEX.as_bytes().try_into().unwrap(),
+            trace_id: TRACE_ID_HEX.parse().unwrap(),
+            span_id: SPAN_ID_HEX.parse().unwrap(),
             baggage: None,
             sampled: Some(true),
             tracestate: None,
@@ -790,7 +790,7 @@ fn build_log_record_sets_trace_context() {
 }
 
 #[test]
-fn build_log_record_skips_malformed_trace_context() {
+fn build_log_record_skips_all_zero_trace_context() {
     let event = LogEvent {
         level: LogLevel::Info,
         message: "m".to_string(),
@@ -798,8 +798,8 @@ fn build_log_record_skips_malformed_trace_context() {
         target: "t",
         attributes: vec![],
         trace_context: Some(EventTraceContext {
-            trace_id: [b'z'; 32],
-            span_id: [b'0'; 16],
+            trace_id: "0".repeat(32).parse().unwrap(),
+            span_id: "0".repeat(16).parse().unwrap(),
             baggage: None,
             sampled: Some(true),
             tracestate: None,
@@ -826,8 +826,8 @@ fn build_log_record_promotes_baggage() {
         target: "t",
         attributes: vec![],
         trace_context: Some(EventTraceContext {
-            trace_id: TRACE_ID_HEX.as_bytes().try_into().unwrap(),
-            span_id: SPAN_ID_HEX.as_bytes().try_into().unwrap(),
+            trace_id: TRACE_ID_HEX.parse().unwrap(),
+            span_id: SPAN_ID_HEX.parse().unwrap(),
             baggage: Some("tenant.id=acme".to_string()),
             sampled: Some(true),
             tracestate: None,

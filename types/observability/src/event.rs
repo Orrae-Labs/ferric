@@ -8,10 +8,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Size of a W3C traceparent trace ID (32 hex chars).
-const TRACE_ID_LEN: usize = 32;
-/// Size of a W3C traceparent span ID (16 hex chars).
-const SPAN_ID_LEN: usize = 16;
+use crate::{SpanId, TraceId};
 
 pub use super::access::*;
 
@@ -133,16 +130,10 @@ impl TraceAttributeValue {
 }
 
 /// W3C trace context attached to an event.
-///
-/// Carries trace and span IDs as raw byte arrays (not hex-encoded) for
-/// efficient storage. The hex encoding is done only when emitting to
-/// backends that require string representations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventTraceContext {
-    /// 32-byte W3C trace ID (hex-encoded as 32 chars).
-    pub trace_id: [u8; TRACE_ID_LEN],
-    /// 16-byte W3C parent span ID (hex-encoded as 16 chars).
-    pub span_id: [u8; SPAN_ID_LEN],
+    pub trace_id: TraceId,
+    pub span_id: SpanId,
     pub baggage: Option<String>,
     pub tracestate: Option<String>,
     /// Whether the trace was sampled, if known.
@@ -157,10 +148,8 @@ pub struct EventTraceContext {
 /// request span.
 #[derive(Clone, Debug)]
 pub struct SpanLink {
-    /// The trace ID of the linked span (32 hex chars).
-    pub trace_id: String,
-    /// The span ID of the linked span (16 hex chars).
-    pub span_id: String,
+    pub trace_id: TraceId,
+    pub span_id: SpanId,
     /// Whether the linked span was sampled.
     pub sampled: Option<bool>,
     pub attributes: Vec<(String, TraceAttributeValue)>,
@@ -173,10 +162,8 @@ pub enum Parent {
     ByKey(String),
     /// Reference a parent span by explicit trace and span IDs.
     ById {
-        /// The trace ID of the parent span (32 hex chars).
-        trace_id: String,
-        /// The span ID of the parent span (16 hex chars).
-        span_id: String,
+        trace_id: TraceId,
+        span_id: SpanId,
         /// Whether the parent span was sampled.
         sampled: Option<bool>,
         /// W3C baggage associated with the parent span.

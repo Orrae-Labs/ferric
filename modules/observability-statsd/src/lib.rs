@@ -964,8 +964,8 @@ mod tests {
             vec![("ferron.host", MetricAttributeValue::StaticStr("localhost"))],
         );
         event.trace_context = Some(ferron_observability::EventTraceContext {
-            trace_id: [0; 32],
-            span_id: [0; 16],
+            trace_id: "0".repeat(32).parse().unwrap(),
+            span_id: "0".repeat(16).parse().unwrap(),
             baggage: Some("tenant.id=acme,other=skip".to_string()),
             sampled: None,
             tracestate: None,
@@ -998,8 +998,8 @@ mod tests {
             vec![],
         );
         event.trace_context = Some(ferron_observability::EventTraceContext {
-            trace_id: [0; 32],
-            span_id: [0; 16],
+            trace_id: "0".repeat(32).parse().unwrap(),
+            span_id: "0".repeat(16).parse().unwrap(),
             baggage: Some("tenant.id=acme".to_string()),
             sampled: None,
             tracestate: None,

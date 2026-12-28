@@ -3,7 +3,7 @@ use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 
-use crate::{Parent, TraceAttributeValue};
+use crate::{Parent, TraceAttributeValue, TraceId};
 
 /// Sampling mode for traces.
 #[derive(Debug, Clone, PartialEq)]
@@ -118,14 +118,14 @@ impl TraceSampler {
     /// Evaluate whether a span should be sampled.
     ///
     /// - `parent`: The parent span reference, if any.
-    /// - `trace_id`: The 32-byte trace ID from the event trace context.
+    /// - `trace_id`: The trace ID from the event trace context.
     /// - `builder_attributes`: Attributes set on the `SpanBuilder` before build.
     #[inline]
     #[must_use]
     pub fn should_sample(
         &self,
         parent: Option<&Parent>,
-        trace_id: Option<&[u8; 32]>,
+        trace_id: Option<&TraceId>,
         builder_attributes: &[(&str, &TraceAttributeValue)],
     ) -> bool {
         match &self.mode {
@@ -156,7 +156,7 @@ impl TraceSampler {
     #[inline]
     fn parent_based_trace_id_ratio(
         parent: Option<&Parent>,
-        trace_id: Option<&[u8; 32]>,
+        trace_id: Option<&TraceId>,
         ratio: f64,
     ) -> bool {
         match parent {
@@ -169,10 +169,10 @@ impl TraceSampler {
 
 /// Deterministic ratio-based sampling using a simple hash of the trace ID.
 ///
-/// Maps the 32-byte trace ID to a float in [0.0, 1.0) using a fast,
+/// Maps the hex digits of the trace ID to a float in [0.0, 1.0) using a fast,
 /// deterministic algorithm. Returns `true` if the hash is less than the ratio.
 #[inline]
-fn trace_id_ratio_sample(trace_id: &[u8; 32], ratio: f64) -> bool {
+fn trace_id_ratio_sample(trace_id: &TraceId, ratio: f64) -> bool {
     if ratio <= 0.0 {
         return false;
     }
@@ -181,7 +181,7 @@ fn trace_id_ratio_sample(trace_id: &[u8; 32], ratio: f64) -> bool {
     }
 
     // xxh3 is deterministic across ALL architectures and has perfect avalanche
-    let hash = xxhash_rust::xxh3::xxh3_64(trace_id);
+    let hash = xxhash_rust::xxh3::xxh3_64(trace_id.as_bytes());
 
     // Normalize correctly to [0.0, 1.0)
     // The top 53 bits fit an f64 mantissa exactly.
@@ -475,6 +475,7 @@ pub fn validate_trace_sampling_directive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SpanId;
 
     fn attrs<'a>(
         pairs: &'a [(&str, TraceAttributeValue)],
@@ -512,8 +513,8 @@ mod tests {
             mode: TraceSamplingMode::ParentBasedAlwaysOn,
         });
         let parent = Parent::ById {
-            trace_id: "abc".to_string(),
-            span_id: "def".to_string(),
+            trace_id: TraceId::from_low_nibbles([1; 32]),
+            span_id: SpanId::from_low_nibbles([1; 16]),
             sampled: Some(true),
             baggage: None,
         };
@@ -526,8 +527,8 @@ mod tests {
             mode: TraceSamplingMode::ParentBasedAlwaysOn,
         });
         let parent = Parent::ById {
-            trace_id: "abc".to_string(),
-            span_id: "def".to_string(),
+            trace_id: TraceId::from_low_nibbles([1; 32]),
+            span_id: SpanId::from_low_nibbles([1; 16]),
             sampled: Some(false),
             baggage: None,
         };
@@ -540,8 +541,8 @@ mod tests {
             mode: TraceSamplingMode::ParentBasedAlwaysOn,
         });
         let parent = Parent::ById {
-            trace_id: "abc".to_string(),
-            span_id: "def".to_string(),
+            trace_id: TraceId::from_low_nibbles([1; 32]),
+            span_id: SpanId::from_low_nibbles([1; 16]),
             sampled: None,
             baggage: None,
         };
@@ -553,7 +554,7 @@ mod tests {
         let sampler = TraceSampler::new(&TraceSamplingConfig {
             mode: TraceSamplingMode::TraceIdRatioBased { ratio: 0.0 },
         });
-        let trace_id = [1u8; 32];
+        let trace_id = TraceId::from_low_nibbles([1; 32]);
         assert!(!sampler.should_sample(None, Some(&trace_id), &[]));
     }
 
@@ -562,7 +563,7 @@ mod tests {
         let sampler = TraceSampler::new(&TraceSamplingConfig {
             mode: TraceSamplingMode::TraceIdRatioBased { ratio: 1.0 },
         });
-        let trace_id = [1u8; 32];
+        let trace_id = TraceId::from_low_nibbles([1; 32]);
         assert!(sampler.should_sample(None, Some(&trace_id), &[]));
     }
 
@@ -572,8 +573,8 @@ mod tests {
             mode: TraceSamplingMode::ParentBasedTraceIdRatio { ratio: 0.0 },
         });
         let parent = Parent::ById {
-            trace_id: "abc".to_string(),
-            span_id: "def".to_string(),
+            trace_id: TraceId::from_low_nibbles([1; 32]),
+            span_id: SpanId::from_low_nibbles([1; 16]),
             sampled: Some(true),
             baggage: None,
         };
@@ -586,8 +587,8 @@ mod tests {
             mode: TraceSamplingMode::ParentBasedTraceIdRatio { ratio: 1.0 },
         });
         let parent = Parent::ById {
-            trace_id: "abc".to_string(),
-            span_id: "def".to_string(),
+            trace_id: TraceId::from_low_nibbles([1; 32]),
+            span_id: SpanId::from_low_nibbles([1; 16]),
             sampled: Some(false),
             baggage: None,
         };
@@ -602,7 +603,7 @@ mod tests {
         let sampler_one = TraceSampler::new(&TraceSamplingConfig {
             mode: TraceSamplingMode::ParentBasedTraceIdRatio { ratio: 1.0 },
         });
-        let trace_id = [42u8; 32];
+        let trace_id = TraceId::from_low_nibbles([10; 32]);
         assert!(!sampler_zero.should_sample(None, Some(&trace_id), &[]));
         assert!(sampler_one.should_sample(None, Some(&trace_id), &[]));
     }
@@ -718,7 +719,7 @@ mod tests {
         let sampler = TraceSampler::new(&TraceSamplingConfig {
             mode: TraceSamplingMode::TraceIdRatioBased { ratio: 0.5 },
         });
-        let trace_id = [123u8; 32];
+        let trace_id = TraceId::from_low_nibbles([11; 32]);
         let first = sampler.should_sample(None, Some(&trace_id), &[]);
         let second = sampler.should_sample(None, Some(&trace_id), &[]);
         assert_eq!(first, second);

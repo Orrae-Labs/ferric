@@ -245,7 +245,7 @@ fn trace_kv(key: Cow<'static, str>, value: &TraceAttributeValue) -> KeyValue {
 /// Resolve the parent span IDs for a new span.
 ///
 /// `Parent::ByKey` looks the active span up in the correlation context;
-/// `Parent::ById` uses the IDs carried by the event. Malformed IDs resolve
+/// `Parent::ById` uses the IDs carried by the event. All-zero IDs resolve
 /// to no parent (the span becomes a root span).
 #[inline]
 fn resolve_parent(
@@ -263,8 +263,8 @@ fn resolve_parent(
         Some(Parent::ById {
             trace_id, span_id, ..
         }) => Some(ParentRef {
-            trace_id: decode_trace_id(trace_id.as_bytes())?.to_vec(),
-            span_id: decode_span_id(span_id.as_bytes())?.to_vec(),
+            trace_id: decode_trace_id(trace_id)?.to_vec(),
+            span_id: decode_span_id(span_id)?.to_vec(),
         }),
         None => None,
     }
@@ -275,12 +275,12 @@ struct ParentRef {
     span_id: Vec<u8>,
 }
 
-/// Convert a [`SpanLink`] into an OTLP link. Links with malformed IDs are
+/// Convert a [`SpanLink`] into an OTLP link. Links with all-zero IDs are
 /// dropped.
 #[inline]
 fn build_link(link: &SpanLink) -> Option<span::Link> {
-    let trace_id = decode_trace_id(link.trace_id.as_bytes())?.to_vec();
-    let span_id = decode_span_id(link.span_id.as_bytes())?.to_vec();
+    let trace_id = decode_trace_id(&link.trace_id)?.to_vec();
+    let span_id = decode_span_id(&link.span_id)?.to_vec();
     let attributes: Vec<KeyValue> = link
         .attributes
         .iter()

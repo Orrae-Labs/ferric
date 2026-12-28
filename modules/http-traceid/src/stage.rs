@@ -72,7 +72,7 @@ impl Stage<HttpContext> for HttpTraceIdStage {
         };
 
         let Some(trace_id) = current_event_trace_context(ctx)
-            .and_then(|tctx| HeaderValue::from_bytes(&tctx.trace_id).ok())
+            .and_then(|tctx| HeaderValue::from_bytes(tctx.trace_id.as_bytes()).ok())
         else {
             return Ok(());
         };

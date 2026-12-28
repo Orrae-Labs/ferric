@@ -5,71 +5,17 @@
 //! The [`TraceContext`] is stored in [`HttpContext::extensions`](crate::HttpContext::extensions)
 //! via the [`TraceContextKey`] and is available throughout the request pipeline.
 
-use std::fmt;
-use std::str::FromStr;
-
 use http::HeaderMap;
 use http::header::HeaderValue;
 use rand::Rng;
 
-/// An id of `DIGITS` lowercase hex digits.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct HexId<const DIGITS: usize>([u8; DIGITS]);
+use ferron_observability::HexId;
+pub use ferron_observability::{InvalidHexId, SpanId, TraceId};
 
-pub type TraceId = HexId<32>;
-pub type SpanId = HexId<16>;
-
-impl<const DIGITS: usize> HexId<DIGITS> {
-    fn random() -> Self {
-        let mut random_bytes = [0; DIGITS];
-        rand::rng().fill_bytes(&mut random_bytes);
-        Self(random_bytes.map(low_nibble_digit))
-    }
-}
-
-const fn low_nibble_digit(byte: u8) -> u8 {
-    match byte & 0x0f {
-        nibble @ 0..=9 => b'0' + nibble,
-        nibble => b'a' + (nibble - 10),
-    }
-}
-
-/// The text is not as many hex digits as the id has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InvalidHexId;
-
-impl fmt::Display for InvalidHexId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid trace or span id")
-    }
-}
-
-impl std::error::Error for InvalidHexId {}
-
-impl<const DIGITS: usize> FromStr for HexId<DIGITS> {
-    type Err = InvalidHexId;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let digits: [u8; DIGITS] = text.as_bytes().try_into().map_err(|_| InvalidHexId)?;
-        if !digits.iter().all(u8::is_ascii_hexdigit) {
-            return Err(InvalidHexId);
-        }
-        Ok(Self(digits.map(|digit| digit.to_ascii_lowercase())))
-    }
-}
-
-impl<const DIGITS: usize> fmt::Display for HexId<DIGITS> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0
-            .iter()
-            .try_for_each(|&digit| fmt::Write::write_char(f, char::from(digit)))
-    }
-}
-
-impl<const DIGITS: usize> fmt::Debug for HexId<DIGITS> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "\"{self}\"")
-    }
+fn random_id<const DIGITS: usize>() -> HexId<DIGITS> {
+    let mut random_bytes = [0; DIGITS];
+    rand::rng().fill_bytes(&mut random_bytes);
+    HexId::from_low_nibbles(random_bytes)
 }
 
 /// A W3C Trace Context representation for distributed tracing.
@@ -118,7 +64,7 @@ pub fn parse_traceparent(s: &str) -> Option<TraceContext> {
 #[inline]
 #[must_use]
 pub fn generate_span_id() -> SpanId {
-    SpanId::random()
+    random_id()
 }
 
 /// Generate a new traceparent `TraceContext` (version 00) with random ids.
@@ -126,7 +72,7 @@ pub fn generate_span_id() -> SpanId {
 #[must_use]
 pub fn generate_traceparent(sampled: bool) -> TraceContext {
     TraceContext {
-        trace_id: TraceId::random(),
+        trace_id: random_id(),
         span_id: generate_span_id(),
         baggage: None,
         sampled,
@@ -203,8 +149,8 @@ pub fn to_event_trace_context(
     trace_context: &TraceContext,
 ) -> ferron_observability::EventTraceContext {
     ferron_observability::EventTraceContext {
-        trace_id: trace_context.trace_id.0,
-        span_id: trace_context.span_id.0,
+        trace_id: trace_context.trace_id,
+        span_id: trace_context.span_id,
         baggage: trace_context.baggage.clone(),
         tracestate: trace_context.tracestate.clone(),
         sampled: Some(trace_context.sampled),
@@ -231,32 +177,15 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_lowercase_hex_digits_of_an_exact_count() {
-        let id: SpanId = "00F067AA0ba902b7".parse().unwrap();
-        assert_eq!(id.to_string(), "00f067aa0ba902b7");
-        for text in [
-            "",
-            "00f067aa0ba902b",
-            "00f067aa0ba902b70",
-            "00f067aa0ba902bg",
-        ] {
-            assert_eq!(text.parse::<SpanId>(), Err(InvalidHexId), "{text}");
-        }
-    }
-
-    #[test]
-    fn every_random_nibble_has_its_hex_digit() {
-        let digits: Vec<u8> = (0xf0..=0xff).map(low_nibble_digit).collect();
-        assert_eq!(digits, b"0123456789abcdef");
-    }
-
-    #[test]
     fn events_carry_the_hex_digits_of_the_ids() {
         let tc =
             parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").unwrap();
         let event = to_event_trace_context(&tc);
-        assert_eq!(&event.trace_id, b"4bf92f3577b34da6a3ce929d0e0e4736");
-        assert_eq!(&event.span_id, b"00f067aa0ba902b7");
+        assert_eq!(
+            event.trace_id.as_bytes(),
+            b"4bf92f3577b34da6a3ce929d0e0e4736"
+        );
+        assert_eq!(event.span_id.as_bytes(), b"00f067aa0ba902b7");
     }
 
     #[test]

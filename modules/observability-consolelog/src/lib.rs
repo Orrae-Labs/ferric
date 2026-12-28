@@ -123,8 +123,7 @@ impl Module for ConsoleObservabilityModule {
                                 let trace_id_part = le
                                     .trace_context
                                     .as_ref()
-                                    .and_then(|t| str::from_utf8(&t.trace_id).ok())
-                                    .map_or_default(|tid| format!("[trace={tid}] "));
+                                    .map_or_default(|t| format!("[trace={}] ", t.trace_id));
                                 match le.level {
                                     ferron_observability::LogLevel::Error => {
                                         log_error!("{}{}", trace_id_part, le.message);

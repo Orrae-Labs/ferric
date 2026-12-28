@@ -336,14 +336,9 @@ impl AccessEvent for HttpAccessLog {
             }
             visitor.field_string(&ferron_observability::response_header_field(name), value);
         }
-        if let Some(trace_context) = &self.trace_context
-            && let (Ok(trace_id_str), Ok(span_id_str)) = (
-                std::str::from_utf8(&trace_context.trace_id),
-                std::str::from_utf8(&trace_context.span_id),
-            )
-        {
-            visitor.field_string("trace_id", trace_id_str);
-            visitor.field_string("span_id", span_id_str);
+        if let Some(trace_context) = &self.trace_context {
+            visitor.field_string("trace_id", &trace_context.trace_id.to_string());
+            visitor.field_string("span_id", &trace_context.span_id.to_string());
         }
         if let Some(custom_fields) = &self.custom_fields {
             for (name, value) in custom_fields {
@@ -414,8 +409,8 @@ pub(super) fn resolve_request_trace_context(
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
 
-            let parent_trace_id = context.trace_id.to_string();
-            let parent_span_id = context.span_id.to_string();
+            let parent_trace_id = context.trace_id;
+            let parent_span_id = context.span_id;
             let parent_sampled = context.sampled;
             let baggage = context.baggage.clone();
             if has_traces {
