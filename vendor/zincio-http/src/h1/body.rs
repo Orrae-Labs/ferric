@@ -31,7 +31,11 @@ use crate::{
 };
 
 /// How long the line before the data of a chunk may be.
-const MAX_CHUNK_LINE_LENGTH: usize = 48;
+const MAX_CHUNK_LINE_LENGTH: usize = 1024;
+/// How many digits the size of a chunk may have, with zeros at its start.
+const MAX_CHUNK_SIZE_DIGITS: usize = 48;
+/// How many bytes of chunk extensions one body may have (RFC 9112 section 7.1.1).
+pub(super) const MAX_CHUNK_EXTENSIONS: usize = 1 << 14;
 
 /// Coordinates `100 Continue` between the request-body consumer and the
 /// socket reader.
@@ -102,6 +106,8 @@ pub(super) struct BodyReader<'a, Io> {
     pub(super) is_optional: &'a Cell<bool>,
     /// How much more may be dropped without waiting for it.
     pub(super) discard_budget: usize,
+    /// How many bytes of chunk extensions may still come.
+    pub(super) extension_budget: usize,
 }
 
 /// Why a body was not read to its end.
@@ -207,9 +213,13 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     #[inline]
     async fn read_chunk_size(&mut self) -> Result<u64, BodyError> {
         loop {
-            if let Some((size, line_length)) = parse_chunk_line(self.read_buf)? {
-                self.read_buf.advance(line_length);
-                return Ok(size);
+            if let Some(line) = parse_chunk_line(self.read_buf)? {
+                self.extension_budget = self
+                    .extension_budget
+                    .checked_sub(line.extensions)
+                    .ok_or(FramingError::InvalidChunk)?;
+                self.read_buf.advance(line.length);
+                return Ok(line.size);
             }
             self.fill().await?;
         }
@@ -335,10 +345,20 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     }
 }
 
-/// Finds the size at the start of a chunk and the length of its line, once the line is complete
-/// (RFC 9112 section 7.1).
+/// The line before the data of a chunk.
+#[derive(Debug, PartialEq, Eq)]
+struct ChunkLine {
+    /// The size of the data.
+    size: u64,
+    /// The length of the line with its CRLF.
+    length: usize,
+    /// The length of the extensions in the line, with the spaces before them.
+    extensions: usize,
+}
+
+/// Reads the line at the start of a chunk, once it is complete (RFC 9112 section 7.1).
 #[inline]
-fn parse_chunk_line(bytes: &[u8]) -> Result<Option<(u64, usize)>, FramingError> {
+fn parse_chunk_line(bytes: &[u8]) -> Result<Option<ChunkLine>, FramingError> {
     let start = bytes.get(..MAX_CHUNK_LINE_LENGTH).unwrap_or(bytes);
     let Some(index) = memchr::memchr(b'\n', start) else {
         return if start.len() == MAX_CHUNK_LINE_LENGTH {
@@ -347,16 +367,32 @@ fn parse_chunk_line(bytes: &[u8]) -> Result<Option<(u64, usize)>, FramingError> 
             Ok(None)
         };
     };
-    let size = start
+    let line = start
         .get(..index)
         .and_then(|line| line.strip_suffix(b"\r"))
-        .and_then(parse_chunk_size)
         .ok_or(FramingError::InvalidChunk)?;
-    Ok(Some((size, index + 1)))
+    let (mut size, extensions) = line.split_at(memchr::memchr(b';', line).unwrap_or(line.len()));
+    if !extensions.is_empty() {
+        // A recipient has to accept spaces here (RFC 9112 section 7.1.1).
+        while let [rest @ .., b' ' | b'\t'] = size {
+            size = rest;
+        }
+    }
+    if extensions
+        .iter()
+        .any(|byte| byte.is_ascii_control() && *byte != b'\t')
+    {
+        return Err(FramingError::InvalidChunk);
+    }
+    Ok(Some(ChunkLine {
+        size: parse_chunk_size(size).ok_or(FramingError::InvalidChunk)?,
+        length: index + 1,
+        extensions: line.len() - size.len(),
+    }))
 }
 
 fn parse_chunk_size(digits: &[u8]) -> Option<u64> {
-    if digits.is_empty() {
+    if digits.is_empty() || digits.len() > MAX_CHUNK_SIZE_DIGITS {
         return None;
     }
     let size = digits.iter().try_fold(0_u64, |size, &digit| {
@@ -520,33 +556,55 @@ mod tests {
     use super::*;
 
     // Requirement: RFC 9112 section 7.1. A size is only hexadecimal digits, on a line that ends
-    // with CRLF.
+    // with CRLF. After it, there can be extensions, which mean nothing here (section 7.1.1).
     #[test]
     fn a_chunk_line_is_a_hexadecimal_size() {
-        for (line, expected) in [
-            (&b"0\r\n\r\n"[..], Ok(Some((0, 3)))),
-            (b"1a\r\ndata", Ok(Some((26, 4)))),
-            (b"00000000000000000000fF\r\n", Ok(Some((255, 24)))),
-            (b"7fffffffffffffff\r\n", Ok(Some((i64::MAX as u64, 18)))),
-            (b"", Ok(None)),
-            (b"1", Ok(None)),
-            (b"1\r", Ok(None)),
-            (b"\r\n", Err(FramingError::InvalidChunk)),
-            (b"+3\r\n", Err(FramingError::InvalidChunk)),
-            (b"-3\r\n", Err(FramingError::InvalidChunk)),
-            (b"0x3\r\n", Err(FramingError::InvalidChunk)),
-            (b" 3\r\n", Err(FramingError::InvalidChunk)),
-            (b"3 \r\n", Err(FramingError::InvalidChunk)),
-            (b"3_0\r\n", Err(FramingError::InvalidChunk)),
-            (b"3\n", Err(FramingError::InvalidChunk)),
-            (b"8000000000000000\r\n", Err(FramingError::InvalidChunk)),
-            (b"10000000000000003\r\n", Err(FramingError::InvalidChunk)),
+        for (line, size, extensions) in [
+            (&b"0\r\n"[..], 0, 0),
+            (b"1a\r\n", 26, 0),
+            (b"00000000000000000000fF\r\n", 255, 0),
+            (b"7fffffffffffffff\r\n", i64::MAX as u64, 0),
+            (b"3;a\r\n", 3, 2),
+            (b"3;a=1;b\r\n", 3, 6),
+            (b"3 \t; a = \"1;\xe9\"\r\n", 3, 13),
         ] {
-            assert_eq!(parse_chunk_line(line), expected, "{line:?}");
+            let expected = ChunkLine {
+                size,
+                length: line.len(),
+                extensions,
+            };
+            let with_data = [line, b"abc\r\n"].concat();
+            assert_eq!(parse_chunk_line(&with_data), Ok(Some(expected)), "{line:?}");
         }
-        assert_eq!(
-            parse_chunk_line(&[b'0'; MAX_CHUNK_LINE_LENGTH]),
-            Err(FramingError::InvalidChunk)
-        );
+        for line in [&b""[..], b"1", b"1\r", b"1;a"] {
+            assert_eq!(parse_chunk_line(line), Ok(None), "{line:?}");
+        }
+        for line in [
+            &b"\r\n"[..],
+            b"+3\r\n",
+            b"-3\r\n",
+            b"0x3\r\n",
+            b" 3\r\n",
+            b"3 \r\n",
+            b"3_0\r\n",
+            b"3\n",
+            b"8000000000000000\r\n",
+            b"10000000000000003\r\n",
+            b";a\r\n",
+            b" 3;a\r\n",
+            b"3 0;a\r\n",
+            b"3;a\n",
+            b"3;a\rb\r\n",
+            b"3;a\0\r\n",
+            b"3;\x7f\r\n",
+            b"0000000000000000000000000000000000000000000000001\r\n",
+            &[b'0'; MAX_CHUNK_LINE_LENGTH],
+        ] {
+            assert_eq!(
+                parse_chunk_line(line),
+                Err(FramingError::InvalidChunk),
+                "{line:?}"
+            );
+        }
     }
 }

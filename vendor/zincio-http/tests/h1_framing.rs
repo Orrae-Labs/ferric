@@ -324,6 +324,32 @@ async fn a_malformed_chunk_is_refused() {
     }
 }
 
+// Requirement: RFC 9112 section 7.1.1. A server ignores the chunk extensions it does not know, and
+// limits how much of them it reads.
+#[tokio::test]
+async fn chunk_extensions_are_ignored_up_to_a_limit() {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let whole = format!("{head}3;a=1\r\nabc\r\n2 ; b=\"2;\"\r\nde\r\n0;c\r\n\r\n{NEXT}");
+    let bytes: Vec<_> = whole
+        .char_indices()
+        .map(|(at, c)| &whole[at..at + c.len_utf8()])
+        .collect();
+    for parts in [&[whole.as_str()][..], &bytes] {
+        let served = serve(parts).await;
+        assert_eq!(served.targets(), ["/", "/next"]);
+        assert_eq!(served.handled[0].1.as_ref().unwrap().0, "abcde");
+        assert_eq!(served.statuses(), ["200", "200"]);
+    }
+
+    let chunk = |length: usize| format!("1;{}\r\nx\r\n", "a".repeat(length));
+    let body = |chunk: &str, count: usize| format!("{head}{}0\r\n\r\n{NEXT}", chunk.repeat(count));
+    let accepted = serve(&[&body(&chunk(999), 16)]).await;
+    assert_eq!(accepted.statuses(), ["200", "200"]);
+    for refused in [body(&chunk(999), 17), body(&chunk(1024), 1)] {
+        assert_refused(&serve(&[&refused]).await, "400", &refused);
+    }
+}
+
 // Requirement: a chunk reaches the handler as it arrives, however large it says it is.
 #[tokio::test]
 async fn a_chunk_is_passed_on_in_parts() {

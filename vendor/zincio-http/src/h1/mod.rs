@@ -31,7 +31,10 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     EarlyHints, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
     h1::{
-        body::{BodyError, BodyMessage, BodyReader, ClientEnd, ReadRequest, watch_client},
+        body::{
+            BodyError, BodyMessage, BodyReader, ClientEnd, MAX_CHUNK_EXTENSIONS, ReadRequest,
+            watch_client,
+        },
         head::{RequestError, find_end_of_fields, has_connection_option, is_request_line_complete},
         io::{SharedIo, fill_buf, within, write_100_continue, write_early_hints},
         write::{Framing, ResponseWriter, send_file, set_framing},
@@ -593,6 +596,7 @@ where
                     interim: &interim,
                     is_optional: &is_body_optional,
                     discard_budget: MAX_DISCARDED_BODY,
+                    extension_budget: MAX_CHUNK_EXTENSIONS,
                 };
                 let body = async {
                     let state = match reader.read_body(body_length).await {
