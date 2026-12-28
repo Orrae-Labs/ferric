@@ -182,6 +182,7 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
             && let Err(error) = execute_http_file_pipeline(
                 ctx,
                 file_pipeline,
+                path_segments.len(),
                 timeout_duration.map(|d| d.saturating_sub(instant.elapsed())),
                 pipeline_span_key.as_deref(),
                 control_plane_metadata.clone(),

@@ -197,3 +197,50 @@ async fn test_trailing_slash_redirect_index() {
     assert_eq!(response.status(), reqwest::StatusCode::MOVED_PERMANENTLY);
     assert_eq!(response.headers().get("location").unwrap(), "/subdir/");
 }
+
+// Requirement: the redirect names the URL of the client, not the path below the
+// `location`, and keeps its escapes.
+#[tokio::test]
+async fn test_trailing_slash_redirect_in_location() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let webroot_dir = crate::common::create_temp_dir();
+    let mut config_file = crate::common::create_temp_file();
+    for name in ["sub", "my dir"] {
+        crate::common::create_dir(webroot_dir.path().join(name)).unwrap();
+    }
+    config_file
+        .as_file_mut()
+        .write_all(
+            br#"
+*:80 {
+    location /docs {
+        root "/var/www/ferron"
+    }
+}
+"#,
+        )
+        .unwrap();
+    config_file.flush().unwrap();
+
+    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+        .await
+        .unwrap();
+    let port = container.get_host_port_ipv4(80).await.unwrap();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    for (path, location) in [
+        ("/docs/sub?a=b", "/docs/sub/?a=b"),
+        ("/docs/my%20dir", "/docs/my%20dir/"),
+    ] {
+        let response = client
+            .get(format!("http://localhost:{port}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 301, "{path}");
+        assert_eq!(response.headers()["location"], location, "{path}");
+    }
+}

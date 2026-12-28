@@ -124,5 +124,6 @@ example.com {
 ```
 
 - The redirect applies only when the resolved request path maps to a directory on the filesystem.
+- The redirect keeps the escapes in the path and the prefix of a matched `location`.
 - Ferron preserves query strings. For example, `/blog?foo=bar` becomes `/blog/?foo=bar`.
 - The redirect keeps relative links in directory-served pages correct and helps SEO consistency.

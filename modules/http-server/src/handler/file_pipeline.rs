@@ -190,6 +190,8 @@ impl From<ResolutionError> for FilePipelineExecutionError {
 /// Resolves the request path against the webroot and, when a file matches,
 /// runs the file pipeline on it. A directory or index file reached without a
 /// trailing slash gets a 301 redirect instead, when that is enabled.
+/// `matched_segments` is how many path segments of the original URL belong to
+/// the matched `location`.
 ///
 /// # Errors
 ///
@@ -202,6 +204,7 @@ impl From<ResolutionError> for FilePipelineExecutionError {
 pub(super) async fn execute_http_file_pipeline(
     ctx: &mut HttpContext,
     file_pipeline: &Pipeline<HttpFileContext>,
+    matched_segments: usize,
     timeout: Option<std::time::Duration>,
     parent_span_key: Option<&str>,
     control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
@@ -267,7 +270,7 @@ pub(super) async fn execute_http_file_pipeline(
             // Check trailing slash redirection if resolved file is a directory,
             // or if it's an index file (which would be in a directory, just not in the URL)
             if (resolved_file.metadata.is_dir() || resolved_file.is_index_file)
-                && redirect_to_trailing_slash(ctx, &request_path)
+                && redirect_to_trailing_slash(ctx, &request_path, matched_segments)
             {
                 return Ok(());
             }
@@ -386,10 +389,42 @@ impl FileResolveSpan {
     }
 }
 
-/// Sets a 301 redirect to `request_path` with a trailing slash, keeping the
-/// query, when `trailing_slash_redirect` is enabled (the default) and the
-/// path has no trailing slash. Returns whether the redirect was set.
-fn redirect_to_trailing_slash(ctx: &mut HttpContext, request_path: &str) -> bool {
+/// The path for the client that names the directory `current` with a slash at the
+/// end. `current` is the encoded path that was looked up: `original` without the
+/// segments of the matched `location`, or what a rewrite made of that.
+fn trailing_slash_path(
+    current: &str,
+    original: Option<&http::uri::PathAndQuery>,
+    matched_segments: usize,
+) -> String {
+    let path = original.map_or_else(
+        || current.to_owned(),
+        |original| {
+            let below_location = strip_matched_path_prefix(original, matched_segments);
+            let below_location = below_location.as_ref().map(http::uri::PathAndQuery::path);
+            if below_location == Some(current) {
+                return original.path().to_owned();
+            }
+            // A rewrite works on the path below the location.
+            let location = below_location
+                .and_then(|path| original.path().strip_suffix(path.trim_start_matches('/')))
+                .map_or("", |location| location.trim_end_matches('/'));
+            format!("{location}{current}")
+        },
+    );
+    // A browser takes the name after two slashes for a host.
+    format!("/{}/", path.trim_start_matches(['/', '\\']))
+}
+
+/// Sets a 301 redirect to the same URL with a trailing slash, keeping the
+/// query, when `trailing_slash_redirect` is enabled (the default) and
+/// `request_path`, the decoded path, has no trailing slash. Returns whether the
+/// redirect was set.
+fn redirect_to_trailing_slash(
+    ctx: &mut HttpContext,
+    request_path: &str,
+    matched_segments: usize,
+) -> bool {
     let trailing_slash_redirect_enabled = ctx
         .configuration
         .get_value("trailing_slash_redirect", false)
@@ -402,12 +437,16 @@ fn redirect_to_trailing_slash(ctx: &mut HttpContext, request_path: &str) -> bool
     if !trailing_slash_redirect_enabled || request_path.ends_with('/') {
         return false;
     }
-    let redirect_path = format!("{request_path}/");
+    let original = ctx
+        .original_uri
+        .as_ref()
+        .and_then(http::Uri::path_and_query);
     let uri = ctx.req.as_ref().and_then(|req| {
         let mut uri_parts = req.uri().clone().into_parts();
         if let Some(path_and_query) = &uri_parts.path_and_query {
             let new_path_and_query = format!(
-                "{redirect_path}{}",
+                "{}{}",
+                trailing_slash_path(path_and_query.path(), original, matched_segments),
                 path_and_query
                     .query()
                     .map_or_else(String::new, |q| format!("?{q}"))
@@ -971,6 +1010,34 @@ mod tests {
 
     fn test_dir() -> TempDir {
         TempDir::new().expect("failed to create test directory")
+    }
+
+    // Requirement: the redirect leads to the URL that the client asked for, with
+    // a slash at the end, and never to another host.
+    #[test]
+    fn a_trailing_slash_goes_to_the_original_url() {
+        for (original, matched_segments, current, expected) in [
+            ("/sub", 0, "/sub", "/sub/"),
+            ("/docs/sub", 1, "/sub", "/docs/sub/"),
+            ("/docs%2Fsub", 1, "/sub", "/docs%2Fsub/"),
+            ("/my%20dir", 0, "/my%20dir", "/my%20dir/"),
+            ("/a%3Fb%23c", 0, "/a%3Fb%23c", "/a%3Fb%23c/"),
+            ("/%2F%2Fname", 0, "/%2F%2Fname", "/%2F%2Fname/"),
+            ("//name", 0, "//name", "/name/"),
+            ("/\\name", 0, "/\\name", "/name/"),
+            ("/docs//name", 1, "//name", "/docs//name/"),
+            // Rewritten:
+            ("/old", 0, "/new", "/new/"),
+            ("/old", 0, "//name", "/name/"),
+            ("/docs/old", 1, "/new", "/docs/new/"),
+            ("/docs", 1, "/new", "/docs/new/"),
+            ("/docs/", 1, "/new", "/docs/new/"),
+        ] {
+            let original = original.parse().unwrap();
+            let path = trailing_slash_path(current, Some(&original), matched_segments);
+            assert_eq!(path, expected, "{original} {current}");
+        }
+        assert_eq!(trailing_slash_path("/sub", None, 1), "/sub/");
     }
 
     // Requirement: an index name that leaves the directory is never opened and
