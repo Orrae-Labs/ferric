@@ -21,4 +21,4 @@ cargo +nightly fuzz run fuzz_http_pipeline
 
 Targets are listed as Rust source files in the `fuzz/fuzz_targets` directory.
 
-Dictionaries live in `fuzz/dictionaries/` (such as `http_request.dict`, `traceparent.dict` or `canonicalize.dict`) and seed corpora in `fuzz/corpus/<target>/`. Crashes and other artifacts are written to `fuzz/artifacts/<target>/`.
+Dictionaries live in `fuzz/dictionaries/` (such as `http_request.dict`, `ferronconf.dict`, `traceparent.dict` or `canonicalize.dict`) and seed corpora in `fuzz/corpus/<target>/`. Crashes and other artifacts are written to `fuzz/artifacts/<target>/`. Inputs that once made a target fail are kept in `fuzz/seed/<target>/`, where a unit test reads them.

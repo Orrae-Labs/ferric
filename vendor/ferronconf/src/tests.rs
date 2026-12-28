@@ -2499,3 +2499,24 @@ fn text_without_quotes_is_on_the_line_of_its_operator() {
     }
     assert!(Config::from_str("match a { x ==\n b }").is_err());
 }
+
+// The inputs that made the target `fuzz_ferronconf` fail.
+#[test]
+fn seeds_of_the_fuzz_target_read_back_equal() {
+    let seeds = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fuzz/seed/fuzz_ferronconf"
+    );
+    let mut count = 0;
+    for entry in std::fs::read_dir(seeds).unwrap() {
+        let path = entry.unwrap().path();
+        count += 1;
+        let Ok(config) = Config::from_str(&std::fs::read_to_string(&path).unwrap()) else {
+            continue;
+        };
+        let written = config.to_string();
+        let read_back = Config::from_str(&written).unwrap();
+        assert_eq!(read_back.to_string(), written, "{}", path.display());
+    }
+    assert!(count >= 5, "{count}");
+}

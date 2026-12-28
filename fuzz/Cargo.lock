@@ -567,6 +567,7 @@ dependencies = [
  "ferron-http-server",
  "ferron-observability",
  "ferron-observability-otlp",
+ "ferronconf",
  "http",
  "http-body-util",
  "httparse",
@@ -803,6 +804,10 @@ dependencies = [
  "webpki-roots",
  "zincio",
 ]
+
+[[package]]
+name = "ferronconf"
+version = "0.5.4"
 
 [[package]]
 name = "find-msvc-tools"
