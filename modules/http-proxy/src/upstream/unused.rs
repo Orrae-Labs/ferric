@@ -45,6 +45,9 @@ impl BackendMemory<'_> {
     /// Removes what is not needed from `now` on. Circuits with a trial and
     /// backends with connections always stay.
     fn forget_unused(self, now: Instant) {
+        for circuit in self.circuits.iter() {
+            circuit.drop_ended_count();
+        }
         if self.circuits.len() > MAX_BACKENDS_KEPT {
             let unused: Vec<Arc<ResolvedUpstream>> = self
                 .circuits
@@ -68,7 +71,7 @@ impl BackendMemory<'_> {
                     continue;
                 };
                 self.flapping.remove(&upstream);
-                report_forgotten_circuit(&upstream, &circuit);
+                report_forgotten_circuit(&upstream, circuit);
             }
         }
         if self.connections.len() > MAX_BACKENDS_KEPT {

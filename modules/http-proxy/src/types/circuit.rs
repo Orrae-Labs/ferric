@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use tokio_util::sync::CancellationToken;
+
 use crate::config::CircuitBreakerConfig;
 use crate::upstream::unused::KEEP_UNUSED;
 
@@ -148,6 +150,16 @@ enum Phase {
     },
 }
 
+impl Phase {
+    const fn status(&self) -> CircuitStatus {
+        match self {
+            Self::Closed { .. } => CircuitStatus::Closed,
+            Self::Open { .. } => CircuitStatus::Open,
+            Self::HalfOpen { .. } => CircuitStatus::HalfOpen,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Trial {
     ticket: Ticket,
@@ -166,15 +178,20 @@ impl Trial {
 /// backend again.
 const KEEP_OPEN: Duration = Duration::from_mins(10);
 
-/// How the last change of the status was reported.
+/// Where and how the metrics count a circuit. They have it in one state, in one
+/// sink, until another count replaces this one.
 #[derive(Clone)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct CountedIn {
-    pub event_sink: ferron_observability::WeakEventSink,
+    pub status: CircuitStatus,
+    pub event_sink: ferron_observability::CompositeEventSink,
     pub metrics_resolved_ip: bool,
+    /// The token of the configuration that was in use. The metrics start anew
+    /// with the next one, and do not have the circuit then.
+    pub configuration: Arc<CancellationToken>,
 }
 
 struct Circuit {
@@ -259,11 +276,7 @@ impl CircuitBreakerState {
     #[inline]
     #[must_use]
     pub(crate) fn status(&self) -> CircuitStatus {
-        match self.0.lock().phase {
-            Phase::Closed { .. } => CircuitStatus::Closed,
-            Phase::Open { .. } => CircuitStatus::Open,
-            Phase::HalfOpen { .. } => CircuitStatus::HalfOpen,
-        }
+        self.0.lock().phase.status()
     }
 
     /// When the circuit closed again after it was open. `None` unless it is
@@ -443,12 +456,37 @@ impl CircuitBreakerState {
         !has_trial && circuit.needed_until <= now
     }
 
-    pub(crate) fn set_counted_in(&self, counted_in: CountedIn) {
-        self.0.lock().counted_in = Some(counted_in);
+    /// Counts the circuit in its present state from now on. Returns the new
+    /// count and the one that it replaces.
+    pub(crate) fn count_in(
+        &self,
+        event_sink: &ferron_observability::CompositeEventSink,
+        metrics_resolved_ip: bool,
+        configuration: Arc<CancellationToken>,
+    ) -> (CountedIn, Option<CountedIn>) {
+        let mut circuit = self.0.lock();
+        let count = CountedIn {
+            status: circuit.phase.status(),
+            event_sink: event_sink.clone(),
+            metrics_resolved_ip,
+            configuration,
+        };
+        let previous = circuit.counted_in.replace(count.clone());
+        drop(circuit);
+        (count, previous)
     }
 
-    pub(crate) fn counted_in(&self) -> Option<CountedIn> {
-        self.0.lock().counted_in.clone()
+    /// The count of a circuit that no longer exists.
+    pub(crate) fn into_count(self) -> Option<CountedIn> {
+        self.0.into_inner().counted_in
+    }
+
+    /// Lets go of the sink of a configuration that is no longer in use.
+    pub(crate) fn drop_ended_count(&self) {
+        self.0
+            .lock()
+            .counted_in
+            .take_if(|count| count.configuration.is_cancelled());
     }
 
     /// Frees the trial slot if the request with the given admission still

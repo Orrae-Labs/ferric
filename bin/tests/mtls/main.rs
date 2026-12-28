@@ -11,6 +11,7 @@
 )]
 
 mod affinity;
+mod circuit_metrics;
 mod connection;
 mod intercept;
 mod migration;

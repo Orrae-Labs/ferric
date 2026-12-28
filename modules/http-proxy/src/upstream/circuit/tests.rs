@@ -488,41 +488,35 @@ fn the_gauges_follow_the_circuit() {
     }
 }
 
-// Requirement: a forgotten circuit leaves the metrics of the host that had it.
-// Those of a new configuration never had it.
+// Requirement: the metrics of a host never have a circuit twice or less than
+// not at all, also if another host moves it, or if it is forgotten.
 #[test]
-fn a_forgotten_circuit_leaves_the_gauges() {
-    let mut fixture = Fixture::new();
-    let config = config(LONG);
+fn a_circuit_leaves_the_gauges_that_have_it() {
+    let host = Fixture::new();
+    let other_host = Fixture {
+        circuits: Arc::clone(&host.circuits),
+        ..Fixture::new()
+    };
+    let config = config(Duration::ZERO);
     let gauges = |fixture: &Fixture| {
         [
             ("ferron.proxy.circuit.open_total", None),
-            ("ferron.proxy.circuit.partial_state", Some("closed")),
             ("ferron.proxy.circuit.partial_state", Some("open")),
+            ("ferron.proxy.circuit.partial_state", Some("half_open")),
         ]
         .map(|(name, state)| fixture.counter(name, state))
     };
-    for expected in [[0, 1, 0], [1, 0, 1]] {
-        let admission = fixture.admit(&config);
-        if expected[0] == 1 {
-            fixture.fail(&config, admission);
-        }
-        assert_eq!(gauges(&fixture), expected);
-        let (_, circuit) = fixture.circuits.remove(&fixture.upstream).expect("circuit");
-        report_forgotten_circuit(&fixture.upstream, &circuit);
-        assert_eq!(gauges(&fixture), [0; 3]);
-    }
+    let admission = host.admit(&config);
+    host.fail(&config, admission);
+    assert_eq!(gauges(&host), [1, 1, 0]);
+    let trial = other_host.admit(&config);
+    assert_eq!([&host, &other_host].map(gauges), [[0; 3], [0, 0, 1]]);
+    host.fail(&config, trial);
+    assert_eq!([&host, &other_host].map(gauges), [[1, 1, 0], [0; 3]]);
 
-    fixture.admit(&config);
-    let reloaded = Fixture {
-        circuits: std::mem::take(&mut fixture.circuits),
-        ..Fixture::new()
-    };
-    let upstream = Arc::clone(&fixture.upstream);
-    drop(fixture);
-    let (_, circuit) = reloaded.circuits.remove(&upstream).expect("circuit");
-    report_forgotten_circuit(&upstream, &circuit);
-    assert_eq!(gauges(&reloaded), [0; 3]);
+    let (_, circuit) = host.circuits.remove(&host.upstream).expect("circuit");
+    report_forgotten_circuit(&host.upstream, circuit);
+    assert_eq!([&host, &other_host].map(gauges), [[0; 3]; 2]);
 }
 
 #[test]

@@ -291,6 +291,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
             state.set_connection_limit(concurrent_connection_limit(&config.global_config));
         }
 
+        self::upstream::circuit::begin_configuration();
         std::mem::take(&mut self.tls_files).install();
         self::proxy::clear_tls_client_config_cache();
         self::connections::retire_pooled_connections();

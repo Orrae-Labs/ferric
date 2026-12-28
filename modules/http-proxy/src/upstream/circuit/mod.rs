@@ -5,6 +5,9 @@ mod tests;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ferron_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
+use tokio_util::sync::CancellationToken;
+
 use crate::config::CircuitBreakerConfig;
 use crate::types::circuit::{
     Admission, CircuitBreakerState, CircuitBreakerStateMap, CircuitReading, CircuitStatus,
@@ -128,8 +131,7 @@ impl<'a> CircuitBreaker<'a> {
             .admit(config);
 
         if is_new {
-            // The circuit counts as closed until the first transition.
-            self.emit_status_change(upstream, None, CircuitStatus::Closed);
+            self.count(upstream);
         }
         let mut state_changed = is_new;
         let result = admitted.map(|admitted| {
@@ -172,10 +174,8 @@ impl<'a> CircuitBreaker<'a> {
         );
 
         let (mut attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
-        let (old, new, level, message, summary) = match transition {
+        let (level, message, summary) = match transition {
             CircuitTransition::Opened => (
-                CircuitStatus::Closed,
-                CircuitStatus::Open,
                 LogLevel::Warn,
                 format!(
                     "Upstream {upstream_id} circuit opened after {} failures within {:?}",
@@ -189,8 +189,6 @@ impl<'a> CircuitBreaker<'a> {
                     LogAttributeValue::I64(i64::try_from(open_for.as_millis()).unwrap_or(i64::MAX)),
                 ));
                 (
-                    CircuitStatus::Open,
-                    CircuitStatus::HalfOpen,
                     LogLevel::Info,
                     format!(
                         "Upstream {upstream_id} circuit transitioned to half-open after {open_for:?}"
@@ -199,15 +197,11 @@ impl<'a> CircuitBreaker<'a> {
                 )
             }
             CircuitTransition::Reopened => (
-                CircuitStatus::HalfOpen,
-                CircuitStatus::Open,
                 LogLevel::Warn,
                 format!("Upstream {upstream_id} circuit reopened after a half-open trial failure"),
                 "Upstream circuit reopened after half-open trial failure",
             ),
             CircuitTransition::Closed => (
-                CircuitStatus::HalfOpen,
-                CircuitStatus::Closed,
                 LogLevel::Info,
                 format!(
                     "Upstream {upstream_id} circuit closed after {} successful half-open request(s)",
@@ -225,52 +219,31 @@ impl<'a> CircuitBreaker<'a> {
                 attributes,
                 trace_context: self.event_trace_context.clone(),
             }));
-        self.emit_status_change(upstream, Some(old), new);
+        self.count(upstream);
     }
 
-    /// Emits the metrics that count circuits by status. `old` is `None` for a
-    /// new circuit.
-    fn emit_status_change(
-        &self,
-        upstream: &Arc<ResolvedUpstream>,
-        old: Option<CircuitStatus>,
-        new: CircuitStatus,
-    ) {
-        if let Some(circuit) = self.state.and_then(|circuits| circuits.get(upstream)) {
-            circuit.set_counted_in(CountedIn {
-                event_sink: self.event_sink.downgrade(),
-                metrics_resolved_ip: self.metrics_resolved_ip,
+    /// Moves the circuit to its present state in the metrics that count
+    /// circuits by state. Another host or an earlier configuration can have
+    /// counted it before.
+    fn count(&self, upstream: &Arc<ResolvedUpstream>) {
+        let counts = self
+            .state
+            .and_then(|circuits| circuits.get(upstream))
+            .map(|circuit| {
+                circuit.count_in(
+                    self.event_sink,
+                    self.metrics_resolved_ip,
+                    configuration_in_use(),
+                )
             });
-        }
-        emit_circuit_transition_metric(
-            self.event_sink,
-            upstream,
-            old,
-            new,
-            self.event_trace_context.clone(),
-            self.metrics_resolved_ip,
-        );
-        let change = match (old, new) {
-            (Some(CircuitStatus::Open), CircuitStatus::Closed | CircuitStatus::HalfOpen) => -1,
-            (None | Some(CircuitStatus::Closed | CircuitStatus::HalfOpen), CircuitStatus::Open) => {
-                1
-            }
-            (Some(CircuitStatus::Open), CircuitStatus::Open)
-            | (
-                None | Some(CircuitStatus::Closed | CircuitStatus::HalfOpen),
-                CircuitStatus::Closed | CircuitStatus::HalfOpen,
-            ) => return,
+        let Some((count, previous)) = counts else {
+            return;
         };
-        emit_circuit_metric(
-            self.event_sink,
-            upstream,
-            "ferron.proxy.circuit.open_total",
-            ferron_observability::Measurement::UpDownCounter(
-                ferron_observability::SignedOrFloat::I64(change),
-            ),
-            self.event_trace_context.clone(),
-            self.metrics_resolved_ip,
-        );
+        let trace_context = self.event_trace_context.as_ref();
+        if let Some(previous) = previous {
+            emit_count(upstream, &previous, -1, trace_context);
+        }
+        emit_count(upstream, &count, 1, trace_context);
     }
 
     /// Returns whether the circuit changed, like [`Self::record_failure`].
@@ -360,30 +333,6 @@ pub(crate) fn emit_circuit_metric(
     }));
 }
 
-fn emit_circuit_transition_metric(
-    event_sink: &ferron_observability::CompositeEventSink,
-    upstream: &Arc<ResolvedUpstream>,
-    old_state: Option<CircuitStatus>,
-    new_state: CircuitStatus,
-    trace_context: Option<ferron_observability::EventTraceContext>,
-    metrics_resolved_ip: bool,
-) {
-    let emit = |state, change, trace_context| {
-        emit_partial_state(
-            event_sink,
-            upstream,
-            state,
-            change,
-            trace_context,
-            metrics_resolved_ip,
-        );
-    };
-    if let Some(old_state) = old_state {
-        emit(old_state, -1, trace_context.clone());
-    }
-    emit(new_state, 1, trace_context);
-}
-
 fn emit_partial_state(
     event_sink: &ferron_observability::CompositeEventSink,
     upstream: &Arc<ResolvedUpstream>,
@@ -411,38 +360,73 @@ fn emit_partial_state(
     }));
 }
 
-/// Takes a circuit that no longer exists out of the metrics, in the sink that
-/// got its last change. Metrics start anew after a reload, so there is nothing
-/// to correct once that sink is gone.
-pub(super) fn report_forgotten_circuit(
+/// Set anew by every configuration that is loaded.
+static CONFIGURATION: PerConfiguration<()> = PerConfiguration::new();
+
+/// Tells the circuits about the configuration that is being loaded.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn begin_configuration() {
+    CONFIGURATION.set(());
+}
+
+/// The token of the configuration in use. While another one loads,
+/// [`CONFIGURATION_TOKEN`] already belongs to that one.
+pub(super) fn configuration_in_use() -> Arc<CancellationToken> {
+    CONFIGURATION
+        .get()
+        .map_or_else(|| CONFIGURATION_TOKEN.load_full(), |(token, ())| token)
+}
+
+/// Adds the circuit to the metrics as `count` says, or takes it out. The
+/// metrics of a configuration that is no longer in use stay as they are.
+fn emit_count(
     upstream: &Arc<ResolvedUpstream>,
-    circuit: &CircuitBreakerState,
+    count: &CountedIn,
+    change: i64,
+    trace_context: Option<&ferron_observability::EventTraceContext>,
 ) {
-    let Some(CountedIn {
+    let CountedIn {
+        status,
         event_sink,
         metrics_resolved_ip,
-    }) = circuit.counted_in()
-    else {
+        configuration,
+    } = count;
+    if configuration.is_cancelled() {
         return;
-    };
-    let Some(event_sink) = event_sink.upgrade() else {
-        return;
-    };
-    let event_sink = &event_sink;
-    let status = circuit.status();
-    emit_partial_state(event_sink, upstream, status, -1, None, metrics_resolved_ip);
+    }
+    emit_partial_state(
+        event_sink,
+        upstream,
+        *status,
+        change,
+        trace_context.cloned(),
+        *metrics_resolved_ip,
+    );
     match status {
         CircuitStatus::Open => emit_circuit_metric(
             event_sink,
             upstream,
             "ferron.proxy.circuit.open_total",
             ferron_observability::Measurement::UpDownCounter(
-                ferron_observability::SignedOrFloat::I64(-1),
+                ferron_observability::SignedOrFloat::I64(change),
             ),
-            None,
-            metrics_resolved_ip,
+            trace_context.cloned(),
+            *metrics_resolved_ip,
         ),
         CircuitStatus::Closed | CircuitStatus::HalfOpen => {}
+    }
+}
+
+/// Takes a circuit that no longer exists out of the metrics.
+pub(super) fn report_forgotten_circuit(
+    upstream: &Arc<ResolvedUpstream>,
+    circuit: CircuitBreakerState,
+) {
+    if let Some(count) = circuit.into_count() {
+        emit_count(upstream, &count, -1, None);
     }
 }
 

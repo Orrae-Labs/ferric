@@ -1,4 +1,4 @@
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use ferron_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
 use tokio_util::sync::CancellationToken;
@@ -64,41 +64,7 @@ pub struct CompositeEventSink {
     configuration_token: Option<Arc<CancellationToken>>,
 }
 
-/// Leads to a [`CompositeEventSink`] without keeping its sinks after a reload
-/// has replaced them.
-#[derive(Clone)]
-pub struct WeakEventSink {
-    sinks: Vec<Weak<dyn EventSink>>,
-    trace_sampler: Option<TraceSampler>,
-    configuration_token: Option<Arc<CancellationToken>>,
-}
-
-impl WeakEventSink {
-    /// The sink, unless one of its inner sinks no longer exists.
-    #[must_use]
-    pub fn upgrade(&self) -> Option<CompositeEventSink> {
-        let sinks = self
-            .sinks
-            .iter()
-            .map(Weak::upgrade)
-            .collect::<Option<Vec<_>>>()?;
-        Some(CompositeEventSink {
-            configuration_token: self.configuration_token.clone(),
-            ..CompositeEventSink::with_sampler(sinks, self.trace_sampler.clone())
-        })
-    }
-}
-
 impl CompositeEventSink {
-    #[must_use]
-    pub fn downgrade(&self) -> WeakEventSink {
-        WeakEventSink {
-            sinks: self.sinks.iter().map(Arc::downgrade).collect(),
-            trace_sampler: self.trace_sampler.clone(),
-            configuration_token: self.configuration_token.clone(),
-        }
-    }
-
     /// Creates the sink of the global configuration that is being loaded.
     ///
     /// Many modules keep it for work that a reload does not stop. After a
