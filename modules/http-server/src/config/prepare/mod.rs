@@ -7,6 +7,7 @@ use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationMatcherExpr,
     ServerConfigurationValue,
 };
+use ferron_http::client_ip::{InvalidTrustedProxy, TrustedProxies};
 use rustc_hash::FxHashMap;
 
 use super::path::path_segments;
@@ -64,6 +65,7 @@ pub(crate) enum PrepareError {
     ConditionalClientIp {
         directive: BlockDirective,
     },
+    InvalidTrustedProxy(InvalidTrustedProxy),
 }
 
 impl fmt::Display for PrepareError {
@@ -107,6 +109,7 @@ impl fmt::Display for PrepareError {
                  known before Ferron evaluates them",
                 directive.name()
             ),
+            Self::InvalidTrustedProxy(error) => error.fmt(f),
         }
     }
 }
@@ -120,7 +123,9 @@ impl std::error::Error for PrepareError {
             | Self::UndefinedMatcher { .. }
             | Self::InvalidArgument { .. }
             | Self::InvalidErrorCode { .. }
-            | Self::ConditionalClientIp { .. } => None,
+            | Self::ConditionalClientIp { .. }
+            // `Display` already prints the error.
+            | Self::InvalidTrustedProxy(_) => None,
         }
     }
 }
@@ -250,7 +255,8 @@ pub(crate) struct PreparedHostConfigurationErrorConfig {
 ///
 /// Returns an error if a `location`, `if`, `if_not` or `handle_error`
 /// directive has no block or an argument it cannot use, or an `if`/`if_not`
-/// names an undefined matcher or one with an invalid regex.
+/// names an undefined matcher or one with an invalid regex. Also returns one for
+/// a `trusted_proxy` that is not an address.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
@@ -449,6 +455,11 @@ pub(crate) fn handle_error_codes(
 fn prepare_host_block(
     config: ferron_core::config::ServerConfigurationBlock,
 ) -> Result<PreparedHostConfigurationBlock, PrepareError> {
+    let client_ip_entries = config.directives.get("client_ip_from_header");
+    for entry in client_ip_entries.into_iter().flatten() {
+        TrustedProxies::from_entry(entry).map_err(PrepareError::InvalidTrustedProxy)?;
+    }
+
     let mut directives = Arc::unwrap_or_clone(config.directives);
     let mut match_blocks = Vec::new();
     let mut error_configs: Vec<PreparedHostConfigurationErrorConfig> = Vec::new();

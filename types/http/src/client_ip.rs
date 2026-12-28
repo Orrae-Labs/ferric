@@ -4,14 +4,15 @@
 //! real client IP from `X-Forwarded-For` or `Forwarded` (RFC 7239) headers.
 //! The `client_ip_from_header` directive enables this feature.
 
+use std::collections::HashMap;
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use cidr::{IpCidr, Ipv4Cidr};
 
-use ferron_observability::{Event, LogEvent, LogLevel};
+use ferron_core::config::ServerConfigurationDirectiveEntry;
 
 use crate::HttpContext;
-use crate::trace_context::current_event_trace_context;
 
 /// Which header to read the client IP from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +53,40 @@ impl TrustedProxies {
     pub fn resolve_from_context(ctx: &HttpContext) -> Self {
         ctx.configuration
             .get_entry("client_ip_from_header", false)
-            .map_or_default(|entry| parse_trusted_proxies(entry.children.as_ref(), ctx))
+            .map_or_default(Self::of_loaded)
+    }
+
+    /// Reads the `trusted_proxy` list of a `client_ip_from_header` entry.
+    ///
+    /// Apart from environment variables, the values cannot have variables: a
+    /// client could otherwise choose which proxies are trusted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first value that is not an IP address or CIDR range.
+    pub fn from_entry(
+        client_ip_from_header: &ServerConfigurationDirectiveEntry,
+    ) -> Result<Self, InvalidTrustedProxy> {
+        let without_request = HashMap::<String, String>::new();
+        client_ip_from_header
+            .children
+            .iter()
+            .filter_map(|children| children.directives.get("trusted_proxy"))
+            .flatten()
+            .flat_map(|entry| &entry.args)
+            .map(|arg| {
+                let value = arg.as_string_with_interpolations(&without_request);
+                let cidr = value.as_ref().and_then(|value| value.parse().ok());
+                cidr.map(canonical_cidr).ok_or(InvalidTrustedProxy(value))
+            })
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    /// The list of an entry that is in use. Loading refuses an invalid one, so
+    /// to trust nobody then is only the safe way out.
+    fn of_loaded(client_ip_from_header: &ServerConfigurationDirectiveEntry) -> Self {
+        Self::from_entry(client_ip_from_header).unwrap_or_default()
     }
 
     /// Whether `ip` is in the list. An IPv4 address and its IPv4-mapped IPv6
@@ -71,6 +105,26 @@ impl TrustedProxies {
             .is_some_and(|peer| self.contains(peer.ip()))
     }
 }
+
+/// A `trusted_proxy` value that is not an IP address or CIDR range, or `None`
+/// if it is not text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidTrustedProxy(Option<String>);
+
+impl fmt::Display for InvalidTrustedProxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(value) => write!(f, "`trusted_proxy` value {value:?}")?,
+            None => f.write_str("A `trusted_proxy` value that is not text")?,
+        }
+        f.write_str(
+            " is not an IP address or CIDR range. The only variables it can use are environment \
+             variables",
+        )
+    }
+}
+
+impl std::error::Error for InvalidTrustedProxy {}
 
 /// Configuration for client IP extraction from a proxy header.
 ///
@@ -146,7 +200,7 @@ impl ClientIpFromHeaderConfig {
 
         Some(Self {
             header,
-            trusted_proxies: parse_trusted_proxies(entry.children.as_ref(), ctx),
+            trusted_proxies: TrustedProxies::of_loaded(entry),
         })
     }
 
@@ -295,50 +349,6 @@ fn split_unquoted(value: &[u8], separator: u8) -> Vec<&[u8]> {
         .collect()
 }
 
-fn parse_trusted_proxies(
-    children: Option<&ferron_core::config::ServerConfigurationBlock>,
-    ctx: &HttpContext,
-) -> TrustedProxies {
-    TrustedProxies(
-        children
-            .and_then(|children| children.directives.get("trusted_proxy"))
-            .into_iter()
-            .flatten()
-            .flat_map(|entry| &entry.args)
-            .filter_map(|arg| {
-                let value = arg.as_string_with_interpolations(ctx);
-                let cidr = value.as_ref().and_then(|value| value.parse().ok());
-                if cidr.is_none() {
-                    warn_about_ignored_proxy(value.as_deref(), ctx);
-                }
-                cidr
-            })
-            .map(canonical_cidr)
-            .collect(),
-    )
-}
-
-/// Validation refuses such an entry when the configuration is loaded, so this
-/// is for a value that is different for the request. The list stays shorter, as
-/// to trust too few proxies is the safe side.
-fn warn_about_ignored_proxy(value: Option<&str>, ctx: &HttpContext) {
-    let problem = value.map_or_else(
-        || "a value that is not text".to_string(),
-        |value| format!("{value:?}, which is not a valid IP or CIDR"),
-    );
-    ctx.events.emit(Event::Log(LogEvent {
-        level: LogLevel::Warn,
-        message: format!(
-            "Ignored a `trusted_proxy` entry with {problem}. Forwarded headers from this proxy \
-             are not trusted"
-        ),
-        summary: "Ignored `trusted_proxy` entry".into(),
-        target: "ferron-http",
-        attributes: Vec::new(),
-        trace_context: current_event_trace_context(ctx),
-    }));
-}
-
 /// Turns a range of IPv4-mapped IPv6 addresses into the IPv4 range, as
 /// addresses are compared in that form.
 fn canonical_cidr(cidr: IpCidr) -> IpCidr {
@@ -356,7 +366,8 @@ fn canonical_cidr(cidr: IpCidr) -> IpCidr {
 mod tests {
     use super::*;
     use ferron_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+        ServerConfigurationBlock, ServerConfigurationInterpolatedStringPart,
+        ServerConfigurationValue,
     };
 
     #[test]
@@ -512,63 +523,48 @@ mod tests {
         }
     }
 
-    struct WarningRecorder(std::sync::mpsc::Sender<String>);
-
-    impl ferron_observability::EventSink for WarningRecorder {
-        fn emit(&self, event: Event) {
-            if let Event::Log(log) = event
-                && matches!(log.level, LogLevel::Warn)
-            {
-                self.0.send(log.message).unwrap();
-            }
-        }
-    }
-
-    // Requirement: an entry that is no address is not trusted, and the operator
-    // sees it in the log.
+    // Requirement: a value that is no address is refused, also one that depends
+    // on the request, as a client could then choose who is trusted.
     #[test]
-    fn an_unusable_trusted_proxy_is_logged_and_not_trusted() {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let ctx = HttpContext {
-            events: ferron_observability::CompositeEventSink::new(vec![std::sync::Arc::new(
-                WarningRecorder(sender),
-            )]),
-            ..HttpContext::default()
+    fn an_unusable_trusted_proxy_is_refused() {
+        let text = |value: &str| ServerConfigurationValue::String(value.to_string(), None);
+        let variable = |name: &str| {
+            let part = ServerConfigurationInterpolatedStringPart::Variable(name.to_string());
+            ServerConfigurationValue::InterpolatedString(vec![part], None)
         };
-        let args = ["10.0.0.0/8", "10.0.0.300", "192.0.2.1"]
-            .map(|proxy| ServerConfigurationValue::String(proxy.to_string(), None))
-            .into_iter()
-            .chain([ServerConfigurationValue::Number(1, None)])
-            .collect();
-        let block = ServerConfigurationBlock {
-            directives: std::sync::Arc::new(
-                std::iter::once((
-                    "trusted_proxy".to_string(),
-                    vec![ServerConfigurationDirectiveEntry {
-                        args,
-                        children: None,
-                        span: None,
-                    }],
-                ))
-                .collect(),
+        for (value, message) in [
+            (text("192.0.2.1"), None),
+            (text("10.0.0.300"), Some("\"10.0.0.300\"")),
+            (
+                variable("request.header.x_proxy"),
+                Some("\"{{request.header.x_proxy}}\""),
             ),
-            matchers: std::iter::empty().collect(),
-            span: None,
-        };
-
-        let trusted = parse_trusted_proxies(Some(&block), &ctx);
-
-        for (address, expected) in [
-            ("10.1.2.3", true),
-            ("192.0.2.1", true),
-            ("10.0.0.300", false),
-            ("192.0.2.2", false),
+            (
+                ServerConfigurationValue::Number(1, None),
+                Some("that is not text"),
+            ),
         ] {
-            let is_trusted = address.parse().is_ok_and(|ip| trusted.contains(ip));
-            assert_eq!(is_trusted, expected, "{address}");
+            let trusted_proxy = ServerConfigurationDirectiveEntry {
+                args: vec![text("10.0.0.0/8"), value],
+                ..Default::default()
+            };
+            let directives = std::iter::once(("trusted_proxy".to_string(), vec![trusted_proxy]));
+            let entry = ServerConfigurationDirectiveEntry {
+                children: Some(ServerConfigurationBlock {
+                    directives: std::sync::Arc::new(directives.collect()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let trusted = TrustedProxies::from_entry(&entry);
+            let Some(message) = message else {
+                let trusted = trusted.unwrap();
+                assert!(trusted.contains("10.1.2.3".parse().unwrap()));
+                assert!(trusted.contains("192.0.2.1".parse().unwrap()));
+                continue;
+            };
+            let error = trusted.unwrap_err().to_string();
+            assert!(error.contains(message), "{error}");
         }
-        let warnings: Vec<_> = receiver.try_iter().collect();
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
-        assert!(warnings[0].contains("\"10.0.0.300\""), "{warnings:?}");
     }
 }

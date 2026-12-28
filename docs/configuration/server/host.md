@@ -118,7 +118,7 @@ Ferron finds the client IP before it evaluates `if` and `if_not` blocks, because
 
 | Nested directive | Arguments                 | Description                                                                            | Default |
 | ---------------- | ------------------------- | -------------------------------------------------------------------------------------- | ------- |
-| `trusted_proxy`  | `<ip-or-cidr: string>...` | Reverse-proxy IPs or CIDR ranges that you trust to supply forwarded client IP headers and `X-Forwarded-Proto`. | none    |
+| `trusted_proxy`  | `<ip-or-cidr: string>...` | Reverse-proxy IPs or CIDR ranges that you trust to supply forwarded client IP headers and `X-Forwarded-Proto`. A value can use environment variables, such as `{{env.PROXY_IP}}`, but no other variables. | none    |
 
 ```ferron
 {

@@ -865,6 +865,27 @@ fn a_client_ip_that_depends_on_a_condition_is_refused() {
     }
 }
 
+// Requirement: loading refuses proxies that cannot be trusted, or that a client
+// could choose, also in a host that validation does not see.
+#[test]
+fn an_unusable_trusted_proxy_is_refused() {
+    for (value, valid) in [
+        ("10.0.0.0/8", true),
+        ("10.0.0.300", false),
+        ("\"{{request.header.x_proxy}}\"", false),
+    ] {
+        let client_ip =
+            format!("client_ip_from_header x-forwarded-for {{\ntrusted_proxy {value}\n}}");
+        for block in [
+            client_ip.clone(),
+            format!("location /a {{\n{client_ip}\n}}"),
+        ] {
+            let error = prepare_text(&format!("example.com {{\n{block}\n}}")).err();
+            assert_eq!(error.is_none(), valid, "{block}: {error:?}");
+        }
+    }
+}
+
 // Requirement: `handle_error` applies to each code it lists.
 #[test]
 fn handle_error_applies_to_every_listed_code() {
