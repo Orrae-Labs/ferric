@@ -34,6 +34,14 @@ fn format_config(config: &Config, config_fmt: &FormatConfig) -> String {
     format_config_with_analysis(config, config_fmt, None)
 }
 
+/// Puts a semicolon at the end of the last line if the statement needs one before `next`.
+fn separate_from_next(statement: &Statement, next: &Statement, output: &mut String) {
+    if statement.needs_semicolon_before(next) && output.ends_with('\n') {
+        output.pop();
+        output.push_str(";\n");
+    }
+}
+
 struct Formatter<'a> {
     config: &'a FormatConfig,
     source: Option<&'a SourceAnalysis<'a>>,
@@ -63,6 +71,9 @@ impl<'a> Formatter<'a> {
                 }
             }
             self.format_statement(stmt, output, &config.trailing_comments, i);
+            if let Some(next) = config.statements.get(i + 1) {
+                separate_from_next(stmt, next, output);
+            }
         }
         if !self.config.trailing_newline && output.ends_with('\n') {
             output.pop();
@@ -242,7 +253,7 @@ impl<'a> Formatter<'a> {
             block.statements.iter().enumerate().collect()
         };
 
-        for (i, stmt) in statements {
+        for (position, &(i, stmt)) in statements.iter().enumerate() {
             let blank = block.blank_lines_before.get(&i).copied().unwrap_or(0);
             let blank = blank.min(self.config.max_blank_lines);
             if i > 0 {
@@ -251,6 +262,9 @@ impl<'a> Formatter<'a> {
                 }
             }
             self.format_statement(stmt, output, &block.trailing_comments, i);
+            if let Some((_, next)) = statements.get(position + 1) {
+                separate_from_next(stmt, next, output);
+            }
         }
     }
 
@@ -768,6 +782,13 @@ mod tests {
     #[test]
     fn comments_and_the_blank_lines_around_them_are_kept() {
         let input = "{\n    a 1\n\n    # Comment\n\n    b 2\n} # Global\n\n# Hosts\n\n* {\n}\n";
+        let config = Config::from_str(input).unwrap();
+        assert_eq!(format_config(&config, &default_config()), input);
+    }
+
+    #[test]
+    fn a_block_after_a_directive_stays_its_own_statement() {
+        let input = "a 1;\n{\n    b 2;\n    {\n        c 3\n    }\n}\n";
         let config = Config::from_str(input).unwrap();
         assert_eq!(format_config(&config, &default_config()), input);
     }

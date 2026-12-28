@@ -500,6 +500,7 @@
 - **Line continuations are kept in the right place**: `ferron-fmt` lost a `\` line continuation after a raw string ending in `\` or after non-ASCII text on the line. It also added a continuation to a directive when one of its child directives had one. Continuations are now found per directive, in characters, with raw strings and comments taken into account.
 - **Files with Windows line ends keep their layout**: `ferron-fmt` added an empty line after each line of a file with CRLF line ends. In other files it put the empty lines after a list of hosts in the wrong places.
 - **Lost comments**: `ferron-fmt` keeps comments inside `match` blocks and after the `}` of a global block, and the blank lines after a comment.
+- **Block after a directive**: `ferron-fmt` keeps the semicolon of `a 1; { ... }`. Without it, the block became a part of the directive before it.
 
 #### CLI utilities
 

@@ -2193,6 +2193,14 @@ fn deeply_nested_blocks_are_refused() {
 
 // Requirement: a configuration that is written as text and read again is the same.
 #[test]
+fn a_block_after_a_directive_stays_its_own_statement() {
+    let config = Config::from_str("a 1; { b 2; { c 3 } }").unwrap();
+    let text = "a 1;\n\n{\n    b 2;\n    {\n        c 3\n    }\n}";
+    assert_eq!(config.to_string(), text);
+    assert_eq!(Config::from_str(text).unwrap().to_string(), text);
+}
+
+#[test]
 fn written_text_reads_back_equal() {
     let texts = [
         "# one\na 1 -2 1.0 -0.5 true # two\n# three",

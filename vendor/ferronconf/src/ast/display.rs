@@ -13,6 +13,7 @@
 //! println!("{}", config); // Prints the formatted configuration
 //! ```
 
+use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::net::IpAddr;
 
@@ -57,9 +58,7 @@ impl Block {
         for (i, statement) in self.statements.iter().enumerate() {
             write!(f, "{}", Indentation { depth })?;
             statement.write_indented(f, depth)?;
-            if matches!(statement, Statement::GlobalBlock(_)) {
-                write_trailing_comment(f, self.trailing_comments.get(&i).map(String::as_str))?;
-            }
+            write_end(f, &self.statements, i, &self.trailing_comments)?;
             f.write_char('\n')?;
         }
         Ok(())
@@ -119,6 +118,24 @@ impl SnippetBlock {
     }
 }
 
+/// Writes what follows the statement at `index` of a list on the same line.
+fn write_end(
+    f: &mut fmt::Formatter<'_>,
+    statements: &[Statement],
+    index: usize,
+    trailing_comments: &HashMap<usize, String>,
+) -> fmt::Result {
+    if let [statement, next, ..] = statements.get(index..).unwrap_or_default()
+        && statement.needs_semicolon_before(next)
+    {
+        f.write_char(';')?;
+    }
+    if let Some(Statement::GlobalBlock(_)) = statements.get(index) {
+        write_trailing_comment(f, trailing_comments.get(&index).map(String::as_str))?;
+    }
+    Ok(())
+}
+
 fn write_trailing_comment(f: &mut fmt::Formatter<'_>, comment: Option<&str>) -> fmt::Result {
     if let Some(comment) = comment {
         write!(f, " {comment}")?;
@@ -165,9 +182,7 @@ impl fmt::Display for Config {
                 f.write_str("\n\n")?;
             }
             write!(f, "{statement}")?;
-            if matches!(statement, Statement::GlobalBlock(_)) {
-                write_trailing_comment(f, self.trailing_comments.get(&i).map(String::as_str))?;
-            }
+            write_end(f, &self.statements, i, &self.trailing_comments)?;
         }
         Ok(())
     }

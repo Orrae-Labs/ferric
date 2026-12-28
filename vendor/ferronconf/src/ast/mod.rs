@@ -45,6 +45,19 @@ pub enum Statement {
     Comment(String, Span),
 }
 
+impl Statement {
+    /// Whether a semicolon has to be written between this statement and `next`. Without it, a
+    /// directive would take the block after it.
+    #[must_use]
+    pub const fn needs_semicolon_before(&self, next: &Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Directive(directive), Self::GlobalBlock(_))
+                if directive.block.is_none() && directive.trailing_comment.is_none()
+        )
+    }
+}
+
 /// A setting, such as `root "/srv" { ... }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Directive {
