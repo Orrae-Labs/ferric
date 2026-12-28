@@ -32,11 +32,8 @@ use super::ext_connect::{ExtendedConnectRequestBody, handle_extended_connect};
 
 /// The backend a pooled send targets, and how to reach it.
 pub(super) struct PoolTarget<'a> {
-    /// Reverse proxy configuration of the request.
     pub config: &'a ProxyConfig,
-    /// Connection pool manager.
     pub cm: &'a ConnectionManager,
-    /// The selected backend.
     pub upstream: Arc<ResolvedUpstream>,
     /// URL of the request on the backend.
     pub proxy_url: &'a http::Uri,
@@ -450,9 +447,8 @@ where
 
 /// Establish a new upstream connection (TCP or Unix) and perform TLS/HTTP handshakes.
 ///
-/// This helper contains the connection establishment part of the former
-/// without the final `send_via_wrapper` call so that the caller can race it
-/// against waiting for a pooled connection.
+/// It does not send the request, so that the caller can race it against waiting
+/// for a pooled connection.
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"

@@ -48,7 +48,6 @@ use self::upstream::parse_upstream_entry;
 use crate::types::lb::LoadBalancerAlgorithm;
 use crate::types::upstream::ProxyHeader;
 
-/// The entries of the directive `name` in `block`.
 fn entries_of<'a>(
     block: Option<&'a ServerConfigurationBlock>,
     name: &str,
@@ -63,12 +62,10 @@ fn first_arg(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&ServerCon
     entries.first().and_then(|entry| entry.args.first())
 }
 
-/// The first argument of a directive as a plain string.
 fn first_str(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&str> {
     first_arg(entries).and_then(ServerConfigurationValue::as_str)
 }
 
-/// The first argument of a directive as a string with interpolations applied.
 fn first_string(
     entries: &[ServerConfigurationDirectiveEntry],
     ctx: &ferron_http::HttpContext,
@@ -76,29 +73,26 @@ fn first_string(
     first_arg(entries).and_then(|arg| arg.as_string_with_interpolations(ctx))
 }
 
-/// The first argument of a directive as an integer.
 fn first_number(entries: &[ServerConfigurationDirectiveEntry]) -> Option<i64> {
     first_arg(entries).and_then(ServerConfigurationValue::as_number)
 }
 
-/// The first argument of a directive as a float (integers are not converted).
+/// Integers are not converted.
 fn first_float(entries: &[ServerConfigurationDirectiveEntry]) -> Option<f64> {
     first_arg(entries).and_then(ServerConfigurationValue::as_float)
 }
 
-/// The first argument of a directive as a duration.
 fn first_duration(entries: &[ServerConfigurationDirectiveEntry]) -> Option<Duration> {
     first_arg(entries).and_then(ServerConfigurationValue::as_duration)
 }
 
-/// The first entry of a directive as a flag (a bare directive counts as `true`).
+/// A bare directive counts as `true`.
 fn first_flag(entries: &[ServerConfigurationDirectiveEntry]) -> Option<bool> {
     entries
         .first()
         .map(ServerConfigurationDirectiveEntry::get_flag)
 }
 
-/// The first argument of a directive as a count greater than zero.
 fn first_positive_u64(entries: &[ServerConfigurationDirectiveEntry]) -> Option<u64> {
     first_number(entries)
         .filter(|number| *number > 0)

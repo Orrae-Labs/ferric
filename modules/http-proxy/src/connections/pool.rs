@@ -1,7 +1,7 @@
 //! Single-threaded connection pool.
 //!
-//! This replaces the concurrent `connpool` with a simple, non-synchronized pool
-//! designed for thread-per-core runtimes where each thread owns its pool exclusively.
+//! The pool is not synchronized. It is designed for thread-per-core runtimes,
+//! where each thread owns its pool exclusively.
 //!
 //! A request holds a slot for as long as it uses a connection. Idle connections
 //! count toward the capacity too, but they never keep a request from getting a
@@ -247,7 +247,6 @@ struct SlotWaiter {
     signal: Rc<Signal>,
 }
 
-/// The inner state of the single-threaded connection pool.
 struct SingleThreadPoolInner<K, L, I> {
     /// Number of slots in use.
     outstanding: usize,
@@ -378,9 +377,7 @@ where
 /// the thread that created it. No method holds the borrow across a call that
 /// can reach the pool again.
 pub(super) struct SingleThreadPool<K, L, I> {
-    /// The inner state of the connection pool.
     inner: RefCell<SingleThreadPoolInner<K, L, I>>,
-    // Prevent Send/Sync auto-implementation.
     _marker: std::marker::PhantomData<*mut ()>,
 }
 
@@ -389,14 +386,12 @@ where
     K: Eq + Hash + Clone,
     L: Eq + Hash + Clone,
 {
-    /// Creates a new connection pool with the given maximum capacity.
     #[inline]
     #[must_use]
     pub(super) fn new(capacity: usize) -> Self {
         Self::with_capacity(Capacity::Bounded(capacity))
     }
 
-    /// Creates a new connection pool with no maximum capacity.
     #[inline]
     #[must_use]
     #[cfg(any(unix, test))]
@@ -433,33 +428,28 @@ where
         evicted
     }
 
-    /// Removes every idle connection.
     pub(super) fn take_idle(&self) -> Evicted<K, I> {
         self.inner.borrow_mut().idle.drain()
     }
 
-    /// Returns the number of idle connections for a given key.
     #[cfg(test)]
     #[inline]
     fn idle_count(&self, key: &K) -> usize {
         self.inner.borrow().idle.by_key.get(key).map_or(0, Vec::len)
     }
 
-    /// Returns the total number of idle connections.
     #[cfg(test)]
     #[inline]
     fn total_idle_count(&self) -> usize {
         self.inner.borrow().idle.len()
     }
 
-    /// Returns the number of outstanding connections.
     #[cfg(test)]
     #[inline]
     fn outstanding_count(&self) -> usize {
         self.inner.borrow().outstanding
     }
 
-    /// Returns the maximum pool size (if bounded).
     #[cfg(test)]
     #[inline]
     fn max_size(&self) -> Option<usize> {
@@ -502,7 +492,6 @@ where
         stored
     }
 
-    /// Pulls an item from the pool, returning it immediately.
     #[cfg(test)]
     fn pull(
         self: &Rc<Self>,
@@ -726,43 +715,36 @@ impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> Drop for IdleRequest<'_, K, 
     }
 }
 
-/// An item pulled from the connection pool.
+/// A slot of the pool, with its connection if it has one.
 ///
-/// When dropped, the item is automatically returned to the pool (if it still contains a value).
-///
-/// # Thread Safety
-///
-/// `PoolItem` holds a raw pointer to the pool and must be dropped on the same thread
-/// that created it. It is marked `!Send` to enforce this.
+/// Dropping it gives the slot back, and the connection with it, unless
+/// [`Self::disarm`] was called.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct PoolItem<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> {
-    /// Back-pointer to the pool (safe because `PoolItem` must be dropped on the same thread).
     pool: Rc<SingleThreadPool<K, L, I>>,
-    /// The key this item was pulled for.
+    /// `None` once the slot was given back or disarmed.
     key: Option<K>,
-    /// The connection value (may be None if pool was exhausted).
+    /// `None` if the pool had no idle connection for the key, or if the
+    /// connection was taken out.
     inner: Option<I>,
-    /// Local limit key, if one was applied during pull.
+    /// The local limit that the slot counts toward.
     local_limit_key: Option<L>,
 }
 
 impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> PoolItem<K, L, I> {
-    /// Returns a reference to the inner value.
     #[inline]
     pub(crate) const fn inner(&self) -> Option<&I> {
         self.inner.as_ref()
     }
 
-    /// Returns a mutable reference to the inner value.
     #[inline]
     pub(crate) const fn inner_mut(&mut self) -> &mut Option<I> {
         &mut self.inner
     }
 
-    /// Returns a reference to the pool key.
     #[inline]
     pub(crate) const fn key(&self) -> Option<&K> {
         self.key.as_ref()
@@ -808,8 +790,6 @@ impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> Drop for PoolItem<K, L, I> {
         self.release();
     }
 }
-
-// Note: `Rc<T>` ensures `!Send` and `!Sync` automatically.
 
 #[cfg(test)]
 mod tests {

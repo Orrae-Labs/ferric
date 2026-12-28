@@ -59,9 +59,7 @@ type Item = PoolItem<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>;
 /// The pools are created once per thread (`OnceCell`); the pools and the
 /// capacity marker use their own interior mutability.
 struct ThreadLocalPools {
-    /// TCP connection pool.
     tcp_pool: Rc<Pool>,
-    /// Unix socket pool (unbounded, separate from TCP pools).
     #[cfg(unix)]
     unix_pool: Rc<Pool>,
     /// Last per-thread TCP capacity that was synced into this TLS pool.
@@ -72,7 +70,6 @@ struct ThreadLocalPools {
     thread_id: ThreadId,
 }
 
-// Thread-local storage for connection pools.
 thread_local! {
     static TLS_POOLS: OnceCell<ThreadLocalPools> = const { OnceCell::new() };
 }
@@ -166,7 +163,7 @@ pub(crate) fn retire_pooled_connections() {
     GENERATION.fetch_add(1, Ordering::Release);
 }
 
-/// Concrete pool item type used throughout the proxy.
+/// A slot of a pool that is counted in the statistics.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -226,14 +223,12 @@ impl Drop for PooledConnection {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ConnectionManager {
-    /// Pre-thread global limit. Uses `AtomicUsize` for thread-safe interior mutability.
+    /// The share of the global limit that each thread gets.
     global_limit_per_thread: AtomicUsize,
-    /// Available parallelism for thread-local pool sizing.
     available_parallelism: NonZeroUsize,
 }
 
 impl ConnectionManager {
-    /// Creates a new `ConnectionManager` with the given global limit.
     #[inline]
     #[must_use]
     pub(crate) fn with_global_limit(global_limit: usize) -> Self {
