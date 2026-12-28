@@ -955,7 +955,13 @@ fn load_modules(
         .config_drift_hints_enabled
         .store(drift_hints_enabled, std::sync::atomic::Ordering::Relaxed);
 
+    // One token for all loads: a shutdown can be requested during any of them.
+    let shutdown_token = SHUTDOWN_TOKEN.load_full();
     loop {
+        // Taken before the configuration is read, so that a request that
+        // arrives during the load is still seen after it. `RELOAD_STATE` comes
+        // second: the admin API waits for the load after the one it finds there.
+        let reload_token = RELOAD_TOKEN.load_full();
         let reload_state: Arc<(CancellationToken, ReloadState)> = Arc::default();
         RELOAD_STATE.swap(reload_state.clone()).0.cancel();
 
@@ -1004,11 +1010,12 @@ fn load_modules(
             },
         };
 
+        let shutdown_requested = CancellationToken::clone(&shutdown_token).cancelled_owned();
         let (response, watcher_obtained) = runtime.block_on(async move {
-            let shutdown_token = SHUTDOWN_TOKEN.load();
-            let reload_token = RELOAD_TOKEN.load();
             let response = tokio::select! {
-                () = shutdown_token.cancelled() => {
+                // A shutdown wins over a reload that was requested as well.
+                biased;
+                () = shutdown_requested => {
                     Ok(true)
                 }
                 () = reload_token.cancelled() => {

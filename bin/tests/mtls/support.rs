@@ -246,8 +246,21 @@ impl Ferron {
 
     /// Tells the process to load its configuration again.
     pub fn reload(&self) {
+        self.signal("-HUP");
+    }
+
+    /// Asks the process to end.
+    pub fn stop(&self) {
+        self.signal("-TERM");
+    }
+
+    pub fn has_ended(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_some()
+    }
+
+    fn signal(&self, name: &str) {
         let sent = Command::new("kill")
-            .args(["-HUP", &self.child.id().to_string()])
+            .args([name, &self.child.id().to_string()])
             .status()
             .unwrap();
         assert!(sent.success());

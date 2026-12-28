@@ -1,4 +1,4 @@
-//! What stays in use when a reload is refused.
+//! What stays in use when a reload is refused, and requests during a load.
 
 use std::io::{BufRead as _, BufReader};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -349,4 +349,62 @@ fn a_port_that_is_lost_after_the_check_does_not_stop_the_server() {
     wait_until("the next reload uses the port", || {
         TcpStream::connect(("127.0.0.1", moved)).is_ok()
     });
+}
+
+/// A load that waits for the end of a pipe that its configuration includes.
+struct HeldLoad {
+    path: std::path::PathBuf,
+    pipe: std::fs::File,
+}
+
+impl HeldLoad {
+    fn start(ferron: &Ferron, lab: &Lab, config: &str) -> Self {
+        let path = lab.path().join("held.conf");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        ferron.reload_with(&format!("include \"{}\"\n{config}", path.display()));
+        // Blocks until Ferron reads the pipe.
+        let pipe = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        Self { path, pipe }
+    }
+
+    fn finish(self) {
+        // Ferron reads an included file more than once.
+        std::fs::remove_file(&self.path).unwrap();
+        std::fs::write(&self.path, "").unwrap();
+        drop(self.pipe);
+    }
+}
+
+#[test]
+fn a_reload_requested_during_a_load_is_not_lost() {
+    let lab = Lab::new();
+    let port = free_port();
+    let ferron = Ferron::start(lab.path(), "edge", port, &tcp_config(port, "first"));
+    let load = HeldLoad::start(&ferron, &lab, &tcp_config(port, "second"));
+
+    ferron.reload_with(&tcp_config(port, "third"));
+    // Without this, the signal could arrive after the load.
+    std::thread::sleep(Duration::from_millis(300));
+    load.finish();
+    wait_until("the last configuration is in use", || {
+        get_path(port, "/").is_ok_and(|response| response.text.contains("third"))
+    });
+}
+
+#[test]
+fn a_shutdown_requested_during_a_load_is_not_lost() {
+    let lab = Lab::new();
+    let port = free_port();
+    let mut ferron = Ferron::start(lab.path(), "edge", port, &tcp_config(port, "first"));
+    let load = HeldLoad::start(&ferron, &lab, &tcp_config(port, "second"));
+
+    ferron.stop();
+    // Without this, the signal could arrive after the load.
+    std::thread::sleep(Duration::from_millis(300));
+    load.finish();
+    wait_until("the process ends", || ferron.has_ended());
 }
