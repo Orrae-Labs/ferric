@@ -1125,13 +1125,10 @@ mod tests {
 
         let empty = DirectoryIndexes::default();
         let refused = build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER, &empty);
-        assert!(
-            matches!(
-                &refused,
-                Err(DeltaError::NotIndexed { directory: refused_directory })
-                    if refused_directory.as_path() == directory.path()
-            ),
-            "{refused:?}"
+        std::assert_matches!(
+            &refused,
+            Err(DeltaError::NotIndexed { directory: refused_directory })
+                if refused_directory.as_path() == directory.path()
         );
         // Control: the same asset with its directory indexed.
         assert_eq!(
