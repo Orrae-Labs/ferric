@@ -1,100 +1,130 @@
-//! HTTP/3 request-stream upgrade to raw bidirectional I/O (CONNECT /
-//! WebTransport-style handoff).
+//! HTTP/3 request-stream upgrade to raw bidirectional I/O (CONNECT and
+//! extended CONNECT; RFC 9114 Section 4.4, RFC 9220).
 //!
 //! After the server sends its final response, the application may take the
-//! underlying request stream over as raw [`tokio::io`] I/O. The request
-//! stream is shared with the driver through a [`Mutex`],
-//! so the receive half becomes an [`AsyncRead`] (`H3Upgraded`) while the
-//! send half keeps writing through the same handle, driven by the
-//! [`UpgradedSendStreamTask`] until the other side hangs up.
-//!
-//! The pattern (a bounded kanal bridge plus an error oneshot) mirrors the
-//! original `hyper`/`h3` upgrade implementation.
+//! request stream over as raw [`tokio::io`] I/O, the [`H3Upgraded`]. It reads
+//! the DATA frames of the peer from the shared stream itself. What it writes
+//! goes through an [`UpgradeOutput`] to the task of the request, which sends
+//! it with [`send_output`].
 
 use std::{
-    future::Future,
+    future::poll_fn,
+    io,
     pin::Pin,
     sync::Arc,
-    task::{Context, Poll},
+    task::{Context, Poll, ready},
 };
 
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
 use parking_lot::Mutex;
-use tokio::io::{AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::channel::PollReceiver;
-use crate::h3::h3_stream_error_to_io;
-use crate::h3::stream::{RequestStream, StreamError};
+use crate::h3::{
+    ConnResetState, SharedRequest, fail_request_body, h3_stream_error_to_io, stream::StreamError,
+};
+use crate::upgrade_channel::{UpgradeOutput, UpgradeWriter, upgrade_channel};
 
-/// Splits a shared request stream into read and write halves for an
-/// upgraded connection.
-///
-/// The returned `H3Upgraded` reads the remaining request body (and any
-/// bytes the peer keeps sending) through the stream's receive path; the
-/// returned task writes the consumer's output on the send path until the
-/// consumer closes it.
+/// The application's side of a tunnel on a request stream.
+pub(super) struct H3Upgraded {
+    stream: SharedRequest,
+    conn_state: Arc<Mutex<ConnResetState>>,
+    /// Received and not read yet.
+    unread: Bytes,
+    writer: UpgradeWriter,
+    /// Tells the task of the request by its drop that the tunnel has ended.
+    _open: oneshot::Sender<()>,
+}
+
+/// The task's side of a tunnel.
+pub(super) struct Tunnel {
+    output: UpgradeOutput,
+    closed: oneshot::AsyncReceiver<()>,
+}
+
+/// Turns a request stream into a tunnel.
 #[inline]
-pub(super) fn pair(inner: Arc<Mutex<RequestStream>>) -> (H3Upgraded, UpgradedSendStreamTask) {
-    let (tx, rx) = kanal::bounded_async(1);
-    let (error_tx, error_rx) = oneshot::async_channel();
-
+pub(super) fn pair(
+    stream: SharedRequest,
+    conn_state: Arc<Mutex<ConnResetState>>,
+) -> (H3Upgraded, Tunnel) {
+    let (writer, output) = upgrade_channel();
+    let (open, closed) = oneshot::async_channel();
     (
         H3Upgraded {
-            send_stream: UpgradedSendStreamBridge { tx, error_rx },
-            inner: inner.clone(),
-            buf: Bytes::new(),
+            stream,
+            conn_state,
+            unread: Bytes::new(),
+            writer,
+            _open: open,
         },
-        UpgradedSendStreamTask {
-            inner,
-            send_fut: None,
-            writes: PollReceiver::Idle(rx),
-            error_tx: Some(error_tx),
-        },
+        Tunnel { output, closed },
     )
 }
 
-/// The read half of an upgraded stream.
-pub(super) struct H3Upgraded {
-    send_stream: UpgradedSendStreamBridge,
-    inner: Arc<Mutex<RequestStream>>,
-    buf: Bytes,
+impl Tunnel {
+    /// Sends what the application writes, and ends when it has let go of the
+    /// tunnel. Until then the request is in flight, so a graceful shutdown of
+    /// the connection waits for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure of the sending side, which the application also
+    /// gets from its next write.
+    pub(super) async fn run(self, stream: &SharedRequest) -> Result<(), io::Error> {
+        let Self { mut output, closed } = self;
+        let result = send_output(stream, &mut output).await;
+        let reported = match &result {
+            Ok(()) => {
+                // Completes the shutdown.
+                drop(output);
+                Ok(())
+            }
+            Err(error) => {
+                let reported = h3_stream_error_to_io(error.clone());
+                output.fail(h3_stream_error_to_io(error.clone()));
+                Err(reported)
+            }
+        };
+        // An error is the drop of the sender: nothing is ever sent.
+        let _dropped = closed.await;
+        reported
+    }
 }
 
-impl tokio::io::AsyncRead for H3Upgraded {
+/// Sends the output to its end, and then the end of the stream.
+async fn send_output(
+    stream: &SharedRequest,
+    output: &mut UpgradeOutput,
+) -> Result<(), StreamError> {
+    while let Some(data) = poll_fn(|cx| output.poll_recv(cx)).await {
+        poll_fn(|cx| stream.lock().poll_send_data(cx, data.clone())).await?;
+    }
+    poll_fn(|cx| stream.lock().poll_finish(cx)).await
+}
+
+impl AsyncRead for H3Upgraded {
     #[inline]
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-        read_buf: &mut ReadBuf<'_>,
-    ) -> Poll<Result<(), std::io::Error>> {
-        // The request may not have been fully read when the upgrade happened;
-        // drain whatever the stream still holds as raw bytes.
-        if self.buf.is_empty() {
-            self.buf = loop {
-                let polled = self.inner.lock().poll_recv_data(cx);
-                match polled {
-                    Poll::Ready(Ok(None)) => return Poll::Ready(Ok(())),
-                    Poll::Ready(Ok(Some(buf))) if !buf.has_remaining() => continue,
-                    Poll::Ready(Ok(Some(mut buf))) => {
-                        break buf.copy_to_bytes(buf.remaining());
-                    }
-                    Poll::Ready(Err(e)) => {
-                        return Poll::Ready(Err(h3_stream_error_to_io(e)));
-                    }
-                    Poll::Pending => return Poll::Pending,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        while this.unread.is_empty() {
+            let mut stream = this.stream.lock();
+            match ready!(stream.poll_recv_data(cx)) {
+                Ok(Some(data)) => this.unread = data,
+                Ok(None) => return Poll::Ready(Ok(())),
+                Err(error) => {
+                    fail_request_body(&mut stream, cx, &this.conn_state, &error);
+                    return Poll::Ready(Err(h3_stream_error_to_io(error)));
                 }
-            };
+            }
         }
-        let cnt = std::cmp::min(self.buf.len(), read_buf.remaining());
-        read_buf.put_slice(&self.buf[..cnt]);
-        self.buf.advance(cnt);
+        let len = this.unread.len().min(buf.remaining());
+        buf.put_slice(&this.unread.split_to(len));
         Poll::Ready(Ok(()))
     }
-}
-
-struct UpgradedSendStreamBridge {
-    tx: kanal::AsyncSender<Box<[u8]>>,
-    error_rx: oneshot::AsyncReceiver<std::io::Error>,
 }
 
 impl AsyncWrite for H3Upgraded {
@@ -103,126 +133,18 @@ impl AsyncWrite for H3Upgraded {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
-    ) -> Poll<Result<usize, std::io::Error>> {
-        if buf.is_empty() {
-            return Poll::Ready(Ok(0));
-        }
-
-        let n = buf.len();
-        match std::pin::pin!(self.send_stream.tx.send(buf.into())).poll(cx) {
-            Poll::Ready(Ok(())) => return Poll::Ready(Ok(n)),
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(_task_dropped)) => {
-                // If the task dropped, check whether it did so with an error;
-                // otherwise it is a broken pipe.
-            }
-        };
-        match Pin::new(&mut self.send_stream.error_rx).poll(cx) {
-            Poll::Ready(Ok(reason)) => Poll::Ready(Err(std::io::Error::other(reason))),
-            Poll::Ready(Err(_task_dropped)) => {
-                Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
-            }
-            Poll::Pending => Poll::Pending,
-        }
+    ) -> Poll<io::Result<usize>> {
+        self.writer.poll_write(cx, buf)
     }
 
+    /// Does nothing: the task sends what was written without being asked.
     #[inline]
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), std::io::Error>> {
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
     }
 
     #[inline]
-    fn poll_shutdown(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), std::io::Error>> {
-        let _ = self.send_stream.tx.close();
-        match Pin::new(&mut self.send_stream.error_rx).poll(cx) {
-            Poll::Ready(Ok(reason)) => Poll::Ready(Err(std::io::Error::other(reason))),
-            Poll::Ready(Err(_task_dropped)) => Poll::Ready(Ok(())),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
-/// Drives the send half of an upgraded stream: forwards the consumer's
-/// writes from the kanal bridge onto the request stream and finishes it
-/// when the consumer closes, propagating any stream error back.
-pub(super) struct UpgradedSendStreamTask {
-    inner: Arc<Mutex<RequestStream>>,
-    #[allow(clippy::type_complexity)]
-    send_fut: Option<Pin<Box<dyn Future<Output = Result<(), StreamError>>>>>,
-    writes: PollReceiver<Box<[u8]>>,
-    error_tx: Option<oneshot::Sender<std::io::Error>>,
-}
-
-impl UpgradedSendStreamTask {
-    /// One send-data step: consumes `data` on the shared request stream.
-    #[inline]
-    async fn send_data(inner: Arc<Mutex<RequestStream>>, data: Bytes) -> Result<(), StreamError> {
-        // `Bytes::clone` is a refcount bump; the peer's flow control shows up
-        // as `Pending` on the inner poll.
-        std::future::poll_fn(move |cx| inner.lock().poll_send_data(cx, data.clone())).await
-    }
-
-    /// Finishes the send half (`FIN`) once the consumer closed its write side.
-    #[inline]
-    async fn finish(inner: Arc<Mutex<RequestStream>>) -> Result<(), StreamError> {
-        std::future::poll_fn(|cx| inner.lock().poll_finish(cx)).await
-    }
-
-    #[inline]
-    fn tick(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), std::io::Error>> {
-        let this = self.get_mut();
-
-        // Manual `select()` over the in-flight send future and the consumer's
-        // write channel, so the task lives no longer than necessary.
-        loop {
-            if let Some(mut fut) = this.send_fut.take() {
-                match fut.as_mut().poll(cx) {
-                    Poll::Ready(Ok(())) => {}
-                    Poll::Ready(Err(e)) => {
-                        return Poll::Ready(Err(h3_stream_error_to_io(e)));
-                    }
-                    Poll::Pending => {
-                        this.send_fut = Some(fut);
-                        return Poll::Pending;
-                    }
-                }
-            }
-
-            match this.writes.poll_recv(cx) {
-                Poll::Ready(Some(data)) => {
-                    this.send_fut = Some(Box::pin(Self::send_data(
-                        this.inner.clone(),
-                        Bytes::from_owner(data),
-                    )));
-                }
-                Poll::Ready(None) => {
-                    this.send_fut = Some(Box::pin(Self::finish(this.inner.clone())));
-                }
-                Poll::Pending => {
-                    return Poll::Pending;
-                }
-            }
-        }
-    }
-}
-
-impl Future for UpgradedSendStreamTask {
-    type Output = ();
-
-    #[inline]
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        match self.as_mut().tick(cx) {
-            Poll::Ready(Ok(())) => Poll::Ready(()),
-            Poll::Ready(Err(err)) => {
-                if let Some(tx) = self.error_tx.take() {
-                    let _ = tx.send(err);
-                }
-                Poll::Ready(())
-            }
-            Poll::Pending => Poll::Pending,
-        }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.writer.poll_shutdown(cx)
     }
 }

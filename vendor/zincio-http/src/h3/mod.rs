@@ -649,13 +649,15 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
         return;
     }
 
-    if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade
-        && upgraded.load(Ordering::Relaxed)
-    {
-        let (upgraded, task) = self::upgrade::pair(recv_stream);
-        let _ = upgrade_tx.send(Upgraded::new(upgraded, None));
-        task.await;
-        return;
+    if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade {
+        if upgraded.load(Ordering::Relaxed) {
+            let (upgraded, tunnel) = self::upgrade::pair(recv_stream, conn_state);
+            let _ = upgrade_tx.send(Upgraded::new(upgraded, None));
+            if let Err(error) = tunnel.run(&stream).await {
+                report(&stream_error_callback, stream_id, &error);
+            }
+            return;
+        }
     }
 
     if !response_is_end_stream && !is_head {

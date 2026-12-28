@@ -17,9 +17,11 @@ use bytes::{Bytes, BytesMut};
 use http::{Request, Response};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use quinn::Endpoint;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use zincio_http::{
-    Frame, FrameDecoder, Http3, Http3Options, HttpProtocol, Incoming, Settings,
+    Frame, FrameDecoder, Http3, Http3Options, HttpProtocol, Incoming, Settings, Upgraded,
+    prepare_upgrade,
     qpack::{Decoder, Encoder},
 };
 
@@ -30,6 +32,15 @@ const GET: [(&str, &str); 4] = [
     (":path", "/"),
 ];
 const POST: [(&str, &str); 4] = [(":method", "POST"), GET[1], GET[2], GET[3]];
+
+const CONNECT: [(&str, &str); 2] = [(":method", "CONNECT"), (":authority", "localhost:80")];
+const WEBSOCKET: [(&str, &str); 5] = [
+    (":method", "CONNECT"),
+    (":protocol", "websocket"),
+    GET[1],
+    GET[2],
+    GET[3],
+];
 
 type HandlerResult = Result<Response<BoxBody<Bytes, Infallible>>, Infallible>;
 type HandlerFuture = Pin<Box<dyn Future<Output = HandlerResult>>>;
@@ -54,6 +65,9 @@ struct Pair {
     client: quinn::Connection,
     shutdown: CancellationToken,
     served: mpsc::Receiver<std::io::Result<()>>,
+    /// Its drop ends the runtime of the server. In a real server, the runtime
+    /// and the tasks on it outlive a connection.
+    _running: kanal::AsyncSender<()>,
     /// Closing an endpoint would close the connection.
     _endpoints: (Endpoint, Endpoint),
 }
@@ -87,6 +101,7 @@ impl Pair {
         let shutdown = CancellationToken::new();
         let token = shutdown.clone();
         let (served_tx, served) = mpsc::channel();
+        let (running, stopped) = kanal::bounded_async(1);
         std::thread::spawn(move || {
             let runtime = zincio::RuntimeBuilder::new()
                 .enable_timer(true)
@@ -99,11 +114,13 @@ impl Pair {
                     .handle(handler),
             );
             let _ = served_tx.send(result);
+            let _dropped = runtime.block_on(async move { stopped.recv().await });
         });
         Self {
             client: client_conn.unwrap(),
             shutdown,
             served,
+            _running: running,
             _endpoints: (server, client),
         }
     }
@@ -509,4 +526,151 @@ async fn a_shutdown_without_requests_accepts_none() {
         pair.stop().await;
     })
     .await;
+}
+
+/// Accepts a CONNECT and runs `tunnel` on it.
+fn tunnel<F, Fut>(mut request: Request<Incoming>, tunnel: F) -> HandlerFuture
+where
+    F: FnOnce(Upgraded) -> Fut + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
+    let upgrade = prepare_upgrade(&mut request).expect("a CONNECT can be upgraded");
+    zincio::spawn(async move { tunnel(upgrade.await.expect("the upgrade")).await });
+    Box::pin(async { respond("") })
+}
+
+impl Reply {
+    /// Reads `len` bytes of a tunnel.
+    async fn tunnel_data(&mut self, len: usize) -> Vec<u8> {
+        let mut content = Vec::new();
+        while content.len() < len {
+            let Some(Frame::Data(data)) = self.frame().await.unwrap() else {
+                panic!("the tunnel ended");
+            };
+            content.extend_from_slice(&data);
+        }
+        content
+    }
+}
+
+// Requirement: a tunnel carries data in both directions at once, more than
+// any buffer on the way holds, and each direction ends on its own (RFC 9114
+// Section 4.4). The connection stays usable, and a shutdown waits for the
+// tunnel, but no longer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_echoes_and_closes_each_direction_on_its_own() {
+    const LEN: usize = 8 * 1024 * 1024;
+    static CHUNK: [u8; 64 * 1024] = [7; 64 * 1024];
+    for connect in [&CONNECT[..], &WEBSOCKET] {
+        within(async {
+            let options = Http3Options::new().enable_connect_protocol(true);
+            let pair = Pair::new(options, |request| {
+                if request.method() != http::Method::CONNECT {
+                    return Box::pin(async { respond("ok") });
+                }
+                tunnel(request, |upgraded| async {
+                    let (mut read, mut write) = tokio::io::split(upgraded);
+                    assert_eq!(
+                        tokio::io::copy(&mut read, &mut write).await.unwrap(),
+                        LEN as u64
+                    );
+                    // The client has ended its direction, this one still works.
+                    write.write_all(b"last").await.unwrap();
+                    write.shutdown().await.unwrap();
+                })
+            })
+            .await;
+            let _control = pair.settings().await;
+            let (mut send, mut reply) = pair.open(connect).await;
+            assert_eq!(reply.status().await.unwrap(), "200");
+            let (_, echo) = tokio::join!(
+                async {
+                    for _ in 0..LEN / CHUNK.len() {
+                        send.write_all(&data(&CHUNK)).await.unwrap();
+                    }
+                },
+                reply.tunnel_data(LEN)
+            );
+            assert!(echo.len() == LEN && echo.iter().all(|byte| *byte == 7));
+
+            assert_eq!(pair.get().await.1, b"ok");
+            pair.shutdown.cancel();
+            send.finish().unwrap();
+            assert_eq!(reply.tunnel_data(4).await, b"last");
+            assert_eq!(reply.frame().await, Ok(None));
+            pair.stop().await;
+        })
+        .await;
+    }
+}
+
+// Requirement: the server can end its direction first and still read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_can_read_after_its_shutdown() {
+    within(async {
+        let (seen_tx, seen) = kanal::bounded_async(1);
+        let pair = Pair::new(Http3Options::new(), move |request| {
+            let seen_tx = seen_tx.clone();
+            tunnel(request, |mut upgraded| async move {
+                upgraded.write_all(b"bye").await.unwrap();
+                upgraded.shutdown().await.unwrap();
+                let mut rest = Vec::new();
+                upgraded.read_to_end(&mut rest).await.unwrap();
+                seen_tx.send(rest).await.unwrap();
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let (mut send, reply) = pair.open(&CONNECT).await;
+        assert_eq!(reply.read().await.unwrap(), ("200".into(), b"bye".to_vec()));
+        send.write_all(&data(b"still here")).await.unwrap();
+        send.finish().unwrap();
+        assert_eq!(seen.recv().await.unwrap(), b"still here");
+        pair.stop().await;
+    })
+    .await;
+}
+
+// Requirement: a client that resets a tunnel, stops reading it, breaks its
+// framing or closes the connection ends it for the application, on the side
+// that is concerned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_reports_its_end_to_the_application() {
+    for end in ["reset", "stop", "trailers", "close"] {
+        within(async {
+            let (seen_tx, seen) = kanal::bounded_async(1);
+            let pair = Pair::new(Http3Options::new(), move |request| {
+                let seen_tx = seen_tx.clone();
+                tunnel(request, move |mut upgraded| async move {
+                    let failed = if end == "stop" {
+                        while upgraded.write_all(&[0; 4096]).await.is_ok() {}
+                        true
+                    } else {
+                        upgraded.read_u8().await.is_err()
+                    };
+                    seen_tx.send(failed).await.unwrap();
+                })
+            })
+            .await;
+            let _control = pair.settings().await;
+            let (mut send, mut reply) = pair.open(&CONNECT).await;
+            assert_eq!(reply.status().await.unwrap(), "200");
+            match end {
+                "reset" => send.reset(0x010fu32.into()).unwrap(),
+                "stop" => reply.recv.stop(0x010fu32.into()).unwrap(),
+                "trailers" => send.write_all(&headers(&[("x-end", "1")])).await.unwrap(),
+                _ => pair.client.close(0x0100u32.into(), b""),
+            }
+            assert!(seen.recv().await.unwrap(), "{end}");
+            match end {
+                "trailers" => assert_eq!(pair.close_code().await, 0x0105),
+                "close" => {
+                    let served = pair.served.recv_timeout(Duration::from_secs(5));
+                    assert!(served.is_ok(), "the server ends");
+                }
+                _ => pair.stop().await,
+            }
+        })
+        .await;
+    }
 }

@@ -290,6 +290,8 @@ pub(crate) struct RequestStream {
     /// How much of the declared `content-length` has not arrived yet; `None`
     /// without that field, and for a CONNECT request, whose stream is a tunnel.
     content_left: Option<u64>,
+    /// The request is a CONNECT, so only DATA frames may follow.
+    tunnel: bool,
 
     // Send state.
     sent_headers: bool,
@@ -326,6 +328,7 @@ impl RequestStream {
             trailers_done: false,
             recv_finished: false,
             content_left: None,
+            tunnel: false,
             sent_headers: false,
             sent_trailers: false,
             sent_fin: false,
@@ -347,7 +350,8 @@ impl RequestStream {
         headers: Vec<(Bytes, Bytes)>,
     ) -> Result<Option<Request<()>>, StreamError> {
         let (request, content_length) = build_request(headers, self.enable_connect)?;
-        if request.method() != Method::CONNECT {
+        self.tunnel = request.method() == Method::CONNECT;
+        if !self.tunnel {
             self.content_left = content_length;
         }
         Ok(Some(request))
@@ -483,6 +487,10 @@ impl RequestStream {
                     self.content_left = Some(left);
                 }
                 Poll::Ready(Ok(Some(data)))
+            }
+            // RFC 9114 Section 4.4.
+            Some(Frame::Headers(_)) if self.tunnel => {
+                Poll::Ready(Err(StreamError::FrameUnexpected))
             }
             Some(Frame::Headers(block)) => {
                 self.end_content()?;
