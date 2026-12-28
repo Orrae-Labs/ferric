@@ -338,7 +338,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
             let _written_alone = self.interim.lock().await;
             // The final response can have begun by now.
             if !self.continue_sent.replace(true) {
-                write_100_continue(&mut self.io).await?;
+                write_100_continue(&mut self.io, self.options.write_timeout).await?;
             }
         }
         Ok(())

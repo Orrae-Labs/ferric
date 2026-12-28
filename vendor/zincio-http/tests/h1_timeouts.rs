@@ -11,7 +11,7 @@ use bytes::Bytes;
 use http::{Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use zincio_http::{Http1, Http1Options, HttpProtocol as _};
+use zincio_http::{Http1, Http1Options, HttpProtocol as _, send_early_hints};
 
 const LIMIT: Duration = Duration::from_millis(300);
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -132,6 +132,47 @@ fn a_response_that_nobody_reads_ends_the_connection() {
                 .unwrap();
             let error = served.await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        });
+    }
+}
+
+// Requirement: the write timeout holds for `100 Continue` and early hints too, which a client can
+// ask for without ever reading. A response must not follow one that broke off.
+#[test]
+fn an_interim_response_that_nobody_reads_ends_the_connection() {
+    for (has_early_hints, is_body_read) in [(false, true), (false, false), (true, false)] {
+        run(async move {
+            let (mut client, server) = tokio::io::duplex(8);
+            let options = Http1Options::new()
+                .write_timeout(Some(LIMIT))
+                .enable_early_hints(true);
+            let connection = Http1::new(server, options).handle(move |mut request| async move {
+                if has_early_hints {
+                    let mut hints = http::HeaderMap::new();
+                    hints.insert("link", http::HeaderValue::from_static("</style.css>"));
+                    let error = send_early_hints(&mut request, hints).await.unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                }
+                if is_body_read {
+                    request.into_body().collect().await?;
+                }
+                Ok::<_, io::Error>(Response::new(Full::new(Bytes::from_static(b"late"))))
+            });
+            let served = zincio::spawn(connection);
+            client
+                .write_all(
+                    b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\
+                      Expect: 100-continue\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let start = Instant::now();
+            let error = served.await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert!(start.elapsed() < 2 * LIMIT, "{:?}", start.elapsed());
+            let mut sent = Vec::new();
+            client.read_to_end(&mut sent).await.unwrap();
+            assert_eq!(sent, b"HTTP/1.1");
         });
     }
 }

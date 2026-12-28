@@ -83,6 +83,8 @@ enum Handled<T> {
     /// The rest of the request is malformed or did not come.
     Refused,
     Abandoned(ClientEnd),
+    /// An interim response broke off.
+    Broken(std::io::Error),
 }
 
 /// What is known about the end of a request body.
@@ -541,22 +543,29 @@ where
             let has_interim_responses = version != Version::HTTP_10;
             // Interim responses come from two futures and must not mix.
             let interim = tokio::sync::Mutex::new(());
+            let write_timeout = self.options.write_timeout;
+            let interim_error = Cell::new(None);
             let early_hints = self.options.enable_early_hints.then(|| {
                 let (early_hints, mut early_hints_rx) = EarlyHints::new_lazy();
                 request.extensions_mut().insert(early_hints);
                 let mut io = SharedIo(&io);
                 let interim = &interim;
+                let interim_error = &interim_error;
                 async move {
                     while let Some((headers, sender)) =
                         poll_fn(|cx| early_hints_rx.poll_recv(cx)).await
                     {
                         let sent = if has_interim_responses {
                             let _written_alone = interim.lock().await;
-                            write_early_hints(&mut io, headers).await
+                            write_early_hints(&mut io, write_timeout, headers).await
                         } else {
                             // They are only hints, so the handler need not know.
                             Ok(())
                         };
+                        if let Err(error) = &sent {
+                            interim_error
+                                .set(Some(std::io::Error::new(error.kind(), error.to_string())));
+                        }
                         // The handler may no longer wait for them.
                         let _unwanted = sender.into_inner().send(sent);
                     }
@@ -653,6 +662,9 @@ where
                         // This ends when the handler drops the request.
                         let _sending = early_hints.poll(cx);
                     }
+                    if let Some(error) = interim_error.take() {
+                        return Poll::Ready(Handled::Broken(error));
+                    }
                     if let Poll::Ready(result) = handler.as_mut().poll(cx) {
                         return Poll::Ready(Handled::Done(result));
                     }
@@ -667,6 +679,7 @@ where
                 .await;
                 match handled {
                     Handled::Refused => None,
+                    Handled::Broken(error) => return ConnectionEnd::Broken(error),
                     Handled::Abandoned(ClientEnd::Reset(error)) => {
                         return ConnectionEnd::Broken(error);
                     }
@@ -712,6 +725,9 @@ where
                                 lock.as_mut().poll(cx)
                             })
                             .await;
+                            if let Some(error) = interim_error.take() {
+                                return ConnectionEnd::Broken(error);
+                            }
                             // An interim response after the final one would count as the next, so
                             // the body gets its `100 Continue` now or never.
                             let is_body_wanted = matches!(
@@ -723,7 +739,8 @@ where
                                 && is_body_wanted
                                 && !response.status().is_client_error()
                                 && !response.status().is_server_error()
-                                && let Err(error) = write_100_continue(&mut SharedIo(&io)).await
+                                && let Err(error) =
+                                    write_100_continue(&mut SharedIo(&io), write_timeout).await
                             {
                                 return ConnectionEnd::Broken(error);
                             }

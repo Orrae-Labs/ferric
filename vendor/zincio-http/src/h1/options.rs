@@ -121,7 +121,8 @@ impl Http1Options {
         self
     }
 
-    /// Sets how long the client may take no byte of a response that is ready to be sent.
+    /// Sets how long the client may take no byte of a response that is ready to be sent,
+    /// `100 Continue` and early hints included.
     ///
     /// The time starts again whenever the stream takes something, so it limits neither how long
     /// a download takes nor how long the request handler takes. After it, the connection ends.

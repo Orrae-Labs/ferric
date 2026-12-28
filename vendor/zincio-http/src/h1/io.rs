@@ -101,21 +101,39 @@ pub(super) async fn fill_buf(
     io.read_buf(read_buf).await
 }
 
+/// Writes an interim response. If this fails, a part of it can be out already, so nothing may
+/// follow on the connection.
+///
+/// `limit` is how long the client may take nothing of it.
+async fn write_interim(
+    io: &mut (impl AsyncWrite + Unpin),
+    limit: Option<Duration>,
+    mut unsent: &[u8],
+) -> std::io::Result<()> {
+    while !unsent.is_empty() {
+        let written = within(limit, io.write(unsent)).await?;
+        if written == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        unsent = &unsent[written..];
+    }
+    within(limit, io.flush()).await
+}
+
 #[inline]
 pub(super) async fn write_100_continue(
     io: &mut (impl AsyncWrite + Unpin),
-) -> Result<(), std::io::Error> {
-    io.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
-    io.flush().await?;
-
-    Ok(())
+    limit: Option<Duration>,
+) -> std::io::Result<()> {
+    write_interim(io, limit, b"HTTP/1.1 100 Continue\r\n\r\n").await
 }
 
 #[inline]
 pub(super) async fn write_early_hints(
     io: &mut (impl AsyncWrite + Unpin),
+    limit: Option<Duration>,
     headers: HeaderMap,
-) -> Result<(), std::io::Error> {
+) -> std::io::Result<()> {
     let mut head = b"HTTP/1.1 103 Early Hints\r\n".to_vec();
     let mut current_header_name = None;
     for (name, value) in headers {
@@ -135,7 +153,5 @@ pub(super) async fn write_early_hints(
     }
     head.extend_from_slice(b"\r\n");
 
-    io.write_all(&head).await?;
-
-    Ok(())
+    write_interim(io, limit, &head).await
 }
