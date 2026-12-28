@@ -1,7 +1,7 @@
 //! Token-bucket retry budget for preventing cascading retry storms.
 //!
-//! Allocates a shared pool of retry tokens per backend group. Regular successful
-//! requests deposit tokens into the bucket (up to a max capacity), while retries
+//! Allocates a shared pool of retry tokens per backend group. Requests that a
+//! backend answered deposit tokens into the bucket (up to a max capacity), while retries
 //! consume tokens. When the budget is exhausted, retries are refused with a fast
 //! 503 response to preserve upstream infrastructure.
 
@@ -12,33 +12,23 @@ use std::time::Instant;
 use ferron_core::cast::u64_to_f64;
 use parking_lot::Mutex;
 
-/// Thread-safe token-bucket retry budget.
-///
-/// Shared across all requests for a given proxy configuration. Tokens represent
-/// retry capacity: each successful request deposits a token (up to capacity),
-/// each retry consumes one. When the bucket is empty, retries are refused.
 #[derive(Debug)]
 struct RetryBudgetState {
-    /// Current token count (fractional for sub-token refill).
+    /// Has fractions, as the refill adds less than one token at a time.
     tokens: Mutex<f64>,
-    /// Maximum tokens (burst capacity).
+    /// The most tokens that the bucket holds, and what it starts with.
     capacity: u64,
-    /// Tokens added per second by steady-state traffic.
+    /// Tokens added per second, on top of those of answered requests.
     refill_rate: f64,
-    /// Maximum retries as a share of observed successful requests.
+    /// The most retries, as a share of the answered requests.
     max_retry_rate: f64,
-    /// Last refill timestamp.
     last_refill: Mutex<Instant>,
-    /// Total requests observed (for rate calculation).
+    /// Counts the requests that a backend answered, whatever the status.
     total_requests: AtomicU64,
-    /// Total retries attempted.
     total_retries: AtomicU64,
 }
 
 impl RetryBudgetState {
-    /// Create a new retry budget state.
-    ///
-    /// The bucket starts full (`tokens == capacity`).
     #[inline]
     fn new(capacity: u64, refill_rate: f64, max_retry_rate: f64) -> Self {
         Self {
@@ -54,7 +44,7 @@ impl RetryBudgetState {
 
     /// Whether one more retry stays within the configured maximum retry rate.
     ///
-    /// A budget with no observed successful requests cannot calculate a rate,
+    /// A budget with no answered requests cannot calculate a rate,
     /// so allow the burst/token bucket to decide. This preserves startup
     /// behavior while preventing a zero configured rate from deadlocking
     /// recovery.
@@ -71,10 +61,8 @@ impl RetryBudgetState {
                 .mul_add(u64_to_f64(requests), f64::EPSILON)
     }
 
-    /// Attempt to consume one retry token.
-    ///
-    /// Returns `true` if a token was consumed (retry is allowed), `false` if
-    /// the bucket is empty or the maximum retry rate has been reached.
+    /// `false` if the retry is refused, as the bucket is empty or the maximum
+    /// retry rate has been reached.
     #[inline]
     fn try_consume_retry_token(&self) -> bool {
         if !self.retry_rate_allows() {
@@ -92,11 +80,7 @@ impl RetryBudgetState {
         }
     }
 
-    /// Record a successful request and deposit a token.
-    ///
-    /// Called after each request completes successfully (regardless of whether
-    /// it was a retry). Deposits a token into the bucket to replenish retry
-    /// capacity proportional to steady-state traffic.
+    /// Counts a request that a backend answered, and deposits a token for it.
     #[inline]
     fn record_request(&self) {
         self.total_requests.fetch_add(1, Ordering::Relaxed);
@@ -106,13 +90,11 @@ impl RetryBudgetState {
         *tokens = (*tokens + 1.0).min(u64_to_f64(self.capacity));
     }
 
-    /// Record that a retry was attempted.
     #[inline]
     fn record_retry(&self) {
         self.total_retries.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Get the current number of available tokens (after refill).
     #[inline]
     fn available_tokens(&self) -> f64 {
         let mut tokens = self.tokens.lock();
@@ -153,7 +135,6 @@ impl RetryBudgetState {
         }
     }
 
-    /// Refill tokens based on elapsed time since last refill.
     #[inline]
     fn refill(&self, tokens: &mut f64) {
         let mut last_refill = self.last_refill.lock();
@@ -167,7 +148,7 @@ impl RetryBudgetState {
     }
 }
 
-/// Shared retry budget state, clonable via `Arc`.
+/// Clones share one budget.
 #[derive(Clone)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -178,7 +159,8 @@ pub(crate) struct SharedRetryBudget {
 }
 
 impl SharedRetryBudget {
-    /// Create a new shared retry budget from configuration parameters.
+    /// `refill_rate` is in tokens per second. `max_retry_rate` is the share of
+    /// answered requests that can be retries, from 0 to 1.
     #[inline]
     #[must_use]
     pub(crate) fn new(capacity: u64, refill_rate: f64, max_retry_rate: f64) -> Self {
@@ -187,26 +169,24 @@ impl SharedRetryBudget {
         }
     }
 
-    /// Attempt to consume one retry token. Returns `true` if allowed.
+    /// `false` if the retry is refused.
     #[inline]
     #[must_use]
     pub(crate) fn try_consume_retry_token(&self) -> bool {
         self.inner.try_consume_retry_token()
     }
 
-    /// Record a successful request and deposit a token.
+    /// Counts a request that a backend answered, and deposits a token for it.
     #[inline]
     pub(crate) fn record_request(&self) {
         self.inner.record_request();
     }
 
-    /// Record that a retry was attempted.
     #[inline]
     pub(crate) fn record_retry(&self) {
         self.inner.record_retry();
     }
 
-    /// Get the current number of available tokens (after refill).
     #[inline]
     #[must_use]
     pub(crate) fn available_tokens(&self) -> f64 {

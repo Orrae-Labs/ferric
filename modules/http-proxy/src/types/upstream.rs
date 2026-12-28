@@ -1,11 +1,7 @@
-//! Core upstream types: connection keys, proxy protocol, and health check configuration.
-
 use std::{net::SocketAddr, sync::Arc};
 
-/// DNS resolution status for an upstream backend.
-///
-/// Tracks whether DNS resolution was applicable and its outcome,
-/// used for metric labeling when `metrics_resolved_ip` is enabled.
+/// How the address of a backend was found, for the `ferron.proxy.dns_status`
+/// attribute of the metrics.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DnsResolutionStatus {
     /// DNS resolution not applicable (static URL, IP literal, Unix socket).
@@ -22,7 +18,6 @@ pub enum DnsResolutionStatus {
 }
 
 impl DnsResolutionStatus {
-    /// Returns the metric label value for this status.
     #[inline]
     #[must_use]
     pub const fn as_label(&self) -> &'static str {
@@ -40,20 +35,17 @@ impl DnsResolutionStatus {
 pub struct UpstreamInner {
     /// Weight for weighted load balancing algorithms (default 1).
     pub weight: u32,
-    /// mTLS credentials for an upstream
     pub mtls: Option<Arc<MtlsCredentials>>,
     /// Priority for tiered failover. Lower values = higher priority.
     /// Backends at the highest-priority tier are tried first; lower-priority
     /// tiers are used as fallbacks when all higher-priority backends are
     /// unavailable. Default: 0 (highest priority).
     pub priority: u16,
-    /// Connection timeout for this upstream
+    /// `None` waits without a limit of its own.
     pub connection_timeout: Option<std::time::Duration>,
-    /// Idle timeout for keepalive connections to this upstream.
     pub idle_timeout: std::time::Duration,
-    /// Per-upstream connection limit.
+    /// The most connections to a backend at once, for each worker thread.
     pub limit: Option<usize>,
-    /// How Ferron connects to the backend and checks its health.
     pub settings: Arc<BackendSettings>,
 }
 
@@ -65,9 +57,7 @@ pub struct UpstreamInner {
 /// only when they are equal.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BackendSettings {
-    /// How connections are set up.
     pub(crate) connection: ConnectionSetup,
-    /// The active health checks.
     pub(crate) health_check: crate::types::health::UpstreamHealthCheckConfig,
 }
 
@@ -150,15 +140,13 @@ impl std::hash::Hash for UpstreamInner {
     }
 }
 
-/// A representation of a resolved upstream backend, including the target URL,
+/// One backend, and the key of its pooled connections and of its state.
 ///
-/// This uniquely identifies a backend server for connection pooling and health tracking.
-/// It combines the target URL and optional Unix socket path.
-///
-/// This also contains data for connection pooling, mTLS credentials, and DNS resolution status.
+/// Every field takes part in the comparison. Upstreams with the same URL but
+/// different options, such as `weight`, are different backends.
 #[derive(Clone, Hash, Eq, PartialEq, Debug)]
 pub struct ResolvedUpstream {
-    /// Target URL (e.g. `http://localhost:8080/path`).
+    /// The URL, such as `http://localhost:8080/path`.
     pub proxy_to: String,
     /// Pre-resolved IP address for TCP connection (e.g. `1.2.3.4:8080`).
     ///
@@ -169,15 +157,12 @@ pub struct ResolvedUpstream {
     /// Set by strict DNS resolution (A/AAAA records). `None` for static URLs,
     /// IP literals, Unix sockets, and logical DNS mode.
     pub connect_to: Option<SocketAddr>,
-    /// Optional Unix socket path for local backends.
+    /// The path of the Unix socket to connect to instead of the URL.
     pub proxy_unix: Option<String>,
-    /// Inner upstream data
     pub inner: UpstreamInner,
-    /// DNS resolution status, used for metric labeling.
     pub dns_status: DnsResolutionStatus,
 }
 
-/// Proxy protocol version to send to backends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -190,16 +175,13 @@ pub(crate) enum ProxyHeader {
     V2,
 }
 
-/// Configured upstream backend.
 #[derive(Clone, Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct StaticUpstream {
-    /// Target URL.
     pub url: String,
-    /// Optional Unix socket path.
     pub unix_socket: Option<String>,
     /// Use logical DNS mode (`ToSocketAddrs` at connect time, one backend).
     ///
@@ -209,14 +191,9 @@ pub(crate) struct StaticUpstream {
     pub logical_dns: bool,
     /// Custom DNS servers for strict DNS resolution (empty = system resolver).
     pub dns_servers: Vec<std::net::IpAddr>,
-    /// Inner upstream data
     pub inner: UpstreamInner,
 }
 
-/// Data for an SRV-based upstream.
-///
-/// The DNS resolver and runtime handle are obtained lazily at resolution time
-/// from the globally-captured secondary runtime handle.
 #[derive(Clone)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -227,20 +204,16 @@ pub(crate) struct SrvUpstream {
     pub srv_name: String,
     /// Custom DNS servers (empty = use system resolver).
     pub dns_servers: Vec<std::net::IpAddr>,
-    /// Inner upstream data
     pub inner: UpstreamInner,
 }
 
-/// An upstream backend, either a static URL or an SRV record.
 #[derive(Clone)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum Upstream {
-    /// Static upstream with a fixed URL and configuration.
     Static(StaticUpstream),
-    /// SRV-based upstream resolved via DNS.
     Srv(SrvUpstream),
 }
 
@@ -253,7 +226,6 @@ impl Upstream {
         }
     }
 
-    /// Sets how Ferron connects to the backends of this upstream.
     pub(crate) fn set_connection_setup(&mut self, connection: ConnectionSetup) {
         let inner = match self {
             Self::Static(cfg) => &mut cfg.inner,

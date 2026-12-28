@@ -3,7 +3,6 @@ use std::fmt;
 
 use http::StatusCode;
 
-/// Typed errors for the HTTP reverse proxy.
 #[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -175,7 +174,7 @@ impl ProxyError {
         }
     }
 
-    /// Machine-friendly error type identifier.
+    /// The value of the `error.type` attribute.
     #[inline]
     #[must_use]
     pub(crate) const fn error_type(&self) -> &'static str {
@@ -195,7 +194,6 @@ impl ProxyError {
         }
     }
 
-    /// Short human-readable summary suitable for log.summary.
     #[inline]
     #[must_use]
     pub(crate) const fn summary(&self) -> &'static str {
@@ -216,9 +214,7 @@ impl ProxyError {
         }
     }
 
-    /// Optional HTTP status hint for mapping errors to builtin responses.
-    ///
-    /// This is the single mapping from proxy errors to HTTP statuses.
+    /// `None` if the error does not say which status fits.
     #[inline]
     #[must_use]
     pub(crate) fn http_status_hint(&self) -> Option<StatusCode> {
@@ -241,7 +237,6 @@ impl ProxyError {
                 | _ => StatusCode::BAD_GATEWAY,
             }),
             Self::Other(_) => None,
-            // 502 Bad Gateway by default
             Self::InvalidUpstreamUrl(_)
             | Self::ConnectFailed(_)
             | Self::Hyper(_)

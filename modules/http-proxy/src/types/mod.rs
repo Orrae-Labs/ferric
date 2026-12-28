@@ -1,8 +1,4 @@
-//! Shared types for the http-proxy module.
-//!
-//! This module contains all the core types used by both `proxy/` and `upstream/`.
-//! By keeping these types at the crate root level, we avoid circular dependencies
-//! between the proxy logic and upstream resolution logic.
+//! Types that both `proxy/` and `upstream/` use.
 
 #[expect(
     clippy::redundant_pub_crate,

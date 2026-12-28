@@ -1,22 +1,16 @@
-//! Health check types and state tracking.
-
 use std::time::Duration;
 
-/// HTTP method for active health checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum HealthCheckMethod {
-    /// HTTP GET request.
     Get,
-    /// HTTP HEAD request.
     Head,
 }
 
 impl HealthCheckMethod {
-    /// Return the string representation for the HTTP method.
     #[inline]
     #[must_use]
     pub(crate) const fn as_str(self) -> &'static str {
@@ -27,27 +21,23 @@ impl HealthCheckMethod {
     }
 }
 
-/// Expected HTTP status codes for health check success.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum ExpectedStatusCodes {
-    /// Match 2xx responses.
+    /// 2xx.
     Successful,
-    /// Match 2xx and 3xx responses.
+    /// 2xx and 3xx.
     SuccessfulOrRedirect,
-    /// Match specific status code.
     Specific(u16),
-    /// Match any status code in the list.
     Any(Vec<u16>),
-    /// Match status codes in the range [start, end] inclusive.
+    /// From the first code to the second, both included.
     Range(u16, u16),
 }
 
 impl ExpectedStatusCodes {
-    /// Check if a given status code matches the expected set.
     #[inline]
     #[must_use]
     pub(crate) fn matches(&self, status: u16) -> bool {
@@ -61,32 +51,22 @@ impl ExpectedStatusCodes {
     }
 }
 
-/// Active health check configuration for an upstream.
-///
-/// This struct defines how the proxy actively probes upstream backends
-/// to determine their health status. When enabled, the proxy sends
-/// periodic HTTP requests to a configured endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct UpstreamHealthCheckConfig {
-    /// Enable active health checks for this upstream.
     pub enabled: bool,
-    /// HTTP method for probe requests (GET or HEAD).
     pub method: HealthCheckMethod,
-    /// Endpoint to probe (e.g., `/health`).
+    /// The path to probe, such as `/health`.
     pub uri: String,
-    /// Interval between probes.
     pub interval: Duration,
-    /// Max wait time for probe response.
     pub timeout: Duration,
-    /// Expected HTTP status codes for success.
     pub expect_status: ExpectedStatusCodes,
-    /// Max response time threshold. If set, mark unhealthy if response takes longer.
+    /// A probe that takes longer fails, whatever it answers.
     pub response_time_threshold: Option<Duration>,
-    /// Optional substring to match in response body (only for GET).
+    /// Text that the body has to contain. HEAD ignores it.
     pub body_match: Option<String>,
     /// Mark unhealthy after N consecutive failures.
     pub consecutive_fails: u64,
@@ -262,10 +242,6 @@ impl HealthPhase {
     }
 }
 
-/// Health check state for tracking probe results per upstream.
-///
-/// This struct is updated by the health check task and consumed by
-/// the backend selection logic to determine upstream availability.
 #[derive(Clone, Debug, Default)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -277,14 +253,10 @@ pub(crate) struct HealthCheckState {
     pub last_probe_start: Option<tokio::time::Instant>,
 }
 
-/// Health check state map keyed by resolved upstream backend.
-///
 /// A backend with a hostname in its URL resolves to one backend per address,
 /// and the load balancer treats each address as a separate backend, so health
 /// state is tracked per address. Keying by the configured URL instead would let
 /// one unreachable address mark every address behind the hostname unhealthy.
-///
-/// This mirrors how the circuit breaker keys its own state.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

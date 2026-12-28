@@ -7,19 +7,15 @@ use std::time::Instant;
 use crossbeam_queue::ArrayQueue;
 use ferron_core::cast::usize_to_u64;
 
-/// Per-upstream flapping detection state.
-///
-/// Tracks recent state transition timestamps and whether the upstream
-/// is currently considered "flapping" (oscillating too rapidly).
 #[derive(Clone, Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct FlappingState {
-    /// Recent transition timestamps (ring buffer using `ArrayQueue`).
+    /// The transitions before the next one that count towards the threshold.
+    /// `None` for a threshold of 0 or 1, which needs no history.
     pub transitions: Option<Arc<ArrayQueue<Instant>>>,
-    /// Whether the upstream is currently in a flapping state.
     pub is_flapping: Arc<AtomicBool>,
 }
 
@@ -42,7 +38,6 @@ fn history_len(threshold: u64) -> usize {
 }
 
 impl FlappingState {
-    /// Create a new `FlappingState` with the given threshold.
     #[inline]
     #[must_use]
     pub(crate) fn with_threshold(threshold: u64) -> Self {
@@ -52,7 +47,7 @@ impl FlappingState {
         }
     }
 
-    /// Set the threshold for this `FlappingState`.
+    /// Also forgets the recorded transitions.
     #[inline]
     pub(crate) fn set_threshold(&mut self, threshold: u64) {
         self.transitions =
@@ -60,7 +55,7 @@ impl FlappingState {
         self.is_flapping = Arc::new(AtomicBool::new(false));
     }
 
-    /// Get the threshold for this `FlappingState`, if applicable.
+    /// `None` for a threshold of 0 or 1.
     #[inline]
     #[must_use]
     pub(crate) fn threshold(&self) -> Option<u64> {
@@ -69,24 +64,19 @@ impl FlappingState {
             .map(|t| usize_to_u64(t.capacity()) + 1)
     }
 
-    /// Check whether the upstream is currently flapping.
     #[inline]
     #[must_use]
     pub(crate) fn is_flapping(&self) -> bool {
         self.is_flapping.load(Ordering::Relaxed)
     }
 
-    /// Set the flapping state.
     #[inline]
     fn set_flapping(&self, flapping: bool) {
         self.is_flapping.store(flapping, Ordering::Relaxed);
     }
 
-    /// Record a state transition and return whether the upstream is now flapping.
-    ///
-    /// The transition is recorded as `now`. Timestamps older than
-    /// `window` are evicted. If the count of recent transitions exceeds
-    /// configured threshold, the upstream is marked as flapping.
+    /// Records a transition at `now`. The upstream is flapping if the last
+    /// `threshold` transitions, this one included, are within `window`.
     #[inline]
     #[must_use]
     pub(crate) fn record_transition(&self, window: std::time::Duration, now: Instant) -> bool {
@@ -100,7 +90,6 @@ impl FlappingState {
     }
 }
 
-/// Shared map from upstream URL to flapping state.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

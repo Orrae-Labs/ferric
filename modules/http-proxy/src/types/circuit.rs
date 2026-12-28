@@ -1,5 +1,3 @@
-//! Circuit breaker types.
-
 use std::sync::Arc;
 #[cfg(not(target_has_atomic = "64"))]
 use std::sync::atomic::AtomicU32;
@@ -92,9 +90,6 @@ pub struct CircuitReading {
     pub is_flapping: Option<bool>,
 }
 
-/// Circuit breaker state for tracking failures per upstream.
-///
-/// This state is stored in a `DashMap` keyed by `ResolvedUpstream`.
 #[derive(Clone, Debug)]
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -104,22 +99,20 @@ pub struct CircuitReading {
     )
 )]
 pub struct CircuitBreakerState {
-    /// Queue of failure timestamps within the configured window.
+    /// The failures before the next one that count towards `max_fails`. `None`
+    /// if one failure opens the circuit.
     pub recent_failures: Option<Arc<crossbeam_queue::ArrayQueue<std::time::Instant>>>,
     pub status: Arc<AtomicCircuitStatus>,
-    /// When the circuit opened.
+    /// When the circuit opened, or when the latest failure was recorded since.
     pub opened_at: Arc<parking_lot::RwLock<Option<std::time::Instant>>>,
-    /// Whether a request is currently in-flight in the half-open state.
+    /// Whether a request holds the trial slot of the half-open circuit.
     pub half_open_in_flight: Arc<AtomicBool>,
-    /// Number of successful requests in half-open state.
     #[cfg(target_has_atomic = "64")]
     pub half_open_pass_count: Arc<AtomicU64>,
-    /// Number of successful requests in half-open state.
     #[cfg(not(target_has_atomic = "64"))]
     pub half_open_pass_count: Arc<AtomicU32>,
-    /// When the circuit breaker transitioned from HALFOPEN to CLOSED (slow-start recovery timestamp).
-    /// `Some` means the upstream is in slow-start; the LB applies a decaying virtual connection penalty.
-    /// Cleared on OPEN -> HALFOPEN transition.
+    /// When the circuit last closed. The slow start lasts for the configured
+    /// time from then on. Cleared when an open circuit becomes half-open.
     pub slow_start_recovery_at: Option<Arc<parking_lot::RwLock<Option<std::time::Instant>>>>,
 }
 

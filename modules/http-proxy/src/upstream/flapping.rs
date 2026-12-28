@@ -12,10 +12,6 @@ use crate::types::flapping::{FlappingState, FlappingStateMap};
 /// Record a state transition for flapping detection and return whether
 /// the upstream is currently flapping.
 ///
-/// This function should be called on every circuit breaker or health check
-/// state transition. It pushes `now` into the per-upstream
-/// ring buffer, evicts stale entries, and updates the flapping flag.
-///
 /// Returns `true` if the upstream is now considered flapping (callers
 /// should suppress individual transition logs when this returns `true`).
 pub(super) fn record_circuit_transition(
