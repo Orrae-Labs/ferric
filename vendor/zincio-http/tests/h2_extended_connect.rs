@@ -289,22 +289,88 @@ fn a_reset_tunnel_is_not_a_clean_end() {
     }
 }
 
-// Requirement: a tunnel that its owner has ended is no broken one for the owner.
+/// Reads the tunnel to its end as the client sees it.
+async fn receive_to_end(down: &mut h2::RecvStream) -> Result<Vec<u8>, h2::Error> {
+    let mut received = Vec::new();
+    while let Some(chunk) = down.data().await {
+        received.extend(chunk?);
+    }
+    Ok(received)
+}
+
+// Requirement: the two directions of a tunnel end on their own (RFC 9113 Section 8.5). After its
+// own end the owner still gets what the client sends, and its end or its reset.
 #[test]
-fn an_owner_that_ends_the_tunnel_reads_its_end() {
+fn a_tunnel_can_read_after_its_shutdown() {
     use tokio::io::AsyncReadExt as _;
+    for end in [End::Finish, End::Reset] {
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let (client_io, server_io) = tokio::io::duplex(1 << 14);
+                let (mut up, mut down, mut tunnel) = open_tunnel(client_io, server_io).await;
+                let script = async {
+                    tunnel.write_all(b"bye").await.unwrap();
+                    tunnel.shutdown().await.unwrap();
+                    assert_eq!(receive_to_end(&mut down).await.unwrap(), b"bye");
+                    // More than the windows and buffers hold.
+                    let sent = vec![b'x'; 300_000];
+                    let mut received = vec![0; sent.len()];
+                    let (_sent, read) = tokio::join!(
+                        async {
+                            for chunk in sent.chunks(10_000) {
+                                up.reserve_capacity(chunk.len());
+                                while up.capacity() < chunk.len() {
+                                    std::future::poll_fn(|cx| up.poll_capacity(cx))
+                                        .await
+                                        .unwrap()
+                                        .unwrap();
+                                }
+                                up.send_data(Bytes::copy_from_slice(chunk), false).unwrap();
+                            }
+                        },
+                        tunnel.read_exact(&mut received)
+                    );
+                    read.unwrap();
+                    assert!(received == sent);
+                    match end {
+                        End::Finish => up.send_data(Bytes::new(), true).unwrap(),
+                        End::Reset => up.send_reset(h2::Reason::CANCEL),
+                    }
+                    let read = tunnel.read(&mut received).await;
+                    match end {
+                        End::Finish => assert_eq!(read.unwrap(), 0),
+                        End::Reset => assert_eq!(
+                            read.unwrap_err().kind(),
+                            std::io::ErrorKind::ConnectionReset
+                        ),
+                    }
+                };
+                zincio::time::timeout(Duration::from_secs(20), script)
+                    .await
+                    .expect("nothing waits forever");
+            });
+    }
+}
+
+// Requirement: a client whose tunnel is dropped before its own end learns that its data is lost.
+#[test]
+fn dropping_a_tunnel_cancels_the_stream() {
     zincio::RuntimeBuilder::new()
         .enable_timer(true)
         .build()
         .unwrap()
         .block_on(async {
             let (client_io, server_io) = tokio::io::duplex(1 << 14);
-            let (_up, _down, mut tunnel) = open_tunnel(client_io, server_io).await;
-            tunnel.write_all(b"bye").await.unwrap();
+            let (mut up, mut down, mut tunnel) = open_tunnel(client_io, server_io).await;
             tunnel.shutdown().await.unwrap();
-            let mut data = [0; 4];
-            let read = zincio::time::timeout(Duration::from_secs(5), tunnel.read(&mut data));
-            assert_eq!(read.await.expect("the read ends").unwrap(), 0);
+            assert_eq!(receive_to_end(&mut down).await.unwrap(), b"");
+            drop(tunnel);
+            let reset = std::future::poll_fn(|cx| up.poll_reset(cx));
+            let reason = zincio::time::timeout(Duration::from_secs(5), reset).await;
+            assert_eq!(reason.expect("a reset comes").unwrap(), h2::Reason::CANCEL);
         });
 }
 
@@ -312,6 +378,7 @@ fn an_owner_that_ends_the_tunnel_reads_its_end() {
 // to wait for the client and nothing else happens on the connection.
 #[test]
 fn a_tunnel_delivers_everything_before_its_end() {
+    use tokio::io::AsyncReadExt as _;
     for writes in [1, 2, 40] {
         zincio::RuntimeBuilder::new()
             .enable_timer(true)
@@ -332,6 +399,8 @@ fn a_tunnel_delivers_everything_before_its_end() {
                                 upgraded.write_all(&[b'x'; 5000]).await.unwrap();
                             }
                             upgraded.shutdown().await.unwrap();
+                            // Keeps the stream until the client is done with it.
+                            let _ended = upgraded.read_u8().await;
                         });
                         Ok::<_, std::io::Error>(
                             Response::new(http_body_util::Empty::<Bytes>::new()),

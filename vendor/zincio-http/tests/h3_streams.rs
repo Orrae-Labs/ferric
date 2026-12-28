@@ -674,6 +674,27 @@ async fn a_tunnel_can_read_after_its_shutdown() {
     .await;
 }
 
+// Requirement: a client whose tunnel is dropped before its own end learns that
+// its data is lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_a_tunnel_cancels_the_stream() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |request| {
+            tunnel(request, |mut upgraded| async move {
+                upgraded.shutdown().await.unwrap();
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let (send, reply) = pair.open(&CONNECT).await;
+        assert_eq!(reply.read().await.unwrap(), ("200".into(), Vec::new()));
+        let stopped = send.stopped().await.unwrap();
+        assert_eq!(stopped.map(quinn::VarInt::into_inner), Some(0x010c));
+        pair.stop().await;
+    })
+    .await;
+}
+
 // Requirement: a client that resets a tunnel, stops reading it, breaks its
 // framing or closes the connection ends it for the application, on the side
 // that is concerned.

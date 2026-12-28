@@ -461,6 +461,7 @@
 - **Ordinary ends of HTTP/3 connections are not errors**: when a client closed an HTTP/3 connection without an error, the error log had an `HTTP/3 connection error: GeneralProtocol` line, and the connection counted as failed in the metrics. Such a line now means that something went wrong.
 - **HTTP/3 uses BBR and larger packets**: Ferron meant to use the BBR congestion control and packets of up to 4,096 bytes for HTTP/3, but the settings had no effect on connections, which used CUBIC and at most 1,452 bytes. They now apply, which mostly helps on links with a high latency. Packets grow only as far as the path to the client allows.
 - **HTTP/2 requests without a host are refused**: a request over HTTP/2 with neither `:authority` nor `Host` was served by the default host, or by the one from the TLS handshake, and reached backends without a `Host` header. Ferron now answers it with `400`, as over HTTP/1.1.
+- **HTTP/2 clients can finish after the backend**: when a backend ended its side of a WebSocket first, Ferron reset the stream of an HTTP/2 client, and what the client still sent was lost. It now arrives, as over HTTP/1.1, until the client ends its side too or the tunnel is silent for too long.
 
 #### HTTP basic authentication
 

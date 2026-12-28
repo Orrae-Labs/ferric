@@ -18,21 +18,28 @@ use crate::{
 /// The returned `H2Upgraded` reads the remaining request body (and any
 /// bytes the peer keeps sending) through the stream's receive path; the
 /// returned task writes the consumer's output on the send path until the
-/// consumer closes it.
+/// consumer closes it. The returned receiver resolves once the consumer has
+/// dropped the `H2Upgraded`.
 #[inline]
 pub(super) fn pair(
     inner_rx: kanal::AsyncReceiver<super::stream::BodyMsg>,
     inner_tx: kanal::AsyncSender<super::stream::StreamMsg>,
     reset_rx: kanal::AsyncReceiver<u32>,
     wake_tx: kanal::AsyncSender<()>,
-) -> (H2Upgraded, UpgradedSendStreamTask) {
+) -> (
+    H2Upgraded,
+    UpgradedSendStreamTask,
+    oneshot::AsyncReceiver<()>,
+) {
     let (writer, output) = upgrade_channel();
+    let (open, closed) = oneshot::async_channel();
     (
         H2Upgraded {
             writer,
             messages: PollReceiver::Idle(inner_rx),
             buf: Bytes::new(),
             ended: false,
+            _open: open,
         },
         UpgradedSendStreamTask {
             outbound: Box::pin(SendSlot::new(inner_tx)),
@@ -41,6 +48,7 @@ pub(super) fn pair(
             wake_tx,
             end: false,
         },
+        closed,
     )
 }
 
@@ -51,6 +59,8 @@ pub(super) struct H2Upgraded {
     buf: Bytes,
     /// The client has sent everything.
     ended: bool,
+    /// Tells the task of the stream by its drop that nobody reads any more.
+    _open: oneshot::Sender<()>,
 }
 
 impl tokio::io::AsyncRead for H2Upgraded {
@@ -144,11 +154,7 @@ impl UpgradedSendStreamTask {
         // write channel, so the task lives no longer than necessary.
         loop {
             match this.outbound.as_mut().poll_sent(cx) {
-                Poll::Ready(Some(Ok(()))) => {
-                    if !this.end {
-                        flush = true;
-                    }
-                }
+                Poll::Ready(Some(Ok(()))) => flush = true,
                 Poll::Ready(Some(Err(_))) => {
                     return Poll::Ready(Err(std::io::Error::new(
                         std::io::ErrorKind::BrokenPipe,
@@ -165,6 +171,11 @@ impl UpgradedSendStreamTask {
             }
 
             if this.end {
+                // The stream can stay open for the other direction, so nothing
+                // later makes the connection send the end.
+                if flush {
+                    let _ = this.wake_tx.try_send(());
+                }
                 return Poll::Ready(Ok(()));
             }
 

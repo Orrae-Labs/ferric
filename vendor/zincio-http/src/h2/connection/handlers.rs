@@ -380,16 +380,19 @@ where
     }
 
     /// Forgets a stream whose response is complete. If the request is not, the
-    /// peer is told to stop sending it (RFC 9113 Section 8.1).
+    /// peer is told to stop sending it (RFC 9113 Section 8.1). For a tunnel that
+    /// is no success: what the peer still sends is lost.
     #[inline]
     fn retire_stream(&mut self, stream_id: u32) {
-        if self
-            .streams
-            .get(&stream_id)
-            .is_some_and(|entry| !entry.remote_ended)
+        if let Some(entry) = self.streams.get(&stream_id)
+            && !entry.remote_ended
         {
+            let reason = match entry.kind {
+                StreamKind::Request | StreamKind::Connect => Reason::NoError,
+                StreamKind::Tunnel => Reason::Cancel,
+            };
             self.writer
-                .write_reset(&mut self.out, stream_id, Reason::NoError.code());
+                .write_reset(&mut self.out, stream_id, reason.code());
         }
         self.close_stream(stream_id);
     }

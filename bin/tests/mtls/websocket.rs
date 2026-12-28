@@ -294,13 +294,17 @@ fn upgrade(port: u16, protocol: &str, path: &str, fields: &str) -> (String, TcpS
 
 /// Reads the head of a message in lower case, and nothing of what follows it.
 fn read_head(stream: &mut TcpStream) -> String {
+    read_raw_head(stream).to_lowercase()
+}
+
+fn read_raw_head(stream: &mut TcpStream) -> String {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
         assert_eq!(stream.read(&mut byte).unwrap(), 1, "{head:?}");
         head.extend(byte);
     }
-    String::from_utf8(head).unwrap().to_lowercase()
+    String::from_utf8(head).unwrap()
 }
 
 fn websocket(port: u16, path: &str) -> (String, TcpStream) {
@@ -454,14 +458,7 @@ fn an_http2_websocket_reaches_an_http1_backend() {
                 }
                 let head = String::from_utf8(head).unwrap();
                 assert!(head.starts_with("GET /chat HTTP/1.1\r\n"), "{head}");
-                let key = head
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(": ")?;
-                        name.eq_ignore_ascii_case("sec-websocket-key")
-                            .then_some(value)
-                    })
-                    .expect("no key");
+                let key = websocket_key(&head);
                 assert_eq!(key.len(), KEY.len(), "{head}");
                 let accept = if is_right {
                     websocket_accept(key)
@@ -496,6 +493,16 @@ fn an_http2_websocket_reaches_an_http1_backend() {
     });
     backend.join().unwrap();
     assert!(edge.log().contains("did not accept it"), "{}", edge.log());
+}
+
+fn websocket_key(head: &str) -> &str {
+    head.lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(": ")?;
+            name.eq_ignore_ascii_case("sec-websocket-key")
+                .then_some(value)
+        })
+        .expect("no key")
 }
 
 fn websocket_accept(key: &str) -> String {
@@ -1037,6 +1044,42 @@ fn an_http2_tunnel_that_the_backend_ends_first_is_over_at_once() {
         while http2_status(port).await != 200 {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    });
+}
+
+// Requirement: what an HTTP/2 client sends after the backend has ended its side
+// still arrives, as over HTTP/1.1.
+#[test]
+fn a_backend_that_ends_first_gets_the_rest_of_the_client() {
+    let lab = Lab::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let backend = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let head = read_raw_head(&mut stream);
+        let accept = websocket_accept(websocket_key(&head));
+        write!(
+            stream,
+            "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\n\
+             upgrade: websocket\r\nsec-websocket-accept: {accept}\r\n\r\nbye"
+        )
+        .unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        let mut rest = Vec::new();
+        stream.read_to_end(&mut rest).unwrap();
+        rest
+    });
+    let (port, _edge) = http2_edge(&lab, &format!("upstream \"http://{address}\""));
+    block_on(async move {
+        let (response, mut to_edge) = open(port, "websocket", "/").await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(receive_to_end(&mut response.into_body()).await, b"bye");
+        // The edge has seen the end of the backend for some time.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        send_all(&mut to_edge, pattern(LARGE).into()).await.unwrap();
+        to_edge.send_data(Bytes::new(), true).unwrap();
+        let rest = tokio::task::spawn_blocking(|| backend.join().unwrap());
+        assert!(rest.await.unwrap() == pattern(LARGE));
     });
 }
 

@@ -20,7 +20,8 @@ use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::h3::{
-    ConnResetState, SharedRequest, fail_request_body, h3_stream_error_to_io, stream::StreamError,
+    ConnResetState, SharedRequest, error::H3Error, fail_request_body, h3_stream_error_to_io,
+    stream::StreamError,
 };
 use crate::upgrade_channel::{UpgradeOutput, UpgradeWriter, upgrade_channel};
 
@@ -80,6 +81,14 @@ impl Tunnel {
         }
         // An error is the drop of the sender: nothing is ever sent.
         let _dropped = closed.await;
+        // What the client still sends is lost, so its side is not complete. If
+        // it has ended already, there is nothing to stop.
+        let _stopped = poll_fn(|cx| {
+            stream
+                .lock()
+                .poll_stop_sending(cx, H3Error::RequestCancelled.code())
+        })
+        .await;
         result
     }
 }

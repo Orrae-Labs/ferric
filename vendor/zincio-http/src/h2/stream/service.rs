@@ -86,8 +86,9 @@ enum TunnelBody {
 }
 
 pin_project! {
-    /// Moves the data of an upgraded stream in both directions, until its owner
-    /// has nothing more to send.
+    /// Moves the data of an upgraded stream in both directions, until both have
+    /// ended or its owner has dropped it. Each direction ends on its own (RFC
+    /// 9113 Section 8.5).
     struct Tunnel {
         #[pin]
         outgoing: super::super::upgrade::UpgradedSendStreamTask,
@@ -97,6 +98,9 @@ pin_project! {
         #[pin]
         incoming: SendSlot<super::BodyMsg>,
         body: TunnelBody,
+        // Resolves by the drop of its sender, when the owner drops the stream.
+        #[pin]
+        closed: oneshot::AsyncReceiver<()>,
         // Resets arrive by dropping this, so nothing is sent here. A closed
         // channel would mean a reset.
         _reset_tx: kanal::AsyncSender<u32>,
@@ -111,12 +115,14 @@ impl Tunnel {
     ) -> (super::super::upgrade::H2Upgraded, Self) {
         let (incoming_tx, incoming_rx) = kanal::bounded_async(1);
         let (reset_tx, reset_rx) = kanal::bounded_async(1);
-        let (io, outgoing) = super::super::upgrade::pair(incoming_rx, msg_tx, reset_rx, wake_tx);
+        let (io, outgoing, closed) =
+            super::super::upgrade::pair(incoming_rx, msg_tx, reset_rx, wake_tx);
         let tunnel = Self {
             outgoing,
             outgoing_done: false,
             incoming: SendSlot::new(incoming_tx),
             body: TunnelBody::Open(body),
+            closed,
             _reset_tx: reset_tx,
         };
         (io, tunnel)
@@ -157,7 +163,7 @@ impl Future for Tunnel {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let incoming = self.as_mut().poll_incoming(cx);
-        let mut this = self.project();
+        let this = self.project();
         if matches!(this.body, TunnelBody::Broken) {
             return Poll::Ready(());
         }
@@ -165,13 +171,15 @@ impl Future for Tunnel {
             ready!(this.outgoing.poll(cx));
             *this.outgoing_done = true;
         }
-        ready!(incoming);
-        if matches!(this.body, TunnelBody::Open(_)) {
-            // The owner has ended the tunnel, so it reads the end as well.
-            *this.body = TunnelBody::Ended;
-            this.incoming.as_mut().start_send(super::BodyMsg::EndStream);
+        if this.closed.poll(cx).is_ready() {
+            return Poll::Ready(());
         }
-        this.incoming.poll_sent(cx).map(|_sent| ())
+        ready!(incoming);
+        // The owner can go on reading after its own end.
+        match this.body {
+            TunnelBody::Open(_) => Poll::Pending,
+            TunnelBody::Ended | TunnelBody::Broken => Poll::Ready(()),
+        }
     }
 }
 
