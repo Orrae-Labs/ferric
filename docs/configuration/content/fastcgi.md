@@ -164,6 +164,10 @@ example.com {
 
 For a Unix socket, check that the Ferron process can access the socket. Check the owner, group, and mode in the PHP-FPM pool configuration.
 
+## Request bodies
+
+Ferron passes the request body on as fast as the backend reads it. If an upload breaks off, for example because the client disconnects, Ferron sends `FCGI_ABORT_REQUEST` and closes the connection. An application that doesn't look for this must compare the length of the body with `CONTENT_LENGTH` before it uses the upload: PHP, for example, runs the script with the part that arrived.
+
 ## Connection pooling
 
 Ferron reuses backend connections through a pool.

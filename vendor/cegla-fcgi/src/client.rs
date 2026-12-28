@@ -11,7 +11,7 @@ use cegla::{
     CgiEnvironment, CgiIncoming,
     client::{CgiRequest, CgiResponseInner, convert_to_http_response},
 };
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc;
@@ -249,6 +249,14 @@ enum Upload {
     Refused,
 }
 
+/// Why an upload did not end.
+enum UploadError {
+    /// The application takes no more.
+    Refused,
+    /// The rest of the body is missing.
+    BrokenOff(Error),
+}
+
 /// Sends one request and passes its response on.
 ///
 /// # Errors
@@ -275,7 +283,14 @@ where
         tokio::select! {
             biased;
             result = &mut sending, if upload == Upload::Running => {
-                upload = if result.is_ok() { Upload::Complete } else { Upload::Refused };
+                upload = match result {
+                    Ok(()) => Upload::Complete,
+                    Err(UploadError::Refused) => Upload::Refused,
+                    Err(UploadError::BrokenOff(error)) => return Err(Error::new(
+                        error.kind(),
+                        format!("the upload broke off: {error}"),
+                    )),
+                };
             }
             result = &mut receiving => {
                 result?;
@@ -296,13 +311,14 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error when the connection fails.
+/// Returns an error when the connection fails, and when reading the body does. The application
+/// is told about the latter with an abort record, and the caller has to close the connection.
 async fn upload<W, B>(
     writer: &mut W,
     after_request: AfterRequest,
     params: BytesMut,
     mut body: CgiRequest<B>,
-) -> Result<(), Error>
+) -> Result<(), UploadError>
 where
     W: AsyncWrite + Unpin,
     B: Body,
@@ -316,15 +332,35 @@ where
     append_records(&mut buffer, Sent::Params, &params);
     append_empty_record(&mut buffer, Sent::Params);
     drop(params);
-    writer.write_all_buf(&mut buffer).await?;
+    send(writer, &mut buffer).await?;
 
-    while let Some(Ok(data)) = body.next().await {
-        append_records(&mut buffer, Sent::Stdin, &data);
-        writer.write_all_buf(&mut buffer).await?;
+    while let Some(data) = body.next().await {
+        match data {
+            Ok(data) => append_records(&mut buffer, Sent::Stdin, &data),
+            Err(error) => {
+                append_empty_record(&mut buffer, Sent::AbortRequest);
+                // An application that does not read must not keep the connection open.
+                let _is_sent = send(writer, &mut buffer).now_or_never();
+                return Err(UploadError::BrokenOff(error));
+            }
+        }
+        send(writer, &mut buffer).await?;
     }
     append_empty_record(&mut buffer, Sent::Stdin);
-    writer.write_all_buf(&mut buffer).await?;
-    writer.flush().await
+    send(writer, &mut buffer).await
+}
+
+/// Sends the records in the buffer and empties it.
+///
+/// # Errors
+///
+/// Returns an error when the connection fails.
+async fn send<W>(writer: &mut W, buffer: &mut BytesMut) -> Result<(), UploadError>
+where
+    W: AsyncWrite + Unpin,
+{
+    let is_sent = writer.write_all_buf(buffer).await.is_ok() && writer.flush().await.is_ok();
+    is_sent.then_some(()).ok_or(UploadError::Refused)
 }
 
 /// Passes the output of the application on until it ends the request.

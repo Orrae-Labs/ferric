@@ -23,6 +23,7 @@ const REQUEST_ID: u16 = 1;
 )]
 pub(crate) enum Sent {
     BeginRequest,
+    AbortRequest,
     Params,
     Stdin,
 }
@@ -31,6 +32,7 @@ impl Sent {
     const fn code(self) -> u8 {
         match self {
             Self::BeginRequest => 1,
+            Self::AbortRequest => 2,
             Self::Params => 4,
             Self::Stdin => 5,
         }
@@ -48,7 +50,7 @@ pub(crate) fn append_records(buffer: &mut BytesMut, kind: Sent, content: &[u8]) 
     }
 }
 
-/// Appends the empty record that ends a stream.
+/// Appends a record without content, which ends a stream or aborts the request.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

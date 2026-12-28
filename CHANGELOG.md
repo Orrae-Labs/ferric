@@ -526,6 +526,7 @@
 - **Slow clients get the whole response**: when a client read a response more slowly than the application sent it, Ferron dropped the part that it could not pass on, without an error. In a test, 56 MB of 60 MB were missing. Ferron now reads from the application only as fast as the client takes the response.
 - **An upload no longer fills the memory**: Ferron read an upload as fast as the client sent it and kept everything that the application had not read yet, so a 400 MB upload could take more than 500 MB. The client now has to wait for the application.
 - **An application that dies ends the request**: when the application closed the connection before the end of its response, for example because a PHP-FPM worker crashed or ran into its time limit, the client waited until its own time limit. It now gets a `500`, or a response that is visibly cut off if it had started. The client also gets a `500`, not an empty page, when the application refuses a request as overloaded.
+- **An upload that breaks off no longer looks complete**: when the client disconnected during an upload, the application got the normal end of the request body, so it could store or process a part of a file as the whole. Ferron now sends `FCGI_ABORT_REQUEST` and closes the connection, which is not used again.
 
 #### SCGI
 

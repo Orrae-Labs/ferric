@@ -21,6 +21,7 @@ use crate::ProxyBody;
 use crate::client::FcgiClient;
 
 const BEGIN_REQUEST: u8 = 1;
+const ABORT_REQUEST: u8 = 2;
 const END_REQUEST: u8 = 3;
 const PARAMS: u8 = 4;
 const STDIN: u8 = 5;
@@ -298,4 +299,48 @@ fn an_early_answer_arrives() {
     });
     assert_eq!(body, "too large");
     application.join().unwrap();
+}
+
+// Requirement: an application can tell an upload that breaks off from a complete one, before
+// and after it has started to answer, and the connection takes no other request.
+#[test]
+fn an_upload_that_breaks_off_is_aborted() {
+    for output in [None, Some("Status: 200\n\nfirst")] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::new(&listener);
+        let application = std::thread::spawn(move || {
+            let mut application = Application::accept(&listener);
+            application.read_params().unwrap();
+            assert_eq!(application.read(), Some((STDIN, b"part".to_vec())));
+            if let Some(output) = output {
+                application.send(STDOUT, output.as_bytes());
+            }
+            assert_eq!(application.read(), Some((ABORT_REQUEST, Vec::new())));
+            assert_eq!(application.read(), None);
+
+            let mut application = Application::accept(&listener);
+            application.read_params().unwrap();
+            assert_eq!(application.read_body(), b"complete");
+            application.send(STDOUT, b"Status: 200\n\nsecond");
+            application.end_request();
+        });
+        let parts = stream::once(async { Ok(Frame::data(Bytes::from_static(b"part"))) }).chain(
+            stream::once(async {
+                zincio::time::sleep(Duration::from_millis(300)).await;
+                Err(std::io::Error::other("the client is gone"))
+            }),
+        );
+        let parts = send_wrapper::SendWrapper::new(Box::pin(parts));
+        let request = http::Request::new(StreamBody::new(parts).boxed_unsync());
+        run(async move {
+            match server.answer(request).await {
+                Ok(response) => assert!(response.into_body().collect().await.is_err()),
+                Err(error) => assert!(error.to_string().contains("the client is gone"), "{error}"),
+            }
+            let response = server.answer(upload(vec![Ok(b"complete")])).await.unwrap();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, "second");
+        });
+        application.join().unwrap();
+    }
 }
