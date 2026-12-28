@@ -7,7 +7,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use super::dns_cache::{LookupOutcome, STRICT_DNS};
+use super::dns_cache::{DnsCaches, LookupOutcome};
 use super::dns_resolver::{ADDRESSES, Answer};
 use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, UpstreamInner};
 
@@ -136,13 +136,14 @@ pub(super) async fn resolve_strict_dns(
     url: String,
     dns_servers: Vec<IpAddr>,
     inner: UpstreamInner,
+    dns: &DnsCaches,
 ) -> Vec<Arc<ResolvedUpstream>> {
     let Some((hostname, port)) = parse_host_port(&url) else {
         return Vec::new();
     };
 
     let key = (hostname.clone(), port, dns_servers.clone());
-    if let Some(addresses) = STRICT_DNS.cached(&key) {
+    if let Some(addresses) = dns.strict_dns.cached(&key) {
         return backends(&url, &inner, &hostname, port, addresses);
     }
 
@@ -155,7 +156,7 @@ pub(super) async fn resolve_strict_dns(
     };
 
     let lookup = look_up_addresses(event_sink, hostname.clone(), dns_servers);
-    let addresses = STRICT_DNS.look_up(&runtime, key, lookup).await;
+    let addresses = dns.strict_dns.look_up(&runtime, key, lookup).await;
     backends(&url, &inner, &hostname, port, addresses)
 }
 
@@ -217,7 +218,8 @@ mod tests {
     #[tokio::test]
     async fn upstreams_with_the_same_host_share_only_the_addresses() {
         let addresses: Vec<IpAddr> = vec!["192.0.2.1".parse().unwrap(), "::1".parse().unwrap()];
-        STRICT_DNS.insert(
+        let dns = DnsCaches::default();
+        dns.strict_dns.insert(
             ("shared.example".to_owned(), 8443, Vec::new()),
             addresses.clone(),
             Duration::from_secs(300),
@@ -226,7 +228,8 @@ mod tests {
             ("https://shared.example:8443/a", 1),
             ("http://shared.example:8443/b/c", 7),
         ] {
-            let backends = resolve_strict_dns(url.to_owned(), Vec::new(), options(weight)).await;
+            let backends =
+                resolve_strict_dns(url.to_owned(), Vec::new(), options(weight), &dns).await;
             assert_eq!(backends.len(), addresses.len());
             for (backend, address) in backends.iter().zip(&addresses) {
                 assert_eq!(backend.proxy_to, url);

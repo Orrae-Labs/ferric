@@ -16,8 +16,8 @@
 
 use std::hash::Hash;
 use std::net::IpAddr;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dashmap::DashMap;
@@ -43,11 +43,28 @@ const STALE_AFTER: Duration = Duration::from_millis(1_800);
 type StrictDnsKey = (String, u16, Vec<IpAddr>);
 type SrvKey = (String, Vec<IpAddr>);
 
-/// The addresses of hostnames, by `(hostname, port, dns_servers)`.
-pub(super) static STRICT_DNS: LazyLock<Arc<LookupCache<StrictDnsKey, IpAddr>>> =
-    LazyLock::new(Arc::default);
-/// The targets of SRV records, by `(srv_name, dns_servers)`.
-pub(super) static SRV: LazyLock<Arc<LookupCache<SrvKey, SrvTarget>>> = LazyLock::new(Arc::default);
+/// The DNS records that all requests and health checks share.
+#[derive(Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct DnsCaches {
+    /// The addresses of hostnames, by `(hostname, port, dns_servers)`.
+    pub(super) strict_dns: Arc<LookupCache<StrictDnsKey, IpAddr>>,
+    /// The targets of SRV records, by `(srv_name, dns_servers)`.
+    pub(super) srv: Arc<LookupCache<SrvKey, SrvTarget>>,
+}
+
+/// How often the caches had usable records, and how often they had none.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CacheUse {
+    pub hits: u64,
+    pub misses: u64,
+}
 
 /// A backend that an SRV record names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -58,20 +75,6 @@ pub(super) struct SrvTarget {
     pub priority: u16,
     pub weight: u16,
 }
-
-/// Metrics counters for cache hits and misses.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) static DNS_CACHE_HITS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) static DNS_CACHE_MISSES: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
 
 /// The result of one lookup.
 #[derive(Debug)]
@@ -144,12 +147,16 @@ impl<T: Clone> Entry<T> {
 /// Records by name, with at most one running lookup for each.
 pub(super) struct LookupCache<K: Eq + Hash, T> {
     entries: DashMap<K, Entry<T>, ahash::RandomState>,
+    hits: AtomicU64,
+    misses: AtomicU64,
 }
 
 impl<K: Eq + Hash, T> Default for LookupCache<K, T> {
     fn default() -> Self {
         Self {
             entries: DashMap::with_capacity_and_hasher(64, ahash::RandomState::default()),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
         }
     }
 }
@@ -167,9 +174,9 @@ where
             .filter(|entry| Instant::now() < entry.use_until)
             .map(|entry| entry.records.clone());
         let counter = if records.is_some() {
-            &DNS_CACHE_HITS
+            &self.hits
         } else {
-            &DNS_CACHE_MISSES
+            &self.misses
         };
         counter.fetch_add(1, Ordering::Relaxed);
         records
@@ -345,58 +352,56 @@ pub(crate) struct DnsCacheTtlStats {
     pub entry_count: usize,
 }
 
-/// Compute aggregated TTL statistics across all strict DNS answers that have
-/// not expired.
-///
-/// Returns `None` if there are none. Used for low-cardinality TTL gauge emission.
-#[inline]
-#[must_use]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn strict_dns_ttl_stats() -> Option<DnsCacheTtlStats> {
-    let now = Instant::now();
-    let mut min = f64::MAX;
-    let mut max = 0.0f64;
-    let mut sum = 0.0f64;
-    let mut count = 0usize;
-
-    for entry in &STRICT_DNS.entries {
-        let remaining = entry.expires_at.saturating_duration_since(now);
-        if remaining.is_zero() {
-            continue;
+impl DnsCaches {
+    /// The use of both caches since the last call.
+    pub(crate) fn take_use(&self) -> CacheUse {
+        let Self { strict_dns, srv } = self;
+        CacheUse {
+            hits: strict_dns.hits.swap(0, Ordering::Relaxed) + srv.hits.swap(0, Ordering::Relaxed),
+            misses: strict_dns.misses.swap(0, Ordering::Relaxed)
+                + srv.misses.swap(0, Ordering::Relaxed),
         }
-        let remaining = remaining.as_secs_f64();
-        min = min.min(remaining);
-        max = max.max(remaining);
-        sum += remaining;
-        count += 1;
     }
 
-    if count == 0 {
-        return None;
+    /// Covers the strict DNS answers that have not expired. `None` if there
+    /// are none.
+    #[must_use]
+    pub(crate) fn strict_dns_ttl_stats(&self) -> Option<DnsCacheTtlStats> {
+        let now = Instant::now();
+        let mut min = f64::MAX;
+        let mut max = 0.0f64;
+        let mut sum = 0.0f64;
+        let mut count = 0usize;
+
+        for entry in &self.strict_dns.entries {
+            let remaining = entry.expires_at.saturating_duration_since(now);
+            if remaining.is_zero() {
+                continue;
+            }
+            let remaining = remaining.as_secs_f64();
+            min = min.min(remaining);
+            max = max.max(remaining);
+            sum += remaining;
+            count += 1;
+        }
+
+        if count == 0 {
+            return None;
+        }
+
+        Some(DnsCacheTtlStats {
+            min_remaining_secs: min,
+            max_remaining_secs: max,
+            avg_remaining_secs: sum / ferron_core::cast::usize_to_f64(count),
+            entry_count: count,
+        })
     }
 
-    Some(DnsCacheTtlStats {
-        min_remaining_secs: min,
-        max_remaining_secs: max,
-        avg_remaining_secs: sum / ferron_core::cast::usize_to_f64(count),
-        entry_count: count,
-    })
-}
-
-/// Remove the entries of both caches that no request can use any more.
-///
-/// Called periodically by a background task.
-#[inline]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn cleanup_expired() {
-    STRICT_DNS.remove_unusable();
-    SRV.remove_unusable();
+    /// Removes the entries that no request can use any more.
+    pub(crate) fn remove_unusable(&self) {
+        self.strict_dns.remove_unusable();
+        self.srv.remove_unusable();
+    }
 }
 
 #[cfg(test)]
@@ -445,6 +450,25 @@ mod tests {
         }
         tokio::time::advance(TTL / 4).await;
         assert_eq!(request(&cache, Duration::ZERO, found(2)).await, [2]);
+    }
+
+    // Requirement: each request counts once, whichever cache it reads, and the
+    // metrics report it once.
+    #[test]
+    fn the_use_of_both_caches_is_counted_and_taken_once() {
+        let caches = DnsCaches::default();
+        let host = ("backend.example".to_owned(), 80, Vec::new());
+        assert_eq!(caches.strict_dns.cached(&host), None);
+        let address = IpAddr::from([192, 0, 2, 1]);
+        caches.strict_dns.insert(host.clone(), vec![address], TTL);
+        assert_eq!(caches.strict_dns.cached(&host), Some(vec![address]));
+        let service = ("_http._tcp.backend.example".to_owned(), Vec::new());
+        assert_eq!(caches.srv.cached(&service), None);
+
+        let CacheUse { hits, misses } = caches.take_use();
+        assert_eq!((hits, misses), (1, 2));
+        let CacheUse { hits, misses } = caches.take_use();
+        assert_eq!((hits, misses), (0, 0));
     }
 
     #[tokio::test(start_paused = true)]

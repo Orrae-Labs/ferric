@@ -7,6 +7,7 @@ use rustc_hash::FxHashSet;
 
 use crate::config::AffinityType;
 use crate::types::ConnectionsTrackState;
+use crate::types::dns_cache::DnsCaches;
 use crate::types::health::HealthCheckStateMap;
 use crate::types::upstream::{ResolvedUpstream, Upstream};
 use crate::upstream::affinity::AffinityMap;
@@ -22,11 +23,14 @@ use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn resolve_upstreams(upstreams: Vec<Upstream>) -> Vec<Arc<ResolvedUpstream>> {
+pub(crate) async fn resolve_upstreams(
+    upstreams: Vec<Upstream>,
+    dns: &DnsCaches,
+) -> Vec<Arc<ResolvedUpstream>> {
     // Capacity of at least the number of upstreams to avoid reallocations in many cases.
     let mut resolved = Vec::with_capacity(upstreams.len());
     for upstream in upstreams {
-        resolved.extend(upstream.resolve().await);
+        resolved.extend(upstream.resolve(dns).await);
     }
     resolved
 }

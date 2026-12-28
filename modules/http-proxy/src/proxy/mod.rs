@@ -20,6 +20,7 @@ use crate::connections::ConnectionManager;
 use crate::proxy::affinity::extract_affinity_key;
 use crate::types::ConnectionsTrackState;
 use crate::types::circuit::CircuitBreakerStateMap;
+use crate::types::dns_cache::DnsCaches;
 use crate::types::error::ProxyError;
 use crate::types::flapping::FlappingStateMap;
 use crate::types::health::HealthCheckStateMap;
@@ -105,6 +106,7 @@ pub(crate) const fn categorize_http_method(method: &http::Method) -> &'static st
 pub(crate) struct ProxyShared<'a> {
     /// Connection pool manager.
     pub cm: &'a ConnectionManager,
+    pub dns_caches: &'a DnsCaches,
     /// Circuit breaker state per upstream.
     pub circuit_breaker_state: CircuitBreakerStateMap,
     /// Flapping detection state per upstream.
@@ -555,7 +557,11 @@ pub(crate) async fn execute_proxy(
     config: &mut ProxyConfig,
     shared: &ProxyShared<'_>,
 ) -> Result<(HttpResponse, ProxyMetrics), ProxyError> {
-    let upstreams = crate::upstream::resolve_upstreams(std::mem::take(&mut config.upstreams)).await;
+    let upstreams = crate::upstream::resolve_upstreams(
+        std::mem::take(&mut config.upstreams),
+        shared.dns_caches,
+    )
+    .await;
     let config: &ProxyConfig = config;
     for upstream in &upstreams {
         if let Some(limit) = upstream.inner.limit {

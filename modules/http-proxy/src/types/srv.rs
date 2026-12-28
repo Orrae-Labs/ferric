@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use super::dns_cache::{LookupOutcome, SRV, SrvTarget};
+use super::dns_cache::{DnsCaches, LookupOutcome, SrvTarget};
 use super::dns_resolver::TARGETS;
 use super::upstream::{DnsResolutionStatus, ResolvedUpstream, SrvUpstream, UpstreamInner};
 
@@ -26,14 +26,17 @@ pub(crate) fn srv_scheme(srv_name: &str) -> &'static str {
 /// The priority of a backend is the one in the record plus the configured
 /// offset. The load balancer handles the failover between priorities.
 #[inline]
-pub(super) async fn resolve_srv(srv_data: SrvUpstream) -> Vec<Arc<ResolvedUpstream>> {
+pub(super) async fn resolve_srv(
+    srv_data: SrvUpstream,
+    dns: &DnsCaches,
+) -> Vec<Arc<ResolvedUpstream>> {
     let SrvUpstream {
         srv_name,
         dns_servers,
         inner,
     } = srv_data;
     let scheme = srv_scheme(&srv_name);
-    resolve_srv_targets(srv_name, dns_servers)
+    resolve_srv_targets(srv_name, dns_servers, dns)
         .await
         .into_iter()
         .map(|target| {
@@ -53,9 +56,13 @@ pub(super) async fn resolve_srv(srv_data: SrvUpstream) -> Vec<Arc<ResolvedUpstre
 }
 
 #[inline]
-async fn resolve_srv_targets(srv_name: String, dns_servers: Vec<IpAddr>) -> Vec<SrvTarget> {
+async fn resolve_srv_targets(
+    srv_name: String,
+    dns_servers: Vec<IpAddr>,
+    dns: &DnsCaches,
+) -> Vec<SrvTarget> {
     let key = (srv_name.clone(), dns_servers.clone());
-    if let Some(cached) = SRV.cached(&key) {
+    if let Some(cached) = dns.srv.cached(&key) {
         return cached;
     }
 
@@ -66,7 +73,7 @@ async fn resolve_srv_targets(srv_name: String, dns_servers: Vec<IpAddr>) -> Vec<
     };
 
     let lookup = look_up_targets(event_sink, srv_name, dns_servers);
-    SRV.look_up(&runtime, key, lookup).await
+    dns.srv.look_up(&runtime, key, lookup).await
 }
 
 /// Looks up the SRV records of `srv_name`.
@@ -136,8 +143,8 @@ mod tests {
     }
 
     /// Stores the answer `10 5 8443 backend.example` for `name`.
-    fn answer(name: &str) {
-        SRV.insert(
+    fn answer(dns: &DnsCaches, name: &str) {
+        dns.srv.insert(
             (name.to_owned(), Vec::new()),
             vec![SrvTarget {
                 host: "backend.example".to_owned(),
@@ -152,9 +159,10 @@ mod tests {
     #[tokio::test]
     async fn upstreams_with_the_same_name_keep_their_own_settings() {
         let name = "_http._tcp.shared.example";
-        answer(name);
+        let dns = DnsCaches::default();
+        answer(&dns, name);
         for (weight, priority) in [(1, 0), (3, 2)] {
-            let backends = resolve_srv(upstream(name, weight, priority)).await;
+            let backends = resolve_srv(upstream(name, weight, priority), &dns).await;
             assert_eq!(backends.len(), 1);
             assert_eq!(backends[0].proxy_to, "http://backend.example:8443");
             assert_eq!(backends[0].inner.weight, 5 * weight);
@@ -164,14 +172,15 @@ mod tests {
 
     #[tokio::test]
     async fn the_service_label_selects_the_scheme() {
+        let dns = DnsCaches::default();
         for (name, url) in [
             ("_https._tcp.tls.example", "https://backend.example:8443"),
             ("_HTTPS._tcp.upper.example", "https://backend.example:8443"),
             ("_http._tcp.plain.example", "http://backend.example:8443"),
             ("_app._tcp._https.example", "http://backend.example:8443"),
         ] {
-            answer(name);
-            let backends = resolve_srv(upstream(name, 1, 0)).await;
+            answer(&dns, name);
+            let backends = resolve_srv(upstream(name, 1, 0), &dns).await;
             assert_eq!(backends[0].proxy_to, url, "{name}");
         }
     }

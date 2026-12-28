@@ -10,6 +10,7 @@ use ferron_observability::{
 
 use crate::types;
 use crate::types::ConnectionsTrackState;
+use crate::types::dns_cache::{CacheUse, DnsCacheTtlStats, DnsCaches};
 
 /// UCUM annotation units for metrics. The braces are part of the unit string,
 /// not formatting placeholders; keeping them in constants keeps them away from
@@ -385,13 +386,16 @@ pub(crate) fn inject_selected_backend_span_attributes(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn emit_pool_and_dns_metrics(pool_sink: Arc<CompositeEventSink>) {
+pub(crate) async fn emit_pool_and_dns_metrics(
+    pool_sink: Arc<CompositeEventSink>,
+    dns_caches: Arc<DnsCaches>,
+) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
     loop {
         interval.tick().await;
         emit_pool_depth_gauges(&pool_sink);
         emit_pool_limit_gauges(&pool_sink);
-        emit_dns_cache_metrics(&pool_sink);
+        emit_dns_cache_metrics(&pool_sink, &dns_caches);
     }
 }
 
@@ -402,11 +406,11 @@ pub(crate) async fn emit_pool_and_dns_metrics(pool_sink: Arc<CompositeEventSink>
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn cleanup_dns_cache_task() {
+pub(crate) async fn cleanup_dns_cache_task(dns_caches: Arc<DnsCaches>) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
     loop {
         interval.tick().await;
-        crate::types::dns_cache::cleanup_expired();
+        dns_caches.remove_unusable();
     }
 }
 
@@ -489,11 +493,8 @@ fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink) {
 }
 
 /// Emit DNS result cache hit/miss counters and TTL gauges.
-fn emit_dns_cache_metrics(pool_sink: &CompositeEventSink) {
-    let hits =
-        crate::types::dns_cache::DNS_CACHE_HITS.swap(0, std::sync::atomic::Ordering::Relaxed);
-    let misses =
-        crate::types::dns_cache::DNS_CACHE_MISSES.swap(0, std::sync::atomic::Ordering::Relaxed);
+fn emit_dns_cache_metrics(pool_sink: &CompositeEventSink, dns_caches: &DnsCaches) {
+    let CacheUse { hits, misses } = dns_caches.take_use();
     if hits > 0 {
         pool_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.dns.cache_hit",
@@ -515,16 +516,13 @@ fn emit_dns_cache_metrics(pool_sink: &CompositeEventSink) {
         }));
     }
 
-    if let Some(ttl_stats) = crate::types::dns_cache::strict_dns_ttl_stats() {
+    if let Some(ttl_stats) = dns_caches.strict_dns_ttl_stats() {
         emit_dns_ttl_gauges(pool_sink, &ttl_stats);
     }
 }
 
 /// Emit remaining-TTL and entry-count gauges for the DNS result cache.
-fn emit_dns_ttl_gauges(
-    pool_sink: &CompositeEventSink,
-    ttl_stats: &crate::types::dns_cache::DnsCacheTtlStats,
-) {
+fn emit_dns_ttl_gauges(pool_sink: &CompositeEventSink, ttl_stats: &DnsCacheTtlStats) {
     let (min, max, avg) = (
         ttl_stats.min_remaining_secs,
         ttl_stats.max_remaining_secs,

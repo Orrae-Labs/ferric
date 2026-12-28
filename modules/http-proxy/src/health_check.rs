@@ -11,6 +11,7 @@ use tokio::time::sleep_until;
 use ferron_core::cast::usize_to_f64;
 use ferron_core::config::ServerConfigurationBlock;
 
+use crate::types::dns_cache::DnsCaches;
 use crate::types::error::with_causes;
 use crate::types::health::{
     ExpectedStatusCodes, HealthCheckStateMap, HealthTransition, ProbeVerdict,
@@ -625,6 +626,7 @@ pub(crate) fn is_upstream_healthy(
 pub(crate) fn spawn_health_check_task(
     upstreams: Vec<Upstream>,
     state_map: HealthCheckStateMap,
+    dns_caches: Arc<DnsCaches>,
     runtime_handle: &tokio::runtime::Handle,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
     metrics_resolved_ip: bool,
@@ -662,7 +664,8 @@ pub(crate) fn spawn_health_check_task(
 
             for upstream in &checked {
                 let interval = upstream.inner().settings.health_check.interval;
-                let upstreams = resolve_probe_upstreams(upstream, &run.event_sink).await;
+                let upstreams =
+                    resolve_probe_upstreams(upstream, &dns_caches, &run.event_sink).await;
 
                 for upstream in upstreams {
                     if let Err(left) = claim_probe(&run.state_map, &upstream, interval) {
@@ -766,13 +769,14 @@ fn log_health_check_init(
 
 async fn resolve_probe_upstreams(
     upstream: &Upstream,
+    dns_caches: &DnsCaches,
     event_sink: &ferron_observability::CompositeEventSink,
 ) -> Vec<Arc<ResolvedUpstream>> {
     let (upstream_type, upstream_address) = match upstream {
         Upstream::Static(cfg) => ("static", cfg.url.clone()),
         Upstream::Srv(cfg) => ("srv", cfg.srv_name.clone()),
     };
-    match tokio::time::timeout(Duration::from_secs(5), upstream.clone().resolve()).await {
+    match tokio::time::timeout(Duration::from_secs(5), upstream.clone().resolve(dns_caches)).await {
         Ok(backends) => backends,
         Err(_elapsed) => {
             event_sink.emit(ferron_observability::Event::Log(
@@ -1434,6 +1438,7 @@ mod tests {
             spawn_health_check_task(
                 vec![upstream.clone()],
                 state_map.clone(),
+                Arc::default(),
                 &tokio::runtime::Handle::current(),
                 Arc::new(ferron_observability::CompositeEventSink::new(vec![])),
                 false,

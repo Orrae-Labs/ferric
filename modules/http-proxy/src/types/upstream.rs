@@ -1,5 +1,7 @@
 use std::{net::SocketAddr, sync::Arc};
 
+use super::dns_cache::DnsCaches;
+
 /// How the address of a backend was found, for the `ferron.proxy.dns_status`
 /// attribute of the metrics.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -274,12 +276,12 @@ impl Upstream {
     /// (strict DNS mode), or pass through as-is for IP literals, Unix sockets,
     /// and logical DNS mode. SRV upstreams perform an SRV DNS lookup.
     #[inline]
-    pub(crate) async fn resolve(self) -> Vec<Arc<ResolvedUpstream>> {
+    pub(crate) async fn resolve(self, dns: &DnsCaches) -> Vec<Arc<ResolvedUpstream>> {
         match self {
             Self::Static(StaticUpstream { url, target, inner }) => {
                 let (proxy_unix, dns_status) = match target {
                     ConnectTarget::StrictDns { dns_servers } => {
-                        return super::strict_dns::resolve_strict_dns(url, dns_servers, inner)
+                        return super::strict_dns::resolve_strict_dns(url, dns_servers, inner, dns)
                             .await;
                     }
                     ConnectTarget::UnixSocket {
@@ -301,7 +303,7 @@ impl Upstream {
                     dns_status,
                 })]
             }
-            Self::Srv(srv_data) => super::srv::resolve_srv(srv_data).await,
+            Self::Srv(srv_data) => super::srv::resolve_srv(srv_data, dns).await,
         }
     }
 }

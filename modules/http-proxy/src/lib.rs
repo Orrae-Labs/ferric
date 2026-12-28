@@ -44,6 +44,7 @@ use types::retry_budget::SharedRetryBudget;
 use crate::per_config::{PerConfigCache, TaskRegistry};
 use crate::stage::ReverseProxyStage;
 use crate::types::ConnectionsTrackState;
+use crate::types::dns_cache::DnsCaches;
 use crate::upstream::AffinityMap;
 use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
 use crate::validator::ProxyConfigurationValidator;
@@ -79,6 +80,7 @@ type AlgorithmCache =
 /// must be shared for `RoundRobin` to work).
 pub struct ProxyState {
     conn_manager: OnceLock<Arc<crate::connections::ConnectionManager>>,
+    dns_caches: Arc<DnsCaches>,
     circuit_breaker_state: types::circuit::CircuitBreakerStateMap,
     conn_state: ConnectionsTrackState,
     ewma_state: EwmaStateMap,
@@ -92,9 +94,10 @@ pub struct ProxyState {
 
 impl ProxyState {
     #[inline]
-    fn new() -> Self {
+    fn new(dns_caches: Arc<DnsCaches>) -> Self {
         Self {
             conn_manager: OnceLock::new(),
+            dns_caches,
             circuit_breaker_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
             conn_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
             ewma_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
@@ -165,6 +168,7 @@ impl ProxyState {
             let task = health_check::spawn_health_check_task(
                 config.upstreams.clone(),
                 Arc::clone(&self.active_health_check_state),
+                Arc::clone(&self.dns_caches),
                 &runtime_handle,
                 Arc::new(ctx.events.clone()),
                 config.metrics_resolved_ip,
@@ -183,6 +187,8 @@ impl ProxyState {
 pub struct ReverseProxyModuleLoader {
     /// Shared proxy state, set during `register_stages` and used in `register_modules`.
     state: Option<Arc<ProxyState>>,
+    /// Outlives a reload, like the proxy state.
+    dns_caches: Arc<DnsCaches>,
     /// The certificate files of the configuration that is being loaded.
     tls_files: self::config::tls_files::TlsFiles,
 }
@@ -224,7 +230,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
 
     #[inline]
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        let state = Arc::new(ProxyState::new());
+        let state = Arc::new(ProxyState::new(Arc::clone(&self.dns_caches)));
         self.state = Some(Arc::clone(&state));
         registry.with_stage::<HttpContext, _>(move || {
             Arc::new(ReverseProxyStage {
@@ -282,6 +288,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
 
         modules.push(Arc::new(ReverseProxyModule {
             sink: build_composite_sink(&registry, &config.global_config, None),
+            dns_caches: Arc::clone(&self.dns_caches),
         }));
         Ok(())
     }
@@ -289,6 +296,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
 
 struct ReverseProxyModule {
     sink: Arc<ferron_observability::CompositeEventSink>,
+    dns_caches: Arc<DnsCaches>,
 }
 
 impl Module for ReverseProxyModule {
@@ -302,8 +310,13 @@ impl Module for ReverseProxyModule {
         let (secondary_handle, pool_sink) =
             runtime_handle::get_secondary_runtime_handle(runtime, self.sink.clone())?;
 
-        secondary_handle.spawn(metrics::emit_pool_and_dns_metrics(pool_sink));
-        secondary_handle.spawn(metrics::cleanup_dns_cache_task());
+        secondary_handle.spawn(metrics::emit_pool_and_dns_metrics(
+            pool_sink,
+            Arc::clone(&self.dns_caches),
+        ));
+        secondary_handle.spawn(metrics::cleanup_dns_cache_task(Arc::clone(
+            &self.dns_caches,
+        )));
 
         Ok(())
     }

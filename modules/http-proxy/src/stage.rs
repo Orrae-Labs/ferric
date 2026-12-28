@@ -100,6 +100,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
 
         let shared = crate::proxy::ProxyShared {
             cm: &conn_manager,
+            dns_caches: &self.state.dns_caches,
             circuit_breaker_state: Arc::clone(&self.state.circuit_breaker_state),
             flapping_state: Arc::clone(&self.state.flapping_state),
             algorithm: &algorithm,
