@@ -193,6 +193,8 @@ Over HTTP/1, Ferron also ends a connection if the client stops in the middle of 
 
 If an HTTP/1 client leaves while it waits for a response, Ferron ends the request. A reset connection ends it at once. If the client only closes its sending side, it may still wait, so Ferron ends the request after 10 seconds unless the response has begun by then.
 
+Over HTTP/2 and HTTP/3, Ferron cancels a response if the client doesn't make room for more of it for 5 minutes. Other requests on the connection go on. This limit doesn't apply to WebSockets and other tunnels, nor while Ferron has nothing to send, for example between the events of an event stream. It can't be changed.
+
 ### `options_allowed_methods`
 
 `options_allowed_methods <methods: string>` sets the methods advertised in the `Allow` header for `OPTIONS *` requests. Ferron sends them as a comma-separated list. The directive applies to server-wide `OPTIONS *` only, not to `OPTIONS /path`.

@@ -457,6 +457,7 @@
 - **HTTP/2 responses after `100 Continue` or early hints can't fail on a busy connection**: when the connection was busy at the moment that a response was ready, Ferron asked the finished request handler for the response a second time, which is an internal error.
 - **WebSockets over HTTP/2 that are cut off are errors**: when a client reset the stream of a WebSocket or another tunnel over HTTP/2, the end looked like a regular one. Ferron now sees it as a broken connection.
 - **Cancelled requests are in the access log**: a request that the client cancelled before its response over HTTP/2 or HTTP/3 had no line in the access log and was missing in the metrics, so it was invisible to log-based bans. It now has the status `499`, with the client address and the time that it took. `error_rate_threshold` of `abuse_protection` can count this status. The same applies to HTTP/1.1 uploads that end early.
+- **Stalled downloads end over HTTP/2 and HTTP/3**: a client that asked for a response but never made room for it kept the response, and the file or the connection to the backend behind it, open for as long as it liked. Ferron now cancels such a response after 5 minutes without progress, as it already did over HTTP/1. Slow downloads, event streams and WebSockets are not affected.
 
 #### HTTP basic authentication
 

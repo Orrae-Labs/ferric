@@ -87,6 +87,17 @@ pub(crate) enum StreamMsg {
     Closed,
 }
 
+/// What a stream is used for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamKind {
+    /// A request and its response.
+    Request,
+    /// A CONNECT request, plain or extended, that is not accepted (yet).
+    Connect,
+    /// A tunnel, after the CONNECT request got a 2xx response.
+    Tunnel,
+}
+
 /// Per-stream state kept by the connection task (RFC 9113 Section 5.1).
 pub(crate) struct StreamEntry {
     /// Request body delivery (receiver lives in the task's [`H2Body`]).
@@ -131,6 +142,10 @@ pub(crate) struct StreamEntry {
     /// Deficit for DRR fairness when draining `pending_data` across
     /// streams under connection flow-control.
     pub(crate) deficit: usize,
+    pub(crate) kind: StreamKind,
+    /// At how many checks in a row `pending_data` waited, with nothing sent in
+    /// the meantime.
+    pub(crate) stalled_checks: u32,
 }
 
 impl StreamEntry {
@@ -150,6 +165,8 @@ impl StreamEntry {
             recv_window: 65535,
             pending_data: VecDeque::new(),
             deficit: 0,
+            kind: StreamKind::Request,
+            stalled_checks: 0,
         }
     }
 }

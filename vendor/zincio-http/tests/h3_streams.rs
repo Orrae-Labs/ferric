@@ -894,3 +894,63 @@ async fn an_open_unknown_stream_does_not_block_the_control_stream() {
     })
     .await;
 }
+
+// Requirement: a client that takes nothing of a response for the write timeout
+// loses that stream only, with H3_REQUEST_CANCELLED. A slow client, a handler
+// that has nothing to send, and a tunnel don't end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_response_that_the_client_does_not_take_is_cancelled() {
+    const TIMEOUT: Duration = Duration::from_millis(400);
+    static LARGE: [u8; 4 << 20] = [0; 4 << 20];
+    within(async {
+        let options = Http3Options::new()
+            .enable_connect_protocol(true)
+            .write_timeout(Some(TIMEOUT));
+        let pair = Pair::new(options, |request| {
+            if request.method() == http::Method::CONNECT {
+                return tunnel(request, |mut upgraded| async move {
+                    upgraded.write_all(&LARGE).await.unwrap();
+                    upgraded.shutdown().await.unwrap();
+                });
+            }
+            Box::pin(async move {
+                if request.method() == http::Method::POST {
+                    zincio::time::sleep(TIMEOUT * 3).await;
+                    return respond("late");
+                }
+                respond(&LARGE[..])
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+
+        let (mut send, stalled) = pair.open(&GET).await;
+        send.finish().unwrap();
+        let (mut send, waiting) = pair.open(&POST).await;
+        send.finish().unwrap();
+        let (_tunnel_send, paused_tunnel) = pair.open(&CONNECT).await;
+        let (mut send, slow) = pair.open(&GET).await;
+        send.finish().unwrap();
+
+        let slow = async {
+            let mut slow = slow.recv;
+            let mut taken = 0;
+            // About twice as long as the timeout.
+            let mut chunk = vec![0; 128 * 1024];
+            while let Some(length) = slow.read(&mut chunk).await.unwrap() {
+                taken += length;
+                tokio::time::sleep(TIMEOUT / 20).await;
+            }
+            assert!(taken > LARGE.len(), "{taken}");
+        };
+        let ((), waiting) = tokio::join!(slow, waiting.read());
+        assert_eq!(waiting.unwrap(), ("200".into(), b"late".to_vec()));
+        tokio::time::sleep(TIMEOUT).await;
+
+        assert_eq!(stalled.read().await, Err(0x010c));
+        let (status, content) = paused_tunnel.read().await.unwrap();
+        assert_eq!((status.as_str(), content.len()), ("200", LARGE.len()));
+        pair.stop().await;
+    })
+    .await;
+}

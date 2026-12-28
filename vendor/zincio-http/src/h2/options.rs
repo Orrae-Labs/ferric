@@ -4,7 +4,8 @@ use crate::h2::codec::{
     DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE,
 };
 use crate::h2::connection::{
-    DEFAULT_IDLE_TIMEOUT, DEFAULT_UNANSWERED_RESETS, DEFAULT_WRITE_TIMEOUT,
+    DEFAULT_IDLE_TIMEOUT, DEFAULT_STREAM_WRITE_TIMEOUT, DEFAULT_UNANSWERED_RESETS,
+    DEFAULT_WRITE_TIMEOUT,
 };
 
 /// HTTP/2 server configuration.
@@ -45,6 +46,7 @@ pub struct Http2Options {
     pub(crate) idle_timeout: Option<Duration>,
     /// Close a connection when the peer takes none of our output for this long.
     pub(crate) write_timeout: Option<Duration>,
+    pub(crate) stream_write_timeout: Option<Duration>,
     /// How many RST_STREAM frames this endpoint sends in a burst because of what
     /// the peer did. `None` disables the limit.
     pub(crate) max_local_error_reset_streams: Option<usize>,
@@ -77,6 +79,7 @@ impl Default for Http2Options {
             enable_connect_protocol: false,
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
             write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
+            stream_write_timeout: Some(DEFAULT_STREAM_WRITE_TIMEOUT),
             max_local_error_reset_streams: Some(1024),
             max_pending_accept_reset_streams: Some(DEFAULT_UNANSWERED_RESETS),
             max_continuation_frames: None,
@@ -197,6 +200,16 @@ impl Http2Options {
     #[inline]
     pub fn write_timeout(mut self, write_timeout: Option<Duration>) -> Self {
         self.write_timeout = write_timeout;
+        self
+    }
+
+    /// Sets how long a response may wait for the client to open its flow-control
+    /// window. After that, the stream is reset with `CANCEL`. Any progress starts
+    /// the time again. Tunnels, and handlers that have nothing to send, are not
+    /// affected. Pass `None` to disable the timeout. Defaults to **5 minutes**.
+    #[inline]
+    pub fn stream_write_timeout(mut self, stream_write_timeout: Option<Duration>) -> Self {
+        self.stream_write_timeout = stream_write_timeout;
         self
     }
 

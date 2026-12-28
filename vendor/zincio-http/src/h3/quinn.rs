@@ -192,6 +192,7 @@ pub(crate) struct Send {
     /// `extend_from_slice` the same bytes again, duplicating and growing
     /// `buf` without bound — fatal for large responses under backpressure.
     in_flight: Option<(usize, usize)>,
+    bytes_sent: u64,
     stopped_future: Option<BoxFuture<Result<Option<quinn::VarInt>, quinn::StoppedError>>>,
 }
 
@@ -202,6 +203,7 @@ impl Send {
             stream,
             buf: bytes::BytesMut::new(),
             in_flight: None,
+            bytes_sent: 0,
             stopped_future: None,
         }
     }
@@ -234,6 +236,7 @@ impl Send {
                 .map_err(map_write_error)?;
             debug_assert!(written > 0);
             self.buf.advance(written);
+            self.bytes_sent = self.bytes_sent.saturating_add(written as u64);
         }
     }
 
@@ -334,6 +337,11 @@ impl SendStreamTrait for BidiStream {
     }
 
     #[inline]
+    fn bytes_sent(&self) -> u64 {
+        self.send.bytes_sent
+    }
+
+    #[inline]
     fn poll_finish(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {
         self.send.poll_finish(cx)
     }
@@ -402,6 +410,14 @@ impl SendStreamTrait for UniStream {
         match self {
             UniStream::Send(send) => send.poll_send(cx, data),
             UniStream::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
+        }
+    }
+
+    #[inline]
+    fn bytes_sent(&self) -> u64 {
+        match self {
+            UniStream::Send(send) => send.bytes_sent,
+            UniStream::Recv(_) => 0,
         }
     }
 

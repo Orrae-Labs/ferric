@@ -79,6 +79,14 @@ impl crate::h3::transport::SendStream for MockBidi {
         Poll::Ready(Ok(()))
     }
 
+    fn bytes_sent(&self) -> u64 {
+        self.outbound
+            .lock()
+            .iter()
+            .map(|data| data.len() as u64)
+            .sum()
+    }
+
     #[inline]
     fn poll_finish(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {
         self.finished = true;

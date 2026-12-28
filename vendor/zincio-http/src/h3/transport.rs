@@ -55,6 +55,10 @@ pub trait SendStream: Unpin + Send {
     /// returned when the peer sends `STOP_SENDING`.
     fn poll_send(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<(), TransportError>>;
 
+    /// How much of the data of all [`poll_send`](Self::poll_send) calls the
+    /// transport has taken so far, also of one that is not complete.
+    fn bytes_sent(&self) -> u64;
+
     /// Polls until the peer stops the stream or reads the stream to
     /// completion.
     #[allow(unused_variables)]
@@ -182,6 +186,10 @@ mod tests {
             _data: &[u8],
         ) -> Poll<Result<(), TransportError>> {
             Poll::Ready(Ok(()))
+        }
+
+        fn bytes_sent(&self) -> u64 {
+            0
         }
 
         #[inline]

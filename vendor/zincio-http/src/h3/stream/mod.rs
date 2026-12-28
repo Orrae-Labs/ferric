@@ -723,6 +723,16 @@ impl RequestStream {
         self.stream.poll_stopped(cx).map_err(StreamError::Transport)
     }
 
+    /// While a write waits for the peer: how much the transport has taken so far.
+    pub(crate) fn waiting_write(&self) -> Option<u64> {
+        match self.pending_send {
+            PendingSend::None => None,
+            PendingSend::ResponseHeaders(_) | PendingSend::Data | PendingSend::Trailers => {
+                Some(self.stream.bytes_sent())
+            }
+        }
+    }
+
     /// Resets the sending side of the stream with `code` (RFC 9114
     /// Section 4.1), discarding buffered data.
     #[inline]

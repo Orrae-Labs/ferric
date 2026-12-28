@@ -19,6 +19,7 @@ pub struct Http3Options {
     pub(super) accept_timeout: Option<std::time::Duration>,
     pub(super) handshake_timeout: Option<std::time::Duration>,
     pub(super) header_read_timeout: Option<std::time::Duration>,
+    pub(super) write_timeout: Option<std::time::Duration>,
     pub(super) send_continue_response: bool,
     pub(super) send_date_header: bool,
     pub(super) max_local_error_reset_streams: Option<usize>,
@@ -33,6 +34,7 @@ impl Http3Options {
     /// | `accept_timeout` | 30 seconds |
     /// | `handshake_timeout` | 30 seconds |
     /// | `header_read_timeout` | 30 seconds |
+    /// | `write_timeout` | 5 minutes |
     /// | `send_continue_response` | `true` |
     /// | `send_date_header` | `true` |
     /// | `qpack_max_table_capacity` | `0` (RFC 9204 default) |
@@ -55,6 +57,7 @@ impl Http3Options {
             accept_timeout: Some(std::time::Duration::from_secs(30)),
             handshake_timeout: Some(std::time::Duration::from_secs(30)),
             header_read_timeout: Some(std::time::Duration::from_secs(30)),
+            write_timeout: Some(std::time::Duration::from_secs(300)),
             send_continue_response: true,
             send_date_header: true,
             max_local_error_reset_streams: Some(1024),
@@ -144,6 +147,17 @@ impl Http3Options {
     #[inline]
     pub fn header_read_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.header_read_timeout = timeout;
+        self
+    }
+
+    /// Sets how long a response may wait for the client to open its flow-control
+    /// window. After that, the stream is reset with `H3_REQUEST_CANCELLED`. Any
+    /// progress starts the time again. Tunnels, and handlers that have nothing to
+    /// send, are not affected. Pass `None` to disable the timeout. Defaults to
+    /// **5 minutes**.
+    #[inline]
+    pub fn write_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.write_timeout = timeout;
         self
     }
 

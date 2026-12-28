@@ -395,12 +395,73 @@ impl<'a> Cancellation<'a> {
     }
 }
 
-/// Ends a request that the client has cancelled (RFC 9114 Section 4.1.1).
+/// Ends a request whose response the client does not want or take (RFC 9114
+/// Section 4.1.1).
 async fn cancel(stream: &SharedRequest) {
     let code = H3Error::RequestCancelled.code();
     // Fails if the connection is gone.
     let _: Result<(), StreamError> =
         std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
+}
+
+/// Limits how long a response waits for the client, which has to take something
+/// of it from time to time.
+struct WriteLimit {
+    timeout: Option<std::time::Duration>,
+    /// How much was sent at the last progress, and when that was.
+    progress: (u64, Instant),
+    /// Runs while a write waits.
+    timer: Option<zincio::time::Sleep>,
+}
+
+impl WriteLimit {
+    fn new(timeout: Option<std::time::Duration>) -> Self {
+        Self {
+            timeout,
+            progress: (0, Instant::now()),
+            timer: None,
+        }
+    }
+
+    /// Is ready once the write that waits has made no progress for too long.
+    /// `waiting_write` is what [`RequestStream::waiting_write`] returns.
+    fn poll(&mut self, cx: &mut Context<'_>, waiting_write: Option<u64>) -> Poll<()> {
+        let (Some(timeout), Some(sent)) = (self.timeout, waiting_write) else {
+            self.timer = None;
+            return Poll::Pending;
+        };
+        if self.timer.is_none() || sent != self.progress.0 {
+            self.progress = (sent, Instant::now());
+        }
+        let timer = self
+            .timer
+            .get_or_insert_with(|| zincio::time::sleep(timeout));
+        // The timer is only moved when it fires, not on each progress.
+        while Pin::new(&mut *timer).poll(cx).is_ready() {
+            if self.progress.1.elapsed() >= timeout {
+                return Poll::Ready(());
+            }
+            timer.reset(self.progress.1 + timeout);
+        }
+        Poll::Pending
+    }
+}
+
+/// Why a request ended before its response was complete.
+enum Interruption {
+    /// The client cancelled it, or is gone.
+    Cancelled(StreamError),
+    /// The client took nothing of the response for too long.
+    Stalled,
+}
+
+impl std::fmt::Display for Interruption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled(error) => error.fmt(f),
+            Self::Stalled => f.write_str("the client does not accept the response"),
+        }
+    }
 }
 
 /// How serving a request ended.
@@ -445,6 +506,7 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
     conn_state: Arc<parking_lot::Mutex<ConnResetState>>,
     stream_error_callback: Option<StreamErrorCallback>,
     header_timeout: Option<std::time::Duration>,
+    write_timeout: Option<std::time::Duration>,
 ) where
     F: Fn(Request<Incoming>) -> Fut,
     Fut: std::future::Future<Output = Result<Response<ResB>, ResE>>,
@@ -527,6 +589,7 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
         }
     };
 
+    let mut write_limit = WriteLimit::new(write_timeout);
     let served = {
         let mut serving = std::pin::pin!(serve_request(
             &stream,
@@ -543,9 +606,15 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             // The cancellation goes first, so that the handler does not make an
             // answer of the end of the request body that comes with it.
             if let Poll::Ready(error) = cancellation.poll(cx) {
-                return Poll::Ready(Err(error));
+                return Poll::Ready(Err(Interruption::Cancelled(error)));
             }
-            serving.as_mut().poll(cx).map(Ok)
+            if let Poll::Ready(served) = serving.as_mut().poll(cx) {
+                return Poll::Ready(Ok(served));
+            }
+            let waiting_write = stream.lock().waiting_write();
+            write_limit
+                .poll(cx, waiting_write)
+                .map(|()| Err(Interruption::Stalled))
         })
         .await
         // Here the request handler and the response body are dropped.
@@ -964,6 +1033,7 @@ where
             let send_continue_response = options.send_continue_response;
             let send_date_header = options.send_date_header;
             let header_read_timeout = options.header_read_timeout;
+            let write_timeout = options.write_timeout;
             let enable_connect_protocol = options.local_settings.enable_connect_protocol;
 
             // The QUIC handshake may not be complete yet (0-RTT); wait for
@@ -1280,6 +1350,7 @@ where
                                             conn_state_for_task,
                                             stream_error_callback,
                                             header_read_timeout,
+                                            write_timeout,
                                         )
                                         .await;
                                     });

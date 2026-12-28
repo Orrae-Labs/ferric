@@ -90,6 +90,10 @@ impl SendStream for MockStream {
         Poll::Ready(Ok(()))
     }
 
+    fn bytes_sent(&self) -> u64 {
+        self.outbound.iter().map(|data| data.len() as u64).sum()
+    }
+
     #[inline]
     fn poll_finish(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {
         Poll::Ready(Ok(()))

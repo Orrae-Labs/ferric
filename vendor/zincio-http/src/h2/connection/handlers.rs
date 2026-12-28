@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use super::*;
+use crate::h2::stream::StreamKind;
 use smallvec::SmallVec;
 
 /// Why a connection ends with COMPRESSION_ERROR although the block may be
@@ -243,6 +244,9 @@ where
         entry.send_window = i64::from(self.peer.initial_window_size);
         entry.content_length = parsed.content_length;
         entry.remote_ended = end_stream;
+        if parsed.is_connect {
+            entry.kind = StreamKind::Connect;
+        }
         // Until our SETTINGS are acknowledged, the peer goes by the default
         // (RFC 9113 Section 6.9.2).
         entry.recv_window = i64::from(if self.settings_acked {
@@ -734,6 +738,30 @@ where
         self.close_stream(stream_id);
     }
 
+    /// Resets the streams whose data has waited for the peer's flow-control
+    /// window all the time since [`STALL_CHECKS`] checks. A tunnel may pause for
+    /// as long as its ends like.
+    pub(crate) fn reset_stalled_streams(&mut self) {
+        let mut stalled = Vec::new();
+        for (id, entry) in &mut self.streams {
+            match entry.kind {
+                StreamKind::Request | StreamKind::Connect if !entry.pending_data.is_empty() => {
+                    entry.stalled_checks += 1;
+                    if entry.stalled_checks > STALL_CHECKS {
+                        stalled.push(*id);
+                    }
+                }
+                StreamKind::Request | StreamKind::Connect | StreamKind::Tunnel => {}
+            }
+        }
+        for id in stalled {
+            self.stream_error(id, Reason::Cancel);
+            if self.closing {
+                return;
+            }
+        }
+    }
+
     /// A WINDOW_UPDATE frame: grow the sender window, checking for the
     /// 2^31-1 overflow (RFC 9113 Sections 6.9 and 6.9.1).
     #[inline]
@@ -831,6 +859,7 @@ where
                 let frame_end = *end_stream && all;
                 let chunk = data.split_to(amount);
                 entry.send_window -= amount as i64;
+                entry.stalled_checks = 0;
                 (frame_end, all, chunk)
             };
             self.writer
@@ -987,6 +1016,7 @@ where
                 let frame_end = *end_stream && all;
                 let chunk = data.split_to(amount);
                 entry.send_window -= amount as i64;
+                entry.stalled_checks = 0;
                 entry.deficit -= amount;
                 (frame_end, all, chunk)
             };
@@ -1115,6 +1145,9 @@ where
                         }
                         entry.local_ended = end_stream;
                         entry.response_started = true;
+                        if matches!(entry.kind, StreamKind::Connect) && parts.status.is_success() {
+                            entry.kind = StreamKind::Tunnel;
+                        }
                     }
                 }
                 self.encode_field_block(stream_id, end_stream, parts.status, &parts.headers);

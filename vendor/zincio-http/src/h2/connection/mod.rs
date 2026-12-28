@@ -57,6 +57,11 @@ const REPORTS_PER_SECOND: u64 = 1;
 pub(super) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the peer may take none of our output by default.
 pub(super) const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a stream may have data that the peer doesn't accept by default.
+pub(super) const DEFAULT_STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How often the streams are checked within that time. A stream may stay longer
+/// by one such part.
+const STALL_CHECKS: u32 = 10;
 
 /// How long a closing connection reads on for the peer's close ([`Connection::linger`]).
 const LINGER: Duration = Duration::from_secs(2);
@@ -94,6 +99,9 @@ pub struct ConnectionOptions {
     /// Close the connection when the peer takes none of our output for this
     /// long. `None` disables the timeout.
     pub write_timeout: Option<Duration>,
+    /// Reset a stream when its response can't go on for this long because the
+    /// peer opens no flow-control window. `None` disables the timeout.
+    pub stream_write_timeout: Option<Duration>,
     /// How many RST_STREAM frames we send in a burst because of what the peer
     /// did. The budget refills by up to 33 a second. `None` disables the
     /// limit; when it is exceeded the connection closes with GOAWAY
@@ -125,6 +133,7 @@ impl Default for ConnectionOptions {
             enable_connect_protocol: false,
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
             write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
+            stream_write_timeout: Some(DEFAULT_STREAM_WRITE_TIMEOUT),
             max_local_error_reset_streams: Some(1024),
             max_pending_accept_reset_streams: Some(DEFAULT_UNANSWERED_RESETS),
             max_continuation_frames: 16,
@@ -567,6 +576,7 @@ where
         let mut wake_rx_drain = Vec::new();
         let mut close = false;
         let mut idle_timer = None;
+        let mut stall_timer = None;
         while !close && !((self.graceful || self.peer_goaway) && self.streams.is_empty()) {
             let wake_recv = wake_rx.recv().fuse();
             let read = tokio::io::AsyncReadExt::read(&mut self.io, &mut buf).fuse();
@@ -600,6 +610,22 @@ where
                 }
             });
             let mut idle = idle_unfuse.fuse();
+            // Stays armed between requests, which is cheaper than a new one for
+            // each of them.
+            if stall_timer.is_none() && !self.streams.is_empty() {
+                stall_timer = self
+                    .opts
+                    .stream_write_timeout
+                    .map(|timeout| zincio::time::sleep(timeout / STALL_CHECKS));
+            }
+            let stall_check = stall_timer.as_mut();
+            let stall_unfuse = std::pin::pin!(async move {
+                match stall_check {
+                    Some(check) => check.await,
+                    None => futures_util::future::pending().await,
+                }
+            });
+            let mut stall_check_due = stall_unfuse.fuse();
             let block_timeout = self
                 .open_block
                 .as_mut()
@@ -656,6 +682,14 @@ where
                     self.begin_graceful_shutdown();
                     // A wake may have arrived together with the signal. Its
                     // receiver is dropped with this iteration.
+                    self.drain_outbound();
+                    self.flush().await?;
+                }
+                _ = stall_check_due => {
+                    stall_timer = None;
+                    self.reset_stalled_streams();
+                    // As for the shutdown below: a wake may be lost with this
+                    // iteration.
                     self.drain_outbound();
                     self.flush().await?;
                 }

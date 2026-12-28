@@ -173,6 +173,7 @@ where
             enable_connect_protocol: self.options.enable_connect_protocol,
             idle_timeout: self.options.idle_timeout,
             write_timeout: self.options.write_timeout,
+            stream_write_timeout: self.options.stream_write_timeout,
             max_local_error_reset_streams: self.options.max_local_error_reset_streams,
             max_pending_accept_reset_streams: self.options.max_pending_accept_reset_streams,
             max_continuation_frames: self.options.max_continuation_frames.unwrap_or_else(|| {
