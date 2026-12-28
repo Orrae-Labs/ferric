@@ -40,7 +40,7 @@ use super::date::DateCache;
 use super::error::Reason;
 use super::hpack::{Decoder as HpackDecoder, Encoder, Header as HpackHeader, HpackError};
 use super::sanitize_response;
-use budget::RateBudget;
+use crate::budget::RateBudget;
 
 /// How many streams may end in a burst before their response by default. A
 /// browser that leaves a page with many images cancels as many at once.
@@ -954,7 +954,6 @@ where
     }
 }
 
-mod budget;
 mod handlers;
 
 #[cfg(test)]

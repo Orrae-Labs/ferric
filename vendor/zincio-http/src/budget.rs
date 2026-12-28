@@ -7,7 +7,7 @@ const PARTS: u64 = 1000;
 
 /// Allows a burst of events, and then as many as the refill gives back. A
 /// connection that lives long thus never runs out through rare events.
-pub(super) struct RateBudget {
+pub(crate) struct RateBudget {
     burst: u64,
     per_second: u64,
     /// In thousandths of an event.
@@ -16,7 +16,7 @@ pub(super) struct RateBudget {
 }
 
 impl RateBudget {
-    pub(super) const fn new(burst: u64, per_second: u64, now: Instant) -> Self {
+    pub(crate) const fn new(burst: u64, per_second: u64, now: Instant) -> Self {
         Self {
             burst,
             per_second,
@@ -26,13 +26,13 @@ impl RateBudget {
     }
 
     /// A budget for stream resets, which gives back up to 33 a second.
-    pub(super) fn for_resets(burst: usize, now: Instant) -> Self {
+    pub(crate) fn for_resets(burst: usize, now: Instant) -> Self {
         let burst = u64::try_from(burst).unwrap_or(u64::MAX);
         Self::new(burst, burst.clamp(1, 33), now)
     }
 
     /// Counts one event. Returns whether the peer stays within the budget.
-    pub(super) fn take(&mut self, now: Instant) -> bool {
+    pub(crate) fn take(&mut self, now: Instant) -> bool {
         // One event a second gives back one thousandth a millisecond. The rest
         // of a millisecond counts next time.
         let elapsed = now.saturating_duration_since(self.updated).as_millis();
