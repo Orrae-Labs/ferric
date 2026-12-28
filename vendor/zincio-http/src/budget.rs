@@ -5,8 +5,12 @@ use std::time::{Duration, Instant};
 /// A thousandth of an event, so that a slow refill adds up.
 const PARTS: u64 = 1000;
 
+/// How many frames without an effect a peer may send for each request.
+pub(crate) const IGNORED_PER_REQUEST: u64 = 16;
+
 /// Allows a burst of events, and then as many as the refill gives back. A
 /// connection that lives long thus never runs out through rare events.
+#[derive(Debug)]
 pub(crate) struct RateBudget {
     burst: u64,
     per_second: u64,
@@ -31,8 +35,28 @@ impl RateBudget {
         Self::new(burst, burst.clamp(1, 33), now)
     }
 
+    /// A budget for frames that are read and ignored, or do next to nothing,
+    /// and that no window limits. Clients send a few with each request, which
+    /// [`give`](Self::give) allows for.
+    pub(crate) const fn for_ignored_frames(now: Instant) -> Self {
+        Self::new(10_000, 1000, now)
+    }
+
+    /// Allows `events` more, because the peer did something that goes with
+    /// them.
+    #[inline]
+    pub(crate) const fn give(&mut self, events: u64) {
+        self.left = self.left.saturating_add(events.saturating_mul(PARTS));
+    }
+
     /// Counts one event. Returns whether the peer stays within the budget.
+    #[inline]
     pub(crate) fn take(&mut self, now: Instant) -> bool {
+        self.take_many(1, now)
+    }
+
+    /// Counts several events.
+    pub(crate) fn take_many(&mut self, events: u64, now: Instant) -> bool {
         // One event a second gives back one thousandth a millisecond. The rest
         // of a millisecond counts next time.
         let elapsed = now.saturating_duration_since(self.updated).as_millis();
@@ -44,10 +68,10 @@ impl RateBudget {
         let refill = elapsed.saturating_mul(self.per_second);
         let full = self.burst.saturating_mul(PARTS);
         self.left = self.left.saturating_add(refill).min(full);
-        if self.left < PARTS {
+        let Some(left) = self.left.checked_sub(events.saturating_mul(PARTS)) else {
             return false;
-        }
-        self.left -= PARTS;
+        };
+        self.left = left;
         true
     }
 }
@@ -74,6 +98,18 @@ mod tests {
         now += Duration::from_secs(3600);
         let taken = (0..10).filter(|_| budget.take(now)).count();
         assert_eq!(taken, 5, "no more than the burst");
+    }
+
+    #[test]
+    fn what_is_given_counts_up_to_the_burst() {
+        let start = Instant::now();
+        let mut budget = RateBudget::new(5, 1, start);
+        assert!(budget.take_many(5, start));
+        budget.give(2);
+        assert!(budget.take_many(2, start));
+        assert!(!budget.take(start));
+        budget.give(100);
+        assert!(!budget.take_many(6, start));
     }
 
     #[test]

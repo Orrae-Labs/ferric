@@ -81,8 +81,8 @@ pub(crate) enum ControlError {
     Frame,
     /// Reserved or duplicate setting identifiers (`H3_SETTINGS_ERROR`).
     Settings,
-    /// A frame longer than this endpoint buffers (`H3_EXCESSIVE_LOAD`;
-    /// RFC 9114 Section 7.1).
+    /// A frame longer than this endpoint buffers, or too many without an
+    /// effect (`H3_EXCESSIVE_LOAD`; RFC 9114 Sections 7.1 and 10.5).
     ExcessiveLoad,
     /// A CANCEL_PUSH for a never-promised push, or a reduced MAX_PUSH_ID
     /// (`H3_ID_ERROR`).
@@ -534,7 +534,11 @@ impl ControlStreams {
                             ControlError::MissingSettings
                         }));
                     }
-                    match control.decoder.next_frame() {
+                    let next = control.decoder.next_frame();
+                    if !self.shared.count_ignored(&mut control.decoder) {
+                        return Poll::Ready(Err(ControlError::ExcessiveLoad));
+                    }
+                    match next {
                         Ok(Some(frame)) => Some(frame),
                         Ok(None) => None,
                         Err(err) => return Poll::Ready(Err(map_frame_error(err))),

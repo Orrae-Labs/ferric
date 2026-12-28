@@ -1011,9 +1011,8 @@ fn run_probe(script: &[u8], opts: ConnectionOptions) -> (Vec<Frame>, Vec<Option<
                     opts,
                 ),
             );
-            tokio::io::AsyncWriteExt::write_all(&mut client, &script)
-                .await
-                .unwrap();
+            // The server may close the connection in the middle.
+            let _closed = tokio::io::AsyncWriteExt::write_all(&mut client, &script).await;
             let mut reply = Vec::new();
             let read = zincio::time::timeout(
                 Duration::from_millis(200),
@@ -1664,6 +1663,51 @@ fn empty_data_frames_are_limited() {
             let (decoded, _) = run_probe(&script(count, padded), ConnectionOptions::default());
             assert_eq!(goaway_code(&decoded), expected, "{count} {padded}");
         }
+    }
+}
+
+// Requirement: frames that no window limits and that do next to nothing are
+// limited (RFC 9113 Section 10.5), but not those that go with requests and
+// their responses, however many there are.
+#[test]
+fn frames_without_an_effect_are_limited() {
+    type Script = fn(&FrameWriter, &mut Vec<u8>);
+    let frames: [(&str, Script); 3] = [
+        ("unknown", |_, out| {
+            out.extend_from_slice(&[0, 0, 0, 0xfa, 0, 0, 0, 0, 0]);
+        }),
+        ("priority", |_, out| {
+            out.extend_from_slice(&[0, 0, 5, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1]);
+        }),
+        ("window", |writer, out| {
+            writer.write_window_update(out, 0, 1);
+        }),
+    ];
+    let calm = Some(Reason::EnhanceYourCalm.code());
+    for (name, frame) in frames {
+        for (count, expected) in [(10_000, None), (20_000, calm)] {
+            let script = client_script(|writer, out| {
+                for _ in 0..count {
+                    frame(writer, out);
+                }
+            });
+            let (decoded, _) = run_probe(&script, ConnectionOptions::default());
+            assert_eq!(goaway_code(&decoded), expected, "{name} {count}");
+        }
+    }
+}
+
+#[test]
+fn window_updates_for_responses_are_not_limited() {
+    let mut conn = responding_connection(1 << 20);
+    for _ in 0..30_000 {
+        respond(&mut conn, response_data(20, false));
+        for stream_id in [0, 1] {
+            conn.handle_window_update(stream_id, 20);
+            conn.count_ignored_frame();
+        }
+        assert!(!conn.closing);
+        conn.out.clear();
     }
 }
 

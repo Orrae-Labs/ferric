@@ -253,6 +253,7 @@ where
         // send wakes the drive loop, which drains it. How much data the
         // messages may carry is up to the `SendQueue`.
         let (msg_tx, msg_rx) = kanal::bounded_async(8);
+        self.ignored_frames.give(IGNORED_PER_REQUEST);
         let cancelled = CancellationToken::new();
         let queue = Arc::new(SendQueue::new(self.queued.clone()));
         let mut entry = StreamEntry::new(msg_rx, Arc::clone(&queue));
@@ -703,6 +704,18 @@ where
         );
     }
 
+    /// Counts a frame that costs the peer as little as it does (RFC 9113
+    /// Section 10.5).
+    #[inline]
+    pub(super) fn count_ignored_frame(&mut self) {
+        if !self.ignored_frames.take(Instant::now()) {
+            self.goaway(
+                Reason::EnhanceYourCalm,
+                b"too many WINDOW_UPDATE, PRIORITY or unknown frames",
+            );
+        }
+    }
+
     /// Counts a stream that ended before its response started, whose handler
     /// ran for nothing (CVE-2023-44487). Resets after that are ordinary
     /// cancellations. Returns `false` when there were too many, which ends the
@@ -856,6 +869,9 @@ where
         if length > 0 {
             entry.stalled_checks = 0;
             entry.queue.remove(chunk.len());
+            // Clients open the windows again, at the latest for each KiB.
+            self.ignored_frames
+                .give(2 + u64::from(octets(chunk.len())) / 1024);
         }
         if sent_all {
             entry.pending.pop_front();

@@ -40,7 +40,7 @@ use super::date::DateCache;
 use super::error::Reason;
 use super::hpack::{Decoder as HpackDecoder, Encoder, Header as HpackHeader, HpackError};
 use super::sanitize_response;
-use crate::budget::RateBudget;
+use crate::budget::{IGNORED_PER_REQUEST, RateBudget};
 
 /// How many streams may end in a burst before their response by default. A
 /// browser that leaves a page with many images cancels as many at once.
@@ -262,6 +262,8 @@ pub struct Connection<Io> {
     /// DATA frames without data that don't end their stream. No window limits
     /// them (RFC 9113 Section 10.5).
     empty_data: RateBudget,
+    /// WINDOW_UPDATE, PRIORITY and unknown frames.
+    ignored_frames: RateBudget,
     /// Streams that ended before their response started.
     unanswered_resets: Option<RateBudget>,
     /// Wakes the drive loop when a stream task fills its outbound
@@ -361,6 +363,7 @@ where
             opts: ConnectionOptions::default(),
             local_resets: None,
             empty_data: RateBudget::new(EMPTY_DATA_BURST, EMPTY_DATA_PER_SECOND, Instant::now()),
+            ignored_frames: RateBudget::for_ignored_frames(Instant::now()),
             unanswered_resets: None,
             wake_tx,
             wake_rx,
@@ -847,15 +850,17 @@ where
                 } => {
                     self.handle_reset_frame(stream_id, error_code);
                 }
-                Frame::Priority { .. } => {}
+                Frame::Priority { .. } | Frame::Unknown { .. } => self.count_ignored_frame(),
                 Frame::WindowUpdate {
                     stream_id,
                     increment,
-                } => self.handle_window_update(stream_id, increment),
+                } => {
+                    self.handle_window_update(stream_id, increment);
+                    self.count_ignored_frame();
+                }
                 Frame::PushPromise { .. } => {
                     self.goaway(Reason::ProtocolError, b"push promise to server");
                 }
-                Frame::Unknown { .. } => {}
             }
             if let Some(block) = completed {
                 self.finalize_field_block(block, request_fn);

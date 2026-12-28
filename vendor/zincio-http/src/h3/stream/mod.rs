@@ -31,6 +31,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
+use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
 use futures_util::ready;
@@ -39,6 +40,7 @@ use http::{Method, Request, StatusCode, Uri, Version};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
+use crate::budget::{IGNORED_PER_REQUEST, RateBudget};
 use crate::h3::error::{H3Error, TransportError};
 use crate::h3::frame::{
     FRAME_CANCEL_PUSH, FRAME_DATA, FRAME_GOAWAY, FRAME_HEADERS, FRAME_MAX_PUSH_ID,
@@ -64,6 +66,9 @@ pub(crate) enum StreamError {
     Transport(TransportError),
     /// A malformed frame or payload (`H3_FRAME_ERROR`).
     Frame,
+    /// Too many frames without an effect (`H3_EXCESSIVE_LOAD`; RFC 9114
+    /// Section 10.5).
+    ExcessiveLoad,
     /// The headers or trailers of the request are larger than this endpoint
     /// accepts. They may be treated as malformed (`H3_MESSAGE_ERROR`; RFC 9114
     /// Section 10.5.1). QPACK stays in order, as the stream is cancelled there.
@@ -93,6 +98,7 @@ impl StreamError {
             StreamError::Transport(TransportError::Closed { code }) => *code,
             StreamError::Transport(_) => H3Error::Internal.code(),
             StreamError::Frame => H3Error::FrameError.code(),
+            StreamError::ExcessiveLoad => H3Error::ExcessiveLoad.code(),
             StreamError::Message | StreamError::FieldsTooLarge => H3Error::Message.code(),
             StreamError::FrameUnexpected => H3Error::FrameUnexpected.code(),
             StreamError::Qpack(err) => u64::from(err.code()),
@@ -201,6 +207,8 @@ pub(crate) struct SharedCodecs {
     /// Keyed by stream ID; the control plane wakes only the streams whose
     /// sections were unblocked.
     pub(crate) waiters: Mutex<FxHashMap<u64, Waker>>,
+    /// Frames without an effect, on all streams that the peer sends.
+    ignored_frames: Mutex<RateBudget>,
     /// Waker for connection driver (used for encoder stream pushes)
     pub(crate) driver_waiter: Mutex<Option<Waker>>,
 }
@@ -230,7 +238,18 @@ impl SharedCodecs {
             peer_max_field_section_size: Mutex::new(None),
             local_max_field_section_size: local.max_field_section_size,
             waiters: Mutex::new(FxHashMap::default()),
+            ignored_frames: Mutex::new(RateBudget::for_ignored_frames(Instant::now())),
             driver_waiter: Mutex::new(None),
+        }
+    }
+
+    /// Counts the frames that `decoder` has skipped. Returns whether the peer
+    /// stays within its limit for them (RFC 9114 Section 10.5).
+    #[inline]
+    pub(crate) fn count_ignored(&self, decoder: &mut FrameDecoder) -> bool {
+        match decoder.take_ignored() {
+            0 => true,
+            frames => self.ignored_frames.lock().take_many(frames, Instant::now()),
         }
     }
 
@@ -384,6 +403,7 @@ impl RequestStream {
         &mut self,
         headers: Vec<(Bytes, Bytes)>,
     ) -> Result<Option<Request<()>>, StreamError> {
+        self.shared.ignored_frames.lock().give(IGNORED_PER_REQUEST);
         let (request, content_length) = build_request(headers, self.enable_connect)?;
         self.tunnel = request.method() == Method::CONNECT;
         if !self.tunnel {
@@ -416,7 +436,10 @@ impl RequestStream {
                 let _: Poll<Result<(), StreamError>> = self.poll_stop_sending(cx, code);
                 None
             }
-            StreamError::Frame | StreamError::FrameUnexpected | StreamError::Qpack(_) => {
+            StreamError::Frame
+            | StreamError::ExcessiveLoad
+            | StreamError::FrameUnexpected
+            | StreamError::Qpack(_) => {
                 self.shared.wake_driver();
                 Some(error.h3_code())
             }
@@ -911,7 +934,11 @@ impl RequestStream {
             {
                 return Poll::Ready(Err(StreamError::FrameUnexpected));
             }
-            match self.frame_decoder.next_frame() {
+            let next = self.frame_decoder.next_frame();
+            if !self.shared.count_ignored(&mut self.frame_decoder) {
+                return Poll::Ready(Err(StreamError::ExcessiveLoad));
+            }
+            match next {
                 Ok(Some(frame)) => return Poll::Ready(Ok(Some(frame))),
                 Ok(None) => {}
                 Err(err) => return Poll::Ready(Err(map_frame_error(err))),

@@ -338,6 +338,9 @@ pub struct FrameDecoder {
     data_left: u64,
     /// How much of the current unknown frame's payload is still to skip.
     skip_left: u64,
+    /// Empty DATA frames and unknown frames since the last
+    /// [`FrameDecoder::take_ignored`].
+    ignored: u64,
     /// The largest HEADERS or PUSH_PROMISE payload buffered: this endpoint's
     /// `SETTINGS_MAX_FIELD_SECTION_SIZE` (an encoded field section is not
     /// larger than the decoded one it counts). `None`: [`MAX_FRAME_PAYLOAD`].
@@ -377,6 +380,13 @@ impl FrameDecoder {
         self.len
     }
 
+    /// How many frames have been read since the last call that have no effect:
+    /// empty DATA frames and those of unknown types.
+    #[inline]
+    pub(crate) const fn take_ignored(&mut self) -> u64 {
+        std::mem::replace(&mut self.ignored, 0)
+    }
+
     /// Whether the input so far ends inside a frame. At the end of the
     /// stream that is `H3_FRAME_ERROR` (RFC 9114 Section 7.1).
     #[inline]
@@ -410,6 +420,7 @@ impl FrameDecoder {
             if ty == FRAME_DATA {
                 self.advance(header_len);
                 if len == 0 {
+                    self.ignored += 1;
                     return Ok(Some(Frame::Data(Bytes::new())));
                 }
                 self.data_left = len;
@@ -491,6 +502,7 @@ impl FrameDecoder {
             };
             self.advance(type_len + len_len);
             self.skip_left = len;
+            self.ignored += 1;
         }
     }
 

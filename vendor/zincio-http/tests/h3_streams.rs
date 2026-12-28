@@ -1276,3 +1276,32 @@ async fn fields_over_the_limit_fail_only_their_request() {
     })
     .await;
 }
+
+// Requirement: frames without an effect are limited on every stream, and those
+// of ordinary clients are not (RFC 9114 Section 10.5).
+#[tokio::test(flavor = "multi_thread")]
+async fn frames_without_an_effect_are_limited() {
+    const UNKNOWN: &[u8] = &[0x21, 0];
+    const EMPTY: &[u8] = &[0, 0];
+    within(async {
+        for (frame, on_control) in [(UNKNOWN, true), (UNKNOWN, false), (EMPTY, false)] {
+            let options = Http3Options::new();
+            let pair = Pair::new(options, |request| {
+                Box::pin(
+                    async move { respond(format!("{:?}", body_len(request.into_body()).await)) },
+                )
+            })
+            .await;
+            let mut control = pair.settings().await;
+            let (mut send, reply) = pair.open(&POST).await;
+            let stream = if on_control { &mut control } else { &mut send };
+            stream.write_all(&frame.repeat(9000)).await.unwrap();
+            assert_eq!(pair.get().await.0, "200");
+            // The server may have closed the connection in the middle.
+            let _closed = stream.write_all(&frame.repeat(9000)).await;
+            assert_eq!(pair.close_code().await, 0x0107);
+            drop(reply);
+        }
+    })
+    .await;
+}

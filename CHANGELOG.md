@@ -473,6 +473,7 @@
 - **Compressed HTTP/3 headers wait only for what they need**: with `h3_qpack_blocked_streams`, a request can arrive before the compression table entries that its headers refer to. Ferron then also held back later requests on the connection, whose entries had arrived.
 - **HTTP/3 requests with too many headers get a response**: when the headers of a request were over `h3_max_field_section_size`, Ferron closed the whole connection, with all other requests on it. It now answers this one request with `431 Request Header Fields Too Large`.
 - **HTTP/2 requests with too many headers get a response**: a request over `h2_max_header_list_size` was reset, and one whose compressed headers were more than 16 KiB over the limit closed the connection with all other requests on it. Ferron now answers with `431 Request Header Fields Too Large`, and closes the connection only when the compressed headers are more than 256 KiB over the limit.
+- **Frames without an effect are limited**: an HTTP/2 client could send any number of unknown, `PRIORITY` and `WINDOW_UPDATE` frames, and an HTTP/3 client any number of unknown and empty `DATA` frames, which kept a worker thread busy. Ferron now closes a connection after a burst of 10,000 such frames, or more than 1,000 a second for long. The frames that go with requests and responses do not count.
 
 #### HTTP basic authentication
 

@@ -369,9 +369,9 @@ fn keep_sending(
 // thread from the other clients, and a reload ends its connection.
 #[test]
 fn a_client_that_never_pauses_leaves_time_for_others() {
-    // The preface and SETTINGS, and a PRIORITY frame for stream 1.
+    // The preface and SETTINGS, and a PING frame, which is always answered.
     const HTTP2_START: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
-    const HTTP2_FRAME: &[u8] = b"\0\0\x05\x02\0\0\0\0\x01\0\0\0\0\0";
+    const HTTP2_FRAME: &[u8] = b"\0\0\x08\x06\0\0\0\0\0\0\0\0\0\0\0\0\0";
     const HTTP1_REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let lab = Lab::new();
     // Without `io_uring` support, Ferron uses `epoll` twice.
