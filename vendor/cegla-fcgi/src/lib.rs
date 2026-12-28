@@ -1,5 +1,6 @@
-//! A high-level FastCGI implementation for Rust.
+#![forbid(unsafe_code)]
 
-mod protocol;
+//! A `FastCGI` client.
 
 pub mod client;
+mod record;

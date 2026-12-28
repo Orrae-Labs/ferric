@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::Instant;
 
+use cegla_fcgi::client::FcgiResponse;
 use ferron_core::pipeline::{PipelineError, StageOutcome};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
@@ -189,8 +190,7 @@ async fn send_request(
             | ClientError::MissingHost
             | ClientError::MissingPort
             | ClientError::UnsupportedScheme
-            | ClientError::Connect(_)
-            | ClientError::Handshake(_)),
+            | ClientError::Connect(_)),
         ) => return Err(PipelineError::custom(err.to_string())),
     };
 
@@ -198,7 +198,7 @@ async fn send_request(
         .inner()
         .as_ref()
         .ok_or_else(|| PipelineError::custom("FastCGI connection is not available"))?;
-    let (response, stderr) = conn
+    let FcgiResponse { response, stderr } = conn
         .send_request(request, env_builder)
         .await
         .map_err(|e| PipelineError::custom(e.to_string()))?;

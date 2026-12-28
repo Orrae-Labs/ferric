@@ -12,3 +12,6 @@ pub(crate) use file::*;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use pass::*;
+
+#[cfg(test)]
+mod socket_tests;

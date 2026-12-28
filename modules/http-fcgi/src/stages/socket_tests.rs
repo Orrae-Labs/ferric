@@ -1,0 +1,301 @@
+//! Exchanges with an application on a real socket.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use bytes::Bytes;
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
+use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_http::{HttpContext, HttpResponse};
+use futures_util::stream::{self, StreamExt};
+use http_body::Frame;
+use http_body_util::{BodyExt, StreamBody};
+
+use super::FcgiPassStage;
+use crate::ProxyBody;
+use crate::client::FcgiClient;
+
+const BEGIN_REQUEST: u8 = 1;
+const END_REQUEST: u8 = 3;
+const PARAMS: u8 = 4;
+const STDIN: u8 = 5;
+const STDOUT: u8 = 6;
+
+/// An application's side of a connection.
+struct Application {
+    socket: TcpStream,
+}
+
+impl Application {
+    fn accept(listener: &TcpListener) -> Self {
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        Self { socket }
+    }
+
+    /// Reads a record, or returns `None` at the end of the connection.
+    fn read(&mut self) -> Option<(u8, Vec<u8>)> {
+        let mut header = [0; 8];
+        match self.socket.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
+                ) =>
+            {
+                return None;
+            }
+            Err(error) => panic!("{error}"),
+        }
+        let length = usize::from(u16::from_be_bytes([header[4], header[5]]));
+        let mut content = vec![0; length + usize::from(header[6])];
+        self.socket.read_exact(&mut content).unwrap();
+        content.truncate(length);
+        Some((header[1], content))
+    }
+
+    /// Reads the variables of the next request, or returns `None` at the end of the connection.
+    fn read_params(&mut self) -> Option<Vec<u8>> {
+        assert_eq!(self.read()?.0, BEGIN_REQUEST);
+        let mut params = Vec::new();
+        loop {
+            let (kind, content) = self.read().unwrap();
+            assert_eq!(kind, PARAMS);
+            if content.is_empty() {
+                return Some(params);
+            }
+            params.extend(content);
+        }
+    }
+
+    /// Reads the body to its end.
+    fn read_body(&mut self) -> Vec<u8> {
+        let mut body = Vec::new();
+        loop {
+            let (kind, content) = self.read().unwrap();
+            assert_eq!(kind, STDIN);
+            if content.is_empty() {
+                return body;
+            }
+            body.extend(content);
+        }
+    }
+
+    fn send(&mut self, kind: u8, content: &[u8]) {
+        let [high, low] = u16::try_from(content.len()).unwrap().to_be_bytes();
+        let record = [&[1, kind, 0, 1, high, low, 0, 0], content].concat();
+        self.socket.write_all(&record).unwrap();
+    }
+
+    fn end_request(&mut self) {
+        self.send(STDOUT, &[]);
+        self.send(END_REQUEST, &[0; 8]);
+    }
+}
+
+fn block(
+    name: &str,
+    args: Vec<ServerConfigurationValue>,
+    children: Option<ServerConfigurationBlock>,
+) -> ServerConfigurationBlock {
+    let entry = ServerConfigurationDirectiveEntry {
+        args,
+        children,
+        span: None,
+    };
+    ServerConfigurationBlock {
+        directives: Arc::new(std::iter::once((name.to_string(), vec![entry])).collect()),
+        ..Default::default()
+    }
+}
+
+/// The server, with the application at the address of `listener`.
+struct Server {
+    stage: FcgiPassStage,
+    configuration: Arc<ServerConfigurationBlock>,
+}
+
+impl Server {
+    fn new(listener: &TcpListener) -> Self {
+        let backend = format!("tcp://{}", listener.local_addr().unwrap());
+        let keepalive = block("keepalive", Vec::new(), None);
+        let backend = ServerConfigurationValue::String(backend, None);
+        Self {
+            stage: FcgiPassStage::new(Arc::new(FcgiClient::new(None))),
+            configuration: Arc::new(block("fcgi", vec![backend], Some(keepalive))),
+        }
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio futures belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn answer(
+        &self,
+        request: http::Request<ProxyBody>,
+    ) -> Result<http::Response<ProxyBody>, PipelineError> {
+        let mut ctx = HttpContext::default();
+        ctx.req = Some(request);
+        ctx.configuration.add_layer(Arc::clone(&self.configuration));
+        self.stage.run(&mut ctx).await?;
+        let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
+            panic!("the application did not answer");
+        };
+        Ok(response)
+    }
+}
+
+fn run<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(async move {
+            tokio::select! {
+                output = future => output,
+                () = zincio::time::sleep(Duration::from_secs(20)) => panic!("it takes too long"),
+            }
+        })
+}
+
+fn upload(parts: Vec<Result<&'static [u8], std::io::Error>>) -> http::Request<ProxyBody> {
+    let frames = parts
+        .into_iter()
+        .map(|part| part.map(|data| Frame::data(Bytes::from_static(data))));
+    http::Request::new(StreamBody::new(stream::iter(frames)).boxed_unsync())
+}
+
+// Requirement: an application that does not read slows the client down, and does not make the
+// server keep the upload in memory.
+#[test]
+fn an_upload_waits_for_the_application() {
+    const PART: usize = 64 * 1024;
+    const PARTS: usize = 2048;
+    /// More than the buffers of the sockets hold.
+    const MAX_WAITING: usize = 32 * 1024 * 1024;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server::new(&listener);
+    let taken = Arc::new(AtomicUsize::new(0));
+    let application = std::thread::spawn({
+        let taken = Arc::clone(&taken);
+        move || {
+            let mut application = Application::accept(&listener);
+            application.read_params().unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            let waiting = taken.load(Ordering::Relaxed) * PART;
+            let received = application.read_body().len();
+            application.send(STDOUT, b"Status: 200\n\n");
+            application.end_request();
+            (waiting, received)
+        }
+    });
+    let parts = stream::iter(0..PARTS).map(move |_| {
+        taken.fetch_add(1, Ordering::Relaxed);
+        Ok(Frame::data(Bytes::from(vec![0; PART])))
+    });
+    let request = http::Request::new(StreamBody::new(parts).boxed_unsync());
+    run(async move {
+        let response = server.answer(request).await.unwrap();
+        response.into_body().collect().await.unwrap();
+    });
+    let (waiting, received) = application.join().unwrap();
+    assert_eq!(received, PART * PARTS);
+    assert!(waiting < MAX_WAITING, "{waiting} bytes");
+}
+
+// Requirement: a slow client gets the whole response.
+#[test]
+fn a_response_waits_for_the_client() {
+    const PARTS: usize = 1000;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server::new(&listener);
+    let application = std::thread::spawn(move || {
+        let mut application = Application::accept(&listener);
+        application.read_params().unwrap();
+        application.read_body();
+        application.send(STDOUT, b"Status: 200\n\n");
+        for _ in 0..PARTS {
+            application.send(STDOUT, &vec![b'x'; 60_000]);
+        }
+        application.end_request();
+    });
+    let length = run(async move {
+        let mut body = server.answer(upload(Vec::new())).await.unwrap().into_body();
+        zincio::time::sleep(Duration::from_millis(500)).await;
+        let mut length = 0;
+        while let Some(frame) = body.frame().await {
+            length += frame.unwrap().into_data().unwrap().len();
+        }
+        length
+    });
+    application.join().unwrap();
+    assert_eq!(length, PARTS * 60_000);
+}
+
+// Requirement: when the application dies, the request fails at once, and a response that has
+// started is cut off visibly.
+#[test]
+fn an_application_that_dies_ends_the_request() {
+    for output in [None, Some("Status: 200\n\nfirst")] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::new(&listener);
+        let application = std::thread::spawn(move || {
+            let mut application = Application::accept(&listener);
+            application.read_params().unwrap();
+            application.read_body();
+            if let Some(output) = output {
+                application.send(STDOUT, output.as_bytes());
+            }
+        });
+        let result = run(async move {
+            let response = server.answer(upload(Vec::new())).await;
+            match response {
+                Ok(response) => Ok(response.into_body().collect().await.is_err()),
+                Err(error) => Err(error),
+            }
+        });
+        application.join().unwrap();
+        match (output, result) {
+            (None, Err(_)) | (Some(_), Ok(true)) => {}
+            (_, result) => panic!("{output:?}: {result:?}"),
+        }
+    }
+}
+
+// Requirement: an application can answer and leave without reading the upload.
+#[test]
+fn an_early_answer_arrives() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server::new(&listener);
+    let application = std::thread::spawn(move || {
+        let mut application = Application::accept(&listener);
+        application.read_params().unwrap();
+        application.send(STDOUT, b"Status: 413\n\ntoo large");
+        application.end_request();
+        // Until the server closes the connection, which can't take another request.
+        while application.read().is_some() {}
+    });
+    let parts = stream::iter(0..1000).then(|_| async {
+        zincio::time::sleep(Duration::from_millis(10)).await;
+        Ok(Frame::data(Bytes::from_static(&[0; 1000])))
+    });
+    let parts = send_wrapper::SendWrapper::new(Box::pin(parts));
+    let request = http::Request::new(StreamBody::new(parts).boxed_unsync());
+    let body = run(async move {
+        let response = server.answer(request).await.unwrap();
+        assert_eq!(response.status(), 413);
+        response.into_body().collect().await.unwrap().to_bytes()
+    });
+    assert_eq!(body, "too large");
+    application.join().unwrap();
+}

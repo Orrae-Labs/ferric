@@ -524,14 +524,10 @@ dependencies = [
 name = "cegla-fcgi"
 version = "0.2.3"
 dependencies = [
- "async-channel",
  "cegla",
  "futures-util",
  "http",
  "http-body",
- "http-body-util",
- "oneshot",
- "pin-project-lite",
  "tokio",
  "tokio-util",
 ]
@@ -1505,6 +1501,7 @@ dependencies = [
  "ferron-core",
  "ferron-http",
  "ferron-observability",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",

@@ -3,29 +3,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bytes::Bytes;
-use cegla_fcgi::client::SendRequest;
-use http_body_util::combinators::UnsyncBoxBody;
+use cegla_fcgi::client::{AfterRequest, SendRequest, handshake};
 use parking_lot::Mutex;
 use tokio::sync::Semaphore;
 
 use crate::util::ConnectedSocket;
 use crate::{ConnpoolItem, ProxyBody};
-
-async fn fcgi_handshake<I>(
-    io: I,
-    keepalive: bool,
-) -> Result<SendRequest<UnsyncBoxBody<Bytes, std::io::Error>>, std::io::Error>
-where
-    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
-{
-    let (sender, conn) = cegla_fcgi::client::handshake(io, keepalive).await?;
-    zincio::spawn_detached(async move {
-        // The connection's own error ends it; the request side sees the closed sender.
-        let _connection_result = conn.await;
-    });
-    Ok(sender)
-}
 
 #[derive(Debug)]
 #[expect(
@@ -40,13 +23,12 @@ pub(crate) enum ClientError {
     MissingPort,
     UnsupportedScheme,
     Connect(std::io::Error),
-    Handshake(std::io::Error),
 }
 
 impl std::error::Error for ClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::ServiceUnavailable(err) | Self::Connect(err) | Self::Handshake(err) => Some(err),
+            Self::ServiceUnavailable(err) | Self::Connect(err) => Some(err),
             Self::InvalidUrl(err) => Some(err),
             Self::MissingHost | Self::MissingPort | Self::UnsupportedScheme => None,
         }
@@ -61,7 +43,7 @@ impl std::fmt::Display for ClientError {
             Self::MissingHost => f.write_str("The FastCGI URL doesn't include the host"),
             Self::MissingPort => f.write_str("The FastCGI URL doesn't include the port"),
             Self::UnsupportedScheme => f.write_str("Only TCP and Unix socket URLs are supported."),
-            Self::Connect(err) | Self::Handshake(err) => write!(f, "{err}"),
+            Self::Connect(err) => write!(f, "{err}"),
         }
     }
 }
@@ -73,7 +55,7 @@ impl std::fmt::Display for ClientError {
 async fn establish_connection(
     url: &str,
     keepalive: bool,
-) -> Result<SendRequest<UnsyncBoxBody<Bytes, std::io::Error>>, ClientError> {
+) -> Result<SendRequest<ProxyBody>, ClientError> {
     let backend_uri = url.parse::<http::Uri>().map_err(ClientError::InvalidUrl)?;
     let scheme_str = backend_uri.scheme_str();
 
@@ -101,9 +83,14 @@ async fn establish_connection(
         Err(err) => return Err(ClientError::Connect(err)),
     };
 
-    fcgi_handshake(connected_socket, keepalive)
-        .await
-        .map_err(ClientError::Handshake)
+    let after_request = if keepalive {
+        AfterRequest::KeepOpen
+    } else {
+        AfterRequest::Close
+    };
+    let (sender, connection) = handshake(connected_socket, after_request);
+    zincio::spawn_detached(connection.run());
+    Ok(sender)
 }
 
 /// Returns whether a connect error means the backend is down, which is answered with a 503.
@@ -252,7 +239,5 @@ mod tests {
     fn io_errors_show_only_the_io_message() {
         let connect = ClientError::Connect(std::io::Error::other("connect failed"));
         assert_eq!(connect.to_string(), "connect failed");
-        let handshake = ClientError::Handshake(std::io::Error::other("handshake failed"));
-        assert_eq!(handshake.to_string(), "handshake failed");
     }
 }

@@ -523,6 +523,9 @@
 
 - **FastCGI log target and URL error**: the "FastCGI service unavailable" log used the `ferron-http-scgi` target, so filters on `ferron-http-fcgi` missed it; it now uses `ferron-http-fcgi`. A TCP backend URL without a host reported that the port was missing; it now says the host is missing.
 - **`fcgi_concurrent_conns` takes effect**: the limit was read but never used, so Ferron always allowed 16384 connections in use at a time, whatever the directive said, `false` included. The configured limit now applies, also after a reload. A changed `limit` in `fcgi` takes effect at a reload too; it needed a restart before. If you set a low value, requests can now wait for a connection where they did not before.
+- **Slow clients get the whole response**: when a client read a response more slowly than the application sent it, Ferron dropped the part that it could not pass on, without an error. In a test, 56 MB of 60 MB were missing. Ferron now reads from the application only as fast as the client takes the response.
+- **An upload no longer fills the memory**: Ferron read an upload as fast as the client sent it and kept everything that the application had not read yet, so a 400 MB upload could take more than 500 MB. The client now has to wait for the application.
+- **An application that dies ends the request**: when the application closed the connection before the end of its response, for example because a PHP-FPM worker crashed or ran into its time limit, the client waited until its own time limit. It now gets a `500`, or a response that is visibly cut off if it had started. The client also gets a `500`, not an empty page, when the application refuses a request as overloaded.
 
 #### SCGI
 

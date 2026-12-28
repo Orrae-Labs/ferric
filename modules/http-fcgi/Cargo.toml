@@ -21,5 +21,11 @@ bytes = "1.11.1"
 parking_lot = "0.12.5"
 rustc-hash = "2.1"
 
+[dev-dependencies]
+futures-util = "0.3"
+send_wrapper = { version = "0.6.0", features = ["futures"] }
+tokio = { version = "1.52.1", features = ["macros"] }
+zincio = { path = "../../vendor/zincio", features = ["time"] }
+
 [lints]
 workspace = true
