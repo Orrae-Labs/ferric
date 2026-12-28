@@ -398,6 +398,10 @@ where
         data: Bytes,
         padding: u32,
     ) {
+        if data.is_empty() && !end_stream && !self.empty_data.take(Instant::now()) {
+            self.goaway(Reason::EnhanceYourCalm, b"too many empty DATA frames");
+            return;
+        }
         let length = octets(data.len()).saturating_add(padding);
         if i64::from(length) > self.recv_window {
             self.goaway(Reason::FlowControlError, b"connection window exceeded");

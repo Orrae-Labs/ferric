@@ -45,6 +45,10 @@ use budget::RateBudget;
 /// How many streams may end in a burst before their response by default. A
 /// browser that leaves a page with many images cancels as many at once.
 pub(super) const DEFAULT_UNANSWERED_RESETS: usize = 100;
+/// How many DATA frames without data a peer may send in a burst, and then each
+/// second.
+const EMPTY_DATA_BURST: u64 = 1000;
+const EMPTY_DATA_PER_SECOND: u64 = 100;
 /// How long a connection stays open without a stream by default.
 pub(super) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the peer may take none of our output by default.
@@ -236,6 +240,9 @@ pub struct Connection<Io> {
     header_read_timeout: Option<std::time::Duration>,
     /// RST_STREAM frames that we send because of what the peer did.
     local_resets: Option<RateBudget>,
+    /// DATA frames without data that don't end their stream. No window limits
+    /// them (RFC 9113 Section 10.5).
+    empty_data: RateBudget,
     /// Streams that ended before their response started.
     unanswered_resets: Option<RateBudget>,
     /// Wakes the drive loop when a stream task fills its outbound
@@ -330,6 +337,7 @@ where
             closed_order: VecDeque::new(),
             opts: ConnectionOptions::default(),
             local_resets: None,
+            empty_data: RateBudget::new(EMPTY_DATA_BURST, EMPTY_DATA_PER_SECOND, Instant::now()),
             unanswered_resets: None,
             wake_tx,
             wake_rx,

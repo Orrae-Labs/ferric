@@ -1543,3 +1543,28 @@ fn a_connection_outlives_many_ordinary_cancellations() {
     }
     assert_eq!(goaway_code(&decode_frames(&conn.out)), None);
 }
+
+#[test]
+fn empty_data_frames_are_limited() {
+    // RFC 9113 Section 10.5 names them: they cost work, and no window limits
+    // them. Padding makes no difference.
+    let script = |count: usize, padded: bool| {
+        client_script(|writer, out| {
+            writer.write_headers(out, 1, false, true, None, &get_block(&[]));
+            for _ in 0..count {
+                if padded {
+                    out.extend_from_slice(&[0, 0, 2, 0, 0x08, 0, 0, 0, 1, 1, 0]);
+                } else {
+                    writer.write_data(out, 1, false, b"");
+                }
+            }
+        })
+    };
+    let calm = Some(Reason::EnhanceYourCalm.code());
+    for padded in [false, true] {
+        for (count, expected) in [(1000, None), (2000, calm)] {
+            let (decoded, _) = run_probe(&script(count, padded), ConnectionOptions::default());
+            assert_eq!(goaway_code(&decoded), expected, "{count} {padded}");
+        }
+    }
+}
