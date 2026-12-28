@@ -148,21 +148,25 @@ async fn test_failover_disabled() {
 
     let client = reqwest::Client::new();
 
-    // With retry disabled, hitting the failing backend should return 502
-    let response1 = client
-        .get(format!("http://localhost:{port}/whoami"))
-        .send()
-        .await
-        .unwrap();
-    let response2 = client
-        .get(format!("http://localhost:{port}/whoami"))
-        .send()
-        .await
-        .unwrap();
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        let response = client
+            .get(format!("http://localhost:{port}/whoami"))
+            .send()
+            .await
+            .unwrap();
+        answers.push((response.status(), response.text().await.unwrap()));
+    }
 
+    // Round robin gives each upstream one of the two requests.
     assert!(
-        response1.status() == reqwest::StatusCode::BAD_GATEWAY
-            || response2.status() == reqwest::StatusCode::BAD_GATEWAY,
+        matches!(
+            answers.as_slice(),
+            [(reqwest::StatusCode::BAD_GATEWAY, _), (reqwest::StatusCode::OK, body)]
+            | [(reqwest::StatusCode::OK, body), (reqwest::StatusCode::BAD_GATEWAY, _)]
+                if body == "backend-ok"
+        ),
+        "{answers:?}"
     );
 
     ferron.stop().await.unwrap();
@@ -279,7 +283,8 @@ async fn test_retry_budget_enforces_max_retry_rate() {
             .unwrap();
         match response.status() {
             reqwest::StatusCode::OK => succeeded += 1,
-            reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+            reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+                assert!(response.headers().contains_key("Retry-After"));
                 refused += 1;
             }
             status => panic!("unexpected status {status}"),
