@@ -31,7 +31,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{fence, AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
@@ -225,8 +225,15 @@ impl std::task::Wake for BlockOnNotify {
     fn wake_by_ref(self: &Arc<Self>) {
         self.ready.store(true, Ordering::Release);
 
-        if std::thread::current().id() != self.thread_id
-            && self.waiting.load(Ordering::Acquire)
+        if std::thread::current().id() == self.thread_id {
+            return;
+        }
+
+        // Pairs with the fence in `Runtime::block_on`: either this thread sees that the
+        // runtime waits, or the runtime sees that the root future is ready.
+        fence(Ordering::SeqCst);
+
+        if self.waiting.load(Ordering::Acquire)
             && !self.interrupt_pending.swap(true, Ordering::AcqRel)
         {
             self.interruptor.interrupt();
@@ -801,6 +808,9 @@ impl Runtime {
 
                 inner.interrupt_pending.store(false, Ordering::Release);
                 inner.waiting.store(true, Ordering::Release);
+                // A wake from another thread stores its work and then reads `waiting`. Without
+                // a full fence on both sides, each side can miss the store of the other.
+                fence(Ordering::SeqCst);
 
                 if root_notify.is_ready() || inner.should_skip_wait() {
                     inner.stop_waiting();
@@ -918,5 +928,57 @@ mod tests {
 
         let _ = tx.send(());
         rt_thread.join().unwrap();
+    }
+
+    // Requirement: a wake from another thread is never lost, neither for a task nor for the
+    // root future. The race is far too rare for a normal run: Miri reports a deadlock with
+    // `MIRIFLAGS="-Zmiri-many-seeds=0..256"`.
+    #[test]
+    fn wakes_from_another_thread_are_not_lost() {
+        async fn wait_for_wakes(wakers: std::sync::mpsc::Sender<Waker>, woken: Arc<AtomicBool>) {
+            for _ in 0..5 {
+                let mut is_sent = false;
+                std::future::poll_fn(|cx| {
+                    if !std::mem::replace(&mut is_sent, true) {
+                        wakers.send(cx.waker().clone()).unwrap();
+                    }
+                    if woken.swap(false, Ordering::Relaxed) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
+            }
+        }
+
+        for is_root in [false, true] {
+            let runtime = crate::executor::Runtime::new(AnyDriver::new_mock());
+            let (sender, receiver) = std::sync::mpsc::channel::<Waker>();
+            let woken = Arc::new(AtomicBool::new(false));
+            let waking_thread = std::thread::spawn({
+                let woken = Arc::clone(&woken);
+                move || {
+                    let mut wakes = 0;
+                    // Kept, so that dropping them does not synchronize the threads.
+                    let mut used = Vec::new();
+                    while let Ok(waker) = receiver.recv() {
+                        woken.store(true, Ordering::Relaxed);
+                        waker.wake_by_ref();
+                        used.push(waker);
+                        wakes += 1;
+                    }
+                    wakes
+                }
+            });
+            let waiting = wait_for_wakes(sender, woken);
+            if is_root {
+                runtime.block_on(waiting);
+            } else {
+                runtime.block_on(async move { spawn(waiting).await });
+            }
+            assert_eq!(waking_thread.join().unwrap(), 5);
+            drop(runtime);
+        }
     }
 }

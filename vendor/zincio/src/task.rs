@@ -1,7 +1,7 @@
 use std::cell::{RefCell, UnsafeCell};
 use std::collections::VecDeque;
 use std::rc::Weak;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{fence, AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{RawWaker, RawWakerVTable, Waker};
 
@@ -101,15 +101,20 @@ impl Task {
             return;
         }
 
-        if !task.queued.swap(true, Ordering::Relaxed) {
+        // Pairs with `mark_dequeued`: if the task is queued already, the poll that takes it
+        // off the queue sees everything written before this wake.
+        if !task.queued.swap(true, Ordering::AcqRel) {
             if let Some(remote_queue) = task.remote_queue.upgrade() {
                 remote_queue.push(Arc::clone(task));
             }
         }
 
-        // Interrupt the driver if it's waiting. Use strong Arc refs to avoid
-        // two Weak::upgrade atomics per cross-thread wake (hot for channel
-        // dispatch to thread-per-core workers).
+        // Pairs with the fence in `Runtime::block_on`: either this thread sees that the
+        // runtime waits, or the runtime sees the task in the queue.
+        fence(Ordering::SeqCst);
+
+        // Use strong Arc refs to avoid two Weak::upgrade atomics per cross-thread wake
+        // (hot for channel dispatch to thread-per-core workers).
         if task.waiting.load(Ordering::Acquire)
             && !task.interrupt_pending.swap(true, Ordering::AcqRel)
         {
@@ -119,6 +124,6 @@ impl Task {
 
     #[inline]
     pub fn mark_dequeued(&self) {
-        self.queued.store(false, Ordering::Relaxed);
+        self.queued.swap(false, Ordering::AcqRel);
     }
 }
