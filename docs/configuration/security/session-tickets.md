@@ -47,7 +47,7 @@ With `auto_rotate`, Ferron does the following:
 
 - Creates the file with initial keys when the file does not exist.
 - Rotates the keys every `rotation_interval`. Each rotation adds a new key at the front of the file. If another server sharing the file has already added a newer key, Ferron uses that key instead of adding one.
-- Keeps up to `max_keys` keys, the current key included, in memory and in the file. The older keys still decrypt tickets, so a ticket stays usable for `max_keys - 1` rotation intervals. Ferron gives clients that lifetime for new tickets.
+- Keeps up to `max_keys` keys, the current key included, in memory and in the file. The older keys still decrypt tickets, so a ticket stays usable for `max_keys - 1` rotation intervals. Ferron gives clients that lifetime for new tickets, but at most 7 days, the limit of TLS 1.3. Without `auto_rotate`, the lifetime is 7 days.
 - Writes each new key set to disk atomically: to a temporary file in the same directory, `.ticket-keys-*.tmp`, which then replaces the key file. The server user needs write access to that directory.
 
 > [!tip]

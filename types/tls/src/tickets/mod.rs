@@ -103,6 +103,10 @@ pub const TICKET_KEY_RECORD_SIZE: usize = 80;
 /// Keys beyond this limit are ignored, with a warning logged.
 pub const MAX_TICKET_KEYS: usize = 5;
 
+/// 7 days in seconds, the longest ticket lifetime that a server may send
+/// (RFC 8446 section 4.6.1). rustls sends the value of the ticketer unchanged.
+const MAX_TICKET_LIFETIME: u32 = 604_800;
+
 /// A random record from the system's cryptographically secure generator.
 ///
 /// The result is key material: never log it.
@@ -633,15 +637,19 @@ impl ProducesTickets for TicketKeyRotator {
         true
     }
 
-    /// Returns the ticket lifetime in seconds: `(max_keys - 1)` rotation intervals.
+    /// Returns the ticket lifetime in seconds: `(max_keys - 1)` rotation intervals,
+    /// but at most 7 days.
     ///
     /// A ticket issued just before a rotation stays decryptable while its key
     /// is one of the `max_keys - 1` previous keys.
     fn lifetime(&self) -> u32 {
         let previous_keys = u32::try_from(self.max_keys.saturating_sub(1)).unwrap_or(u32::MAX);
-        // If rotation is disabled, return a large lifetime to effectively never expire tickets
         self.rotation_interval
-            .map_or(u32::MAX, |l| l.saturating_mul(previous_keys))
+            .map_or(MAX_TICKET_LIFETIME, |interval| {
+                interval
+                    .saturating_mul(previous_keys)
+                    .min(MAX_TICKET_LIFETIME)
+            })
     }
 
     fn encrypt(&self, message: &[u8]) -> Option<Vec<u8>> {

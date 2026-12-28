@@ -699,3 +699,19 @@ fn concurrent_rotations_keep_the_file_and_the_memory_equal() {
         );
     }
 }
+
+// Requirement: RFC 8446 section 4.6.1 forbids a lifetime above 7 days.
+#[test]
+fn the_ticket_lifetime_is_at_most_seven_days() {
+    let keys = [create_test_ticket_key()];
+    for (interval, expected) in [
+        (None, 604_800),
+        (Some(Duration::from_hours(12)), 86_400),
+        (Some(Duration::from_hours(84)), 604_800),
+        (Some(Duration::from_hours(24 * 7)), 604_800),
+        (Some(Duration::from_secs(u64::MAX)), 604_800),
+    ] {
+        let rotator = TicketKeyRotator::new(&keys, interval, String::new(), 3).unwrap();
+        assert_eq!(rotator.lifetime(), expected, "{interval:?}");
+    }
+}
