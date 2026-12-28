@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::pipeline::{Pipeline, PipelineError};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
+use ferron_http::file_descriptor::{InvalidSymlinkMode, ReusedFile, SymlinkMode};
 use ferron_http::{HttpContext, HttpFileContext, HttpResponse};
 use ferron_observability::{
     Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, Parent, TraceAttributeValue,
@@ -124,19 +124,26 @@ impl std::error::Error for ResolutionError {
 #[derive(Debug)]
 pub(super) enum FileConfigError {
     RootNotString,
-    InvalidSymlinkMode(String),
+    InvalidSymlinkMode(InvalidSymlinkMode),
 }
 
 impl std::fmt::Display for FileConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RootNotString => f.write_str("HTTP root must be a string"),
-            Self::InvalidSymlinkMode(message) => f.write_str(message),
+            Self::InvalidSymlinkMode(error) => error.fmt(f),
         }
     }
 }
 
-impl std::error::Error for FileConfigError {}
+impl std::error::Error for FileConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::RootNotString => None,
+            Self::InvalidSymlinkMode(error) => error.source(),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(super) enum FilePipelineExecutionError {
@@ -1081,8 +1088,15 @@ mod tests {
             "HTTP root must be a string"
         );
         assert_eq!(
-            FileConfigError::InvalidSymlinkMode("bad mode".to_string()).to_string(),
-            "bad mode"
+            SymlinkMode::from_config_value(&ServerConfigurationValue::String(
+                "sometimes".to_string(),
+                None
+            ))
+            .map_err(FileConfigError::InvalidSymlinkMode)
+            .unwrap_err()
+            .to_string(),
+            "invalid disable_symlinks value: 'sometimes'. \
+             Expected 'false', 'true', or 'if_not_owner'"
         );
     }
 

@@ -39,12 +39,31 @@ pub enum SymlinkMode {
     IfNotOwner,
 }
 
+/// A `disable_symlinks` value that names no [`SymlinkMode`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidSymlinkMode {
+    value: String,
+}
+
+impl std::fmt::Display for InvalidSymlinkMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "invalid disable_symlinks value: \
+             '{}'. Expected 'false', 'true', or 'if_not_owner'",
+            self.value
+        )
+    }
+}
+
+impl std::error::Error for InvalidSymlinkMode {}
+
 impl SymlinkMode {
     /// # Errors
     ///
     /// Returns an error for a string other than `if_not_owner`.
     #[inline]
-    pub fn from_config_value(value: &ServerConfigurationValue) -> Result<Self, String> {
+    pub fn from_config_value(value: &ServerConfigurationValue) -> Result<Self, InvalidSymlinkMode> {
         match (
             value.as_boolean(),
             value.as_string_with_interpolations(&HashMap::new()),
@@ -52,10 +71,7 @@ impl SymlinkMode {
             (Some(true), _) | (None, None) => Ok(Self::On),
             (Some(false), _) => Ok(Self::Off),
             (None, Some(text)) if text.eq_ignore_ascii_case("if_not_owner") => Ok(Self::IfNotOwner),
-            (None, Some(text)) => Err(format!(
-                "invalid disable_symlinks value: \
-                 '{text}'. Expected 'false', 'true', or 'if_not_owner'"
-            )),
+            (None, Some(value)) => Err(InvalidSymlinkMode { value }),
         }
     }
 }
