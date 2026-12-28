@@ -284,14 +284,22 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    fn is_raw(&self, span: Span) -> bool {
+        self.source
+            .is_some_and(|source| source.is_raw(span.line, span.column))
+    }
+
     fn format_string(&self, s: &str, span: Span, output: &mut String) {
-        let is_raw = self
-            .source
-            .is_some_and(|a| a.is_raw(span.line, span.column));
-        if is_raw {
-            output.push_str(&format_raw_string(s));
-        } else if self.config.normalize_quotes {
+        if self.config.normalize_quotes && !self.is_raw(span) {
             output.push_str(&format_string_value(s, self.config.quote_style));
+        } else {
+            self.format_quoted_string(s, span, output);
+        }
+    }
+
+    fn format_quoted_string(&self, s: &str, span: Span, output: &mut String) {
+        if self.is_raw(span) {
+            output.push_str(&format_raw_string(s));
         } else {
             output.push('"');
             output.push_str(&crate::quoting::escape_quoted_string(s));
@@ -369,7 +377,9 @@ impl<'a> Formatter<'a> {
             Operand::Identifier(parts, _) => {
                 output.push_str(&parts.join("."));
             }
-            Operand::String(s, span) => self.format_string(s, *span, output),
+            // Without quotes, a name is a variable, and an address such as `203.0.113.10` or a
+            // path is a syntax error.
+            Operand::String(s, span) => self.format_quoted_string(s, *span, output),
             Operand::Integer(i, _) => {
                 output.push_str(&i.to_string());
             }
@@ -534,15 +544,34 @@ mod tests {
         assert_eq!(output, "{\n    default_http_port 8080\n}\n");
     }
 
+    // Requirement: a text in a condition stays a text, also if it could be a name or a number.
+    #[test]
+    fn operands_keep_their_quotes() {
+        let input = "match m {\n    \"en\" in \"{{request.header.accept_language}}\"\n    \
+                     remote.ip != \"203.0.113.10\"\n    \"de\" == \"request.header.x\"\n    \
+                     request.method in \"GET,POST\"\n    request.uri.path ~ r\"^/a\\.b\"\n    \
+                     \"1\" == 1\n}\n";
+        let config = Config::from_str(input).unwrap();
+        let analysis = crate::source_analysis::analyze_input(input);
+        for options in [
+            &["ferron-fmt"][..],
+            &["ferron-fmt", "--no-normalize-quotes"],
+            &["ferron-fmt", "--quote-style", "always-double"],
+        ] {
+            let format = crate::Cli::parse_from(options).format_config();
+            let output = format_config_with_analysis(&config, &format, Some(&analysis));
+            assert_eq!(output, input, "{options:?}");
+        }
+    }
+
     #[test]
     fn test_format_match_block() {
         let input = "match curl_client {\n    request.header.user_agent ~ \"curl\"\n}";
         let config = Config::from_str(input).unwrap();
         let output = format_config(&config, &default_config());
-        // Auto mode: "curl" is a valid bare string
         assert_eq!(
             output,
-            "match curl_client {\n    request.header.user_agent ~ curl\n}\n"
+            "match curl_client {\n    request.header.user_agent ~ \"curl\"\n}\n"
         );
     }
 
@@ -691,7 +720,7 @@ mod tests {
         let output = format_config(&config, &default_config());
         assert_eq!(
             output,
-            "match test {\n    a == b\n    c != d\n    e ~ f\n    g !~ h\n    i in j\n}\n"
+            "match test {\n    a == \"b\"\n    c != \"d\"\n    e ~ \"f\"\n    g !~ \"h\"\n    i in \"j\"\n}\n"
         );
     }
 

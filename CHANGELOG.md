@@ -503,6 +503,7 @@
 - **Lost comments**: `ferron-fmt` keeps comments inside `match` blocks and after the `}` of a global block, and the blank lines after a comment.
 - **Block after a directive**: `ferron-fmt` keeps the semicolon of `a 1; { ... }`. Without it, the block became a part of the directive before it.
 - **Values that changed**: `ferron-fmt` keeps the quotes of text such as `"12.3"` and `"~/www"`, which is a number or an operator without them, and the point of decimals such as `1.0`.
+- **Conditions keep their quotes**: `ferron-fmt` removed the quotes of text in a `match` block. `"en" in "{{request.header.accept_language}}"` then compared the variable `en` and never matched, and `remote.ip != "203.0.113.10"` became a syntax error. Text in conditions is now always in quotes. **Check the `match` blocks** of files that you formatted with an earlier version.
 
 #### CLI utilities
 
