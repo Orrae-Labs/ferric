@@ -47,11 +47,14 @@ With `auto_rotate`, Ferron does the following:
 
 - Creates the file with initial keys when the file does not exist.
 - Rotates the keys every `rotation_interval`. Each rotation adds a new key at the front of the file. If another server sharing the file has already added a newer key, Ferron uses that key instead of adding one.
-- Keeps up to `max_keys` keys, the current key included, in memory and in the file. The older keys still decrypt tickets, so a ticket stays usable for `max_keys - 1` rotation intervals. Ferron gives clients that lifetime for new tickets, but at most 7 days, the limit of TLS 1.3. Without `auto_rotate`, the lifetime is 7 days.
+- Keeps up to `max_keys` keys, the current key included, in memory and in the file. The older keys still decrypt tickets, so a ticket stays usable for `max_keys - 1` rotation intervals. Ferron tells clients that lifetime for new tickets, but at most 7 days, the limit of TLS 1.3. Without `auto_rotate`, it tells them 7 days.
 - Writes each new key set to disk atomically: to a temporary file in the same directory, `.ticket-keys-*.tmp`, which then replaces the key file. The server user needs write access to that directory. If the key file is missing at a rotation, Ferron creates it again with the new key. If it can't be read or written, Ferron rotates the keys only in memory and logs a warning.
 
 > [!tip]
 > Automatic rotation also works when several servers share the key file on a network volume.
+
+> [!important]
+> The lifetime is what Ferron tells the client. Ferron doesn't check the age of a ticket: it accepts each ticket whose key it still has, and a client that resumes a session gets a new ticket. Only rotation makes old tickets useless.
 
 ## Turn the key file off
 
@@ -143,7 +146,11 @@ A ticket encrypted with key A at 0 hours remains valid until 24 hours, when Ferr
 - Do not expose the key file. Anyone with a key can decrypt TLS sessions. Do not log keys, make the file world-readable, or commit it to version control.
 - Do not use predictable key values.
 
-A client that resumes a session is not asked for a client certificate again. On a host with `client_auth`, Ferron therefore accepts only tickets from servers with the same `client_auth_required` value and the same CA certificates in `client_auth_ca`, even when other servers share the key file. Any other ticket leads to a full handshake, which asks for the certificate. With `client_auth_ca system`, servers with different OS trust stores do not resume each other's sessions.
+## Hosts with client certificates
+
+On a host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), Ferron never resumes sessions, also with `client_auth_required false`. It issues no session tickets and accepts none, also not those of hosts without `client_auth`. A resumed session would skip the check of the client certificate, so a client could stay connected after its certificate has expired.
+
+Each new connection to such a host therefore does a full handshake. HTTP/2 and connections that stay open keep that cost low. `ticket_keys` has no effect there, and Ferron doesn't read or write its key file.
 
 ## See also
 

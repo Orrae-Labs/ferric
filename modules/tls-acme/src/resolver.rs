@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use ferron_tls::TlsResolver;
+use ferron_tls::builder::SessionResumption;
 use rustls::server::{ResolvesServerCert, ServerConfig};
 use rustls::sign::CertifiedKey;
 use tokio::sync::RwLock;
@@ -94,7 +95,7 @@ pub struct TlsAcmeResolver {
     alpn_protocols: Vec<Vec<u8>>,
     /// Set when OCSP stapling is enabled.
     ocsp_handle: OcspHandle,
-    ticketer: Option<Arc<dyn rustls::server::ProducesTickets>>,
+    resumption: SessionResumption,
     error_message: Arc<parking_lot::RwLock<Option<String>>>,
     /// Shared file cache dirs for distributed TLS-ALPN-01 fallback.
     challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
@@ -107,7 +108,7 @@ pub struct TlsServingOptions {
     pub alpn_protocols: Vec<Vec<u8>>,
     /// Set when OCSP stapling is enabled; see [`get_ocsp_handle_if_enabled`].
     pub ocsp_handle: OcspHandle,
-    pub ticketer: Option<Arc<dyn rustls::server::ProducesTickets>>,
+    pub resumption: SessionResumption,
 }
 
 impl TlsAcmeResolver {
@@ -129,7 +130,7 @@ impl TlsAcmeResolver {
         let TlsServingOptions {
             alpn_protocols,
             ocsp_handle,
-            ticketer,
+            resumption,
         } = serving;
 
         Self {
@@ -138,7 +139,7 @@ impl TlsAcmeResolver {
             tls_alpn_01_resolvers,
             alpn_protocols,
             ocsp_handle,
-            ticketer,
+            resumption,
             error_message,
             challenge_cache_dirs,
         }
@@ -188,10 +189,7 @@ impl TlsAcmeResolver {
             ));
         }
 
-        // Attach ticket key rotator if configured
-        if let Some(ref ticketer) = self.ticketer {
-            config.ticketer = ticketer.clone();
-        }
+        self.resumption.apply_to(&mut config);
 
         config
     }

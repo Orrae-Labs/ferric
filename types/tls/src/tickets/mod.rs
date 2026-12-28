@@ -41,8 +41,8 @@ use ferron_core::config::{
 
 use crate::config::{first_entry, string_value, ticket_keys_enabled, unset_variable};
 
+#[expect(dead_code, reason = "the next commit removes it")]
 mod client_auth;
-pub(crate) use client_auth::ClientAuthTicketer;
 
 #[derive(Debug, Clone)]
 pub struct TicketKeyRotationConfig {

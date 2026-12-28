@@ -7,7 +7,7 @@ use ferron_core::config_validator_scoped_key;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_observability::{CompositeEventSink, build_composite_sink};
-use ferron_tls::builder::build_server_config_builder;
+use ferron_tls::builder::{SessionResumption, build_server_config_builder};
 use ferron_tls::config::TlsServerConfig;
 use ferron_tls::{TlsContext, TlsResolver, observability, validate_tls_common};
 use rustls::ServerConfig;
@@ -53,7 +53,7 @@ impl Provider<TlsContext> for TlsManualProvider {
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
 
-        let ticketer = ferron_tls::builder::build_ticketer(&ctx.config)?;
+        let resumption = SessionResumption::from_config(&ctx.config)?;
 
         let certs = load_certs(&tls_config.cert_path.ok_or_else(|| {
             std::io::Error::new(
@@ -103,9 +103,7 @@ impl Provider<TlsContext> for TlsManualProvider {
         let resolver: Arc<SingleCertAndKey> = Arc::new(certified_key.clone().into());
         let mut config_with_tickets = config_builder.with_cert_resolver(resolver);
 
-        if let Some(ticketer) = ticketer {
-            config_with_tickets.ticketer = ticketer;
-        }
+        resumption.apply_to(&mut config_with_tickets);
 
         if let Some(alpn_protocols) = ctx.alpn.as_ref() {
             config_with_tickets

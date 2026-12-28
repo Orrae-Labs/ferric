@@ -8,10 +8,10 @@ use ferron_core::config_validator_scoped_key;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_observability::{CompositeEventSink, build_composite_sink};
-use ferron_tls::builder::build_server_config_builder;
+use ferron_tls::builder::{SessionResumption, build_server_config_builder};
 use ferron_tls::config::TlsServerConfig;
 use ferron_tls::{TlsContext, TlsResolver};
-use rustls::server::{ProducesTickets, ResolvesServerCert, WantsServerCert};
+use rustls::server::{ResolvesServerCert, WantsServerCert};
 use rustls::{ConfigBuilder, ServerConfig};
 use tokio_util::sync::CancellationToken;
 
@@ -101,16 +101,14 @@ impl TlsHttpResolver {
     fn new(
         config_builder: ConfigBuilder<ServerConfig, WantsServerCert>,
         cert_resolver: Arc<dyn ResolvesServerCert>,
-        ticketer: Option<Arc<dyn ProducesTickets>>,
+        resumption: &SessionResumption,
         alpn: Option<&Vec<Vec<u8>>>,
         ocsp_enabled: bool,
         error_message: ErrorMessageLock,
     ) -> Self {
         let mut config = config_builder.with_cert_resolver(cert_resolver);
 
-        if let Some(ticketer) = ticketer {
-            config.ticketer = ticketer;
-        }
+        resumption.apply_to(&mut config);
 
         if let Some(alpn_protocols) = alpn {
             config.alpn_protocols.clone_from(alpn_protocols);
@@ -148,7 +146,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
 
-        let ticketer = ferron_tls::builder::build_ticketer(&ctx.config)?;
+        let resumption = SessionResumption::from_config(&ctx.config)?;
         let error_message = Arc::new(parking_lot::RwLock::new(None));
 
         match http_config.mode {
@@ -168,7 +166,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                 ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
                     config_builder,
                     Arc::new(on_demand_resolver),
-                    ticketer,
+                    &resumption,
                     ctx.alpn.as_ref(),
                     tls_config.ocsp.enabled,
                     error_message,
@@ -187,7 +185,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                 ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
                     config_builder,
                     Arc::new(resolver),
-                    ticketer,
+                    &resumption,
                     ctx.alpn.as_ref(),
                     tls_config.ocsp.enabled,
                     error_message.clone(),

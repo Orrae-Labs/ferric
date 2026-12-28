@@ -632,10 +632,13 @@ pub fn add_tls_common_best_practice_diagnostics(
     validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
 ) {
     // Invalid settings are an error of their own.
-    if let Ok(TlsClientAuthConfig::Enabled {
+    let client_auth =
+        TlsClientAuthConfig::from_config(config).unwrap_or(TlsClientAuthConfig::Disabled);
+    let has_client_auth = client_auth != TlsClientAuthConfig::Disabled;
+    if let TlsClientAuthConfig::Enabled {
         required,
         ca_source,
-    }) = TlsClientAuthConfig::from_config(config)
+    } = client_auth
     {
         if !required {
             validator_ctx.add_best_practice_violation(
@@ -668,6 +671,13 @@ pub fn add_tls_common_best_practice_diagnostics(
         .filter(|entry| ticket_keys_enabled(entry))
         && let Some(block) = entry.children.as_ref()
     {
+        if has_client_auth {
+            validator_ctx.add_best_practice_violation(
+                "`ticket_keys` has no effect with `client_auth`, because every connection has to check the client certificate; remove it",
+                entry_span(entry),
+            );
+            return;
+        }
         if !ticket_keys_auto_rotate(block) {
             validator_ctx.add_best_practice_violation(
                     "`ticket_keys` is configured without `auto_rotate`; enable automatic rotation for production session ticket keys",
@@ -920,6 +930,33 @@ mod diagnostics_tests {
         add_tls_common_best_practice_diagnostics(config, &mut context);
         let diagnostics = context.diagnostics.into_iter();
         diagnostics.map(|diagnostic| diagnostic.message).collect()
+    }
+
+    // Requirement: an operator learns that sessions are not resumed, and gets no
+    // advice about keys that are not used.
+    #[test]
+    fn ticket_keys_with_client_auth_are_reported_as_unused() {
+        let text = |value: &str| entry(ServerConfigurationValue::String(value.to_owned(), None));
+        let ticket_keys = ServerConfigurationDirectiveEntry {
+            children: Some(block(vec![("file", vec![text("/a.keys")])])),
+            ..Default::default()
+        };
+        let config = block(vec![
+            (
+                "client_auth",
+                vec![ServerConfigurationDirectiveEntry::default()],
+            ),
+            ("client_auth_ca", vec![text("/ca.pem")]),
+            ("ticket_keys", vec![ticket_keys]),
+        ]);
+        let found = messages(&config);
+        let [message] = found.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert!(
+            message.contains("no effect with `client_auth`"),
+            "{message}"
+        );
     }
 
     // Requirement: the recommendations are about the values that count, which
