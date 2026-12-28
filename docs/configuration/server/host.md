@@ -264,11 +264,18 @@ Ferron applies the check early in request processing, before configuration resol
 
 ### Host of a request
 
-In HTTP/2 and HTTP/3, `:authority` names the host of a request. In HTTP/1.1, it is the host in the request URL when the client sends an absolute one (`GET http://example.com/ HTTP/1.1`), and the `Host` header otherwise. Ferron uses this one name to choose the host block and its TLS and `client_auth` settings, for `request.host`, and as the `Host` header that backends get. A different `Host` header next to it is replaced.
+In HTTP/2 and HTTP/3, `:authority` names the host of a request. In HTTP/1.1, it is the host in the request URL when the client sends an absolute one (`GET http://example.com/ HTTP/1.1`), and the `Host` header otherwise. Ferron uses this one name to choose the host block and its TLS and `client_auth` settings, for `request.host`, and as the `Host` header that backends get. A different `Host` header next to it is replaced, except over HTTP/3, where such a request is malformed (see [Invalid hosts](#invalid-hosts)).
 
 ### Invalid hosts
 
 Ferron responds with `400 Bad Request` when the host of a request is not a host name or an IP address with an optional port. This applies to the `Host` header, `:authority` in HTTP/2 and HTTP/3, and an absolute request URL. Examples are `example.com/admin`, `user@example.com`, and an IPv6 address without brackets. An empty `Host` header is accepted. No directive changes this check.
+
+Over HTTP/3, Ferron resets the stream with `H3_MESSAGE_ERROR` instead, without a response, when:
+
+- `:authority` and `Host` are both missing, are empty, or name different hosts
+- the host contains user information, such as `user@example.com`
+- `:path` does not start with `/`, except `*` in an `OPTIONS` request, or contains `#`
+- a `CONNECT` request names no port
 
 ### `protocol_proxy`
 

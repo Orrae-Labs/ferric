@@ -943,8 +943,8 @@ fn now() -> u64 {
 ///
 /// - pseudo-headers must precede all regular fields;
 /// - duplicate pseudo-headers and unknown ones are `H3_MESSAGE_ERROR`;
-/// - `:method`, `:scheme` and `:path` are required (except CONNECT, which
-///   requires only `:authority`, plus `:scheme`, `:path` and `:protocol` for
+/// - `:method`, `:scheme`, `:path` and `:authority` or `Host` are required
+///   (except CONNECT, which requires only `:authority`, plus `:scheme`, `:path` and `:protocol` for
 ///   an extended CONNECT; a plain CONNECT must not carry `:scheme`/`:path`);
 /// - `:protocol` is only valid on CONNECT requests (RFC 9220).
 ///
@@ -1008,19 +1008,29 @@ fn build_request(
         // This would indicate an extended CONNECT request.
         return Err(StreamError::Message);
     }
-    let authority = authority.ok_or(StreamError::Message)?;
+    let authority = target_authority(authority, &regular)?;
     let uri = if connect && !extended {
         // RFC 9114 Section 4.4: a plain CONNECT carries only `:method` and
         // `:authority`; `:scheme` and `:path` must be omitted.
         if scheme.is_some() || path.is_some() {
             return Err(StreamError::Message);
         }
-        build_uri(b"http", &authority, b"")?
+        let uri = build_uri(b"http", &authority, b"")?;
+        if uri.port_u16().is_none() {
+            return Err(StreamError::Message);
+        }
+        uri
     } else {
         // RFC 8441 Section 4, which RFC 9220 Section 3 takes over: an
         // extended CONNECT has the same target as any other request.
         let scheme = scheme.ok_or(StreamError::Message)?;
         let path = path.ok_or(StreamError::Message)?;
+        // RFC 9114 Section 4.3.1: an absolute path with an optional query, or
+        // `*` for OPTIONS. The parser would drop a fragment silently.
+        let asterisk = path.as_ref() == b"*" && method == Method::OPTIONS;
+        if !(path.starts_with(b"/") || asterisk) || path.contains(&b'#') {
+            return Err(StreamError::Message);
+        }
         build_uri(&scheme, &authority, &path)?
     };
 
@@ -1063,6 +1073,32 @@ fn take_pseudo(slot: &mut Option<Bytes>, value: Bytes) -> Result<(), StreamError
     }
     *slot = Some(value);
     Ok(())
+}
+
+/// The authority of the target (RFC 9114 Section 4.3.1): `:authority`, or the
+/// `Host` field without it. Both name the same host if both are there, and
+/// neither is empty or holds user information.
+#[inline]
+fn target_authority(
+    authority: Option<Bytes>,
+    regular: &[(HeaderName, HeaderValue)],
+) -> Result<Bytes, StreamError> {
+    let mut hosts = regular
+        .iter()
+        .filter(|(name, _)| *name == http::header::HOST)
+        .map(|(_, value)| value.as_bytes());
+    let authority = match authority {
+        Some(authority) => authority,
+        None => Bytes::copy_from_slice(hosts.next().ok_or(StreamError::Message)?),
+    };
+    if authority.is_empty()
+        || authority.starts_with(b":")
+        || authority.contains(&b'@')
+        || hosts.any(|host| !host.eq_ignore_ascii_case(&authority))
+    {
+        return Err(StreamError::Message);
+    }
+    Ok(authority)
 }
 
 /// Assembles the URI from its parts, which skips the combined string that

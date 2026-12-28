@@ -430,6 +430,7 @@
 - **HTTP/3 shutdown tells clients which requests to retry**: at a shutdown or reload, the `GOAWAY` frame of Ferron named the last accepted request instead of the first one that is not processed. Clients could repeat a request that Ferron was still answering. A later request is now also rejected in both directions, so a client stops sending its body.
 - **Idle HTTP/3 connections are told about a shutdown**: on a connection without a request, Ferron wrote the `GOAWAY` frame only when it closed the connection, so the client did not get it. It is now sent at the start of the shutdown.
 - **WebSocket over HTTP/3 keeps its path**: Ferron dropped the path and query of an extended CONNECT request over HTTP/3 and handled it as a request for `/`. It now uses the requested path, for the choice of `location` blocks and for the backend. A request whose `:protocol` is not a valid name is refused.
+- **HTTP/3 requests need one clear target**: Ferron now resets the stream of an HTTP/3 request with `H3_MESSAGE_ERROR` when `:authority` and `Host` name different hosts, when the host is empty or contains user information, when `:path` does not start with `/` (except `*` for `OPTIONS`) or contains `#`, and when a `CONNECT` request names no port. A request with `Host` instead of `:authority` is now accepted.
 
 #### HTTP basic authentication
 

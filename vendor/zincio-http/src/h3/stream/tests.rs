@@ -1021,3 +1021,75 @@ fn content_length_must_be_one_number() {
         assert_eq!(result, expected, "{values:?}");
     }
 }
+
+// Requirement: the target of a request has one meaning: an absolute path, and
+// one host, which `:authority` and `Host` name alike (RFC 9114 Section 4.3.1).
+#[test]
+fn a_request_target_must_be_unambiguous() {
+    let uri = |method, authority: Option<&'static str>, path, hosts: &[&'static str]| {
+        let mut fields = vec![(":method", method), (":scheme", "https"), (":path", path)];
+        fields.extend(authority.map(|authority| (":authority", authority)));
+        fields.extend(hosts.iter().map(|host| ("host", *host)));
+        build_request(lines(&fields), false).map(|(request, _)| request.uri().to_string())
+    };
+    let good = Some("a.example");
+    for (method, authority, path, hosts, expected) in [
+        ("GET", good, "/x?y=/", &[][..], "https://a.example/x?y=/"),
+        ("GET", good, "/", &["A.example"], "https://a.example/"),
+        (
+            "GET",
+            None,
+            "/",
+            &["a.example:8443"],
+            "https://a.example:8443/",
+        ),
+        ("GET", Some("[::1]:443"), "/", &[], "https://[::1]:443/"),
+        ("OPTIONS", good, "*", &[], "https://a.example*"),
+    ] {
+        let result = uri(method, authority, path, hosts);
+        assert_eq!(result.as_deref(), Ok(expected), "{path}");
+    }
+    for (method, authority, path, hosts) in [
+        ("GET", good, "", &[][..]),
+        ("GET", good, "x", &[]),
+        ("GET", good, "*", &[]),
+        ("GET", good, "http://b.example/", &[]),
+        ("GET", good, "/x#y", &[]),
+        ("GET", good, "/", &["b.example"]),
+        ("GET", good, "/", &["a.example", "b.example"]),
+        ("GET", good, "/", &[""]),
+        ("GET", None, "/", &[]),
+        ("GET", None, "/", &[""]),
+        ("GET", None, "/", &["a.example", "b.example"]),
+        ("GET", Some(""), "/", &["a.example"]),
+        ("GET", Some(":443"), "/", &[]),
+        ("GET", Some("user@a.example"), "/", &[]),
+        ("GET", Some("a.example/x"), "/", &[]),
+        ("GET", Some("a b"), "/", &[]),
+    ] {
+        assert_eq!(
+            uri(method, authority, path, hosts),
+            Err(StreamError::Message),
+            "{method} {authority:?} {path} {hosts:?}"
+        );
+    }
+}
+
+// Requirement: a plain CONNECT names a host and a port (RFC 9114 Section 4.4).
+#[test]
+fn a_plain_connect_needs_a_port() {
+    for (authority, accepted) in [
+        ("a.example:443", true),
+        ("a.example", false),
+        ("a.example:", false),
+        ("a.example:99999", false),
+        (":443", false),
+    ] {
+        let fields = [(":method", "CONNECT"), (":authority", authority)];
+        assert_eq!(
+            build_request(lines(&fields), false).is_ok(),
+            accepted,
+            "{authority}"
+        );
+    }
+}
