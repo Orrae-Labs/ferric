@@ -192,13 +192,13 @@ Default: none.
 
 ## Reverse proxy connection limits
 
-`concurrent_conns <limit: integer>` sets the global maximum number of concurrent TCP connections in the reverse proxy keep-alive pool. Every host that uses `proxy` shares the limit. Unix socket connections have no limit.
+`proxy_concurrent_conns <limit: integer>` sets the global maximum number of concurrent TCP connections in the reverse proxy keep-alive pool. The limit must be at least 1. Every host that uses `proxy` shares the limit. Unix socket connections have no limit.
 
 Default: `16384`.
 
 ```ferron
 {
-    concurrent_conns 10000
+    proxy_concurrent_conns 10000
 }
 ```
 
