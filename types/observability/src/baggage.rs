@@ -8,28 +8,21 @@ use ferron_core::config::{
 pub struct SignalSet(u8);
 
 impl SignalSet {
-    /// Traces signal.
     pub const TRACES: Self = Self(1);
-    /// Logs signal.
     pub const LOGS: Self = Self(2);
-    /// Metrics signal.
     pub const METRICS: Self = Self(4);
-    /// All signals (traces, logs, and metrics).
     pub const ALL: Self = Self(7);
 
-    /// Create an empty signal set with no signals selected.
     #[must_use]
     pub const fn empty() -> Self {
         Self(0)
     }
 
-    /// Returns `true` if this set contains all signals in `other`.
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }
 
-    /// Return a new set that contains all signals from both `self` and `other`.
     #[must_use]
     pub const fn insert(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -93,7 +86,6 @@ impl BaggageKeyPromotion {
         self.attribute_name.as_deref().unwrap_or(&self.baggage_key)
     }
 
-    /// Whether this promotion applies to the given signal set.
     #[must_use]
     pub const fn applies_to(&self, signal: SignalSet) -> bool {
         match self.signals {
@@ -106,23 +98,18 @@ impl BaggageKeyPromotion {
 /// A single extracted baggage key-value pair ready to become an attribute.
 #[derive(Debug, Clone)]
 pub struct ExtractedBaggageAttr {
-    /// The OpenTelemetry attribute name for this baggage entry.
     pub attribute_name: String,
-    /// The baggage value.
     pub value: String,
 }
 
-/// Tracks distinct baggage values per key and hashes overflow to prevent
-/// high-cardinality metric explosion.
-///
-/// Not `Sync`, create one per provider cache / processing task.
+/// Tracks distinct baggage values per key and drops the values over a cap, which
+/// bounds the number of metric series that clients can create.
 pub struct DistinctValueTracker {
     /// Maps baggage key -> set of seen values.
     seen: std::collections::HashMap<String, std::collections::HashSet<String>>,
 }
 
 impl DistinctValueTracker {
-    /// Create a new tracker with no previously seen values.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -176,7 +163,8 @@ pub fn sanitize_attribute_value(s: &str) -> String {
 /// Parse a raw W3C Baggage header value into key-value pairs.
 ///
 /// Handles URL encoding, comma separation, and optional metadata (stripped).
-/// Returns an empty Vec for None or empty input.
+/// An item without `=`, without a key or with a value that does not decode to
+/// UTF-8 is skipped.
 #[must_use]
 pub fn parse_baggage_string(raw: &str) -> Vec<(String, String)> {
     let mut result = Vec::new();
@@ -381,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn tracker_same_value_not_hashed() {
+    fn tracker_accepts_a_seen_value_at_the_cap() {
         let mut tracker = DistinctValueTracker::new();
         assert_eq!(
             tracker.canonicalize("key", "v1", Some(1)),

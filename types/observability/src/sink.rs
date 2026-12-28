@@ -91,7 +91,6 @@ impl CompositeEventSink {
             .map(|(_, sink)| sink)
     }
 
-    /// Create a new composite sink without a trace sampler.
     #[inline]
     #[must_use]
     pub fn new(sinks: Vec<Arc<dyn EventSink>>) -> Self {
@@ -125,7 +124,6 @@ impl CompositeEventSink {
         }
     }
 
-    /// Add an event sink to the composite sink.
     #[inline]
     pub fn add_sink(&mut self, sink: Arc<dyn EventSink>) {
         if sink.processes_traces() {
@@ -169,7 +167,6 @@ impl CompositeEventSink {
         self.has_access_sinks
     }
 
-    /// Returns `true` if no sinks are registered.
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -177,24 +174,20 @@ impl CompositeEventSink {
             .map_or_else(|| self.sinks.is_empty(), |sink| sink.sinks.is_empty())
     }
 
-    /// Returns a reference to the trace sampler, if one is configured.
     #[inline]
     #[must_use]
     pub const fn trace_sampler(&self) -> Option<&TraceSampler> {
         self.trace_sampler.as_ref()
     }
 
-    /// Emit an event to all registered sinks.
-    ///
-    /// Returns `true` if the event was dispatched (or dropped by sampling),
-    /// `false` if the event was dropped due to sampling.
+    /// Returns `false` if the trace sampler dropped the event, and `true`
+    /// otherwise, even without a sink.
     #[inline]
     #[expect(
         clippy::must_use_candidate,
         reason = "emitting is a side effect; most callers ignore the sampling outcome"
     )]
     pub fn emit(&self, event: Event) -> bool {
-        // Apply trace sampling before dispatching
         if let Event::Trace(ref trace_event) = event
             && let Some(sampler) = &self.trace_sampler
         {

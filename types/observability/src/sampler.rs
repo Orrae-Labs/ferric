@@ -68,9 +68,7 @@ pub struct AttributeSamplingRule {
 /// Matcher for attribute-based sampling rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttributeMatcher {
-    /// Exact string match.
     Exact(String),
-    /// Prefix match.
     Prefix(String),
     /// Match if the attribute exists (any value).
     Exists,
@@ -109,7 +107,6 @@ pub struct TraceSampler {
 }
 
 impl TraceSampler {
-    /// Create a new sampler from a configuration.
     #[inline]
     #[must_use]
     pub fn new(config: &TraceSamplingConfig) -> Self {

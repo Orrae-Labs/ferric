@@ -39,10 +39,8 @@ fn header_field(prefix: &str, name: &str) -> String {
 pub trait AccessEvent: Send + Sync {
     /// The protocol name (e.g. `"http"`, `"dns"`).
     fn protocol(&self) -> &'static str;
-    /// Visit each field of this access event using the visitor pattern.
     fn visit(&self, visitor: &mut dyn AccessVisitor);
 
-    /// W3C trace context attached to this access event, if any.
     #[inline]
     fn trace_context(&self) -> Option<&crate::EventTraceContext> {
         None
@@ -68,13 +66,9 @@ pub trait AccessEvent: Send + Sync {
 /// Sinks implement this trait to consume access log fields without
 /// allocating intermediate data structures.
 pub trait AccessVisitor {
-    /// Record a string field.
     fn field_string(&mut self, name: &str, value: &str);
-    /// Record an unsigned integer field.
     fn field_u64(&mut self, name: &str, value: u64);
-    /// Record a floating-point field.
     fn field_f64(&mut self, name: &str, value: f64);
-    /// Record a boolean field.
     fn field_bool(&mut self, name: &str, value: bool);
 }
 

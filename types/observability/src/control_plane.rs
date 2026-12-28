@@ -17,7 +17,6 @@ pub struct SpanLinkConfig {
     pub span_id: String,
     /// Whether the linked span was sampled (defaults to false).
     pub sampled: bool,
-    /// Attributes describing the relationship.
     pub attributes: Arc<BTreeMap<String, String>>,
 }
 
@@ -42,12 +41,10 @@ pub struct ControlPlaneConfig {
 }
 
 impl ControlPlaneConfig {
-    /// Extract `control_plane` metadata from a parsed configuration block.
+    /// Reads the first `control_plane` directive of a block.
     ///
-    /// Looks for a `control_plane` directive with a `metadata` sub-block and
-    /// collects all `key "value"` pairs inside it. Also extracts any `span_links`
-    /// sub-blocks. Returns `None` when neither the `control_plane` block nor
-    /// `metadata` is present.
+    /// Returns `None` when there is no `control_plane` directive with a block.
+    /// The block itself may lack `metadata` and `span_links`.
     #[must_use]
     pub fn from_block(block: &ferron_core::config::ServerConfigurationBlock) -> Option<Self> {
         let cp_entry = block.directives.get("control_plane")?.first()?;
@@ -55,7 +52,7 @@ impl ControlPlaneConfig {
         Some(Self::extract(cp_children))
     }
 
-    /// Extract `control_plane` metadata from a layered configuration.
+    /// Reads the `control_plane` directive of a layered configuration.
     ///
     /// Uses the most specific (highest priority) `control_plane` directive
     /// across all layers. This implements the precedence: location > host > global.
@@ -67,7 +64,6 @@ impl ControlPlaneConfig {
         Some(Self::extract(children))
     }
 
-    /// Extract both metadata and span links from a `control_plane` block's children.
     fn extract(cp_children: &ferron_core::config::ServerConfigurationBlock) -> Self {
         let metadata = Self::extract_metadata(cp_children).unwrap_or_default();
         let span_links = Self::extract_span_links(cp_children);
@@ -167,17 +163,5 @@ impl ControlPlaneConfig {
         }
 
         Arc::new(links)
-    }
-
-    /// Returns `true` if there is at least one metadata entry.
-    #[must_use]
-    pub fn has_metadata(&self) -> bool {
-        !self.metadata.is_empty()
-    }
-
-    /// Returns `true` if there is at least one span link.
-    #[must_use]
-    pub fn has_span_links(&self) -> bool {
-        !self.span_links.is_empty()
     }
 }

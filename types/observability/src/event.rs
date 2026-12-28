@@ -38,7 +38,6 @@ pub enum Event {
 /// `attributes` are emitted as typed OpenTelemetry attributes instead.
 #[derive(Clone)]
 pub struct LogEvent {
-    /// Severity level of this log message.
     pub level: LogLevel,
     /// Traditional full-text message. Always rendered by `console` and `file`
     /// sinks and by OTLP `log_style legacy`.
@@ -50,27 +49,16 @@ pub struct LogEvent {
     /// Typed structured attributes. Emitted as OpenTelemetry log record
     /// attributes in OTLP `log_style modern`. Ignored by other sinks.
     pub attributes: Vec<(&'static str, LogAttributeValue)>,
-    /// Optional trace context for correlating with trace events.
     pub trace_context: Option<EventTraceContext>,
 }
 
-/// Represents an attribute value for a log record.
 /// Mirrors OTEL semantic convention attribute types.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LogAttributeValue {
-    /// String value
     String(String),
-
-    /// Static string value (zero allocation)
     StaticStr(&'static str),
-
-    /// Boolean value
     Bool(bool),
-
-    /// Integer value
     I64(i64),
-
-    /// Floating-point value
     F64(f64),
 }
 
@@ -87,88 +75,48 @@ pub enum LogLevel {
     Debug,
 }
 
-/// Represents a metric with its name, attributes, and value.
 #[derive(Clone)]
 pub struct MetricEvent {
-    /// Name of the metric
     pub name: &'static str,
-    /// Attributes of the metric
     pub attributes: Vec<(&'static str, MetricAttributeValue)>,
-    /// Type of the metric
     pub ty: MetricType,
-    /// Value of the metric
     pub value: MetricValue,
-    /// Optional unit of the metric
     pub unit: Option<&'static str>,
-    /// Optional description of the metric
     pub description: Option<&'static str>,
-    /// Optional trace context for the metric, useful for correlating with trace events.
     pub trace_context: Option<EventTraceContext>,
 }
 
-/// Represents a type of metric.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MetricType {
-    /// Increasing counter
     Counter,
-
-    /// Gauge
     Gauge,
-
-    /// Increasing or decreasing counter
     UpDownCounter,
-
-    /// Histogram with optional buckets
     Histogram(Option<Cow<'static, [f64]>>),
 }
 
-/// A metric value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MetricValue {
-    /// Floating-point value.
     F64(f64),
-    /// Unsigned integer value.
     U64(u64),
-    /// Signed integer value (for up-down counters).
     I64(i64),
 }
 
-/// Represents an attribute value for a metric.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MetricAttributeValue {
-    /// String value
     String(String),
-
-    /// Static string value (zero allocation)
     StaticStr(&'static str),
-
-    /// Boolean value
     Bool(bool),
-
-    /// Integer value
     I64(i64),
-
-    /// Floating-point value
     F64(f64),
 }
 
-/// Represents an attribute value for a trace span.
 /// Mirrors OTEL semantic convention attribute types.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TraceAttributeValue {
-    /// String value
     String(String),
-
-    /// Static string value (zero allocation)
     StaticStr(&'static str),
-
-    /// Boolean value
     Bool(bool),
-
-    /// Integer value
     I64(i64),
-
-    /// Floating-point value
     F64(f64),
 }
 
@@ -183,9 +131,7 @@ pub struct EventTraceContext {
     pub trace_id: [u8; TRACE_ID_LEN],
     /// 16-byte W3C parent span ID (hex-encoded as 16 chars).
     pub span_id: [u8; SPAN_ID_LEN],
-    /// Baggage associated with the event.
     pub baggage: Option<String>,
-    /// Trace state associated with the event.
     pub tracestate: Option<String>,
     /// Whether the trace was sampled, if known.
     pub sampled: Option<bool>,
@@ -205,7 +151,6 @@ pub struct SpanLink {
     pub span_id: String,
     /// Whether the linked span was sampled.
     pub sampled: Option<bool>,
-    /// Attributes describing the relationship.
     pub attributes: Vec<(String, TraceAttributeValue)>,
 }
 

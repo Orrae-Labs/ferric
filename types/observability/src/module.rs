@@ -18,7 +18,6 @@ use crate::Event;
 /// along with the configuration block and control plane metadata needed
 /// to format and emit it.
 pub struct ConfiguredEvent {
-    /// The observability event.
     pub event: Arc<Event>,
     /// The observability configuration block for the target backend.
     pub log_config: Arc<ferron_core::config::ServerConfigurationBlock>,
@@ -48,7 +47,6 @@ pub struct SharedEventChannel {
 }
 
 impl SharedEventChannel {
-    /// Create an empty (unallocated) channel cell.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -56,7 +54,6 @@ impl SharedEventChannel {
         }
     }
 
-    /// Get the channel, allocating it on first use.
     pub fn get_or_init(
         &self,
     ) -> &(

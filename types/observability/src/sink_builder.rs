@@ -45,12 +45,10 @@ pub fn build_composite_sink(
                 continue;
             };
 
-            // Look up the provider by name
             let Some(provider) = observability_registry.get(provider_name) else {
                 continue;
             };
 
-            // Materialize the sink by calling provider.execute()
             let mut ctx = ObservabilityContext {
                 log_config: Arc::new(block),
                 sink: None,
