@@ -170,20 +170,15 @@ const fn kx_group_to_rustls(kg: TlsKxGroup) -> &'static dyn rustls::crypto::Supp
     }
 }
 
-/// Resolve the TLS protocol version slice from [`TlsCryptoConfig`].
-///
 /// Always [`PROTOCOL_VERSIONS`] (TLS 1.3): `min_version` and `max_version`
 /// accept only `TLSv1.3`, which the configuration validator enforces.
-///
-/// # Errors
-///
-/// Does not fail today; the `Result` keeps the signature stable for callers.
-pub fn resolve_protocol_versions(
+#[must_use]
+pub const fn resolve_protocol_versions(
     crypto: &TlsCryptoConfig,
-) -> Result<&'static [&'static rustls::SupportedProtocolVersion], Box<dyn std::error::Error>> {
+) -> &'static [&'static rustls::SupportedProtocolVersion] {
     let (None | Some(TlsVersion::Tls13), None | Some(TlsVersion::Tls13)) =
         (crypto.min_version, crypto.max_version);
-    Ok(PROTOCOL_VERSIONS)
+    PROTOCOL_VERSIONS
 }
 
 /// Build a `ProducesTickets` implementation from a TLS configuration block.
@@ -344,7 +339,7 @@ pub fn build_server_config_builder(
     Box<dyn std::error::Error>,
 > {
     let provider = Arc::new(build_crypto_provider(crypto)?);
-    let protocol_versions = resolve_protocol_versions(crypto)?;
+    let protocol_versions = resolve_protocol_versions(crypto);
     let client_verifier = build_client_cert_verifier(client_auth, &provider)?;
 
     Ok(rustls::ServerConfig::builder_with_provider(provider)
@@ -526,11 +521,8 @@ mod tests {
             max_version: Some(TlsVersion::Tls13),
             ..Default::default()
         };
-        assert_eq!(
-            resolve_protocol_versions(&crypto).unwrap(),
-            PROTOCOL_VERSIONS
-        );
-        let defaults = resolve_protocol_versions(&TlsCryptoConfig::default()).unwrap();
+        assert_eq!(resolve_protocol_versions(&crypto), PROTOCOL_VERSIONS);
+        let defaults = resolve_protocol_versions(&TlsCryptoConfig::default());
         assert_eq!(defaults, PROTOCOL_VERSIONS);
     }
 
