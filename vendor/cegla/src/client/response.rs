@@ -39,23 +39,21 @@ where
     };
 
     let mut response_builder = http::Response::builder();
-    let mut status_code = 200;
+    let mut status_code = None;
+    let mut is_redirect = false;
     for header in headers {
         if header.name.eq_ignore_ascii_case("status") {
-            if let Some(code) = parse_status(header.value) {
-                status_code = code;
-            }
+            status_code = parse_status(header.value).or(status_code);
             continue;
         }
-        if header.name.eq_ignore_ascii_case("location") && !(300..=399).contains(&status_code) {
-            // Implicitly set status code to 302 if Location header is present
-            status_code = 302;
-        }
+        is_redirect |= header.name.eq_ignore_ascii_case("location");
         response_builder = response_builder.header(header.name, header.value);
     }
 
+    // `Location` without a `Status` is a redirect (RFC 3875 section 6.2.3).
+    let default_status_code = if is_redirect { 302 } else { 200 };
     response_builder
-        .status(status_code)
+        .status(status_code.unwrap_or(default_status_code))
         .body(CgiIncoming::new(CgiResponseInner { received, stream }))
         .map_err(|error| invalid_response(&error.to_string()))
 }
@@ -219,6 +217,22 @@ mod tests {
         ] {
             let error = convert(&[output.as_bytes()]).await.unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+        }
+    }
+
+    // Requirement: `Location` alone redirects, and a status that the program sets stays.
+    #[tokio::test]
+    async fn a_location_redirects_only_without_a_status() {
+        for (head, code) in [
+            ("Location: /a", 302),
+            ("Status: 201 Created\nLocation: /a", 201),
+            ("Location: /a\nStatus: 201 Created", 201),
+            ("Status: 200 OK\nLocation: /a", 200),
+            ("Status: 307 Temporary Redirect\nLocation: /a", 307),
+        ] {
+            let (parts, _) = convert(&[head.as_bytes(), b"\n\n"]).await.unwrap();
+            assert_eq!(parts.status, code, "{head}");
+            assert_eq!(parts.headers["location"], "/a");
         }
     }
 
