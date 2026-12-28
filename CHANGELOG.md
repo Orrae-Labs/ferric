@@ -369,6 +369,7 @@
 - **`status` without options has no empty block**: `ferron-kdl2ferron` wrote a Ferron 2 `status 403` as `status 403 { }`. It now writes `status 403` and adds a block only when there are options to put in it.
 - **Stable output order**: `ferron-kdl2ferron` wrote blocks such as `basic_auth` and `proxy` in a different order on each run. They are now sorted by name, so the same input gives the same output.
 - **Client certificates are migrated**: `ferron-kdl2ferron` wrote a Ferron 2 `tls_client_certificate` into a `tls` block of its own, without `client_auth` when the value was a file. Ferron 3 refused the result. The settings now go into the `tls` block of each host, together with its certificate, so clients need a certificate from the same CA as before. If a host has no `tls` block, the tool warns that client certificates are not enforced there.
+- **A connection limit of 0 is not migrated**: `ferron-kdl2ferron` copied `proxy_concurrent_conns 0` and `auth_to_concurrent_conns 0`, and Ferron 3 refused to load the result. Ferron 2 never connected to a backend with such a limit. The tool now leaves the directive out, so the default limit applies, and prints a warning.
 
 #### Configuration formatter
 

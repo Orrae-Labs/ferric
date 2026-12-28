@@ -2949,9 +2949,20 @@ fn translate_proxy_request_headers(
 }
 
 fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext { statements, .. } = ctx;
+    let BlockContext {
+        statements,
+        diagnostics,
+        ..
+    } = ctx;
     let value = node.entries.first().and_then(|e| kdl_i64(&e.value));
     if let Some(value) = value {
+        if value < 1 {
+            diagnostics.warn(format!(
+                "Directive '{} {value}' was dropped: with it, Ferron 2 never connected to a backend, and Ferron 3 refuses it. The default limit applies.",
+                node.name()
+            ));
+            return;
+        }
         statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
             trailing_comment: None,
             name: node.name().to_string(),
@@ -4690,6 +4701,25 @@ mod tests {
         assert!(output.contains("unix \"/run/a.sock\""), "{output}");
         assert!(output.contains("limit 5"), "{output}");
         assert!(output.contains("idle_timeout \"60000ms\""), "{output}");
+    }
+
+    // Requirement: the output has no limit that Ferron 3 refuses to load.
+    #[test]
+    fn a_connection_limit_of_zero_is_dropped_with_a_warning() {
+        for name in ["proxy_concurrent_conns", "auth_to_concurrent_conns"] {
+            let source = format!("globals {{\n  {name} 0\n}}\n");
+            let document = kdlite::dom::Document::parse(&source).unwrap().into_owned();
+            let mut diagnostics = MigrationDiagnostics::new();
+            let output = translate(&document, &mut HashMap::new(), &mut diagnostics)
+                .unwrap()
+                .to_string();
+            assert!(!output.contains(name), "{output}");
+            assert_eq!(diagnostics.warnings.len(), 1);
+            assert!(diagnostics.warnings[0].contains(name));
+
+            let output = translate_source(&format!("globals {{\n  {name} 1\n}}\n"));
+            assert!(output.contains(&format!("{name} 1")), "{output}");
+        }
     }
 
     #[test]
