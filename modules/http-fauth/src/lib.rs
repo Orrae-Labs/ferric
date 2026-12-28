@@ -140,15 +140,14 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
         _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.client
-            .set_global_limit(concurrent_connections(&config.global_config));
         let hosts = config.ports.values().flatten().flat_map(|port| &port.hosts);
         let mut blocks = hosts
             .map(|(_, block)| block)
             .chain([&*config.global_config]);
-        if blocks.any(|block| block.has_directive("auth_to")) {
-            self.client.load_system_certificates();
-        }
+        self.client.load(
+            concurrent_connections(&config.global_config),
+            blocks.any(|block| block.has_directive("auth_to")),
+        );
         Ok(())
     }
 }

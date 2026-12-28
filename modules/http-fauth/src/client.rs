@@ -272,16 +272,20 @@ async fn establish_connection(
     })
 }
 
-/// The connections of one configuration, with its limits.
+/// The connections of one configuration, with its limits and the certificates that it trusts.
 struct AuthPool {
+    /// Part of the pool, so that no connection that was made with the certificates of another
+    /// configuration can be in it.
+    tls_config: VerifiedTls,
     connections: connpool::Pool<ConnpoolKey, ConnpoolItemInner>,
     local_limit_index_by_upstream: Mutex<HashMap<String, usize>>,
 }
 
 impl AuthPool {
     /// `None` means no limit for all backends together.
-    fn new(global_limit: Option<usize>) -> Self {
+    fn new(global_limit: Option<usize>, tls_config: VerifiedTls) -> Self {
         Self {
+            tls_config,
             connections: global_limit.map_or_else(connpool::Pool::new_unbounded, |limit| {
                 connpool::Pool::new(limit.min(Semaphore::MAX_PERMITS))
             }),
@@ -315,32 +319,33 @@ pub(crate) struct ForwardedAuthClient {
     /// Replaced when a configuration is loaded, because the limits of a pool cannot change.
     /// Clones of the client share it.
     pool: Arc<Mutex<Arc<AuthPool>>>,
-    /// Read once for each configuration, so that a reload uses new CA certificates and no
-    /// request waits for them.
-    tls_config: Arc<Mutex<VerifiedTls>>,
     idle_timeout: Option<Duration>,
 }
 
 impl ForwardedAuthClient {
     pub(crate) fn new(global_limit: Option<usize>) -> Self {
         Self {
-            pool: Arc::new(Mutex::new(Arc::new(AuthPool::new(global_limit)))),
-            tls_config: Arc::new(Mutex::new(Err(NoVerifiedTls::NotLoaded))),
+            pool: Arc::new(Mutex::new(Arc::new(AuthPool::new(
+                global_limit,
+                Err(NoVerifiedTls::NotLoaded),
+            )))),
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
         }
     }
 
     /// Starts a new pool. Requests that use a connection of the old one keep it.
-    pub(crate) fn set_global_limit(&self, global_limit: Option<usize>) {
-        *self.pool.lock() = Arc::new(AuthPool::new(global_limit));
-    }
-
-    /// Reads the CA certificates of the operating system. If none can be used, requests that
-    /// need them are refused.
-    pub(crate) fn load_system_certificates(&self) {
-        let tls_config = verified_tls_config()
-            .map_err(|error| NoVerifiedTls::Unusable(error.to_string().into()));
-        *self.tls_config.lock() = tls_config;
+    ///
+    /// With `uses_backends`, this reads the CA certificates of the operating system, once for
+    /// each configuration, so that a reload uses new ones and no request waits for them. If
+    /// none can be used, requests that need them are refused.
+    pub(crate) fn load(&self, global_limit: Option<usize>, uses_backends: bool) {
+        let tls_config = if uses_backends {
+            verified_tls_config().map_err(|error| NoVerifiedTls::Unusable(error.to_string().into()))
+        } else {
+            // For requests that began under the configuration before.
+            self.pool.lock().tls_config.clone()
+        };
+        *self.pool.lock() = Arc::new(AuthPool::new(global_limit, tls_config));
     }
 
     /// Takes up to `max` connections for different backends, as many as are free.
@@ -363,12 +368,11 @@ impl ForwardedAuthClient {
         reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
     )]
     async fn establish_connection(
-        &self,
         key: &ConnpoolKey,
+        tls_config: VerifiedTls,
     ) -> Result<ConnpoolItemInner, Box<dyn std::error::Error + Send + Sync>> {
         let url = &key.url;
         let unix_socket = &key.unix_socket;
-        let tls_config = self.tls_config.lock().clone();
 
         if let Some(unix_path) = unix_socket {
             // STUB: Intentional platform stub. Unix sockets are unavailable on non-Unix
@@ -432,10 +436,13 @@ impl ForwardedAuthClient {
 
         // Also closes a connection that is not ready.
         *item.inner_mut() = None;
-        let established = zincio::time::timeout(CONNECTION_TIMEOUT, self.establish_connection(key))
-            .await
-            .map_err(|_| ConnectionError::TimedOut)?
-            .map_err(ConnectionError::Failed)?;
+        let established = zincio::time::timeout(
+            CONNECTION_TIMEOUT,
+            Self::establish_connection(key, pool.tls_config.clone()),
+        )
+        .await
+        .map_err(|_| ConnectionError::TimedOut)?
+        .map_err(ConnectionError::Failed)?;
         *item.inner_mut() = Some(established);
 
         Ok(item)
@@ -562,7 +569,7 @@ mod tests {
 
     #[test]
     fn an_enormous_limit_is_no_panic() {
-        let pool = AuthPool::new(Some(usize::MAX));
+        let pool = AuthPool::new(Some(usize::MAX), Err(super::NoVerifiedTls::NotLoaded));
         assert!(
             pool.local_limit_index("http://a/", Some(usize::MAX))
                 .is_some()

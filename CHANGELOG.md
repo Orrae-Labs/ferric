@@ -284,6 +284,7 @@
 - **`handle_error` does not ask the auth backend twice**: with `intercept_errors` and a `handle_error` block for the error, Ferron handles the request again and sent it to the auth backend again. A backend that counts failed logins counted two. Ferron now uses the first answer.
 - **`auth_to false` with a block is a configuration error**: Ferron accepted the block and ignored it, so a backend `url` in it was never asked. Remove `false` to use the backend, or the block to turn authentication off.
 - **A reload uses new system certificates**: for HTTPS backends of `auth_to`, Ferron read the CA certificates of the operating system with the first request and kept them until a restart. If none could be used, every request read them again and waited for the others. Ferron now reads them when it loads a configuration, so a reload picks up a new CA.
+- **A reload drops all connections with old certificates**: a request during a reload could connect to an HTTPS backend with the old CA certificates and leave its connection to the new configuration. Ferron went on using that connection, even if its CA was no longer trusted. A new configuration now only has connections that were made with its own certificates.
 
 #### Daemon mode
 
