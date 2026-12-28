@@ -169,8 +169,8 @@ impl Inherited {
             options.push(directive("copy", headers, None));
         }
         if self.has_auth_to {
-            // Without it, Ferron 3 asks the backends of the outer blocks, too.
-            options.push(directive("last", vec![boolean(true)], None));
+            // Ferron 2 asked only the backend of the innermost block.
+            statements.push(directive("auth_to", vec![boolean(false)], None));
         }
         let block = (!options.is_empty()).then(|| {
             let mut block = empty_block();
