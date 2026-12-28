@@ -1115,3 +1115,105 @@ async fn a_response_that_the_client_does_not_take_is_cancelled() {
     })
     .await;
 }
+
+/// A server whose handler reports each request. It answers `/`, starts an
+/// endless answer to `/started`, and never answers anything else.
+async fn waiting_server(options: Http3Options) -> (Pair, kanal::AsyncReceiver<()>) {
+    let (seen_tx, seen) = kanal::unbounded_async();
+    let pair = Pair::new(options, move |request| {
+        let _ = seen_tx.try_send(());
+        Box::pin(async move {
+            match request.uri().path() {
+                "/" => respond("ok"),
+                "/started" => {
+                    let frames = futures_util::stream::pending();
+                    Ok(Response::new(
+                        http_body_util::StreamBody::new(frames).boxed(),
+                    ))
+                }
+                _ => std::future::pending().await,
+            }
+        })
+    })
+    .await;
+    (pair, seen)
+}
+
+impl Pair {
+    /// Sends `count` requests for `path`, and cancels them once `seen` tells
+    /// that all of them run.
+    async fn cancel_requests(&self, count: usize, path: &str, seen: &kanal::AsyncReceiver<()>) {
+        let mut replies = Vec::new();
+        for _ in 0..count {
+            let fields = [GET[0], GET[1], GET[2], (":path", path)];
+            let (mut send, mut reply) = self.open(&fields).await;
+            send.finish().unwrap();
+            seen.recv().await.unwrap();
+            if path == "/started" {
+                assert_eq!(reply.status().await.unwrap(), "200");
+            }
+            replies.push(reply);
+        }
+        for reply in &mut replies {
+            let _closed = reply.recv.stop(0x010cu32.into());
+        }
+    }
+}
+
+// Requirement: a client cannot make the server run handlers without end for
+// requests that it cancels before their response (RFC 9114 Section 10.5). All
+// requests that are open at the same time may be cancelled, as a browser does
+// when it leaves a page, and later ones at a lower rate.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_requests_are_limited() {
+    within(async {
+        let (pair, seen) = waiting_server(Http3Options::new()).await;
+        let _control = pair.settings().await;
+        pair.cancel_requests(100, "/wait", &seen).await;
+        assert_eq!(pair.get().await.0, "200", "a page that was left");
+        pair.stop().await;
+
+        let options = || Http3Options::new().max_pending_accept_reset_streams(Some(10));
+        let (pair, seen) = waiting_server(options()).await;
+        let _control = pair.settings().await;
+        pair.cancel_requests(30, "/started", &seen).await;
+        assert_eq!(pair.get().await.0, "200", "responses that had started");
+        for _ in 0..4 {
+            pair.cancel_requests(5, "/wait", &seen).await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        assert_eq!(pair.get().await.0, "200", "the limit is a rate");
+        pair.stop().await;
+
+        let (pair, seen) = waiting_server(options()).await;
+        let _control = pair.settings().await;
+        pair.cancel_requests(40, "/wait", &seen).await;
+        assert_eq!(pair.close_code().await, 0x0107);
+    })
+    .await;
+}
+
+// Requirement: rare malformed requests never use up a connection, but a flood
+// of them does (RFC 9114 Sections 4.1.2 and 10.5).
+#[tokio::test(flavor = "multi_thread")]
+async fn malformed_requests_are_limited_by_their_rate() {
+    within(async {
+        let options = Http3Options::new().max_local_error_reset_streams(Some(20));
+        let (pair, _seen) = waiting_server(options).await;
+        let _control = pair.settings().await;
+        for _ in 0..30 {
+            let (_send, reply) = pair.open(&GET[..1]).await;
+            assert_eq!(reply.read().await, Err(0x010e));
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        assert_eq!(pair.get().await.0, "200");
+        for _ in 0..60 {
+            let Ok((mut send, _recv)) = pair.client.open_bi().await else {
+                break;
+            };
+            let _closed = send.write_all(&headers(&GET[..1])).await;
+        }
+        assert_eq!(pair.close_code().await, 0x0107);
+    })
+    .await;
+}

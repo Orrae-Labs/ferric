@@ -465,6 +465,7 @@
 - **HTTP/3 requests with several `Content-Length` lines are refused**: Ferron answers them with `400`, also if the values are the same, as over HTTP/1.1 and HTTP/2.
 - **HTTP/2 responses with trailers arrive whole**: when a client read a response with trailers slower than Ferron sent it, for example a gRPC or proxied response, Ferron sent the trailers before the data that still waited. The response ended early but looked complete. Trailers now follow the data.
 - **HTTP/3 requests no longer hang for 30 seconds with a compression table**: with `h3_qpack_max_table_capacity` and `h3_qpack_blocked_streams`, a request can arrive before the table entries that its headers or trailers refer to. Ferron did not notice when the entries came, and went on only after another event, such as a timeout. It now goes on at once.
+- **HTTP/3 clients cannot start and cancel requests without end**: over HTTP/3, only requests that ended before their headers arrived counted toward the limit on cancelled requests. A client could start thousands of requests a second and cancel them, and each one took work. Ferron now counts every request that is cancelled before its response, like over HTTP/2. It allows 200 at once, twice what a client can have open, and gives back up to 33 a second. The limit of 1,024 malformed requests now refills too, so it no longer ends a connection that lives long.
 
 #### HTTP basic authentication
 

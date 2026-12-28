@@ -1802,7 +1802,7 @@ async fn fixture_client_pending_accept_resets_over_time_keep_the_connection() {
         let cancel = CancellationToken::new();
         let (server_thread, server_result) = spawn_native_server(
             server_conn,
-            Http3Options::new().max_pending_accept_reset_streams(Some(2)),
+            Http3Options::new().max_pending_accept_reset_streams(Some(10)),
             cancel.clone(),
             |request| async move {
                 let (parts, _) = request.into_parts();
@@ -1817,13 +1817,13 @@ async fn fixture_client_pending_accept_resets_over_time_keep_the_connection() {
         );
 
         let mut fixture = Fixture::new(client_conn.clone()).await;
-        // Ten cancelled streams over a second, as a client cancels requests
-        // over a connection's life: more than the budget of 2 in all, but
-        // never more than 2 at once, so the connection stays open.
-        for _ in 0..10 {
+        // Cancelled streams over some time, as a client cancels requests over a
+        // connection's life: more than the budget of 10 in all, but never
+        // more than it refills, so the connection stays open.
+        for _ in 0..25 {
             let (mut send, _recv) = fixture.conn.open_bi().await.expect("open request stream");
             let _ = send.reset(0x010cu32.into()); // H3_REQUEST_CANCELLED
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(110)).await;
         }
         let (mut send, recv) = fixture
             .request_open(&pseudo(&[

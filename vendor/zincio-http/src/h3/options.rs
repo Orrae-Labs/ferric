@@ -2,6 +2,11 @@
 
 use crate::h3::settings::LocalSettings;
 
+/// How many requests may end in a burst before their response by default. A
+/// browser that leaves a page cancels all of its requests, and `quinn` allows 100
+/// at the same time.
+const DEFAULT_UNANSWERED_RESETS: usize = 200;
+
 /// Configuration options for the HTTP/3 connection handler.
 ///
 /// Use the builder-style methods to customise behaviour, then pass the finished
@@ -42,7 +47,7 @@ impl Http3Options {
     /// | `max_field_section_size` | 65,536 |
     /// | `enable_connect_protocol` | `false` |
     /// | `max_local_error_reset_streams` | `1024` |
-    /// | `max_pending_accept_reset_streams` | `20` |
+    /// | `max_pending_accept_reset_streams` | `200` |
     ///
     /// The QPACK/limit settings are advertised to the peer in this
     /// endpoint's SETTINGS frame and bound its codecs: the decoder's
@@ -61,7 +66,7 @@ impl Http3Options {
             send_continue_response: true,
             send_date_header: true,
             max_local_error_reset_streams: Some(1024),
-            max_pending_accept_reset_streams: Some(20),
+            max_pending_accept_reset_streams: Some(DEFAULT_UNANSWERED_RESETS),
         }
     }
 
@@ -182,25 +187,24 @@ impl Http3Options {
         self
     }
 
-    /// Sets the maximum number of RESET_STREAM frames this endpoint sends
-    /// in response to protocol errors made by the peer across the lifetime
-    /// of the connection (RFC 9114 Section 10.5): a peer that keeps
-    /// sending malformed requests past this limit costs the connection
-    /// rather than the stream, which is then closed with `H3_EXCESSIVE_LOAD`.
-    /// `None` disables the limit. Defaults to `Some(1024)`.
+    /// Sets how many streams the server resets in a burst because the client
+    /// sent a malformed request or no complete one in time (RFC 9114
+    /// Section 10.5). The budget refills by up to 33 a second, so it doesn't
+    /// limit how long a connection lives. A client that exceeds it is
+    /// disconnected with `H3_EXCESSIVE_LOAD`. `None` disables the limit.
+    /// Defaults to `Some(1024)`.
     #[inline]
     pub fn max_local_error_reset_streams(mut self, max: Option<usize>) -> Self {
         self.max_local_error_reset_streams = max;
         self
     }
 
-    /// Sets how many streams the peer may open and then terminate
-    /// (RESET_STREAM or STOP_SENDING) before this endpoint accepts them
-    /// (RFC 9114 Section 10.5). The budget refills at 50 streams a second,
-    /// so cancelled requests spread over a connection's life never use it
-    /// up; a peer that churns through streams faster exceeds it, and the
-    /// connection is closed with `H3_EXCESSIVE_LOAD`. `None` disables the
-    /// limit. Defaults to `Some(20)`.
+    /// Sets how many requests may end in a burst before their response started,
+    /// because the client cancelled them (rapid reset) or their body was
+    /// malformed (RFC 9114 Section 10.5). The budget refills by up to 33 a
+    /// second, so it doesn't limit how long a connection lives. A client that
+    /// exceeds it is disconnected with `H3_EXCESSIVE_LOAD`. `None` disables the
+    /// limit. Defaults to `Some(200)`.
     #[inline]
     pub fn max_pending_accept_reset_streams(mut self, max: Option<usize>) -> Self {
         self.max_pending_accept_reset_streams = max;

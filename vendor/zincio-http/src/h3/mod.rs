@@ -48,6 +48,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     EarlyHints, HttpProtocol, Incoming, StreamErrorCallback, Upgrade, Upgraded,
+    budget::RateBudget,
     h3::{
         control::{ControlEvent, ControlStreams},
         date::DateCache,
@@ -59,70 +60,49 @@ use crate::{
 const H3_NO_ERROR: u64 = 0x0100;
 const H3_REQUEST_REJECTED: u64 = 0x010b;
 
-/// How fast the budget for streams reset before acceptance refills
-/// (`ConnResetState::note_pending_accept_reset`).
-const PENDING_ACCEPT_RESETS_PER_SECOND: f64 = 50.0;
-
-/// Per-connection budgets for the resets a hostile peer can force the
-/// server to send or observe (RFC 9114 Section 10.5); `None` disables a
-/// budget.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ResetLimits {
-    pub(super) max_local_error_resets: Option<usize>,
-    pub(super) max_pending_accept_resets: Option<usize>,
-}
-
-/// Connection-level reset accounting, shared between the driver and the
-/// per-request tasks (which cannot themselves close the QUIC connection).
-#[derive(Debug)]
+/// What the requests of a connection tell its driver, as they cannot close the
+/// connection themselves. It limits what a hostile peer can make this endpoint
+/// do for nothing (RFC 9114 Section 10.5); `None` disables a limit.
 struct ConnResetState {
-    limits: ResetLimits,
-    /// RESET_STREAM frames this endpoint has sent for the peer's protocol
-    /// errors (bounded by `limits.max_local_error_resets`).
-    local_error_resets: usize,
-    /// Streams the peer terminated (RESET_STREAM or STOP_SENDING) before
-    /// this endpoint accepted them, as a bucket that drains at
-    /// [`PENDING_ACCEPT_RESETS_PER_SECOND`] (bounded by
-    /// `limits.max_pending_accept_resets`).
-    pending_accept_resets: f64,
-    /// When `pending_accept_resets` was last drained.
-    pending_accept_since: Instant,
+    /// Streams that we reset because of what the peer did.
+    local_resets: Option<RateBudget>,
+    /// Streams that ended before their response started.
+    unanswered_resets: Option<RateBudget>,
     /// Application error code the connection must close with; the driver
     /// drains it on its next turn.
     close_code: Option<u64>,
 }
 
 impl ConnResetState {
-    /// Records a locally sent protocol-error reset; returns the code the
-    /// connection must close with when the budget is exceeded.
-    #[inline]
-    fn note_local_error_reset(&mut self) -> Option<u64> {
-        match self.limits.max_local_error_resets {
-            Some(max) if self.local_error_resets >= max => Some(H3Error::ExcessiveLoad.code()),
-            _ => {
-                self.local_error_resets += 1;
-                None
-            }
+    fn new(options: &Http3Options) -> Self {
+        let now = Instant::now();
+        let budget = |burst| RateBudget::for_resets(burst, now);
+        Self {
+            local_resets: options.max_local_error_reset_streams.map(budget),
+            unanswered_resets: options.max_pending_accept_reset_streams.map(budget),
+            close_code: None,
         }
     }
 
-    /// Records a peer-terminated, never-accepted stream; returns the code
-    /// the connection must close with when the budget is exceeded.
-    ///
-    /// The budget refills over time: clients cancel requests in normal use,
-    /// and on a long-lived connection a lifetime count eventually closes it
-    /// for no fault. A peer churning through streams (Rapid Reset) still
-    /// exceeds it at once.
-    #[inline]
-    fn note_pending_accept_reset(&mut self, now: Instant) -> Option<u64> {
-        let max = self.limits.max_pending_accept_resets?;
-        let elapsed = now.saturating_duration_since(self.pending_accept_since);
-        let drained = elapsed.as_secs_f64() * PENDING_ACCEPT_RESETS_PER_SECOND;
-        self.pending_accept_resets = (self.pending_accept_resets - drained).max(0.0) + 1.0;
-        self.pending_accept_since = now;
-        #[allow(clippy::cast_precision_loss)]
-        let over = self.pending_accept_resets > max as f64;
-        over.then(|| H3Error::ExcessiveLoad.code())
+    /// Counts a stream that we reset because of what the peer did.
+    fn count_local_reset(&mut self) {
+        Self::count(&mut self.local_resets, &mut self.close_code);
+    }
+
+    /// Counts a stream that ended before its response started, whose handler
+    /// may have run for nothing. Later cancellations are ordinary.
+    fn count_unanswered_reset(&mut self) {
+        Self::count(&mut self.unanswered_resets, &mut self.close_code);
+    }
+
+    /// Closes the connection when there were too many.
+    fn count(budget: &mut Option<RateBudget>, close_code: &mut Option<u64>) {
+        let within = budget
+            .as_mut()
+            .is_none_or(|budget| budget.take(Instant::now()));
+        if !within {
+            *close_code = Some(H3Error::ExcessiveLoad.code());
+        }
     }
 }
 
@@ -259,12 +239,13 @@ fn fail_request_body(
     error: &StreamError,
 ) {
     let mut state = conn_state.lock();
-    if let Some(code) = stream.fail_recv(cx, error).or_else(|| {
-        matches!(error, StreamError::Message)
-            .then(|| state.note_local_error_reset())
-            .flatten()
-    }) {
+    if let Some(code) = stream.fail_recv(cx, error) {
         state.close_code = Some(code);
+    } else if matches!(error, StreamError::Message) {
+        state.count_local_reset();
+        if !stream.response_started() {
+            state.count_unanswered_reset();
+        }
     }
 }
 
@@ -539,10 +520,7 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
                     let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
                     let _ =
                         std::future::poll_fn(|cx| stream.lock().poll_stop_sending(cx, code)).await;
-                    let mut state = conn_state.lock();
-                    if let Some(code) = state.note_local_error_reset() {
-                        state.close_code = Some(code);
-                    }
+                    conn_state.lock().count_local_reset();
                     return;
                 }
             }
@@ -557,14 +535,10 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
         Err(err) => {
             // The peer terminated the stream (RESET_STREAM or
             // STOP_SENDING) before its request was read: a reset for a
-            // stream that never reached the handler. Bound how many of
-            // these a peer may churn through (RFC 9114 Section 10.5).
+            // stream that never reached the handler.
             if err.is_stream_scoped() {
                 report(stream_error_callback.as_ref(), stream_id, &err);
-                let mut state = conn_state.lock();
-                if let Some(code) = state.note_pending_accept_reset(Instant::now()) {
-                    state.close_code = Some(code);
-                }
+                conn_state.lock().count_unanswered_reset();
                 return;
             }
             // A malformed request message: abort the stream with
@@ -575,10 +549,7 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
                 let code = err.h3_code();
                 let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
                 let _ = std::future::poll_fn(|cx| stream.lock().poll_stop_sending(cx, code)).await;
-                let mut state = conn_state.lock();
-                if let Some(code) = state.note_local_error_reset() {
-                    state.close_code = Some(code);
-                }
+                conn_state.lock().count_local_reset();
                 return;
             }
             if err.is_orderly_close() {
@@ -602,7 +573,7 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             date_cache,
             send_continue_response,
             send_date_header,
-            conn_state,
+            Arc::clone(&conn_state),
             stream_error_callback.as_ref(),
         ));
         std::future::poll_fn(|cx| {
@@ -639,6 +610,9 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
         Err(Interruption::Cancelled(error)) if error.is_orderly_close() => {}
         Err(error) => {
             report(stream_error_callback.as_ref(), stream_id, &error);
+            if matches!(error, Interruption::Cancelled(_)) && !stream.lock().response_started() {
+                conn_state.lock().count_unanswered_reset();
+            }
             cancel(&stream).await;
         }
     }
@@ -1068,16 +1042,7 @@ where
             // recorded H3 code (a request task cannot itself close the QUIC
             // connection).
             let conn_state: Arc<parking_lot::Mutex<ConnResetState>> =
-                Arc::new(parking_lot::Mutex::new(ConnResetState {
-                    limits: ResetLimits {
-                        max_local_error_resets: options.max_local_error_reset_streams,
-                        max_pending_accept_resets: options.max_pending_accept_reset_streams,
-                    },
-                    local_error_resets: 0,
-                    pending_accept_resets: 0.0,
-                    pending_accept_since: Instant::now(),
-                    close_code: None,
-                }));
+                Arc::new(parking_lot::Mutex::new(ConnResetState::new(&options)));
             let mut ongoing: FuturesUnordered<oneshot::AsyncReceiver<()>> = FuturesUnordered::new();
             let mut cancel_fut: Option<Pin<Box<dyn std::future::Future<Output = ()> + Send>>> =
                 None;

@@ -731,6 +731,11 @@ impl RequestStream {
         self.stream.poll_stopped(cx).map_err(StreamError::Transport)
     }
 
+    /// The final response head was written.
+    pub(crate) const fn response_started(&self) -> bool {
+        self.sent_headers
+    }
+
     /// While a write waits for the peer: how much the transport has taken so far.
     pub(crate) fn waiting_write(&self) -> Option<u64> {
         match self.pending_send {
