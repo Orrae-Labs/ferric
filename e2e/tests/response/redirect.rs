@@ -46,11 +46,8 @@ async fn test_redirecting() {
         .await
         .unwrap();
 
-    assert!(
-        matches!(response.status(), reqwest::StatusCode::MOVED_PERMANENTLY),
-        "expected 301 Moved Permanently, got {}",
-        response.status()
-    );
+    assert_eq!(response.status(), reqwest::StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(response.headers().get("location").unwrap(), "/basic.txt");
 
     container.stop().await.unwrap();
 }
@@ -101,17 +98,9 @@ async fn test_trailing_slash_redirect_disabled() {
         .send()
         .await
         .unwrap();
-    let status = response.status().as_u16();
 
-    assert!(
-        status != 301 && status != 308 && status != 302,
-        "trailing_slash_redirect false should prevent redirect, got status: {status}"
-    );
-
-    assert!(
-        status == 200 || status == 403,
-        "Expected 200 (directory listing/index) or 403 (if disabled), got: {status}"
-    );
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "index file content");
 }
 
 #[tokio::test]
@@ -159,12 +148,9 @@ async fn test_trailing_slash_redirect_noindex() {
         .send()
         .await
         .unwrap();
-    let status = response.status().as_u16();
 
-    assert!(
-        status == 301 || status == 308 || status == 302 || status == 307,
-        "Expected a redirect (301/308/302/307), got status: {status}"
-    );
+    assert_eq!(response.status(), reqwest::StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(response.headers().get("location").unwrap(), "/subdir/");
 }
 
 #[tokio::test]
@@ -207,10 +193,7 @@ async fn test_trailing_slash_redirect_index() {
         .send()
         .await
         .unwrap();
-    let status = response.status().as_u16();
 
-    assert!(
-        status == 301 || status == 308 || status == 302 || status == 307,
-        "Expected a redirect (301/308/302/307), got status: {status}",
-    );
+    assert_eq!(response.status(), reqwest::StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(response.headers().get("location").unwrap(), "/subdir/");
 }

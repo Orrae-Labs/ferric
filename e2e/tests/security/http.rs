@@ -44,9 +44,10 @@ async fn test_url_canonicalization_rejects_null_bytes() {
         .expect("Failed to send request");
 
     // Should reject with 400 Bad Request, not process the path
-    assert!(
-        response.status().is_client_error(),
-        "Request with null byte in path should fail with 4xx status"
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "Request with null byte in path should fail with 400"
     );
 
     let response = client
@@ -55,9 +56,10 @@ async fn test_url_canonicalization_rejects_null_bytes() {
         .await
         .expect("Failed to send request");
 
-    assert!(
-        response.status().is_client_error(),
-        "Request with double-encoded null byte handling"
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "Double-encoded null byte in path should be rejected with 400"
     );
 }
 
@@ -102,10 +104,10 @@ async fn test_url_canonicalization_rejects_triple_encoding() {
         .await
         .expect("Failed to send request");
 
-    assert!(
-        response.status().is_client_error(),
-        "Triple-encoded path should be rejected with 4xx, got: {}",
-        response.status()
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "Triple-encoded path should be rejected with 400"
     );
 
     let response = client
@@ -114,10 +116,10 @@ async fn test_url_canonicalization_rejects_triple_encoding() {
         .await
         .expect("Failed to send request");
 
-    assert!(
-        response.status().is_client_error(),
-        "Double-encoded path should be rejected with 4xx, got: {}",
-        response.status()
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "Double-encoded path should be rejected with 400"
     );
 }
 

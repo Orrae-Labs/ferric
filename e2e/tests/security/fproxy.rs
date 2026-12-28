@@ -5,11 +5,11 @@ use testcontainers::{
     core::{ContainerPort, Mount, WaitFor, wait::HttpWaitStrategy},
     runners::AsyncRunner,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use e2e::common;
 
-use crate::{read_head, send_raw, status_code};
+use crate::{send_raw, status_code};
 
 /// Ferron and a backend on an isolated Docker network, reached over raw TCP.
 struct ForwardProxySecurityContext {
@@ -67,8 +67,6 @@ impl ForwardProxySecurityContext {
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
-
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         Self {
             _backend: backend,
@@ -187,11 +185,17 @@ async fn test_forward_proxy_allow_ports_not_additive() {
         .await
         .unwrap();
     stream.flush().await.unwrap();
-    let tunneled = read_head(&mut stream).await;
-    assert!(
-        tunneled.contains("200 OK") || tunneled.contains("Hello, World!"),
-        "Should receive backend response through tunnel, got: {tunneled}"
-    );
+    let mut tunneled = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stream.read_to_string(&mut tunneled),
+    )
+    .await
+    .expect("timed out waiting for the tunneled response")
+    .unwrap();
+    assert_eq!(status_code(&tunneled), 200, "{tunneled}");
+    let (_, body) = tunneled.split_once("\r\n\r\n").unwrap();
+    assert_eq!(body, "Hello, World!", "{tunneled}");
 
     // Non-configured ports must NOT be implicitly allowed.
     for port in [80, 443] {

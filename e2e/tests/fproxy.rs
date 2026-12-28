@@ -63,8 +63,6 @@ impl ForwardProxyTestContext {
             .await
             .unwrap();
 
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
         Self {
             _backend: backend,
             ferron,

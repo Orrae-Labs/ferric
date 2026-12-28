@@ -33,8 +33,8 @@ async fn test_ratelimit_zone_global_shared() {
             r#"
 {
     rate_limit {
-        rate 10
-        burst 0
+        rate 1
+        burst 9
         key remote_address
     }
 }
@@ -60,14 +60,15 @@ async fn test_ratelimit_zone_global_shared() {
         .unwrap();
     let client = reqwest::Client::new();
 
-    let allowed = allowed_requests(&client, port, "host-a.example.com", 5).await
-        + allowed_requests(&client, port, "host-b.example.com", 15).await;
+    let first_host_allowed = allowed_requests(&client, port, "host-a.example.com", 5).await;
+    let second_host_allowed = allowed_requests(&client, port, "host-b.example.com", 15).await;
 
-    // If zones are shared, total allowed should be ~10 (health check + 9 test)
-    // If zones are separate, total allowed would be ~20
+    // The bucket holds 10 tokens (rate + burst) and gains 1 per second. The readiness
+    // probe and host-a take up to 6 of them. A bucket of its own would allow host-b 10.
+    assert_eq!(first_host_allowed, 5, "host-a should be within the limit");
     assert!(
-        allowed <= 15,
-        "total allowed requests ({allowed}) should be limited by shared zone (expected ~10)"
+        (4..10).contains(&second_host_allowed),
+        "host-b should get what host-a left in the global zone (allowed={second_host_allowed})"
     );
 
     container.stop().await.unwrap();
@@ -86,8 +87,8 @@ async fn test_ratelimit_zone_per_host_opt_out() {
             r#"
 {
     rate_limit {
-        rate 10
-        burst 0
+        rate 1
+        burst 9
         key remote_address
     }
 }
@@ -99,8 +100,8 @@ async fn test_ratelimit_zone_per_host_opt_out() {
 host-b.example.com:80 {
     root "/var/www/ferron"
     rate_limit {
-        rate 10
-        burst 0
+        rate 1
+        burst 9
         key remote_address
     }
 }
@@ -124,17 +125,18 @@ host-b.example.com:80 {
 
     let first_host_allowed = allowed_requests(&client, port, "host-a.example.com", 15).await;
 
-    // host-b has its own per-host zone, so it should still have tokens
     let second_host_allowed = allowed_requests(&client, port, "host-b.example.com", 10).await;
 
-    // host-a should be rate-limited (global zone exhausted)
+    // The global bucket holds 10 tokens (rate + burst) and gains 1 per second. The
+    // readiness probe takes one of them.
     assert!(
-        first_host_allowed < 15,
+        (9..15).contains(&first_host_allowed),
         "host-a should be rate limited by global zone (allowed={first_host_allowed})"
     );
-    // host-b should have requests allowed (separate per-host zone)
+    // The drained global bucket would allow host-b about one request per second. The
+    // bound is not 10 because of the FIXME at `parse_rate_limit_config`.
     assert!(
-        second_host_allowed > 0,
+        second_host_allowed >= 5,
         "host-b should have its own zone (allowed={second_host_allowed})"
     );
 
@@ -155,8 +157,8 @@ async fn test_ratelimit_zone_named_shared() {
 host-a.example.com:80 {
     rate_limit {
         zone "shared"
-        rate 10
-        burst 0
+        rate 1
+        burst 9
         key remote_address
     }
     root "/var/www/ferron"
@@ -165,8 +167,8 @@ host-a.example.com:80 {
 host-b.example.com:80 {
     rate_limit {
         zone "shared"
-        rate 10
-        burst 0
+        rate 1
+        burst 9
         key remote_address
     }
     root "/var/www/ferron"
@@ -189,14 +191,15 @@ host-b.example.com:80 {
         .unwrap();
     let client = reqwest::Client::new();
 
-    let allowed = allowed_requests(&client, port, "host-a.example.com", 5).await
-        + allowed_requests(&client, port, "host-b.example.com", 15).await;
+    let first_host_allowed = allowed_requests(&client, port, "host-a.example.com", 5).await;
+    let second_host_allowed = allowed_requests(&client, port, "host-b.example.com", 15).await;
 
-    // If zones are shared, total allowed should be ~10
-    // If zones are separate, total allowed would be ~20
+    // The bucket holds 10 tokens (rate + burst) and gains 1 per second. host-a takes 5
+    // of them. A bucket of its own would allow host-b 10.
+    assert_eq!(first_host_allowed, 5, "host-a should be within the limit");
     assert!(
-        allowed <= 15,
-        "total allowed requests ({allowed}) should be limited by shared named zone (expected ~10)"
+        (5..10).contains(&second_host_allowed),
+        "host-b should get what host-a left in the named zone (allowed={second_host_allowed})"
     );
 
     container.stop().await.unwrap();
@@ -215,8 +218,8 @@ async fn test_ratelimit_zone_per_host_default() {
             r#"
 host-a.example.com:80 {
     rate_limit {
-        rate 10
-        burst 0
+        rate 1
+        burst 9
         key remote_address
     }
     root "/var/www/ferron"
@@ -224,8 +227,8 @@ host-a.example.com:80 {
 
 host-b.example.com:80 {
     rate_limit {
-        rate 10
-        burst 0
+        rate 1
+        burst 9
         key remote_address
     }
     root "/var/www/ferron"
@@ -253,13 +256,13 @@ host-b.example.com:80 {
 
     let second_host_allowed = allowed_requests(&client, port, "host-b.example.com", 15).await;
 
-    // Both hosts should have their own buckets; each should get ~10 allowed
+    // Each bucket holds 10 tokens (rate + burst) and gains 1 per second.
     assert!(
-        first_host_allowed >= 5,
+        (10..15).contains(&first_host_allowed),
         "host-a should have its own zone (allowed={first_host_allowed})"
     );
     assert!(
-        second_host_allowed >= 5,
+        (10..15).contains(&second_host_allowed),
         "host-b should have its own zone (allowed={second_host_allowed})"
     );
 
