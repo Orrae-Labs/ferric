@@ -50,17 +50,14 @@ impl StaticTestContext {
             )
             .unwrap();
 
-        let basic_content = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Maecenas id dignissim leo, ac imperdiet tellus. Orci varius natoque penatibus et magnis dis parturient montes, nascetur ridiculus mus. Maecenas id erat finibus, auctor odio eu, efficitur libero. Aenean aliquet vehicula nisi ac tincidunt. Donec non vulputate dolor. Sed faucibus pulvinar augue eget viverra. Donec ornare lacus non mi mollis lacinia. Nulla suscipit vestibulum maximus. Nulla sit amet ex quis purus imperdiet vestibulum eget quis ex. Nullam accumsan nibh massa, vitae rhoncus sapien ultricies vel.";
-        let unicode_content = "Thiś iś ą Uńićódę tęśt fiłę.\n";
-
         common::write_file(
             webroot_dir.path().join("basic.txt"),
-            basic_content.as_bytes(),
+            BASIC_CONTENT.as_bytes(),
         )
         .unwrap();
         common::write_file(
             webroot_dir.path().join("unicode.txt"),
-            unicode_content.as_bytes(),
+            UNICODE_CONTENT.as_bytes(),
         )
         .unwrap();
 
@@ -73,12 +70,12 @@ impl StaticTestContext {
         common::create_dir(webroot_dir.path().join("precompressed")).unwrap();
         common::write_file(
             webroot_dir.path().join("precompressed/basic.txt"),
-            basic_content.as_bytes(),
+            BASIC_CONTENT.as_bytes(),
         )
         .unwrap();
 
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        encoder.write_all(basic_content.as_bytes()).unwrap();
+        encoder.write_all(BASIC_CONTENT.as_bytes()).unwrap();
         let compressed_content = encoder.finish().unwrap();
         common::write_file(
             webroot_dir.path().join("precompressed/basic.txt.gz"),
