@@ -483,6 +483,7 @@ mod tests {
         assert_eq!(backends(vec![last("a"), backend("b")]), ["a", "outer"]);
         assert_eq!(backends(vec![last("a"), off()]), ["a"]);
         assert_eq!(backends(vec![off(), backend("a")]), ["a"]);
+        assert_eq!(backends(vec![backend("a"), off()]), ["a"]);
         assert_eq!(backends(vec![off()]), Vec::<String>::new());
     }
 
