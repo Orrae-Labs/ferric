@@ -103,14 +103,17 @@ impl<T> HostnameRadixTree<T> {
                 }
                 Entry::Occupied(occupied) => {
                     let edge = occupied.into_mut();
-                    let shared = edge
-                        .remaining_labels
-                        .iter()
-                        .zip(following)
-                        .take_while(|(edge_label, label)| edge_label == *label)
-                        .count();
-                    edge.split_at(shared);
-                    remaining = following.get(shared..).unwrap_or_default();
+                    remaining = following;
+                    for edge_label in &edge.remaining_labels {
+                        let Some((label, after_label)) = remaining.split_first() else {
+                            break;
+                        };
+                        if edge_label != label {
+                            break;
+                        }
+                        remaining = after_label;
+                    }
+                    edge.split_at(following.len() - remaining.len());
                     edge
                 }
             };
