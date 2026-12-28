@@ -583,6 +583,7 @@
 - **Long files with top-level directives are read in time**: for each directive without a value, the parser looked through the rest of the file for a host block, so a generated file with 200,000 of them took minutes to read. The time now grows with the length of the file.
 - **Exact numbers**: A number with many digits after the point, such as `3.14159265358979323846`, and the smallest integer `-9223372036854775808` are accepted. Decimals are rounded to the nearest value that can be stored.
 - **Parts of host names were lost**: `http a b.example { }` was read as the host `b.example` with the protocol `a`, and `a:80.b { }` as `a.b:80`. The first is now `http a` and `b.example`, and the second is an error. Brackets around something other than an IPv6 address are an error too. Check your configuration with `ferron validate`.
+- **Semicolon before a host block**: `include conf.d/a.conf; example.com { }` on one line is accepted. The semicolon was taken for a part of the host list, which was then an error.
 
 #### Abuse protection
 

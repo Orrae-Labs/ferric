@@ -121,7 +121,6 @@ http api.example.com {
 - The `*` wildcard matches any hostname or host label.
 - IPv6 addresses must be enclosed in square brackets. Nothing else can be in them.
 - Commas between host patterns are not tokens. The token after one is marked, because a comma ends a host pattern: `a, b` are two hosts, and `a b` is the host `b` with the protocol `a`. In `a b c`, `c` is another host.
-- Semicolons (`;`) may also appear between host patterns as optional delimiters.
 - A comment may stand after or before a comma of the list. It becomes a comment before the host block.
 
 ### 4.3 Global blocks
@@ -413,7 +412,7 @@ The reference parser reports errors with:
 - The lexer is case-sensitive for keywords (`match`, `snippet`) and boolean values.
 - Characters `.`, `:`, `*`, `-`, `+`, `/`, `%`, `&`, `?`, `@` are absorbed into bare strings or numbers; they no longer have dedicated tokens.
 - The `*` wildcard in host patterns produces a `StringBare("*")` token.
-- Commas (`,`) and semicolons (`;`) between tokens are discarded by the lexer.
+- Commas (`,`) between tokens are discarded by the lexer. The token after one is marked.
 - Any other character that no token can start with is a lexer error, and so is a string without a closing quote. A byte order mark at the start of a file is skipped.
 - IPv6 addresses use `[`/`]` as bracket tokens. `:8080` after `]` is a `StringBare` token.
 - `[` and `]` are structural at line start (for IPv6 host patterns) but part of bare strings in directive arguments.
@@ -426,7 +425,7 @@ The reference parser reports errors with:
 
 - Blocks can be nested up to 100 levels deep. Deeper nesting is an error.
 - Host patterns can be comma-separated in host blocks.
-- `;` is an optional delimiter that can appear between statements (at top level or inside blocks) and also between host patterns.  
+- `;` is an optional delimiter that can appear between statements (at top level or inside blocks). It ends a directive without a block, so in `a; b { }`, `b` is a host.
 - Interpolation syntax uses double braces `{{ }}`. Raw strings (`r"..."`) do **not** support interpolation — `{{...}}` inside a raw string is literal text.
 - Match expressions are evaluated sequentially within a match block.
 - Host pattern protocol detection uses lookahead: if a single label precedes a non-dotted bare string, it becomes the protocol.

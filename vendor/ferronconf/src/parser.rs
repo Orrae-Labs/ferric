@@ -934,11 +934,6 @@ impl Parser {
         let start_span = self.peek().span;
         let mut hosts = Vec::new();
         loop {
-            // Skip optional `;` delimiters between host patterns.
-            while self.check(TokenKind::Semicolon) {
-                self.advance();
-            }
-
             let host = self.parse_host_pattern()?;
             hosts.push(host);
             self.collect_host_comments();
@@ -1017,11 +1012,7 @@ impl Parser {
             let token = &self.tokens[i];
             match token.kind {
                 TokenKind::LBrace => return None,
-                TokenKind::Semicolon => {
-                    prev_kind = Some(token.kind);
-                    i += 1;
-                    continue;
-                }
+                TokenKind::Semicolon => return Some(i),
                 TokenKind::LBracket => {
                     in_ipv6 = true;
                 }

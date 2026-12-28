@@ -2280,3 +2280,20 @@ fn no_part_of_a_host_is_lost() {
         assert!(Config::from_str(text).is_err(), "{text}");
     }
 }
+
+#[test]
+fn a_semicolon_ends_the_directive_before_a_host() {
+    for text in [
+        "include conf.d/a.conf; example.com { }",
+        "a; example.com { }",
+        "a 1; example.com { }",
+    ] {
+        let config = Config::from_str(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(config.statements.len(), 2, "{text}");
+        assert_eq!(
+            config.find_host_blocks()[0].get_host_patterns(),
+            ["example.com"],
+            "{text}"
+        );
+    }
+}
