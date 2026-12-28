@@ -231,9 +231,8 @@ impl ForwardedAuthenticationStage {
             http::header::HeaderValue::from_static("keep-alive"),
         );
 
-        headers.remove(http::header::TRAILER);
         headers.remove(http::header::TE);
-        headers.remove(http::header::TRANSFER_ENCODING);
+        ferron_http::connection::remove_body_framing(headers);
 
         Ok(auth_request.body(
             Empty::<bytes::Bytes>::new()
@@ -955,6 +954,21 @@ mod tests {
         let headers = auth_request_headers(&ctx, &auth_config(&[]));
         assert_eq!(values(&headers, "x-role"), ["admin", "user"]);
         assert_eq!(values(&headers, "cookie"), ["a=1; session=x"]);
+    }
+
+    // Requirement: the auth request has no body, so it announces none.
+    #[test]
+    fn the_auth_backend_waits_for_no_body() {
+        let ctx = context(&[
+            ("content-length", "80"),
+            ("transfer-encoding", "chunked"),
+            ("trailer", "a"),
+            ("expect", "100-continue"),
+        ]);
+        let headers = auth_request_headers(&ctx, &auth_config(&[]));
+        for name in ["content-length", "transfer-encoding", "trailer", "expect"] {
+            assert!(values(&headers, name).is_empty(), "{name}");
+        }
     }
 
     #[test]
