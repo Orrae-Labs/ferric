@@ -553,6 +553,16 @@ where
                     outbound.as_mut().start_send(msg);
                     *end = true;
                 }
+                // The body has nothing yet, but the client can use the head: an event
+                // stream is open then, and a gRPC client may send its first message.
+                Poll::Pending if headers.is_some() => {
+                    if let Some(parts) = headers.take() {
+                        outbound.as_mut().start_send(StreamMsg::Headers {
+                            parts,
+                            end_stream: false,
+                        });
+                    }
+                }
                 Poll::Pending => {
                     if flush {
                         let _ = wake_tx.try_send(());
