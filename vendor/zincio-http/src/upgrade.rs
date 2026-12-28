@@ -2,13 +2,13 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, atomic::AtomicBool},
-    task::ready,
 };
 
 use bytes::BufMut;
 use futures_util::FutureExt;
 use http::Request;
 use http_body::Body;
+use parking_lot::Mutex;
 use send_wrapper::SendWrapper;
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -190,7 +190,7 @@ impl AsyncWrite for Upgraded {
 
 #[derive(Clone)]
 pub(super) struct Upgrade {
-    inner: Arc<tokio::sync::Mutex<oneshot::AsyncReceiver<Upgraded>>>,
+    inner: Arc<Mutex<oneshot::AsyncReceiver<Upgraded>>>,
     pub(super) upgraded: Arc<AtomicBool>,
 }
 
@@ -198,7 +198,7 @@ impl Upgrade {
     #[inline]
     pub(super) fn new(inner: oneshot::AsyncReceiver<Upgraded>) -> Self {
         Self {
-            inner: Arc::new(tokio::sync::Mutex::new(inner)),
+            inner: Arc::new(Mutex::new(inner)),
             upgraded: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -212,11 +212,7 @@ impl Future for Upgrade {
         self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
-        let mut inner = ready!(std::pin::pin!(self.inner.lock()).poll_unpin(cx));
-        match inner.poll_unpin(cx) {
-            std::task::Poll::Ready(result) => std::task::Poll::Ready(result.ok()),
-            std::task::Poll::Pending => std::task::Poll::Pending,
-        }
+        self.inner.lock().poll_unpin(cx).map(Result::ok)
     }
 }
 
@@ -239,7 +235,6 @@ impl Future for Upgrade {
 ///     });
 /// }
 /// ```
-#[derive(Clone)]
 pub struct OnUpgrade {
     inner: Upgrade,
 }
