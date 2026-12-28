@@ -495,6 +495,18 @@ pub struct ConfigurationValidationResult {
 }
 
 impl ConfigurationValidationResult {
+    /// The result of a check that found `error`, after `diagnostics`.
+    fn refused(
+        mut diagnostics: Vec<ConfigurationValidatorDiagnostic>,
+        error: ConfigurationValidatorDiagnostic,
+    ) -> Self {
+        diagnostics.push(error);
+        Self {
+            valid: false,
+            diagnostics,
+        }
+    }
+
     fn drop_advisory_diagnostics(&mut self) {
         self.diagnostics.retain(|d| !d.kind.is_advisory());
     }
@@ -520,6 +532,38 @@ fn push_unused_directive_diagnostics(
         );
         validator_ctx.diagnostics.push(diagnostic);
     }
+}
+
+/// The error for the first host block with a protocol that no module serves.
+/// Without it, a mistyped host such as `www*.example.com`, which is read as the
+/// protocol `www` and the host `*.example.com`, would silently be left out.
+fn unserved_host_block(
+    config: &ferron_core::config::ServerConfiguration,
+    is_served: impl Fn(&str) -> bool,
+) -> Option<ConfigurationValidatorDiagnostic> {
+    let (protocol, port, (filters, block)) = config
+        .ports
+        .iter()
+        .filter(|(protocol, _)| !is_served(protocol))
+        .flat_map(|(protocol, ports)| ports.iter().map(move |port| (protocol, port)))
+        .find_map(|(protocol, port)| Some((protocol, port.port, port.hosts.first()?)))?;
+    let host = match (&filters.host, filters.ip) {
+        (Some(host), _) => host.clone(),
+        (None, Some(std::net::IpAddr::V6(ip))) => format!("[{ip}]"),
+        (None, Some(std::net::IpAddr::V4(ip))) => ip.to_string(),
+        (None, None) => "*".to_owned(),
+    };
+    let port = port.map_or_else(String::new, |port| format!(":{port}"));
+    Some(ConfigurationValidatorDiagnostic {
+        kind: ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
+        message: format!(
+            "The host block `{protocol} {host}{port}` is for the protocol `{protocol}`, which no \
+             module of this server serves. The word before a space, or \
+             directly before a `*`, is the protocol. For HTTP and HTTPS, use `http` or leave it out"
+        ),
+        span: block.span.clone(),
+        scope: None,
+    })
 }
 
 fn run_configuration_validators(
@@ -565,11 +609,7 @@ fn run_configuration_validators(
                 err.span.or_else(|| config.global_config.span.clone()),
             );
             all_diagnostics.extend(validator_ctx.diagnostics);
-            all_diagnostics.push(diagnostic);
-            return ConfigurationValidationResult {
-                valid: false,
-                diagnostics: all_diagnostics,
-            };
+            return ConfigurationValidationResult::refused(all_diagnostics, diagnostic);
         }
     }
     push_unused_directive_diagnostics(&mut validator_ctx, &config.global_config);
@@ -578,6 +618,12 @@ fn run_configuration_validators(
     let mut config_blocks_registry = HashMap::new();
     for loader in &mut *loaders {
         loader.register_per_protocol_configuration_blocks(config, &mut config_blocks_registry);
+    }
+    if let Some(diagnostic) = unserved_host_block(config, |protocol| {
+        config_blocks_registry.contains_key(protocol)
+            || per_protocol_validator_registry.contains_key(protocol)
+    }) {
+        return ConfigurationValidationResult::refused(all_diagnostics, diagnostic);
     }
     for (protocol, blocks) in &config_blocks_registry {
         if let Some(validators) = per_protocol_validator_registry.get(protocol) {
@@ -596,11 +642,7 @@ fn run_configuration_validators(
                             err.span.or_else(|| block.1.span.clone()),
                         );
                         all_diagnostics.extend(validator_ctx.diagnostics);
-                        all_diagnostics.push(diagnostic);
-                        return ConfigurationValidationResult {
-                            valid: false,
-                            diagnostics: all_diagnostics,
-                        };
+                        return ConfigurationValidationResult::refused(all_diagnostics, diagnostic);
                     }
                 }
                 push_unused_directive_diagnostics(&mut validator_ctx, block.1);
@@ -1380,5 +1422,53 @@ mod tests {
         assert!(result.valid);
         assert_eq!(result.diagnostics.len(), 1);
         assert_eq!(result.diagnostics[0].message, "a block is public");
+    }
+
+    // Requirement: a host block that no module serves is refused, as its
+    // content would silently be missing.
+    #[test]
+    fn a_host_block_of_an_unknown_protocol_is_refused() {
+        struct ServesTcp;
+
+        impl ModuleLoader for ServesTcp {
+            fn register_per_protocol_configuration_blocks<'a>(
+                &mut self,
+                _config: &'a ferron_core::config::ServerConfiguration,
+                registry: &mut HashMap<
+                    &'static str,
+                    Vec<(String, &'a ferron_core::config::ServerConfigurationBlock)>,
+                >,
+            ) {
+                registry.entry("tcp").or_default();
+            }
+        }
+
+        let http = HashMap::from([("http", Vec::new())]);
+        for (protocol, accepted) in [("http", true), ("tcp", true), ("www", false)] {
+            let mut config = ferron_core::config::ServerConfiguration::default();
+            let port = ferron_core::config::ServerConfigurationPort {
+                port: Some(8099),
+                hosts: vec![(
+                    ferron_core::config::ServerConfigurationHostFilters {
+                        ip: None,
+                        host: Some("*.example.test".to_owned()),
+                    },
+                    ferron_core::config::ServerConfigurationBlock::default(),
+                )],
+            };
+            config.ports.insert(protocol.to_owned(), vec![port]);
+            let result = run_configuration_validators(
+                &mut [Box::new(ServesTcp)],
+                &config,
+                &[],
+                &http,
+                &std::rc::Rc::default(),
+            );
+            assert_eq!(result.valid, accepted, "{protocol}");
+            if !accepted {
+                let message = &result.diagnostics[0].message;
+                assert!(message.contains("`www *.example.test:8099`"), "{message}");
+            }
+        }
     }
 }
