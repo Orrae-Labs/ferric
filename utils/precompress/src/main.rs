@@ -196,9 +196,9 @@ fn parse_arguments() -> ArgMatches {
 /// Obtains the paths of the assets
 fn get_paths(assets_pathbuf: &PathBuf) -> Result<Vec<PathBuf>, std::io::Error> {
     if assets_pathbuf.is_dir() {
-        let metadata = std::fs::read_dir(assets_pathbuf)?;
+        let entries = std::fs::read_dir(assets_pathbuf)?;
         let mut paths = Vec::new();
-        for entry in metadata {
+        for entry in entries {
             let path = entry?.path();
             let extension = path.extension().and_then(|ext| ext.to_str());
 
