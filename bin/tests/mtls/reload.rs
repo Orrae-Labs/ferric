@@ -1,6 +1,6 @@
 //! What stays in use when a reload is refused, and requests during a load.
 
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -349,6 +349,79 @@ fn a_reload_replaces_the_prometheus_endpoint() {
         has_process_metrics(second, "new-token")
     });
     assert!(TcpStream::connect(("127.0.0.1", first)).is_err());
+}
+
+/// An OTLP collector that keeps the `Authorization` header of each request.
+fn otlp_collector() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let credentials = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&credentials);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = BufReader::new(stream.unwrap());
+            let (mut authorization, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                let Some((name, value)) = line.trim_end().split_once(": ") else {
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                    continue;
+                };
+                match name.to_ascii_lowercase().as_str() {
+                    "authorization" => value.clone_into(&mut authorization),
+                    "content-length" => length = value.parse().unwrap(),
+                    _ => {}
+                }
+            }
+            stream.read_exact(&mut vec![0; length]).unwrap();
+            seen.lock().push(authorization);
+            stream
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        }
+    });
+    (port, credentials)
+}
+
+#[test]
+fn a_reload_ends_the_exports_to_the_previous_otlp_endpoint() {
+    let lab = Lab::new();
+    let port = free_port();
+    let (first_port, first) = otlp_collector();
+    let (second_port, second) = otlp_collector();
+    let config = |page, metrics: u16, token| {
+        let observability = format!(
+            "observability {{\nprovider otlp\n\
+             metrics \"http://127.0.0.1:{metrics}/v1/metrics\" {{\n\
+             protocol \"http/protobuf\"\nauthorization \"Bearer {token}\"\n\
+             read_interval \"1s\"\n}}\n}}\ntcp {{"
+        );
+        GLOBAL.replacen("tcp {", &observability, 1) + &page_config(port, page)
+    };
+    let ferron = Ferron::start(
+        lab.path(),
+        "edge",
+        port,
+        &config("page-0", first_port, "old"),
+    );
+    wait_until("the first collector gets metrics", || {
+        !first.lock().is_empty()
+    });
+
+    ferron.reload_with(&config("page-1", second_port, "new"));
+    // The collector of process metrics runs on after a reload.
+    wait_until("the second collector gets metrics", || {
+        second.lock().len() > 1
+    });
+    // The first one got the last metrics of its configuration at the reload.
+    first.lock().clear();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(*first.lock(), [""; 0]);
+    assert!(second.lock().iter().all(|token| token == "Bearer new"));
 }
 
 #[test]

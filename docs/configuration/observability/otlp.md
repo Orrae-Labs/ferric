@@ -98,6 +98,8 @@ example.com {
 | `log_style`       | `<string>` | Log record style. `legacy` keeps the `message` body. `modern` publishes a `summary` with typed attributes and remaps fields.           | `"modern"` |
 | `authorization`   | `<string>` | Fallback HTTP `Authorization` header (HTTP) or gRPC metadata (gRPC), when a signal has no value of its own.                           | none       |
 
+After a configuration reload, an `otlp` block with the same settings as before keeps its connection and counters. If a block was changed or removed, Ferron sends the telemetry collected so far to the old endpoint, with the old credentials, and then stops using them. Requests that are still running at that point, and that belong to the old block, are not reported.
+
 > [!tip]
 > OTLP resources include `process.pid` and `process.start_time` attributes. Backends use them to separate process lifetimes, so counters from different lifetimes do not mix.
 
