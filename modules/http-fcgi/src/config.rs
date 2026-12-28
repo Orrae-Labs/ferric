@@ -13,6 +13,8 @@ pub(crate) struct FcgiConfiguration {
     pub environment: HashMap<String, String>,
     pub keepalive: bool,
     pub local_limit: Option<usize>,
+    /// The most bytes of a body without a length to keep in the memory.
+    pub request_buffer: usize,
 }
 
 /// Which stage handles the requests of an `fcgi` or `fcgi_php` block.
@@ -61,6 +63,7 @@ impl FcgiConfiguration {
                 environment: HashMap::new(),
                 local_limit: None,
                 keepalive: false,
+                request_buffer: ferron_http::cgi::request_buffer(None),
             });
         };
 
@@ -120,6 +123,7 @@ impl FcgiConfiguration {
             environment,
             local_limit,
             keepalive,
+            request_buffer: ferron_http::cgi::request_buffer(Some(cgi_children)),
         })
     }
 

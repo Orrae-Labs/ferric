@@ -72,6 +72,8 @@ impl ferron_core::config::validator::ConfigurationValidator for CgiConfiguration
                     .with_span(entry_span(entry)));
                 }
             }
+            ferron_http::cgi::validate_request_buffer(cgi)?;
+            sub.insert("request_buffer".to_string());
             ferron_core::check_unused_subdirectives!(cgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 

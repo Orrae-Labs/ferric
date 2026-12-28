@@ -52,11 +52,14 @@ impl ferron_core::config::validator::ConfigurationValidator for FcgiConfiguratio
                 sub.insert("limit".to_string());
             }
             validate_limit(fcgi)?;
+            ferron_http::cgi::validate_request_buffer(fcgi)?;
+            sub.insert("request_buffer".to_string());
             ferron_core::check_unused_subdirectives!(fcgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 
         ferron_core::validate_directive!(config, used_directives, fcgi_php, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(false, _)], {
             validate_limit(fcgi_php)?;
+            ferron_http::cgi::validate_request_buffer(fcgi_php)?;
         });
 
         Ok(())

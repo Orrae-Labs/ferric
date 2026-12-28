@@ -17,6 +17,8 @@ impl ferron_core::config::validator::ConfigurationValidator for ScgiConfiguratio
             let mut sub = std::collections::HashSet::new();
             ferron_core::validate_nested!(scgi, used(sub), backend, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
             ferron_core::validate_nested!(scgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+            ferron_http::cgi::validate_request_buffer(scgi)?;
+            sub.insert("request_buffer".to_string());
             ferron_core::check_unused_subdirectives!(scgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 

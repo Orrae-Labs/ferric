@@ -167,11 +167,21 @@ fn run<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
         })
 }
 
+/// A request that announces a body of `length` bytes.
+fn request(length: usize, body: ProxyBody) -> http::Request<ProxyBody> {
+    let mut request = http::Request::new(body);
+    request
+        .headers_mut()
+        .insert(http::header::CONTENT_LENGTH, length.into());
+    request
+}
+
 fn upload(parts: Vec<Result<&'static [u8], std::io::Error>>) -> http::Request<ProxyBody> {
+    let length = parts.iter().flatten().map(|part| part.len()).sum();
     let frames = parts
         .into_iter()
         .map(|part| part.map(|data| Frame::data(Bytes::from_static(data))));
-    http::Request::new(StreamBody::new(stream::iter(frames)).boxed_unsync())
+    request(length, StreamBody::new(stream::iter(frames)).boxed_unsync())
 }
 
 // Requirement: an application that does not read slows the client down, and does not make the
@@ -203,7 +213,7 @@ fn an_upload_waits_for_the_application() {
         taken.fetch_add(1, Ordering::Relaxed);
         Ok(Frame::data(Bytes::from(vec![0; PART])))
     });
-    let request = http::Request::new(StreamBody::new(parts).boxed_unsync());
+    let request = request(PART * PARTS, StreamBody::new(parts).boxed_unsync());
     run(async move {
         let response = server.answer(request).await.unwrap();
         response.into_body().collect().await.unwrap();
@@ -291,7 +301,7 @@ fn an_early_answer_arrives() {
         Ok(Frame::data(Bytes::from_static(&[0; 1000])))
     });
     let parts = send_wrapper::SendWrapper::new(Box::pin(parts));
-    let request = http::Request::new(StreamBody::new(parts).boxed_unsync());
+    let request = request(1_000_000, StreamBody::new(parts).boxed_unsync());
     let body = run(async move {
         let response = server.answer(request).await.unwrap();
         assert_eq!(response.status(), 413);
@@ -331,7 +341,7 @@ fn an_upload_that_breaks_off_is_aborted() {
             }),
         );
         let parts = send_wrapper::SendWrapper::new(Box::pin(parts));
-        let request = http::Request::new(StreamBody::new(parts).boxed_unsync());
+        let request = request(100, StreamBody::new(parts).boxed_unsync());
         run(async move {
             match server.answer(request).await {
                 Ok(response) => assert!(response.into_body().collect().await.is_err()),
@@ -423,5 +433,69 @@ fn an_abandoned_request_closes_its_connection() {
             assert_eq!(body, "second");
         });
         application.join().unwrap();
+    }
+}
+
+// Requirement: RFC 3875 section 4.1.2. The application always gets the length of a body. A body
+// that is too long to find that out, or that breaks off, never reaches it.
+#[test]
+fn a_body_without_a_length_is_measured() {
+    let too_long = || vec![Ok(&b"12345"[..]), Ok(&b"6789"[..])];
+    for (parts, expected) in [
+        (vec![Ok(&b"1234"[..]), Ok(&b"5678"[..])], Ok("12345678")),
+        (vec![], Ok("")),
+        (too_long(), Err(411)),
+        (
+            vec![Ok(&b"1234"[..]), Err(std::io::Error::other("broken"))],
+            Err(400),
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut server = Server::new(&listener);
+        let backend = format!("tcp://{}", listener.local_addr().unwrap());
+        let limit = block(
+            "request_buffer",
+            vec![ServerConfigurationValue::Number(8, None)],
+            None,
+        );
+        let backend = ServerConfigurationValue::String(backend, None);
+        server.configuration = Arc::new(block("fcgi", vec![backend], Some(limit)));
+
+        let mut request = upload(parts);
+        request.headers_mut().remove(http::header::CONTENT_LENGTH);
+        request.headers_mut().insert(
+            http::header::TRANSFER_ENCODING,
+            http::HeaderValue::from_static("chunked"),
+        );
+        let mut ctx = HttpContext::default();
+        ctx.req = Some(request);
+        ctx.configuration
+            .add_layer(Arc::clone(&server.configuration));
+        let Ok(content) = expected else {
+            let response = run(async move {
+                server.stage.run(&mut ctx).await.unwrap();
+                ctx.res.take()
+            });
+            let Some(HttpResponse::BuiltinError(status, None)) = response else {
+                panic!("the server did not refuse the request");
+            };
+            assert_eq!(Err(status), expected);
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+            continue;
+        };
+        let application = std::thread::spawn(move || {
+            let mut application = Application::accept(&listener);
+            let params = application.read_params().unwrap();
+            let body = application.read_body();
+            application.send(STDOUT, b"Status: 200\n\n");
+            application.end_request();
+            (String::from_utf8_lossy(&params).into_owned(), body)
+        });
+        run(async move { server.stage.run(&mut ctx).await.map(|_outcome| ()) }).unwrap();
+        let (params, body) = application.join().unwrap();
+        assert_eq!(body, content.as_bytes());
+        assert_eq!(params.contains("CONTENT_LENGTH8"), !content.is_empty());
+        assert!(!params.contains("TRANSFER_ENCODING"), "{params}");
     }
 }

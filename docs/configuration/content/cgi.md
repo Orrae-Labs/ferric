@@ -114,6 +114,24 @@ Until the headers arrive, the [`timeout`](/docs/configuration/server/host#timeou
 
 `false` turns the limit off. Scripts that hang then keep running until their client is gone, and over HTTP/1.1 even longer.
 
+### `request_buffer`
+
+| Nested directive | Arguments         | Description                                                                          | Default   |
+| ---------------- | ----------------- | ------------------------------------------------------------------------------------ | --------- |
+| `request_buffer` | `<bytes: number>` | Largest request body without a `Content-Length` that Ferron accepts, in bytes.       | `1048576` |
+
+```ferron
+example.com {
+    cgi {
+        request_buffer 8388608
+    }
+}
+```
+
+CGI scripts need the length of a request body in `CONTENT_LENGTH`. Some clients don't send it, for example with `Transfer-Encoding: chunked` or when they stream an upload over HTTP/2 or HTTP/3. Ferron then reads the whole body into memory first and sets `CONTENT_LENGTH` itself. If the body is longer than `request_buffer`, the client gets `411 Length Required`. With `0`, this applies to every body without a length.
+
+Each such request can take this much memory, so choose the value with the number of concurrent uploads in mind. A body with a `Content-Length` has no limit here, and Ferron passes it on as it arrives.
+
 ## Default interpreters
 
 Ferron uses these interpreters when no `interpreter` directive matches.

@@ -12,6 +12,7 @@ use ferron_http::HttpContext;
     environment "A" "B"
     output_timeout "5m"
     # or output_timeout false
+    request_buffer 1048576
   }
 */
 
@@ -25,6 +26,8 @@ pub(crate) struct CgiConfiguration {
     pub environment: HashMap<String, String>,
     /// `None` means no limit.
     pub output_timeout: Option<Duration>,
+    /// The most bytes of a body without a length to keep in the memory.
+    pub request_buffer: usize,
 }
 
 #[expect(
@@ -51,6 +54,7 @@ impl CgiConfiguration {
                 interpreters: HashMap::new(),
                 environment: HashMap::new(),
                 output_timeout: default_output_timeout(ctx),
+                request_buffer: ferron_http::cgi::request_buffer(None),
             });
         };
 
@@ -110,6 +114,7 @@ impl CgiConfiguration {
             interpreters,
             environment,
             output_timeout,
+            request_buffer: ferron_http::cgi::request_buffer(Some(cgi_children)),
         })
     }
 }

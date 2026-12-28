@@ -54,10 +54,15 @@ impl Stage<HttpContext> for ScgiStage {
             return Ok(StageOutcome::Continue);
         };
 
-        let Some(mut request) = ctx.req.take() else {
+        let Some(request) = ctx.req.take() else {
             return Ok(StageOutcome::Continue);
         };
 
+        let Some(mut request) =
+            ferron_http::cgi::with_content_length(ctx, request, config.request_buffer).await
+        else {
+            return Ok(StageOutcome::Stop);
+        };
         ferron_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx.get::<ferron_http::trace_context::TraceContextKey>() {

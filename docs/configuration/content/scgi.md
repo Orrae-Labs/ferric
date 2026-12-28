@@ -68,6 +68,25 @@ Ferron removes the `Proxy` request header to prevent the [httpoxy](https://httpo
 
 Ferron also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
 
+### `request_buffer`
+
+| Nested directive | Arguments         | Description                                                                          | Default   |
+| ---------------- | ----------------- | ------------------------------------------------------------------------------------ | --------- |
+| `request_buffer` | `<bytes: number>` | Largest request body without a `Content-Length` that Ferron accepts, in bytes.       | `1048576` |
+
+```ferron
+example.com {
+    scgi {
+        backend tcp://127.0.0.1:4000
+        request_buffer 8388608
+    }
+}
+```
+
+SCGI applications need the length of a request body in `CONTENT_LENGTH`. Some clients don't send it, for example with `Transfer-Encoding: chunked` or when they stream an upload over HTTP/2 or HTTP/3. Ferron then reads the whole body into memory first and sets `CONTENT_LENGTH` itself. If the body is longer than `request_buffer`, the client gets `411 Length Required`. With `0`, this applies to every body without a length.
+
+Each such request can take this much memory, so choose the value with the number of concurrent uploads in mind. A body with a `Content-Length` has no limit here, and Ferron passes it on as it arrives.
+
 ## Environment variables
 
 Ferron sets these SCGI environment variables automatically.

@@ -2,10 +2,99 @@
 
 use std::net::IpAddr;
 
-use http::header::{HeaderMap, HeaderName};
+use bytes::BytesMut;
+use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use http::header::{CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue, TRANSFER_ENCODING};
 use http::uri::Authority;
+use http_body_util::{BodyExt, Full};
 
-use crate::HttpContext;
+use crate::{HttpContext, HttpRequest, HttpResponse};
+
+/// The directive for the largest request body whose length Ferron finds out itself.
+const REQUEST_BUFFER: &str = "request_buffer";
+
+/// The value of `request_buffer` without one in the configuration.
+const DEFAULT_REQUEST_BUFFER: usize = 1024 * 1024;
+
+fn parse_request_buffer(value: &ServerConfigurationValue) -> Option<usize> {
+    value
+        .as_number()
+        .and_then(|number| usize::try_from(number).ok())
+}
+
+/// The `request_buffer` in the block of a CGI-like directive.
+#[must_use]
+pub fn request_buffer(block: Option<&ServerConfigurationBlock>) -> usize {
+    block
+        .and_then(|block| block.get_value(REQUEST_BUFFER))
+        .and_then(parse_request_buffer)
+        .unwrap_or(DEFAULT_REQUEST_BUFFER)
+}
+
+/// Checks each `request_buffer` in the block of a CGI-like directive.
+///
+/// # Errors
+///
+/// Returns an error for anything but one number of bytes.
+pub fn validate_request_buffer(
+    block: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    for entry in block.directives.get(REQUEST_BUFFER).into_iter().flatten() {
+        let is_usable =
+            matches!(entry.args.as_slice(), [value] if parse_request_buffer(value).is_some());
+        if !is_usable {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `request_buffer`: expected a number of bytes, which can be 0",
+            )
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
+}
+
+/// Makes sure that a request with a body has a `Content-Length`, which a CGI-like program needs
+/// as its `CONTENT_LENGTH` (RFC 3875 section 4.1.2).
+///
+/// If the client did not send one, this reads a body of up to `limit` bytes into the memory.
+/// Returns `None` after answering with a 411 when the body is longer, or with a 400 when it
+/// breaks off.
+pub async fn with_content_length(
+    ctx: &mut HttpContext,
+    request: HttpRequest,
+    limit: usize,
+) -> Option<HttpRequest> {
+    // What follows CONNECT is a tunnel and not a body.
+    if request.headers().contains_key(CONTENT_LENGTH) || request.method() == http::Method::CONNECT {
+        return Some(request);
+    }
+    let (mut parts, mut body) = request.into_parts();
+    let mut content = BytesMut::new();
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else {
+            ctx.res = Some(HttpResponse::BuiltinError(400, None));
+            return None;
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if data.len() > limit.saturating_sub(content.len()) {
+            ctx.res = Some(HttpResponse::BuiltinError(411, None));
+            return None;
+        }
+        content.extend_from_slice(&data);
+    }
+    parts.headers.remove(TRANSFER_ENCODING);
+    if !content.is_empty() {
+        parts
+            .headers
+            .insert(CONTENT_LENGTH, HeaderValue::from(content.len()));
+    }
+    let body = Full::new(content.freeze())
+        .map_err(|never| match never {})
+        .boxed_unsync();
+    Some(HttpRequest::from_parts(parts, body))
+}
 
 /// Removes the request headers that a CGI-like program cannot tell apart from others.
 ///
@@ -95,6 +184,45 @@ mod tests {
     use http::HeaderValue;
 
     use super::*;
+
+    // Requirement: a limit that cannot be applied is refused, and never replaced silently.
+    #[test]
+    fn unusable_request_buffers_are_refused() {
+        use ServerConfigurationValue::{Boolean, Number, String as Text};
+        use ferron_core::config::ServerConfigurationDirectiveEntry;
+
+        for (args, expected) in [
+            (vec![Number(0, None)], Some(0)),
+            (vec![Number(5000, None)], Some(5000)),
+            (vec![Number(-1, None)], None),
+            (vec![Boolean(false, None)], None),
+            (vec![Text("1M".to_string(), None)], None),
+            (vec![Number(1, None), Number(2, None)], None),
+            (vec![], None),
+        ] {
+            let case = format!("{args:?}");
+            let entry = ServerConfigurationDirectiveEntry {
+                args,
+                children: None,
+                span: None,
+            };
+            let block = ServerConfigurationBlock {
+                directives: std::sync::Arc::new(
+                    std::iter::once((REQUEST_BUFFER.to_string(), vec![entry])).collect(),
+                ),
+                ..Default::default()
+            };
+            assert_eq!(
+                validate_request_buffer(&block).is_ok(),
+                expected.is_some(),
+                "{case}"
+            );
+            if let Some(expected) = expected {
+                assert_eq!(request_buffer(Some(&block)), expected, "{case}");
+            }
+        }
+        assert_eq!(request_buffer(None), DEFAULT_REQUEST_BUFFER);
+    }
 
     #[test]
     fn only_names_of_letters_digits_and_hyphens_stay() {

@@ -71,10 +71,16 @@ impl Stage<HttpFileContext> for CgiStage {
             return Ok(StageOutcome::Continue);
         }
 
-        let Some(mut request) = ctx.http.req.take() else {
+        let Some(request) = ctx.http.req.take() else {
             return Ok(StageOutcome::Continue);
         };
 
+        let Some(mut request) =
+            ferron_http::cgi::with_content_length(&mut ctx.http, request, config.request_buffer)
+                .await
+        else {
+            return Ok(StageOutcome::Stop);
+        };
         ferron_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx
@@ -921,7 +927,11 @@ mod tests {
             Some((Ok::<_, std::io::Error>(part), sent + 1))
         });
         let body = http_body_util::StreamBody::new(send_wrapper::SendWrapper::new(Box::pin(parts)));
-        http::Request::new(body.boxed_unsync())
+        let mut request = http::Request::new(body.boxed_unsync());
+        request
+            .headers_mut()
+            .insert(http::header::CONTENT_LENGTH, 6.into());
+        request
     }
 
     // Requirement: a program never takes a part of an upload for the whole, also when it needs
@@ -951,9 +961,12 @@ mod tests {
                 futures_util::stream::iter([Ok(Frame::data(bytes::Bytes::from_static(b"part")))]);
             let parts = futures_util::StreamExt::chain(start_of_body, end);
             let parts = send_wrapper::SendWrapper::new(Box::pin(parts));
-            ctx.http.req = Some(http::Request::new(
-                http_body_util::StreamBody::new(parts).boxed_unsync(),
-            ));
+            let mut request =
+                http::Request::new(http_body_util::StreamBody::new(parts).boxed_unsync());
+            request
+                .headers_mut()
+                .insert(http::header::CONTENT_LENGTH, 100.into());
+            ctx.http.req = Some(request);
             zincio::RuntimeBuilder::new()
                 .enable_timer(true)
                 .build()
@@ -977,6 +990,31 @@ mod tests {
                     assert!(!program_dir.join(other).exists());
                 });
         }
+    }
+
+    // Requirement: RFC 3875 section 4.1.2. A program gets the length of a body that the client
+    // sent without one.
+    #[cfg(unix)]
+    #[test]
+    fn a_body_without_a_length_is_measured() {
+        use http_body_util::BodyExt;
+
+        let program = "#!/bin/sh\nprintf 'Content-Type: text/plain\\n\\n'\n\
+                       printf \"$CONTENT_LENGTH:\"\ncat\n";
+        let (_root, mut ctx) = program_request(program, http::Method::POST, &[]);
+        let parts = [&b"1234"[..], b"5678"]
+            .map(|part| Ok(http_body::Frame::data(bytes::Bytes::from_static(part))));
+        let body = http_body_util::StreamBody::new(futures_util::stream::iter(parts));
+        ctx.http.req = Some(http::Request::new(body.boxed_unsync()));
+        let output = zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let body = start(&mut ctx).await.into_body();
+                body.collect().await.unwrap().to_bytes()
+            });
+        assert_eq!(output, "8:12345678");
     }
 
     // Requirement: a program that takes longer than the limit can finish while

@@ -44,10 +44,16 @@ impl FcgiFileStage {
             return Ok(StageOutcome::Continue);
         }
 
-        let Some(mut request) = ctx.http.req.take() else {
+        let Some(request) = ctx.http.req.take() else {
             return Ok(StageOutcome::Continue);
         };
 
+        let Some(mut request) =
+            ferron_http::cgi::with_content_length(&mut ctx.http, request, config.request_buffer)
+                .await
+        else {
+            return Ok(StageOutcome::Stop);
+        };
         ferron_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx

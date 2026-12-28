@@ -59,6 +59,17 @@ impl ferron_core::loader::ModuleLoader for ScgiModuleLoader {
                     subblock_link: None,
                 },
                 DirectiveSubblock::custom("http_scgi"),
+            )
+            .register(
+                Directive {
+                    name: "request_buffer",
+                    usage: "request_buffer <bytes>",
+                    description: "This directive sets the largest request body without a length that Ferron keeps in the memory to find out its length.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: None,
+                },
+                DirectiveSubblock::custom("http_scgi"),
             );
     }
 

@@ -206,7 +206,10 @@ fn an_early_answer_arrives() {
         Ok(Frame::data(Bytes::from_static(&[0; 1000])))
     });
     let parts = send_wrapper::SendWrapper::new(Box::pin(parts));
-    let request = http::Request::new(StreamBody::new(parts).boxed_unsync());
+    let mut request = http::Request::new(StreamBody::new(parts).boxed_unsync());
+    request
+        .headers_mut()
+        .insert(http::header::CONTENT_LENGTH, 1_000_000.into());
     run(async move {
         let response = answer(address, request).await.unwrap();
         assert_eq!(response.status(), 413);
@@ -215,4 +218,26 @@ fn an_early_answer_arrives() {
         assert_eq!(frame.into_data().unwrap(), "too large");
     });
     application.join().unwrap();
+}
+
+// Requirement: RFC 3875 section 4.1.2. The application gets the length of a body that the client
+// sent without one.
+#[test]
+fn a_body_without_a_length_is_measured() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let application = std::thread::spawn(move || {
+        let mut socket = accept(&listener);
+        let variables = read_variables(&mut socket);
+        let mut body = [0; 8];
+        socket.read_exact(&mut body).unwrap();
+        socket.write_all(b"Status: 200\n\n").unwrap();
+        (variables, body)
+    });
+    let parts = [&b"1234"[..], b"5678"].map(|part| Ok(Frame::data(Bytes::from_static(part))));
+    let request = http::Request::new(StreamBody::new(stream::iter(parts)).boxed_unsync());
+    run(async move { answer(address, request).await.map(|_response| ()) }).unwrap();
+    let (variables, body) = application.join().unwrap();
+    assert!(variables.starts_with(b"CONTENT_LENGTH\x008\x00"));
+    assert_eq!(&body, b"12345678");
 }

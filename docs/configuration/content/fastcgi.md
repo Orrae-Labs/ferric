@@ -125,6 +125,27 @@ Ferron keeps idle connections in a pool. Combine keepalive with `limit` to cap t
 
 A connection is used again only after the application has ended the last request and has read all of its body. If the client disconnects before the end of the response, Ferron closes the connection, with or without `keepalive`.
 
+### `request_buffer`
+
+| Nested directive | Arguments         | Description                                                                          | Default   |
+| ---------------- | ----------------- | ------------------------------------------------------------------------------------ | --------- |
+| `request_buffer` | `<bytes: number>` | Largest request body without a `Content-Length` that Ferron accepts, in bytes.       | `1048576` |
+
+```ferron
+example.com {
+    fcgi {
+        backend tcp://127.0.0.1:9000
+        request_buffer 8388608
+    }
+}
+```
+
+FastCGI applications need the length of a request body in `CONTENT_LENGTH`. Some clients don't send it, for example with `Transfer-Encoding: chunked` or when they stream an upload over HTTP/2 or HTTP/3. Ferron then reads the whole body into memory first and sets `CONTENT_LENGTH` itself. If the body is longer than `request_buffer`, the client gets `411 Length Required`. With `0`, this applies to every body without a length.
+
+Each such request can take this much memory, so choose the value with the number of concurrent uploads in mind. A body with a `Content-Length` has no limit here, and Ferron passes it on as it arrives.
+
+`request_buffer` also works in an `fcgi_php` block.
+
 ## `fcgi_php`
 
 `fcgi_php` is a shortcut for PHP FastCGI backends. It enables FastCGI and registers the `.php` extension. Use it for PHP-FPM applications.
