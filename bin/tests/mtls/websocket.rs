@@ -492,7 +492,9 @@ fn an_http2_websocket_reaches_an_http1_backend() {
         assert_eq!(response.status(), 502);
     });
     backend.join().unwrap();
-    assert!(edge.log().contains("did not accept it"), "{}", edge.log());
+    wait_until("the wrong answer is in the log", || {
+        edge.log().contains("did not accept it")
+    });
 }
 
 fn websocket_key(head: &str) -> &str {
