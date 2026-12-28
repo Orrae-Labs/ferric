@@ -5,7 +5,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-use crate::otlp_setup::{create_ferron_container, create_test_files, poll_received};
+use super::{create_ferron_container, create_test_files, poll_received};
 
 async fn create_statsd_container(
     network: &str,

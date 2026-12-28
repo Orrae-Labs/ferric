@@ -194,7 +194,7 @@ fn generate_tsig_secret_base64() -> String {
     base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key_bytes)
 }
 
-pub fn generate_bind9_named_conf_tmpl(
+fn generate_bind9_named_conf_tmpl(
     domains: &[&str],
     tsig_key_name: &str,
     tsig_key_secret: &str,
@@ -280,7 +280,7 @@ pub fn generate_bind9_named_conf_tmpl(
     conf
 }
 
-pub fn generate_bind9_zone_file(domain: &str) -> String {
+fn generate_bind9_zone_file(domain: &str) -> String {
     format!(
         r#"$TTL 300
 @   IN  SOA bind9. admin.{domain}. (
@@ -300,7 +300,7 @@ pub fn generate_bind9_zone_file(domain: &str) -> String {
     )
 }
 
-pub fn generate_custom_resolv_conf(
+fn generate_custom_resolv_conf(
     bind9_container_ip: &IpAddr,
     search_domains: Option<&[&str]>,
 ) -> String {

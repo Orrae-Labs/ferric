@@ -18,7 +18,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-use crate::client::{
+use super::{
     DeltaCoding, assert_dictionary_vary, client, decode, get, get_h3, header, hex, script,
 };
 use e2e::common;

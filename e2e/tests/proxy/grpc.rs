@@ -6,7 +6,8 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-pub mod hello {
+#[expect(unreachable_pub, reason = "prost generates public items")]
+mod hello {
     include!(concat!(env!("OUT_DIR"), "/helloworld.rs"));
 }
 

@@ -18,7 +18,7 @@ mod limit_redis;
 mod limit_zones;
 mod routing;
 
-pub(crate) async fn create_ferron_container(
+async fn create_ferron_container(
     webroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {

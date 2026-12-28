@@ -2,7 +2,7 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use crate::otlp_setup::{
+use super::{
     create_ferron_container, create_otlp_container, create_test_files, find_metric, poll_received,
 };
 

@@ -2,9 +2,7 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use crate::otlp_setup::{
-    create_ferron_container, create_otlp_container, create_test_files, poll_received,
-};
+use super::{create_ferron_container, create_otlp_container, create_test_files, poll_received};
 
 const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const SPAN_ID: &str = "00f067aa0ba902b7";

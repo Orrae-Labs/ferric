@@ -2,9 +2,7 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use crate::otlp_setup::{
-    create_ferron_container, create_otlp_container, create_test_files, poll_received,
-};
+use super::{create_ferron_container, create_otlp_container, create_test_files, poll_received};
 
 #[tokio::test]
 async fn test_otlp_traces_exported() {

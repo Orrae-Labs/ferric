@@ -2,7 +2,7 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use crate::otlp_setup::{create_ferron_container, create_otlp_container, poll_received};
+use super::{create_ferron_container, create_otlp_container, poll_received};
 
 #[tokio::test]
 async fn test_control_plane_global_metadata_in_traces() {
