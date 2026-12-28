@@ -407,6 +407,7 @@
 - **HTTP/1.0 clients notice a response that breaks off**: if a response of unknown length breaks off, Ferron resets the connection. Until now, it looked like the end of a complete response.
 - **The last response of an HTTP/1 connection arrives whole**: Ferron waits up to 10 seconds until the client has received everything before it closes the connection, also if the client sends something at that time (RFC 9112 section 9.6). It checks this on Linux.
 - **Chunk extensions are ignored**: Ferron accepts HTTP/1 requests with chunk extensions, up to 1024 bytes for the line of a chunk and 16 KiB for a request. Until now, the connection ended without a response (RFC 9112 section 7.1.1).
+- **The runtime compiles for musl**: the `zincio` crate did not compile for Linux with musl.
 
 #### HTTP basic authentication
 
