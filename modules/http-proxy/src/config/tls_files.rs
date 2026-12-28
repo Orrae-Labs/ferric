@@ -252,7 +252,7 @@ impl<'config> CredentialEntries<'config> {
     pub(crate) fn of(
         block: &'config ServerConfigurationBlock,
     ) -> Result<Option<Self>, TlsFileError> {
-        let entries = match (first_entry(block, "cert"), first_entry(block, "key")) {
+        let entries = match (last_entry(block, "cert"), last_entry(block, "key")) {
             (None, None) => return Ok(None),
             (Some(cert), Some(key)) => Self { cert, key },
             (Some(_), None) => {
@@ -331,7 +331,7 @@ fn client_credentials_from(
 pub(crate) fn fixed_ca_path(
     proxy: &ServerConfigurationBlock,
 ) -> Result<Option<String>, TlsFileError> {
-    let Some(entry) = first_entry(proxy, "ca") else {
+    let Some(entry) = last_entry(proxy, "ca") else {
         return Ok(None);
     };
     path(entry, "ca", &HashMap::new())?;
@@ -356,7 +356,7 @@ fn ca_bundle_from(
     proxy: &ServerConfigurationBlock,
     variables: &impl Variables,
 ) -> Result<Option<Arc<CaBundle>>, TlsFileError> {
-    let Some(entry) = first_entry(proxy, "ca") else {
+    let Some(entry) = last_entry(proxy, "ca") else {
         return Ok(None);
     };
     let path = path(entry, "ca", variables)?;
@@ -442,14 +442,14 @@ fn read_file(directive: &'static str, path: &str) -> Result<Vec<u8>, TlsFileErro
     })
 }
 
-fn first_entry<'config>(
+fn last_entry<'config>(
     block: &'config ServerConfigurationBlock,
     directive: &str,
 ) -> Option<&'config ServerConfigurationDirectiveEntry> {
     block
         .directives
         .get(directive)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
 }
 
 fn path(
@@ -573,6 +573,30 @@ mod tests {
                 .filter_map(|(name, value)| Some((name, entry(vec![value?], None))))
                 .collect(),
         )
+    }
+
+    // Requirement: the last `ca`, `cert` and `key` of a block count.
+    #[test]
+    fn the_last_path_of_a_repeated_directive_counts() {
+        let paths = |name| {
+            vec![
+                entry(vec![text("first")], None),
+                entry(vec![text(name)], None),
+            ]
+        };
+        let block = ServerConfigurationBlock {
+            directives: Arc::new(
+                ["ca", "cert", "key"]
+                    .map(|name| (name.to_owned(), paths(name)))
+                    .into_iter()
+                    .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        assert_eq!(fixed_ca_path(&block).unwrap().as_deref(), Some("ca"));
+        let credentials = CredentialEntries::of(&block).unwrap().unwrap();
+        let paths = credentials.fixed_paths().unwrap();
+        assert_eq!(paths, ("cert".to_owned(), "key".to_owned()));
     }
 
     #[test]

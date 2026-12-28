@@ -62,44 +62,44 @@ fn entries_of<'a>(
         .map_or(&[], Vec::as_slice)
 }
 
-/// The first argument of the first entry of a directive.
-fn first_arg(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&ServerConfigurationValue> {
-    entries.first().and_then(|entry| entry.args.first())
+/// The first argument of the last entry of a directive, which is the one that counts.
+fn last_arg(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&ServerConfigurationValue> {
+    entries.last().and_then(|entry| entry.args.first())
 }
 
-fn first_str(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&str> {
-    first_arg(entries).and_then(ServerConfigurationValue::as_str)
+fn last_str(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&str> {
+    last_arg(entries).and_then(ServerConfigurationValue::as_str)
 }
 
-fn first_string(
+fn last_string(
     entries: &[ServerConfigurationDirectiveEntry],
     ctx: &ferron_http::HttpContext,
 ) -> Option<String> {
-    first_arg(entries).and_then(|arg| arg.as_string_with_interpolations(ctx))
+    last_arg(entries).and_then(|arg| arg.as_string_with_interpolations(ctx))
 }
 
-fn first_number(entries: &[ServerConfigurationDirectiveEntry]) -> Option<i64> {
-    first_arg(entries).and_then(ServerConfigurationValue::as_number)
+fn last_number(entries: &[ServerConfigurationDirectiveEntry]) -> Option<i64> {
+    last_arg(entries).and_then(ServerConfigurationValue::as_number)
 }
 
 /// Integers are not converted.
-fn first_float(entries: &[ServerConfigurationDirectiveEntry]) -> Option<f64> {
-    first_arg(entries).and_then(ServerConfigurationValue::as_float)
+fn last_float(entries: &[ServerConfigurationDirectiveEntry]) -> Option<f64> {
+    last_arg(entries).and_then(ServerConfigurationValue::as_float)
 }
 
-fn first_duration(entries: &[ServerConfigurationDirectiveEntry]) -> Option<Duration> {
-    first_arg(entries).and_then(ServerConfigurationValue::as_duration)
+fn last_duration(entries: &[ServerConfigurationDirectiveEntry]) -> Option<Duration> {
+    last_arg(entries).and_then(ServerConfigurationValue::as_duration)
 }
 
 /// A bare directive counts as `true`.
-fn first_flag(entries: &[ServerConfigurationDirectiveEntry]) -> Option<bool> {
+fn last_flag(entries: &[ServerConfigurationDirectiveEntry]) -> Option<bool> {
     entries
-        .first()
+        .last()
         .map(ServerConfigurationDirectiveEntry::get_flag)
 }
 
-fn first_positive_u64(entries: &[ServerConfigurationDirectiveEntry]) -> Option<u64> {
-    first_number(entries)
+fn last_positive_u64(entries: &[ServerConfigurationDirectiveEntry]) -> Option<u64> {
+    last_number(entries)
         .filter(|number| *number > 0)
         .and_then(|number| u64::try_from(number).ok())
 }
@@ -129,8 +129,7 @@ fn depends_on_request(value: &ServerConfigurationValue) -> bool {
 )]
 pub(crate) fn backends_depend_on_request(ctx: &ferron_http::HttpContext) -> bool {
     ctx.configuration
-        .get_entries("proxy", false)
-        .first()
+        .get_entry("proxy", false)
         .is_some_and(|proxy| upstreams_have_variables(proxy))
 }
 
@@ -161,8 +160,7 @@ fn upstreams_have_variables(proxy: &ServerConfigurationDirectiveEntry) -> bool {
 pub(crate) fn parse_proxy_config(
     ctx: &ferron_http::HttpContext,
 ) -> Result<Option<ProxyConfig>, Box<dyn Error + Send + Sync>> {
-    let entries = ctx.configuration.get_entries("proxy", false);
-    let Some(entry) = entries.first() else {
+    let Some(entry) = ctx.configuration.get_entry("proxy", false) else {
         return Ok(None);
     };
     let mut cfg = ProxyConfig {
@@ -205,36 +203,36 @@ fn parse_p2c_ewma(children: &ServerConfigurationBlock) -> P2cEwmaParams {
     for (name, entries) in children.directives.iter() {
         match name.as_str() {
             "alpha" => {
-                if let Some(alpha) = first_number(entries) {
+                if let Some(alpha) = last_number(entries) {
                     if (0..=1).contains(&alpha) {
                         ewma_params.alpha = ferron_core::cast::i64_to_f64(alpha);
                     }
-                } else if let Some(alpha) = first_float(entries)
+                } else if let Some(alpha) = last_float(entries)
                     && (0.0..=1.0).contains(&alpha)
                 {
                     ewma_params.alpha = alpha;
                 }
             }
             "decay_half_life" => {
-                if let Some(half_life) = first_duration(entries).map(|d| d.as_secs_f64())
+                if let Some(half_life) = last_duration(entries).map(|d| d.as_secs_f64())
                     && half_life > 0.0
                 {
                     ewma_params.decay_half_life_secs = half_life;
                 }
             }
             "connection_penalty" => {
-                if let Some(penalty) = first_number(entries) {
+                if let Some(penalty) = last_number(entries) {
                     if penalty >= 0 {
                         ewma_params.connection_penalty = ferron_core::cast::i64_to_f64(penalty);
                     }
-                } else if let Some(penalty) = first_float(entries)
+                } else if let Some(penalty) = last_float(entries)
                     && penalty >= 0.0
                 {
                     ewma_params.connection_penalty = penalty;
                 }
             }
             "default_ewma" => {
-                if let Some(default_ewma) = first_duration(entries).map(|d| d.as_secs_f64()) {
+                if let Some(default_ewma) = last_duration(entries).map(|d| d.as_secs_f64()) {
                     // For decayed EWMA, the minimum value is 0
                     // (for infinite elapsed time and for zero
                     // elapsed time => zero EWMA)
@@ -300,7 +298,7 @@ fn parse_proxy_flag(
         "metrics_resolved_ip" => &mut cfg.metrics_resolved_ip,
         _ => return false,
     };
-    if let Some(flag) = first_flag(entries) {
+    if let Some(flag) = last_flag(entries) {
         *target = flag;
     }
     true
@@ -327,16 +325,16 @@ fn parse_proxy_block(
                 }
             }
             "algorithm" => {
-                if let Some(algorithm) = entries.first().map(parse_algorithm).transpose()?.flatten()
+                if let Some(algorithm) = entries.last().map(parse_algorithm).transpose()?.flatten()
                 {
                     cfg.algorithm = algorithm;
                 }
             }
             "circuit_breaker" => {
-                if let Some(enabled) = first_flag(entries) {
+                if let Some(enabled) = last_flag(entries) {
                     cfg.circuit_breaker = enabled.then(|| {
                         let mut circuit_breaker = CircuitBreakerConfig::default();
-                        if let Some(children) = entries.first().and_then(|e| e.children.as_ref()) {
+                        if let Some(children) = entries.last().and_then(|e| e.children.as_ref()) {
                             parse_circuit_breaker(children, &mut circuit_breaker);
                         }
                         circuit_breaker
@@ -344,28 +342,28 @@ fn parse_proxy_block(
                 }
             }
             "max_retries_per_upstream" => {
-                if let Some(retries) = first_number(entries)
+                if let Some(retries) = last_number(entries)
                     && retries >= 0
                 {
                     cfg.max_retries_per_upstream = u32::try_from(retries).unwrap_or(u32::MAX);
                 }
             }
             "tunnel_timeout" => {
-                if first_flag(entries) == Some(false) {
+                if last_flag(entries) == Some(false) {
                     cfg.tunnel_timeout = None;
-                } else if let Some(timeout) = first_duration(entries) {
+                } else if let Some(timeout) = last_duration(entries) {
                     cfg.tunnel_timeout = Some(timeout);
                 }
             }
             "retry_interval" => {
-                if let Some(interval) = first_duration(entries) {
+                if let Some(interval) = last_duration(entries) {
                     cfg.retry_interval = interval;
                 }
             }
             "retry_budget" => {
-                if first_flag(entries) == Some(true) {
+                if last_flag(entries) == Some(true) {
                     let mut retry_budget = RetryBudgetConfig::default();
-                    if let Some(children) = entries.first().and_then(|e| e.children.as_ref()) {
+                    if let Some(children) = entries.last().and_then(|e| e.children.as_ref()) {
                         parse_retry_budget(children, &mut retry_budget);
                     }
                     cfg.retry_budget = Some(retry_budget);
@@ -373,7 +371,7 @@ fn parse_proxy_block(
             }
             "ca" => cfg.ca_bundle = tls_files::ca_bundle(block, ctx)?,
             "proxy_header" => {
-                if let Some(version) = first_str(entries) {
+                if let Some(version) = last_str(entries) {
                     cfg.proxy_header = match version {
                         "v1" => Some(ProxyHeader::V1),
                         "v2" => Some(ProxyHeader::V2),
@@ -387,7 +385,7 @@ fn parse_proxy_block(
                 }
             }
             "affinity" => {
-                if let Some(entry) = entries.first()
+                if let Some(entry) = entries.last()
                     && let Some(affinity_type) = entry
                         .args
                         .first()
@@ -504,5 +502,109 @@ mod tests {
         let upstream = entry("https://a", &[("cert", certificate)]);
         let block = entry("", &[("upstream", upstream)]);
         assert!(!upstreams_have_variables(&block));
+    }
+
+    type Directive<'a> = (&'a str, ServerConfigurationDirectiveEntry);
+
+    fn block_of(directives: Vec<Directive<'_>>) -> ServerConfigurationBlock {
+        let mut block = ServerConfigurationBlock::default();
+        let map = Arc::make_mut(&mut block.directives);
+        for (name, entry) in directives {
+            map.entry(name.to_owned()).or_default().push(entry);
+        }
+        block
+    }
+
+    fn with_children<'a>(
+        name: &'a str,
+        value: &str,
+        children: Vec<Directive<'_>>,
+    ) -> Directive<'a> {
+        let entry = ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::String(value.to_owned(), None)],
+            children: Some(block_of(children)),
+            span: None,
+        };
+        (name, entry)
+    }
+
+    fn bare<'a>(name: &'a str, children: Vec<Directive<'_>>) -> Directive<'a> {
+        let entry = ServerConfigurationDirectiveEntry {
+            children: Some(block_of(children)),
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        (name, entry)
+    }
+
+    fn disabled(name: &str) -> Directive<'_> {
+        let entry = ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::Boolean(false, None)],
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        (name, entry)
+    }
+
+    fn parse(proxies: Vec<Vec<Directive<'_>>>) -> ProxyConfig {
+        let proxies = proxies
+            .into_iter()
+            .map(|directives| bare("proxy", directives))
+            .collect();
+        let mut ctx = ferron_http::HttpContext::default();
+        ctx.configuration.add_layer(Arc::new(block_of(proxies)));
+        parse_proxy_config(&ctx).unwrap().unwrap()
+    }
+
+    fn only_upstream(config: &ProxyConfig) -> String {
+        let [crate::types::upstream::Upstream::Static(upstream)] = config.upstreams.as_slice()
+        else {
+            panic!("{} upstreams", config.upstreams.len());
+        };
+        format!("{upstream:?}")
+    }
+
+    // Requirement: of a repeated directive with one value, the last one counts, as for the other
+    // directives of Ferron.
+    #[test]
+    fn the_last_of_a_repeated_directive_counts() {
+        let value = |name, value| with_children(name, value, Vec::new());
+        let one = |url| vec![with_children("upstream", url, Vec::new())];
+        let config = parse(vec![one("http://first"), one("http://second")]);
+        assert!(only_upstream(&config).contains("http://second"));
+
+        let config = parse(vec![vec![
+            with_children(
+                "upstream",
+                "http://backend",
+                vec![
+                    bare("active_check", vec![value("uri", "/first")]),
+                    bare("active_check", vec![value("uri", "/second")]),
+                ],
+            ),
+            value("algorithm", "random"),
+            value("algorithm", "round_robin"),
+            value("proxy_header", "v1"),
+            value("proxy_header", "v2"),
+            value("retry_interval", "1s"),
+            value("retry_interval", "2s"),
+            bare("http2", Vec::new()),
+            disabled("http2"),
+            bare("circuit_breaker", Vec::new()),
+            disabled("circuit_breaker"),
+            bare("retry_budget", Vec::new()),
+            disabled("retry_budget"),
+            with_children("affinity", "header", vec![value("name", "x-first")]),
+            with_children("affinity", "header", vec![value("name", "x-second")]),
+        ]]);
+        assert!(matches!(
+            config.algorithm,
+            LoadBalancerAlgorithm::RoundRobin
+        ));
+        assert!(matches!(config.proxy_header, Some(ProxyHeader::V2)));
+        assert_eq!(config.retry_interval, Duration::from_secs(2));
+        assert!(!config.http2);
+        assert!(config.circuit_breaker.is_none());
+        assert!(config.retry_budget.is_none());
+        assert!(format!("{:?}", config.affinity).contains("x-second"));
+        assert!(only_upstream(&config).contains("/second"));
     }
 }

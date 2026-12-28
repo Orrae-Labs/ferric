@@ -40,6 +40,12 @@ impl ConfigurationValidator for ProxyConfigurationValidator {
         if let Some(entries) = config.directives.get("proxy") {
             used_directives.insert("proxy".to_string());
             validate_proxy_entries(entries, ctx)?;
+            if let [_, .., last] = entries.as_slice() {
+                ctx.add_best_practice_violation(
+                    "`proxy` is set several times in this block, and only the last one is used; to use several backends, list them as `upstream` in one `proxy` block",
+                    entry_span(last),
+                );
+            }
         }
         Ok(())
     }
@@ -78,7 +84,7 @@ fn validate_lb_algorithm(
     sub: &mut std::collections::HashSet<String>,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     ferron_core::validate_nested!(block, used(sub), algorithm, args(1) => [ServerConfigurationValue::String(_, _)]);
-    if let Some(algorithm) = block.directives.get("algorithm").and_then(|a| a.first())
+    if let Some(algorithm) = block.directives.get("algorithm").and_then(|a| a.last())
         && algorithm
             .args
             .first()
@@ -114,7 +120,7 @@ fn validate_affinity(
     block: &ServerConfigurationBlock,
     sub: &mut std::collections::HashSet<String>,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-    if let Some(entry) = block.directives.get("affinity").and_then(|a| a.first())
+    if let Some(entry) = block.directives.get("affinity").and_then(|a| a.last())
         && let Some(affinity_type) = entry.args.first().and_then(|v| v.as_str())
     {
         parse_affinity_entry(affinity_type, entry).map_err(|e| {
@@ -581,7 +587,7 @@ fn validate_active_check_directives(
     ctx: &mut ConfigurationValidatorContext,
     parent_used: &mut std::collections::HashSet<String>,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-    if let Some(ac_entry) = block.directives.get("active_check").and_then(|d| d.first()) {
+    if let Some(ac_entry) = block.directives.get("active_check").and_then(|d| d.last()) {
         parent_used.insert("active_check".to_string());
         if let Some(active_block) = ac_entry.children.as_ref() {
             let mut sub = std::collections::HashSet::new();
@@ -641,7 +647,7 @@ fn validate_circuit_breaker_directives(
     if let Some(cb_entry) = block
         .directives
         .get("circuit_breaker")
-        .and_then(|d| d.first())
+        .and_then(|d| d.last())
     {
         parent_used.insert("circuit_breaker".to_string());
         if let Some(cb_block) = cb_entry.children.as_ref() {
@@ -706,7 +712,7 @@ fn validate_retry_budget_directives(
     ctx: &mut ConfigurationValidatorContext,
     parent_used: &mut std::collections::HashSet<String>,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-    if let Some(rb_entry) = block.directives.get("retry_budget").and_then(|d| d.first()) {
+    if let Some(rb_entry) = block.directives.get("retry_budget").and_then(|d| d.last()) {
         parent_used.insert("retry_budget".to_string());
         if let Some(rb_block) = rb_entry.children.as_ref() {
             let mut sub = std::collections::HashSet::new();
@@ -786,7 +792,7 @@ fn block_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool>
     block
         .directives
         .get(directive)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .map(ServerConfigurationDirectiveEntry::get_flag)
 }
 
@@ -1145,6 +1151,30 @@ mod tests {
                 .to_string();
             assert!(error.contains(replacement), "{error}");
             validate_proxy_block(&valid, &mut context()).unwrap();
+        }
+    }
+
+    // Requirement: `ferron doctor` tells that a `proxy` in the same block has no effect.
+    #[test]
+    fn several_proxy_directives_in_a_block_are_reported() {
+        for (count, reports) in [(1, 0), (2, 1), (3, 1)] {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String(
+                    "http://127.0.0.1:3000".to_owned(),
+                    None,
+                )],
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            let directives = std::iter::once(("proxy".to_owned(), vec![entry; count]));
+            let block = ServerConfigurationBlock {
+                directives: Arc::new(directives.collect()),
+                ..ServerConfigurationBlock::default()
+            };
+            let mut ctx = context();
+            ProxyConfigurationValidator
+                .validate_block(&block, &mut ctx)
+                .unwrap();
+            assert_eq!(ctx.diagnostics.len(), reports, "{:?}", ctx.diagnostics);
         }
     }
 

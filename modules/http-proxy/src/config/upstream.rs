@@ -8,7 +8,7 @@ use ferron_core::config::ServerConfigurationDirectiveEntry;
 use super::resilience::parse_active_health_check;
 use super::types::ProxyConfig;
 use super::{
-    first_arg, first_duration, first_flag, first_number, first_str, first_string,
+    last_arg, last_duration, last_flag, last_number, last_str, last_string,
     tls_files::client_credentials,
 };
 use crate::types::health::UpstreamHealthCheckConfig;
@@ -93,17 +93,17 @@ impl CommonUpstreamOptions {
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         match name {
             "limit" => {
-                if let Some(limit) = first_number(entries).filter(|limit| *limit > 0) {
+                if let Some(limit) = last_number(entries).filter(|limit| *limit > 0) {
                     self.limit = Some(usize::try_from(limit).unwrap_or(usize::MAX));
                 }
             }
             "idle_timeout" => {
-                if let Some(timeout) = first_duration(entries) {
+                if let Some(timeout) = last_duration(entries) {
                     self.idle_timeout = Some(timeout);
                 }
             }
             "connection_timeout" => {
-                if let Some(arg) = first_arg(entries) {
+                if let Some(arg) = last_arg(entries) {
                     if arg.as_boolean() == Some(false) {
                         self.connection_timeout = ConnectTimeout::Disabled;
                     } else if let Some(duration) = arg.as_duration() {
@@ -112,26 +112,26 @@ impl CommonUpstreamOptions {
                 }
             }
             "dns_servers" => {
-                if let Some(servers) = first_str(entries) {
+                if let Some(servers) = last_str(entries) {
                     self.dns_servers = parse_dns_servers(servers)?;
                 }
             }
             "weight" => {
-                if let Some(weight) = first_number(entries).filter(|weight| *weight > 0) {
+                if let Some(weight) = last_number(entries).filter(|weight| *weight > 0) {
                     self.weight = u32::try_from(weight).unwrap_or(u32::MAX);
                 }
             }
             "priority" => {
-                if let Some(priority) = first_number(entries) {
+                if let Some(priority) = last_number(entries) {
                     self.priority =
                         u16::try_from(priority).unwrap_or(if priority < 0 { 0 } else { u16::MAX });
                 }
             }
             "active_check" => {
-                if let Some(enabled) = first_flag(entries) {
+                if let Some(enabled) = last_flag(entries) {
                     self.health_check_config.enabled = enabled;
                     if enabled
-                        && let Some(children) = entries.first().and_then(|e| e.children.as_ref())
+                        && let Some(children) = entries.last().and_then(|e| e.children.as_ref())
                     {
                         parse_active_health_check(children, &mut self.health_check_config)?;
                     }
@@ -199,12 +199,12 @@ pub(super) fn parse_upstream_entry(
         for (name, entries) in block.directives.iter() {
             match name.as_str() {
                 "unix" => {
-                    if let Some(path) = first_string(entries, ctx) {
+                    if let Some(path) = last_string(entries, ctx) {
                         unix_socket = Some(path);
                     }
                 }
                 "logical_dns" => {
-                    if let Some(flag) = first_flag(entries) {
+                    if let Some(flag) = last_flag(entries) {
                         logical_dns = flag;
                     }
                 }

@@ -5,7 +5,7 @@ use ferron_core::config::ServerConfigurationDirectiveEntry;
 use http::header::HeaderName;
 
 use super::types::ProxyConfig;
-use super::{first_duration, first_flag, first_str};
+use super::{last_duration, last_flag, last_str};
 
 /// Parses a `request_header` entry (`+Name value`, `-Name` or `Name value`).
 ///
@@ -64,7 +64,7 @@ fn cookie_string<'a>(
     directive: &str,
     entries: &'a [ServerConfigurationDirectiveEntry],
 ) -> Result<&'a str, String> {
-    first_str(entries).ok_or_else(|| {
+    last_str(entries).ok_or_else(|| {
         format!("Invalid `{directive}`: the value must be a string without variables")
     })
 }
@@ -89,7 +89,7 @@ fn parse_cookie_affinity(
                 cookie_cfg.name = cookie_name.to_string();
             }
             "ttl" => {
-                let ttl = first_duration(entries)
+                let ttl = last_duration(entries)
                     .ok_or("Invalid `ttl`: the value must be a duration without variables")?;
                 cookie_cfg.ttl = Some(ttl);
             }
@@ -106,10 +106,10 @@ fn parse_cookie_affinity(
                     .map(str::to_owned);
             }
             "secure" => {
-                cookie_cfg.secure = first_flag(entries).unwrap_or(true);
+                cookie_cfg.secure = last_flag(entries).unwrap_or(true);
             }
             "httponly" => {
-                cookie_cfg.httponly = first_flag(entries).unwrap_or(true);
+                cookie_cfg.httponly = last_flag(entries).unwrap_or(true);
             }
             "samesite" => {
                 let mode = cookie_string(name, entries)?;
@@ -161,7 +161,7 @@ pub(crate) fn parse_affinity_entry(
                 .children
                 .as_ref()
                 .and_then(|block| block.directives.get("name"))
-                .and_then(|entries| first_str(entries))
+                .and_then(|entries| last_str(entries))
                 .ok_or("header affinity requires a 'name' subdirective")?;
             let header_name = HeaderName::from_str(header_name)
                 .map_err(|e| format!("Invalid header name '{header_name}': {e}"))?;
@@ -173,7 +173,7 @@ pub(crate) fn parse_affinity_entry(
                 .children
                 .as_ref()
                 .and_then(|block| block.directives.get("variable"))
-                .and_then(|entries| first_str(entries))
+                .and_then(|entries| last_str(entries))
                 .ok_or("hash affinity requires a 'variable' subdirective")?;
             AffinityType::Hash {
                 variable: variable.to_owned(),
