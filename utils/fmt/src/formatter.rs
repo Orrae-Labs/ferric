@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use ferronconf::{
     Block, Config, HostBlock, HostLabels, HostPattern, MatchBlock, Operand, SnippetBlock, Span,
-    Statement, StringPart, Value,
+    Statement, Value,
 };
 
 use crate::config::FormatConfig;
@@ -300,28 +300,13 @@ impl<'a> Formatter<'a> {
             Value::Integer(i, _) => {
                 output.push_str(&i.to_string());
             }
-            // Unlike `f64`, a value writes `1.0` with its point.
-            Value::Float(..) => {
+            // Unlike `f64`, a value writes `1.0` with its point. It also separates the name of
+            // a variable that ends with a brace from the braces after it.
+            Value::Float(..) | Value::InterpolatedString(..) => {
                 output.push_str(&value.to_string());
             }
             Value::Boolean(b, _) => {
                 output.push_str(if *b { "true" } else { "false" });
-            }
-            Value::InterpolatedString(parts, _) => {
-                output.push('"');
-                for part in parts {
-                    match part {
-                        StringPart::Literal(s) => {
-                            output.push_str(&crate::quoting::escape_quoted_string(s));
-                        }
-                        StringPart::Expression(path) => {
-                            output.push_str("{{");
-                            output.push_str(&path.join("."));
-                            output.push_str("}}");
-                        }
-                    }
-                }
-                output.push('"');
             }
         }
     }
@@ -689,6 +674,20 @@ mod tests {
         let config = Config::from_str(input).unwrap();
         let output = format_config(&config, &default_config());
         assert_eq!(output, "cert \"{{env.TLS_CERT}}\"\n");
+    }
+
+    // Requirement: a variable keeps its name, also if it has a brace, quote or line break.
+    #[test]
+    fn names_of_variables_are_kept() {
+        for (input, expected) in [
+            ("a \"{{\nb{\n} }}c\"", "a \"{{b{\\n} }}c\"\n"),
+            ("a \"x\\\"{{b\\\"}}\\n\"", "a \"x\\\"{{b\\\"}}\\n\"\n"),
+        ] {
+            let config = Config::from_str(input).unwrap();
+            let output = format_config(&config, &default_config());
+            assert_eq!(output, expected);
+            assert!(crate::tree::reads_back_as(&output, config));
+        }
     }
 
     #[test]

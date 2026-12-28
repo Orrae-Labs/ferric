@@ -523,6 +523,7 @@
 - **Top-level directives with a block stay directives**: `ferron-fmt` removed the quotes in `log "access" { ... }` at the top level, which made it a block for the host `access`. It now keeps them.
 - **Long files are formatted in time**: for each directive, `ferron-fmt` read the file from its start to find line continuations, so a generated file with 200,000 directives took minutes. The time now grows with the length of the file.
 - **Line continuations after a value with a backslash stay in place**: `ferron-fmt` moved the `\` at the end of a line to a later value if a value before it had a backslash.
+- **Variables whose name ends with a brace**: `ferron-fmt` refused a file with a variable such as `"{{b} }}"` and called it a bug in itself, because it wrote the name without the space after it. It also did not escape a quote or a line break in such a name.
 
 #### CLI utilities
 
