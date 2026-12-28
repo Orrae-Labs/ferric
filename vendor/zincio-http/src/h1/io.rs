@@ -1,0 +1,137 @@
+use std::{
+    cell::RefCell,
+    io::IoSlice,
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use bytes::BytesMut;
+use http::{HeaderMap, Version};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+
+/// A stream that the request body is read from while early hints are written to it.
+///
+/// Both run in one task, so the stream is only ever borrowed for the length of a poll.
+pub(super) struct SharedIo<'a, 'io, Io>(pub(super) &'a RefCell<&'io mut Io>);
+
+impl<Io> SharedIo<'_, '_, Io> {
+    #[inline]
+    fn poll_io<T>(
+        &self,
+        poll: impl FnOnce(Pin<&mut Io>) -> Poll<std::io::Result<T>>,
+    ) -> Poll<std::io::Result<T>>
+    where
+        Io: Unpin,
+    {
+        let mut io = self.0.try_borrow_mut().map_err(std::io::Error::other)?;
+        poll(Pin::new(&mut **io))
+    }
+}
+
+impl<Io: AsyncRead + Unpin> AsyncRead for SharedIo<'_, '_, Io> {
+    #[inline]
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        self.poll_io(|io| io.poll_read(cx, buf))
+    }
+}
+
+impl<Io: AsyncWrite + Unpin> AsyncWrite for SharedIo<'_, '_, Io> {
+    #[inline]
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.poll_io(|io| io.poll_write(cx, buf))
+    }
+
+    #[inline]
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        self.poll_io(|io| io.poll_write_vectored(cx, bufs))
+    }
+
+    #[inline]
+    fn is_write_vectored(&self) -> bool {
+        self.0.try_borrow().is_ok_and(|io| io.is_write_vectored())
+    }
+
+    #[inline]
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.poll_io(|io| io.poll_flush(cx))
+    }
+
+    #[inline]
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.poll_io(|io| io.poll_shutdown(cx))
+    }
+}
+
+/// Reads what the stream has into `read_buf`, and returns how many bytes, with 0 for its end.
+#[inline]
+pub(super) async fn fill_buf(
+    io: &mut (impl AsyncRead + Unpin),
+    read_buf: &mut BytesMut,
+) -> std::io::Result<usize> {
+    if read_buf.capacity() - read_buf.len() < 1024 {
+        read_buf.reserve(1024);
+    }
+    io.read_buf(read_buf).await
+}
+
+#[inline]
+pub(super) async fn write_100_continue(
+    io: &mut (impl AsyncWrite + Unpin),
+    version: Version,
+) -> Result<(), std::io::Error> {
+    if version == Version::HTTP_10 {
+        io.write_all(b"HTTP/1.0 100 Continue\r\n\r\n").await?;
+    } else {
+        io.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+    }
+    io.flush().await?;
+
+    Ok(())
+}
+
+#[inline]
+pub(super) async fn write_early_hints(
+    io: &mut (impl AsyncWrite + Unpin),
+    version: Version,
+    headers: HeaderMap,
+) -> Result<(), std::io::Error> {
+    let mut head = Vec::new();
+    if version == Version::HTTP_10 {
+        head.extend_from_slice(b"HTTP/1.0 103 Early Hints\r\n");
+    } else {
+        head.extend_from_slice(b"HTTP/1.1 103 Early Hints\r\n");
+    }
+    let mut current_header_name = None;
+    for (name, value) in headers {
+        if let Some(name) = name {
+            current_header_name = Some(name);
+        };
+        if let Some(current_header_name) = &current_header_name {
+            head.extend_from_slice(current_header_name.as_str().as_bytes());
+            if value.is_empty() {
+                head.extend_from_slice(b":\r\n");
+                continue;
+            }
+            head.extend_from_slice(b": ");
+            head.extend_from_slice(value.as_bytes());
+            head.extend_from_slice(b"\r\n");
+        }
+    }
+    head.extend_from_slice(b"\r\n");
+
+    io.write_all(&head).await?;
+
+    Ok(())
+}

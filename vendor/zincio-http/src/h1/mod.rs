@@ -1,4 +1,5 @@
 mod body;
+mod io;
 mod options;
 mod write;
 mod writebuf;
@@ -13,7 +14,7 @@ pub(crate) type RawHandle = std::os::fd::RawFd;
 #[cfg(windows)]
 pub(crate) type RawHandle = std::os::windows::io::RawHandle;
 
-use std::{mem::MaybeUninit, time::UNIX_EPOCH};
+use std::{cell::RefCell, mem::MaybeUninit, time::UNIX_EPOCH};
 
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::FutureExt as _;
@@ -21,10 +22,16 @@ use http::{HeaderMap, HeaderValue, Request, Response, Version, header};
 use http_body::Body;
 use http_body_util::Empty;
 use memchr::memchr3_iter;
-use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
-use crate::{EarlyHints, HttpProtocol, Incoming, Upgrade, Upgraded, h1::writebuf::WriteBuf};
+use crate::{
+    EarlyHints, HttpProtocol, Incoming, Upgrade, Upgraded,
+    h1::{
+        body::BodyReader,
+        io::{SharedIo, fill_buf, write_100_continue, write_early_hints},
+        writebuf::WriteBuf,
+    },
+};
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 const WRITE_BUF_BATCH_THRESHOLD: usize = 16384;
@@ -190,29 +197,6 @@ where
     }
 
     #[inline]
-    async fn fill_buf(&mut self) -> Result<usize, std::io::Error> {
-        if self.read_buf.capacity() - self.read_buf.len() < 1024 {
-            self.read_buf.reserve(1024);
-        }
-        let spare_capacity = self.read_buf.spare_capacity_mut();
-        // Safety: The buffer is are read only after the request head has been parsed
-        let n = self
-            .io
-            .read(unsafe {
-                &mut *std::ptr::slice_from_raw_parts_mut(
-                    spare_capacity.as_mut_ptr() as *mut u8,
-                    spare_capacity.len(),
-                )
-            })
-            .await?;
-        if n == 0 {
-            return Ok(0);
-        }
-        unsafe { self.read_buf.set_len(self.read_buf.len() + n) };
-        Ok(n)
-    }
-
-    #[inline]
     async fn get_head(
         &mut self,
     ) -> Result<Option<(Bytes, &mut [MaybeUninit<httparse::Header<'static>>])>, std::io::Error>
@@ -228,7 +212,7 @@ where
             let have_to_read_buf = !just_started || self.read_buf.is_empty();
             just_started = false;
             if have_to_read_buf {
-                let n = self.fill_buf().await?;
+                let n = fill_buf(&mut self.io, &mut self.read_buf).await?;
                 if n == 0 {
                     if whitespace_trimmed.is_none() {
                         return Ok(None);
@@ -446,21 +430,20 @@ where
             let is_head = request.method() == http::Method::HEAD; // Used to inhibit body sending (to keep HTTP protocol compliance)
             let is_100_continue = send_continue_body.is_some();
 
+            let io = RefCell::new(&mut self.io);
+
             // 103 Early Hints
             let early_hints_fut = if self.options.enable_early_hints {
                 let (early_hints, mut early_hints_rx) = EarlyHints::new_lazy();
                 request.extensions_mut().insert(early_hints);
-                // Safety: the function below is used only in futures_util::future::select
-                // Also, another function that would borrow self would read data,
-                // while this function would write data
-                let mut_self = unsafe { std::mem::transmute::<&mut Self, &mut Self>(&mut self) };
+                let mut io = SharedIo(&io);
                 futures_util::future::Either::Left(async move {
                     while let Some((headers, sender)) =
                         std::future::poll_fn(|cx| early_hints_rx.poll_recv(cx)).await
                     {
                         sender
                             .into_inner()
-                            .send(mut_self.write_early_hints(version, headers).await)
+                            .send(write_early_hints(&mut io, version, headers).await)
                             .ok();
                     }
                     futures_util::future::pending::<Result<(), std::io::Error>>().await
@@ -509,25 +492,32 @@ where
 
             let mut continue_sent = false;
             let mut response = {
+                let mut body_reader = BodyReader {
+                    io: SharedIo(&io),
+                    read_buf: &mut self.read_buf,
+                    options: &self.options,
+                };
                 let read_body_fut = async {
                     if chunked {
-                        self.read_chunked_body_fn(
-                            body_tx,
-                            has_trailers,
-                            &send_continue_body,
-                            &mut continue_sent,
-                            version,
-                        )
-                        .await
+                        body_reader
+                            .read_chunked_body_fn(
+                                body_tx,
+                                has_trailers,
+                                &send_continue_body,
+                                &mut continue_sent,
+                                version,
+                            )
+                            .await
                     } else {
-                        self.read_body_fn(
-                            body_tx,
-                            content_length,
-                            &send_continue_body,
-                            &mut continue_sent,
-                            version,
-                        )
-                        .await
+                        body_reader
+                            .read_body_fn(
+                                body_tx,
+                                content_length,
+                                &send_continue_body,
+                                &mut continue_sent,
+                                version,
+                            )
+                            .await
                     }
                 };
                 let read_body_fut_pin = std::pin::pin!(read_body_fut);
@@ -574,7 +564,7 @@ where
                 && !response.status().is_client_error()
                 && !response.status().is_server_error()
             {
-                self.write_100_continue(version).await?;
+                write_100_continue(&mut self.io, version).await?;
             }
 
             // The client must not reuse a connection that ends after this response.

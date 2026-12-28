@@ -9,12 +9,21 @@ use std::{
     task::{Context, Poll},
 };
 
-use bytes::Buf;
+use bytes::{Buf, BytesMut};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri, Version};
 use http_body::Body;
 use memchr::memmem;
 
-use crate::{Incoming, channel::PollReceiver, h1::Http1};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use crate::{
+    Http1Options, Incoming,
+    channel::PollReceiver,
+    h1::{
+        Http1,
+        io::{fill_buf, write_100_continue},
+    },
+};
 
 /// Coordinates `100 Continue` between the request-body consumer and the
 /// socket reader.
@@ -55,10 +64,14 @@ pub(super) type ReadRequest = (
     Option<Arc<ContinueSignal>>,
 );
 
-impl<Io> Http1<Io>
-where
-    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
-{
+/// Reads a request body from the stream and what has been read past the request head.
+pub(super) struct BodyReader<'a, Io> {
+    pub(super) io: Io,
+    pub(super) read_buf: &'a mut BytesMut,
+    pub(super) options: &'a Http1Options,
+}
+
+impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     #[inline]
     pub(crate) async fn read_body_fn(
         &mut self,
@@ -77,7 +90,7 @@ where
                     .is_some_and(|signal| signal.is_wanted())
             {
                 *continue_sent = true;
-                self.write_100_continue(version).await?;
+                write_100_continue(&mut self.io, version).await?;
             }
 
             let have_to_read_buf = !just_started || self.read_buf.is_empty();
@@ -114,7 +127,6 @@ where
         version: Version,
     ) -> Result<bytes::Bytes, std::io::Error> {
         let len = {
-            // Safety: u8 is a primitive type, so we can safely assume initialization
             let mut len_buf_pos: usize = 0;
             let mut just_started = true;
             loop {
@@ -136,7 +148,7 @@ where
                             .is_some_and(|signal| signal.is_wanted())
                     {
                         *continue_sent = true;
-                        self.write_100_continue(version).await?;
+                        write_100_continue(&mut self.io, version).await?;
                     }
                     let Some(n) = self.fill_buf_or_wanted(send_continue_body).await? else {
                         continue;
@@ -171,7 +183,6 @@ where
                 }
             }
         };
-        // Safety: u8 is a primitive type, so we can safely assume initialization
         let mut read = 0;
         if len == 0 && would_have_trailers {
             return Ok(bytes::Bytes::new()); // Empty terminating chunk
@@ -194,7 +205,7 @@ where
                         .is_some_and(|signal| signal.is_wanted())
                 {
                     *continue_sent = true;
-                    self.write_100_continue(version).await?;
+                    write_100_continue(&mut self.io, version).await?;
                 }
                 let Some(n) = self.fill_buf_or_wanted(send_continue_body).await? else {
                     continue;
@@ -217,7 +228,6 @@ where
 
     #[inline]
     pub(crate) async fn read_trailers(&mut self) -> Result<Option<HeaderMap>, std::io::Error> {
-        // Safety: u8 is a primitive type, so we can safely assume initialization
         let mut bytes_read: usize = 0;
         let mut just_started = true;
         while bytes_read < self.options.max_header_size {
@@ -227,7 +237,7 @@ where
             let have_to_read_buf = !just_started || self.read_buf.is_empty();
             just_started = false;
             if have_to_read_buf {
-                let n = self.fill_buf().await?;
+                let n = fill_buf(&mut self.io, self.read_buf).await?;
                 if n == 0 {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::UnexpectedEof,
@@ -304,14 +314,14 @@ where
                 // needs tokio's `macros` feature, which this crate does not
                 // enable.
                 let notified = std::pin::pin!(signal.notify.notified());
-                let fill = std::pin::pin!(self.fill_buf());
+                let fill = std::pin::pin!(fill_buf(&mut self.io, self.read_buf));
                 match futures_util::future::select(notified, fill).await {
                     futures_util::future::Either::Left((_, _)) => Ok(None),
                     futures_util::future::Either::Right((res, _)) => res.map(Some),
                 }
             }
             // No Expect: 100-continue on this request; plain socket read.
-            None => self.fill_buf().await.map(Some),
+            None => fill_buf(&mut self.io, self.read_buf).await.map(Some),
         }
     }
 
@@ -348,7 +358,12 @@ where
         }
         Ok(())
     }
+}
 
+impl<Io> Http1<Io>
+where
+    Io: AsyncRead + AsyncWrite + Unpin + 'static,
+{
     #[inline]
     pub(crate) async fn read_request(&mut self) -> Result<Option<ReadRequest>, std::io::Error> {
         let (request, body_tx, send_continue_body) = {

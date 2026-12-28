@@ -1,5 +1,5 @@
 use futures_util::FutureExt;
-use http::{HeaderMap, HeaderValue, Response, Version, header};
+use http::{HeaderValue, Response, Version, header};
 use http_body::Body;
 use http_body_util::BodyExt;
 use tokio::io::AsyncWriteExt;
@@ -197,56 +197,6 @@ where
         self.io.flush().await?;
         let reclaimed_headers = parts.headers;
         self.cached_headers = Some(reclaimed_headers);
-
-        Ok(())
-    }
-
-    #[inline]
-    pub(crate) async fn write_100_continue(
-        &mut self,
-        version: Version,
-    ) -> Result<(), std::io::Error> {
-        if version == Version::HTTP_10 {
-            self.io.write_all(b"HTTP/1.0 100 Continue\r\n\r\n").await?;
-        } else {
-            self.io.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
-        }
-        self.io.flush().await?;
-
-        Ok(())
-    }
-
-    #[inline]
-    pub(crate) async fn write_early_hints(
-        &mut self,
-        version: Version,
-        headers: HeaderMap,
-    ) -> Result<(), std::io::Error> {
-        let mut head = Vec::new();
-        if version == Version::HTTP_10 {
-            head.extend_from_slice(b"HTTP/1.0 103 Early Hints\r\n");
-        } else {
-            head.extend_from_slice(b"HTTP/1.1 103 Early Hints\r\n");
-        }
-        let mut current_header_name = None;
-        for (name, value) in headers {
-            if let Some(name) = name {
-                current_header_name = Some(name);
-            };
-            if let Some(current_header_name) = &current_header_name {
-                head.extend_from_slice(current_header_name.as_str().as_bytes());
-                if value.is_empty() {
-                    head.extend_from_slice(b":\r\n");
-                    continue;
-                }
-                head.extend_from_slice(b": ");
-                head.extend_from_slice(value.as_bytes());
-                head.extend_from_slice(b"\r\n");
-            }
-        }
-        head.extend_from_slice(b"\r\n");
-
-        self.io.write_all(&head).await?;
 
         Ok(())
     }
