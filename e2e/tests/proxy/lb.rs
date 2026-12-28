@@ -47,6 +47,12 @@ async fn create_ferron_container(
         .await
 }
 
+#[derive(Clone, Copy)]
+enum BackendOrder {
+    Any,
+    Alternating,
+}
+
 #[tokio::test]
 async fn test_lb() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -146,46 +152,49 @@ ferron-weighted-round-robin:80 {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     // Helper to test an algorithm
-    let test_algo = |host: &'static str, count: usize, round_robin: bool| {
+    let test_algo = |host: &'static str, count: usize, backend_order: BackendOrder| {
         let client = client.clone();
         async move {
             let mut previous_body = None;
             for _ in 0..count {
-                if round_robin {
-                    let response = client
-                        .get(format!("http://localhost:{}/whoami", port))
-                        .header("Host", host)
-                        .send()
-                        .await
-                        .unwrap();
-                    assert_eq!(response.status(), reqwest::StatusCode::OK);
-                    let body = response.text().await.unwrap();
-                    assert_ne!(
-                        Some(&body),
-                        previous_body.as_ref(),
-                        "round-robin should select a next backend"
-                    );
-                    previous_body = Some(body);
-                } else {
-                    let response = client
-                        .get(format!("http://localhost:{}/", port))
-                        .header("Host", host)
-                        .send()
-                        .await
-                        .unwrap();
-                    assert_eq!(response.status(), reqwest::StatusCode::OK);
-                    assert_eq!(response.text().await.unwrap(), "Hello, World!");
+                match backend_order {
+                    BackendOrder::Alternating => {
+                        let response = client
+                            .get(format!("http://localhost:{}/whoami", port))
+                            .header("Host", host)
+                            .send()
+                            .await
+                            .unwrap();
+                        assert_eq!(response.status(), reqwest::StatusCode::OK);
+                        let body = response.text().await.unwrap();
+                        assert_ne!(
+                            Some(&body),
+                            previous_body.as_ref(),
+                            "round-robin should select a next backend"
+                        );
+                        previous_body = Some(body);
+                    }
+                    BackendOrder::Any => {
+                        let response = client
+                            .get(format!("http://localhost:{}/", port))
+                            .header("Host", host)
+                            .send()
+                            .await
+                            .unwrap();
+                        assert_eq!(response.status(), reqwest::StatusCode::OK);
+                        assert_eq!(response.text().await.unwrap(), "Hello, World!");
+                    }
                 }
             }
         }
     };
 
-    test_algo("ferron-random", 3, false).await;
-    test_algo("ferron-round-robin", 3, true).await;
-    test_algo("ferron-least-conn", 3, false).await;
-    test_algo("ferron-two-random", 3, false).await;
-    test_algo("ferron-p2c-ewma", 33, false).await; // 10 samples per backend would be warmup...
-    test_algo("ferron-weighted-round-robin", 3, true).await;
+    test_algo("ferron-random", 3, BackendOrder::Any).await;
+    test_algo("ferron-round-robin", 3, BackendOrder::Alternating).await;
+    test_algo("ferron-least-conn", 3, BackendOrder::Any).await;
+    test_algo("ferron-two-random", 3, BackendOrder::Any).await;
+    test_algo("ferron-p2c-ewma", 33, BackendOrder::Any).await; // 10 samples per backend would be warmup...
+    test_algo("ferron-weighted-round-robin", 3, BackendOrder::Alternating).await;
 }
 
 #[tokio::test]

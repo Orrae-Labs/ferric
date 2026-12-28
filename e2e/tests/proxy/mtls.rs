@@ -56,13 +56,18 @@ fn authority(name: &str) -> (Issuer<'static, KeyPair>, String) {
     (Issuer::new(params, key), pem)
 }
 
+enum Validity {
+    Current,
+    Expired,
+}
+
 /// Writes `<file>.crt` and `<file>.key` with a certificate for `cn`.
 fn write_identity(
     dir: &Path,
     file: &str,
     cn: &str,
     issuer: &Issuer<'static, KeyPair>,
-    expired: bool,
+    validity: Validity,
 ) {
     let mut params = CertificateParams::new(vec![backend_name()]).unwrap();
     params.distinguished_name.push(DnType::CommonName, cn);
@@ -70,9 +75,12 @@ fn write_identity(
         ExtendedKeyUsagePurpose::ServerAuth,
         ExtendedKeyUsagePurpose::ClientAuth,
     ];
-    if expired {
-        params.not_before = date_time_ymd(2020, 1, 1);
-        params.not_after = date_time_ymd(2021, 1, 1);
+    match validity {
+        Validity::Current => {}
+        Validity::Expired => {
+            params.not_before = date_time_ymd(2020, 1, 1);
+            params.not_after = date_time_ymd(2021, 1, 1);
+        }
     }
     let key = KeyPair::generate().unwrap();
     let cert = params.signed_by(&key, issuer).unwrap();
@@ -134,10 +142,10 @@ async fn test_proxy_mtls_to_ferron_backend() {
     let (ca, ca_pem) = authority("backend-ca");
     let (other_ca, _) = authority("other-ca");
     crate::common::write_file(dir.join("ca.crt"), ca_pem.as_bytes()).unwrap();
-    write_identity(dir, "server", "server", &ca, false);
-    write_identity(dir, "edge", "edge", &ca, false);
-    write_identity(dir, "other", "edge", &other_ca, false);
-    write_identity(dir, "expired", "edge", &ca, true);
+    write_identity(dir, "server", "server", &ca, Validity::Current);
+    write_identity(dir, "edge", "edge", &ca, Validity::Current);
+    write_identity(dir, "other", "edge", &other_ca, Validity::Current);
+    write_identity(dir, "expired", "edge", &ca, Validity::Expired);
     let edge_config = [
         edge_host("valid.test", Some("edge")),
         edge_host("none.test", None),
@@ -181,7 +189,7 @@ async fn test_proxy_mtls_to_ferron_backend() {
     }
 
     // Rotation: new files in the same place, then a reload.
-    write_identity(dir, "edge", "edge-2", &ca, false);
+    write_identity(dir, "edge", "edge-2", &ca, Validity::Current);
     assert!(get("valid.test").await.1.starts_with("cn=<edge>"));
     testcontainers::bollard::Docker::connect_with_local_defaults()
         .unwrap()
