@@ -539,25 +539,9 @@ fn emit_probe_metrics(
     event_sink: &ferron_observability::CompositeEventSink,
     metrics_resolved_ip: bool,
 ) {
-    use ferron_observability::{Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue};
+    use ferron_observability::{Event, MetricEvent, MetricType, MetricValue};
 
-    // Same attribute set as the other backend scoped proxy metrics, so the
-    // metric name maps to one Prometheus series per backend.
-    let mut health_attrs = Vec::with_capacity(4);
-    health_attrs.push((
-        "ferron.proxy.backend_url",
-        MetricAttributeValue::String(upstream.proxy_to.clone()),
-    ));
-    if let Some(ref unix_path) = upstream.proxy_unix {
-        health_attrs.push((
-            "ferron.proxy.backend_unix_path",
-            MetricAttributeValue::String(unix_path.clone()),
-        ));
-    }
-    health_attrs.extend(crate::metrics::resolved_ip_attrs(
-        metrics_resolved_ip,
-        upstream,
-    ));
+    let health_attrs = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
 
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.proxy.health.duration",

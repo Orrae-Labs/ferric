@@ -18,7 +18,6 @@ use crate::metrics::ProxyMetrics;
 use crate::types::circuit::{CircuitReading, CircuitStatus};
 use crate::types::error::ProxyError;
 use crate::types::retry_budget::SharedRetryBudget;
-use crate::types::upstream::ResolvedUpstream;
 use crate::upstream::AffinityMap;
 use crate::upstream::circuit::emit_circuit_metric;
 use crate::upstream::flapping::emit_flapping_metric;
@@ -264,25 +263,9 @@ fn set_failure_response(ctx: &mut HttpContext, status_code: u16, error_type: &'s
     );
 }
 
-fn backend_attributes(backend: &ResolvedUpstream) -> MetricAttributes {
-    let mut attrs = Vec::with_capacity(4);
-    attrs.push((
-        "ferron.proxy.backend_url",
-        MetricAttributeValue::String(backend.proxy_to.clone()),
-    ));
-    if let Some(ref unix_path) = backend.proxy_unix {
-        attrs.push((
-            "ferron.proxy.backend_unix_path",
-            MetricAttributeValue::String(unix_path.clone()),
-        ));
-    }
-    attrs
-}
-
 fn emit_selected_backend_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolved_ip: bool) {
     for backend in &metrics.selected_backends {
-        let mut attrs = backend_attributes(backend);
-        attrs.extend(crate::metrics::resolved_ip_attrs(resolved_ip, backend));
+        let attrs = crate::metrics::backend_metric_attributes(backend, resolved_ip);
         emit_metric(
             ctx,
             MetricSpec {
@@ -303,9 +286,7 @@ fn upstream_attributes(metrics: &ProxyMetrics, resolved_ip: bool) -> MetricAttri
         .final_selected_backend
         .as_ref()
         .map_or_else(Vec::new, |backend| {
-            let mut attrs = backend_attributes(backend);
-            attrs.extend(crate::metrics::resolved_ip_attrs(resolved_ip, backend));
-            attrs
+            crate::metrics::backend_metric_attributes(backend, resolved_ip)
         })
 }
 

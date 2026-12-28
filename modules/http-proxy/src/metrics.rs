@@ -241,19 +241,20 @@ pub(crate) fn inject_upstream_state_span_attributes(
     }
 }
 
-/// Build resolved IP and DNS status attributes for proxy metrics.
-#[inline]
+/// Every place that emits a metric of one name must use the same attribute set,
+/// or the metric splits into two series per backend. The pool gauges are other
+/// metrics and carry fewer attributes. The DNS outcome has a bounded set of
+/// values, so it does not raise cardinality the way the resolved address does.
 #[must_use]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn resolved_ip_attrs(
-    metrics_resolved_ip: bool,
+pub(crate) fn backend_metric_attributes(
     backend: &types::upstream::ResolvedUpstream,
-) -> Vec<(&'static str, ferron_observability::MetricAttributeValue)> {
-    use ferron_observability::MetricAttributeValue;
-    let mut attrs = Vec::with_capacity(2);
+    metrics_resolved_ip: bool,
+) -> Vec<(&'static str, MetricAttributeValue)> {
+    let mut attrs = backend_attrs(backend);
     if metrics_resolved_ip && let Some(ref ip) = backend.connect_to {
         attrs.push((
             "ferron.proxy.backend_resolved_ip",
@@ -280,18 +281,7 @@ pub(crate) fn emit_backend_excluded(
     metrics_resolved_ip: bool,
 ) {
     use ferron_observability::{MetricAttributeValue, MetricEvent, MetricType, MetricValue};
-    let mut attrs = Vec::with_capacity(5);
-    attrs.push((
-        "ferron.proxy.backend_url",
-        MetricAttributeValue::String(backend.proxy_to.clone()),
-    ));
-    if let Some(ref unix_path) = backend.proxy_unix {
-        attrs.push((
-            "ferron.proxy.backend_unix_path",
-            MetricAttributeValue::String(unix_path.clone()),
-        ));
-    }
-    attrs.extend(resolved_ip_attrs(metrics_resolved_ip, backend));
+    let mut attrs = backend_metric_attributes(backend, metrics_resolved_ip);
     attrs.push((
         "ferron.proxy.reason",
         MetricAttributeValue::StaticStr(reason),
@@ -321,21 +311,7 @@ pub(crate) fn emit_backend_unhealthy(
     trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
-    let mut attrs = Vec::with_capacity(5);
-    attrs.push((
-        "ferron.proxy.backend_url",
-        MetricAttributeValue::String(backend.proxy_to.clone()),
-    ));
-    if let Some(ref unix_path) = backend.proxy_unix {
-        attrs.push((
-            "ferron.proxy.backend_unix_path",
-            MetricAttributeValue::String(unix_path.clone()),
-        ));
-    }
-    attrs.extend(crate::metrics::resolved_ip_attrs(
-        metrics_resolved_ip,
-        backend,
-    ));
+    let mut attrs = backend_metric_attributes(backend, metrics_resolved_ip);
     attrs.push((
         "ferron.proxy.health_check_type",
         MetricAttributeValue::StaticStr(health_check_type),
@@ -438,9 +414,9 @@ pub(crate) async fn cleanup_dns_cache_task() {
 /// Attributes describing a backend: the upstream URL and, when present, the
 /// unix socket path.
 fn backend_attrs(
-    upstream: &Arc<crate::types::upstream::ResolvedUpstream>,
+    upstream: &types::upstream::ResolvedUpstream,
 ) -> Vec<(&'static str, MetricAttributeValue)> {
-    let mut attrs = Vec::with_capacity(2);
+    let mut attrs = Vec::with_capacity(5);
     attrs.push((
         "ferron.proxy.backend_url",
         MetricAttributeValue::String(upstream.proxy_to.clone()),
@@ -621,6 +597,31 @@ mod tests {
                 settings: Arc::default(),
             },
         })
+    }
+
+    #[test]
+    fn a_metric_names_the_resolved_address_only_when_asked_to() {
+        let mut upstream = Arc::unwrap_or_clone(test_upstream());
+        upstream.proxy_unix = Some("/run/backend.sock".to_string());
+
+        let text = |value: &str| MetricAttributeValue::String(value.to_string());
+        let url = ("ferron.proxy.backend_url", text("http://backend:8080"));
+        let unix_path = ("ferron.proxy.backend_unix_path", text("/run/backend.sock"));
+        let resolved_ip = ("ferron.proxy.backend_resolved_ip", text("127.0.0.1:8080"));
+        let dns_status = ("ferron.proxy.dns_status", text("static"));
+        assert_eq!(
+            backend_metric_attributes(&upstream, true),
+            [
+                url.clone(),
+                unix_path.clone(),
+                resolved_ip,
+                dns_status.clone()
+            ]
+        );
+        assert_eq!(
+            backend_metric_attributes(&upstream, false),
+            [url, unix_path, dns_status]
+        );
     }
 
     #[test]

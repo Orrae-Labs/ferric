@@ -419,33 +419,9 @@ pub(crate) fn emit_circuit_metric(
     trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
-    use ferron_observability::{Event, MetricAttributeValue, MetricEvent};
+    use ferron_observability::{Event, MetricEvent};
 
-    let mut attributes = Vec::with_capacity(4);
-    attributes.push((
-        "ferron.proxy.backend_url",
-        MetricAttributeValue::String(upstream.proxy_to.clone()),
-    ));
-    if let Some(ref unix_path) = upstream.proxy_unix {
-        attributes.push((
-            "ferron.proxy.backend_unix_path",
-            MetricAttributeValue::String(unix_path.clone()),
-        ));
-    }
-    if metrics_resolved_ip && let Some(ref resolved_ip) = upstream.connect_to {
-        attributes.push((
-            "ferron.proxy.backend_resolved_ip",
-            MetricAttributeValue::String(resolved_ip.to_string()),
-        ));
-    }
-    // Keep the attribute set identical to the one the per-request proxy metrics
-    // use, otherwise the same metric name is exported as two distinct series.
-    // The DNS outcome has a bounded set of values, so it does not raise
-    // cardinality the way the resolved address does.
-    attributes.push((
-        "ferron.proxy.dns_status",
-        MetricAttributeValue::String(upstream.dns_status.as_label().to_string()),
-    ));
+    let attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
     event_sink.emit(Event::Metric(MetricEvent {
         name,
         attributes,
@@ -467,31 +443,7 @@ fn emit_circuit_transition_metric(
 ) {
     use ferron_observability::{Event, MetricAttributeValue, MetricEvent};
 
-    let mut attributes = Vec::with_capacity(5);
-    attributes.push((
-        "ferron.proxy.backend_url",
-        MetricAttributeValue::String(upstream.proxy_to.clone()),
-    ));
-    if let Some(ref unix_path) = upstream.proxy_unix {
-        attributes.push((
-            "ferron.proxy.backend_unix_path",
-            MetricAttributeValue::String(unix_path.clone()),
-        ));
-    }
-    if metrics_resolved_ip && let Some(ref resolved_ip) = upstream.connect_to {
-        attributes.push((
-            "ferron.proxy.backend_resolved_ip",
-            MetricAttributeValue::String(resolved_ip.to_string()),
-        ));
-    }
-    // Keep the attribute set identical to the one the per-request proxy metrics
-    // use, otherwise the same metric name is exported as two distinct series.
-    // The DNS outcome has a bounded set of values, so it does not raise
-    // cardinality the way the resolved address does.
-    attributes.push((
-        "ferron.proxy.dns_status",
-        MetricAttributeValue::String(upstream.dns_status.as_label().to_string()),
-    ));
+    let attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
 
     if let Some(old_state) = old_state {
         let mut old_attributes = attributes.clone();
