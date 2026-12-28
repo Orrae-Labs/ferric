@@ -383,6 +383,7 @@
 - **`103 Early Hints` and `100 Continue` no longer mix**: over HTTP/1.1, Ferron sends one interim response after the other, and none after the final response has begun.
 - **A file that becomes shorter while it is sent ends the connection**: over plain HTTP/1, the next response could otherwise count as the rest of the file.
 - **A page is not a WebSocket tunnel**: with `h2_enable_connect_protocol`, a client that asked for a WebSocket over HTTP/2 at the URL of a static file got `200`, which means an open tunnel, and then the file. It now gets `501`.
+- **Connections to a backend that vanished end**: Ferron used no TCP keepalive for the connections of the forward proxy, `auth_to`, FastCGI and SCGI, so a tunnel of the forward proxy whose target vanished stayed open forever. The system now closes such a connection a little over two minutes after its last packet.
 
 #### HTTP basic authentication
 

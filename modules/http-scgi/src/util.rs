@@ -36,6 +36,7 @@ impl ConnectedSocket {
     pub(crate) async fn connect_tcp(addr: &str) -> Result<Self, std::io::Error> {
         let socket = zincio::net::TcpStream::connect(addr).await?;
         socket.set_nodelay(true)?;
+        ferron_core::tcp::enable_keepalive(&socket);
         Ok(Self::Tcp {
             socket: socket.into_poll()?,
         })

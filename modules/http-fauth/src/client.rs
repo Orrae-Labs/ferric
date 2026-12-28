@@ -254,6 +254,7 @@ async fn establish_connection(
     let stream = zincio::net::TcpStream::connect(format!("{host}:{port}"))
         .await?
         .into_poll()?;
+    ferron_core::tcp::enable_keepalive(&stream);
 
     let transport = if https {
         Transport::tls(host.to_owned(), no_verification, tls_config)?

@@ -349,6 +349,7 @@ where
         }
     };
 
+    ferron_core::tcp::enable_keepalive(&backend_stream);
     if let Err(err) = backend_stream.set_nodelay(true) {
         emit_log_to_events(
             &events,
@@ -472,6 +473,7 @@ async fn connect_backend(
         }
     };
 
+    ferron_core::tcp::enable_keepalive(&stream);
     if let Err(err) = stream.set_nodelay(true) {
         emit_log_with_attrs(
             ctx,
