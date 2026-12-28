@@ -172,7 +172,6 @@ where
     /// ```
     #[inline]
     pub fn new(io: Io, options: options::Http1Options) -> Self {
-        // Safety: u8 is a primitive type, so we can safely assume initialization
         let read_buf = BytesMut::with_capacity(options.max_header_size);
         let parsed_headers: Box<[MaybeUninit<httparse::Header<'static>>]> =
             Box::new_uninit_slice(options.max_header_count);
