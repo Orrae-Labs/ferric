@@ -16,6 +16,8 @@ const BREAKER: &str = "circuit_breaker {\nmax_fails 3\nopen_duration \"1h\"\n}\n
 enum Upload {
     /// Reads all of it, and answers then.
     Read,
+    /// Waits before each answer, also without an upload.
+    Slow(Duration),
     /// Resets the connection in the middle of it.
     Reset,
 }
@@ -63,10 +65,13 @@ fn serve(mut stream: TcpStream, upload: Upload, started: &AtomicUsize) -> std::i
         if head.starts_with(b"POST") {
             started.fetch_add(1, Ordering::SeqCst);
             match upload {
-                Upload::Read => stream.read_exact(&mut [0; 10])?,
+                Upload::Read | Upload::Slow(_) => stream.read_exact(&mut [0; 10])?,
                 // Closing a socket with unread data resets the connection.
                 Upload::Reset => return stream.read_exact(&mut [0; 1]),
             }
+        }
+        if let Upload::Slow(delay) = upload {
+            std::thread::sleep(delay);
         }
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")?;
     }
@@ -215,6 +220,29 @@ fn a_slow_upload_does_not_hold_the_trial_forever() {
     assert_eq!(status(), 503);
     wait_until("another request makes the trial", || status() == 200);
     drop(trial);
+}
+
+// Requirement: a backend that needs longer than `open_duration` for an answer
+// can recover, however many requests there are.
+#[test]
+fn a_slow_backend_recovers_under_load() {
+    let lab = Lab::new();
+    // Nothing listens on the port at first.
+    let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+    let proxy = format!(
+        "circuit_breaker {{\nmax_fails 1\nopen_duration \"1s\"\n}}\nupstream \"http://{address}\""
+    );
+    let (port, _http2_port, edge) = edge(&lab, &proxy);
+    assert_ne!(get(port, "app.example", &[]).status, 200);
+
+    let listener = TcpListener::bind(address).unwrap();
+    let _backend = Backend::start_on(listener, Upload::Slow(Duration::from_secs(2)));
+    std::thread::scope(|scope| {
+        wait_until("the circuit is closed", || {
+            scope.spawn(|| get(port, "app.example", &[]));
+            edge.log().contains("circuit closed after")
+        });
+    });
 }
 
 #[test]

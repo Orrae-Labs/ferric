@@ -74,8 +74,9 @@ impl Ticket {
 
 /// How the circuit breaker let a request through.
 ///
-/// The result of the request counts only while the closed period or the trial
-/// that it was admitted for lasts.
+/// The result of the request counts only while the closed or half-open period
+/// that it was admitted in lasts, and a failure of a trial only while the trial
+/// has its slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -142,6 +143,8 @@ enum Phase {
         passes: u64,
         /// The trial in progress.
         trial: Option<Trial>,
+        /// Trials that lost their slot, and whose requests still run.
+        replaced: Vec<Ticket>,
     },
 }
 
@@ -182,6 +185,18 @@ impl Circuit {
             (Phase::HalfOpen { .. }, Admission::Unchecked | Admission::Closed(_))
             | (Phase::Closed { .. } | Phase::Open { .. }, _) => false,
         }
+    }
+
+    /// Takes the trial of `admission` out of those that lost their slot.
+    /// Returns whether it was one of them.
+    fn take_replaced(&mut self, admission: Admission) -> bool {
+        let (Phase::HalfOpen { replaced, .. }, Admission::Trial(ticket)) =
+            (&mut self.phase, admission)
+        else {
+            return false;
+        };
+        let index = replaced.iter().position(|other| *other == ticket);
+        index.map(|index| replaced.swap_remove(index)).is_some()
     }
 }
 
@@ -251,7 +266,7 @@ impl CircuitBreakerState {
 
     /// Admits a request, or says why not. An open circuit becomes half-open
     /// once `open_duration` has passed. A trial that takes as long as that loses
-    /// its slot to the request, and its result no longer counts.
+    /// its slot to the request, and only counts if it succeeds after all.
     pub(crate) fn admit(&self, open_duration: Duration) -> Result<Admitted, Refusal> {
         let mut circuit = self.0.lock();
         let mut replaced_trial = false;
@@ -279,13 +294,22 @@ impl CircuitBreakerState {
                 Some(CircuitTransition::HalfOpened { open_for })
             }
         };
-        let passes = match circuit.phase {
-            Phase::HalfOpen { passes, .. } => passes,
-            Phase::Closed { .. } | Phase::Open { .. } => 0,
+        let (passes, replaced) = match &mut circuit.phase {
+            Phase::HalfOpen {
+                passes,
+                trial,
+                replaced,
+            } => {
+                let mut replaced = std::mem::take(replaced);
+                replaced.extend(trial.map(|trial| trial.ticket));
+                (*passes, replaced)
+            }
+            Phase::Closed { .. } | Phase::Open { .. } => (0, Vec::new()),
         };
         let ticket = Ticket::next();
         circuit.phase = Phase::HalfOpen {
             passes,
+            replaced,
             trial: Some(Trial {
                 ticket,
                 started_at: Instant::now(),
@@ -306,6 +330,7 @@ impl CircuitBreakerState {
         config: &CircuitBreakerConfig,
     ) -> Option<CircuitTransition> {
         let mut circuit = self.0.lock();
+        circuit.take_replaced(admission);
         let now = Instant::now();
         let transition = if circuit.holds_trial(admission) {
             CircuitTransition::Reopened
@@ -343,19 +368,25 @@ impl CircuitBreakerState {
     }
 
     /// Records that the backend answered a request with the given admission.
+    ///
+    /// This counts also for a trial that lost its slot. A backend that always
+    /// takes longer than `open_duration` could not recover otherwise.
     pub(crate) fn record_success(
         &self,
         admission: Admission,
         config: &CircuitBreakerConfig,
     ) -> Option<CircuitTransition> {
         let mut circuit = self.0.lock();
-        if !circuit.holds_trial(admission) {
+        let holds_trial = circuit.holds_trial(admission);
+        if !holds_trial && !circuit.take_replaced(admission) {
             return None;
         }
-        let Phase::HalfOpen { passes, trial } = &mut circuit.phase else {
+        let Phase::HalfOpen { passes, trial, .. } = &mut circuit.phase else {
             return None;
         };
-        *trial = None;
+        if holds_trial {
+            *trial = None;
+        }
         *passes = passes.saturating_add(1);
         if *passes < config.consecutive_passes {
             return None;
@@ -389,6 +420,7 @@ impl CircuitBreakerState {
         if was_held && let Phase::HalfOpen { trial, .. } = &mut circuit.phase {
             *trial = None;
         }
+        circuit.take_replaced(admission);
         drop(circuit);
         was_held
     }

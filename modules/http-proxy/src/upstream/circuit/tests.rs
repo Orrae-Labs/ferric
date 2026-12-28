@@ -397,7 +397,7 @@ fn a_trial_without_a_result_makes_room_for_the_next_one() {
 }
 
 // Requirement: a trial that does not end cannot keep the backend away from
-// everyone, and has no say once another request has its slot.
+// everyone, and cannot open the circuit once another request has its slot.
 #[test]
 fn a_trial_that_takes_too_long_is_replaced() {
     let fixture = Fixture::new();
@@ -416,12 +416,46 @@ fn a_trial_that_takes_too_long_is_replaced() {
     assert_eq!(fixture.refusal(&config), Refusal::TrialSlotBusy);
 
     assert!(!fixture.fail(&config, slow));
-    assert!(!fixture.pass(&config, slow));
     drop(fixture.guard(slow));
     assert_eq!(fixture.logs("Upstream half-open trial timed out"), 1);
     assert_eq!(fixture.refusal(&config), Refusal::TrialSlotBusy);
     assert!(fixture.pass(&config, next));
     assert_eq!(fixture.status(), CircuitStatus::Closed);
+}
+
+// Requirement: a backend that answers more slowly than the trials are replaced
+// can still close its circuit, but only with results of this recovery.
+#[test]
+fn a_replaced_trial_counts_if_it_succeeds() {
+    let fixture = Fixture::new();
+    let config = CircuitBreakerConfig {
+        consecutive_passes: 2,
+        ..config(Duration::ZERO)
+    };
+    let replace = || {
+        std::thread::sleep(Duration::from_millis(1100));
+        fixture.admit(&config)
+    };
+    let closed = fixture.admit(&config);
+    fixture.fail(&config, closed);
+    let earlier = fixture.admit(&config);
+    let failing = replace();
+    fixture.fail(&config, failing);
+    assert_eq!(fixture.status(), CircuitStatus::Open);
+
+    let first = fixture.admit(&config);
+    let second = replace();
+    let third = replace();
+    for admission in [closed, earlier, earlier, Admission::Unchecked] {
+        assert!(!fixture.pass(&config, admission));
+    }
+    assert!(!fixture.pass(&config, first));
+    assert!(!fixture.pass(&config, first), "one trial passes once");
+    assert_eq!(fixture.status(), CircuitStatus::HalfOpen);
+    assert_eq!(fixture.refusal(&config), Refusal::TrialSlotBusy);
+    assert!(fixture.pass(&config, second));
+    assert_eq!(fixture.status(), CircuitStatus::Closed);
+    assert!(!fixture.fail(&config, third), "from the half-open period");
 }
 
 // Requirement: `open_total` is 1 while the circuit is open and 0 otherwise, and
