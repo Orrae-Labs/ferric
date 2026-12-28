@@ -5,6 +5,7 @@
 mod access;
 mod client_certificates;
 mod host_tls;
+mod names;
 mod read_kdl;
 mod translate;
 
@@ -35,6 +36,8 @@ pub fn convert_file(input: &Path) -> anyhow::Result<Conversion> {
     let mut converted = translate(&document, input, &mut diagnostics)
         .map_err(|error| anyhow::anyhow!("Error converting the server configuration: {error}"))?;
     host_tls::apply_to_hosts(&mut converted, &mut diagnostics);
+    names::check(&converted.statements)
+        .map_err(|error| anyhow::anyhow!("Error converting the server configuration: {error}"))?;
 
     let mut config = String::new();
     for todo in diagnostics.todos {

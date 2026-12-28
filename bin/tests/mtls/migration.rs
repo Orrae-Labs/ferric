@@ -589,3 +589,33 @@ fn comments_stay_on_one_line_in_a_migration() {
         }
     }
 }
+
+// Requirement: a name that would be read as something else is an error.
+#[test]
+fn names_that_ferron_3_cannot_have_are_an_error_in_a_migration() {
+    let lab = Lab::new();
+    let input = lab.path().join("ferron.kdl");
+    for name in [
+        "a b",
+        "a\\n}\\n* {\\nallow \\\"0.0.0.0/0\\\"",
+        "a;b",
+        "a{",
+        "",
+    ] {
+        for kdl in [
+            format!("app.test {{\nstatus 401\nuser \"{name}\" \"hash\"\n}}\n"),
+            format!("app.test {{\ncondition \"{name}\" {{\nis_equal \"a\" \"b\"\n}}\n}}\n"),
+            format!("app.test {{\nrewrite \"a\" \"b\" \"{name}\"=#true\n}}\n"),
+        ] {
+            std::fs::write(&input, &kdl).unwrap();
+            let error = convert_file(&input).unwrap_err().to_string();
+            assert!(error.contains("a name cannot have"), "{error}");
+        }
+    }
+    std::fs::write(&input, "\"a.test {\\n}\\nb.test\" {\nstatus 200\n}\n").unwrap();
+    assert!(convert_file(&input).is_err());
+
+    let kdl = "\"a.test, [::1]:8080\" {\nstatus 401\nuser \"a@b.test\" \"hash\"\n}\n";
+    let Conversion { config, .. } = convert(&lab, kdl);
+    assert!(config.contains("a@b.test \"hash\""), "{config}");
+}
