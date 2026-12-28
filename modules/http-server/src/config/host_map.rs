@@ -190,16 +190,19 @@ mod tests {
     fn test_hierarchy_priority() {
         let mut tree = RadixTree::new();
 
-        tree.insert(None, Some("com"), "com-resolver".to_string());
         tree.insert(
             None,
             Some("example.com"),
             "example-com-resolver".to_string(),
         );
+        tree.insert(None, Some("*.com"), "wildcard-com-resolver".to_string());
 
         let found = tree.lookup(None, Some("example.com"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "example-com-resolver");
+
+        let found = tree.lookup(None, Some("other.com"));
+        assert_eq!(found.map(String::as_str), Some("wildcard-com-resolver"));
     }
 
     #[test]
@@ -313,8 +316,7 @@ mod tests {
         let mut tree = RadixTree::new();
 
         let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
-        let ip_prefix = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0));
-        tree.insert(Some(ip_prefix), None, "ip-resolver".to_string());
+        tree.insert(Some(ip), None, "ip-resolver".to_string());
         tree.insert(None, Some("example.com"), "hostname-resolver".to_string());
         tree.insert(
             Some(ip),
