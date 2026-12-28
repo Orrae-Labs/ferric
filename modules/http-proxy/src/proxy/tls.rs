@@ -44,19 +44,14 @@ fn default_roots() -> RootCertStore {
 }
 
 #[inline]
-#[expect(
-    clippy::expect_used,
-    reason = "the aws-lc-rs default provider supports the safe default protocol versions (TLS 1.2 and 1.3), so the builder cannot fail"
-)]
 fn build_tls_config(
     protocol: UpstreamProtocol,
     verification: ServerVerification,
     mtls_credentials: Option<Arc<MtlsCredentials>>,
     ca_bundle: Option<Arc<CaBundle>>,
     cache: &TlsClientCache,
-) -> ClientConfig {
-    let builder = ferron_tls::builder::client_config_builder()
-        .expect("failed to initialize Rustls client builder");
+) -> Result<ClientConfig, rustls::Error> {
+    let builder = ferron_tls::builder::client_config_builder()?;
     let builder = match (verification, ca_bundle) {
         (ServerVerification::Skip, _) => builder
             .dangerous()
@@ -83,11 +78,13 @@ fn build_tls_config(
         UpstreamProtocol::Http2Only => vec![b"h2".to_vec()],
     };
 
-    tls_client_config
+    Ok(tls_client_config)
 }
 
+/// # Errors
+///
+/// When rustls rejects the crypto provider of Ferron.
 #[inline]
-#[must_use]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -97,14 +94,14 @@ pub(crate) fn cached_tls_config(
     verification: ServerVerification,
     mtls_credentials: Option<Arc<MtlsCredentials>>,
     ca_bundle: Option<Arc<CaBundle>>,
-) -> Arc<ClientConfig> {
+) -> Result<Arc<ClientConfig>, rustls::Error> {
     let cache = TLS_CLIENT_CACHE.load();
     let cache_key =
         (mtls_credentials.is_none() && ca_bundle.is_none()).then_some((protocol, verification));
     if let Some(cache_key) = cache_key
         && let Some(config) = cache.configs.read().get(&cache_key)
     {
-        return Arc::clone(config);
+        return Ok(Arc::clone(config));
     }
 
     let config = Arc::new(build_tls_config(
@@ -113,14 +110,14 @@ pub(crate) fn cached_tls_config(
         mtls_credentials,
         ca_bundle,
         &cache,
-    ));
-    match cache_key {
+    )?);
+    Ok(match cache_key {
         Some(cache_key) => {
             let mut configs = cache.configs.write();
             Arc::clone(configs.entry(cache_key).or_insert(config))
         }
         None => config,
-    }
+    })
 }
 
 #[inline]

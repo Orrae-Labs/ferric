@@ -363,7 +363,7 @@ async fn send_probe(
         verification,
         mtls,
         connection.ca_bundle.clone(),
-    )
+    )?
     .deref()
     .to_owned();
     // The connector builder sets ALPN itself and panics on a config that has it.

@@ -393,12 +393,14 @@ where
     let connection = &target.upstream.settings.connection;
     let protocol = connection.protocol();
     if target.is_https {
-        let connector = TlsConnector::from(cached_tls_config(
+        let tls_config = cached_tls_config(
             protocol,
             ServerVerification::from_no_verification(connection.no_verification),
             target.upstream.mtls.clone(),
             connection.ca_bundle.clone(),
-        ));
+        )
+        .map_err(|e| ProxyError::TlsHandshakeFailed(e.to_string()))?;
+        let connector = TlsConnector::from(tls_config);
         // Always use the original hostname for TLS SNI, not a pre-resolved IP.
         let host = target.proxy_url.host().ok_or("upstream URL has no host")?;
         let domain = server_name(host)?;
