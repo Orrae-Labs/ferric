@@ -16,7 +16,8 @@ struct ForwardProxySecurityContext {
     _backend: ContainerAsync<GenericImage>,
     _ferron: ContainerAsync<GenericImage>,
     ferron_port: u16,
-    _network: String,
+    // Dropped after the container that mounts it.
+    _config_file: tempfile::NamedTempFile,
 }
 
 impl ForwardProxySecurityContext {
@@ -72,7 +73,7 @@ impl ForwardProxySecurityContext {
             _backend: backend,
             _ferron: ferron,
             ferron_port,
-            _network: network,
+            _config_file: config_file,
         }
     }
 
