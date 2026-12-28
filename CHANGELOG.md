@@ -267,6 +267,7 @@
 - **HTTP/2 requests no longer hang at a reload**: when the response of an HTTP/2 request was ready at the moment of a reload, Ferron sometimes never sent it, and the client waited until its own timeout. It now sends the response and then closes the connection.
 - **A reload no longer resets new connections**: at a reload, Ferron closed a connection on which it had not received a request yet, even if the client had just connected and the request was on its way. Under load, about one client for each reload got `Connection reset by peer`. Ferron now waits for the first request of such a connection until 5 seconds after the reload, and answers it with the previous configuration, including its access rules. With HTTP/2 and HTTP/3, this includes the requests that the client has sent together with the first one.
 - **One connection can no longer take up a whole thread**: under some conditions, a single HTTP/1 or HTTP/2 connection could keep the other connections of its thread waiting for as long as it was open, and it did not end at a reload or shutdown. Each connection now gets a limited turn before the others run.
+- **On-the-fly compression uses the coding that the client prefers, also with `precompressed`**: when `precompressed` was on and no pre-compressed file existed, Ferron compressed the file with the coding that the client wanted least. For `Accept-Encoding: br, gzip;q=0.5` it now uses `br`.
 
 #### HTTP basic authentication
 

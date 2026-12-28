@@ -329,28 +329,19 @@ fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiate
     } else {
         parse_q_value_header_grouped(accept_enc)
     };
-    for group in groups {
-        let mut compression_found = false;
-        for compression in Compression::in_preference_order() {
-            if !group.contains(compression.accept_token()) {
-                continue;
-            }
-            if !compression_found {
-                // FIXME: with `precompressed` on, each later group overwrites
-                // this, so on-the-fly compression uses the lowest-weighted
-                // coding.
-                negotiated.compression = compression;
-                compression_found = true;
-            }
-            if options.precompressed {
-                negotiated.precompressed_candidates.push(compression);
-            } else {
-                break;
-            }
-        }
-        if !options.precompressed && compression_found {
-            break;
-        }
+    let mut acceptable = groups.iter().flat_map(|equal_weight| {
+        Compression::in_preference_order()
+            .filter(|compression| equal_weight.contains(compression.accept_token()))
+    });
+    if options.precompressed {
+        negotiated.precompressed_candidates = acceptable.collect();
+        negotiated.compression = negotiated
+            .precompressed_candidates
+            .first()
+            .copied()
+            .unwrap_or(Compression::Identity);
+    } else {
+        negotiated.compression = acceptable.next().unwrap_or(Compression::Identity);
     }
     negotiated
 }
@@ -1081,17 +1072,16 @@ mod tests {
                 negotiated.precompressed_candidates, expected,
                 "{accept_encoding}"
             );
+            // Used when no precompressed file exists.
+            let first = expected.first().copied().unwrap_or(Compression::Identity);
+            assert_eq!(negotiated.compression, first, "{accept_encoding}");
 
             rep.compression = Some(CompressionOptions {
                 precompressed: false,
                 dictionaries: false,
             });
             let negotiated = negotiate_compression(&headers, &rep);
-            assert_eq!(
-                negotiated.compression,
-                expected.first().copied().unwrap_or(Compression::Identity),
-                "{accept_encoding}"
-            );
+            assert_eq!(negotiated.compression, first, "{accept_encoding}");
             assert_eq!(negotiated.precompressed_candidates, [], "{accept_encoding}");
         }
     }
