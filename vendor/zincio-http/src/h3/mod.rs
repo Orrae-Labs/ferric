@@ -540,10 +540,12 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             stream_error_callback.as_ref(),
         ));
         std::future::poll_fn(|cx| {
-            if let Poll::Ready(served) = serving.as_mut().poll(cx) {
-                return Poll::Ready(Ok(served));
+            // The cancellation goes first, so that the handler does not make an
+            // answer of the end of the request body that comes with it.
+            if let Poll::Ready(error) = cancellation.poll(cx) {
+                return Poll::Ready(Err(error));
             }
-            cancellation.poll(cx).map(Err)
+            serving.as_mut().poll(cx).map(Ok)
         })
         .await
         // Here the request handler and the response body are dropped.

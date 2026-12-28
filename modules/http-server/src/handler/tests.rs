@@ -7,7 +7,9 @@ use async_trait::async_trait;
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse};
-use ferron_observability::CompositeEventSink;
+use ferron_observability::{
+    AccessVisitor, CompositeEventSink, Event, EventSink, Measurement, SignedOrFloat,
+};
 use ferron_tls::config::TlsClientAuthConfig;
 use http::Response;
 use http_body_util::{BodyExt, Empty, Full};
@@ -62,6 +64,91 @@ impl Stage<HttpContext> for Guard {
     }
 }
 
+/// Learns who the client is, and then waits forever where `test_wait` is set.
+/// It records the status that it is told on a cancellation.
+struct Wait(Arc<Mutex<Vec<u16>>>);
+
+#[async_trait(?Send)]
+impl Stage<HttpContext> for Wait {
+    fn name(&self) -> &'static str {
+        "test_wait"
+    }
+
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        if ctx.configuration.get_flag("test_wait", true) {
+            ctx.auth_user = Some("alice".to_string());
+            ctx.remote_address = Some("203.0.113.9:1".parse().unwrap());
+            std::future::pending::<()>().await;
+        }
+        Ok(StageOutcome::Continue)
+    }
+
+    fn cancelled(&self, ctx: &mut HttpContext) {
+        if let Some(HttpResponse::BuiltinError(status, _)) = ctx.res {
+            self.0.lock().push(status);
+        }
+    }
+}
+
+/// Keeps the access log as `user ip status` lines, and the names of the metrics.
+#[derive(Default)]
+struct Recorder {
+    lines: Mutex<Vec<String>>,
+    metrics: Mutex<Vec<(&'static str, bool)>>,
+}
+
+impl EventSink for Recorder {
+    fn emit(&self, event: Event) {
+        match event {
+            Event::Access(access) => {
+                let mut line = Line::default();
+                access.visit(&mut line);
+                let Line { user, ip, status } = line;
+                self.lines.lock().push(format!("{user} {ip} {status}"));
+            }
+            Event::Metric(metric) => {
+                let is_decrease = matches!(
+                    metric.measurement,
+                    Measurement::UpDownCounter(SignedOrFloat::I64(-1))
+                );
+                self.metrics.lock().push((metric.name, is_decrease));
+            }
+            Event::Log(_) | Event::Trace(_) => {}
+        }
+    }
+
+    fn processes_access(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Default)]
+struct Line {
+    user: String,
+    ip: String,
+    status: u64,
+}
+
+impl AccessVisitor for Line {
+    fn field_string(&mut self, name: &str, value: &str) {
+        match name {
+            "auth_user" => self.user = value.to_string(),
+            "client_ip" => self.ip = value.to_string(),
+            _ => {}
+        }
+    }
+
+    fn field_u64(&mut self, name: &str, value: u64) {
+        if name == "status" {
+            self.status = value;
+        }
+    }
+
+    fn field_f64(&mut self, _name: &str, _value: f64) {}
+
+    fn field_bool(&mut self, _name: &str, _value: bool) {}
+}
+
 /// Prepends the `test_rewrite` value to the request path.
 struct Rewrite;
 
@@ -108,6 +195,8 @@ struct TestServer {
     before_tls_pipeline: Pipeline<HttpContext>,
     resolver: ThreeStageResolver,
     seen_paths: Arc<Mutex<Vec<String>>>,
+    cancelled: Arc<Mutex<Vec<u16>>>,
+    recorder: Arc<Recorder>,
 }
 
 impl TestServer {
@@ -126,11 +215,13 @@ impl TestServer {
             client_auth.insert(filters, PolicySource::Stated(policy));
         }
         let seen_paths = Arc::new(Mutex::new(Vec::new()));
+        let cancelled = Arc::new(Mutex::new(Vec::new()));
         Self {
             pipeline: Pipeline::new()
                 .add_stage(Arc::new(Rewrite))
                 .add_stage(Arc::new(RecordPath(Arc::clone(&seen_paths))))
-                .add_stage(Arc::new(Guard)),
+                .add_stage(Arc::new(Guard))
+                .add_stage(Arc::new(Wait(Arc::clone(&cancelled)))),
             file_pipeline: Pipeline::new().add_stage(Arc::new(ServeFile)),
             error_pipeline: Pipeline::new(),
             before_tls_pipeline: Pipeline::new().add_stage(Arc::new(HttpsRedirectStage)),
@@ -140,6 +231,8 @@ impl TestServer {
                 client_auth,
             ),
             seen_paths,
+            cancelled,
+            recorder: Arc::default(),
         }
     }
 
@@ -185,7 +278,7 @@ impl TestServer {
                 http3_alt_svc: false,
                 https_port,
                 listener_port: None,
-                events: CompositeEventSink::new(Vec::new()),
+                events: CompositeEventSink::new(vec![self.recorder.clone()]),
                 timeout_duration: None,
                 host_control_plane_metadata: None,
                 host_control_plane_span_links: None,
@@ -717,4 +810,33 @@ async fn connect_over_http3_is_refused() {
         .await;
     // The page of the pipeline is no tunnel.
     assert_eq!((status, stages.len()), (501, 1));
+}
+
+// Requirement: a request that the client cancels is logged and counted once,
+// with what is known about it. Its stages learn about it, too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancelled_request_is_logged_and_counted() {
+    let (_dir, root) = web_root(&["s.txt"]);
+    let server = TestServer::new(&format!(
+        "*:80 {{\n root {root}\n location /wait {{\n test_wait\n }}\n}}"
+    ));
+
+    let waiting = server.get("/wait");
+    let elapsed = tokio::time::timeout(std::time::Duration::from_millis(20), waiting).await;
+    assert!(elapsed.is_err(), "the request waits");
+    assert_eq!(
+        std::mem::take(&mut *server.recorder.lines.lock()),
+        ["alice 203.0.113.9 499"]
+    );
+    assert_eq!(std::mem::take(&mut *server.cancelled.lock()), [499]);
+    let cancelled = std::mem::take(&mut *server.recorder.metrics.lock());
+
+    assert_eq!(server.get("/s.txt").await.0, 200);
+    assert_eq!(*server.recorder.lines.lock(), ["- 127.0.0.1 200"]);
+    assert!(server.cancelled.lock().is_empty());
+    // The gauge of the active requests goes down before the others are sent.
+    assert_eq!(cancelled, *server.recorder.metrics.lock());
+    assert_eq!(cancelled[0], ("http.server.active_requests", false));
+    assert_eq!(cancelled[1], ("http.server.active_requests", true));
+    assert!(cancelled.len() > 2, "{cancelled:?}");
 }

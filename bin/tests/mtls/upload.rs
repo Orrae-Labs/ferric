@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::support::{Ferron, Response, connect, exchange, free_port, get, get_path, wait_until};
+use super::support::{
+    Ferron, Response, block_on, connect, exchange, free_port, get, get_path, http3_client,
+    tls_client, wait_until,
+};
 use super::{GLOBAL, Lab, assert_ok, upstream};
 
 const BREAKER: &str = "circuit_breaker {\nmax_fails 3\nopen_duration \"1h\"\n}\n";
@@ -320,11 +323,98 @@ fn uploads_that_clients_break_off_do_not_open_the_circuit() {
                 cancel_http2(http2_port, || backend.wait_for_uploads(uploads))
             })
             .collect();
-        // A cancelled stream ends its request, which then logs nothing itself.
         wait_until("the edge got each cancellation", || {
-            edge.log().matches("reset by peer").count() == 4
+            edge.log().matches("\"POST / HTTP/2.0\" 499").count() == 4
         });
         assert_ok(&get(http1_port, "app.example", &[]), "ok");
+    }
+}
+
+// Requirement: clients can't hide requests from the access log, nor from what
+// bans and limits them, when they don't wait for the answer.
+#[test]
+fn requests_that_clients_give_up_are_logged_and_counted() {
+    let lab = Lab::new();
+    let backend = Backend::start(Upload::Slow(PAUSE));
+    let (tls_port, http2_port) = (free_port(), free_port());
+    let host = |protection: &str| {
+        format!(
+            "console_log\n{protection}\nproxy {{\nupstream \"http://{}\"\n}}",
+            backend.address
+        )
+    };
+    let config = |protection: &str| {
+        format!(
+            "{GLOBAL}\n*:{tls_port} {{\ntls \"{}\" \"{}\"\nhttp {{\nprotocols h1 h3\n}}\n{}\n}}\n\
+             *:{http2_port} {{\nhttp {{\nprotocols h2c\n}}\n{}\n}}\n",
+            lab.server.cert.display(),
+            lab.server.key.display(),
+            host(""),
+            host(protection),
+        )
+    };
+    let edge = Ferron::start(lab.path(), "edge", tls_port, &config(""));
+
+    // HTTP/2: the client cancels the stream, or closes the connection.
+    let cancelled = cancel_http2(http2_port, || backend.wait_for_uploads(1));
+    let closed = start_http2(http2_port, b"abc");
+    backend.wait_for_uploads(2);
+    drop(closed);
+    wait_until("both are in the log", || {
+        edge.log().matches("\"POST / HTTP/2.0\" 499").count() == 2
+    });
+    drop(cancelled);
+
+    // HTTP/3
+    block_on(async {
+        let mut client = http3_client(lab.ca.roots(), tls_port).await;
+        let request = http::Request::post(format!("https://localhost:{tls_port}/"))
+            .body(())
+            .unwrap();
+        let mut stream = client.send_request(request).await.unwrap();
+        stream
+            .send_data(bytes::Bytes::from_static(b"abc"))
+            .await
+            .unwrap();
+        while backend.uploads.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        stream.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED);
+        stream.stop_stream(h3::error::Code::H3_REQUEST_CANCELLED);
+        while !edge.log().contains("\"POST / HTTP/3.0\" 499") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+
+    // HTTP/1.1 has no cancellation, and the request goes on without the client.
+    let mut stream = tls_client(connect(tls_port).unwrap(), &lab.ca.roots(), None);
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    stream.flush().unwrap();
+    drop(stream);
+    wait_until("it is in the log", || {
+        edge.log().contains("\"GET / HTTP/1.1\" ")
+    });
+    drop(edge);
+
+    for (protection, refusal) in [
+        (
+            "abuse_protection {\nerror_rate_threshold {\nevents 2\nwindow \"60s\"\n\
+             status_codes \"499\"\n}\n}",
+            403,
+        ),
+        ("rate_limit {\nrate 1\nburst 1\nkey remote_address\n}", 429),
+    ] {
+        let edge = Ferron::start(lab.path(), "edge", tls_port, &config(protection));
+        let _streams: Vec<_> = (0..4)
+            .map(|_| cancel_http2(http2_port, || std::thread::sleep(PAUSE / 9)))
+            .collect();
+        wait_until("the client is refused", || {
+            edge.log()
+                .contains(&format!("\"POST / HTTP/2.0\" {refusal}"))
+        });
+        assert!(edge.log().contains("\"POST / HTTP/2.0\" 499"));
     }
 }
 

@@ -180,6 +180,15 @@ pub trait Stage<C>: Send + Sync {
     fn is_applicable(&self, _config: Option<&ServerConfigurationBlock>) -> bool {
         true
     }
+
+    /// Called when the request goes away while the pipeline runs, for example
+    /// because the client cancelled it. No other method of this stage is called
+    /// for the request after that, in particular not `run_inverse`.
+    ///
+    /// It is also called for a stage that has not run, so what `run` left in the
+    /// context has to tell. The default does nothing.
+    #[inline]
+    fn cancelled(&self, _ctx: &mut C) {}
 }
 
 /// Observability hooks invoked around each stage during pipeline execution.
@@ -313,6 +322,14 @@ impl<C> Pipeline<C> {
     ) -> Result<Vec<&'a Arc<dyn Stage<C>>>, PipelineError> {
         self.execute_without_inverse_with_hooks(ctx, &mut NoHooks)
             .await
+    }
+
+    /// Tells every stage that the request is gone, see [`Stage::cancelled`].
+    #[inline]
+    pub fn cancelled(&self, ctx: &mut C) {
+        for stage in self.stages.iter().rev() {
+            stage.cancelled(ctx);
+        }
     }
 
     /// Execute inverse (cleanup) operations for the given stages in reverse order.

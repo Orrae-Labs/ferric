@@ -12,6 +12,7 @@ mod request_utils;
 mod tests;
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::SocketAddr;
@@ -220,6 +221,23 @@ struct RequestReport {
     route: Option<String>,
 }
 
+impl RequestReport {
+    /// Collects what the stages found out about the request.
+    fn take_from(
+        ctx: &mut HttpContext,
+        resolved_control_plane_metadata: ControlPlaneMetadata,
+        route: Option<String>,
+    ) -> Self {
+        Self {
+            auth_user: ctx.auth_user.take(),
+            final_remote_address: ctx.remote_address,
+            custom_fields: ctx.extensions.remove::<CustomAccessLogFields>(),
+            resolved_control_plane_metadata,
+            route,
+        }
+    }
+}
+
 /// The inner handler's result: the response, whether to hide the `Server`
 /// header, and the data reported after the response.
 struct InnerOutcome {
@@ -249,9 +267,54 @@ impl InnerOutcome {
     }
 }
 
+/// The status in the access log and the metrics for a request that ended before
+/// it had a response, as in nginx. It is never sent.
+const CLIENT_CLOSED_REQUEST: u16 = 499;
+
+/// Lends the context to a pipeline. When the request goes away in the meantime,
+/// what the context knows about it is saved for the access log.
+struct PipelineContext<'a> {
+    ctx: &'a mut HttpContext,
+    pipeline: &'a Pipeline<HttpContext>,
+    saved: &'a RefCell<RequestReport>,
+    control_plane_metadata: ControlPlaneMetadata,
+    route: Option<String>,
+    phase: PipelinePhase,
+}
+
+/// Whether the pipeline that a [`PipelineContext`] was lent to has ended.
+enum PipelinePhase {
+    Running,
+    Ended,
+}
+
+impl PipelineContext<'_> {
+    fn end(mut self) {
+        self.phase = PipelinePhase::Ended;
+    }
+}
+
+impl Drop for PipelineContext<'_> {
+    fn drop(&mut self) {
+        match self.phase {
+            PipelinePhase::Running => {}
+            PipelinePhase::Ended => return,
+        }
+        self.ctx.res = Some(HttpResponse::BuiltinError(CLIENT_CLOSED_REQUEST, None));
+        self.pipeline.cancelled(self.ctx);
+        *self.saved.borrow_mut() = RequestReport::take_from(
+            self.ctx,
+            self.control_plane_metadata.take(),
+            self.route.take(),
+        );
+    }
+}
+
 /// Values of one request that the inner handler and its helpers share.
 struct RequestScope<'a> {
     input: &'a RequestHandlerInput<'a>,
+    /// What is known about the request if it ends without a response.
+    saved_report: &'a RefCell<RequestReport>,
     request_trace_context: Option<&'a trace_context::TraceContext>,
     request_span_key: Option<&'a str>,
 }
@@ -713,20 +776,28 @@ pub async fn request_handler(
         )
     });
 
-    let request_timer = std::time::Instant::now();
+    // Before `request` moves into `request_handler_inner`.
+    let request_headers = access_log_headers(events, &request);
 
-    // Collect request headers before moving `request` into handler_inner
-    // (only needed for access logging, skip when no access sinks are configured,
-    // even if metrics/traces sinks are present)
-    let request_headers = if events.has_access_sinks() {
-        collect_header_pairs(request.headers())
-    } else {
-        Vec::new()
+    let saved_report = RefCell::new(RequestReport::default());
+    let pending = PendingCompletion {
+        completion: metadata.map(|metadata| Completion {
+            events,
+            metadata,
+            request_headers,
+            remote_address: input.remote_address,
+            request_span_key: request_span_key.clone(),
+            trace_context: event_trace_context,
+            started: std::time::Instant::now(),
+        }),
+        active_request_guard,
+        saved_report: &saved_report,
     };
 
     let request_policy = input.request_policy();
     let scope = RequestScope {
         input: &input,
+        saved_report: &saved_report,
         request_trace_context: request_trace_context.as_ref(),
         request_span_key: request_span_key.as_deref(),
     };
@@ -738,36 +809,28 @@ pub async fn request_handler(
         opens_tunnel,
         report,
     } = request_handler_inner(request, &scope, request_policy.as_ref()).await;
+    saved_report.replace(report);
     if is_extended {
         response = scope.answer_extended_connect(response).await;
     } else if is_connect && !opens_tunnel {
         response = scope.refuse_success(response).await;
     }
-
-    if let Some(metadata) = metadata {
-        // Compute duration and extract response info only when some sink may consume them.
-        let completion = Completion {
-            events,
-            metadata,
-            report,
-            request_headers,
-            remote_address: input.remote_address,
-            request_span_key,
-            trace_context: event_trace_context,
-            duration_secs: request_timer.elapsed().as_secs_f64(),
-            timestamp: chrono::Local::now(),
-        };
-        // Decrement active requests before the request metrics are emitted.
-        // It would happen even when the pipeline timed out...
-        drop(active_request_guard);
-        emit_request_completion(completion, &response);
-    }
+    pending.finish(&response);
 
     if let Ok(response) = &mut response {
         let http3_alt_port = input.http3_alt_port(request_policy.as_ref());
         add_response_headers(response, http3_alt_port, hide_server);
     }
     response
+}
+
+/// The headers of `request` for the access log. Empty if nothing writes one.
+fn access_log_headers(events: &CompositeEventSink, request: &HttpRequest) -> Vec<(String, String)> {
+    if events.has_access_sinks() {
+        collect_header_pairs(request.headers())
+    } else {
+        Vec::new()
+    }
 }
 
 /// Starts the `ferron.request` span. Returns its key, or `None` when the
@@ -811,60 +874,115 @@ fn add_response_headers(
     }
 }
 
-/// Everything reported once a request has a response.
+/// Reports a request when it has a response, or when it is dropped without one
+/// because the client is gone. Every request that got here is thus counted and
+/// logged.
+struct PendingCompletion<'a> {
+    /// `None` without event sinks, and once it is reported.
+    completion: Option<Completion<'a>>,
+    active_request_guard: Option<ActiveRequestGuard<'a>>,
+    saved_report: &'a RefCell<RequestReport>,
+}
+
+impl PendingCompletion<'_> {
+    fn finish(mut self, response: &Result<Response<ResponseBody>, io::Error>) {
+        self.emit(&ResponseSummary::new(response));
+    }
+
+    fn emit(&mut self, response: &ResponseSummary) {
+        // Decrement active requests before the request metrics are emitted.
+        // It would happen even when the pipeline timed out...
+        drop(self.active_request_guard.take());
+        if let Some(completion) = self.completion.take() {
+            emit_request_completion(completion, self.saved_report.take(), response);
+        }
+    }
+}
+
+impl Drop for PendingCompletion<'_> {
+    fn drop(&mut self) {
+        if self.completion.is_some() {
+            self.emit(&ResponseSummary::cancelled());
+        }
+    }
+}
+
+/// What is known about a request from its start, to report its end.
 struct Completion<'a> {
     events: &'a CompositeEventSink,
     metadata: RequestMetadata,
-    report: RequestReport,
     request_headers: Vec<(String, String)>,
     /// The remote address of the connection, used when no stage changed it.
     remote_address: Option<SocketAddr>,
     request_span_key: Option<String>,
     trace_context: Option<ferron_observability::EventTraceContext>,
-    duration_secs: f64,
-    timestamp: chrono::DateTime<chrono::Local>,
+    started: std::time::Instant,
 }
 
 /// Status, `Content-Length` and headers of a response, for metrics and the
-/// access log. A failed request is reported as status 500.
-fn response_summary(
-    response: &Result<Response<ResponseBody>, io::Error>,
-) -> (u16, Option<u64>, Vec<(String, String)>) {
-    response.as_ref().map_or_else(
-        |_| (500, None, vec![]),
-        |r| {
-            let content_length = r
-                .headers()
-                .get(http::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse().ok());
-            (
-                r.status().as_u16(),
-                content_length,
-                collect_header_pairs(r.headers()),
-            )
-        },
-    )
+/// access log.
+struct ResponseSummary {
+    status: u16,
+    content_length: Option<u64>,
+    headers: Vec<(String, String)>,
+    /// Why there is no response, for the request span.
+    error: Option<String>,
+}
+
+impl ResponseSummary {
+    /// A failed request is reported as status 500.
+    fn new(response: &Result<Response<ResponseBody>, io::Error>) -> Self {
+        match response {
+            Ok(response) => Self {
+                status: response.status().as_u16(),
+                content_length: response
+                    .headers()
+                    .get(http::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse().ok()),
+                headers: collect_header_pairs(response.headers()),
+                error: None,
+            },
+            Err(error) => Self::without_response(500, error.to_string()),
+        }
+    }
+
+    /// The request ended before it had a response.
+    fn cancelled() -> Self {
+        Self::without_response(
+            CLIENT_CLOSED_REQUEST,
+            "the client closed the request".to_owned(),
+        )
+    }
+
+    const fn without_response(status: u16, error: String) -> Self {
+        Self {
+            status,
+            content_length: None,
+            headers: Vec::new(),
+            error: Some(error),
+        }
+    }
 }
 
 /// Emits the request duration and count metrics, the access log and the end
 /// of the request span.
 fn emit_request_completion(
     completion: Completion<'_>,
-    response: &Result<Response<ResponseBody>, io::Error>,
+    report: RequestReport,
+    response: &ResponseSummary,
 ) {
     let Completion {
         events,
         metadata,
-        report,
         request_headers,
         remote_address,
         request_span_key,
         trace_context,
-        duration_secs,
-        timestamp,
+        started,
     } = completion;
-    let (status_code, content_length, response_headers) = response_summary(response);
+    let status_code = response.status;
+    let duration_secs = started.elapsed().as_secs_f64();
 
     emit_request_metrics(
         events,
@@ -887,21 +1005,17 @@ fn emit_request_completion(
         server: metadata.server,
         auth_user: report.auth_user,
         status: status_code,
-        content_length,
+        content_length: response.content_length,
         duration_secs,
         request_headers,
-        response_headers,
-        timestamp,
+        response_headers: response.headers.clone(),
+        timestamp: chrono::Local::now(),
         trace_context,
         custom_fields: report.custom_fields,
         control_plane_metadata: report.resolved_control_plane_metadata.clone(),
     })));
 
     if let Some(request_span_key) = request_span_key {
-        let error_description = response
-            .as_ref()
-            .err()
-            .map(std::string::ToString::to_string);
         let mut end_attrs = Vec::with_capacity(3);
         end_attrs.push((
             "http.response.status_code",
@@ -922,7 +1036,7 @@ fn emit_request_completion(
         events.emit(Event::Trace(TraceEvent::EndSpan {
             key: Cow::Owned(request_span_key),
             name: Cow::Borrowed("ferron.request"),
-            error: error_description,
+            error: response.error.clone(),
             attributes: end_attrs,
             control_plane_metadata: report.resolved_control_plane_metadata,
         }));
@@ -1276,25 +1390,65 @@ async fn request_handler_inner(
         .and_then(|v| v.as_string_with_interpolations(&ctx));
     ctx.req = request;
 
-    run_request_pipelines(
-        &mut ctx,
+    serve_from_pipelines(
+        ctx,
         scope,
         &resolution,
         &routing_path,
+        RequestReport {
+            resolved_control_plane_metadata,
+            route,
+            ..RequestReport::default()
+        },
+        admin_email,
+    )
+    .await
+}
+
+/// Runs the pipelines of the host and turns what they left into the response.
+/// `routed` is what the routing found out about the request.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn serve_from_pipelines(
+    mut ctx: HttpContext,
+    scope: &RequestScope<'_>,
+    resolution: &crate::config::resolver::ResolutionResult,
+    routing_path: &str,
+    routed: RequestReport,
+    admin_email: Option<String>,
+) -> InnerOutcome {
+    let RequestReport {
+        resolved_control_plane_metadata,
+        route,
+        ..
+    } = routed;
+    let lent = PipelineContext {
+        ctx: &mut ctx,
+        pipeline: scope.input.pipeline,
+        saved: scope.saved_report,
+        control_plane_metadata: resolved_control_plane_metadata.clone(),
+        route: route.clone(),
+        phase: PipelinePhase::Running,
+    };
+    run_request_pipelines(
+        lent.ctx,
+        scope,
+        resolution,
+        routing_path,
         resolved_control_plane_metadata.clone(),
     )
     .await;
+    lent.end();
 
-    let report = RequestReport {
-        auth_user: ctx.auth_user.take(),
-        final_remote_address: ctx.remote_address,
-        custom_fields: ctx.extensions.remove::<CustomAccessLogFields>(),
-        resolved_control_plane_metadata,
-        route,
-    };
     let hide_server = ctx.hide_server;
     let opens_tunnel = ctx.extensions.contains_key::<OpensTunnel>();
-    let response = final_response(ctx, scope, admin_email, &report).await;
+    // The error pages may take a while, too.
+    *scope.saved_report.borrow_mut() =
+        RequestReport::take_from(&mut ctx, resolved_control_plane_metadata.clone(), route);
+    let response = final_response(ctx, scope, admin_email, resolved_control_plane_metadata).await;
+    let report = scope.saved_report.take();
     InnerOutcome {
         response,
         hide_server,
@@ -1318,7 +1472,17 @@ async fn answer_without_tls(
     refusal: &Refusal<'_>,
     route: Option<String>,
 ) -> InnerOutcome {
-    if let Err(error) = scope.input.before_tls_pipeline.execute(&mut ctx).await {
+    let lent = PipelineContext {
+        ctx: &mut ctx,
+        pipeline: scope.input.before_tls_pipeline,
+        saved: scope.saved_report,
+        control_plane_metadata: None,
+        route: route.clone(),
+        phase: PipelinePhase::Running,
+    };
+    let result = scope.input.before_tls_pipeline.execute(lent.ctx).await;
+    lent.end();
+    if let Err(error) = result {
         scope.log_error(
             format!("Pipeline execution error: {error}"),
             "pipeline_error",
@@ -1455,7 +1619,7 @@ async fn final_response(
     ctx: HttpContext,
     scope: &RequestScope<'_>,
     admin_email: Option<String>,
-    report: &RequestReport,
+    control_plane_metadata: ControlPlaneMetadata,
 ) -> Result<Response<ResponseBody>, io::Error> {
     let trace_context = ctx
         .extensions
@@ -1473,7 +1637,7 @@ async fn final_response(
                 configuration: ctx.configuration,
                 trace_context,
                 parent_span_key: scope.request_span_key,
-                control_plane_metadata: report.resolved_control_plane_metadata.clone(),
+                control_plane_metadata,
                 variables: ctx.variables,
             },
         )

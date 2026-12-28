@@ -302,6 +302,12 @@ impl Stage<HttpContext> for AbuseProtectionStage {
         self.record_error_rate_event(ctx);
         Ok(())
     }
+
+    /// A request that the client gives up counts with the status that it has in
+    /// the access log.
+    fn cancelled(&self, ctx: &mut HttpContext) {
+        self.record_error_rate_event(ctx);
+    }
 }
 
 #[cfg(test)]
@@ -534,10 +540,11 @@ mod tests {
         ctx.res = Some(ferron_http::HttpResponse::BuiltinError(404, None));
 
         // Requirement: two 404 responses within the window meet a threshold of
-        // two and ban the client through the stage's own registry.
+        // two and ban the client through the stage's own registry. A cancelled
+        // request counts the same.
         stage.run_inverse(&mut ctx).await.unwrap();
         assert!(!is_banned(&registry, addr.ip(), &config));
-        stage.run_inverse(&mut ctx).await.unwrap();
+        stage.cancelled(&mut ctx);
         assert!(is_banned(&registry, addr.ip(), &config));
     }
 

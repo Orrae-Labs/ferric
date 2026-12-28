@@ -63,6 +63,17 @@ example.com {
 
 Active pipeline modules can add access log fields. A field appears only when its module handles the request.
 
+### Cancelled requests
+
+Each request gets one line, when its response starts. A request that ends before that has the status `499`, no `content_length`, and the time until its end in `duration_secs`. The client never sees this status. It means one of these:
+
+- The client cancelled the request, or closed its HTTP/2 or HTTP/3 connection.
+- The client broke off an upload, or sent an invalid body, over HTTP/1.1. If the connection still works, Ferron answers with `400`.
+
+Ferron doesn't notice when an HTTP/1.1 client leaves without an upload. Such a request goes on, and is logged with the status of its response.
+
+Metrics and request spans have the same status. [Rate limits](/docs/configuration/content/rate-limit) count these requests like others. To ban clients that cancel many requests, add `499` to the `status_codes` of an [error rate threshold](/docs/configuration/content/abuse-ban#error-rate-threshold). The circuit breaker doesn't count a cancelled request as a failure of the backend.
+
 ## Log formats
 
 ### JSON

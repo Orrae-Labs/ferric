@@ -151,7 +151,7 @@ Ferron tracks events per IP address and per event type:
 - Rate limit events: emitted by the rate limiting module when a client exceeds its limit.
 - Brute force events: emitted by the basic authentication module after repeated failed logins.
 - Custom events: emitted by other modules or by `abuse_event`.
-- Error rate events: counted by the abuse protection module after the pipeline completes, when the final status code matches `status_codes`. For example, 404 and 403.
+- Error rate events: counted by the abuse protection module after the pipeline completes, when the final status code matches `status_codes`. For example, 404 and 403. A request that the client cancels before it has a response counts as `499`.
 
 Events sit in a sliding window. When the count inside the window reaches the threshold, Ferron bans the IP.
 

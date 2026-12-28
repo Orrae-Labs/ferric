@@ -336,7 +336,17 @@ where
             upgrade,
         );
         zincio::spawn_detached(async move {
-            cancelled.run_until_cancelled_owned(driver).await;
+            // The cancellation goes first (unlike in `run_until_cancelled`), so
+            // that the handler ends without an answer that nobody would get.
+            let mut cancelled = std::pin::pin!(cancelled.cancelled_owned());
+            let mut driver = std::pin::pin!(driver);
+            std::future::poll_fn(|cx| {
+                if cancelled.as_mut().poll(cx).is_ready() {
+                    return std::task::Poll::Ready(());
+                }
+                driver.as_mut().poll(cx)
+            })
+            .await;
         });
     }
 
