@@ -464,50 +464,46 @@ impl From<TicketKeyComponents> for TicketKey {
     }
 }
 
-/// A single ticket encryptor using a specific key.
+/// Encrypts and decrypts tickets with one key.
 ///
-/// Implements RFC 5077 ticket format:
-/// - Encryption: AES-256-CBC with PKCS#7 padding
-/// - Authentication: HMAC-SHA256
-/// - Ticket structure: IV (16B) || Ciphertext || HMAC (32B)
+/// A ticket is a random IV (16 bytes), the AES-256-CBC ciphertext with PKCS#7
+/// padding, and an HMAC-SHA256 tag (32 bytes) over both. Unlike the format
+/// recommended in RFC 5077, it does not name its key.
 struct CustomTicketEncryptor {
-    encrypt_key: PaddedBlockEncryptingKey,
-    decrypt_key: PaddedBlockDecryptingKey,
-    hmac_key: HmacKey,
-    /// Key name (sent in clear with tickets)
-    _key_name: [u8; 16],
+    encryption: PaddedBlockEncryptingKey,
+    decryption: PaddedBlockDecryptingKey,
+    authentication: HmacKey,
 }
 
 impl CustomTicketEncryptor {
     fn new(key: &TicketKey) -> Result<Self, aws_lc_rs::error::Unspecified> {
         let aes_unbound = UnboundCipherKey::new(&AES_256, &key.aes_key)?;
-        let encrypt_key = PaddedBlockEncryptingKey::cbc_pkcs7(aes_unbound)?;
+        let encryption = PaddedBlockEncryptingKey::cbc_pkcs7(aes_unbound)?;
 
         let aes_unbound = UnboundCipherKey::new(&AES_256, &key.aes_key)?;
-        let decrypt_key = PaddedBlockDecryptingKey::cbc_pkcs7(aes_unbound)?;
+        let decryption = PaddedBlockDecryptingKey::cbc_pkcs7(aes_unbound)?;
 
-        let hmac_key = HmacKey::new(hmac::HMAC_SHA256, &key.hmac_key);
+        let authentication = HmacKey::new(hmac::HMAC_SHA256, &key.hmac_key);
 
         Ok(Self {
-            encrypt_key,
-            decrypt_key,
-            hmac_key,
-            _key_name: key.key_name,
+            encryption,
+            decryption,
+            authentication,
         })
     }
 
     fn encrypt(&self, plaintext: &[u8]) -> Option<Vec<u8>> {
         let mut in_out = plaintext.to_vec();
 
-        let decrypt_ctx = self.encrypt_key.encrypt(&mut in_out).ok()?;
+        let decrypt_ctx = self.encryption.encrypt(&mut in_out).ok()?;
 
         let iv: &[u8] = (&decrypt_ctx).try_into().ok()?;
 
         let mut ticket = iv.to_vec();
         ticket.extend_from_slice(&in_out);
 
-        let hmac = hmac::sign(&self.hmac_key, &ticket);
-        ticket.extend_from_slice(hmac.as_ref());
+        let tag = hmac::sign(&self.authentication, &ticket);
+        ticket.extend_from_slice(tag.as_ref());
 
         Some(ticket)
     }
@@ -516,11 +512,11 @@ impl CustomTicketEncryptor {
         let (authenticated, hmac_received) = ticket.split_last_chunk::<32>()?;
         let (iv, ciphertext) = authenticated.split_first_chunk::<AES_CBC_IV_LEN>()?;
 
-        hmac::verify(&self.hmac_key, authenticated, hmac_received).ok()?;
+        hmac::verify(&self.authentication, authenticated, hmac_received).ok()?;
 
         let mut plaintext = ciphertext.to_vec();
         let decrypt_ctx = aws_lc_rs::cipher::DecryptionContext::Iv128(FixedLength::from(*iv));
-        let decrypted = self.decrypt_key.decrypt(&mut plaintext, decrypt_ctx).ok()?;
+        let decrypted = self.decryption.decrypt(&mut plaintext, decrypt_ctx).ok()?;
 
         Some(decrypted.to_vec())
     }
