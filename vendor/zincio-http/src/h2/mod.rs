@@ -159,7 +159,15 @@ where
             send_date_header: self.options.send_date_header,
             max_concurrent_streams: self.options.max_concurrent_streams,
             initial_stream_window_size: self.options.initial_stream_window_size,
-            initial_connection_window_size: self.options.initial_connection_window_size,
+            initial_connection_window_size: self
+                .options
+                .initial_connection_window_size
+                .unwrap_or_else(|| {
+                    self.options
+                        .initial_stream_window_size
+                        .saturating_mul(codec::STREAMS_PER_CONNECTION_WINDOW)
+                        .clamp(codec::MIN_CONNECTION_RECEIVE_WINDOW, codec::MAX_WINDOW_SIZE)
+                }),
             max_frame_size: self.options.max_frame_size,
             max_header_list_size: self.options.max_header_list_size,
             enable_connect_protocol: self.options.enable_connect_protocol,

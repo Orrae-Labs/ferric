@@ -1186,3 +1186,128 @@ fn the_connection_send_window_starts_at_65535() {
         assert_eq!(announced, window.saturating_sub(65_535));
     }
 }
+
+/// The code of the RST_STREAM for `id` in `decoded`.
+fn reset_code(decoded: &[Frame], id: u32) -> Option<u32> {
+    decoded.iter().find_map(|frame| match frame {
+        Frame::Reset {
+            stream_id,
+            error_code,
+        } if *stream_id == id => Some(*error_code),
+        _ => None,
+    })
+}
+
+#[test]
+fn data_beyond_a_receive_window_is_a_flow_control_error() {
+    // RFC 9113 Section 6.9.1. The handler never reads. The client has
+    // acknowledged our SETTINGS, so the stream window is 1000 octets.
+    let opts = ConnectionOptions {
+        initial_stream_window_size: 1000,
+        initial_connection_window_size: 65_535,
+        ..Default::default()
+    };
+    let script = |streams: u32, length: usize, padding: u8| {
+        client_script(|writer, out| {
+            writer.write_settings_ack(out);
+            for id in (1..).step_by(2).take(streams as usize) {
+                writer.write_headers(out, id, false, true, None, &get_block(&[]));
+                if padding == 0 {
+                    writer.write_data(out, id, false, &vec![0; length]);
+                } else {
+                    let payload = length + 1 + usize::from(padding);
+                    out.extend_from_slice(&u32::try_from(payload).unwrap().to_be_bytes()[1..]);
+                    out.extend_from_slice(&[0x00, 0x08]);
+                    out.extend_from_slice(&id.to_be_bytes());
+                    out.push(padding);
+                    out.resize(out.len() + length + usize::from(padding), 0);
+                }
+            }
+        })
+    };
+    let flow_control = Some(Reason::FlowControlError.code());
+    for (length, padding, expected) in [
+        (1000, 0, None),
+        (1001, 0, flow_control),
+        (799, 200, None),
+        (800, 200, flow_control),
+    ] {
+        let (decoded, _) = run_probe(&script(1, length, padding), opts);
+        assert_eq!(reset_code(&decoded, 1), expected, "{length} + {padding}");
+        assert_eq!(goaway_code(&decoded), None, "{length} + {padding}");
+    }
+    // 65 * 1000 octets fit the window of the connection, 66 * 1000 don't.
+    for (streams, expected) in [(65, None), (66, flow_control)] {
+        let (decoded, _) = run_probe(&script(streams, 1000, 0), opts);
+        assert_eq!(goaway_code(&decoded), expected, "{streams} streams");
+    }
+}
+
+#[test]
+fn a_client_may_use_the_default_window_until_it_acknowledges_ours() {
+    // RFC 9113 Section 6.9.2: 65535 octets sent before our SETTINGS arrived
+    // are legal, and leave the window negative.
+    let opts = ConnectionOptions {
+        initial_stream_window_size: 1000,
+        ..Default::default()
+    };
+    let data = [
+        vec![0; 16_384],
+        vec![0; 16_384],
+        vec![0; 16_384],
+        vec![0; 16_383],
+    ];
+    for (extra, expected) in [(false, None), (true, Some(Reason::FlowControlError.code()))] {
+        let script = client_script(|writer, out| {
+            writer.write_headers(out, 1, false, true, None, &get_block(&[]));
+            for data in &data {
+                writer.write_data(out, 1, false, data);
+            }
+            writer.write_settings_ack(out);
+            if extra {
+                writer.write_data(out, 1, false, b"x");
+            }
+        });
+        let (decoded, _) = run_probe(&script, opts);
+        assert_eq!(reset_code(&decoded, 1), expected);
+        assert_eq!(goaway_code(&decoded), None);
+    }
+}
+
+#[test]
+fn data_that_nobody_reads_is_credited_to_the_connection() {
+    // RFC 9113 Section 6.9.1: DATA on a stream that we closed still counts.
+    // Four times the window arrives here, and each octet comes back once.
+    let block = malformed_request_block();
+    let window = 65_535 * 4;
+    let script = client_script(|writer, out| {
+        writer.write_headers(out, 1, false, true, None, &block);
+        for _ in 0..16 {
+            writer.write_data(out, 1, false, &[0; 16_000]);
+        }
+    });
+    let (decoded, _) = run_probe(
+        &script,
+        ConnectionOptions {
+            initial_connection_window_size: window,
+            ..Default::default()
+        },
+    );
+    assert_eq!(goaway_code(&decoded), None, "{decoded:?}");
+    let credit: u32 = decoded
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::WindowUpdate {
+                stream_id: 0,
+                increment,
+            } => Some(*increment),
+            _ => None,
+        })
+        .sum();
+    let announced = credit - (window - 65_535);
+    // The last part waits until it is half of the window.
+    assert!(
+        announced <= 256_000 && announced > 256_000 - window / 2,
+        "{announced}"
+    );
+}

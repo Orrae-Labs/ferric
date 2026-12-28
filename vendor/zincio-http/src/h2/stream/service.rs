@@ -1,3 +1,5 @@
+use std::task::ready;
+
 use super::*;
 
 enum ServicePoll<ResB> {
@@ -10,10 +12,7 @@ enum ServicePoll<ResB> {
     /// The final response is ready to be piped to the connection.
     Body(ResB),
     /// The stream is upgraded
-    Upgrade(
-        super::super::upgrade::UpgradedSendStreamTask,
-        kanal::AsyncSender<u32>,
-    ),
+    Upgrade(Box<Tunnel>),
 }
 
 pin_project! {
@@ -61,7 +60,7 @@ pin_project! {
             upgrade: Option<(
                 oneshot::Sender<crate::Upgraded>,
                 Arc<AtomicBool>,
-                kanal::AsyncReceiver<super::BodyMsg>,
+                BodyReader,
             )>,
         },
         Body {
@@ -73,9 +72,89 @@ pin_project! {
         },
         Upgrade {
             #[pin]
-            task: super::super::upgrade::UpgradedSendStreamTask,
-            _reset_tx: kanal::AsyncSender<u32>,
+            tunnel: Pin<Box<Tunnel>>,
         },
+    }
+}
+
+pin_project! {
+    /// Moves the data of an upgraded stream in both directions, until its owner
+    /// has nothing more to send.
+    struct Tunnel {
+        #[pin]
+        outgoing: super::super::upgrade::UpgradedSendStreamTask,
+        outgoing_done: bool,
+        // Room for one message: a chunk counts as read once the owner has taken
+        // the one before it.
+        #[pin]
+        incoming: SendSlot<super::BodyMsg>,
+        body: Option<BodyReader>,
+        // Resets arrive by dropping this, so nothing is sent here. A closed
+        // channel would mean a reset.
+        _reset_tx: kanal::AsyncSender<u32>,
+    }
+}
+
+impl Tunnel {
+    fn new(
+        body: BodyReader,
+        msg_tx: kanal::AsyncSender<StreamMsg>,
+        wake_tx: kanal::AsyncSender<()>,
+    ) -> (super::super::upgrade::H2Upgraded, Self) {
+        let (incoming_tx, incoming_rx) = kanal::bounded_async(1);
+        let (reset_tx, reset_rx) = kanal::bounded_async(1);
+        let (io, outgoing) = super::super::upgrade::pair(incoming_rx, msg_tx, reset_rx, wake_tx);
+        let tunnel = Self {
+            outgoing,
+            outgoing_done: false,
+            incoming: SendSlot::new(incoming_tx),
+            body: Some(body),
+            _reset_tx: reset_tx,
+        };
+        (io, tunnel)
+    }
+
+    /// Passes on what has arrived. `Pending` while the owner has a message to
+    /// take, `Ready` when there is none.
+    fn poll_incoming(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut this = self.project();
+        loop {
+            if let Some(Err(_)) = ready!(this.incoming.as_mut().poll_sent(cx)) {
+                // The owner is gone.
+                *this.body = None;
+            }
+            let Some(body) = this.body.as_ref() else {
+                return Poll::Ready(());
+            };
+            let message = match body.poll_next(cx) {
+                Poll::Ready(BodyEvent::Data(data)) => super::BodyMsg::Data(data),
+                Poll::Ready(BodyEvent::Trailers(trailers)) => super::BodyMsg::Trailers(trailers),
+                Poll::Ready(BodyEvent::End) => {
+                    *this.body = None;
+                    super::BodyMsg::EndStream
+                }
+                Poll::Ready(BodyEvent::Broken) => {
+                    *this.body = None;
+                    return Poll::Ready(());
+                }
+                Poll::Pending => return Poll::Ready(()),
+            };
+            this.incoming.as_mut().start_send(message);
+        }
+    }
+}
+
+impl Future for Tunnel {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let incoming = self.as_mut().poll_incoming(cx);
+        let this = self.project();
+        if !*this.outgoing_done {
+            ready!(this.outgoing.poll(cx));
+            *this.outgoing_done = true;
+        }
+        incoming
     }
 }
 
@@ -94,7 +173,7 @@ impl<Fut, ResB> StreamDriver<Fut, ResB> {
         upgrade: Option<(
             oneshot::Sender<crate::Upgraded>,
             Arc<AtomicBool>,
-            kanal::AsyncReceiver<super::BodyMsg>,
+            BodyReader,
         )>,
     ) -> Self {
         Self {
@@ -201,10 +280,9 @@ where
                             });
                             continue;
                         }
-                        ServicePoll::Upgrade(task, reset_tx) => {
+                        ServicePoll::Upgrade(tunnel) => {
                             this.state.set(StreamDriverState::Upgrade {
-                                task,
-                                _reset_tx: reset_tx,
+                                tunnel: Box::into_pin(tunnel),
                             });
                             continue;
                         }
@@ -229,7 +307,7 @@ where
                         Poll::Pending => return Poll::Pending,
                     }
                 }
-                StreamDriverProj::Upgrade { task, .. } => match task.poll(cx) {
+                StreamDriverProj::Upgrade { tunnel } => match tunnel.poll(cx) {
                     Poll::Ready(()) => {}
                     Poll::Pending => return Poll::Pending,
                 },
@@ -272,7 +350,7 @@ where
         upgrade: &mut Option<(
             oneshot::Sender<crate::Upgraded>,
             Arc<AtomicBool>,
-            kanal::AsyncReceiver<super::BodyMsg>,
+            BodyReader,
         )>,
         cx: &mut Context<'_>,
     ) -> ServicePoll<ResB> {
@@ -280,17 +358,10 @@ where
             if *response_done {
                 if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade.take() {
                     if upgraded.load(Ordering::Relaxed) {
-                        // Resets arrive by dropping this driver, so nothing is
-                        // sent here. A closed channel would mean a reset.
-                        let (reset_tx, reset_rx) = kanal::bounded_async(1);
-                        let (upgraded, task) = super::super::upgrade::pair(
-                            recv_stream,
-                            outbound.sender().clone(),
-                            reset_rx,
-                            wake_tx.clone(),
-                        );
-                        let _ = upgrade_tx.send(crate::Upgraded::new(upgraded, None));
-                        return ServicePoll::Upgrade(task, reset_tx);
+                        let (io, tunnel) =
+                            Tunnel::new(recv_stream, outbound.sender().clone(), wake_tx.clone());
+                        let _ = upgrade_tx.send(crate::Upgraded::new(io, None));
+                        return ServicePoll::Upgrade(Box::new(tunnel));
                     }
                 }
 

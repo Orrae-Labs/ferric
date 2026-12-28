@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use crate::h2::codec::{
-    DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE,
-    DEFAULT_MAX_HEADER_LIST_SIZE,
+    DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE,
 };
 
 /// HTTP/2 server configuration.
@@ -10,11 +9,11 @@ use crate::h2::codec::{
 /// Build one with [`Http2Options::default`] and override individual fields
 /// with the builder methods, then hand it to [`Http2::new`](crate::Http2::new).
 ///
-/// Unlike the framing/header limits below, the connection window settings
+/// The window settings
 /// ([`initial_stream_window_size`](Http2Options::initial_stream_window_size)
 /// and [`initial_connection_window_size`](Http2Options::initial_connection_window_size))
-/// are advisory: a client may shrink them with its own `SETTINGS`, and the
-/// server honours the smaller value.
+/// bound the request body data that waits for its handler. How fast responses
+/// go out is up to the windows of the client.
 #[derive(Debug, Clone)]
 pub struct Http2Options {
     /// Max time to wait for the client's preface before giving up.
@@ -29,8 +28,9 @@ pub struct Http2Options {
     pub(crate) max_concurrent_streams: u32,
     /// Initial per-stream flow-control window the server advertises.
     pub(crate) initial_stream_window_size: u32,
-    /// Initial connection-level flow-control window the server uses.
-    pub(crate) initial_connection_window_size: u32,
+    /// Connection-level flow-control window the server advertises. `None`
+    /// derives it from the window of a stream.
+    pub(crate) initial_connection_window_size: Option<u32>,
     /// Largest frame payload the server will send or receive.
     pub(crate) max_frame_size: u32,
     /// Largest uncompressed header list the server will accept.
@@ -70,7 +70,7 @@ impl Default for Http2Options {
             send_date_header: true,
             max_concurrent_streams: 200,
             initial_stream_window_size: DEFAULT_INITIAL_WINDOW_SIZE,
-            initial_connection_window_size: DEFAULT_CONNECTION_WINDOW_SIZE,
+            initial_connection_window_size: None,
             max_frame_size: DEFAULT_MAX_FRAME_SIZE as u32,
             max_header_list_size: DEFAULT_MAX_HEADER_LIST_SIZE,
             enable_connect_protocol: false,
@@ -130,18 +130,21 @@ impl Http2Options {
     }
 
     /// Sets the initial per-stream flow-control window size advertised to the
-    /// client. Defaults to `1_048_576`.
+    /// client: how much of a request body may wait for its handler. With `0`,
+    /// clients can't send request bodies. Defaults to `262_144`.
     #[inline]
     pub fn initial_stream_window_size(mut self, initial_stream_window_size: u32) -> Self {
         self.initial_stream_window_size = initial_stream_window_size;
         self
     }
 
-    /// Sets the initial connection-level flow-control window size.
-    /// Defaults to `1_048_576`.
+    /// Sets the connection-level flow-control window size: how much of all
+    /// request bodies of a connection together may wait for their handlers. It
+    /// is `65_535` at least (RFC 9113 Section 6.9.2). Defaults to four times
+    /// the window of a stream, and to `1_048_576` at least.
     #[inline]
     pub fn initial_connection_window_size(mut self, initial_connection_window_size: u32) -> Self {
-        self.initial_connection_window_size = initial_connection_window_size;
+        self.initial_connection_window_size = Some(initial_connection_window_size);
         self
     }
 

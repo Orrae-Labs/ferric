@@ -102,7 +102,7 @@ where
     /// because later blocks refer to the table it leaves (RFC 9113
     /// Section 4.3).
     #[inline]
-    pub(super) async fn finalize_field_block<F, Fut, ResB, ResBE, ResE>(
+    pub(super) fn finalize_field_block<F, Fut, ResB, ResBE, ResE>(
         &mut self,
         block: FieldBlock,
         request_fn: &Arc<F>,
@@ -132,7 +132,7 @@ where
             if entry.remote_ended {
                 self.stream_error(stream_id, Reason::StreamClosed);
             } else {
-                self.handle_trailers(stream_id, end_stream, fields).await;
+                self.handle_trailers(stream_id, end_stream, fields);
             }
             return;
         }
@@ -192,7 +192,7 @@ where
     /// The trailer section of a request body. `fields` is `None` when the list
     /// was too large.
     #[inline]
-    async fn handle_trailers(
+    fn handle_trailers(
         &mut self,
         stream_id: u32,
         end_stream: bool,
@@ -204,14 +204,7 @@ where
             self.stream_error(stream_id, Reason::ProtocolError);
             return;
         };
-        let Some(entry) = self.streams.get_mut(&stream_id) else {
-            return;
-        };
-        if entry.send_body(BodyMsg::Trailers(trailers)).await {
-            self.end_request_body(stream_id).await;
-        } else {
-            self.close_stream(stream_id);
-        }
+        self.end_request_body(stream_id, Some(trailers));
     }
 
     /// Opens a stream for a parsed request (RFC 9113 Section 8.1.1): builds
@@ -243,12 +236,23 @@ where
         entry.send_window = i64::from(self.peer.initial_window_size);
         entry.content_length = parsed.content_length;
         entry.remote_ended = end_stream;
+        // Until our SETTINGS are acknowledged, the peer goes by the default
+        // (RFC 9113 Section 6.9.2).
+        entry.recv_window = i64::from(if self.settings_acked {
+            self.opts.initial_stream_window_size
+        } else {
+            DEFAULT_CONNECTION_WINDOW_SIZE
+        });
         // The request body channel only exists while body frames may
         // still arrive. A request that ended with HEADERS (typical GET)
         // gets `Incoming::Empty`.
         let body_rx = (!end_stream).then(|| {
-            let (body_tx, body_rx) = kanal::bounded_async(8);
-            entry.body_tx = Some(body_tx);
+            let (body_tx, body_rx) = body_channel(
+                stream_id,
+                self.opts.initial_stream_window_size,
+                Arc::clone(&self.credits),
+            );
+            entry.body = Some(body_tx);
             body_rx
         });
         self.streams.insert(stream_id, entry);
@@ -360,66 +364,80 @@ where
         stream_id.is_multiple_of(2) || stream_id > self.highest_stream_id
     }
 
-    /// A DATA frame: forward to the task and restore flow-control
-    /// windows (RFC 9113 Sections 6.1 and 6.9.2).
+    /// A DATA frame: checks it against the windows and hands it to the reader
+    /// of the request body, without waiting for it. All of the payload counts
+    /// for flow control, and so do frames that are not used (RFC 9113
+    /// Sections 6.1 and 6.9.1).
     #[inline]
-    pub(crate) async fn handle_data_frame(
+    pub(super) fn handle_data_frame(
         &mut self,
         stream_id: u32,
         end_stream: bool,
         data: Bytes,
+        padding: u32,
     ) {
-        if data.is_empty() && !end_stream {
-            // Empty chunks won't be very useful...
+        let length = octets(data.len()).saturating_add(padding);
+        if i64::from(length) > self.recv_window {
+            self.goaway(Reason::FlowControlError, b"connection window exceeded");
             return;
         }
-        // Sending a WINDOW_UPDATE frame with a zero delta (increment) is explicitly prohibited
-        // by the HTTP/2 specification and results in a STREAM_ERROR of type PROTOCOL_ERROR
-        // (Error Code 23)
-        if !data.is_empty() {
-            self.writer
-                .write_window_update(&mut self.out, stream_id, data.len() as u32);
-            self.writer
-                .write_window_update(&mut self.out, 0, data.len() as u32);
+        self.recv_window -= i64::from(length);
+        // The peer may use our larger window before we see that it has it.
+        let early = if self.settings_acked {
+            0
+        } else {
+            i64::from(
+                self.opts
+                    .initial_stream_window_size
+                    .saturating_sub(DEFAULT_CONNECTION_WINDOW_SIZE),
+            )
+        };
+        let Some(entry) = self.streams.get_mut(&stream_id) else {
+            self.credits.discard(length);
+            self.handle_data_without_stream(stream_id, end_stream);
+            return;
+        };
+        let received = entry.data_sum.saturating_add(data.len() as u64);
+        let error = if entry.remote_ended {
+            Some(Reason::StreamClosed)
+        } else if i64::from(length) > entry.recv_window + early {
+            Some(Reason::FlowControlError)
+        } else if entry.content_length.is_some_and(|length| received > length) {
+            // Malformed at once (RFC 9113 Section 8.1.1), before the
+            // handler, which may stop reading at the declared length.
+            Some(Reason::ProtocolError)
+        } else {
+            None
+        };
+        if let Some(reason) = error {
+            self.credits.discard(length);
+            self.stream_error(stream_id, reason);
+            return;
         }
+        entry.recv_window -= i64::from(length);
+        entry.data_sum = received;
+        if let Some(body) = &entry.body {
+            body.push(data, padding);
+        }
+        if end_stream {
+            self.end_request_body(stream_id, None);
+        }
+    }
+
+    /// DATA on a stream that this connection doesn't have (RFC 9113
+    /// Section 5.1).
+    fn handle_data_without_stream(&mut self, stream_id: u32, end_stream: bool) {
         let idle = self.is_idle(stream_id);
-        let state = match self.streams.get_mut(&stream_id) {
-            None => match self.closed_streams.get_mut(&stream_id) {
-                Some(closed @ ClosedStream::PeerMaySend) => {
-                    if end_stream {
-                        *closed = ClosedStream::Finished;
-                    }
-                    StreamDataState::Ignored
-                }
-                None if idle => StreamDataState::Idle,
-                Some(ClosedStream::Finished) | None => StreamDataState::Closed,
-            },
-            Some(entry) => {
-                if entry.remote_ended {
-                    StreamDataState::Bad
-                } else {
-                    entry.data_sum += data.len() as u64;
-                    if entry.content_length.is_some_and(|cl| entry.data_sum > cl) {
-                        // Malformed at once (RFC 9113 Section 8.1.1), before the
-                        // handler, which may stop reading at the declared length.
-                        StreamDataState::TooLong
-                    } else if !entry.send_body(BodyMsg::Data(data)).await {
-                        StreamDataState::Gone
-                    } else {
-                        StreamDataState::Ok
-                    }
+        match self.closed_streams.get_mut(&stream_id) {
+            Some(closed @ ClosedStream::PeerMaySend) => {
+                if end_stream {
+                    *closed = ClosedStream::Finished;
                 }
             }
-        };
-        match state {
-            StreamDataState::Idle => {
-                // DATA on an idle stream: connection error
-                // (RFC 9113 Section 5.1).
+            None if idle => {
                 self.goaway(Reason::ProtocolError, b"data on idle stream");
             }
-            StreamDataState::Closed => {
-                // DATA on a closed stream: stream error
-                // (RFC 9113 Section 5.1).
+            Some(ClosedStream::Finished) | None => {
                 self.report_stream_error(
                     stream_id,
                     format!(
@@ -430,48 +448,62 @@ where
                 self.writer
                     .write_reset(&mut self.out, stream_id, Reason::StreamClosed.code());
             }
-            StreamDataState::Ignored => {}
-            StreamDataState::Bad => self.stream_error(stream_id, Reason::StreamClosed),
-            StreamDataState::TooLong => self.stream_error(stream_id, Reason::ProtocolError),
-            StreamDataState::Gone => {
-                self.close_stream(stream_id);
-            }
-            StreamDataState::Ok => {
-                if end_stream {
-                    self.end_request_body(stream_id).await;
+        }
+    }
+
+    /// Announces the credit that readers of request bodies gave back
+    /// (RFC 9113 Section 6.9).
+    #[inline]
+    fn announce_credit(&mut self) {
+        let Self {
+            credits,
+            streams,
+            writer,
+            out,
+            recv_window,
+            ..
+        } = self;
+        credits.announce(|stream_id, octets| {
+            if stream_id == 0 {
+                *recv_window += i64::from(octets);
+            } else {
+                match streams.get_mut(&stream_id) {
+                    Some(entry) if !entry.remote_ended => entry.recv_window += i64::from(octets),
+                    // Nothing more comes on it.
+                    Some(_) | None => return,
                 }
             }
+            writer.write_window_update(out, stream_id, octets);
+        });
+    }
+
+    /// The peer applied our SETTINGS, the only ones we send: its windows for
+    /// open streams change by the difference to the default (RFC 9113
+    /// Section 6.9.2).
+    pub(super) fn handle_settings_ack(&mut self) {
+        if self.settings_acked {
+            return;
+        }
+        self.settings_acked = true;
+        let change = i64::from(self.opts.initial_stream_window_size)
+            - i64::from(DEFAULT_CONNECTION_WINDOW_SIZE);
+        for entry in self.streams.values_mut() {
+            entry.recv_window += change;
         }
     }
 
     /// The request body ended: close the request side and enforce the
-    /// declared `content-length` (RFC 9113 Section 8.1.2.6).
+    /// declared `content-length` (RFC 9113 Section 8.1.1).
     #[inline]
-    pub(crate) async fn end_request_body(&mut self, stream_id: u32) {
-        let (mismatch, gone) = {
-            let entry = match self.streams.get_mut(&stream_id) {
-                Some(entry) => entry,
-                None => return,
-            };
-            if entry.remote_ended {
-                return;
-            }
-            entry.remote_ended = true;
-            if entry.content_length.is_some_and(|cl| entry.data_sum != cl) {
-                (true, false)
-            } else if entry.body_tx.is_none() {
-                // No body channel (the request ended with HEADERS):
-                // there is no body reader to signal EOF to.
-                (false, false)
-            } else {
-                let ok = entry.send_body(BodyMsg::EndStream).await;
-                (false, !ok)
-            }
+    fn end_request_body(&mut self, stream_id: u32, trailers: Option<http::HeaderMap>) {
+        let Some(entry) = self.streams.get_mut(&stream_id) else {
+            return;
         };
-        if mismatch {
+        entry.remote_ended = true;
+        if entry.content_length.is_some_and(|cl| entry.data_sum != cl) {
             self.stream_error(stream_id, Reason::ProtocolError);
-        } else if gone {
-            self.close_stream(stream_id);
+        } else if let Some(body) = &entry.body {
+            body.end(trailers);
         }
     }
 
@@ -954,6 +986,7 @@ where
     /// drained again.
     #[inline]
     pub(crate) fn drain_outbound(&mut self) {
+        self.announce_credit();
         let mut ids = std::mem::take(&mut self.outbound_ids);
         ids.clear();
         for (id, entry) in self.streams.iter() {

@@ -215,7 +215,7 @@ The `early_hints` block sets the links. See [Response control](/docs/configurati
 
 | Directive                      | Argument          | Default | Notes                                                                                       |
 | ------------------------------ | ----------------- | ------- | ------------------------------------------------------------------------------------------- |
-| `h2_initial_window_size`       | `<size: integer>` | unset   | Initial flow-control window. Range: `0` to `2147483647`.                                    |
+| `h2_initial_window_size`       | `<size: integer>` | `262144`| Request body data that a client may send ahead per stream. Range: `0` to `2147483647`.      |
 | `h2_max_frame_size`            | `<size: integer>` | unset   | Maximum frame size. Range: `16384` to `16777215`.                                           |
 | `h2_max_concurrent_streams`    | `<count: integer>`| unset   | Maximum concurrent streams.                                                                 |
 | `h2_max_header_list_size`      | `<size: integer>` | `16384` | Maximum header list size. A high value enables HPACK memory exhaustion attacks.             |
@@ -226,6 +226,8 @@ The `early_hints` block sets the links. See [Response control](/docs/configurati
 | `h3_enable_connect_protocol`   | `[bool]`          | `false` | No effect for now. Ferron answers every tunnel over HTTP/3 with `501`.                      |
 
 `h2_max_header_list_size` counts the name and the value of each header, plus 32 bytes per header, as RFC 9113 defines it. Ferron announces the limit to the client. A request with a larger list, or with more than 1,000 headers, is reset. If the compressed headers are more than 16 KiB larger than the limit, Ferron closes the connection.
+
+`h2_initial_window_size` limits how much of a request body waits in memory while the backend or handler is not ready for more. The client gets room for more as the data is read, so the value does not limit the size of uploads. A higher value can make uploads faster over connections with a high latency. All requests of a connection share a window of four times this value, and at least 1 MiB. With `0`, clients can't send HTTP/2 request bodies at all.
 
 `h2_max_frame_size` limits the frames that a client may send. Ferron closes a connection that sends a larger one.
 

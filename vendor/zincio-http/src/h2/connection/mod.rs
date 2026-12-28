@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 use super::codec::{
     CLIENT_PREFACE, DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_INITIAL_WINDOW_SIZE,
     DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE, Frame, FrameDecoder, FrameWriter,
-    MAX_FRAME_SIZE_LIMIT, Setting,
+    MAX_FRAME_SIZE_LIMIT, MIN_CONNECTION_RECEIVE_WINDOW, Setting,
 };
 use super::date::DateCache;
 use super::error::Reason;
@@ -43,7 +43,8 @@ use super::sanitize_response;
 
 /// How long a closing connection reads on for the peer's close ([`Connection::linger`]).
 const LINGER: Duration = Duration::from_secs(2);
-use super::stream::{BodyMsg, H2Body, ParsedRequest, StreamDriver, StreamEntry, StreamMsg};
+use super::stream::recv::{Credits, body_channel, octets};
+use super::stream::{H2Body, ParsedRequest, StreamDriver, StreamEntry, StreamMsg};
 use crate::Incoming;
 use crate::early_hints::EarlyHints;
 
@@ -99,7 +100,7 @@ impl Default for ConnectionOptions {
             send_date_header: true,
             max_concurrent_streams: 100,
             initial_stream_window_size: DEFAULT_INITIAL_WINDOW_SIZE,
-            initial_connection_window_size: DEFAULT_CONNECTION_WINDOW_SIZE,
+            initial_connection_window_size: MIN_CONNECTION_RECEIVE_WINDOW,
             max_frame_size: DEFAULT_MAX_FRAME_SIZE as u32,
             max_header_list_size: DEFAULT_MAX_HEADER_LIST_SIZE,
             enable_connect_protocol: false,
@@ -201,6 +202,14 @@ pub struct Connection<Io> {
     /// Connection-level send window for DATA payloads (RFC 9113
     /// Section 6.9.1); initial 65,535 octets.
     conn_window: i64,
+    /// What the peer may still send in DATA frames on all streams together
+    /// (RFC 9113 Section 6.9.1).
+    recv_window: i64,
+    /// What request bodies give back to the windows of the peer.
+    credits: Arc<Credits>,
+    /// The peer has acknowledged our SETTINGS, so our initial stream window
+    /// applies to it.
+    settings_acked: bool,
     /// Stream ids whose streams have ended (closed state per RFC 9113
     /// Section 5.1); used to tell closed-stream frames apart from
     /// idle-stream frames.
@@ -299,6 +308,12 @@ where
             // RFC 9113 Section 6.9.1: connection send window starts at
             // 65535; the peer's WINDOW_UPDATEs raise it.
             conn_window: DEFAULT_CONNECTION_WINDOW_SIZE as i64,
+            recv_window: i64::from(DEFAULT_CONNECTION_WINDOW_SIZE),
+            credits: Arc::new(Credits::new(
+                DEFAULT_CONNECTION_WINDOW_SIZE,
+                wake_tx.clone(),
+            )),
+            settings_acked: false,
             closed_streams: FxHashMap::default(),
             // Grows on demand up to the 4096-entry LRU bound in
             // `mark_closed`; preallocating would cost ~16 KiB per
@@ -449,13 +464,19 @@ where
                 },
             ],
         );
-        let raise = self
+        let window = self
             .opts
             .initial_connection_window_size
-            .saturating_sub(DEFAULT_CONNECTION_WINDOW_SIZE);
-        if raise > 0 {
-            self.writer.write_window_update(&mut self.out, 0, raise);
+            .max(DEFAULT_CONNECTION_WINDOW_SIZE);
+        if window > DEFAULT_CONNECTION_WINDOW_SIZE {
+            self.writer.write_window_update(
+                &mut self.out,
+                0,
+                window - DEFAULT_CONNECTION_WINDOW_SIZE,
+            );
         }
+        self.recv_window = i64::from(window);
+        self.credits = Arc::new(Credits::new(window, self.wake_tx.clone()));
         self.flush().await?;
 
         let wake_rx = self.wake_rx.clone();
@@ -669,7 +690,7 @@ where
                         self.drain_pending_data(None);
                     }
                 }
-                Frame::Settings { ack: true, .. } => {}
+                Frame::Settings { ack: true, .. } => self.handle_settings_ack(),
                 Frame::Ping {
                     ack: false,
                     payload,
@@ -701,8 +722,9 @@ where
                     stream_id,
                     end_stream,
                     data,
+                    padding,
                 } => {
-                    self.handle_data_frame(stream_id, end_stream, data).await;
+                    self.handle_data_frame(stream_id, end_stream, data, octets(padding));
                 }
                 Frame::Reset {
                     stream_id,
@@ -721,7 +743,7 @@ where
                 Frame::Unknown { .. } => {}
             }
             if let Some(block) = completed {
-                self.finalize_field_block(block, request_fn).await;
+                self.finalize_field_block(block, request_fn);
             }
             if self.closing {
                 self.flush().await?;
@@ -824,19 +846,6 @@ where
             None => http_body::SizeHint::default(),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StreamDataState {
-    Idle,
-    Closed,
-    /// Sent before the peer learned that we closed the stream.
-    Ignored,
-    Bad,
-    /// More data than the request's `content-length`.
-    TooLong,
-    Gone,
-    Ok,
 }
 
 mod handlers;

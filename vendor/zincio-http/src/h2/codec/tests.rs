@@ -427,6 +427,7 @@ fn padded_data_is_stripped() {
             stream_id: 1,
             end_stream: false,
             data: b"ok".as_slice().into(),
+            padding: 3,
         }
     );
 }
@@ -450,6 +451,7 @@ fn padding_of_all_but_one_octet_is_legal() {
             stream_id: 1,
             end_stream: false,
             data: Bytes::new(),
+            padding: 6,
         }
     );
 }
@@ -732,6 +734,7 @@ fn round_trip_all_frame_kinds() {
             stream_id: 1,
             end_stream: true,
             data: b"payload".as_slice().into(),
+            padding: 0,
         },
         Frame::Headers {
             stream_id: 3,

@@ -132,7 +132,6 @@ fn build_http1_options(connection_options: &HttpConnectionOptions) -> Http1Optio
 fn build_http2_options(connection_options: &HttpConnectionOptions) -> Http2Options {
     let mut options = Http2Options::default();
     if let Some(initial_window_size) = connection_options.h2.initial_window_size {
-        options = options.initial_connection_window_size(initial_window_size);
         options = options.initial_stream_window_size(initial_window_size);
     }
     if let Some(max_frame_size) = connection_options.h2.max_frame_size {

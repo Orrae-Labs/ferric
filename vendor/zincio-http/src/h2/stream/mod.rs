@@ -13,7 +13,7 @@
 //!   response body back over a [`mpsc`] channel ([`StreamMsg`]). It
 //!   never touches the wire or the HPACK tables.
 //! - The request body handed to the user is [`H2Body`], fed by the
-//!   connection task over a second bounded channel ([`BodyMsg`]).
+//!   connection task, which never waits for it ([`recv`]).
 //! - The connection task ends a stream task by dropping its
 //!   [`StreamEntry`]: on RST_STREAM, and when the connection ends.
 //!
@@ -40,11 +40,12 @@ use tokio_util::sync::DropGuard;
 
 use super::hpack::Header;
 use crate::Protocol;
-use crate::channel::{PollReceiver, SendSlot};
+use crate::channel::SendSlot;
 use crate::early_hints::EarlyHintsReceiver;
+use recv::{BodyEvent, BodyReader, BodySender};
 
-/// Messages the connection task sends to a stream task: request body
-/// frames and terminal signals.
+/// What an upgraded stream reads: the request body, passed on by its
+/// [`StreamDriver`].
 #[derive(Debug)]
 pub(crate) enum BodyMsg {
     Data(Bytes),
@@ -88,7 +89,7 @@ pub(crate) struct StreamEntry {
     /// Request body delivery (receiver lives in the task's [`H2Body`]).
     /// `None` when the request ended with HEADERS (typical GET): no body
     /// frames can arrive, so no channel is allocated at all.
-    pub(crate) body_tx: Option<kanal::AsyncSender<BodyMsg>>,
+    pub(crate) body: Option<BodySender>,
     /// Ends the stream task when the entry is dropped, and with it the
     /// handler or the response body: the peer reset the stream, or the
     /// connection is gone, so nobody waits for the response.
@@ -117,6 +118,9 @@ pub(crate) struct StreamEntry {
     /// Server-side flow-control window for this stream (RFC 9113
     /// Section 6.9): DATA payloads we may still send.
     pub(crate) send_window: i64,
+    /// DATA octets that the peer may still send on this stream (RFC 9113
+    /// Section 6.9). Negative after a SETTINGS that made it smaller.
+    pub(crate) recv_window: i64,
     /// DATA chunks queued because the peer's flow-control window ran
     /// out; each entry is `(bytes, end_stream)`. Drained as the window
     /// opens up (WINDOW_UPDATE or SETTINGS_INITIAL_WINDOW_SIZE).
@@ -130,7 +134,7 @@ impl StreamEntry {
     #[inline]
     pub(crate) fn new(msg_rx: kanal::AsyncReceiver<StreamMsg>) -> Self {
         StreamEntry {
-            body_tx: None,
+            body: None,
             task: None,
             msg_rx,
             response_started: false,
@@ -140,43 +144,30 @@ impl StreamEntry {
             data_sum: 0,
             task_done: false,
             send_window: 65535,
+            recv_window: 65535,
             pending_data: VecDeque::new(),
             deficit: 0,
-        }
-    }
-
-    /// Forwards a request body message to the task; `Ok(false)` when the
-    /// task has gone away or when there is no body channel (the request
-    /// ended with HEADERS, so no body reader exists).
-    #[inline]
-    pub(crate) async fn send_body(&mut self, msg: BodyMsg) -> bool {
-        match &self.body_tx {
-            Some(tx) => tx.send(msg).await.is_ok(),
-            None => false,
         }
     }
 }
 
 /// The request body type exposed as `Incoming::H2`.
 ///
-/// Backed by a bounded channel the connection task fills with DATA
-/// frames and trailers. Polling marks the `send_continue_body` flag so
+/// Fed by the connection task ([`recv`]) with DATA frames and trailers. A
+/// stream that ends before its body does is an error here. Polling marks the `send_continue_body` flag so
 /// the driver can emit `100 Continue` on first demand (RFC 9113
 /// Section 8.1.1).
 pub(crate) struct H2Body {
-    messages: PollReceiver<BodyMsg>,
+    reader: BodyReader,
     send_continue_body: Option<Arc<AtomicBool>>,
     ended: bool,
 }
 
 impl H2Body {
     #[inline]
-    pub(crate) fn new(
-        rx: kanal::AsyncReceiver<BodyMsg>,
-        send_continue_body: Option<Arc<AtomicBool>>,
-    ) -> Self {
+    pub(crate) fn new(reader: BodyReader, send_continue_body: Option<Arc<AtomicBool>>) -> Self {
         H2Body {
-            messages: PollReceiver::Idle(rx),
+            reader,
             send_continue_body,
             ended: false,
         }
@@ -196,16 +187,21 @@ impl Body for H2Body {
         if this.ended {
             return Poll::Ready(None);
         }
-        match this.messages.poll_recv(cx) {
-            Poll::Ready(Some(BodyMsg::Data(data))) => Poll::Ready(Some(Ok(Frame::data(data)))),
-            Poll::Ready(Some(BodyMsg::Trailers(trailers))) => {
+        match this.reader.poll_next(cx) {
+            Poll::Ready(BodyEvent::Data(data)) => Poll::Ready(Some(Ok(Frame::data(data)))),
+            Poll::Ready(BodyEvent::Trailers(trailers)) => {
                 Poll::Ready(Some(Ok(Frame::trailers(trailers))))
             }
-            // Without `EndStream`, the connection dropped the stream (reset, closed,
-            // connection gone).
-            Poll::Ready(Some(BodyMsg::EndStream) | None) => {
+            Poll::Ready(BodyEvent::End) => {
                 this.ended = true;
                 Poll::Ready(None)
+            }
+            Poll::Ready(BodyEvent::Broken) => {
+                this.ended = true;
+                Poll::Ready(Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "the request stream ended before its body",
+                ))))
             }
             Poll::Pending => {
                 if let Some(scb) = this.send_continue_body.as_ref() {
@@ -499,6 +495,7 @@ pub(crate) fn parse_trailers(headers: &[Header]) -> Result<HeaderMap, MalformedR
 
 pub(crate) use service::StreamDriver;
 
+pub(crate) mod recv;
 mod service;
 
 #[cfg(test)]

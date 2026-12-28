@@ -36,7 +36,14 @@ pub const DEFAULT_CONNECTION_WINDOW_SIZE: u32 = 65_535;
 /// responses. This is *only* for the window we advertise; the window the
 /// peer advertises to us defaults to 65535 per RFC until its SETTINGS
 /// says otherwise.
-pub const DEFAULT_INITIAL_WINDOW_SIZE: u32 = 1_048_576;
+pub const DEFAULT_INITIAL_WINDOW_SIZE: u32 = 256 * 1024;
+/// The least that a connection's receive window is by default. It grows with
+/// the window of a stream, see [`STREAMS_PER_CONNECTION_WINDOW`].
+pub const MIN_CONNECTION_RECEIVE_WINDOW: u32 = 1 << 20;
+/// How many streams with a full window the connection's window has room for by
+/// default. When as many request bodies wait for their readers, the others
+/// wait too.
+pub const STREAMS_PER_CONNECTION_WINDOW: u32 = 4;
 /// The largest header list a request may have by default, as counted by
 /// SETTINGS_MAX_HEADER_LIST_SIZE (RFC 9113 Section 6.5.2).
 pub const DEFAULT_MAX_HEADER_LIST_SIZE: u32 = 16_384;
@@ -89,6 +96,9 @@ pub enum Frame {
         stream_id: u32,
         end_stream: bool,
         data: Bytes,
+        /// The Pad Length octet and the padding, which count for flow control
+        /// as well (RFC 9113 Section 6.9.1).
+        padding: usize,
     },
     Headers {
         stream_id: u32,
@@ -272,10 +282,12 @@ fn parse_frame(
             require_stream(stream_id)?;
             let end_stream = flags & FLAG_END_STREAM != 0;
             let pad_len = take_padding(&mut body, flags & FLAG_PADDED != 0)?;
+            let data = payload_slice(&payload, body, pad_len);
             Frame::Data {
                 stream_id,
                 end_stream,
-                data: payload_slice(&payload, body, pad_len),
+                padding: payload.len() - data.len(),
+                data,
             }
         }
         HEADERS_TYPE => {

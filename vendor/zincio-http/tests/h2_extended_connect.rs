@@ -123,6 +123,84 @@ fn websocket_over_h2_reaches_the_handler_and_tunnels_both_ways() {
         });
 }
 
+/// What the client sends is more than the window of a stream and of the
+/// connection, and its owner reads all of it, also what arrived with the end.
+#[test]
+fn a_tunnel_carries_more_than_the_windows() {
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(async {
+            const TOTAL: usize = 3 << 20;
+            let (client_io, server_io) = tokio::io::duplex(1 << 16);
+            let options = Http2Options::default().enable_connect_protocol(true);
+            let _server = zincio::spawn(Http2::new(server_io, options).handle(
+                |mut request: Request<Incoming>| {
+                    let upgrade = zincio_http::prepare_upgrade(&mut request);
+                    zincio::spawn_detached(async move {
+                        let mut upgraded = upgrade.unwrap().await.unwrap();
+                        let mut received = Vec::new();
+                        tokio::io::AsyncReadExt::read_to_end(&mut upgraded, &mut received)
+                            .await
+                            .unwrap();
+                        let whole = received
+                            .iter()
+                            .enumerate()
+                            .all(|(i, b)| usize::from(*b) == i % 251);
+                        let answer = format!("{} {whole}", received.len());
+                        tokio::io::AsyncWriteExt::write_all(&mut upgraded, answer.as_bytes())
+                            .await
+                            .unwrap();
+                    });
+                    std::future::ready(Ok::<_, std::io::Error>(Response::new(
+                        http_body_util::Empty::new(),
+                    )))
+                },
+            ));
+            let (client, connection) = h2::client::handshake(client_io).await.unwrap();
+            zincio::spawn_detached(async move {
+                let _ended = connection.await;
+            });
+            let mut client = client.ready().await.unwrap();
+            while !client.is_extended_connect_protocol_enabled() {
+                zincio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut request = Request::builder()
+                .method(Method::CONNECT)
+                .uri("https://example.com/")
+                .body(())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(h2::ext::Protocol::from_static("websocket"));
+            let (response, mut up) = client.send_request(request, false).unwrap();
+            let mut down = response.await.unwrap().into_body();
+
+            let mut data: Bytes = (0..TOTAL)
+                .map(|i| u8::try_from(i % 251).unwrap())
+                .collect::<Vec<_>>()
+                .into();
+            let sent = zincio::time::timeout(Duration::from_secs(20), async {
+                while !data.is_empty() {
+                    up.reserve_capacity(data.len());
+                    let capacity = std::future::poll_fn(|cx| up.poll_capacity(cx)).await;
+                    let chunk = data.split_to(capacity.unwrap().unwrap().min(data.len()));
+                    up.send_data(chunk, data.is_empty()).unwrap();
+                }
+            });
+            sent.await.expect("the tunnel takes all of it");
+            let mut answer = Vec::new();
+            while let Some(chunk) = zincio::time::timeout(Duration::from_secs(20), down.data())
+                .await
+                .expect("the answer arrives")
+            {
+                answer.extend_from_slice(&chunk.unwrap());
+            }
+            assert_eq!(answer, format!("{TOTAL} true").into_bytes());
+        });
+}
+
 // Requirement: a tunnel delivers all that was written to it before its end, also if a write has
 // to wait for the client and nothing else happens on the connection.
 #[test]
