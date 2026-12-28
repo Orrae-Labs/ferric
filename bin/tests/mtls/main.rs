@@ -923,6 +923,67 @@ fn a_client_ca_without_a_value_stops_the_load() {
     }
 }
 
+/// Files that hold no usable CA certificate, and the error for each.
+fn unusable_ca_files(dir: &Path) -> Vec<(std::path::PathBuf, &'static str)> {
+    let no_ca = "no root trust anchors";
+    let mut files = vec![
+        (dir.join("absent.pem"), "No such file"),
+        (dir.to_path_buf(), "Is a directory"),
+    ];
+    for (name, content, error) in [
+        ("empty.pem", "", no_ca),
+        ("text.pem", "no certificate", no_ca),
+        (
+            "damaged.pem",
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+            "invalid peer certificate",
+        ),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        files.push((path, error));
+    }
+    files
+}
+
+// Requirement: Ferron never runs without the client CA that it was told to use.
+#[test]
+fn a_client_ca_file_that_cannot_be_used_stops_the_load() {
+    let lab = Lab::new();
+    let config = backend_config(free_port(), &lab.server, &lab.ca, "status 200");
+    let ca = lab.ca.cert.display().to_string();
+    for required in ["", "client_auth_required false\n"] {
+        let config = config.replace("client_auth\n", &format!("client_auth\n{required}"));
+        for (unusable, error) in unusable_ca_files(lab.path()) {
+            let unusable = unusable.display().to_string();
+            let log = Ferron::refused(lab.path(), "backend", &config.replace(&ca, &unusable));
+            assert!(log.contains(error), "{unusable}: {log}");
+        }
+    }
+}
+
+#[test]
+fn a_reload_with_an_unusable_client_ca_file_keeps_the_old_one() {
+    let lab = Lab::new();
+    let port = free_port();
+    let config = backend_config(port, &lab.server, &lab.ca, ECHO);
+    let backend = Ferron::start(lab.path(), "backend", port, &config);
+    let identity = lab.ca.client("edge");
+    let other = Ca::new(lab.path(), "other-ca").client("other");
+    let ca = lab.ca.cert.display().to_string();
+    for (index, (unusable, _)) in unusable_ca_files(lab.path()).iter().enumerate() {
+        backend.reload_with(&config.replace(&ca, &unusable.display().to_string()));
+        wait_until("the reload is refused", || {
+            backend.log().matches("reload was refused").count() == index + 1
+        });
+        let get = |identity| get_tls(port, &lab.ca.roots(), identity, "app.example", &[]);
+        assert_ok(&get(Some(&identity)).unwrap(), "cn=<edge>");
+        for refused in [None, Some(&other)] {
+            assert!(get(refused).is_err());
+        }
+    }
+}
+
 #[test]
 fn a_reload_with_an_unusable_credential_keeps_the_old_one() {
     let lab = Lab::new();
