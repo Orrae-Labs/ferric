@@ -560,3 +560,32 @@ fn includes_are_relative_to_their_file_in_a_migration() {
     assert!(warnings[0].starts_with(message), "{warnings:?}");
     assert!(config.contains(message), "{config}");
 }
+
+// Requirement: a line break in the Ferron 2 configuration does not turn the rest
+// of a comment into directives.
+#[test]
+fn comments_stay_on_one_line_in_a_migration() {
+    let lab = Lab::new();
+    for line_break in ["\\n", "\\r\\n"] {
+        let injected = format!("x{line_break}app.test {{ allow \\\"0.0.0.0/0\\\" }}{line_break}#");
+        for kdl in [
+            format!("app.test {{\n\"{injected}\"\n}}\n"),
+            format!("app.test {{\nlocation \"{injected}\" {{\nstatus 200\n}}\n}}\n"),
+            format!(
+                "app.test {{\nstatus 301 location=\"{{{}}}\"\n}}\n",
+                injected.replace(['{', '}'], "")
+            ),
+            format!("app.test {{\nuser \"a\" \"b\"\nstatus 401 users=\"{injected}\"\n}}\n"),
+        ] {
+            let Conversion { config, warnings } = convert(&lab, &kdl);
+            assert!(
+                !config
+                    .lines()
+                    .any(|line| line.starts_with("app.test { allow")),
+                "{config}"
+            );
+            assert!(!warnings.iter().any(|warning| warning.contains('\n')));
+            assert_valid(&lab, &config);
+        }
+    }
+}

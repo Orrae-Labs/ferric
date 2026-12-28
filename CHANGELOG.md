@@ -386,6 +386,7 @@
 - **Conditions that cannot be converted never hold**: `ferron-kdl2ferron` left out `is_rego` and unknown subconditions, so the condition held for more requests than in Ferron 2. Such a condition now never holds, and a warning names it.
 - **A snippet or file that uses itself is an error**: `ferron-kdl2ferron` ended with a stack overflow for a snippet that uses itself, and for a file that includes itself, directly or through others. It now prints an error that names the snippet or the file.
 - **Included files are found**: `ferron-kdl2ferron` looked for relative `include` paths in the current directory, not next to the file that has the `include`, as Ferron 2 did. It left out the files without a word, with any access rules in them. It now looks in the right place, and prints a warning if an `include` matches no file.
+- **A line break no longer ends a comment**: `ferron-kdl2ferron` copied names and paths into its `TODO` comments as they were. A line break in one of them ended the comment, and the rest of the text became directives of the converted configuration. Control characters are now escaped.
 
 #### Configuration formatter
 

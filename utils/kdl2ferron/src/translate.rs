@@ -25,11 +25,11 @@ impl MigrationDiagnostics {
     }
 
     pub(crate) fn warn(&mut self, msg: impl Into<String>) {
-        self.warnings.push(msg.into());
+        self.warnings.push(one_line(&msg.into()));
     }
 
     pub(crate) fn todo(&mut self, msg: impl Into<String>) {
-        self.todos.push(msg.into());
+        self.todos.push(one_line(&msg.into()));
     }
 
     /// Adds `message` to the warnings and to the converted file.
@@ -37,6 +37,21 @@ impl MigrationDiagnostics {
         self.warn(message);
         self.todo(message);
     }
+}
+
+/// `text` with its control characters escaped. A line break from the Ferron 2
+/// configuration would end the comment that the text becomes, and the rest would
+/// be read as directives.
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() {
+            line.extend(character.escape_default());
+        } else {
+            line.push(character);
+        }
+    }
+    line
 }
 
 #[expect(
