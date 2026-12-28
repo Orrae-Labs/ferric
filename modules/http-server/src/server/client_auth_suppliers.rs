@@ -689,6 +689,8 @@ impl<'a> SupplierCheck<'a> {
         let host = block.filters.host.as_deref();
         let mut from_https = Vec::new();
         let mut has_own_https = false;
+        // Whether one of them is for the address of the block, too.
+        let mut has_https_on_address = false;
         let mut aliases: Vec<&Statement> = Vec::new();
         if let Some(https) = https {
             from_https.extend(self.global.iter().map(|statement| Supplier {
@@ -702,6 +704,7 @@ impl<'a> SupplierCheck<'a> {
                     };
                     if block.is_same_host(other) {
                         has_own_https = true;
+                        has_https_on_address |= other.filters.ip.is_some();
                         from_https.clear();
                     } else if block.is_loopback_alias(other) {
                         aliases.push(statement);
@@ -716,6 +719,10 @@ impl<'a> SupplierCheck<'a> {
         on_listener.for_each_match(ip, host, |group| {
             for &other in group {
                 let is_same_host = block.is_same_host(other);
+                // The host on this address has already stated something else.
+                if is_same_host && has_https_on_address && other.filters.ip.is_none() {
+                    continue;
+                }
                 // This drops less specific blocks, but not a directive of the host.
                 if is_same_host && has_own_https && !has_own {
                     found.clear();

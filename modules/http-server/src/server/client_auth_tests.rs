@@ -2414,6 +2414,18 @@ fn nested_directives_do_not_supply_tls() {
     }
 }
 
+/// Turns the blocks for `placeholder` into ones for `name` on `BOUND_IP`, which
+/// only JSON configurations can have.
+fn put_on_address(config: &mut ServerConfiguration, placeholder: &str, name: &str) {
+    let ports = config.ports.get_mut("http").unwrap();
+    for (filters, _) in ports.iter_mut().flat_map(|port| &mut port.hosts) {
+        if filters.host.as_deref() == Some(placeholder) {
+            filters.host = Some(name.to_owned());
+            filters.ip = Some(BOUND_IP.parse().unwrap());
+        }
+    }
+}
+
 // Requirement: a block for a hostname on one address, which JSON configurations
 // can have, keeps the `client_auth` of the block for the hostname, or is refused.
 #[test]
@@ -2426,14 +2438,7 @@ fn a_host_on_one_address_does_not_lose_its_client_auth() {
                 "{{\n {global}\n}}\n {name} {{\n {}\n}}\n on-address.test {{\n root x\n}}",
                 tls(REQUIRED)
             ));
-            for port in config.ports.get_mut("http").unwrap() {
-                for (filters, _) in &mut port.hosts {
-                    if filters.host.as_deref() == Some("on-address.test") {
-                        filters.host = Some(name.to_owned());
-                        filters.ip = Some(BOUND_IP.parse().unwrap());
-                    }
-                }
-            }
+            put_on_address(&mut config, "on-address.test", name);
             let error = parsed_validation_error(&config);
             assert_eq!(error.is_some(), refused, "{name} {global}: {error:?}");
             if let Some(error) = error {
@@ -2456,6 +2461,63 @@ fn a_host_on_one_address_does_not_lose_its_client_auth() {
                     );
                 }
             }
+        }
+    }
+}
+
+// Requirement: public TLS of a wildcard name on an address does not open the
+// content of a hostname that has `client_auth`.
+#[test]
+fn a_wildcard_name_on_one_address_does_not_open_a_hostname() {
+    let mut config = crate::config::testing::parse(&format!(
+        "a.example.test {{\n {}\n}}\n on-address.test {{\n root x\n}}
+         wildcard-on-address.test:443 {{\n {}\n}}",
+        tls(REQUIRED),
+        tls("")
+    ));
+    put_on_address(&mut config, "on-address.test", "a.example.test");
+    put_on_address(&mut config, "wildcard-on-address.test", "*.example.test");
+    let error = parsed_validation_error(&config).unwrap();
+    for block in ["a.example.test on 192.0.2.1", "a.example.test"] {
+        assert!(error.contains(&format!("`{block}` (")), "{error}");
+    }
+}
+
+// Requirement: a host on one address that states public TLS for the HTTPS port
+// has stated it for its content, so the `client_auth` of the hostname on other
+// addresses does not matter.
+#[test]
+fn a_host_on_one_address_can_state_that_it_is_public() {
+    let mtls = tls(REQUIRED);
+    let open = tls("");
+    for name in ["*.example.test", "a.example.test"] {
+        for name_port in ["", ":80"] {
+            let parse = |address_blocks: &str| {
+                let mut config = crate::config::testing::parse(&format!(
+                    "{name}{name_port} {{\n {mtls}\n root name\n}}\n {address_blocks}"
+                ));
+                put_on_address(&mut config, "on-address.test", name);
+                config
+            };
+            let content = "on-address.test {\n https_redirect false\n root x\n}";
+            let config = parse(&format!("{content}\n on-address.test:443 {{\n {open}\n}}"));
+            assert_eq!(parsed_validation_error(&config), None, "{name}{name_port}");
+            let listeners = load_parsed(&registry(true), &config).unwrap();
+            let host = "a.example.test";
+            let answers = served(&listeners, host, &[host], &[true]);
+            assert!(answers.iter().any(|answer| answer.content == "x"));
+            for answer in answers.iter().filter(|answer| answer.content == "name") {
+                assert!(answer.asked.contains("/ca.pem"), "{answer:?}");
+            }
+
+            // The address needs a certificate on one of the default ports.
+            let config = parse(&format!(
+                "{content}\n on-address.test:443 {{\n {open}\n}}\n on-address.test:80 {{\n {mtls}\n}}"
+            ));
+            assert!(
+                parsed_validation_error(&config).is_some(),
+                "{name}{name_port}"
+            );
         }
     }
 }
