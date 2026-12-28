@@ -5,14 +5,16 @@
 //! Ferron 3, the users and addresses of all blocks add up, and a named host does
 //! not get them from `*`. What would let more clients in is reported.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::IpAddr;
 
 use ferronconf::{
     Block, Directive, MatchBlock, MatcherExpression, Operand, Operator, Span, Statement, Value,
 };
-use kdlite::dom::{Document, Node};
+use kdlite::dom::Node;
 
+use crate::addresses::canonical_address;
+use crate::hosts;
 use crate::inherited::Inherited;
 use crate::translate::{MigrationDiagnostics, empty_block};
 
@@ -35,6 +37,12 @@ const LOST_IN_NAMED_HOSTS: [&str; 14] = [
     "status",
     "trust_x_forwarded_for",
 ];
+
+/// Other directives that decide who gets what. Overlapping blocks can differ in them.
+const OTHER_ACCESS_DIRECTIVES: [&str; 3] = ["abort", "disable_url_sanitizer", "user"];
+
+/// The access directives of a block and of those in it, by name.
+type AccessSettings = BTreeMap<String, Vec<String>>;
 
 #[derive(Clone)]
 struct User {
@@ -82,13 +90,10 @@ pub(crate) struct Access {
     /// Addresses in the `allow` of an outer block in Ferron 3.
     allowed: Vec<String>,
     inherited: Inherited,
-}
-
-/// What the `basic_auth` and `allow` in a block, and in the blocks in it, accept.
-#[derive(Default)]
-struct Accepted {
-    users: HashSet<String>,
-    addresses: HashSet<String>,
+    /// Whether `trust_x_forwarded_for` is on for some of the requests to the host.
+    trusts_forwarded_addresses: bool,
+    /// The conditions of the `if` and `if_not` blocks for these requests.
+    used_conditions: HashSet<String>,
 }
 
 /// A block that is for some of the requests of the block around it.
@@ -110,18 +115,65 @@ pub(crate) struct ServerAccess {
     /// The content of `*` and `*:port` blocks.
     every_host: Vec<(Option<u16>, Vec<Node<'static>>)>,
     has_login_in_host: bool,
+    /// Each host, and whether its block has access directives.
+    hosts: Vec<(String, bool)>,
+    /// The two values of [`Access`] for all hosts, as they all use the conditions in
+    /// `globals`.
+    trusts_forwarded_addresses: bool,
+    used_conditions: HashSet<String>,
 }
 
 impl ServerAccess {
-    pub(crate) fn add(&mut self, name: &str, children: &Document<'static>) {
-        let nodes = &children.nodes;
+    pub(crate) fn add(&mut self, name: &str, nodes: &[Node<'static>]) {
         if name == "globals" {
             self.globals.extend(nodes.iter().cloned());
             return;
         }
         self.has_login_in_host |= has_login(nodes);
         for port in name.split(',').filter_map(every_host_port) {
-            self.every_host.push((port, nodes.clone()));
+            self.every_host.push((port, nodes.to_vec()));
+        }
+        self.trusts_forwarded_addresses |= trusts_forwarded_addresses(nodes);
+        add_used_conditions(nodes, &mut self.used_conditions);
+        let has_access = !access_settings(nodes).is_empty();
+        let hosts = name.split(',').map(|name| (name.to_owned(), has_access));
+        self.hosts.extend(hosts);
+    }
+
+    /// Reports the hosts for which Ferron 2 could use another block, as it looked
+    /// for the port and the IP address of the server first, and then for the name.
+    pub(crate) fn report_hosts_without_port(&self, diagnostics: &mut MigrationDiagnostics) {
+        let every_host = self.every_host.iter().map(|(_, nodes)| nodes);
+        let all = every_host.chain([&self.globals]).flatten();
+        let ports =
+            all.filter(|node| matches!(node.name(), "default_http_port" | "default_https_port"));
+        let mut default_ports = vec![80, 443];
+        default_ports.extend(ports.filter_map(|node| match first_value(node) {
+            Some(kdlite::dom::Value::Integer(port)) => u16::try_from(*port).ok(),
+            _ => None,
+        }));
+        let is_every_host_restricted = self
+            .hosts
+            .iter()
+            .any(|(name, has_access)| *has_access && every_host_port(name).is_some());
+        for (name, has_access) in &self.hosts {
+            if every_host_port(name).is_some() || port_of(name).is_some() {
+                continue;
+            }
+            let other = self.hosts.iter().find(|(other, has_other_access)| {
+                let is_first = port_of(other).map_or_else(
+                    || is_address(other) && !is_address(name),
+                    |port| default_ports.contains(&port),
+                );
+                is_first && (*has_access || *has_other_access || is_every_host_restricted)
+            });
+            if let Some((other, _)) = other {
+                diagnostics.report(&format!(
+                    "In Ferron 2, a request for `{name}` could get the settings of `{other}` or `*`, \
+                     as blocks with a port or an IP address came first. In Ferron 3, it gets those \
+                     of `{name}`. Compare the access rules of these blocks."
+                ));
+            }
         }
     }
 
@@ -134,7 +186,14 @@ impl ServerAccess {
         diagnostics: &mut MigrationDiagnostics,
     ) -> (Vec<Node<'static>>, Access) {
         let mut access = Access::default();
+        let every_host = self.every_host.iter().map(|(_, nodes)| nodes.as_slice());
+        access.trusts_forwarded_addresses = every_host
+            .chain([self.globals.as_slice(), nodes.as_slice()])
+            .any(trusts_forwarded_addresses);
+        add_used_conditions(&nodes, &mut access.used_conditions);
         if name == "globals" {
+            access.trusts_forwarded_addresses = self.trusts_forwarded_addresses;
+            access.used_conditions.clone_from(&self.used_conditions);
             // The users are for the hosts that ask for a login.
             if self.has_login_in_host && logins(&nodes).is_empty() {
                 nodes.retain(|node| node.name() != "user");
@@ -225,57 +284,19 @@ impl Access {
         statements: &mut Vec<Statement>,
         diagnostics: &mut MigrationDiagnostics,
     ) -> Self {
-        let (mut inner, _) = self.write(nodes, statements, diagnostics);
+        let mut inner = self.write(nodes, statements, diagnostics);
         inner.inherited.enter(nodes, statements, diagnostics);
-        inner.report_overlaps(nodes, diagnostics);
+        inner.inherited.enter_host();
+        report_overlaps(nodes, diagnostics);
         inner
     }
 
-    /// Reports the blocks in `nodes` that a request can be for at the same time,
-    /// and that accept different clients. Ferron 2 used only the last one.
-    fn report_overlaps(&self, nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnostics) {
-        let scopes: Vec<_> = nodes
-            .iter()
-            .filter_map(|node| {
-                let scope = Scope::of(node)?;
-                Some((scope, self.accepted_in(&node.children.as_ref()?.nodes)))
-            })
-            .collect();
-        for (index, (scope, accepted)) in scopes.iter().enumerate() {
-            for (other_scope, other) in scopes.iter().skip(index + 1) {
-                if !scope.can_overlap(other_scope) {
-                    continue;
-                }
-                let differs = |one: &HashSet<String>, two: &HashSet<String>| {
-                    !one.is_empty() && !two.is_empty() && one != two
-                };
-                let what = if differs(&accepted.users, &other.users) {
-                    "Every configured user"
-                } else if differs(&accepted.addresses, &other.addresses) {
-                    "Every address in an `allow`"
-                } else {
-                    continue;
-                };
-                diagnostics.report(&format!(
-                    "{what} of the blocks {scope} and {other_scope} is accepted for a request \
-                         that both are for, as Ferron 3 adds them up."
-                ));
-            }
-        }
+    pub(crate) fn uses_condition(&self, name: &str) -> bool {
+        self.used_conditions.contains(name)
     }
 
-    fn accepted_in(&self, nodes: &[Node<'static>]) -> Accepted {
-        // The conversion of the block itself reports what is lost in it.
-        let (inner, mut accepted) =
-            self.write(nodes, &mut Vec::new(), &mut MigrationDiagnostics::new());
-        for node in nodes {
-            if let Some(children) = Scope::of(node).and(node.children.as_ref()) {
-                let nested = inner.accepted_in(&children.nodes);
-                accepted.users.extend(nested.users);
-                accepted.addresses.extend(nested.addresses);
-            }
-        }
-        accepted
+    pub(crate) const fn trusts_forwarded_addresses(&self) -> bool {
+        self.trusts_forwarded_addresses
     }
 
     fn write(
@@ -283,9 +304,8 @@ impl Access {
         nodes: &[Node<'static>],
         statements: &mut Vec<Statement>,
         diagnostics: &mut MigrationDiagnostics,
-    ) -> (Self, Accepted) {
+    ) -> Self {
         let mut inner = self.clone();
-        let mut accepted = Accepted::default();
         let own_users = users(nodes);
         let has_own_users = !own_users.is_empty();
         if has_own_users {
@@ -311,7 +331,7 @@ impl Access {
             let logins = inner.logins.clone();
             let users = inner.users.clone();
             write_logins(&logins, &users, &self.admitted, statements, diagnostics);
-            accepted.users = accepted_users(&logins, &users);
+            inner.admitted.extend(accepted_users(&logins, &users));
         } else if has_own_users && !has_login(nodes) {
             // Ferron 2 did not use these users. Whoever wrote them expects a login.
             diagnostics.report(
@@ -323,7 +343,7 @@ impl Access {
                 None,
                 true,
             ));
-            accepted.users = accepted_users(&[], &inner.users);
+            inner.admitted.extend(accepted_users(&[], &inner.users));
         }
 
         report_public_content(nodes, diagnostics);
@@ -341,12 +361,124 @@ impl Access {
                      inner block were.",
                 );
             }
-            accepted.addresses.extend(own_allowed.iter().cloned());
             inner.allowed.extend(own_allowed);
         }
-        inner.admitted.extend(accepted.users.iter().cloned());
-        (inner, accepted)
+        inner
     }
+}
+
+/// Reports where Ferron 2 used one of several blocks in `nodes` for a request, and
+/// Ferron 3 uses all of them, if this can change who gets access.
+fn report_overlaps(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnostics) {
+    let mut scopes: Vec<(Scope, AccessSettings)> = Vec::new();
+    for node in nodes {
+        let Some(children) = &node.children else {
+            continue;
+        };
+        let settings = access_settings(&children.nodes);
+        if node.name() == "error_config" && !settings.is_empty() {
+            diagnostics.report(&format!(
+                "Review the access rules in the `handle_error` block that `error_config` became: {}.",
+                names_of(settings.keys())
+            ));
+        }
+        let Some(scope) = Scope::of(node) else {
+            continue;
+        };
+        let own = |node: &&Node<'static>| is_access_directive(node.name());
+        let own: BTreeSet<_> = children.nodes.iter().filter(own).map(Node::name).collect();
+        if !own.is_empty() && children.nodes.iter().any(|node| Scope::of(node).is_some()) {
+            diagnostics.report(&format!(
+                "In Ferron 2, the blocks in {scope} did not get its own settings. In Ferron 3, they \
+                 do. Review the access rules in them: {}.",
+                names_of(own.into_iter())
+            ));
+        }
+        scopes.push((scope, settings));
+    }
+    for (index, (scope, settings)) in scopes.iter().enumerate() {
+        for (other_scope, other) in scopes.iter().skip(index + 1) {
+            if !scope.can_overlap(other_scope) || settings == other {
+                continue;
+            }
+            let different = settings.keys().chain(other.keys());
+            let different: BTreeSet<_> = different
+                .filter(|name| settings.get(*name) != other.get(*name))
+                .collect();
+            diagnostics.report(&format!(
+                "For a request that both {scope} and {other_scope} are for, Ferron 2 used only one \
+                 of the two blocks. Ferron 3 uses both, and adds up users and addresses. Review \
+                 their access rules: {}.",
+                names_of(different.into_iter())
+            ));
+        }
+    }
+}
+
+fn names_of(names: impl Iterator<Item = impl std::fmt::Display>) -> String {
+    let names: Vec<_> = names.map(|name| format!("`{name}`")).collect();
+    names.join(", ")
+}
+
+fn is_access_directive(name: &str) -> bool {
+    LOST_IN_NAMED_HOSTS.contains(&name) || OTHER_ACCESS_DIRECTIVES.contains(&name)
+}
+
+fn access_settings(nodes: &[Node<'static>]) -> AccessSettings {
+    let mut settings = AccessSettings::new();
+    for node in nodes {
+        if is_access_directive(node.name()) {
+            let values = settings.entry(node.name().to_owned()).or_default();
+            values.push(description(node));
+        } else if let (Some(scope), Some(children)) = (Scope::of(node), &node.children) {
+            for (name, values) in access_settings(&children.nodes) {
+                let values = values.into_iter().map(|value| format!("{scope} {value}"));
+                settings.entry(name).or_default().extend(values);
+            }
+        }
+    }
+    settings
+}
+
+/// The content of `node`, without its layout.
+fn description(node: &Node<'static>) -> String {
+    let entries = node.entries.iter();
+    let entries: Vec<_> = entries.map(|entry| (entry.key(), &entry.value)).collect();
+    let children = node.children.iter().flat_map(|children| &children.nodes);
+    let children: Vec<_> = children.map(description).collect();
+    format!("{} {entries:?} {children:?}", node.name())
+}
+
+/// Whether `trust_x_forwarded_for` is on somewhere in `nodes`.
+fn trusts_forwarded_addresses(nodes: &[Node<'static>]) -> bool {
+    nodes.iter().any(|node| {
+        let is_off = matches!(first_value(node), Some(kdlite::dom::Value::Bool(false)));
+        let is_on = node.name() == "trust_x_forwarded_for" && !is_off;
+        let children = node.children.as_ref();
+        is_on || children.is_some_and(|children| trusts_forwarded_addresses(&children.nodes))
+    })
+}
+
+/// Adds the conditions of the `if` and `if_not` blocks in `nodes` to `names`.
+fn add_used_conditions(nodes: &[Node<'static>], names: &mut HashSet<String>) {
+    for node in nodes {
+        if matches!(node.name(), "if" | "if_not") {
+            names.extend(first_value(node).and_then(text));
+        }
+        if let Some(children) = &node.children {
+            add_used_conditions(&children.nodes, names);
+        }
+    }
+}
+
+/// Whether `node` is a `location` that removes its path from the URL.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_location_without_base(node: &Node<'static>) -> bool {
+    let removes_base = property(node, "remove_base");
+    node.name() == "location" && matches!(removes_base, Some(kdlite::dom::Value::Bool(true)))
 }
 
 impl Scope {
@@ -356,11 +488,8 @@ impl Scope {
             "if" => Some(Self::If(name)),
             "if_not" => Some(Self::IfNot(name)),
             "location" => Some(Self::Location {
-                path: name.trim_end_matches('/').to_owned(),
-                is_simulated: !matches!(
-                    property(node, "remove_base"),
-                    Some(kdlite::dom::Value::Bool(true))
-                ),
+                path: hosts::path(&name),
+                is_simulated: !is_location_without_base(node),
             }),
             _ => None,
         }
@@ -392,6 +521,7 @@ impl std::fmt::Display for Scope {
         match self {
             Self::If(name) => write!(f, "`if \"{name}\"`"),
             Self::IfNot(name) => write!(f, "`if_not \"{name}\"`"),
+            Self::Location { path, .. } if path.is_empty() => write!(f, "`location \"/\"`"),
             Self::Location { path, .. } => write!(f, "`location \"{path}\"`"),
         }
     }
@@ -440,6 +570,13 @@ fn every_host_port(name: &str) -> Option<Option<u16>> {
         None => name,
     };
     (host == "*" || host.is_empty()).then_some(port)
+}
+
+fn is_address(name: &str) -> bool {
+    let address = name
+        .strip_prefix('[')
+        .and_then(|name| name.strip_suffix(']'));
+    address.unwrap_or(name).parse::<IpAddr>().is_ok()
 }
 
 fn port_of(name: &str) -> Option<u16> {
@@ -816,7 +953,11 @@ fn allowed_addresses(nodes: &[Node<'static>]) -> Vec<String> {
     let mut addresses = Vec::new();
     for node in nodes {
         match node.name() {
-            "allow" => addresses.extend(node.entries.iter().filter_map(|entry| text(&entry.value))),
+            "allow" => addresses.extend(
+                node.entries
+                    .iter()
+                    .filter_map(|entry| Some(canonical_address(&text(&entry.value)?).0)),
+            ),
             "status" if becomes_allow(node, nodes) => {
                 addresses.extend(address_list(node, "allowed").unwrap_or_default());
             }
@@ -844,7 +985,7 @@ fn address_list(node: &Node<'static>, name: &str) -> Option<Vec<String>> {
         };
         let is_valid = ip.parse::<IpAddr>().is_ok()
             && prefix.is_none_or(|prefix| prefix.parse::<u8>().is_ok());
-        is_valid.then(|| address.to_owned())
+        is_valid.then(|| canonical_address(address).0)
     });
     Some(addresses.collect())
 }

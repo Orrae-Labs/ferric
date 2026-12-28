@@ -138,7 +138,10 @@ The migration tool gives you a starting point, not a perfect conversion. Keep th
 3. **Complex `log_format`**: custom log format strings may need a manual review of the placeholder names.
 4. **`fcgi_php`**: the directive stays the same but may need adjustment for the FastCGI setup.
 5. **Logins and address lists**: Ferron 3 adds up the users of nested `basic_auth` blocks and the addresses of nested `allow` directives, and it sends the content of `status` before it asks for a login. It also has no login that is only for the forward proxy. If this changes who gets access, the tool prints a warning that names the directive, and writes it as a `TODO` comment. Named hosts do not get these settings from `*` in Ferron 3, so the tool copies them into each host, together with `cgi`, `directory_listing`, `forward_proxy` and `trust_x_forwarded_for`.
-6. **Rego subconditions**: Rego-based conditions are not migrated. A condition with one, or with an unknown subcondition, never holds after the conversion: its `if` blocks are not used, and its `if_not` blocks always are. The tool prints a warning. Rewrite the condition with standard match expressions.
+6. **Overlapping blocks**: if several `location`, `if` or `if_not` blocks are for a request, Ferron 2 used only one of them, and Ferron 3 uses all. The tool prints a warning if they differ in access rules. Check who gets access to these parts of the site.
+7. **Address conditions with `trust_x_forwarded_for`**: Ferron 3 then only knows the address in the header. A condition about the address of the connection never holds after the conversion, and the block that uses it refuses all requests with `block "0.0.0.0/0" "::/0"`. Replace the condition, then remove this `block`.
+8. **Names**: the names of users, conditions and hosts must be readable without quotes in Ferron 3. For others, such as the user name `alice@example.com`, the tool prints an error and writes nothing. Change them in the Ferron 2 configuration first.
+9. **Rego subconditions**: Rego-based conditions are not migrated. A condition with one, or with an unknown subcondition, never holds after the conversion: its `if` blocks are not used, and its `if_not` blocks always are. The tool prints a warning. Rewrite the condition with standard match expressions.
 
 ## What has changed
 

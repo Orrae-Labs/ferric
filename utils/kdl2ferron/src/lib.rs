@@ -6,6 +6,7 @@ mod access;
 mod addresses;
 mod client_certificates;
 mod host_tls;
+mod hosts;
 mod inherited;
 mod names;
 mod read_kdl;

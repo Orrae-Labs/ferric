@@ -59,6 +59,36 @@ impl Addresses {
     }
 }
 
+/// What to know about a range from [`canonical_address`].
+#[derive(Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum RangeNote {
+    None,
+    /// Ferron 2 compared IPv4 clients with an IPv6 range.
+    UnusedInFerron2,
+}
+
+/// The form of an address or range that clients have: an IPv4 one without
+/// `::ffff:`. Ferron 3 refuses text that is neither, so it stays as it is.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn canonical_address(text: &str) -> (String, RangeNote) {
+    if let Ok(address) = text.parse::<IpAddr>() {
+        return (address.to_canonical().to_string(), RangeNote::None);
+    }
+    if let Some((IpAddr::V6(address), length)) = range(text)
+        && let (Some(address), Some(length)) = (address.to_ipv4_mapped(), length.checked_sub(96))
+    {
+        return (format!("{address}/{length}"), RangeNote::UnusedInFerron2);
+    }
+    (text.to_owned(), RangeNote::None)
+}
+
 /// The first address of a CIDR range and the length of its prefix.
 fn range(text: &str) -> Option<(IpAddr, u8)> {
     let (address, length) = text.split_once('/')?;

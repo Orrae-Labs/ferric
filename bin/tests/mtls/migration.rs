@@ -608,6 +608,15 @@ fn names_that_ferron_3_cannot_have_are_an_error_in_a_migration() {
         "a;b",
         "a{",
         "",
+        // Ferron 3 would read another name, or none.
+        "-x",
+        "/a",
+        "//x",
+        "!a",
+        "a@example.com",
+        "a:b",
+        "1abc",
+        "a \\\"b\\\"",
     ] {
         for kdl in [
             format!("app.test {{\nstatus 401\nuser \"{name}\" \"hash\"\n}}\n"),
@@ -624,9 +633,9 @@ fn names_that_ferron_3_cannot_have_are_an_error_in_a_migration() {
     std::fs::write(&input, "\"a.test {\\n}\\nb.test\" {\nstatus 200\n}\n").unwrap();
     assert!(convert_file(&input).is_err());
 
-    let kdl = "\"a.test, [::1]:8080\" {\nstatus 401\nuser \"a@b.test\" \"hash\"\n}\n";
+    let kdl = "\"a.test, [::1]:8080\" {\nstatus 401\nuser \"a-b_1\" \"hash\"\n}\n";
     let Conversion { config, .. } = convert(&lab, kdl);
-    assert!(config.contains("a@b.test \"hash\""), "{config}");
+    assert!(config.contains("a-b_1 \"hash\""), "{config}");
 }
 
 // Requirement: the address lists of `*` apply to named hosts after a migration,
@@ -672,6 +681,15 @@ fn address_lists_of_every_host_apply_to_named_hosts_after_a_migration() {
             "* {\nblock \"127.0.0.1\"\n}\nlocalhost:PORT {\nblock #null\nstatus 200\n}\n",
             200,
         ),
+        // Several blocks for one host are one block.
+        (
+            "* {\nallow \"127.0.0.1\"\n}\nlocalhost:PORT {\nallow \"192.0.2.1\"\n}\nlocalhost:PORT {\nstatus 200\n}\n",
+            403,
+        ),
+        (
+            "localhost:PORT {\nblock \"::ffff:127.0.0.1\"\nstatus 200\n}\n",
+            403,
+        ),
     ] {
         let warnings = check_requests(&lab, blocks, &[("/", None, expected)]);
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -699,8 +717,8 @@ fn address_lists_of_every_host_apply_to_named_hosts_after_a_migration() {
     let alone = convert(&lab, "app.test {\nallow #null\n}\n");
     assert_eq!(alone.warnings, Vec::<String>::new());
 
-    let kdl = "*:1 {\nblock \"192.0.2.1\"\n}\nlocalhost:PORT,localhost:1 {\nstatus 200\n}\n";
-    let Conversion { warnings, .. } = convert(&lab, &kdl.replace("PORT", "2"));
+    let kdl = "*:1 {\nblock \"192.0.2.1\"\n}\na.test:2,a.test:1 {\nstatus 200\n}\n";
+    let Conversion { warnings, .. } = convert(&lab, kdl);
     assert!(
         warnings[0].contains("get different `block` settings from `*`"),
         "{warnings:?}"
@@ -992,5 +1010,238 @@ fn address_conditions_hold_for_the_same_clients_after_a_migration() {
             warnings[0].contains(&format!("without `X-Forwarded-For`, `{name}`")),
             "{warnings:?}"
         );
+    }
+}
+
+// Requirement: several blocks for the same host, or the same part of it, give the
+// same configuration as one block with all their directives.
+#[test]
+fn blocks_for_the_same_host_are_one_block_in_a_migration() {
+    let lab = Lab::new();
+    for (every_host, own) in [
+        ("allow \"192.0.2.1\"", "allow \"192.0.2.2\""),
+        ("block \"192.0.2.1\"", "block #null"),
+        ("auth_to #null", "auth_to \"http://127.0.0.1:1\""),
+        (
+            "auth_to_copy \"X-A\"\nauth_to \"http://127.0.0.1:1\"",
+            "auth_to_copy \"X-B\"",
+        ),
+        ("cgi", "cgi #false"),
+        ("cgi\ncgi_extension \".a\"", "cgi_extension \".b\""),
+        ("directory_listing", "directory_listing #false"),
+        ("forward_proxy", "forward_proxy #false"),
+        ("trust_x_forwarded_for", "trust_x_forwarded_for #false"),
+        (
+            "status 401\nuser \"a\" \"hash\"",
+            "status 401 users=\"b\"\nuser \"b\" \"hash\"",
+        ),
+    ] {
+        let every_host = format!("globals {{\ndirectory_listing\n}}\n* {{\n{every_host}\n}}\n");
+        let one = format!("{every_host}app.test {{\n{own}\nroot \"/a\"\n}}\n");
+        let one = convert(&lab, &one).config;
+        for (first, second) in [
+            ("app.test", "app.test"),
+            ("app.test", "app.test:*"),
+            ("\"app.test.\"", "app.test"),
+        ] {
+            let two = format!("{every_host}{first} {{\n{own}\n}}\n{second} {{\nroot \"/a\"\n}}\n");
+            assert_eq!(convert(&lab, &two).config, one);
+        }
+        let lists = format!(
+            "{every_host}app.test,b.test {{\n{own}\n}}\n\"b.test,app.test\" {{\nroot \"/a\"\n}}\n"
+        );
+        assert_eq!(
+            convert(&lab, &lists).config,
+            one.replace("app.test", "app.test, b.test")
+        );
+    }
+
+    // Ferron 3 reads such names in a list in another way.
+    let kdl = "\"[::1]:8080,::1,127.0.0.1:81,localhost,*:82,x:83,a.test,*.a.test,b.test:84\" {\nallow \"192.0.2.1\"\n}\n";
+    let config = convert(&lab, kdl).config;
+    for host in [
+        "[::1]:8080 {",
+        "[::1] {",
+        "127.0.0.1:81 {",
+        "localhost {",
+        "*:82 {",
+        "x:83 {",
+        "a.test, *.a.test, b.test:84 {",
+    ] {
+        assert!(config.contains(host), "{config}");
+    }
+
+    let scopes = |content: &str| {
+        let kdl =
+            format!("app.test {{\ncondition \"C\" {{\nis_equal \"a\" \"b\"\n}}\n{content}\n}}\n");
+        convert(&lab, &kdl).config
+    };
+    for scope in ["if \"C\"", "location \"/a\" remove_base=#true"] {
+        let one = scopes(&format!("{scope} {{\nallow \"192.0.2.1\"\nroot \"/a\"\n}}"));
+        let two = scopes(&format!(
+            "{scope} {{\nallow \"192.0.2.1\"\n}}\n{scope} {{\nroot \"/a\"\n}}"
+        ));
+        assert_eq!(one, two);
+    }
+
+    // Ferron 2 read the included file last, so its backend counts.
+    std::fs::write(
+        lab.path().join("other.kdl"),
+        "app.test {\nauth_to \"http://127.0.0.1:2\"\n}\n",
+    )
+    .unwrap();
+    let kdl = "include \"other.kdl\"\napp.test {\nauth_to \"http://127.0.0.1:1\"\n}\n";
+    let config = convert(&lab, kdl).config;
+    assert!(config.contains("http://127.0.0.1:2") && !config.contains("http://127.0.0.1:1"));
+
+    let kdl = "app.test {\ncondition \"C\" {\nis_equal \"a\" \"b\"\n}\n}\napp.test {\ncondition \"C\" {\nis_equal \"a\" \"a\"\n}\n}\n";
+    let warnings = convert(&lab, kdl).warnings;
+    assert!(
+        warnings[0].starts_with("The condition `C` has several definitions"),
+        "{warnings:?}"
+    );
+}
+
+// Requirement: a warning names the blocks and the directives if Ferron 2 used one
+// block for a request and Ferron 3 uses several that differ about access.
+#[test]
+fn overlapping_blocks_are_reported_in_a_migration() {
+    let lab = Lab::new();
+    let warnings_for = |content: &str| {
+        let conditions = ["C", "D"]
+            .map(|name| format!("condition \"{name}\" {{\nis_equal \"{{path}}\" \"/x\"\n}}\n"));
+        let kdl = format!("app.test {{\n{}{content}\n}}\n", conditions.concat());
+        convert(&lab, &kdl).warnings
+    };
+    let admin = "location \"/admin\" remove_base=#true";
+    for setting in [
+        "allow \"192.0.2.1\"",
+        "block \"192.0.2.1\"",
+        "auth_to #null",
+        "cgi",
+        "directory_listing",
+        "forward_proxy",
+        "status 403",
+        "abort",
+    ] {
+        let directive = setting.split(' ').next().unwrap();
+        for (one, other) in [
+            (admin, "if \"C\""),
+            ("if \"C\"", "if \"D\""),
+            ("if \"C\"", "if_not \"D\""),
+            ("location \"/admin\"", "location \"/admin//x/\""),
+        ] {
+            let warnings = warnings_for(&format!(
+                "{one} {{\nroot \"/a\"\n}}\n{other} {{\n{setting}\n}}"
+            ));
+            assert!(
+                warnings.iter().any(|warning| {
+                    warning.starts_with("For a request that both")
+                        && warning.contains(&format!("`{directive}`"))
+                }),
+                "{one} {other} {setting} {warnings:?}"
+            );
+        }
+        let nested = warnings_for(&format!(
+            "{admin} {{\n{setting}\nif \"C\" {{\nroot \"/a\"\n}}\n}}"
+        ));
+        assert!(
+            nested
+                .iter()
+                .any(|warning| warning.contains("did not get its own settings")),
+            "{setting} {nested:?}"
+        );
+        for apart in [
+            format!("if \"C\" {{\n{setting}\n}}\nif_not \"C\" {{\nroot \"/a\"\n}}"),
+            format!("{admin} {{\n{setting}\n}}\nlocation \"/a\" {{\nroot \"/a\"\n}}"),
+            format!("if \"C\" {{\n{setting}\n}}\nif \"D\" {{\n{setting}\n}}"),
+        ] {
+            let warnings = warnings_for(&apart);
+            assert_eq!(warnings, Vec::<String>::new());
+        }
+    }
+    let warnings = warnings_for("error_config 404 {\nauth_to #null\n}");
+    assert!(warnings[0].contains("`handle_error` block"), "{warnings:?}");
+}
+
+// Requirement: a condition about the address of the connection does not become one
+// about an address that the client chooses.
+#[test]
+fn address_conditions_do_not_trust_the_client_after_a_migration() {
+    let lab = Lab::new();
+    let trust = "trust_x_forwarded_for";
+    let requests = [
+        ("/", Some("X-Forwarded-For: 192.0.2.1"), 403),
+        ("/", None, 403),
+    ];
+    for condition in [
+        "is_remote_ip \"192.0.2.1\"",
+        "is_not_remote_ip \"192.0.2.1\"",
+        "is_equal \"{client_ip}\" \"192.0.2.1\"",
+    ] {
+        let host = format!(
+            "condition \"C\" {{\n{condition}\n}}\nif \"C\" {{\nstatus 200\n}}\nif_not \"C\" {{\nstatus 200\n}}"
+        );
+        for kdl in [
+            format!("globals {{\n{trust}\n}}\nlocalhost:PORT {{\n{host}\n}}\n"),
+            format!("* {{\n{trust}\n}}\nlocalhost:PORT {{\n{host}\n}}\n"),
+            format!("localhost:PORT {{\n{trust}\n{host}\n}}\n"),
+            format!(
+                "globals {{\ncondition \"C\" {{\n{condition}\n}}\n}}\nlocalhost:PORT {{\n{trust}\nif_not \"C\" {{\nstatus 200\n}}\n}}\n"
+            ),
+        ] {
+            let warnings = check_requests(&lab, &kdl, &requests);
+            assert!(
+                warnings
+                    .iter()
+                    .any(|warning| warning.starts_with("The condition `C` looks at the address")),
+                "{warnings:?}"
+            );
+        }
+    }
+
+    let kdl = "app.test {\ntrust_x_forwarded_for\nlocation \"/a\" remove_base=#true {\ntrust_x_forwarded_for #false\n}\n}\n";
+    let warnings = convert(&lab, kdl).warnings;
+    assert!(
+        warnings[0].starts_with("Ferron 3 refuses the `client_ip_from_header`"),
+        "{warnings:?}"
+    );
+}
+
+// Requirement: a warning names a host whose requests Ferron 2 could answer with the
+// settings of another block.
+#[test]
+fn blocks_that_came_before_a_host_are_reported_in_a_migration() {
+    let lab = Lab::new();
+    let allow = "allow \"192.0.2.1\"";
+    for (kdl, is_reported) in [
+        (format!("*:80 {{\n{allow}\n}}\napp.test {{\n}}\n"), true),
+        (format!("*:443 {{\n}}\napp.test {{\n{allow}\n}}\n"), true),
+        (
+            format!("\"192.0.2.9\" {{\n{allow}\n}}\napp.test {{\n}}\n"),
+            true,
+        ),
+        (
+            format!("\"[2001:db8::1]\" {{\n{allow}\n}}\napp.test {{\n}}\n"),
+            true,
+        ),
+        (
+            format!(
+                "globals {{\ndefault_http_port 8080\n}}\n*:8080 {{\n{allow}\n}}\napp.test {{\n}}\n"
+            ),
+            true,
+        ),
+        (
+            format!("* {{\n{allow}\n}}\nb.test:80 {{\n}}\napp.test {{\n}}\n"),
+            true,
+        ),
+        (format!("*:8080 {{\n{allow}\n}}\napp.test {{\n}}\n"), false),
+        ("*:80 {\nroot \"/a\"\n}\napp.test {\n}\n".to_owned(), false),
+        (format!("*:80 {{\n{allow}\n}}\napp.test:80 {{\n}}\n"), false),
+    ] {
+        let warnings = convert(&lab, &kdl).warnings;
+        let message = "In Ferron 2, a request for `app.test` could get";
+        let has_warning = warnings.iter().any(|warning| warning.starts_with(message));
+        assert_eq!(has_warning, is_reported, "{kdl} {warnings:?}");
     }
 }

@@ -38,6 +38,16 @@ pub(crate) struct Inherited {
     has_cgi: bool,
     /// Whether an outer block reads the client address from `X-Forwarded-For`.
     has_client_ip_from_header: bool,
+    next_block: NextBlock,
+}
+
+/// What the block is that gets the settings.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum NextBlock {
+    #[default]
+    Host,
+    /// A `location` or a conditional block, for some of the requests to a host.
+    PartOfHost,
 }
 
 impl Inherited {
@@ -62,8 +72,12 @@ impl Inherited {
             self.write_cgi(statements, diagnostics);
         }
         if self.take(&[TRUST_X_FORWARDED_FOR], nodes) {
-            self.write_client_ip_from_header(statements);
+            self.write_client_ip_from_header(statements, diagnostics);
         }
+    }
+
+    pub(crate) const fn enter_host(&mut self) {
+        self.next_block = NextBlock::PartOfHost;
     }
 
     /// Replaces the directives in `names` with those of `nodes`, and returns whether
@@ -209,10 +223,21 @@ impl Inherited {
         self.has_cgi = true;
     }
 
-    fn write_client_ip_from_header(&mut self, statements: &mut Vec<Statement>) {
+    fn write_client_ip_from_header(
+        &mut self,
+        statements: &mut Vec<Statement>,
+        diagnostics: &mut MigrationDiagnostics,
+    ) {
         let is_on = self.is_on(TRUST_X_FORWARDED_FOR);
         if !is_on && !self.has_client_ip_from_header {
             return;
+        }
+        if self.next_block == NextBlock::PartOfHost {
+            diagnostics.report(
+                "Ferron 3 refuses the `client_ip_from_header` that `trust_x_forwarded_for` in a \
+                 `location`, `if` or `if_not` block became. It can only be for a whole host. Move it \
+                 there, or remove it, and review the address lists of the host.",
+            );
         }
         // Without a `trusted_proxy`, Ferron 3 ignores the header.
         let block = is_on.then(|| {

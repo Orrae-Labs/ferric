@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::access::{Access, ServerAccess, translate_address_status};
-use crate::addresses::{Addresses, UnsupportedEntry};
+use crate::addresses::{Addresses, RangeNote, UnsupportedEntry, canonical_address};
 use crate::client_certificates;
 use crate::host_tls;
+use crate::hosts;
 use crate::read_kdl::read_kdl_file;
 
 const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
@@ -67,19 +68,20 @@ pub(crate) fn translate(
     let mut sources = Sources::default();
     sources.open_files.push(canonical(file));
     sources.collect_blocks(doc, diagnostics)?;
-    let blocks = sources.blocks;
+    let blocks = hosts::merge(&sources.blocks, diagnostics);
     let mut server = ServerAccess::default();
-    for (name, children) in &blocks {
-        server.add(name, children);
+    for (name, nodes) in &blocks {
+        server.add(name, nodes);
     }
+    server.report_hosts_without_port(diagnostics);
 
     let mut config = ferronconf::Config {
         trailing_comments: HashMap::new(),
         blank_lines_before: HashMap::new(),
         statements: vec![],
     };
-    for (name, children) in blocks {
-        let (nodes, outer) = server.host(&name, children.nodes, diagnostics);
+    for (name, nodes) in blocks {
+        let (nodes, outer) = server.host(&name, nodes, diagnostics);
         let block = process_block(&nodes, &outer, diagnostics)?;
         config.statements.push(server_block(&name, block));
     }
@@ -110,7 +112,10 @@ impl Sources {
         doc: &kdlite::dom::Document<'static>,
         diagnostics: &mut MigrationDiagnostics,
     ) -> Result<(), anyhow::Error> {
-        for node in &doc.nodes {
+        // Ferron 2 read the included files after the rest of the file.
+        let is_include = |node: &&kdlite::dom::Node<'static>| node.name() == "include";
+        let (includes, others): (Vec<_>, Vec<_>) = doc.nodes.iter().partition(is_include);
+        for node in others.into_iter().chain(includes) {
             match node.name() {
                 "include" => {
                     let value = node
@@ -257,6 +262,10 @@ fn server_block(block_scope: &str, block: ferronconf::Block) -> ferronconf::Stat
                     ferronconf::HostPattern {
                         labels: {
                             let host = host_port.map_or(scope, |(host, _)| host);
+                            let host = host
+                                .strip_prefix('[')
+                                .and_then(|host| host.strip_suffix(']'))
+                                .unwrap_or(host);
                             if host == "*" || host.is_empty() {
                                 ferronconf::HostLabels::Wildcard
                             } else if let Ok(ip) = host.parse::<std::net::IpAddr>() {
@@ -562,8 +571,7 @@ fn backend_directive_translator(name: &str) -> Option<DirectiveTranslator> {
         "trust_x_forwarded_for" => DirectiveTranslator::Infallible(|_, _| {}), // `Access::enter` writes it
         "status" => DirectiveTranslator::Fallible(translate_status),
         "user" => DirectiveTranslator::Infallible(|_, _| {}), // `Access::enter` writes it
-        "block" => DirectiveTranslator::Infallible(translate_block),
-        "allow" => DirectiveTranslator::Infallible(translate_allow),
+        "block" | "allow" => DirectiveTranslator::Infallible(translate_address_list),
         "abort" => DirectiveTranslator::Infallible(translate_abort),
         "limit" => DirectiveTranslator::Infallible(translate_limit),
         "log" => DirectiveTranslator::Infallible(translate_log),
@@ -1683,45 +1691,30 @@ fn status_options_block(
     status_block
 }
 
-fn translate_block(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext { statements, .. } = ctx;
-    let ips = node
-        .entries
-        .iter()
-        .filter_map(|e| kdl_str(&e.value).map(str::to_string))
-        .collect::<Vec<_>>();
-    for ip in ips {
-        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-            trailing_comment: None,
-            name: "block".to_string(),
-            args: vec![ferronconf::Value::String(
-                ip,
-                ferronconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferronconf::Span { line: 0, column: 0 },
-        }));
-    }
-}
-
-fn translate_allow(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext { statements, .. } = ctx;
-    let ips = node
-        .entries
-        .iter()
-        .filter_map(|e| kdl_str(&e.value).map(str::to_string))
-        .collect::<Vec<_>>();
-    for ip in ips {
-        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-            trailing_comment: None,
-            name: "allow".to_string(),
-            args: vec![ferronconf::Value::String(
-                ip,
-                ferronconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferronconf::Span { line: 0, column: 0 },
-        }));
+/// Translates `block` and `allow`.
+fn translate_address_list(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
+    for entry in &node.entries {
+        let Some((address, remark)) = kdl_str(&entry.value).map(canonical_address) else {
+            continue;
+        };
+        if remark == RangeNote::UnusedInFerron2 {
+            ctx.diagnostics.report(&format!(
+                "`{} \"{address}\"` is for IPv4 clients. Ferron 2 used this range, with \
+                 `::ffff:` before the address, for no client.",
+                node.name()
+            ));
+        }
+        ctx.statements
+            .push(ferronconf::Statement::Directive(ferronconf::Directive {
+                trailing_comment: None,
+                name: node.name().to_owned(),
+                args: vec![ferronconf::Value::String(
+                    address,
+                    ferronconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferronconf::Span { line: 0, column: 0 },
+            }));
     }
 }
 
@@ -3323,6 +3316,7 @@ fn translate_condition(
     ctx: &mut BlockContext<'_>,
 ) -> Result<(), anyhow::Error> {
     let BlockContext {
+        access,
         statements,
         diagnostics,
         ..
@@ -3353,6 +3347,28 @@ fn translate_condition(
             }
         }
     }
+    if access.trusts_forwarded_addresses() && ferron3_conditions.iter().any(has_client_address) {
+        diagnostics.report(&format!(
+            "The condition `{condition_name}` looks at the address of the connection in Ferron 2. \
+             With `trust_x_forwarded_for`, Ferron 3 knows only the address in the header, which \
+             clients can choose. The condition never holds, and the block that uses it refuses all \
+             requests with `block \"0.0.0.0/0\" \"::/0\"`. Replace the condition, then remove this \
+             `block`."
+        ));
+        ferron3_conditions = vec![never()];
+        if access.uses_condition(condition_name) {
+            let everyone = ["0.0.0.0/0", "::/0"].map(|range| {
+                ferronconf::Value::String(range.to_owned(), ferronconf::Span { line: 0, column: 0 })
+            });
+            statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
+                trailing_comment: None,
+                name: "block".to_string(),
+                args: everyone.to_vec(),
+                block: None,
+                span: ferronconf::Span { line: 0, column: 0 },
+            }));
+        }
+    }
     statements.push(ferronconf::Statement::MatchBlock(ferronconf::MatchBlock {
         trailing_comment: None,
         matcher: condition_name.to_string(),
@@ -3360,6 +3376,19 @@ fn translate_condition(
         span: ferronconf::Span { line: 0, column: 0 },
     }));
     Ok(())
+}
+
+/// Whether `expression` compares the address or the port of the client.
+fn has_client_address(expression: &ferronconf::MatcherExpression) -> bool {
+    [&expression.left, &expression.right]
+        .into_iter()
+        .any(|operand| match operand {
+            ferronconf::Operand::Identifier(path, _) => {
+                path.first().is_some_and(|first| first == "remote")
+            }
+            ferronconf::Operand::String(text, _) => text.contains("remote."),
+            ferronconf::Operand::Integer(..) | ferronconf::Operand::Float(..) => false,
+        })
 }
 
 enum Subcondition {
@@ -3387,7 +3416,9 @@ fn translate_subcondition(
             let is_negated = child.name() == "is_not_forwarded_for";
             diagnostics.report(&format!(
                 "For a request without `X-Forwarded-For`, `{}` {} holds in Ferron 3. Ferron 2 \
-                 looked at the address of the client then.",
+                 looked at the address of the client then. Ferron 3 compares the text of the \
+                 header, so an IPv6 address in another spelling, or a header that does not start \
+                 with an address, can also give another result.",
                 child.name(),
                 if is_negated { "always" } else { "never" },
             ));
