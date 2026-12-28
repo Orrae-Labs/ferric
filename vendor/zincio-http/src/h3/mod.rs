@@ -1,9 +1,8 @@
 //! Native HTTP/3 server (RFC 9114) over the [`transport`] abstraction.
 //!
 //! A single connection task owns the control plane ([`control`]) and
-//! accept loops; each accepted request stream is handed to its own task
-//! through an async [`tokio::sync::Mutex`], sharing the connection's
-//! QPACK codecs ([`stream::SharedCodecs`]) with the driver. Requests and
+//! accept loops; each accepted request stream is handed to its own task,
+//! sharing the connection's QPACK codecs ([`stream::SharedCodecs`]) with the driver. Requests and
 //! responses are streamed with trailers; `100 Continue` and `103 Early
 //! Hints` interim responses are supported, as are `Date` header caching
 //! and graceful shutdown via a [`CancellationToken`].
@@ -41,7 +40,7 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::stream::FuturesUnordered;
-use futures_util::{Future, FutureExt, StreamExt, ready};
+use futures_util::{Future, StreamExt, ready};
 use http::{Request, Response, StatusCode};
 use http_body::{Body, Frame as BodyFrame};
 use http_body_util::BodyExt;
@@ -129,7 +128,10 @@ impl ConnResetState {
 
 /// The shared handle on a request stream: the connection task, the request
 /// task, the response body, and a possible upgrade all work through it.
-type SharedRequest = Arc<tokio::sync::Mutex<RequestStream>>;
+///
+/// It is locked for one poll only: a writer that waits for flow control must
+/// not keep the body from being read, as the peer may first want to send it.
+type SharedRequest = Arc<parking_lot::Mutex<RequestStream>>;
 
 static HTTP3_INVALID_HEADERS: [http::header::HeaderName; 5] = [
     http::header::HeaderName::from_static("keep-alive"),
@@ -184,10 +186,7 @@ impl Body for H3Body {
         }
         if !this.data_done {
             loop {
-                let mut stream = match std::pin::pin!(this.stream.lock()).poll_unpin(cx) {
-                    Poll::Ready(stream) => stream,
-                    Poll::Pending => return Poll::Pending,
-                };
+                let mut stream = this.stream.lock();
                 match stream.poll_recv_data(cx) {
                     Poll::Ready(Ok(Some(data))) => {
                         if data.is_empty() {
@@ -215,15 +214,7 @@ impl Body for H3Body {
             }
         }
 
-        let mut stream = match std::pin::pin!(this.stream.lock()).poll_unpin(cx) {
-            Poll::Ready(stream) => stream,
-            Poll::Pending => {
-                if let Some(scb) = this.send_continue_body.as_ref() {
-                    scb.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                return Poll::Pending;
-            }
-        };
+        let mut stream = this.stream.lock();
         match stream.poll_recv_trailers(cx) {
             Poll::Ready(Ok(Some(trailers))) => Poll::Ready(Some(Ok(BodyFrame::trailers(trailers)))),
             Poll::Ready(Ok(None)) => Poll::Ready(None),
@@ -331,10 +322,13 @@ async fn send_interim_response(
     stream: &SharedRequest,
     status: StatusCode,
 ) -> Result<(), std::io::Error> {
-    let mut guard = stream.lock().await;
-    std::future::poll_fn(|cx| guard.poll_send_response(cx, status, &http::HeaderMap::new()))
-        .await
-        .map_err(h3_stream_error_to_io)
+    std::future::poll_fn(|cx| {
+        stream
+            .lock()
+            .poll_send_response(cx, status, &http::HeaderMap::new())
+    })
+    .await
+    .map_err(h3_stream_error_to_io)
 }
 
 /// Writes the response HEADERS frame for `status`/`headers`. This does not wait
@@ -345,9 +339,7 @@ async fn send_response(
     status: StatusCode,
     headers: &http::HeaderMap,
 ) -> Result<(), std::io::Error> {
-    let mut guard = stream.lock().await;
-
-    std::future::poll_fn(|cx| guard.poll_send_response(cx, status, headers))
+    std::future::poll_fn(|cx| stream.lock().poll_send_response(cx, status, headers))
         .await
         .map_err(h3_stream_error_to_io)
 }
@@ -355,8 +347,7 @@ async fn send_response(
 /// Writes one response DATA frame.
 #[inline]
 async fn send_data(stream: &SharedRequest, data: Bytes) -> Result<(), std::io::Error> {
-    let mut guard = stream.lock().await;
-    std::future::poll_fn(|cx| guard.poll_send_data(cx, data.clone()))
+    std::future::poll_fn(|cx| stream.lock().poll_send_data(cx, data.clone()))
         .await
         .map_err(h3_stream_error_to_io)
 }
@@ -367,8 +358,7 @@ async fn send_trailers(
     stream: &SharedRequest,
     trailers: &http::HeaderMap,
 ) -> Result<(), std::io::Error> {
-    let mut guard = stream.lock().await;
-    std::future::poll_fn(|cx| guard.poll_send_trailers(cx, trailers))
+    std::future::poll_fn(|cx| stream.lock().poll_send_trailers(cx, trailers))
         .await
         .map_err(h3_stream_error_to_io)
 }
@@ -377,18 +367,16 @@ async fn send_trailers(
 /// the client sees it was cut short: dropping the stream finishes it, as if
 /// it were whole.
 async fn abort(stream: &SharedRequest) {
-    let mut guard = stream.lock().await;
-    let _ = std::future::poll_fn(|cx| guard.poll_reset(cx, H3Error::Internal.code())).await;
+    let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, H3Error::Internal.code())).await;
 }
 
 /// Finishes the response (`FIN`).
 #[inline]
 async fn send_finish(stream: &SharedRequest) -> Result<(), std::io::Error> {
-    let mut guard = stream.lock().await;
-    let result = std::future::poll_fn(|cx| guard.poll_finish(cx))
+    let result = std::future::poll_fn(|cx| stream.lock().poll_finish(cx))
         .await
         .map_err(h3_stream_error_to_io);
-    let result2 = std::future::poll_fn(|cx| guard.poll_stopped(cx))
+    let result2 = std::future::poll_fn(|cx| stream.lock().poll_stopped(cx))
         .await
         .map_err(h3_stream_error_to_io);
     result.or(result2)
@@ -430,8 +418,7 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
     }
     // Read the request.
     let request_headers = {
-        let mut guard = stream.lock().await;
-        let poll_headers = std::future::poll_fn(|cx| guard.poll_headers(cx));
+        let poll_headers = std::future::poll_fn(|cx| stream.lock().poll_headers(cx));
         if let Some(timeout) = header_timeout {
             match zincio::time::timeout(timeout, poll_headers).await {
                 Ok(result) => result,
@@ -441,11 +428,10 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
                         stream_id,
                         format_args!("stream header read timeout"),
                     );
-                    let mut guard = stream.lock().await;
                     let code = H3Error::RequestCancelled.code();
-                    let _ = std::future::poll_fn(|cx| guard.poll_reset(cx, code)).await;
-                    let _ = std::future::poll_fn(|cx| guard.poll_stop_sending(cx, code)).await;
-                    drop(guard);
+                    let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
+                    let _ =
+                        std::future::poll_fn(|cx| stream.lock().poll_stop_sending(cx, code)).await;
                     let mut state = conn_state.lock();
                     if let Some(code) = state.note_local_error_reset() {
                         state.close_code = Some(code);
@@ -479,11 +465,9 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             // 9114 Section 4.1.2), bounded by the local-reset budget.
             if matches!(err, StreamError::Message) {
                 report(&stream_error_callback, stream_id, &err);
-                let mut guard = stream.lock().await;
                 let code = err.h3_code();
-                let _ = std::future::poll_fn(|cx| guard.poll_reset(cx, code)).await;
-                let _ = std::future::poll_fn(|cx| guard.poll_stop_sending(cx, code)).await;
-                drop(guard);
+                let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
+                let _ = std::future::poll_fn(|cx| stream.lock().poll_stop_sending(cx, code)).await;
                 let mut state = conn_state.lock();
                 if let Some(code) = state.note_local_error_reset() {
                     state.close_code = Some(code);
@@ -1146,7 +1130,7 @@ where
                                     let (end_tx, end_rx) = oneshot::async_channel();
                                     ongoing.push(end_rx);
                                     let request_stream =
-                                        Arc::new(tokio::sync::Mutex::new(RequestStream::new(
+                                        Arc::new(parking_lot::Mutex::new(RequestStream::new(
                                             stream,
                                             shared.clone(),
                                             enable_connect_protocol,

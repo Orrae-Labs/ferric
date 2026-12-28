@@ -3,7 +3,7 @@
 //!
 //! After the server sends its final response, the application may take the
 //! underlying request stream over as raw [`tokio::io`] I/O. The request
-//! stream is shared with the driver through an async [`tokio::sync::Mutex`],
+//! stream is shared with the driver through a [`Mutex`],
 //! so the receive half becomes an [`AsyncRead`] (`H3Upgraded`) while the
 //! send half keeps writing through the same handle, driven by the
 //! [`UpgradedSendStreamTask`] until the other side hangs up.
@@ -19,9 +19,8 @@ use std::{
 };
 
 use bytes::{Buf, Bytes};
-use futures_util::FutureExt;
+use parking_lot::Mutex;
 use tokio::io::{AsyncWrite, ReadBuf};
-use tokio::sync::Mutex;
 
 use crate::channel::PollReceiver;
 use crate::h3::h3_stream_error_to_io;
@@ -72,11 +71,8 @@ impl tokio::io::AsyncRead for H3Upgraded {
         // drain whatever the stream still holds as raw bytes.
         if self.buf.is_empty() {
             self.buf = loop {
-                let mut guard = match std::pin::pin!(self.inner.lock()).poll_unpin(cx) {
-                    Poll::Ready(guard) => guard,
-                    Poll::Pending => return Poll::Pending,
-                };
-                match guard.poll_recv_data(cx) {
+                let polled = self.inner.lock().poll_recv_data(cx);
+                match polled {
                     Poll::Ready(Ok(None)) => return Poll::Ready(Ok(())),
                     Poll::Ready(Ok(Some(buf))) if !buf.has_remaining() => continue,
                     Poll::Ready(Ok(Some(mut buf))) => {
@@ -164,17 +160,15 @@ impl UpgradedSendStreamTask {
     /// One send-data step: consumes `data` on the shared request stream.
     #[inline]
     async fn send_data(inner: Arc<Mutex<RequestStream>>, data: Bytes) -> Result<(), StreamError> {
-        let mut guard = inner.lock().await;
         // `Bytes::clone` is a refcount bump; the peer's flow control shows up
         // as `Pending` on the inner poll.
-        std::future::poll_fn(move |cx| guard.poll_send_data(cx, data.clone())).await
+        std::future::poll_fn(move |cx| inner.lock().poll_send_data(cx, data.clone())).await
     }
 
     /// Finishes the send half (`FIN`) once the consumer closed its write side.
     #[inline]
     async fn finish(inner: Arc<Mutex<RequestStream>>) -> Result<(), StreamError> {
-        let mut guard = inner.lock().await;
-        std::future::poll_fn(|cx| guard.poll_finish(cx)).await
+        std::future::poll_fn(|cx| inner.lock().poll_finish(cx)).await
     }
 
     #[inline]

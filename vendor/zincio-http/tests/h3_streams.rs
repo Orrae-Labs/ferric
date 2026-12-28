@@ -397,3 +397,37 @@ async fn a_response_does_not_wait_for_settings() {
     })
     .await;
 }
+
+// Requirement: a response that waits for the client to read does not keep the
+// request body from being read, as the client may wait for that first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_is_read_while_the_response_waits() {
+    const LEN: usize = 16 * 1024 * 1024;
+    static CHUNK: [u8; 64 * 1024] = [0; 64 * 1024];
+    within(async {
+        let (read_tx, read) = kanal::bounded_async(1);
+        let pair = Pair::new(Http3Options::new(), move |request| {
+            let read_tx = read_tx.clone();
+            Box::pin(async move {
+                zincio::spawn(async move {
+                    // Lets the response fill the window of the client first.
+                    zincio::time::sleep(Duration::from_millis(300)).await;
+                    let len = body_len(request.into_body()).await;
+                    read_tx.send(len).await.unwrap();
+                });
+                respond(vec![7; LEN])
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let (mut send, reply) = pair.open(&POST).await;
+        for _ in 0..LEN / CHUNK.len() {
+            send.write_all(&data(&CHUNK)).await.unwrap();
+        }
+        send.finish().unwrap();
+        assert_eq!(read.recv().await.unwrap(), Ok(LEN as u64));
+        assert_eq!(reply.read().await.unwrap().1.len(), LEN);
+        pair.stop().await;
+    })
+    .await;
+}
