@@ -48,7 +48,7 @@ where
         .build(request);
     convert_to_http_response(ScgiExchange {
         io: Some(io),
-        unsent: construct_environment_netstring(&environment).into(),
+        unsent: construct_environment_netstring(&environment)?.into(),
         body: Some(body),
     })
     .await
@@ -133,7 +133,20 @@ where
 
 /// The variables as one netstring, which starts with `CONTENT_LENGTH` as the specification of
 /// SCGI requires.
-fn construct_environment_netstring(environment: &CgiEnvironment) -> Vec<u8> {
+///
+/// # Errors
+///
+/// Returns an error for a variable with a NUL, which would end it early and shift the others.
+fn construct_environment_netstring(environment: &CgiEnvironment) -> Result<Vec<u8>, Error> {
+    if environment
+        .iter()
+        .any(|(name, value)| name.contains('\0') || value.contains('\0'))
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "a variable contains a NUL character",
+        ));
+    }
     let (first, others): (Vec<_>, Vec<_>) = environment
         .iter()
         .partition(|(name, _)| *name == "CONTENT_LENGTH");
@@ -147,7 +160,7 @@ fn construct_environment_netstring(environment: &CgiEnvironment) -> Vec<u8> {
     let mut netstring = format!("{}:", variables.len()).into_bytes();
     netstring.extend_from_slice(&variables);
     netstring.push(b',');
-    netstring
+    Ok(netstring)
 }
 
 #[cfg(test)]
@@ -165,7 +178,7 @@ mod tests {
         let (environment, _) = CgiBuilder::new()
             .var("SCGI", "1".to_string())
             .build(request);
-        let netstring = construct_environment_netstring(&environment);
+        let netstring = construct_environment_netstring(&environment).unwrap();
         let (length, rest) = netstring
             .split_at_checked(netstring.iter().position(|&byte| byte == b':').unwrap())
             .unwrap();
@@ -173,5 +186,18 @@ mod tests {
         assert_eq!(rest.len(), length + 2);
         assert!(rest.starts_with(b":CONTENT_LENGTH\x004\x00SCGI\x001\x00"));
         assert!(rest.ends_with(b"\0,"));
+    }
+
+    // Requirement: a value cannot add or change other variables.
+    #[test]
+    fn a_variable_with_a_nul_is_refused() {
+        for (name, value) in [("A\0B", "c"), ("A", "b\0REMOTE_USER\0admin")] {
+            let request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new())
+                .map(|body| http_body_util::BodyExt::map_err(body, std::io::Error::other));
+            let (environment, _) = CgiBuilder::new()
+                .var(name, value.to_string())
+                .build(request);
+            assert!(construct_environment_netstring(&environment).is_err());
+        }
     }
 }
