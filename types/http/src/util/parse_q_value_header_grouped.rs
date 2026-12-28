@@ -5,7 +5,6 @@
 //! useful for content negotiation where multiple values at the same quality
 //! are equivalent and can be tried in any order.
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use super::q_value::sorted_by_weight;
@@ -27,7 +26,7 @@ use super::q_value::sorted_by_weight;
 #[must_use]
 pub fn parse_q_value_header_grouped(header: &str) -> Vec<BTreeSet<String>> {
     sorted_by_weight(header)
-        .chunk_by(|a, b| a.weight.partial_cmp(&b.weight).is_some_and(Ordering::is_eq))
+        .chunk_by(|a, b| a.weight == b.weight)
         .map(|group| group.iter().map(|value| value.value.to_string()).collect())
         .collect()
 }
