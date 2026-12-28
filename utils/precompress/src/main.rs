@@ -234,12 +234,19 @@ fn get_paths(assets_pathbuf: &PathBuf) -> Result<Vec<PathBuf>, std::io::Error> {
     }
 }
 
+// FIXME: an extension that is not UTF-8 is replaced by `ext`, not extended,
+// so the sidecar gets the wrong name.
+fn sidecar_path(asset: &Path, ext: &str) -> PathBuf {
+    asset.with_extension(
+        asset
+            .extension()
+            .and_then(|existing| existing.to_str())
+            .map_or_else(|| ext.to_string(), |existing| format!("{existing}.{ext}")),
+    )
+}
+
 fn compress_asset_gzip(path: &PathBuf) -> Result<(), std::io::Error> {
-    let compressed_path = path.with_extension(
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .map_or_else(|| "gz".to_string(), |ext| format!("{ext}.gz")),
-    );
+    let compressed_path = sidecar_path(path, "gz");
     let mut input = std::fs::File::open(path)?;
     let mut output = std::fs::File::create(&compressed_path)?;
     let mut encoder = flate2::write::GzEncoder::new(&mut output, flate2::Compression::default());
@@ -249,11 +256,7 @@ fn compress_asset_gzip(path: &PathBuf) -> Result<(), std::io::Error> {
 }
 
 fn compress_asset_deflate(path: &PathBuf) -> Result<(), std::io::Error> {
-    let compressed_path = path.with_extension(
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .map_or_else(|| "deflate".to_string(), |ext| format!("{ext}.deflate")),
-    );
+    let compressed_path = sidecar_path(path, "deflate");
     let mut input = std::fs::File::open(path)?;
     let mut output = std::fs::File::create(&compressed_path)?;
     let mut encoder =
@@ -264,11 +267,7 @@ fn compress_asset_deflate(path: &PathBuf) -> Result<(), std::io::Error> {
 }
 
 fn compress_asset_brotli(path: &PathBuf) -> Result<(), std::io::Error> {
-    let compressed_path = path.with_extension(
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .map_or_else(|| "br".to_string(), |ext| format!("{ext}.br")),
-    );
+    let compressed_path = sidecar_path(path, "br");
     let mut input = std::fs::File::open(path)?;
     let mut output = std::fs::File::create(&compressed_path)?;
     brotli::enc::BrotliCompress(
@@ -280,11 +279,7 @@ fn compress_asset_brotli(path: &PathBuf) -> Result<(), std::io::Error> {
 }
 
 fn compress_asset_zstd(path: &PathBuf) -> Result<(), std::io::Error> {
-    let compressed_path = path.with_extension(
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .map_or_else(|| "zst".to_string(), |ext| format!("{ext}.zst")),
-    );
+    let compressed_path = sidecar_path(path, "zst");
     let mut input = std::fs::File::open(path)?;
     let output = std::fs::File::create(&compressed_path)?;
     let mut encoder = zstd::Encoder::new(output, 0)?;
@@ -388,12 +383,7 @@ fn write_delta_reports(path: &Path, reports: &[DeltaReport]) -> std::io::Result<
 }
 
 fn sidecar_len(path: &Path, ext: &str) -> Result<usize, CompressError> {
-    let sidecar = path.with_extension(
-        path.extension()
-            .and_then(|existing| existing.to_str())
-            .map_or_else(|| ext.to_string(), |existing| format!("{existing}.{ext}")),
-    );
-    let len = std::fs::metadata(sidecar)
+    let len = std::fs::metadata(sidecar_path(path, ext))
         .map_err(CompressError::SidecarSize)?
         .len();
     usize::try_from(len).map_err(|_too_large| CompressError::SidecarTooLarge { len })
@@ -428,11 +418,7 @@ fn sidecar_key(path: &Path) -> std::io::Result<PathBuf> {
             "the path does not name a file",
         ));
     };
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    Ok(parent.canonicalize()?.join(name))
+    Ok(dictionary::asset_directory(path).canonicalize()?.join(name))
 }
 
 /// Drops every asset already listed, keeping the first entry for each
@@ -718,6 +704,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_names_append_to_the_asset_name() {
+        for (asset, sidecar) in [
+            ("dist/app.js", "dist/app.js.br"),
+            ("dist/app.3f9a1c2b.js", "dist/app.3f9a1c2b.js.br"),
+            ("dist/LICENSE", "dist/LICENSE.br"),
+        ] {
+            assert_eq!(sidecar_path(Path::new(asset), "br"), Path::new(sidecar));
+        }
+    }
 
     #[test]
     fn overlapping_inputs_give_one_job_per_file() {
