@@ -7,11 +7,12 @@ use rustc_hash::FxHashSet;
 
 use crate::config::AffinityType;
 use crate::types::ConnectionsTrackState;
+use crate::types::circuit::{Admission, Refusal};
 use crate::types::dns_cache::DnsCaches;
 use crate::types::health::HealthCheckStateMap;
 use crate::types::upstream::{ResolvedUpstream, Upstream};
 use crate::upstream::affinity::AffinityMap;
-use crate::upstream::circuit::{CircuitBreaker, Refusal};
+use crate::upstream::circuit::CircuitBreaker;
 use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
 
 /// Resolve all upstreams to a flat list of `Arc<ResolvedUpstream>` entries.
@@ -59,6 +60,8 @@ pub(crate) struct SelectionExclusions {
 )]
 pub(crate) struct SelectionOutcome {
     pub upstream: Arc<ResolvedUpstream>,
+    /// How the circuit breaker let the request through.
+    pub admission: Admission,
     /// Counts as an active connection while a clone is alive.
     pub tracker: Option<Arc<()>>,
     /// `None` unless the algorithm compared the scores of two candidates.
@@ -347,8 +350,8 @@ impl<'a> BackendSet<'a> {
             if acquisition.state_changed {
                 self.mark_circuit_state_changed(Arc::clone(&upstream));
             }
-            match acquisition.result {
-                Ok(()) => {}
+            let admission = match acquisition.result {
+                Ok(admission) => admission,
                 Err(Refusal::CircuitOpen) => {
                     self.exclusions.circuit_open.push(upstream);
                     continue;
@@ -357,7 +360,7 @@ impl<'a> BackendSet<'a> {
                     self.exclusions.overloaded.push(upstream);
                     continue;
                 }
-            }
+            };
 
             // Only successfully acquired backends count as tried; backends
             // refused by the circuit breaker may recover (cooldown expiry,
@@ -368,6 +371,7 @@ impl<'a> BackendSet<'a> {
             let tracker = super::lb::selector::get_tracker(self.conn_state, &upstream);
             return Some(SelectionOutcome {
                 upstream,
+                admission,
                 tracker,
                 selected_score,
                 exclusions: std::mem::take(&mut self.exclusions),

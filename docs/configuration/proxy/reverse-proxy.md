@@ -623,6 +623,8 @@ Circuit breaking is passive health checking. Ferron records request-time failure
 4. When the trial succeeds, Ferron closes the circuit after `consecutive_passes` successful half-open requests.
 5. When the half-open trial fails, Ferron reopens the circuit immediately.
 
+A result counts only in the state that Ferron sent the request in. For example, a slow request from before the circuit opened neither passes nor fails a trial, and does not extend `open_duration`.
+
 By default, only transport failures count. Set `record_5xx true` to count upstream `5xx` responses. Set `latency_threshold` to count slow responses.
 
 Circuit breaking does not retry upstream `5xx` responses. It only changes which backends are eligible for future requests.

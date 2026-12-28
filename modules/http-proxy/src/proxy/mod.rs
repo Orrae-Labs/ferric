@@ -19,7 +19,7 @@ use crate::config::ProxyConfig;
 use crate::connections::ConnectionManager;
 use crate::proxy::affinity::extract_affinity_key;
 use crate::types::ConnectionsTrackState;
-use crate::types::circuit::CircuitBreakerStateMap;
+use crate::types::circuit::{Admission, CircuitBreakerStateMap};
 use crate::types::dns_cache::DnsCaches;
 use crate::types::error::ProxyError;
 use crate::types::flapping::FlappingStateMap;
@@ -27,7 +27,7 @@ use crate::types::health::HealthCheckStateMap;
 use crate::types::retry_budget::SharedRetryBudget;
 use crate::types::upstream::ResolvedUpstream;
 use crate::upstream::AffinityMap;
-use crate::upstream::circuit::{CircuitBreaker, CircuitBreakerHalfOpenTimeoutGuard};
+use crate::upstream::circuit::{CircuitBreaker, TrialGuard};
 use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
 use crate::upstream::{BackendSet, SelectionOutcome};
 
@@ -292,6 +292,7 @@ struct BackendAttempts<'a, 'set> {
     scope: &'a RequestScope<'a>,
     backend_set: &'a mut BackendSet<'set>,
     upstream: &'a Arc<ResolvedUpstream>,
+    admission: Admission,
     metrics: &'a mut ProxyMetrics,
     retry_count: u32,
 }
@@ -302,6 +303,7 @@ impl BackendAttempts<'_, '_> {
         let Self {
             scope,
             upstream,
+            admission,
             ref metrics,
             ..
         } = *self;
@@ -309,6 +311,7 @@ impl BackendAttempts<'_, '_> {
         if let Some(status) = metrics.status_code {
             let changed = circuit_breaker(config, scope.shared, ctx, &ctx.events).record_response(
                 upstream,
+                admission,
                 status,
                 Some(metrics.upstream_time_secs),
             );
@@ -359,7 +362,10 @@ impl BackendAttempts<'_, '_> {
         reused_before: bool,
     ) -> AfterFailure {
         let Self {
-            scope, upstream, ..
+            scope,
+            upstream,
+            admission,
+            ..
         } = *self;
         let config = scope.config;
         // Stale pooled connections (e.g. Apache graceful reload or
@@ -376,8 +382,8 @@ impl BackendAttempts<'_, '_> {
             && ctx.req.is_some();
         let is_stale_reuse = reused_this_attempt && can_retry_same && e.is_send_failure();
         if !is_stale_reuse && !is_pool_full {
-            let changed =
-                circuit_breaker(config, scope.shared, ctx, &ctx.events).record_failure(upstream);
+            let changed = circuit_breaker(config, scope.shared, ctx, &ctx.events)
+                .record_failure(upstream, admission);
             if changed {
                 self.backend_set
                     .mark_circuit_state_changed(upstream.clone());
@@ -453,15 +459,33 @@ async fn proxy_to_backend(
     selected: SelectionOutcome,
     metrics: &mut ProxyMetrics,
 ) -> Result<BackendOutcome, ProxyError> {
-    let config = scope.config;
-    let shared = scope.shared;
-    let mut circuit_timeout_guard = CircuitBreakerHalfOpenTimeoutGuard::new(
-        Some(&shared.circuit_breaker_state),
+    let trial_guard = TrialGuard::new(
+        &scope.shared.circuit_breaker_state,
         &selected.upstream,
+        selected.admission,
         ctx.events.clone(),
         ferron_http::trace_context::current_event_trace_context(ctx),
-        config.metrics_resolved_ip,
+        scope.config.metrics_resolved_ip,
     );
+    let outcome = send_to_backend(scope, ctx, backend_set, &selected, metrics).await;
+    trial_guard.finish();
+    outcome
+}
+
+/// The attempts of [`proxy_to_backend`], which frees the trial slot after them.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn send_to_backend(
+    scope: &RequestScope<'_>,
+    ctx: &mut HttpContext,
+    backend_set: &mut BackendSet<'_>,
+    selected: &SelectionOutcome,
+    metrics: &mut ProxyMetrics,
+) -> Result<BackendOutcome, ProxyError> {
+    let config = scope.config;
+    let shared = scope.shared;
 
     // Stage span attributes for the selected backend before any network
     // I/O. The post-request injection in `ReverseProxyStage` never runs
@@ -509,29 +533,24 @@ async fn proxy_to_backend(
         scope,
         backend_set,
         upstream: &selected.upstream,
+        admission: selected.admission,
         metrics,
         retry_count: 0,
     };
-    let (response, is_backend_asked) = loop {
+    let response = loop {
         let tracker_for_attempt = selected.tracker.clone();
         let reused_before = attempts.metrics.connection_reused;
         match pool::try_send_with_pool(ctx, &target, tracker_for_attempt, attempts.metrics).await {
-            Ok(resp) => break (attempts.finish_success(ctx, resp), true),
+            Ok(resp) => break attempts.finish_success(ctx, resp),
             Err(e) => match attempts.handle_failure(ctx, &e, reused_before) {
                 AfterFailure::RetrySameBackend => {
                     sleep_retry_interval(config.retry_interval).await;
                 }
                 AfterFailure::Failover => return Ok(BackendOutcome::Failover),
-                AfterFailure::Respond(response) => {
-                    break (response, !e.is_connection_limit_reached());
-                }
+                AfterFailure::Respond(response) => break response,
             },
         }
     };
-    // Without a result, a half-open circuit still needs its trial.
-    if is_backend_asked {
-        circuit_timeout_guard.cancel();
-    }
     attempts.metrics.circuit_breaker_metrics = attempts.backend_set.get_circuit_metrics();
     Ok(BackendOutcome::Respond(response))
 }

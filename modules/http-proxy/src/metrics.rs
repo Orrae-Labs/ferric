@@ -175,7 +175,7 @@ pub(crate) fn inject_upstream_state_span_attributes(
     if let Some(cb) = circuit_breaker_state.get(backend) {
         sa.insert(
             "ferron.proxy.upstream.circuit_state",
-            TraceAttributeValue::StaticStr(cb.status.load().label()),
+            TraceAttributeValue::StaticStr(cb.status().label()),
         );
     }
 
@@ -218,9 +218,7 @@ pub(crate) fn inject_upstream_state_span_attributes(
         && let Some(cb) = circuit_breaker_state.get(backend)
     {
         let in_slow_start = cb
-            .slow_start_recovery_at
-            .as_ref()
-            .and_then(|r| *r.read())
+            .recovered_at()
             .is_some_and(|t| t.elapsed() < slow_start_duration);
         sa.insert(
             "ferron.proxy.upstream.slow_start",

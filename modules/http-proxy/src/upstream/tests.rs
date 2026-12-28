@@ -1,6 +1,7 @@
 use dashmap::DashMap;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::types::ConnectionsTrackState;
 use crate::types::affinity::AffinityType;
@@ -324,6 +325,22 @@ fn test_backend_set_tracks_tried_backends_and_reports_exclusions() {
     assert!(backend_set.next_backend().is_none());
 }
 
+/// A half-open circuit, and the request that makes its trial.
+fn circuit_with_a_trial() -> (
+    crate::types::circuit::CircuitBreakerState,
+    crate::types::circuit::Admission,
+) {
+    let config = crate::config::CircuitBreakerConfig {
+        max_fails: 1,
+        ..Default::default()
+    };
+    let circuit = crate::types::circuit::CircuitBreakerState::default();
+    let (admission, _) = circuit.admit(Duration::ZERO).unwrap();
+    circuit.record_failure(admission, &config).unwrap();
+    let (trial, _) = circuit.admit(Duration::ZERO).unwrap();
+    (circuit, trial)
+}
+
 #[test]
 fn test_backend_set_reports_overloaded_exclusions() {
     let upstreams = vec![
@@ -332,16 +349,8 @@ fn test_backend_set_reports_overloaded_exclusions() {
     ];
     let circuit_breaker_state: crate::types::circuit::CircuitBreakerStateMap =
         Arc::new(DashMap::with_hasher(FxBuildHasher));
-    circuit_breaker_state.insert(
-        upstreams[0].clone(),
-        crate::types::circuit::CircuitBreakerState {
-            status: Arc::new(crate::types::circuit::AtomicCircuitStatus::new(
-                crate::types::circuit::CircuitStatus::HalfOpen,
-            )),
-            half_open_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            ..Default::default()
-        },
-    );
+    let (circuit, _trial) = circuit_with_a_trial();
+    circuit_breaker_state.insert(upstreams[0].clone(), circuit);
     let circuit_breaker = crate::config::CircuitBreakerConfig::default();
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = crate::upstream::circuit::CircuitBreaker::new(
@@ -388,17 +397,8 @@ fn test_backend_set_reoffers_circuit_refused_backend_on_next_round() {
     ];
     let circuit_breaker_state: crate::types::circuit::CircuitBreakerStateMap =
         Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    circuit_breaker_state.insert(
-        upstreams[0].clone(),
-        crate::types::circuit::CircuitBreakerState {
-            status: Arc::new(crate::types::circuit::AtomicCircuitStatus::new(
-                crate::types::circuit::CircuitStatus::HalfOpen,
-            )),
-            half_open_in_flight: Arc::clone(&in_flight),
-            ..Default::default()
-        },
-    );
+    let (circuit, trial) = circuit_with_a_trial();
+    circuit_breaker_state.insert(upstreams[0].clone(), circuit);
     let circuit_breaker = crate::config::CircuitBreakerConfig::default();
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = crate::upstream::circuit::CircuitBreaker::new(
@@ -431,7 +431,12 @@ fn test_backend_set_reoffers_circuit_refused_backend_on_next_round() {
     assert_eq!(first.exclusions.overloaded[0].proxy_to, "http://backend1");
 
     // The probe slot frees up before the next round.
-    in_flight.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        circuit_breaker_state
+            .get(&upstreams[0])
+            .unwrap()
+            .release_trial(trial)
+    );
 
     // Round 2: backend1 must be re-offered instead of being permanently
     // excluded as "already tried" by the failed acquisition.

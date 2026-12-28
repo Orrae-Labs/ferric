@@ -41,14 +41,10 @@ fn slow_start_virtual_conns(
     let Some(state_map) = circuit_breaker_state else {
         return 0;
     };
-    let Some(state) = state_map.get(upstream) else {
-        return 0;
-    };
-    let Some(ref recovery_at) = state.slow_start_recovery_at else {
-        return 0;
-    };
-    let recovery_at = *recovery_at.read();
-    let Some(recovery_at) = recovery_at else {
+    let Some(recovery_at) = state_map
+        .get(upstream)
+        .and_then(|circuit| circuit.recovered_at())
+    else {
         return 0;
     };
     let elapsed = recovery_at.elapsed();

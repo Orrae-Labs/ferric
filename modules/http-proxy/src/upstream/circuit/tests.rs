@@ -1,14 +1,13 @@
 #![cfg(test)]
 
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
 
-use dashmap::DashMap;
-use parking_lot::RwLock;
-use rustc_hash::FxBuildHasher;
+use ferron_observability::{
+    CompositeEventSink, Event, EventSink, Measurement, MetricAttributeValue, SignedOrFloat,
+};
 
-use crate::types::circuit::AtomicCircuitStatus;
+use crate::config::CircuitBreakerConfig;
 use crate::types::upstream::ResolvedUpstream;
 use crate::upstream::AffinityMap;
 use crate::upstream::BackendSet;
@@ -16,7 +15,8 @@ use crate::upstream::lb::{LoadBalancerAlgorithmInner, WeightedRoundRobinState};
 
 use super::*;
 
-#[inline]
+const LONG: Duration = Duration::from_hours(1);
+
 fn make_upstream(url: &str) -> Arc<ResolvedUpstream> {
     Arc::new(ResolvedUpstream {
         proxy_to: url.to_string(),
@@ -27,7 +27,7 @@ fn make_upstream(url: &str) -> Arc<ResolvedUpstream> {
             mtls: None,
             priority: 0,
             connection_timeout: None,
-            idle_timeout: std::time::Duration::from_secs(60),
+            idle_timeout: Duration::from_mins(1),
             limit: None,
             settings: Arc::default(),
         },
@@ -35,90 +35,168 @@ fn make_upstream(url: &str) -> Arc<ResolvedUpstream> {
     })
 }
 
-#[inline]
-fn cb_view<'a>(
-    state: &'a CircuitBreakerStateMap,
-    config: &'a crate::config::CircuitBreakerConfig,
-    sink: &'a ferron_observability::CompositeEventSink,
-) -> CircuitBreaker<'a> {
-    CircuitBreaker::new(Some(state), None, Some(config), sink, None, false)
+/// A circuit that one failure opens, for `open_duration`.
+fn config(open_duration: Duration) -> CircuitBreakerConfig {
+    CircuitBreakerConfig {
+        max_fails: 1,
+        window: LONG,
+        open_duration,
+        ..CircuitBreakerConfig::default()
+    }
 }
 
-/// What the request gets that moves an open circuit to half-open.
-const HALF_OPENED: Acquisition = Acquisition {
-    result: Ok(()),
-    state_changed: true,
-};
+#[derive(Default)]
+struct Recorder(parking_lot::Mutex<Vec<Event>>);
 
-const fn refused(refusal: Refusal) -> Acquisition {
-    Acquisition {
-        result: Err(refusal),
-        state_changed: false,
+impl EventSink for Recorder {
+    fn emit(&self, event: Event) {
+        self.0.lock().push(event);
+    }
+}
+
+/// One backend with its circuit.
+struct Fixture {
+    circuits: CircuitBreakerStateMap,
+    upstream: Arc<ResolvedUpstream>,
+    recorder: Arc<Recorder>,
+    sink: CompositeEventSink,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let recorder = Arc::new(Recorder::default());
+        let sink: Arc<dyn EventSink> = recorder.clone();
+        Self {
+            circuits: Arc::default(),
+            upstream: make_upstream("http://backend"),
+            recorder,
+            sink: CompositeEventSink::new(vec![sink]),
+        }
+    }
+
+    const fn breaker<'a>(&'a self, config: &'a CircuitBreakerConfig) -> CircuitBreaker<'a> {
+        CircuitBreaker::new(
+            Some(&self.circuits),
+            None,
+            Some(config),
+            &self.sink,
+            None,
+            false,
+        )
+    }
+
+    fn guard(&self, admission: Admission) -> TrialGuard<'_> {
+        TrialGuard::new(
+            &self.circuits,
+            &self.upstream,
+            admission,
+            self.sink.clone(),
+            None,
+            false,
+        )
+    }
+
+    fn admit(&self, config: &CircuitBreakerConfig) -> Admission {
+        self.breaker(config)
+            .try_acquire(&self.upstream)
+            .result
+            .expect("admitted")
+    }
+
+    fn refusal(&self, config: &CircuitBreakerConfig) -> Refusal {
+        self.breaker(config)
+            .try_acquire(&self.upstream)
+            .result
+            .expect_err("refused")
+    }
+
+    fn fail(&self, config: &CircuitBreakerConfig, admission: Admission) -> bool {
+        self.breaker(config)
+            .record_failure(&self.upstream, admission)
+    }
+
+    fn pass(&self, config: &CircuitBreakerConfig, admission: Admission) -> bool {
+        self.breaker(config)
+            .record_response(&self.upstream, admission, 200, None)
+    }
+
+    fn status(&self) -> CircuitStatus {
+        self.circuits.get(&self.upstream).expect("circuit").status()
+    }
+
+    /// The current value of an up-down counter, with the given circuit state
+    /// if it has that attribute.
+    fn counter(&self, name: &str, state: Option<&str>) -> i64 {
+        self.recorder
+            .0
+            .lock()
+            .iter()
+            .filter_map(|event| {
+                let Event::Metric(metric) = event else {
+                    return None;
+                };
+                let in_state = state.is_none_or(|state| {
+                    metric.attributes.iter().any(|(_, value)| {
+                        matches!(value, MetricAttributeValue::StaticStr(value) if *value == state)
+                    })
+                });
+                if let Measurement::UpDownCounter(SignedOrFloat::I64(change)) = metric.measurement
+                    && metric.name == name
+                    && in_state
+                {
+                    return Some(change);
+                }
+                None
+            })
+            .sum()
+    }
+
+    fn logs(&self, summary: &str) -> usize {
+        self.recorder
+            .0
+            .lock()
+            .iter()
+            .filter(|event| matches!(event, Event::Log(log) if log.summary == summary))
+            .count()
     }
 }
 
 #[test]
-fn test_circuit_breaker_opens_after_transport_failures() {
-    let circuit_breaker_state: CircuitBreakerStateMap =
-        Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let upstream = make_upstream("http://backend1");
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
+fn the_circuit_opens_after_max_fails_within_the_window() {
+    let fixture = Fixture::new();
+    let config = CircuitBreakerConfig {
         max_fails: 2,
-        window: Duration::from_secs(30),
-        open_duration: Duration::from_secs(30),
-        consecutive_passes: 1,
-        record_5xx: false,
-        latency_threshold: None,
-        flapping_transitions: 3,
-        flapping_window: Duration::from_secs(10),
-        slow_start_duration: Duration::ZERO,
+        ..config(LONG)
     };
+    let admission = fixture.admit(&config);
+    assert!(!fixture.fail(&config, admission));
+    assert!(fixture.breaker(&config).is_available(&fixture.upstream));
+    assert!(fixture.fail(&config, admission));
+    assert!(!fixture.breaker(&config).is_available(&fixture.upstream));
+    assert_eq!(fixture.refusal(&config), Refusal::CircuitOpen);
 
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_failure(&upstream);
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(cb.is_available(&upstream));
-
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_failure(&upstream);
-
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(!cb.is_available(&upstream));
+    let fixture = Fixture::new();
+    let config = CircuitBreakerConfig {
+        window: Duration::ZERO,
+        ..config
+    };
+    let admission = fixture.admit(&config);
+    for _ in 0..3 {
+        assert!(!fixture.fail(&config, admission), "outside of the window");
+    }
 }
 
 #[test]
-fn test_backend_set_skips_open_circuit_breaker_backend() {
-    let upstreams = vec![
-        make_upstream("http://backend1"),
-        make_upstream("http://backend2"),
-    ];
-    let circuit_breaker_state: CircuitBreakerStateMap =
-        Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        max_fails: 1,
-        window: Duration::from_secs(30),
-        open_duration: Duration::from_secs(30),
-        consecutive_passes: 1,
-        record_5xx: false,
-        latency_threshold: None,
-        flapping_transitions: 3,
-        flapping_window: Duration::from_secs(10),
-        slow_start_duration: Duration::ZERO,
+fn an_open_circuit_is_skipped_during_selection() {
+    let upstreams = [make_upstream("http://backend1"), make_upstream("http://b2")];
+    let fixture = Fixture {
+        upstream: Arc::clone(&upstreams[0]),
+        ..Fixture::new()
     };
+    let config = config(LONG);
+    let admission = fixture.admit(&config);
+    fixture.fail(&config, admission);
 
-    circuit_breaker_state.insert(
-        upstreams[0].clone(),
-        CircuitBreakerState {
-            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Open)),
-            opened_at: Arc::new(RwLock::new(Some(Instant::now()))),
-            ..Default::default()
-        },
-    );
-
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
     let affinity_map = AffinityMap::new(false);
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(WeightedRoundRobinState::new());
     let mut backend_set = BackendSet::new(
@@ -127,352 +205,277 @@ fn test_backend_set_skips_open_circuit_breaker_backend() {
         None,
         None,
         None,
-        cb,
+        fixture.breaker(&config),
         None,
         None,
         &affinity_map,
         false,
     );
-    let result = backend_set.next_backend().unwrap();
-
-    assert_eq!(result.upstream.proxy_to, "http://backend2");
+    let selected = backend_set.next_backend().unwrap();
+    assert_eq!(selected.upstream, upstreams[1]);
 }
 
 #[test]
-fn test_try_acquire_delegates_decision_to_is_available() {
-    let circuit_breaker_state: CircuitBreakerStateMap =
-        Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let upstream = make_upstream("http://backend1");
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        max_fails: 1,
-        window: Duration::from_secs(30),
-        open_duration: Duration::from_secs(1),
-        consecutive_passes: 1,
-        record_5xx: false,
-        latency_threshold: None,
-        flapping_transitions: 3,
-        flapping_window: Duration::from_secs(10),
-        slow_start_duration: Duration::ZERO,
-    };
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
+fn a_trial_closes_or_reopens_the_circuit() {
+    let fixture = Fixture::new();
+    let config = config(Duration::ZERO);
+    let admission = fixture.admit(&config);
+    fixture.fail(&config, admission);
 
-    // Half-open with the probe slot busy: unavailable and rejected without transition.
-    circuit_breaker_state.insert(
-        upstream.clone(),
-        CircuitBreakerState {
-            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::HalfOpen)),
-            half_open_in_flight: Arc::new(AtomicBool::new(true)),
-            ..Default::default()
-        },
-    );
-    assert!(!cb.is_available(&upstream));
-    assert_eq!(cb.try_acquire(&upstream), refused(Refusal::TrialSlotBusy));
-    let state = circuit_breaker_state.get(&upstream).unwrap();
-    assert_eq!(state.status.load(), CircuitStatus::HalfOpen);
-    drop(state);
+    let trial = fixture.breaker(&config).try_acquire(&fixture.upstream);
+    assert!(trial.state_changed);
+    assert_eq!(fixture.status(), CircuitStatus::HalfOpen);
+    assert!(!fixture.breaker(&config).is_available(&fixture.upstream));
+    assert_eq!(fixture.refusal(&config), Refusal::TrialSlotBusy);
 
-    // Open within the cooldown window: unavailable and rejected without transition.
-    circuit_breaker_state.insert(
-        upstream.clone(),
-        CircuitBreakerState {
-            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Open)),
-            opened_at: Arc::new(RwLock::new(Some(Instant::now()))),
-            ..Default::default()
-        },
-    );
-    assert!(!cb.is_available(&upstream));
-    assert_eq!(cb.try_acquire(&upstream), refused(Refusal::CircuitOpen));
-    circuit_breaker_state.insert(
-        upstream.clone(),
-        CircuitBreakerState {
-            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Open)),
-            opened_at: Arc::new(RwLock::new(Some(
-                Instant::now().checked_sub(Duration::from_secs(2)).unwrap(),
-            ))),
-            ..Default::default()
-        },
-    );
-    assert!(cb.is_available(&upstream));
-    assert_eq!(cb.try_acquire(&upstream), HALF_OPENED);
-    let (status, half_open_in_flight) = circuit_breaker_state
-        .get(&upstream)
-        .map(|state| {
-            (
-                state.status.load(),
-                state.half_open_in_flight.load(Ordering::Relaxed),
-            )
-        })
-        .unwrap();
-    assert_eq!(status, CircuitStatus::HalfOpen);
-    assert!(half_open_in_flight);
+    assert!(fixture.fail(&config, trial.result.unwrap()));
+    assert_eq!(fixture.status(), CircuitStatus::Open);
+
+    let trial = fixture.admit(&config);
+    assert!(fixture.pass(&config, trial));
+    assert_eq!(fixture.status(), CircuitStatus::Closed);
 }
 
 #[test]
-fn test_circuit_breaker_transitions_to_half_open_and_closes_after_success() {
-    let circuit_breaker_state: CircuitBreakerStateMap =
-        Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let upstream = make_upstream("http://backend1");
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        max_fails: 1,
-        window: Duration::from_secs(30),
-        open_duration: Duration::from_secs(1),
-        consecutive_passes: 1,
-        record_5xx: false,
-        latency_threshold: None,
-        flapping_transitions: 3,
-        flapping_window: Duration::from_secs(10),
-        slow_start_duration: Duration::ZERO,
+fn the_circuit_closes_after_the_configured_number_of_trials() {
+    let fixture = Fixture::new();
+    let config = CircuitBreakerConfig {
+        consecutive_passes: 2,
+        ..config(Duration::ZERO)
     };
+    let admission = fixture.admit(&config);
+    fixture.fail(&config, admission);
+    let first = fixture.admit(&config);
+    assert!(!fixture.pass(&config, first));
+    assert!(!fixture.pass(&config, first), "one trial passes once");
+    let second = fixture.admit(&config);
+    assert!(fixture.pass(&config, second));
+}
 
-    circuit_breaker_state.insert(
-        upstream.clone(),
-        CircuitBreakerState {
-            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Open)),
-            opened_at: Arc::new(RwLock::new(Some(
-                Instant::now().checked_sub(Duration::from_secs(2)).unwrap(),
-            ))),
-            ..Default::default()
-        },
+// Requirement: a half-open circuit has one trial at a time, whoever asks at the
+// same moment, and reports each transition once.
+#[test]
+fn only_one_of_many_concurrent_requests_gets_the_trial() {
+    let config = config(Duration::ZERO);
+    for _ in 0..1000 {
+        let fixture = Fixture::new();
+        let admission = fixture.admit(&config);
+        fixture.fail(&config, admission);
+
+        let start = Barrier::new(4);
+        let admitted: usize = std::thread::scope(|scope| {
+            let requests = [(); 4].map(|()| {
+                scope.spawn(|| {
+                    start.wait();
+                    fixture
+                        .breaker(&config)
+                        .try_acquire(&fixture.upstream)
+                        .result
+                        .is_ok()
+                })
+            });
+            requests
+                .map(|request| usize::from(request.join().unwrap()))
+                .iter()
+                .sum()
+        });
+        assert_eq!(admitted, 1);
+        assert_eq!(
+            fixture.logs("Upstream circuit transitioned to half-open"),
+            1
+        );
+        assert_eq!(fixture.counter("ferron.proxy.circuit.open_total", None), 0);
+    }
+}
+
+// Requirement: no order of concurrent admissions, results and cancellations
+// leaves a circuit that refuses its backend for good, or gauges that are off.
+#[test]
+fn a_circuit_recovers_from_any_interleaving() {
+    let config = CircuitBreakerConfig {
+        max_fails: 2,
+        ..config(Duration::ZERO)
+    };
+    let fixture = Fixture::new();
+    let trials = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for seed in 0..4_usize {
+            let (fixture, config, trials) = (&fixture, &config, &trials);
+            scope.spawn(move || {
+                for step in 0..5000 {
+                    let Ok(admission) = fixture
+                        .breaker(config)
+                        .try_acquire(&fixture.upstream)
+                        .result
+                    else {
+                        continue;
+                    };
+                    let is_trial = matches!(admission, Admission::Trial(_));
+                    if is_trial {
+                        let others = trials.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(others, 0, "two trials at once");
+                        // Before the result, which lets the next trial in.
+                        trials.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let guard = fixture.guard(admission);
+                    match (seed + step) % 3 {
+                        0 => {
+                            fixture.fail(config, admission);
+                            guard.finish();
+                        }
+                        1 => {
+                            fixture.pass(config, admission);
+                            guard.finish();
+                        }
+                        _ => drop(guard),
+                    }
+                }
+            });
+        }
+    });
+
+    assert!(fixture.breaker(&config).is_available(&fixture.upstream));
+    let status = fixture.status();
+    assert_eq!(
+        fixture.counter("ferron.proxy.circuit.open_total", None),
+        i64::from(status == CircuitStatus::Open)
     );
+    for state in [
+        CircuitStatus::Closed,
+        CircuitStatus::Open,
+        CircuitStatus::HalfOpen,
+    ] {
+        assert_eq!(
+            fixture.counter("ferron.proxy.circuit.partial_state", Some(state.label())),
+            i64::from(status == state),
+            "{state:?}"
+        );
+    }
+}
 
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert_eq!(cb.try_acquire(&upstream), HALF_OPENED);
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(!cb.is_available(&upstream));
+// Requirement: only the request that makes the trial decides about it.
+#[test]
+fn a_request_from_before_the_circuit_opened_does_not_touch_the_trial() {
+    let fixture = Fixture::new();
+    let config = config(Duration::ZERO);
+    let early = fixture.admit(&config);
+    fixture.fail(&config, early);
+    let trial = fixture.admit(&config);
 
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(&upstream, 200, None);
+    assert!(!fixture.pass(&config, early));
+    assert!(!fixture.fail(&config, early));
+    drop(fixture.guard(early));
+    assert_eq!(fixture.status(), CircuitStatus::HalfOpen);
+    assert_eq!(fixture.refusal(&config), Refusal::TrialSlotBusy);
+    assert_eq!(fixture.logs("Upstream half-open trial timed out"), 0);
 
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(cb.is_available(&upstream));
-    let status = circuit_breaker_state
-        .get(&upstream)
-        .map(|state| state.status.load());
-    assert_eq!(status, Some(CircuitStatus::Closed));
+    assert!(fixture.pass(&config, trial));
+    assert!(!fixture.fail(&config, early), "from an earlier period");
+    assert_eq!(fixture.status(), CircuitStatus::Closed);
+}
+
+// Requirement: a trial without a result frees its slot, and counts as a timeout
+// only if the request was cancelled.
+#[test]
+fn a_trial_without_a_result_makes_room_for_the_next_one() {
+    let fixture = Fixture::new();
+    let config = config(Duration::ZERO);
+    let admission = fixture.admit(&config);
+    fixture.fail(&config, admission);
+
+    fixture.guard(fixture.admit(&config)).finish();
+    assert_eq!(fixture.logs("Upstream half-open trial timed out"), 0);
+
+    let cancelled = fixture.admit(&config);
+    drop(fixture.guard(cancelled));
+    assert_eq!(fixture.logs("Upstream half-open trial timed out"), 1);
+
+    let trial = fixture.admit(&config);
+    drop(fixture.guard(cancelled));
+    assert_eq!(fixture.refusal(&config), Refusal::TrialSlotBusy);
+    assert!(fixture.pass(&config, trial));
+}
+
+// Requirement: `open_total` is 1 while the circuit is open and 0 otherwise, and
+// `partial_state` counts each circuit in its present state.
+#[test]
+fn the_gauges_follow_the_circuit() {
+    let fixture = Fixture::new();
+    let config = config(Duration::ZERO);
+    let gauges = || {
+        [
+            ("ferron.proxy.circuit.open_total", None),
+            ("ferron.proxy.circuit.partial_state", Some("closed")),
+            ("ferron.proxy.circuit.partial_state", Some("open")),
+            ("ferron.proxy.circuit.partial_state", Some("half_open")),
+        ]
+        .map(|(name, state)| fixture.counter(name, state))
+    };
+    for _ in 0..2 {
+        let admission = fixture.admit(&config);
+        assert_eq!(gauges(), [0, 1, 0, 0]);
+        fixture.fail(&config, admission);
+        assert_eq!(gauges(), [1, 0, 1, 0]);
+        let trial = fixture.admit(&config);
+        assert_eq!(gauges(), [0, 0, 0, 1]);
+        fixture.fail(&config, trial);
+        assert_eq!(gauges(), [1, 0, 1, 0]);
+        let trial = fixture.admit(&config);
+        fixture.pass(&config, trial);
+        assert_eq!(gauges(), [0, 1, 0, 0]);
+    }
 }
 
 #[test]
-fn test_circuit_breaker_reopens_after_half_open_failure() {
-    let circuit_breaker_state: CircuitBreakerStateMap =
-        Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let upstream = make_upstream("http://backend1");
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        max_fails: 1,
-        window: Duration::from_secs(30),
-        open_duration: Duration::from_secs(30),
-        consecutive_passes: 1,
-        record_5xx: false,
-        latency_threshold: None,
-        flapping_transitions: 3,
-        flapping_window: Duration::from_secs(10),
-        slow_start_duration: Duration::ZERO,
-    };
-
-    circuit_breaker_state.insert(
-        upstream.clone(),
-        CircuitBreakerState {
-            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::HalfOpen)),
-            half_open_in_flight: Arc::new(AtomicBool::new(true)),
-            ..Default::default()
-        },
-    );
-
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_failure(&upstream);
-
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(!cb.is_available(&upstream));
-    let (status, has_opening_time, is_trial_in_flight) = circuit_breaker_state
-        .get(&upstream)
-        .map(|state| {
-            (
-                state.status.load(),
-                state.opened_at.read().is_some(),
-                state.half_open_in_flight.load(Ordering::Relaxed),
-            )
-        })
-        .unwrap();
-    assert_eq!(status, CircuitStatus::Open);
-    assert!(has_opening_time);
-    assert!(!is_trial_in_flight);
-}
-
-#[test]
-fn test_circuit_breaker_ignores_5xx_when_record_5xx_false() {
-    let circuit_breaker_state: CircuitBreakerStateMap =
-        Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let upstream = make_upstream("http://backend1");
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        max_fails: 1,
-        window: Duration::from_secs(30),
-        open_duration: Duration::from_secs(30),
-        consecutive_passes: 1,
-        record_5xx: false,
-        latency_threshold: None,
-        flapping_transitions: 3,
-        flapping_window: Duration::from_secs(10),
-        slow_start_duration: Duration::ZERO,
-    };
-
-    // A 500 response should NOT trip the circuit when record_5xx is false
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(&upstream, 500, None);
-
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(cb.is_available(&upstream));
-}
-
-#[test]
-fn test_circuit_breaker_trips_on_5xx_when_record_5xx_true() {
-    let circuit_breaker_state: CircuitBreakerStateMap =
-        Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let upstream = make_upstream("http://backend1");
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        max_fails: 1,
-        window: Duration::from_secs(30),
-        open_duration: Duration::from_secs(30),
-        consecutive_passes: 1,
-        record_5xx: true,
-        latency_threshold: None,
-        flapping_transitions: 3,
-        flapping_window: Duration::from_secs(10),
-        slow_start_duration: Duration::ZERO,
-    };
-
-    // A 500 response SHOULD trip the circuit when record_5xx is true
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(&upstream, 500, None);
-
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(!cb.is_available(&upstream));
-}
-
-#[test]
-fn test_circuit_breaker_trips_on_high_latency() {
-    let circuit_breaker_state: CircuitBreakerStateMap =
-        Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let upstream = make_upstream("http://backend1");
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        max_fails: 1,
-        window: Duration::from_secs(30),
-        open_duration: Duration::from_secs(30),
-        consecutive_passes: 1,
-        record_5xx: false,
-        latency_threshold: Some(Duration::from_millis(100)),
-        flapping_transitions: 3,
-        flapping_window: Duration::from_secs(10),
-        slow_start_duration: Duration::ZERO,
-    };
-
-    // A 200 response with 200ms latency SHOULD trip the circuit when latency_threshold is 100ms
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(
-        &upstream,
-        200,
-        Some(0.2),
-    );
-
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(!cb.is_available(&upstream));
-}
-
-#[test]
-fn test_circuit_breaker_ignores_latency_when_not_configured() {
-    let circuit_breaker_state: CircuitBreakerStateMap =
-        Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let upstream = make_upstream("http://backend1");
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        max_fails: 1,
-        window: Duration::from_secs(30),
-        open_duration: Duration::from_secs(30),
-        consecutive_passes: 1,
-        record_5xx: false,
-        latency_threshold: None,
-        flapping_transitions: 3,
-        flapping_window: Duration::from_secs(10),
-        slow_start_duration: Duration::ZERO,
-    };
-
-    // A 200 response with high latency should NOT trip the circuit when latency_threshold is None
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(
-        &upstream,
-        200,
-        Some(5.0),
-    );
-
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(cb.is_available(&upstream));
-}
-
-#[test]
-fn test_circuit_breaker_latency_below_threshold_does_not_trip() {
-    let circuit_breaker_state: CircuitBreakerStateMap =
-        Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let upstream = make_upstream("http://backend1");
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        max_fails: 1,
-        window: Duration::from_secs(30),
-        open_duration: Duration::from_secs(30),
-        consecutive_passes: 1,
-        record_5xx: false,
-        latency_threshold: Some(Duration::from_millis(100)),
-        flapping_transitions: 3,
-        flapping_window: Duration::from_secs(10),
-        slow_start_duration: Duration::ZERO,
-    };
-
-    // A 200 response with 50ms latency should NOT trip the circuit when latency_threshold is 100ms
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    cb_view(&circuit_breaker_state, &circuit_breaker, &sink).record_response(
-        &upstream,
-        200,
-        Some(0.05),
-    );
-
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(cb.is_available(&upstream));
+fn a_response_counts_as_a_failure_only_as_configured() {
+    let threshold = Some(Duration::from_millis(100));
+    for (record_5xx, latency_threshold, status, seconds, opens) in [
+        (false, None, 500, None, false),
+        (true, None, 500, None, true),
+        (false, threshold, 200, Some(0.2), true),
+        (false, None, 200, Some(5.0), false),
+        (false, threshold, 200, Some(0.05), false),
+    ] {
+        let fixture = Fixture::new();
+        let config = CircuitBreakerConfig {
+            record_5xx,
+            latency_threshold,
+            ..config(LONG)
+        };
+        let admission = fixture.admit(&config);
+        let breaker = fixture.breaker(&config);
+        breaker.record_response(&fixture.upstream, admission, status, seconds);
+        assert_eq!(!breaker.is_available(&fixture.upstream), opens);
+    }
 }
 
 #[test]
 fn a_disabled_circuit_breaker_ignores_an_open_circuit_and_records_nothing() {
-    let state: CircuitBreakerStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
-    let open = make_upstream("http://open");
-    let unknown = make_upstream("http://unknown");
-    state.insert(
-        open.clone(),
-        CircuitBreakerState {
-            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Open)),
-            opened_at: Arc::new(RwLock::new(Some(Instant::now()))),
-            ..Default::default()
-        },
-    );
-    let config = crate::config::CircuitBreakerConfig::default();
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
-    let enabled = cb_view(&state, &config, &sink);
-    assert!(!enabled.is_available(&open));
+    let fixture = Fixture::new();
+    let config = config(LONG);
+    let admission = fixture.admit(&config);
+    fixture.fail(&config, admission);
 
-    let disabled = CircuitBreaker::new(Some(&state), None, None, &sink, None, false);
-    assert!(disabled.is_available(&open));
-    assert!(disabled.upstream_state(&open).is_none());
+    let open = &fixture.upstream;
+    let unknown = make_upstream("http://unknown");
+    let disabled = CircuitBreaker::new(
+        Some(&fixture.circuits),
+        None,
+        None,
+        &fixture.sink,
+        None,
+        false,
+    );
+    assert!(disabled.is_available(open));
+    assert!(disabled.upstream_state(open).is_none());
     assert_eq!(
         disabled.try_acquire(&unknown),
         Acquisition {
-            result: Ok(()),
+            result: Ok(Admission::Unchecked),
             state_changed: false,
         }
     );
-    assert!(!disabled.record_failure(&unknown));
-    assert!(!disabled.record_response(&unknown, 500, None));
-    assert_eq!(state.len(), 1);
+    assert!(!disabled.record_failure(&unknown, Admission::Unchecked));
+    assert!(!disabled.record_response(&unknown, Admission::Unchecked, 500, None));
+    assert_eq!(fixture.circuits.len(), 1);
 }

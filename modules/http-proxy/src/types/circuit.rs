@@ -1,26 +1,15 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
-#[cfg(not(target_has_atomic = "64"))]
-use std::sync::atomic::AtomicU32;
-#[cfg(target_has_atomic = "64")]
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
-/// Declares the enum and its `ALL` array from one list, so that
-/// [`AtomicCircuitStatus::load`] can find every status.
-macro_rules! circuit_status {
-    ($($status:ident),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum CircuitStatus {
-            $($status,)+
-        }
+use crate::config::CircuitBreakerConfig;
 
-        impl CircuitStatus {
-            const ALL: [Self; [$(Self::$status),+].len()] = [$(Self::$status),+];
-        }
-    };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CircuitStatus {
+    Closed,
+    Open,
+    HalfOpen,
 }
-
-circuit_status! { Closed, Open, HalfOpen }
 
 impl CircuitStatus {
     /// The value of the `ferron.proxy.circuit.state` gauge.
@@ -45,43 +34,6 @@ impl CircuitStatus {
     }
 }
 
-/// A [`CircuitStatus`] that threads share. It orders no other memory.
-#[derive(Debug)]
-#[cfg_attr(
-    not(feature = "fuzz"),
-    expect(
-        unreachable_pub,
-        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
-    )
-)]
-pub struct AtomicCircuitStatus(AtomicU8);
-
-impl AtomicCircuitStatus {
-    #[inline]
-    #[must_use]
-    pub(crate) const fn new(status: CircuitStatus) -> Self {
-        Self(AtomicU8::new(status.code()))
-    }
-
-    #[inline]
-    #[must_use]
-    pub(crate) fn load(&self) -> CircuitStatus {
-        let code = self.0.load(Ordering::Relaxed);
-        // Only codes of a status are stored and `ALL` has every status, so the
-        // search always succeeds. An unknown code would block the backend, like
-        // an open circuit does.
-        CircuitStatus::ALL
-            .into_iter()
-            .find(|status| status.code() == code)
-            .unwrap_or(CircuitStatus::Open)
-    }
-
-    #[inline]
-    pub(crate) fn store(&self, status: CircuitStatus) {
-        self.0.store(status.code(), Ordering::Relaxed);
-    }
-}
-
 /// What the circuit breaker knew about one backend at one moment.
 #[derive(Clone, Copy, Debug)]
 pub struct CircuitReading {
@@ -90,7 +42,109 @@ pub struct CircuitReading {
     pub is_flapping: Option<bool>,
 }
 
-#[derive(Clone, Debug)]
+/// Why the circuit breaker keeps a request away from a backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Refusal {
+    CircuitOpen,
+    /// The circuit is half-open and another request holds its trial slot.
+    TrialSlotBusy,
+}
+
+/// Names one closed period or one half-open trial of one circuit. Never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct Ticket(u64);
+
+/// How the circuit breaker let a request through.
+///
+/// The result of the request counts only while the closed period or the trial
+/// that it was admitted for lasts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Admission {
+    /// The circuit breaker is disabled.
+    Unchecked,
+    Closed(Ticket),
+    /// The request holds the trial slot of the half-open circuit.
+    Trial(Ticket),
+}
+
+/// A change of the status of a circuit, for the events that report it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum CircuitTransition {
+    /// Failures opened a closed circuit.
+    Opened,
+    HalfOpened {
+        /// How long the circuit was open.
+        open_for: Duration,
+    },
+    /// The half-open trial failed.
+    Reopened,
+    /// Enough half-open trials passed.
+    Closed,
+}
+
+#[derive(Debug)]
+enum Phase {
+    Closed {
+        period: Ticket,
+        /// The latest failures, oldest first, at most `max_fails`.
+        recent_failures: VecDeque<Instant>,
+        /// When the circuit closed again. The slow start lasts for the
+        /// configured time from then on.
+        recovered_at: Option<Instant>,
+    },
+    Open {
+        opened_at: Instant,
+    },
+    HalfOpen {
+        passes: u64,
+        /// The trial in progress.
+        trial: Option<Ticket>,
+    },
+}
+
+#[derive(Debug)]
+struct Circuit {
+    phase: Phase,
+    last_ticket: Ticket,
+}
+
+impl Circuit {
+    const fn next_ticket(&mut self) -> Ticket {
+        self.last_ticket = Ticket(self.last_ticket.0.wrapping_add(1));
+        self.last_ticket
+    }
+
+    /// Whether `admission` is for the trial in progress.
+    fn holds_trial(&self, admission: Admission) -> bool {
+        match (&self.phase, admission) {
+            (Phase::HalfOpen { trial, .. }, Admission::Trial(ticket)) => *trial == Some(ticket),
+            (Phase::HalfOpen { .. }, Admission::Unchecked | Admission::Closed(_))
+            | (Phase::Closed { .. } | Phase::Open { .. }, _) => false,
+        }
+    }
+}
+
+/// The circuit of one backend.
+///
+/// Every step takes the lock once, so that requests that arrive together see
+/// one order of the steps. The lock never leaves these methods.
+#[derive(Debug)]
 #[cfg_attr(
     not(feature = "fuzz"),
     expect(
@@ -98,38 +152,170 @@ pub struct CircuitReading {
         reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
     )
 )]
-pub struct CircuitBreakerState {
-    /// The failures before the next one that count towards `max_fails`. `None`
-    /// if one failure opens the circuit.
-    pub recent_failures: Option<Arc<crossbeam_queue::ArrayQueue<std::time::Instant>>>,
-    pub status: Arc<AtomicCircuitStatus>,
-    /// When the circuit opened, or when the latest failure was recorded since.
-    pub opened_at: Arc<parking_lot::RwLock<Option<std::time::Instant>>>,
-    /// Whether a request holds the trial slot of the half-open circuit.
-    pub half_open_in_flight: Arc<AtomicBool>,
-    #[cfg(target_has_atomic = "64")]
-    pub half_open_pass_count: Arc<AtomicU64>,
-    #[cfg(not(target_has_atomic = "64"))]
-    pub half_open_pass_count: Arc<AtomicU32>,
-    /// When the circuit last closed. The slow start lasts for the configured
-    /// time from then on. Cleared when an open circuit becomes half-open.
-    pub slow_start_recovery_at: Option<Arc<parking_lot::RwLock<Option<std::time::Instant>>>>,
-}
+pub struct CircuitBreakerState(parking_lot::Mutex<Circuit>);
 
 impl Default for CircuitBreakerState {
     #[inline]
     fn default() -> Self {
-        Self {
-            recent_failures: None,
-            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Closed)),
-            opened_at: Arc::new(parking_lot::RwLock::new(None)),
-            half_open_in_flight: Arc::new(AtomicBool::new(false)),
-            #[cfg(target_has_atomic = "64")]
-            half_open_pass_count: Arc::new(AtomicU64::new(0)),
-            #[cfg(not(target_has_atomic = "64"))]
-            half_open_pass_count: Arc::new(AtomicU32::new(0)),
-            slow_start_recovery_at: None,
+        let first = Ticket(0);
+        Self(parking_lot::Mutex::new(Circuit {
+            phase: Phase::Closed {
+                period: first,
+                recent_failures: VecDeque::new(),
+                recovered_at: None,
+            },
+            last_ticket: first,
+        }))
+    }
+}
+
+impl CircuitBreakerState {
+    #[inline]
+    #[must_use]
+    pub(crate) fn status(&self) -> CircuitStatus {
+        match self.0.lock().phase {
+            Phase::Closed { .. } => CircuitStatus::Closed,
+            Phase::Open { .. } => CircuitStatus::Open,
+            Phase::HalfOpen { .. } => CircuitStatus::HalfOpen,
         }
+    }
+
+    /// When the circuit closed again after it was open. `None` unless it is
+    /// closed now.
+    #[inline]
+    #[must_use]
+    pub(crate) fn recovered_at(&self) -> Option<Instant> {
+        match self.0.lock().phase {
+            Phase::Closed { recovered_at, .. } => recovered_at,
+            Phase::Open { .. } | Phase::HalfOpen { .. } => None,
+        }
+    }
+
+    /// Why [`Self::admit`] would refuse a request now.
+    #[must_use]
+    pub(crate) fn refusal(&self, open_duration: Duration) -> Option<Refusal> {
+        match self.0.lock().phase {
+            Phase::Closed { .. } => None,
+            Phase::Open { opened_at } => {
+                (opened_at.elapsed() < open_duration).then_some(Refusal::CircuitOpen)
+            }
+            Phase::HalfOpen { trial, .. } => trial.is_some().then_some(Refusal::TrialSlotBusy),
+        }
+    }
+
+    /// Admits a request, or says why not. An open circuit becomes half-open
+    /// once `open_duration` has passed.
+    pub(crate) fn admit(
+        &self,
+        open_duration: Duration,
+    ) -> Result<(Admission, Option<CircuitTransition>), Refusal> {
+        let mut circuit = self.0.lock();
+        let transition = match circuit.phase {
+            Phase::Closed { period, .. } => return Ok((Admission::Closed(period), None)),
+            Phase::HalfOpen { trial: Some(_), .. } => return Err(Refusal::TrialSlotBusy),
+            Phase::HalfOpen { trial: None, .. } => None,
+            Phase::Open { opened_at } => {
+                let open_for = opened_at.elapsed();
+                if open_for < open_duration {
+                    return Err(Refusal::CircuitOpen);
+                }
+                Some(CircuitTransition::HalfOpened { open_for })
+            }
+        };
+        let passes = match circuit.phase {
+            Phase::HalfOpen { passes, .. } => passes,
+            Phase::Closed { .. } | Phase::Open { .. } => 0,
+        };
+        let ticket = circuit.next_ticket();
+        circuit.phase = Phase::HalfOpen {
+            passes,
+            trial: Some(ticket),
+        };
+        drop(circuit);
+        Ok((Admission::Trial(ticket), transition))
+    }
+
+    /// Records that the backend failed a request with the given admission.
+    pub(crate) fn record_failure(
+        &self,
+        admission: Admission,
+        config: &CircuitBreakerConfig,
+    ) -> Option<CircuitTransition> {
+        let mut circuit = self.0.lock();
+        let now = Instant::now();
+        let transition = if circuit.holds_trial(admission) {
+            CircuitTransition::Reopened
+        } else if let Phase::Closed {
+            period,
+            recent_failures,
+            ..
+        } = &mut circuit.phase
+            && admission == Admission::Closed(*period)
+        {
+            let max_fails = usize::try_from(config.max_fails)
+                .unwrap_or(usize::MAX)
+                .max(1);
+            recent_failures.push_back(now);
+            // Hosts that share the backend can have different limits.
+            while recent_failures.len() > max_fails {
+                recent_failures.pop_front();
+            }
+            let has_enough = recent_failures.len() == max_fails;
+            let is_within_window = max_fails == 1
+                || recent_failures
+                    .front()
+                    .is_some_and(|oldest| now.duration_since(*oldest) < config.window);
+            if !has_enough || !is_within_window {
+                return None;
+            }
+            CircuitTransition::Opened
+        } else {
+            return None;
+        };
+        circuit.phase = Phase::Open { opened_at: now };
+        drop(circuit);
+        Some(transition)
+    }
+
+    /// Records that the backend answered a request with the given admission.
+    pub(crate) fn record_success(
+        &self,
+        admission: Admission,
+        consecutive_passes: u64,
+    ) -> Option<CircuitTransition> {
+        let mut circuit = self.0.lock();
+        if !circuit.holds_trial(admission) {
+            return None;
+        }
+        let Phase::HalfOpen { passes, trial } = &mut circuit.phase else {
+            return None;
+        };
+        *trial = None;
+        *passes = passes.saturating_add(1);
+        if *passes < consecutive_passes {
+            return None;
+        }
+        let period = circuit.next_ticket();
+        circuit.phase = Phase::Closed {
+            period,
+            recent_failures: VecDeque::new(),
+            recovered_at: Some(Instant::now()),
+        };
+        drop(circuit);
+        Some(CircuitTransition::Closed)
+    }
+
+    /// Frees the trial slot if the request with the given admission still
+    /// holds it, so that another request can make the trial. Returns whether
+    /// it did.
+    pub(crate) fn release_trial(&self, admission: Admission) -> bool {
+        let mut circuit = self.0.lock();
+        let was_held = circuit.holds_trial(admission);
+        if was_held && let Phase::HalfOpen { trial, .. } = &mut circuit.phase {
+            *trial = None;
+        }
+        drop(circuit);
+        was_held
     }
 }
 
@@ -148,16 +334,6 @@ pub(crate) type CircuitBreakerStateMap = Arc<
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_stored_status_is_loaded_unchanged() {
-        let shared = AtomicCircuitStatus::new(CircuitStatus::Closed);
-        assert_eq!(shared.load(), CircuitStatus::Closed);
-        for status in CircuitStatus::ALL {
-            shared.store(status);
-            assert_eq!(shared.load(), status);
-        }
-    }
 
     #[test]
     fn the_state_gauge_keeps_its_documented_values() {

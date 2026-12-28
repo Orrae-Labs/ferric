@@ -3,27 +3,19 @@
 mod tests;
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::config::CircuitBreakerConfig;
 use crate::types::circuit::{
-    CircuitBreakerState, CircuitBreakerStateMap, CircuitReading, CircuitStatus,
+    Admission, CircuitBreakerState, CircuitBreakerStateMap, CircuitReading, CircuitStatus,
+    CircuitTransition, Refusal,
 };
 use crate::types::flapping::FlappingStateMap;
 use crate::types::upstream::ResolvedUpstream;
 
-/// Why the circuit breaker keeps a request away from a backend.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Refusal {
-    CircuitOpen,
-    /// The circuit is half-open and another request holds its trial slot.
-    TrialSlotBusy,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Acquisition {
-    pub result: Result<(), Refusal>,
+    pub result: Result<Admission, Refusal>,
     pub state_changed: bool,
 }
 
@@ -87,21 +79,7 @@ impl<'a> CircuitBreaker<'a> {
 
     fn refusal(&self, upstream: &Arc<ResolvedUpstream>) -> Option<Refusal> {
         let config = self.config?;
-        let state = self.state.and_then(|s| s.get(upstream))?;
-        match state.status.load() {
-            CircuitStatus::Closed => None,
-            CircuitStatus::Open => {
-                let is_open_period_over = state
-                    .opened_at
-                    .read()
-                    .is_some_and(|opened_at| opened_at.elapsed() >= config.open_duration);
-                (!is_open_period_over).then_some(Refusal::CircuitOpen)
-            }
-            CircuitStatus::HalfOpen => state
-                .half_open_in_flight
-                .load(Ordering::Relaxed)
-                .then_some(Refusal::TrialSlotBusy),
-        }
+        self.state?.get(upstream)?.refusal(config.open_duration)
     }
 
     /// `None` if the circuit breaker is disabled or has no entry for the
@@ -113,7 +91,7 @@ impl<'a> CircuitBreaker<'a> {
         upstream: &Arc<ResolvedUpstream>,
     ) -> Option<CircuitReading> {
         let config = self.config?;
-        let status = self.state?.get(upstream)?.status.load();
+        let status = self.state?.get(upstream)?.status();
         Some(CircuitReading {
             status,
             is_flapping: (config.flapping_transitions > 0)
@@ -127,111 +105,55 @@ impl<'a> CircuitBreaker<'a> {
     #[inline]
     #[must_use]
     pub(super) fn try_acquire(&self, upstream: &Arc<ResolvedUpstream>) -> Acquisition {
-        if let Some(refusal) = self.refusal(upstream) {
+        let (Some(config), Some(circuits)) = (self.config, self.state) else {
             return Acquisition {
-                result: Err(refusal),
+                result: Ok(Admission::Unchecked),
                 state_changed: false,
             };
+        };
+
+        let mut is_new = false;
+        // The events are emitted after the entry is unlocked.
+        let admitted = circuits
+            .get(upstream)
+            .unwrap_or_else(|| {
+                circuits
+                    .entry(Arc::clone(upstream))
+                    .or_insert_with(|| {
+                        is_new = true;
+                        CircuitBreakerState::default()
+                    })
+                    .downgrade()
+            })
+            .admit(config.open_duration);
+
+        if is_new {
+            // The circuit counts as closed until the first transition.
+            self.emit_status_change(upstream, None, CircuitStatus::Closed);
         }
-
-        let admitted_unchanged = Acquisition {
-            result: Ok(()),
-            state_changed: false,
-        };
-
-        let (Some(config), Some(circuit_breaker_state)) = (self.config, self.state) else {
-            return admitted_unchanged;
-        };
-
-        let mut is_entry_created = false;
-        let state = circuit_breaker_state.get(upstream).unwrap_or_else(|| {
-            let mut state = circuit_breaker_state
-                .entry(upstream.clone())
-                .or_insert_with(|| {
-                    is_entry_created = true;
-                    crate::types::circuit::CircuitBreakerState::default()
-                });
-            state.recent_failures = new_recent_failures(config.max_fails);
-            state.downgrade()
+        let mut state_changed = is_new;
+        let result = admitted.map(|(admission, transition)| {
+            if let Some(transition) = transition {
+                state_changed = true;
+                self.report(config, upstream, transition);
+            }
+            admission
         });
-
-        match state.status.load() {
-            CircuitStatus::Closed => Acquisition {
-                result: Ok(()),
-                state_changed: is_entry_created,
-            },
-            CircuitStatus::Open => {
-                let Some(opened_at) = Self::open_period_elapsed(config, &state) else {
-                    return Acquisition {
-                        result: Err(Refusal::CircuitOpen),
-                        state_changed: is_entry_created,
-                    };
-                };
-                self.enter_half_open(config, &state, upstream, opened_at);
-                Acquisition {
-                    result: Ok(()),
-                    state_changed: true,
-                }
-            }
-            CircuitStatus::HalfOpen => {
-                let was_busy = state.half_open_in_flight.swap(true, Ordering::Relaxed);
-                drop(state);
-                Acquisition {
-                    result: if was_busy {
-                        Err(Refusal::TrialSlotBusy)
-                    } else {
-                        Ok(())
-                    },
-                    state_changed: is_entry_created,
-                }
-            }
+        Acquisition {
+            result,
+            state_changed,
         }
     }
 
-    /// For an open circuit, the time it opened, if the open period has elapsed.
-    ///
-    /// A missing open time (a rare edge case) is reset to now, so the circuit stays open.
-    fn open_period_elapsed(
-        config: &CircuitBreakerConfig,
-        state: &CircuitBreakerState,
-    ) -> Option<Instant> {
-        let mut opened_at_ref = state.opened_at.upgradable_read();
-        if opened_at_ref.is_none() {
-            opened_at_ref.with_upgraded(|r| {
-                // Double check, to not overwrite the instant
-                if r.is_none() {
-                    *r = Some(Instant::now());
-                }
-            });
-        }
-        let opened_at = *opened_at_ref;
-        drop(opened_at_ref);
-        // `None` here means something else cleared the value; the circuit stays closed to new traffic
-        opened_at.filter(|opened_at| opened_at.elapsed() >= config.open_duration)
-    }
-
-    /// Move an open circuit to half-open and emit the transition events.
-    fn enter_half_open(
+    /// Emits the events for a transition of the circuit.
+    fn report(
         &self,
         config: &CircuitBreakerConfig,
-        state: &CircuitBreakerState,
         upstream: &Arc<ResolvedUpstream>,
-        opened_at: Instant,
+        transition: CircuitTransition,
     ) {
-        // FIXME: the phase is spread over fields that are stored one by one. Two
-        // requests can both get here and both be admitted, with the events
-        // emitted twice. A failure that reopens the circuit between the next two
-        // lines loses its `opened_at`, and `refusal` then refuses every request
-        // until another failure is recorded.
-        state.status.store(CircuitStatus::HalfOpen);
-        *state.opened_at.write() = None;
-        state.half_open_in_flight.store(true, Ordering::Relaxed);
-        state.half_open_pass_count.store(0, Ordering::Relaxed);
-        // Clear slow-start recovery timestamp; the circuit is re-entering
-        // half-open, so the slow-start penalty should not apply.
-        if let Some(ref recovery_at) = state.slow_start_recovery_at {
-            *recovery_at.write() = None;
-        }
+        use ferron_observability::{LogAttributeValue, LogEvent, LogLevel};
+
         crate::upstream::flapping::record_circuit_transition(
             self.flapping_state,
             config,
@@ -240,98 +162,97 @@ impl<'a> CircuitBreaker<'a> {
             self.event_sink,
             self.event_trace_context.clone(),
         );
-        let (mut log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
-        log_attributes.push((
-            "ferron.proxy.circuit.open_duration_ms",
-            ferron_observability::LogAttributeValue::I64(
-                i64::try_from(opened_at.elapsed().as_millis()).unwrap_or(i64::MAX),
-            ),
-        ));
-        self.event_sink.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Info,
-                message: format!(
-                    "Upstream {upstream_id} circuit transitioned to half-open after {:?}",
-                    opened_at.elapsed()
+
+        let (mut attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
+        let (old, new, level, message, summary) = match transition {
+            CircuitTransition::Opened => (
+                CircuitStatus::Closed,
+                CircuitStatus::Open,
+                LogLevel::Warn,
+                format!(
+                    "Upstream {upstream_id} circuit opened after {} failures within {:?}",
+                    config.max_fails, config.window
                 ),
-                summary: "Upstream circuit transitioned to half-open".into(),
-                target: crate::LOG_TARGET,
-                attributes: log_attributes,
-                trace_context: self.event_trace_context.clone(),
-            },
-        ));
-        emit_circuit_transition_metric(
-            self.event_sink,
-            upstream,
-            Some(CircuitStatus::Open),
-            CircuitStatus::HalfOpen,
-            self.event_trace_context.clone(),
-            self.metrics_resolved_ip,
-        );
-        emit_circuit_metric(
-            self.event_sink,
-            upstream,
-            "ferron.proxy.circuit.open_total",
-            ferron_observability::Measurement::UpDownCounter(
-                ferron_observability::SignedOrFloat::I64(-1),
+                "Upstream circuit opened",
             ),
-            self.event_trace_context.clone(),
-            self.metrics_resolved_ip,
-        );
-    }
-
-    /// Move a circuit to the open state and emit the transition events.
-    ///
-    /// `old_status` is the state left, or `None` for a circuit created by this failure.
-    fn open_circuit(
-        &self,
-        config: &CircuitBreakerConfig,
-        state: &CircuitBreakerState,
-        upstream: &Arc<ResolvedUpstream>,
-        now: Instant,
-        old_status: Option<CircuitStatus>,
-        (message, summary): (impl FnOnce(&str) -> String, &'static str),
-    ) {
-        state.status.store(CircuitStatus::Open);
-        state.half_open_in_flight.store(false, Ordering::Relaxed);
-        state.half_open_pass_count.store(0, Ordering::Relaxed);
-        if let Some(rf) = &state.recent_failures {
-            while rf.pop().is_some() {}
-        }
-        *state.opened_at.write() = Some(now);
-        crate::upstream::flapping::record_circuit_transition(
-            self.flapping_state,
-            config,
-            upstream,
-            Instant::now(),
-            self.event_sink,
-            self.event_trace_context.clone(),
-        );
-        let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
-        self.event_sink.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Warn,
-                message: message(&upstream_id),
+            CircuitTransition::HalfOpened { open_for } => {
+                attributes.push((
+                    "ferron.proxy.circuit.open_duration_ms",
+                    LogAttributeValue::I64(i64::try_from(open_for.as_millis()).unwrap_or(i64::MAX)),
+                ));
+                (
+                    CircuitStatus::Open,
+                    CircuitStatus::HalfOpen,
+                    LogLevel::Info,
+                    format!(
+                        "Upstream {upstream_id} circuit transitioned to half-open after {open_for:?}"
+                    ),
+                    "Upstream circuit transitioned to half-open",
+                )
+            }
+            CircuitTransition::Reopened => (
+                CircuitStatus::HalfOpen,
+                CircuitStatus::Open,
+                LogLevel::Warn,
+                format!("Upstream {upstream_id} circuit reopened after a half-open trial failure"),
+                "Upstream circuit reopened after half-open trial failure",
+            ),
+            CircuitTransition::Closed => (
+                CircuitStatus::HalfOpen,
+                CircuitStatus::Closed,
+                LogLevel::Info,
+                format!(
+                    "Upstream {upstream_id} circuit closed after {} successful half-open request(s)",
+                    config.consecutive_passes
+                ),
+                "Upstream circuit closed",
+            ),
+        };
+        self.event_sink
+            .emit(ferron_observability::Event::Log(LogEvent {
+                level,
+                message,
                 summary: summary.into(),
                 target: crate::LOG_TARGET,
-                attributes: log_attributes,
+                attributes,
                 trace_context: self.event_trace_context.clone(),
-            },
-        ));
+            }));
+        self.emit_status_change(upstream, Some(old), new);
+    }
+
+    /// Emits the metrics that count circuits by status. `old` is `None` for a
+    /// new circuit.
+    fn emit_status_change(
+        &self,
+        upstream: &Arc<ResolvedUpstream>,
+        old: Option<CircuitStatus>,
+        new: CircuitStatus,
+    ) {
         emit_circuit_transition_metric(
             self.event_sink,
             upstream,
-            old_status,
-            CircuitStatus::Open,
+            old,
+            new,
             self.event_trace_context.clone(),
             self.metrics_resolved_ip,
         );
+        let change = match (old, new) {
+            (Some(CircuitStatus::Open), CircuitStatus::Closed | CircuitStatus::HalfOpen) => -1,
+            (None | Some(CircuitStatus::Closed | CircuitStatus::HalfOpen), CircuitStatus::Open) => {
+                1
+            }
+            (Some(CircuitStatus::Open), CircuitStatus::Open)
+            | (
+                None | Some(CircuitStatus::Closed | CircuitStatus::HalfOpen),
+                CircuitStatus::Closed | CircuitStatus::HalfOpen,
+            ) => return,
+        };
         emit_circuit_metric(
             self.event_sink,
             upstream,
             "ferron.proxy.circuit.open_total",
             ferron_observability::Measurement::UpDownCounter(
-                ferron_observability::SignedOrFloat::I64(1),
+                ferron_observability::SignedOrFloat::I64(change),
             ),
             self.event_trace_context.clone(),
             self.metrics_resolved_ip,
@@ -342,6 +263,7 @@ impl<'a> CircuitBreaker<'a> {
     pub(crate) fn record_response(
         &self,
         upstream: &Arc<ResolvedUpstream>,
+        admission: Admission,
         status: u16,
         upstream_time_secs: Option<f64>,
     ) -> bool {
@@ -354,203 +276,49 @@ impl<'a> CircuitBreaker<'a> {
         });
 
         if is_5xx_failure || is_latency_failure {
-            self.record_failure(upstream)
+            self.record_failure(upstream, admission)
         } else {
-            self.record_success(upstream)
+            self.record_success(upstream, admission)
         }
     }
 
-    /// Returns whether the circuit changed state or was created by this failure.
-    pub(crate) fn record_failure(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
-        let (Some(config), Some(circuit_breaker_state)) = (self.config, self.state) else {
-            return false;
-        };
-
-        let now = std::time::Instant::now();
-        let mut is_entry_created = false;
-        let state = circuit_breaker_state
-            .get(upstream)
-            .filter(|state| {
-                // Keep the existing entry only when its failure queue matches `max_fails`
-                let recent_failures_would_some = config.max_fails > 1;
-                if recent_failures_would_some {
-                    state
-                        .recent_failures
-                        .as_ref()
-                        .is_some_and(|q| q.capacity() == failure_window_capacity(config.max_fails))
-                } else {
-                    state.recent_failures.is_none()
-                }
-            })
-            .unwrap_or_else(|| {
-                let mut state = circuit_breaker_state
-                    .entry(upstream.clone())
-                    .or_insert_with(|| {
-                        is_entry_created = true;
-                        crate::types::circuit::CircuitBreakerState::default()
-                    });
-                state.recent_failures = new_recent_failures(config.max_fails);
-                state.downgrade()
-            });
-
-        match state.status.load() {
-            CircuitStatus::HalfOpen => {
-                self.open_circuit(
-                    config,
-                    &state,
-                    upstream,
-                    now,
-                    Some(CircuitStatus::HalfOpen),
-                    (
-                        |upstream_id| {
-                            format!(
-                                "Upstream {upstream_id} circuit reopened after a half-open trial failure"
-                            )
-                        },
-                        "Upstream circuit reopened after half-open trial failure",
-                    ),
-                );
-                true
-            }
-            CircuitStatus::Open => {
-                *state.opened_at.write() = Some(now);
-                is_entry_created
-            }
-            CircuitStatus::Closed
-                if state.recent_failures.as_ref().is_none_or(|rf| {
-                    rf.force_push(now)
-                        .is_some_and(|timestamp| now.duration_since(timestamp) < config.window)
-                }) =>
-            {
-                self.open_circuit(
-                    config,
-                    &state,
-                    upstream,
-                    now,
-                    (!is_entry_created).then_some(CircuitStatus::Closed),
-                    (
-                        |upstream_id| {
-                            format!(
-                                "Upstream {upstream_id} circuit opened after {} failures within {:?}",
-                                config.max_fails, config.window
-                            )
-                        },
-                        "Upstream circuit opened",
-                    ),
-                );
-                true
-            }
-            CircuitStatus::Closed => is_entry_created,
-        }
+    /// Records a failed request, admitted by [`Self::try_acquire`].
+    ///
+    /// Returns whether the circuit changed.
+    pub(crate) fn record_failure(
+        &self,
+        upstream: &Arc<ResolvedUpstream>,
+        admission: Admission,
+    ) -> bool {
+        self.record(upstream, |config, circuit| {
+            circuit.record_failure(admission, config)
+        })
     }
 
     /// Returns whether this success closed the circuit.
-    fn record_success(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
-        let (Some(config), Some(circuit_breaker_state)) = (self.config, self.state) else {
-            return false;
-        };
-
-        // Fast path: bail if not in HALFOPEN state.
-        if circuit_breaker_state
-            .get(upstream)
-            .is_none_or(|s| s.status.load() != CircuitStatus::HalfOpen)
-        {
-            return false;
-        }
-
-        let Some(state) = circuit_breaker_state.get(upstream) else {
-            return false;
-        };
-
-        state.half_open_in_flight.store(false, Ordering::Relaxed);
-        let half_open_pass_count = state.half_open_pass_count.fetch_add(1, Ordering::Relaxed) + 1;
-
-        if half_open_pass_count >= config.consecutive_passes {
-            state.status.store(CircuitStatus::Closed);
-            *state.opened_at.write() = None;
-            state.half_open_pass_count.store(0, Ordering::Relaxed);
-            if let Some(rf) = &state.recent_failures {
-                while rf.pop().is_some() {}
-            }
-            // Record slow-start recovery timestamp so the LB applies a decaying
-            // virtual connection penalty, preventing thundering herd.
-            if config.slow_start_duration > Duration::ZERO {
-                if let Some(ssra) = &state.slow_start_recovery_at {
-                    *ssra.write() = Some(Instant::now());
-                } else {
-                    drop(state);
-                    if let Some(mut state) = circuit_breaker_state.get_mut(upstream) {
-                        let recovery_at = state
-                            .slow_start_recovery_at
-                            .get_or_insert_with(|| Arc::new(parking_lot::RwLock::new(None)));
-                        *recovery_at.write() = Some(Instant::now());
-                    }
-                }
-            }
-            crate::upstream::flapping::record_circuit_transition(
-                self.flapping_state,
-                config,
-                upstream,
-                Instant::now(),
-                self.event_sink,
-                self.event_trace_context.clone(),
-            );
-            let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
-            self.event_sink.emit(ferron_observability::Event::Log(
-                ferron_observability::LogEvent {
-                    level: ferron_observability::LogLevel::Info,
-                    message: format!(
-                        "Upstream {upstream_id} circuit closed after {} successful half-open request(s)",
-                        config.consecutive_passes
-                    ),
-                    summary: "Upstream circuit closed".into(),
-                    target: crate::LOG_TARGET,
-                    attributes: log_attributes,
-                    trace_context: self.event_trace_context.clone(),
-                },
-            ));
-            emit_circuit_transition_metric(
-                self.event_sink,
-                upstream,
-                Some(CircuitStatus::HalfOpen),
-                CircuitStatus::Closed,
-                self.event_trace_context.clone(),
-                self.metrics_resolved_ip,
-            );
-            emit_circuit_metric(
-                self.event_sink,
-                upstream,
-                "ferron.proxy.circuit.open_total",
-                ferron_observability::Measurement::UpDownCounter(
-                    ferron_observability::SignedOrFloat::I64(-1),
-                ),
-                self.event_trace_context.clone(),
-                self.metrics_resolved_ip,
-            );
-            return true;
-        }
-
-        false
+    fn record_success(&self, upstream: &Arc<ResolvedUpstream>, admission: Admission) -> bool {
+        self.record(upstream, |config, circuit| {
+            circuit.record_success(admission, config.consecutive_passes)
+        })
     }
-}
 
-/// Capacity of the failure timestamp queue: the failure that opens the
-/// circuit is not stored, so one less than `max_fails`.
-fn failure_window_capacity(max_fails: u64) -> usize {
-    usize::try_from(max_fails)
-        .unwrap_or(usize::MAX)
-        .saturating_sub(1)
-}
-
-/// A fresh failure timestamp queue, or `None` when one failure opens the circuit.
-fn new_recent_failures(
-    max_fails: u64,
-) -> Option<Arc<crossbeam_queue::ArrayQueue<std::time::Instant>>> {
-    (max_fails > 1).then(|| {
-        Arc::new(crossbeam_queue::ArrayQueue::new(failure_window_capacity(
-            max_fails,
-        )))
-    })
+    fn record(
+        &self,
+        upstream: &Arc<ResolvedUpstream>,
+        step: impl FnOnce(&CircuitBreakerConfig, &CircuitBreakerState) -> Option<CircuitTransition>,
+    ) -> bool {
+        let (Some(config), Some(circuits)) = (self.config, self.state) else {
+            return false;
+        };
+        // The events are emitted after the entry is unlocked.
+        let transition = circuits
+            .get(upstream)
+            .and_then(|circuit| step(config, &circuit));
+        if let Some(transition) = transition {
+            self.report(config, upstream, transition);
+        }
+        transition.is_some()
+    }
 }
 
 #[expect(
@@ -627,75 +395,85 @@ fn emit_circuit_transition_metric(
     }));
 }
 
+/// Frees the trial slot that a request holds when the request ends without a
+/// result for the circuit, also when it is cancelled.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct CircuitBreakerHalfOpenTimeoutGuard<'a> {
-    state: Option<&'a CircuitBreakerStateMap>,
+pub(crate) struct TrialGuard<'a> {
+    circuits: &'a CircuitBreakerStateMap,
     upstream: &'a Arc<ResolvedUpstream>,
+    admission: Admission,
+    is_request_over: bool,
     event_sink: ferron_observability::CompositeEventSink,
     event_trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 }
 
-impl<'a> CircuitBreakerHalfOpenTimeoutGuard<'a> {
+impl<'a> TrialGuard<'a> {
     #[inline]
     #[must_use]
     pub(crate) const fn new(
-        state: Option<&'a CircuitBreakerStateMap>,
+        circuits: &'a CircuitBreakerStateMap,
         upstream: &'a Arc<ResolvedUpstream>,
+        admission: Admission,
         event_sink: ferron_observability::CompositeEventSink,
         event_trace_context: Option<ferron_observability::EventTraceContext>,
         metrics_resolved_ip: bool,
     ) -> Self {
         Self {
-            state,
+            circuits,
             upstream,
+            admission,
+            is_request_over: false,
             event_sink,
             event_trace_context,
             metrics_resolved_ip,
         }
     }
 
+    /// Ends the guard of a request that was not cancelled. A trial without a
+    /// result, for example because no connection was free, is freed without
+    /// a report.
     #[inline]
-    pub(crate) const fn cancel(&mut self) {
-        self.state = None;
+    pub(crate) fn finish(mut self) {
+        self.is_request_over = true;
     }
 }
 
-impl Drop for CircuitBreakerHalfOpenTimeoutGuard<'_> {
+impl Drop for TrialGuard<'_> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(state_map) = self.state
-            && let Some(state) = state_map.get(self.upstream)
-            && state.status.load() == CircuitStatus::HalfOpen
-        {
-            state.half_open_in_flight.store(false, Ordering::Relaxed);
-            let (log_attributes, upstream_id) =
-                crate::upstream::health_upstream_attrs(self.upstream);
-            self.event_sink.emit(ferron_observability::Event::Log(
-                ferron_observability::LogEvent {
-                    level: ferron_observability::LogLevel::Warn,
-                    message: format!(
-                        "Upstream {upstream_id} half-open trial timed out, releasing slot"
-                    ),
-                    summary: "Upstream half-open trial timed out".into(),
-                    target: crate::LOG_TARGET,
-                    attributes: log_attributes,
-                    trace_context: self.event_trace_context.clone(),
-                },
-            ));
-            emit_circuit_metric(
-                &self.event_sink,
-                self.upstream,
-                "ferron.proxy.circuit.half_open_timeouts",
-                ferron_observability::Measurement::Counter(
-                    ferron_observability::UnsignedOrFloat::U64(1),
-                ),
-                self.event_trace_context.clone(),
-                self.metrics_resolved_ip,
-            );
+        let was_held = self
+            .circuits
+            .get(self.upstream)
+            .is_some_and(|circuit| circuit.release_trial(self.admission));
+        if !was_held || self.is_request_over {
+            return;
         }
+        let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(self.upstream);
+        self.event_sink.emit(ferron_observability::Event::Log(
+            ferron_observability::LogEvent {
+                level: ferron_observability::LogLevel::Warn,
+                message: format!(
+                    "Upstream {upstream_id} half-open trial timed out, releasing slot"
+                ),
+                summary: "Upstream half-open trial timed out".into(),
+                target: crate::LOG_TARGET,
+                attributes: log_attributes,
+                trace_context: self.event_trace_context.clone(),
+            },
+        ));
+        emit_circuit_metric(
+            &self.event_sink,
+            self.upstream,
+            "ferron.proxy.circuit.half_open_timeouts",
+            ferron_observability::Measurement::Counter(ferron_observability::UnsignedOrFloat::U64(
+                1,
+            )),
+            self.event_trace_context.clone(),
+            self.metrics_resolved_ip,
+        );
     }
 }

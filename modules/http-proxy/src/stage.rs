@@ -788,7 +788,7 @@ impl ReverseProxyStage {
         if let Some(cb_state) = self.state.circuit_breaker_state.get(backend) {
             log_fields.insert(
                 "ferron.proxy.circuit_breaker_state".into(),
-                CustomAccessLogField::String(cb_state.status.load().label().to_string()),
+                CustomAccessLogField::String(cb_state.status().label().to_string()),
             );
         }
     }
