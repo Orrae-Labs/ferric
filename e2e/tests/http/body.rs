@@ -9,6 +9,7 @@ use testcontainers::{
     core::{ContainerPort, Mount, WaitFor, wait::HttpWaitStrategy},
     runners::AsyncRunner,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use e2e::common;
 
@@ -178,7 +179,6 @@ async fn test_proxy_chunked_post_body() {
         .await
         .unwrap();
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();

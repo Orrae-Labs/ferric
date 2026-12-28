@@ -25,9 +25,8 @@ async fn send_raw(port: u16, request: &str) -> Vec<u8> {
     let mut chunk = [0u8; 4096];
     loop {
         match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
-            Ok(Ok(0)) | Err(_) => break,
+            Ok(Ok(0) | Err(_)) | Err(_) => break,
             Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
-            Ok(Err(_)) => break,
         }
     }
     buf

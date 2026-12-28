@@ -32,6 +32,9 @@ pub fn ensure_crypto_provider() {
         rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build or container start.
 pub async fn create_ferron_container(
     webroot_dir: &Path,
     config_file: &Path,
@@ -74,44 +77,84 @@ fn log_text(log: Result<Vec<u8>, TestcontainersError>) -> String {
     }
 }
 
+/// # Panics
+///
+/// Panics when the directory cannot be created.
 #[cfg(unix)]
 #[must_use]
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test without its fixture cannot run, and every caller is a test"
+)]
 pub fn create_temp_dir() -> tempfile::TempDir {
-    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits(0o000).unwrap());
+    nix::sys::stat::umask(nix::sys::stat::Mode::empty());
     tempfile::Builder::new()
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o777))
         .tempdir()
         .unwrap()
 }
 
+/// # Panics
+///
+/// Panics when the directory cannot be created.
 #[cfg(not(unix))]
+#[must_use]
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test without its fixture cannot run, and every caller is a test"
+)]
 pub fn create_temp_dir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+/// # Panics
+///
+/// Panics when the file cannot be created.
 #[cfg(unix)]
 #[must_use]
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test without its fixture cannot run, and every caller is a test"
+)]
 pub fn create_temp_file() -> tempfile::NamedTempFile {
-    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits(0o000).unwrap());
+    nix::sys::stat::umask(nix::sys::stat::Mode::empty());
     tempfile::Builder::new()
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))
         .tempfile()
         .unwrap()
 }
 
+/// # Panics
+///
+/// Panics when the file cannot be created.
 #[cfg(not(unix))]
+#[must_use]
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test without its fixture cannot run, and every caller is a test"
+)]
 pub fn create_temp_file() -> tempfile::NamedTempFile {
     tempfile::NamedTempFile::new().unwrap()
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_ferron_image() -> Result<GenericImage, TestcontainersError> {
     FERRON_IMAGE
         .get_or_try_init(|| async {
             let mut builder = GenericBuildableImage::new("e2e-test-ferron", "latest")
                 .with_dockerfile(concat!(env!("CARGO_MANIFEST_DIR"), "/Dockerfile.test"));
-            for entry in glob::glob(concat!(env!("CARGO_MANIFEST_DIR"), "/../*")).unwrap() {
-                let entry = entry.unwrap();
-                let dest = entry.file_name().unwrap().to_str().unwrap().to_string();
+            for entry in glob::glob(concat!(env!("CARGO_MANIFEST_DIR"), "/../*"))
+                .map_err(TestcontainersError::other)?
+            {
+                let entry = entry.map_err(TestcontainersError::other)?;
+                let Some(dest) = entry.file_name().and_then(|name| name.to_str()) else {
+                    return Err(TestcontainersError::other(format!(
+                        "no UTF-8 file name in {}",
+                        entry.display()
+                    )));
+                };
                 if dest != "target"
                     && dest != "fuzz"
                     && dest != "e2e"
@@ -120,7 +163,8 @@ pub async fn build_ferron_image() -> Result<GenericImage, TestcontainersError> {
                     && dest != "cross-build"
                     && !dest.starts_with("Dockerfile.")
                 {
-                    builder = builder.with_file(entry, format!("./{dest}"));
+                    let target = format!("./{dest}");
+                    builder = builder.with_file(entry, target);
                 }
             }
             builder
@@ -151,6 +195,9 @@ async fn build_cached_image(
         .cloned()
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_backend_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &BACKEND_IMAGE,
@@ -161,6 +208,9 @@ pub async fn build_backend_image() -> Result<GenericImage, TestcontainersError> 
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_backend_grpc_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &BACKEND_GRPC_IMAGE,
@@ -171,6 +221,9 @@ pub async fn build_backend_grpc_image() -> Result<GenericImage, TestcontainersEr
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_cgi_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &CGI_IMAGE,
@@ -181,6 +234,9 @@ pub async fn build_cgi_image() -> Result<GenericImage, TestcontainersError> {
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_fcgiwrap_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &FCGIWRAP_IMAGE,
@@ -191,6 +247,9 @@ pub async fn build_fcgiwrap_image() -> Result<GenericImage, TestcontainersError>
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_otlp_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &OTLP_IMAGE,
@@ -201,6 +260,9 @@ pub async fn build_otlp_image() -> Result<GenericImage, TestcontainersError> {
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_statsd_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &STATSD_IMAGE,
@@ -211,6 +273,9 @@ pub async fn build_statsd_image() -> Result<GenericImage, TestcontainersError> {
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_ocsp_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &OCSP_IMAGE,
@@ -221,6 +286,9 @@ pub async fn build_ocsp_image() -> Result<GenericImage, TestcontainersError> {
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_bind9_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &BIND9_IMAGE,
@@ -231,6 +299,9 @@ pub async fn build_bind9_image() -> Result<GenericImage, TestcontainersError> {
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_auth_backend_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &AUTH_BACKEND_IMAGE,
@@ -241,6 +312,9 @@ pub async fn build_auth_backend_image() -> Result<GenericImage, TestcontainersEr
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_lscache_backend_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &LSCACHE_BACKEND_IMAGE,
@@ -251,6 +325,9 @@ pub async fn build_lscache_backend_image() -> Result<GenericImage, Testcontainer
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed image build.
 pub async fn build_mock_control_plane_image() -> Result<GenericImage, TestcontainersError> {
     build_cached_image(
         &MOCK_CONTROL_PLANE_IMAGE,
@@ -261,6 +338,9 @@ pub async fn build_mock_control_plane_image() -> Result<GenericImage, Testcontai
     .await
 }
 
+/// # Errors
+///
+/// Returns the error of a failed open or write.
 pub fn write_file(path: PathBuf, content: &[u8]) -> Result<(), std::io::Error> {
     #[cfg(unix)]
     let file = std::fs::OpenOptions::new()
@@ -277,6 +357,9 @@ pub fn write_file(path: PathBuf, content: &[u8]) -> Result<(), std::io::Error> {
     result
 }
 
+/// # Errors
+///
+/// Returns the error of a failed directory creation.
 pub fn create_dir(path: PathBuf) -> Result<(), std::io::Error> {
     #[cfg(unix)]
     let result = std::fs::DirBuilder::new().mode(0o777).create(path);

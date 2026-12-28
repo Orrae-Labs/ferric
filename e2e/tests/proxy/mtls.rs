@@ -56,6 +56,7 @@ fn authority(name: &str) -> (Issuer<'static, KeyPair>, String) {
     (Issuer::new(params, key), pem)
 }
 
+#[derive(Clone, Copy)]
 enum Validity {
     Current,
     Expired,

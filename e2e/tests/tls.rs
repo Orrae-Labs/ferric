@@ -697,7 +697,7 @@ public.test {
         .get_host_port_ipv4(ContainerPort::Tcp(443))
         .await
         .unwrap();
-    let http_port = container
+    let plain_port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -728,7 +728,7 @@ public.test {
     assert_eq!(status.await.unwrap(), 200);
 
     let response = reqwest::Client::new()
-        .get(format!("http://localhost:{http_port}/"))
+        .get(format!("http://localhost:{plain_port}/"))
         .header("Host", "app.test")
         .send()
         .await
@@ -799,6 +799,8 @@ impl rustls::client::ClientSessionStore for CapturingSessionStore {
     }
 }
 
+type HmacSha256 = Hmac<Sha256>;
+
 fn decrypt_ticket(ticket: &[u8], aes_key: &[u8; 32], hmac_key: &[u8; 32]) -> Option<Vec<u8>> {
     if ticket.len() < 16 + 32 {
         return None;
@@ -807,7 +809,6 @@ fn decrypt_ticket(ticket: &[u8], aes_key: &[u8; 32], hmac_key: &[u8; 32]) -> Opt
     let ciphertext = &ticket[16..ticket.len() - 32];
     let hmac_val = &ticket[ticket.len() - 32..];
 
-    type HmacSha256 = Hmac<Sha256>;
     let mut mac = HmacSha256::new_from_slice(hmac_key).ok()?;
     mac.update(&ticket[..ticket.len() - 32]);
     mac.verify_slice(hmac_val).ok()?;
@@ -926,22 +927,21 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
         .await
         .unwrap();
     let mut buf = Vec::new();
-    let _ = tls_stream.read_to_end(&mut buf).await;
+    // Only the tickets matter here, so a connection closed without close_notify is fine.
+    let _read_result = tls_stream.read_to_end(&mut buf).await;
     drop(tls_stream);
 
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
-    {
-        let captured_sessions = sessions.lock();
-        assert!(!captured_sessions.is_empty(), "No session was captured");
+    assert!(!sessions.lock().is_empty(), "No session was captured");
+    assert!(
+        sessions
+            .lock()
+            .values()
+            .any(|session| session_ticket_decrypts(session, &aes_key, &hmac_key)),
+        "Could not decrypt any captured session ticket with the provided keys"
+    );
 
-        assert!(
-            captured_sessions
-                .values()
-                .any(|session| session_ticket_decrypts(session, &aes_key, &hmac_key)),
-            "Could not decrypt any captured session ticket with the provided keys"
-        );
-    }
     // 2. Second connection to verify resumption
     let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
         .await
@@ -1039,7 +1039,8 @@ async fn test_tls_session_tickets_auto_rotate_enabled() {
         .await
         .unwrap();
     let mut buf = Vec::new();
-    let _ = tls_stream.read_to_end(&mut buf).await;
+    // Only the tickets matter here, so a connection closed without close_notify is fine.
+    let _read_result = tls_stream.read_to_end(&mut buf).await;
     drop(tls_stream);
 
     // 2. Second connection to verify resumption

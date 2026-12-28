@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 use std::{io::Write, net::IpAddr};
@@ -201,14 +202,16 @@ fn generate_bind9_named_conf_tmpl(
 ) -> String {
     let mut conf = String::new();
 
-    conf.push_str(&format!(
+    write!(
+        conf,
         r#"key "{tsig_key_name}" {{
     algorithm HMAC-SHA256;
     secret "{tsig_key_secret}";
 }};
 
 "#
-    ));
+    )
+    .unwrap();
 
     conf.push_str(
         r#"options {
@@ -254,7 +257,8 @@ fn generate_bind9_named_conf_tmpl(
     );
 
     for domain in domains {
-        conf.push_str(&format!(
+        write!(
+            conf,
             r#"zone "{domain}" {{
     type primary;
     file "/etc/bind/zones/db.{domain}";
@@ -262,7 +266,8 @@ fn generate_bind9_named_conf_tmpl(
 }};
 
 "#
-        ));
+        )
+        .unwrap();
     }
 
     conf.push_str(
@@ -303,7 +308,7 @@ fn generate_custom_resolv_conf(
 ) -> String {
     let mut conf = String::new();
 
-    conf.push_str(&format!("nameserver {bind9_container_ip}\n"));
+    writeln!(conf, "nameserver {bind9_container_ip}").unwrap();
 
     if let Some(domains) = search_domains
         && !domains.is_empty()
@@ -510,7 +515,7 @@ async fn assert_requested_key(csr_config: CsrConfig, hostname: &str, port: u16) 
     let requested_key = match csr_config {
         CsrConfig::Unspecified => None,
         CsrConfig::Rsa => Some(KeyOids {
-            algorithm: &[1, 2, 840, 113549, 1, 1, 1],
+            algorithm: &[1, 2, 840, 113_549, 1, 1, 1],
             named_curve: None,
         }),
         CsrConfig::EcdsaP384 => Some(KeyOids {

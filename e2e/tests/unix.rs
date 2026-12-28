@@ -8,6 +8,10 @@ use testcontainers::{
 
 use e2e::common;
 
+#[expect(
+    clippy::future_not_send,
+    reason = "the exec result of testcontainers is not Sync, and its exit code is read by reference"
+)]
 async fn exec_curl_unix(
     container: &ContainerAsync<GenericImage>,
     socket_path: &str,
@@ -52,6 +56,10 @@ async fn exec_curl_unix(
     Ok((code, body.to_string(), stderr_str))
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "the exec result of testcontainers is not Sync, and its exit code is read by reference"
+)]
 async fn exec_test_socket_exists(
     container: &ContainerAsync<GenericImage>,
     socket_path: &str,
@@ -65,6 +73,10 @@ async fn exec_test_socket_exists(
     }
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "the exec result of testcontainers is not Sync, and its exit code is read by reference"
+)]
 async fn wait_for_socket_in_container(
     container: &ContainerAsync<GenericImage>,
     socket_path: &str,
@@ -82,6 +94,10 @@ async fn wait_for_socket_in_container(
 
 // FIXME: this can pass without testing the port. The exec does not wait for curl to exit, so a
 // missing exit code counts as a refused connection, and so does an exec error.
+#[expect(
+    clippy::future_not_send,
+    reason = "the exec result of testcontainers is not Sync, and its exit code is read by reference"
+)]
 async fn exec_curl_tcp_should_fail(container: &ContainerAsync<GenericImage>, port: u16) -> bool {
     use testcontainers::core::ExecCommand;
     let url = format!("http://127.0.0.1:{port}/");

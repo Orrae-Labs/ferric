@@ -86,18 +86,15 @@ fn spans_for_service<'a>(
 ) -> Vec<&'a serde_json::Value> {
     payload["spans"]
         .as_array()
-        .map(|spans| {
-            spans
-                .iter()
-                .filter(|span| {
-                    span["resource"]
-                        .get("service.name")
-                        .and_then(|v| v.as_str())
-                        == Some(service_name)
-                })
-                .collect()
+        .into_iter()
+        .flatten()
+        .filter(|span| {
+            span["resource"]
+                .get("service.name")
+                .and_then(|v| v.as_str())
+                == Some(service_name)
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 #[tokio::test]

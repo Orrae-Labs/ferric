@@ -132,7 +132,7 @@ async fn test_fcgiwrap_cgi_hello_world() {
 
     let mut config_file = common::create_temp_file();
 
-    let _ = common::create_dir(wwwroot_dir.path().join("cgi-bin"));
+    common::create_dir(wwwroot_dir.path().join("cgi-bin")).unwrap();
     common::write_file(
         wwwroot_dir.path().join("cgi-bin/index.cgi"),
         br#"#!/bin/sh
@@ -143,10 +143,11 @@ echo "Hello, World!"
     )
     .unwrap();
     #[cfg(unix)]
-    let _ = nix::sys::stat::fchmod(
+    nix::sys::stat::fchmod(
         std::fs::File::open(wwwroot_dir.path().join("cgi-bin/index.cgi")).unwrap(),
         nix::sys::stat::Mode::from_bits(0o777).unwrap(),
-    ); // CGI must be executable
+    )
+    .unwrap(); // CGI must be executable
 
     config_file
         .as_file_mut()
@@ -258,19 +259,15 @@ echo "Hello after sleep";
     tokio::time::sleep(Duration::from_millis(200)).await;
     php_fpm.stop_with_timeout(Some(0)).await.unwrap();
 
-    match tokio::time::timeout(Duration::from_secs(10), req_future).await {
-        Ok(join_res) => match join_res.unwrap() {
-            Ok(resp) => {
-                assert_eq!(resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-            }
-            Err(e) => {
-                panic!("client error, should have been 500: {e}");
-            }
-        },
-        Err(_) => {
-            panic!("request timeout, should have been 500");
-        }
-    }
+    let response = tokio::time::timeout(Duration::from_secs(10), req_future)
+        .await
+        .expect("request timeout, should have been 500")
+        .unwrap()
+        .expect("client error, should have been 500");
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
 
     ferron.stop().await.unwrap();
 }

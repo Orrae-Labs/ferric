@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::io::Write;
 
 use testcontainers::{
@@ -43,7 +44,7 @@ async fn raw_http_get_with_header(
     let mut request =
         format!("GET {path} HTTP/1.1\r\nHost: {addr}:{port}\r\nConnection: close\r\n");
     for (name, value) in extra_headers {
-        request.push_str(&format!("{name}: {value}\r\n"));
+        write!(request, "{name}: {value}\r\n").unwrap();
     }
     request.push_str("\r\n");
 

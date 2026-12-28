@@ -68,7 +68,7 @@ async fn test_otlp_native_histograms_explicit() {
     let duration = find_metric(&payload, "http.server.request.duration").unwrap();
     let point = &duration["points"][0];
     let bounds = point["explicit_bounds"].as_array().unwrap();
-    assert!(!bounds.is_empty());
+    assert_ne!(bounds.len(), 0);
     assert!(bounds.iter().all(serde_json::Value::is_number));
     let counts = point["bucket_counts"].as_array().unwrap();
     assert_eq!(counts.len(), bounds.len() + 1);

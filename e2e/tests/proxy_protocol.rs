@@ -111,9 +111,8 @@ async fn send_proxy_then_http(
     let mut chunk = [0u8; 4096];
     loop {
         match stream.read(&mut chunk).await {
-            Ok(0) => break,
+            Ok(0) | Err(_) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(_) => break,
         }
     }
     Ok(buf)
@@ -302,8 +301,7 @@ async fn test_proxy_protocol_malformed_rejected() {
     // When PROXY protocol is enabled and the header is missing/malformed,
     // Ferron should close the connection.
     match result {
-        Ok(Ok(0)) => {}  // clean close, expected
-        Ok(Err(_)) => {} // connection reset, also expected
+        Ok(Ok(0) | Err(_)) => {} // a clean close and a connection reset are both expected
         Err(elapsed) => panic!("Expected connection to be dropped, but it stayed open: {elapsed}"),
         Ok(Ok(n)) => {
             let resp = String::from_utf8_lossy(&buf[..n]);

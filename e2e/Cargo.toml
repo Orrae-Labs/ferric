@@ -4,10 +4,6 @@ version = "0.1.0"
 edition = "2024"
 build = "build.rs"
 
-# FIXME: this package is outside the root workspace and has no `[lints]` table, so clippy checks it
-# with the default lints only. With the table of the root `Cargo.toml` it reports several hundred
-# findings.
-
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32.0", features = ["fs"] }
 
@@ -184,3 +180,24 @@ tokio-rustls = { version = "0.26.4", default-features = false, features = [
 tokio-tungstenite = "0.30.0"
 x509-parser = "0.18.0"
 zstd = "0.14.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+wildcard_enum_match_arm = "warn"
+mem_forget = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+unreachable = "warn"
+exit = "warn"
+todo = "warn"
+unimplemented = "warn"
+indexing_slicing = "warn"
+let_underscore_must_use = "warn"
+allow_attributes = "warn"

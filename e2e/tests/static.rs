@@ -155,9 +155,9 @@ async fn test_compression_gzip() {
     );
     let bytes = response.bytes().await.unwrap();
     let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
-    let mut decoded = String::new();
-    decoder.read_to_string(&mut decoded).unwrap();
-    assert_eq!(decoded, BASIC_CONTENT);
+    let mut content = String::new();
+    decoder.read_to_string(&mut content).unwrap();
+    assert_eq!(content, BASIC_CONTENT);
 }
 
 #[tokio::test]
@@ -177,9 +177,9 @@ async fn test_compression_deflate() {
     );
     let bytes = response.bytes().await.unwrap();
     let mut decoder = flate2::read::DeflateDecoder::new(&bytes[..]);
-    let mut decoded = String::new();
-    decoder.read_to_string(&mut decoded).unwrap();
-    assert_eq!(decoded, BASIC_CONTENT);
+    let mut content = String::new();
+    decoder.read_to_string(&mut content).unwrap();
+    assert_eq!(content, BASIC_CONTENT);
 }
 
 #[tokio::test]
@@ -199,9 +199,9 @@ async fn test_compression_brotli() {
     );
     let bytes = response.bytes().await.unwrap();
     let mut decoder = brotli::Decompressor::new(&bytes[..], 4096);
-    let mut decoded = String::new();
-    decoder.read_to_string(&mut decoded).unwrap();
-    assert_eq!(decoded, BASIC_CONTENT);
+    let mut content = String::new();
+    decoder.read_to_string(&mut content).unwrap();
+    assert_eq!(content, BASIC_CONTENT);
 }
 
 #[tokio::test]
@@ -530,9 +530,9 @@ async fn test_on_the_fly_compression_with_precompressed() {
     );
     let bytes = response.bytes().await.unwrap();
     let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
-    let mut decoded = String::new();
-    decoder.read_to_string(&mut decoded).unwrap();
-    assert_eq!(decoded, nogz_content);
+    let mut content = String::new();
+    decoder.read_to_string(&mut content).unwrap();
+    assert_eq!(content, nogz_content);
 }
 
 #[tokio::test]

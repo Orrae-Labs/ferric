@@ -2,6 +2,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use e2e::common;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn test_early_hints_h1() {
@@ -39,7 +40,6 @@ async fn test_early_hints_h1() {
         .await
         .unwrap();
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
@@ -126,7 +126,6 @@ async fn test_early_hints_host_block_inherits_global_http_settings() {
         .await
         .unwrap();
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();

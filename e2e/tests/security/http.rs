@@ -2,13 +2,12 @@ use std::io::Write;
 
 use crate::create_ferron_container;
 use e2e::common;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Send a raw HTTP request to the given address and return the status code.
 /// Used for tests that need precise control over URL encoding that reqwest
 /// would otherwise normalize.
 async fn raw_http_get(addr: &str, port: u16, raw_path: &str) -> u16 {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     let request = format!(
         "GET {raw_path} HTTP/1.1\r\nHost: {addr}:{port}\r\nConnection: close\r\nAccept: */*\r\n\r\n"
     );
@@ -33,8 +32,6 @@ async fn raw_http_get(addr: &str, port: u16, raw_path: &str) -> u16 {
 }
 
 async fn raw_http_send(host: &str, port: u16, raw_request: &[u8]) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     let mut stream = tokio::net::TcpStream::connect((host, port))
         .await
         .expect("Failed to connect");
@@ -207,7 +204,6 @@ async fn test_url_canonicalization_rejects_literal_control_chars() {
 
     // Send raw HTTP with literal null byte (0x00) in path
     // We need to construct this carefully since \0 in strings can be tricky
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut raw_path = Vec::from("/test");
     raw_path.push(0x00);
     raw_path.extend_from_slice(b".txt");

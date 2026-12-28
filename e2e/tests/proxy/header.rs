@@ -5,6 +5,7 @@ use testcontainers::{
     core::{ContainerPort, Mount, WaitFor},
     runners::AsyncRunner,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 async fn create_ferron_container_proxy(
     network: &str,
@@ -84,7 +85,6 @@ async fn test_proxy_header_end_to_end() {
         .await
         .unwrap();
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port_a))
         .await
         .unwrap();

@@ -70,13 +70,21 @@ fn script(seed: u64, len: usize) -> Vec<u8> {
             .wrapping_add(1_442_695_040_888_963_407);
         let word = WORDS[usize::try_from(state >> 60).unwrap() % WORDS.len()];
         text.extend_from_slice(word.as_bytes());
-        text.push(if state & 0x0f == 0 { b'\n' } else { b' ' });
+        text.push(if state.trailing_zeros() >= 4 {
+            b'\n'
+        } else {
+            b' '
+        });
     }
     text
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .map(|nibble| char::from_digit(nibble.into(), 16).unwrap())
+        .collect()
 }
 
 /// RFC 9842 section 6.2 and the request headers the section 9.3.3 check
@@ -134,9 +142,9 @@ fn decode(coding: DeltaCoding, body: &[u8], dictionary: &[u8], dictionary_hash: 
             // 2^22 is the largest power of two below 8,000,000.
             assert!(dictionary.len() <= 6_400_000);
             decoder.window_log_max(22).unwrap();
-            let mut decoded = Vec::new();
-            decoder.read_to_end(&mut decoded).unwrap();
-            decoded
+            let mut content = Vec::new();
+            decoder.read_to_end(&mut content).unwrap();
+            content
         }
         DeltaCoding::Dcb => {
             let (magic, rest) = body.split_at(4);
@@ -286,9 +294,9 @@ async fn get_h3(
     let mut body = Vec::new();
     while let Some(mut chunk) = stream.recv_data().await.unwrap() {
         while chunk.has_remaining() {
-            let part = chunk.chunk();
-            body.extend_from_slice(part);
-            let len = part.len();
+            let segment = chunk.chunk();
+            body.extend_from_slice(segment);
+            let len = segment.len();
             chunk.advance(len);
         }
     }

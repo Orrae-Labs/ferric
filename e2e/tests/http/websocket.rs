@@ -137,13 +137,11 @@ async fn test_ws_large_text_frame() {
         .expect("Stream ended")
         .expect("Failed to receive");
 
-    match response {
-        Message::Text(text) => {
-            let received: &str = &text;
-            assert_eq!(received, large_msg.as_str());
-        }
-        other => panic!("Expected Text message, got {other:?}"),
-    }
+    let Message::Text(text) = response else {
+        panic!("Expected Text message, got {response:?}");
+    };
+    let received: &str = &text;
+    assert_eq!(received, large_msg.as_str());
 
     ws_stream.send(Message::Close(None)).await.ok();
 }
@@ -174,13 +172,11 @@ async fn test_ws_binary_message() {
         .expect("Stream ended")
         .expect("Failed to receive");
 
-    match response {
-        Message::Binary(data) => {
-            let received: &[u8] = &data;
-            assert_eq!(received, binary_data.as_slice());
-        }
-        other => panic!("Expected Binary message, got {other:?}"),
-    }
+    let Message::Binary(data) = response else {
+        panic!("Expected Binary message, got {response:?}");
+    };
+    let received: &[u8] = &data;
+    assert_eq!(received, binary_data.as_slice());
 
     ws_stream.send(Message::Close(None)).await.ok();
 }
@@ -212,13 +208,11 @@ async fn test_ws_multiple_messages() {
             .expect("Stream ended")
             .expect("Failed to receive");
 
-        match response {
-            Message::Text(text) => {
-                let received: &str = &text;
-                assert_eq!(received, msg.as_str());
-            }
-            other => panic!("Expected Text message for iteration {i}, got {other:?}"),
-        }
+        let Message::Text(text) = response else {
+            panic!("Expected Text message for iteration {i}, got {response:?}");
+        };
+        let received: &str = &text;
+        assert_eq!(received, msg.as_str());
     }
 
     ws_stream.send(Message::Close(None)).await.ok();
@@ -249,13 +243,11 @@ async fn test_ws_close_handshake() {
         .expect("Stream ended")
         .expect("Failed to receive");
 
-    match response {
-        Message::Text(text) => {
-            let received: &str = &text;
-            assert_eq!(received, "before-close");
-        }
-        other => panic!("Expected Text message, got {other:?}"),
-    }
+    let Message::Text(text) = response else {
+        panic!("Expected Text message, got {response:?}");
+    };
+    let received: &str = &text;
+    assert_eq!(received, "before-close");
 
     // Initiate close with a close code
     let close_frame = CloseFrame {

@@ -5,6 +5,22 @@ use testcontainers::core::ContainerPort;
 use crate::create_ferron_container;
 use e2e::common;
 
+async fn allowed_requests(client: &reqwest::Client, port: u16, host: &str, sent: usize) -> usize {
+    let mut allowed = 0;
+    for _ in 0..sent {
+        let response = client
+            .get(format!("http://localhost:{port}/test.txt"))
+            .header("Host", host)
+            .send()
+            .await
+            .unwrap();
+        if response.status().is_success() {
+            allowed += 1;
+        }
+    }
+    allowed
+}
+
 #[tokio::test]
 async fn test_ratelimit_zone_global_shared() {
     common::ensure_crypto_provider();
@@ -45,29 +61,8 @@ async fn test_ratelimit_zone_global_shared() {
         .unwrap();
     let client = reqwest::Client::new();
 
-    let mut allowed = 0;
-    for _ in 0..5 {
-        let resp = client
-            .get(format!("http://localhost:{port}/test.txt"))
-            .header("Host", "host-a.example.com")
-            .send()
-            .await
-            .unwrap();
-        if resp.status().is_success() {
-            allowed += 1;
-        }
-    }
-    for _ in 0..15 {
-        let resp = client
-            .get(format!("http://localhost:{port}/test.txt"))
-            .header("Host", "host-b.example.com")
-            .send()
-            .await
-            .unwrap();
-        if resp.status().is_success() {
-            allowed += 1;
-        }
-    }
+    let allowed = allowed_requests(&client, port, "host-a.example.com", 5).await
+        + allowed_requests(&client, port, "host-b.example.com", 15).await;
 
     // If zones are shared, total allowed should be ~10 (health check + 9 test)
     // If zones are separate, total allowed would be ~20
@@ -128,42 +123,20 @@ host-b.example.com:80 {
         .unwrap();
     let client = reqwest::Client::new();
 
-    let mut host_a_allowed = 0;
-    for _ in 0..15 {
-        let resp = client
-            .get(format!("http://localhost:{port}/test.txt"))
-            .header("Host", "host-a.example.com")
-            .send()
-            .await
-            .unwrap();
-        if resp.status().is_success() {
-            host_a_allowed += 1;
-        }
-    }
+    let first_host_allowed = allowed_requests(&client, port, "host-a.example.com", 15).await;
 
     // host-b has its own per-host zone, so it should still have tokens
-    let mut host_b_allowed = 0;
-    for _ in 0..10 {
-        let resp = client
-            .get(format!("http://localhost:{port}/test.txt"))
-            .header("Host", "host-b.example.com")
-            .send()
-            .await
-            .unwrap();
-        if resp.status().is_success() {
-            host_b_allowed += 1;
-        }
-    }
+    let second_host_allowed = allowed_requests(&client, port, "host-b.example.com", 10).await;
 
     // host-a should be rate-limited (global zone exhausted)
     assert!(
-        host_a_allowed < 15,
-        "host-a should be rate limited by global zone (allowed={host_a_allowed})"
+        first_host_allowed < 15,
+        "host-a should be rate limited by global zone (allowed={first_host_allowed})"
     );
     // host-b should have requests allowed (separate per-host zone)
     assert!(
-        host_b_allowed > 0,
-        "host-b should have its own zone (allowed={host_b_allowed})"
+        second_host_allowed > 0,
+        "host-b should have its own zone (allowed={second_host_allowed})"
     );
 
     container.stop().await.unwrap();
@@ -217,29 +190,8 @@ host-b.example.com:80 {
         .unwrap();
     let client = reqwest::Client::new();
 
-    let mut allowed = 0;
-    for _ in 0..5 {
-        let resp = client
-            .get(format!("http://localhost:{port}/test.txt"))
-            .header("Host", "host-a.example.com")
-            .send()
-            .await
-            .unwrap();
-        if resp.status().is_success() {
-            allowed += 1;
-        }
-    }
-    for _ in 0..15 {
-        let resp = client
-            .get(format!("http://localhost:{port}/test.txt"))
-            .header("Host", "host-b.example.com")
-            .send()
-            .await
-            .unwrap();
-        if resp.status().is_success() {
-            allowed += 1;
-        }
-    }
+    let allowed = allowed_requests(&client, port, "host-a.example.com", 5).await
+        + allowed_requests(&client, port, "host-b.example.com", 15).await;
 
     // If zones are shared, total allowed should be ~10
     // If zones are separate, total allowed would be ~20
@@ -298,40 +250,18 @@ host-b.example.com:80 {
     let client = reqwest::Client::new();
 
     // Send rapid requests from both hosts; each has its own zone
-    let mut host_a_allowed = 0;
-    for _ in 0..15 {
-        let resp = client
-            .get(format!("http://localhost:{port}/test.txt"))
-            .header("Host", "host-a.example.com")
-            .send()
-            .await
-            .unwrap();
-        if resp.status().is_success() {
-            host_a_allowed += 1;
-        }
-    }
+    let first_host_allowed = allowed_requests(&client, port, "host-a.example.com", 15).await;
 
-    let mut host_b_allowed = 0;
-    for _ in 0..15 {
-        let resp = client
-            .get(format!("http://localhost:{port}/test.txt"))
-            .header("Host", "host-b.example.com")
-            .send()
-            .await
-            .unwrap();
-        if resp.status().is_success() {
-            host_b_allowed += 1;
-        }
-    }
+    let second_host_allowed = allowed_requests(&client, port, "host-b.example.com", 15).await;
 
     // Both hosts should have their own buckets; each should get ~10 allowed
     assert!(
-        host_a_allowed >= 5,
-        "host-a should have its own zone (allowed={host_a_allowed})"
+        first_host_allowed >= 5,
+        "host-a should have its own zone (allowed={first_host_allowed})"
     );
     assert!(
-        host_b_allowed >= 5,
-        "host-b should have its own zone (allowed={host_b_allowed})"
+        second_host_allowed >= 5,
+        "host-b should have its own zone (allowed={second_host_allowed})"
     );
 
     container.stop().await.unwrap();
