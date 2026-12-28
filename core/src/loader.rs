@@ -138,6 +138,9 @@ pub trait ModuleLoader: Send {
     /// rule that needs more than one block, such as two hosts that share a
     /// listener. Use a validator for everything else.
     ///
+    /// Returns diagnostics about a configuration that can be used, such as
+    /// warnings.
+    ///
     /// # Errors
     ///
     /// Returns an error when the blocks do not fit together. The configuration
@@ -145,8 +148,11 @@ pub trait ModuleLoader: Send {
     fn validate_configuration(
         &self,
         _config: &crate::config::ServerConfiguration,
-    ) -> Result<(), crate::config::validator::ConfigurationValidationError> {
-        Ok(())
+    ) -> Result<
+        Vec<crate::config::validator::ConfigurationValidatorDiagnostic>,
+        crate::config::validator::ConfigurationValidationError,
+    > {
+        Ok(Vec::new())
     }
 
     /// Register scoped configuration validators for nested blocks.

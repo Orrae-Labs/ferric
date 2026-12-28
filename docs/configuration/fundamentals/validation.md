@@ -74,7 +74,7 @@ Each diagnostic entry contains:
 
 | Field     | Type             | Description                                                                                                 |
 | --------- | ---------------- | ----------------------------------------------------------------------------------------------------------- |
-| `kind`    | `string`         | The diagnostic category (`"Unknown directive"`, `"Invalid configuration"`, or `"Best practice violation"`). |
+| `kind`    | `string`         | The diagnostic category (`"Unknown directive"`, `"Invalid configuration"`, `"Security warning"`, or `"Best practice violation"`). |
 | `message` | `string`         | A human-readable description of the issue.                                                                  |
 | `span`    | `Span \| null`   | Source location (line, column, file) where the issue occurred.                                              |
 | `scope`   | `string \| null` | The configuration block scope (for example, `"http port 443"`, `"global"`).                                 |
@@ -133,6 +133,10 @@ example.com {
 ```
 
 When `valid` is `false`, the command exits with code 1.
+
+### Security warning
+
+The configuration works, but it may protect less than you expect. An example is a block for an IP address that doesn't ask for the client certificate that the `*` block asks for. Ferron reports this on every start and reload, and in `ferron validate` and `ferron doctor`. The server can still start, and `valid` stays `true`.
 
 ### Best practice violation
 

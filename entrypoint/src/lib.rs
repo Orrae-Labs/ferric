@@ -611,17 +611,20 @@ fn run_configuration_validators(
     }
 
     for loader in loaders {
-        if let Err(err) = loader.validate_configuration(config) {
-            all_diagnostics.push(ConfigurationValidatorDiagnostic {
-                kind: ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                message: err.to_string(),
-                span: err.span,
-                scope: None,
-            });
-            return ConfigurationValidationResult {
-                valid: false,
-                diagnostics: all_diagnostics,
-            };
+        match loader.validate_configuration(config) {
+            Ok(diagnostics) => all_diagnostics.extend(diagnostics),
+            Err(err) => {
+                all_diagnostics.push(ConfigurationValidatorDiagnostic {
+                    kind: ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
+                    message: err.to_string(),
+                    span: err.span,
+                    scope: None,
+                });
+                return ConfigurationValidationResult {
+                    valid: false,
+                    diagnostics: all_diagnostics,
+                };
+            }
         }
     }
 
@@ -1233,8 +1236,30 @@ mod tests {
         fn validate_configuration(
             &self,
             _config: &ferron_core::config::ServerConfiguration,
-        ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ) -> Result<
+            Vec<ConfigurationValidatorDiagnostic>,
+            ferron_core::config::validator::ConfigurationValidationError,
+        > {
             Err("blocks do not fit together".into())
+        }
+    }
+
+    struct WarnsAboutConfiguration;
+
+    impl ModuleLoader for WarnsAboutConfiguration {
+        fn validate_configuration(
+            &self,
+            _config: &ferron_core::config::ServerConfiguration,
+        ) -> Result<
+            Vec<ConfigurationValidatorDiagnostic>,
+            ferron_core::config::validator::ConfigurationValidationError,
+        > {
+            Ok(vec![ConfigurationValidatorDiagnostic {
+                kind: ConfigurationValidatorDiagnosticKind::SecurityWarning,
+                message: "a block is public".to_owned(),
+                span: None,
+                scope: None,
+            }])
         }
     }
 
@@ -1266,5 +1291,12 @@ mod tests {
         assert!(!result.valid);
         assert_eq!(result.diagnostics.len(), 1);
         assert_eq!(result.diagnostics[0].message, "blocks do not fit together");
+
+        // A warning is reported on every load, and refuses nothing.
+        let mut result = run(&mut [Box::new(WarnsAboutConfiguration)]);
+        result.drop_advisory_diagnostics();
+        assert!(result.valid);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].message, "a block is public");
     }
 }

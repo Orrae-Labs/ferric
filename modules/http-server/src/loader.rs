@@ -429,13 +429,17 @@ impl ModuleLoader for BasicHttpModuleLoader {
     fn validate_configuration(
         &self,
         config: &ferron_core::config::ServerConfiguration,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<
+        Vec<ferron_core::config::validator::ConfigurationValidatorDiagnostic>,
+        ferron_core::config::validator::ConfigurationValidationError,
+    > {
         let Some(port_configs) = config.ports.get("http") else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let port_configs = with_normalized_hostnames(port_configs);
         check_merged_client_auth(&port_configs, block_merging(config))?;
-        check_client_auth_suppliers(config, &port_configs)
+        check_client_auth_suppliers(config, &port_configs)?;
+        Ok(Vec::new())
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {

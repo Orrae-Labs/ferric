@@ -66,6 +66,7 @@ ferron doctor -c ferron.conf --json
 | ------------------------ | ----------------- | ------------------- |
 | Unknown directives       | Reported          | Reported            |
 | Invalid configuration    | Reported (errors) | Reported (errors)   |
+| Security warnings        | Reported          | Reported            |
 | Best practice violations | Suppressed        | Reported (advisory) |
 
 The `validate` command strips `BestPracticeViolation` diagnostics from its output. The `doctor` command retains them. All other behavior is identical. The same validators run in the same order.

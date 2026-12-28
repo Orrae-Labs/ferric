@@ -337,6 +337,10 @@ pub enum ConfigurationValidatorDiagnosticKind {
     /// A directive was encountered that is not recognized by any registered
     /// validator. This is typically a typo or an unrecognized module directive.
     UnknownDirective,
+    /// The configuration works, but may protect less than its author expects.
+    /// This does not prevent the server from starting. It is reported on every
+    /// load, and not only by `ferron doctor`.
+    SecurityWarning,
     /// A best practice violation was detected. This is a soft warning that
     /// does not prevent the server from starting.
     BestPracticeViolation,
@@ -348,7 +352,7 @@ impl ConfigurationValidatorDiagnosticKind {
     #[must_use]
     pub const fn is_advisory(self) -> bool {
         match self {
-            Self::InvalidConfiguration | Self::UnknownDirective => false,
+            Self::InvalidConfiguration | Self::UnknownDirective | Self::SecurityWarning => false,
             Self::BestPracticeViolation => true,
         }
     }
@@ -359,6 +363,7 @@ impl std::fmt::Display for ConfigurationValidatorDiagnosticKind {
         let kind_str = match self {
             Self::InvalidConfiguration => "Invalid configuration",
             Self::UnknownDirective => "Unknown directive",
+            Self::SecurityWarning => "Security warning",
             Self::BestPracticeViolation => "Best practice violation",
         };
         write!(f, "{kind_str}")?;
@@ -481,11 +486,12 @@ mod tests {
     use super::ConfigurationValidatorDiagnosticKind;
 
     // Requirement: only best-practice advice is left out of `ferron run` and
-    // `ferron validate`; invalid and unknown directives are always reported.
+    // `ferron validate`; everything else is always reported.
     #[test]
     fn only_best_practice_violations_are_advisory() {
         assert!(ConfigurationValidatorDiagnosticKind::BestPracticeViolation.is_advisory());
         assert!(!ConfigurationValidatorDiagnosticKind::InvalidConfiguration.is_advisory());
         assert!(!ConfigurationValidatorDiagnosticKind::UnknownDirective.is_advisory());
+        assert!(!ConfigurationValidatorDiagnosticKind::SecurityWarning.is_advisory());
     }
 }
