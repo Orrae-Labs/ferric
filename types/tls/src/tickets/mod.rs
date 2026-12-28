@@ -1,40 +1,22 @@
-//! TLS session ticket key management.
+//! TLS session ticket keys that are kept in a file, so that sessions resume
+//! across server instances and configuration reloads.
 //!
-//! This module provides utilities for managing TLS session ticket keys,
-//! enabling stateless session resumption across multiple server instances and
-//! surviving configuration reloads.
+//! # Key file format
 //!
-//! # Current implementation
+//! The file consists of 80-byte records:
+//! - 16 bytes: key name
+//! - 32 bytes: AES-256-CBC key
+//! - 32 bytes: HMAC-SHA256 key
 //!
-//! Due to limitations in rustls 0.23's public API, this module currently provides:
-//! - Validation utilities for key file formats
-//! - Documentation of the expected key file format
+//! The key of the first record encrypts tickets, and every key that is kept
+//! decrypts them. To rotate keys by hand, put a random record at the start of
+//! the file, keep 1-2 older ones, and reload the configuration.
 //!
-//! Custom key loading will be fully supported when rustls exposes the necessary
-//! APIs or when we implement a custom `ProducesTickets` trait.
+//! # Security
 //!
-//! # Key File Format (for future use)
-//!
-//! The key file will consist of one or more 80-byte records. Each record contains:
-//! - 16 bytes: Key Name (identifier)
-//! - 32 bytes: AES-256-CBC Key
-//! - 32 bytes: HMAC-SHA256 Key
-//!
-//! The first key in the file will be used for encryption (issuing new tickets),
-//! while all keys will be used for decryption (resuming existing tickets).
-//!
-//! # Key Rotation (for future use)
-//!
-//! To rotate keys:
-//! 1. Generate a new 80-byte key
-//! 2. Prepend it to the key file (keeping 1-2 older keys for overlap)
-//! 3. Trigger a configuration reload (e.g., via SIGHUP)
-//!
-//! # Security Considerations
-//!
-//! - Key files should be readable only by the server user (e.g., `chmod 600`)
-//! - Keys must be generated externally using cryptographically secure randomness
-//! - Key content is never logged
+//! - Only the server user may read a key file (`chmod 600`).
+//! - Keys must come from a cryptographically secure random generator.
+//! - Key material must never be logged.
 
 use aws_lc_rs::cipher::{
     AES_256, AES_CBC_IV_LEN, PaddedBlockDecryptingKey, PaddedBlockEncryptingKey, UnboundCipherKey,
@@ -57,16 +39,11 @@ use ferron_core::config::ServerConfigurationBlock;
 mod client_auth;
 pub(crate) use client_auth::ClientAuthTicketer;
 
-/// Configuration for automatic ticket key rotation.
 #[derive(Debug, Clone)]
 pub struct TicketKeyRotationConfig {
-    /// Path to the ticket key file
     pub file: String,
-    /// Whether automatic rotation is enabled
     pub auto_rotate: bool,
-    /// How often to rotate keys (default: 12 hours)
     pub rotation_interval: Duration,
-    /// Maximum number of keys to keep (default: 3)
     pub max_keys: usize,
 }
 
@@ -82,29 +59,23 @@ impl Default for TicketKeyRotationConfig {
 }
 
 impl TicketKeyRotationConfig {
-    /// Parse ticket key rotation configuration from a `ServerConfigurationBlock`.
     #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Option<Self> {
-        // Look for ticket_keys nested block
         let ticket_keys_directive = config.directives.get("ticket_keys")?;
         let ticket_keys_entry = ticket_keys_directive.first()?;
         let ticket_keys_block = ticket_keys_entry.children.as_ref()?;
 
-        // Extract file path (required)
         let file = ticket_keys_block
             .get_value("file")
             .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))?;
 
-        // Extract auto_rotate (optional, default: false)
         let auto_rotate = ticket_keys_block.get_flag("auto_rotate");
 
-        // Extract rotation_interval (optional, default: 12h)
         let rotation_interval = ticket_keys_block
             .get_value("rotation_interval")
             .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
             .unwrap_or(Duration::from_hours(12));
 
-        // Extract max_keys (optional, default: 3, range: 2-5)
         let max_keys = ticket_keys_block
             .get_value("max_keys")
             .and_then(ferron_core::config::ServerConfigurationValue::as_number)
@@ -136,12 +107,6 @@ impl TicketKeyRotationConfig {
     }
 }
 
-/// The size of a single ticket key record in bytes.
-///
-/// Each record contains:
-/// - 16 bytes: Key Name
-/// - 32 bytes: AES-256-CBC Key
-/// - 32 bytes: HMAC-SHA256 Key
 pub const TICKET_KEY_RECORD_SIZE: usize = 80;
 
 /// Maximum number of ticket keys to load, matching the largest accepted
@@ -150,26 +115,12 @@ pub const TICKET_KEY_RECORD_SIZE: usize = 80;
 /// Keys beyond this limit are ignored, with a warning logged.
 pub const MAX_TICKET_KEYS: usize = 5;
 
-/// A parsed ticket key record.
+/// The key name, AES key and HMAC key of a record.
 pub type TicketKeyComponents = ([u8; 16], [u8; 32], [u8; 32]);
 
-/// Generate a single cryptographically secure ticket key record.
+/// A random record from the system's cryptographically secure generator.
 ///
-/// Creates an 80-byte key suitable for use with TLS session tickets.
-/// The key contains:
-/// - 16 bytes: Random key name (identifier)
-/// - 32 bytes: Random AES-256-CBC key
-/// - 32 bytes: Random HMAC-SHA256 key
-///
-/// # Returns
-///
-/// A `[u8; 80]` array containing the generated key.
-///
-/// # Security Notes
-///
-/// - Uses system CSPRNG via `getrandom`
-/// - Never log the returned key bytes
-/// - Store generated keys securely with restrictive permissions
+/// The result is key material: never log it.
 ///
 /// # Example
 ///
@@ -189,26 +140,13 @@ pub fn generate_ticket_key() -> std::io::Result<[u8; TICKET_KEY_RECORD_SIZE]> {
     Ok(key)
 }
 
-/// Generate initial ticket keys and write to a file.
-///
-/// Creates a new key file with `num_keys` randomly generated keys.
-/// This is useful for bootstrapping automatic key rotation.
-///
-/// # Arguments
-///
-/// * `filename` - Path where the key file will be created
-/// * `num_keys` - Number of keys to generate (clamped to 1..=5)
+/// Replaces the file with `num_keys` (clamped to 1..=5) random keys that, on
+/// Unix, only the owner can read.
 ///
 /// # Errors
 ///
 /// Returns an error if the file or its parent directory cannot be created or
 /// written, or if random key generation fails.
-///
-/// # Security Notes
-///
-/// - File is created with permissions `0o600` (readable only by owner) on Unix
-/// - Keys are generated using cryptographically secure randomness
-/// - Key content is never logged
 ///
 /// # Example
 ///
@@ -219,7 +157,6 @@ pub fn generate_ticket_key() -> std::io::Result<[u8; TICKET_KEY_RECORD_SIZE]> {
 ///     .expect("Failed to generate ticket keys");
 /// ```
 pub fn generate_initial_ticket_keys(filename: &str, num_keys: usize) -> std::io::Result<()> {
-    // Clamp to reasonable range
     let num_keys = num_keys.clamp(1, 5);
 
     let path = Path::new(filename);
@@ -228,7 +165,6 @@ pub fn generate_initial_ticket_keys(filename: &str, num_keys: usize) -> std::io:
         fs::create_dir_all(parent)?;
     }
 
-    // Generate keys
     let mut data = Vec::with_capacity(num_keys * TICKET_KEY_RECORD_SIZE);
     for _ in 0..num_keys {
         let key = generate_ticket_key()?;
@@ -253,7 +189,6 @@ pub fn generate_initial_ticket_keys(filename: &str, num_keys: usize) -> std::io:
         file.sync_all()?;
     }
 
-    // Atomic rename
     fs::rename(&tmp_path, path)?;
 
     // Sync parent directory to ensure rename is persisted
@@ -265,26 +200,12 @@ pub fn generate_initial_ticket_keys(filename: &str, num_keys: usize) -> std::io:
     Ok(())
 }
 
-/// Persist ticket keys to file atomically.
-///
-/// Writes the keys to a temporary file and then atomically renames
-/// it to the target path. This ensures the file is never left in a
-/// corrupted state if the process crashes during writing.
-///
-/// # Arguments
-///
-/// * `filename` - Target file path
-/// * `keys` - Slice of ticket key components to persist
+/// Writes a temporary file and renames it to the target path, so that a crash
+/// never leaves a partly written key file. On Unix, only the owner can read it.
 ///
 /// # Errors
 ///
 /// Returns an error if `keys` is empty or the file cannot be written.
-///
-/// # Security Notes
-///
-/// - Uses atomic write pattern (temp file + rename)
-/// - Sets `0o600` permissions on Unix
-/// - Syncs file and parent directory to disk
 pub fn persist_ticket_keys(filename: &str, keys: &[TicketKeyComponents]) -> std::io::Result<()> {
     if keys.is_empty() {
         return Err(std::io::Error::new(
@@ -299,7 +220,6 @@ pub fn persist_ticket_keys(filename: &str, keys: &[TicketKeyComponents]) -> std:
         fs::create_dir_all(parent)?;
     }
 
-    // Serialize keys
     let mut data = Vec::with_capacity(keys.len() * TICKET_KEY_RECORD_SIZE);
     for (key_name, aes_key, hmac_key) in keys {
         data.extend_from_slice(key_name);
@@ -323,10 +243,8 @@ pub fn persist_ticket_keys(filename: &str, keys: &[TicketKeyComponents]) -> std:
         file.sync_all()?;
     }
 
-    // Atomic rename
     fs::rename(&tmp_path, path)?;
 
-    // Sync parent directory
     if let Some(parent) = path.parent() {
         let parent_dir = fs::File::open(parent)?;
         parent_dir.sync_all().ok();
@@ -335,32 +253,15 @@ pub fn persist_ticket_keys(filename: &str, keys: &[TicketKeyComponents]) -> std:
     Ok(())
 }
 
-/// Validate a TLS session ticket key file.
-///
-/// This function checks that the file exists, is readable, and has a valid
-/// format (size is a multiple of [`TICKET_KEY_RECORD_SIZE`]).
-///
-/// # Arguments
-///
-/// * `filename` - Path to the key file to validate
-///
-/// # Returns
-///
-/// - `Ok(num_keys)` if the file is valid, where `num_keys` is the number of keys
-/// - `Err` if the file is invalid or cannot be read
+/// Checks the size of a key file and returns the number of records in it. The
+/// file permissions are not checked.
 ///
 /// # Errors
 ///
 /// Returns an error if:
-/// - The file cannot be opened or read
+/// - The metadata of the file cannot be read
 /// - The file size is not a multiple of [`TICKET_KEY_RECORD_SIZE`]
 /// - The file is empty (zero keys)
-///
-/// # Security Notes
-///
-/// - This function does NOT validate file permissions
-/// - Key content is never logged, even on error
-/// - Keys must be generated externally with secure randomness
 ///
 /// # Example
 ///
@@ -372,7 +273,6 @@ pub fn persist_ticket_keys(filename: &str, keys: &[TicketKeyComponents]) -> std:
 /// println!("File contains {} valid keys", num_keys);
 /// ```
 pub fn validate_ticket_keys_file(filename: &str) -> std::io::Result<usize> {
-    // Read the file metadata to check size
     let metadata = fs::metadata(filename)?;
     let file_size = metadata.len();
 
@@ -406,7 +306,6 @@ pub fn validate_ticket_keys_file(filename: &str) -> std::io::Result<usize> {
         ));
     }
 
-    // Warn if more than recommended maximum
     if num_keys > MAX_TICKET_KEYS {
         ferron_core::log_warn!(
             "TLS ticket key file contains {} keys, but only the first {} will be used. \
@@ -419,36 +318,18 @@ pub fn validate_ticket_keys_file(filename: &str) -> std::io::Result<usize> {
     Ok(num_keys)
 }
 
-/// Read and parse a TLS session ticket key file into raw key components.
+/// The first [`MAX_TICKET_KEYS`] keys of a key file, not counting records with
+/// an all-zero name, which are skipped.
 ///
-/// This function reads the file and returns the raw components that would be
-/// needed to implement a custom `ProducesTickets` trait:
-/// - Key names (16 bytes each)
-/// - AES-256-CBC keys (32 bytes each)
-/// - HMAC-SHA256 keys (32 bytes each)
-///
-/// # Arguments
-///
-/// * `filename` - Path to the key file
-///
-/// # Returns
-///
-/// A vector of tuples `(key_name, aes_key, hmac_key)` for each key in the file.
+/// The result is key material: never log it.
 ///
 /// # Errors
 ///
 /// Returns an error if:
 /// - The file cannot be opened or read
 /// - The file size is not a multiple of [`TICKET_KEY_RECORD_SIZE`]
-/// - The file is empty (zero keys)
-///
-/// # Security Notes
-///
-/// - **NEVER log the returned values** - they contain sensitive key material
-/// - Key files should have restrictive permissions (e.g., `chmod 600`)
-/// - Keys must be generated externally with cryptographically secure randomness
+/// - No key is left
 pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKeyComponents>> {
-    // Read the entire file
     let data = fs::read(filename)?;
 
     if data.is_empty() {
@@ -478,7 +359,6 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKeyComponen
         ));
     }
 
-    // Warn if more than recommended maximum
     if num_keys > MAX_TICKET_KEYS {
         ferron_core::log_warn!(
             "TLS ticket key file contains {} keys, but only the first {} will be used. \
@@ -501,7 +381,6 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKeyComponen
 
         let key = parse_ticket_key_record(chunk, i)?;
 
-        // Check if the key is all zeros (invalid) and skip it with a warning
         if key.0.iter().all(|&b| b == 0) {
             continue;
         }
@@ -519,20 +398,7 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKeyComponen
     Ok(keys)
 }
 
-/// Parse a single 80-byte ticket key record into its components.
-///
-/// # Arguments
-///
-/// * `data` - Exactly 80 bytes of key data
-/// * `index` - Index of this key in the file (for error messages)
-///
-/// # Returns
-///
-/// A tuple of `(key_name, aes_key, hmac_key)`.
-///
-/// # Errors
-///
-/// Returns an error if the data slice is not exactly 80 bytes.
+/// `index` is the position of the record in the file, for error messages.
 fn parse_ticket_key_record(
     data: &[u8],
     index: usize,
@@ -562,19 +428,14 @@ fn parse_ticket_key_record(
     Ok((*key_name, *aes_key, *hmac_key))
 }
 
-/// A ticket key with all its components.
 #[derive(Clone, Hash)]
 pub struct TicketKey {
-    /// 16-byte key name/identifier
     pub key_name: [u8; 16],
-    /// 32-byte AES-256 key
     pub aes_key: [u8; 32],
-    /// 32-byte HMAC-SHA256 key
     pub hmac_key: [u8; 32],
 }
 
 impl TicketKey {
-    /// Create a `TicketKey` from parsed components.
     #[must_use]
     pub const fn new(key_name: [u8; 16], aes_key: [u8; 32], hmac_key: [u8; 32]) -> Self {
         Self {
@@ -610,18 +471,14 @@ impl From<TicketKeyComponents> for TicketKey {
 /// - Authentication: HMAC-SHA256
 /// - Ticket structure: IV (16B) || Ciphertext || HMAC (32B)
 struct CustomTicketEncryptor {
-    /// AES-256 encryption key
     encrypt_key: PaddedBlockEncryptingKey,
-    /// AES-256 decryption key
     decrypt_key: PaddedBlockDecryptingKey,
-    /// HMAC-SHA256 key
     hmac_key: HmacKey,
     /// Key name (sent in clear with tickets)
     _key_name: [u8; 16],
 }
 
 impl CustomTicketEncryptor {
-    /// Create a new encryptor from a ticket key.
     fn new(key: &TicketKey) -> Result<Self, aws_lc_rs::error::Unspecified> {
         let aes_unbound = UnboundCipherKey::new(&AES_256, &key.aes_key)?;
         let encrypt_key = PaddedBlockEncryptingKey::cbc_pkcs7(aes_unbound)?;
@@ -639,17 +496,9 @@ impl CustomTicketEncryptor {
         })
     }
 
-    /// Encrypt plaintext into a ticket.
-    ///
-    /// Ticket format:
-    /// - 16 bytes: IV (random)
-    /// - N bytes: Ciphertext (AES-256-CBC encrypted plaintext with PKCS#7 padding)
-    /// - 32 bytes: HMAC-SHA256 tag (over IV || Ciphertext)
     fn encrypt(&self, plaintext: &[u8]) -> Option<Vec<u8>> {
-        // Prepare buffer with plaintext (will be encrypted in-place)
         let mut in_out = plaintext.to_vec();
 
-        // Encrypt in-place (adds PKCS#7 padding automatically, generates random IV)
         let decrypt_ctx = self.encrypt_key.encrypt(&mut in_out).ok()?;
 
         let iv: &[u8] = (&decrypt_ctx).try_into().ok()?;
@@ -657,21 +506,13 @@ impl CustomTicketEncryptor {
         let mut ticket = iv.to_vec();
         ticket.extend_from_slice(&in_out);
 
-        // Calculate HMAC-SHA256 over IV || Ciphertext
         let hmac = hmac::sign(&self.hmac_key, &ticket);
         ticket.extend_from_slice(hmac.as_ref());
 
         Some(ticket)
     }
 
-    /// Decrypt a ticket back into plaintext.
-    ///
-    /// Returns None if:
-    /// - Ticket is too short
-    /// - HMAC verification fails
-    /// - Decryption fails
     fn decrypt(&self, ticket: &[u8]) -> Option<Vec<u8>> {
-        // Ticket must be at least: IV (16B) + HMAC (32B)
         let (authenticated, hmac_received) = ticket.split_last_chunk::<32>()?;
         let (iv, ciphertext) = authenticated.split_first_chunk::<AES_CBC_IV_LEN>()?;
 
@@ -685,51 +526,41 @@ impl CustomTicketEncryptor {
     }
 }
 
-/// State for the ticket key rotator.
 struct TicketRotatorState {
-    /// Current encryptor (for issuing new tickets)
     current: CustomTicketEncryptor,
-    /// Previous encryptors, newest first (for decrypting old tickets)
+    /// Newest first; these only decrypt.
     previous: Vec<CustomTicketEncryptor>,
-    /// When to perform the next rotation
+    /// Unix time in seconds. `None`: the keys are not rotated.
     next_switch_time: Option<u64>,
-    /// Hash of session ticket keys
+    /// The keys last read from or written to the key file, to notice that
+    /// another instance rotated them.
     stek_hash: u64,
 }
 
-/// Automatic ticket key rotator.
-///
-/// Implements the `ProducesTickets` trait with automatic time-based key rotation.
-/// Follows the same pattern as rustls's internal `TicketRotator`, but with
-/// file-backed key persistence for multi-instance support.
+/// A ticketer whose keys are in a file that several instances can share, and
+/// are rotated at a fixed interval.
 ///
 /// # Rotation Behavior
 ///
-/// - Every `rotation_interval` seconds, a new key is generated
+/// - Once `rotation_interval` seconds have passed, the next ticket operation
+///   generates a new key
 /// - The current key becomes the newest previous key (still valid for decryption)
 /// - The new key becomes current (used for encryption)
 /// - Up to `max_keys - 1` previous keys are kept, so old tickets remain valid
 ///   for `(max_keys - 1)` × `rotation_interval`
 pub struct TicketKeyRotator {
-    /// Current state
     state: RwLock<TicketRotatorState>,
-    /// How often to rotate (in seconds)
+    /// In seconds. `None`: the keys are not rotated.
     rotation_interval: Option<u32>,
-    /// Path to the key file (for persistence)
     key_file: String,
     /// Most keys kept, in memory and in the key file (current plus previous)
     max_keys: usize,
 }
 
 impl TicketKeyRotator {
-    /// Create a new ticket key rotator.
-    ///
-    /// # Arguments
-    ///
-    /// * `keys` - Initial keys to use (first key is for encryption, all for decryption)
-    /// * `rotation_interval` - How often to rotate keys, set to `None` to disable rotation
-    /// * `key_file` - Path to persist keys
-    /// * `max_keys` - Most keys to keep, current key included; values below 2 are raised to 2
+    /// The first of `keys` encrypts, and the first `max_keys` of them decrypt.
+    /// Without a `rotation_interval`, the keys stay as they are. A `max_keys`
+    /// below 2 is raised to 2.
     ///
     /// # Errors
     ///
@@ -776,14 +607,10 @@ impl TicketKeyRotator {
         })
     }
 
-    /// Perform key rotation if necessary.
-    ///
-    /// This is called on every encrypt/decrypt operation but only performs
-    /// rotation when the interval has elapsed.
+    /// The keys to use at `now`, rotated first if the interval has passed.
     fn maybe_roll(&self, now: UnixTime) -> Option<RwLockReadGuard<'_, TicketRotatorState>> {
         let now = now.as_secs();
 
-        // Fast path: no rotation needed
         {
             let read = self.state.read();
             if read.next_switch_time.is_none_or(|t| now <= t) {
@@ -837,18 +664,15 @@ impl TicketKeyRotator {
             }
         }
 
-        // Slow path: generate new key outside the lock
+        // The new key is generated and written to the file outside the lock.
         let new_key = generate_ticket_key().ok()?;
         let (key_name, aes_key, hmac_key) = parse_ticket_key_record(&new_key, 0).ok()?;
         let new_ticket_key = TicketKey::new(key_name, aes_key, hmac_key);
 
         let new_encryptor = CustomTicketEncryptor::new(&new_ticket_key).ok()?;
 
-        // Persist the new key to file
-        // Read existing keys, prepend new one, trim to reasonable count
         let mut persisted_hash = None;
         if let Ok(mut existing_keys) = existing_keys {
-            // Prepend new key
             existing_keys.insert(
                 0,
                 (
@@ -873,7 +697,6 @@ impl TicketKeyRotator {
             }
         }
 
-        // Acquire write lock and perform rotation
         let mut write = self.state.write();
 
         // Double-check time (another thread might have rotated)
@@ -882,7 +705,6 @@ impl TicketKeyRotator {
             return Some(self.state.read());
         }
 
-        // Rotate: current → previous, new → current
         let old_current = std::mem::replace(&mut write.current, new_encryptor);
         write.previous.insert(0, old_current);
         write.previous.truncate(self.max_keys.saturating_sub(1));
@@ -903,7 +725,6 @@ impl TicketKeyRotator {
 }
 
 impl ProducesTickets for TicketKeyRotator {
-    /// Returns true - this ticketer is always enabled.
     fn enabled(&self) -> bool {
         true
     }
@@ -919,17 +740,10 @@ impl ProducesTickets for TicketKeyRotator {
             .map_or(u32::MAX, |l| l.saturating_mul(previous_keys))
     }
 
-    /// Encrypt plaintext into a ticket.
-    ///
-    /// This may trigger key rotation if the interval has elapsed.
     fn encrypt(&self, message: &[u8]) -> Option<Vec<u8>> {
         self.maybe_roll(UnixTime::now())?.current.encrypt(message)
     }
 
-    /// Decrypt a ticket back into plaintext.
-    ///
-    /// Tries the current key first, then the previous keys, newest first.
-    /// This may trigger key rotation if the interval has elapsed.
     fn decrypt(&self, ciphertext: &[u8]) -> Option<Vec<u8>> {
         let state = self.maybe_roll(UnixTime::now())?;
 

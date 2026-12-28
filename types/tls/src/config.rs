@@ -27,7 +27,6 @@ pub enum TlsCipherSuite {
 }
 
 impl TlsCipherSuite {
-    /// Parse a cipher suite name from a string.
     #[must_use]
     pub fn try_parse(s: &str) -> Option<Self> {
         match s {
@@ -58,7 +57,6 @@ pub enum TlsKxGroup {
 }
 
 impl TlsKxGroup {
-    /// Parse a key exchange group name from a string.
     #[must_use]
     pub fn try_parse(s: &str) -> Option<Self> {
         match s {
@@ -80,7 +78,6 @@ pub enum TlsVersion {
 }
 
 impl TlsVersion {
-    /// Parse a TLS version string.
     #[must_use]
     pub fn try_parse(s: &str) -> Option<Self> {
         match s {
@@ -104,13 +101,6 @@ pub struct TlsCryptoConfig {
 }
 
 impl TlsCryptoConfig {
-    /// Parse crypto settings from a TLS configuration block.
-    ///
-    /// Recognized directives:
-    /// - `cipher_suite <name>` (multiple allowed)
-    /// - `ecdh_curve <name>` (multiple allowed)
-    /// - `min_version <version>`
-    /// - `max_version <version>`
     #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Self {
         let cipher_suites = collect_multi_values(config, "cipher_suite")
@@ -166,12 +156,12 @@ impl TlsClientAuthConfig {
     ///
     /// Recognized directives:
     /// - `client_auth true|false`: enables/disables mTLS (default: `false`).
-    /// - `client_auth true|false`: enables/disables mTLS authenticated requirement
-    ///   (default: `true`).
+    /// - `client_auth_required true|false`: whether clients without a certificate
+    ///   are refused (default: `true`).
     /// - `client_auth_ca <path|system|webpki>`: CA certificate source:
     ///   - A file path: load a single CA cert
     ///   - `system`: native OS trust store
-    ///   - `webpki`: Mozilla roots fallback
+    ///   - `webpki`: Mozilla root bundle
     ///
     /// If `client_auth_ca` is omitted, defaults to `webpki`.
     #[must_use]
@@ -197,41 +187,22 @@ impl TlsClientAuthConfig {
     }
 }
 
-/// Complete TLS server configuration parsed from a TLS config block.
 #[derive(Debug, Clone)]
 pub struct TlsServerConfig {
-    /// Path to the server certificate file.
     pub cert_path: Option<String>,
-    /// Path to the server private key file.
     pub key_path: Option<String>,
-    /// Crypto provider settings (cipher suites, curves, versions).
     pub crypto: TlsCryptoConfig,
-    /// Client authentication (mTLS) settings.
     pub client_auth: TlsClientAuthConfig,
-    /// OCSP stapling settings.
     pub ocsp: OcspConfig,
 }
 
-/// Configuration for OCSP stapling.
 #[derive(Debug, Clone, Default)]
 pub struct OcspConfig {
-    /// Whether OCSP stapling is enabled (default: true).
     pub enabled: bool,
 }
 
 impl OcspConfig {
-    /// Parse OCSP stapling configuration from a `ServerConfigurationBlock`.
-    ///
-    /// Looks for a nested `ocsp` block:
-    /// ```text
-    /// tls {
-    ///     cert /path/cert.pem
-    ///     key /path/key.pem
-    ///     ocsp
-    /// }
-    /// ```
-    ///
-    /// Returns `OcspConfig` with `enabled: true` by default if no block is found.
+    /// OCSP stapling is on unless the block has `ocsp false`.
     #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Self {
         let Some(ocsp_directive) = config.directives.get("ocsp") else {
@@ -243,22 +214,11 @@ impl OcspConfig {
 
         let enabled = ocsp_entry.get_flag();
 
-        // Check if it's a nested block (has children)
-        /*if let Some(ref ocsp_block) = ocsp_entry.children {
-            let enabled = ocsp_block
-                .get_value("enabled")
-                .and_then(|v| v.as_boolean())
-                .unwrap_or(true);
-            Self { enabled }
-        } else {
-            Self { enabled }
-        }*/
         Self { enabled }
     }
 }
 
 impl TlsServerConfig {
-    /// Parse full TLS config from a TLS configuration block.
     #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Self {
         let cert_path = collect_first_string(config, "cert");
@@ -278,7 +238,6 @@ impl TlsServerConfig {
     }
 }
 
-/// Collect all string values for a multi-value directive (e.g. `cipher_suite`).
 fn collect_multi_values(config: &ServerConfigurationBlock, name: &str) -> Vec<String> {
     config.directives.get(name).map_or_default(|entries| {
         entries
@@ -291,18 +250,12 @@ fn collect_multi_values(config: &ServerConfigurationBlock, name: &str) -> Vec<St
     })
 }
 
-/// Get the first string value for a directive.
 fn collect_first_string(config: &ServerConfigurationBlock, name: &str) -> Option<String> {
     config.get_value(name).and_then(|v| {
         v.as_string_with_interpolations(&std::collections::HashMap::<String, String>::new())
     })
 }
 
-/// Build a `rustls::RootCertStore` from a [`TlsClientAuthCaSource`].
-///
-/// This is a helper used by the builder module and by any provider
-/// that needs to construct a root store for client verification.
-///
 /// # Errors
 ///
 /// Returns an error if the CA source cannot be loaded or holds an invalid
@@ -340,7 +293,6 @@ pub fn build_root_cert_store(
     Ok(Arc::new(root_store))
 }
 
-/// Load CA certificates from a PEM file.
 fn load_ca_cert_file(
     path: &str,
 ) -> Result<Vec<rustls_pki_types::CertificateDer<'static>>, std::io::Error> {
@@ -447,6 +399,8 @@ pub fn validate_tls_crypto(
 /// Where OCSP stapling was turned off; the span is `None` when the entry has no location.
 struct OcspDisabledAt(Option<ServerConfigurationSpan>);
 
+// FIXME: `ocsp { enabled false }` is reported as disabled here, but
+// `OcspConfig::from_config` ignores the nested directive and keeps stapling on.
 fn ocsp_disabled(config: &ServerConfigurationBlock) -> Option<OcspDisabledAt> {
     let entry = config.directives.get("ocsp")?.first()?;
 
@@ -607,9 +561,6 @@ macro_rules! validate_tls_common {
 
            // OCSP stapling configuration
            validate_directive!($config, used, ocsp, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {
-           /*let mut ocsp_used = std::collections::HashSet::new();
-                validate_nested!(ocsp, used(ocsp_used), enabled, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-                ferron_core::check_unused_subdirectives!(ocsp, ocsp_used, &mut $validator_ctx.diagnostics, $validator_ctx.scope.clone());*/
                 let _ = ocsp;
            });
 

@@ -83,13 +83,10 @@ pub fn emit_certificate_not_after(
     }));
 }
 
-/// Name of the TLS handshake duration histogram.
 pub const HANDSHAKE_DURATION_METRIC: &str = "ferron.tls.handshake.duration";
 
-/// Name of the TLS handshake total counter.
 pub const HANDSHAKE_TOTAL_METRIC: &str = "ferron.tls.handshake.total";
 
-/// Name of the active TLS connections gauge.
 pub const CONNECTIONS_ACTIVE_METRIC: &str = "ferron.tls.connections.active";
 
 /// Emit a `ferron.tls.handshake.duration` histogram for a TLS handshake.
@@ -142,7 +139,6 @@ pub fn emit_handshake_duration(
     }));
 }
 
-/// Emit a `ferron.tls.handshake.total` counter for a TLS handshake attempt.
 pub fn emit_handshake_total(event_sink: &CompositeEventSink, host: &str, result: &'static str) {
     if event_sink.is_empty() {
         return;
@@ -167,7 +163,6 @@ pub fn emit_handshake_total(event_sink: &CompositeEventSink, host: &str, result:
     }));
 }
 
-/// Emit a `ferron.tls.connections.active` up-down counter delta.
 pub fn emit_connections_active(event_sink: &CompositeEventSink, host: &str, delta: i64) {
     if event_sink.is_empty() {
         return;

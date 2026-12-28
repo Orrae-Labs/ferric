@@ -62,8 +62,6 @@ pub fn post_quantum_provider() -> CryptoProvider {
         .cipher_suites
         .retain(|suite| suite.version() == &TLS13);
     provider.kx_groups = POST_QUANTUM_KX_GROUPS.to_vec();
-    // STUB: Intentional FIPS stub filtering. Under `fips`, only FIPS-approved
-    // key exchange groups are kept; without `fips` every group above is used.
     #[cfg(feature = "fips")]
     provider.kx_groups.retain(|group| group.fips());
     provider
@@ -99,7 +97,8 @@ pub fn server_config_builder()
 /// from the given [`TlsCryptoConfig`].
 ///
 /// Starts from [`post_quantum_provider`]. If `cipher_suites` or `kx_groups`
-/// are empty, all of that provider's suites or groups are used.
+/// are empty, all of that provider's suites or groups are used. Under the
+/// `fips` feature, configured values that are not FIPS-approved are left out.
 ///
 /// # Errors
 ///
@@ -111,9 +110,6 @@ pub fn build_crypto_provider(
     let mut provider = post_quantum_provider();
 
     if !crypto.cipher_suites.is_empty() {
-        // STUB: Intentional FIPS stub filtering. Under `fips`, only FIPS-approved
-        // cipher suites are kept; the full implementation is the `#[cfg(not(feature = "fips"))]`
-        // variant below.
         #[cfg(feature = "fips")]
         let cipher_suites = crypto
             .cipher_suites
@@ -134,9 +130,6 @@ pub fn build_crypto_provider(
     }
 
     if !crypto.kx_groups.is_empty() {
-        // STUB: Intentional FIPS stub filtering. Under `fips`, only FIPS-approved
-        // key exchange groups are kept; the full implementation is the
-        // `#[cfg(not(feature = "fips"))]` variant below.
         #[cfg(feature = "fips")]
         let kx_groups = crypto
             .kx_groups
@@ -159,7 +152,6 @@ pub fn build_crypto_provider(
     Ok(provider)
 }
 
-/// Map a [`TlsCipherSuite`] to the corresponding `rustls` cipher suite.
 const fn cipher_suite_to_rustls(cs: TlsCipherSuite) -> rustls::SupportedCipherSuite {
     match cs {
         TlsCipherSuite::Tls13Aes128GcmSha256 => TLS13_AES_128_GCM_SHA256,
@@ -168,7 +160,6 @@ const fn cipher_suite_to_rustls(cs: TlsCipherSuite) -> rustls::SupportedCipherSu
     }
 }
 
-/// Map a [`TlsKxGroup`] to the corresponding `rustls` key exchange group.
 const fn kx_group_to_rustls(kg: TlsKxGroup) -> &'static dyn rustls::crypto::SupportedKxGroup {
     match kg {
         TlsKxGroup::X25519Mlkem768 => X25519MLKEM768,
@@ -231,7 +222,6 @@ fn build_unbound_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn P
         return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
     };
 
-    // Ensure key file exists (generate if missing)
     if !std::path::Path::new(&rot_config.file).exists() {
         if !rot_config.auto_rotate {
             ferron_core::log_warn!(
@@ -341,8 +331,6 @@ pub fn build_client_cert_verifier(
 
 /// Build a `rustls::ConfigBuilder` for a server, pre-configured with
 /// crypto, protocol versions, and client certificate verifier.
-///
-/// This is a common starting point for TLS providers.
 ///
 /// # Errors
 ///
