@@ -52,7 +52,7 @@ use crate::config::{
     HttpTraceSettings, ThreeStageResolver, prepare_host_config, resolve_trace_settings,
 };
 use crate::server::quic::{QuicCertResolvers, QuicTlsResolver};
-use crate::server::tls_resolve::{HostTlsSettings, RadixTree, TlsResolverRadixTree};
+use crate::server::tls_resolve::{HostMap, HostTlsSettings, TlsHostMap};
 
 mod client_auth_conflicts;
 mod client_auth_suppliers;
@@ -99,19 +99,19 @@ struct HttpServerConfig {
     pub global_config: Arc<ferron_core::config::ServerConfigurationBlock>,
     pub config_resolver: Arc<crate::config::ThreeStageResolver>,
     /// The TLS settings by host, or `None` for a listener without TLS.
-    pub tls_resolver: Option<Arc<TlsResolverRadixTree>>,
+    pub tls_resolver: Option<Arc<TlsHostMap>>,
     /// The stages that may answer for a host with `client_auth` on a connection
     /// without TLS.
     pub before_tls_pipeline: Arc<Pipeline<HttpContext>>,
     pub quic_tls_resolver: Option<Arc<QuicTlsResolver>>,
     pub http_connection_options_resolver:
-        Arc<self::tls_resolve::RadixTree<common::HttpConnectionOptions>>,
-    pub observability_resolver: Arc<self::tls_resolve::RadixTree<Vec<ObservabilityProviderEntry>>>,
+        Arc<self::tls_resolve::HostMap<common::HttpConnectionOptions>>,
+    pub observability_resolver: Arc<self::tls_resolve::HostMap<Vec<ObservabilityProviderEntry>>>,
     /// Per-host `http { trace { generate, trust_request }, trace_sampling }` settings.
     ///
     /// Looked up per request because the request span and the propagated trace
     /// context are created before location resolution.
-    pub trace_settings_resolver: Arc<self::tls_resolve::RadixTree<Arc<HttpTraceSettings>>>,
+    pub trace_settings_resolver: Arc<self::tls_resolve::HostMap<Arc<HttpTraceSettings>>>,
     /// Parsed trace sampling configuration from the *global*
     /// `http { trace_sampling ... }` block.
     ///
@@ -707,7 +707,7 @@ fn resolve_http_connection_options(
 }
 
 fn implicit_tls_applicable(
-    applied: &RadixTree<usize>,
+    applied: &HostMap<usize>,
     host_config: &ServerConfigurationHostFilters,
 ) -> bool {
     let mut covered_by = None;
@@ -743,7 +743,7 @@ fn implicit_tls_applicable(
 
 /// TLS resolvers collected from the `tls` directives of a port's hosts.
 struct TlsResolvers {
-    tcp: TlsResolverRadixTree,
+    tcp: TlsHostMap,
     /// Certificate resolvers of the hosts that serve HTTP/3.
     quic: Option<QuicCertResolvers>,
 }
@@ -751,7 +751,7 @@ struct TlsResolvers {
 impl TlsResolvers {
     const fn new() -> Self {
         Self {
-            tcp: TlsResolverRadixTree::new(),
+            tcp: TlsHostMap::new(),
             quic: None,
         }
     }
@@ -816,9 +816,9 @@ fn applied_tls<'a>(
 ) -> Vec<AppliedTls<'a>> {
     let mut applied = Vec::new();
     // The index of the directive in `applied`.
-    let mut applied_by_host = RadixTree::new();
+    let mut applied_by_host = HostMap::new();
     // The hosts that a `tls` directive of a block with this port covers.
-    let mut explicit_tls = RadixTree::new();
+    let mut explicit_tls = HostMap::new();
     for (filters, host_block) in hosts {
         let listener = listener.for_host(filters, explicit_hosts);
         if !listener.serves_tls() {
@@ -1037,14 +1037,14 @@ impl RedirectPort {
     reason = "a field of the configuration that the `fuzz` facade makes public has this type"
 )]
 pub struct HttpsRedirects {
-    ports: RadixTree<RedirectPort>,
+    ports: HostMap<RedirectPort>,
     https_policies: Arc<HttpsPolicies>,
 }
 
 impl HttpsRedirects {
     /// Hosts without a block get the port of the listener.
     fn new(listener: Listener, https_policies: &Arc<HttpsPolicies>) -> Self {
-        let mut ports = RadixTree::new();
+        let mut ports = HostMap::new();
         ports.insert(None, None, RedirectPort::Always(listener.https_port()));
         Self {
             ports,
@@ -1096,8 +1096,12 @@ fn enabled_tls_entries(
 
 /// Inserts `value` for the host filters: by IP and hostname, hostname, IP,
 /// or as the root value when the host block has neither.
-fn insert_by_host<T>(tree: &mut RadixTree<T>, filters: &ServerConfigurationHostFilters, value: T) {
-    tree.insert(filters.ip, filters.host.as_deref(), value);
+fn insert_by_host<T>(
+    host_map: &mut HostMap<T>,
+    filters: &ServerConfigurationHostFilters,
+    value: T,
+) {
+    host_map.insert(filters.ip, filters.host.as_deref(), value);
 }
 
 /// The connection options of a host block layered over the global block.
@@ -1195,7 +1199,7 @@ fn register_host_observability(
     registry: &ferron_core::registry::Registry,
     (filters, host_block): (&ServerConfigurationHostFilters, &ServerConfigurationBlock),
     global_config: &ServerConfigurationBlock,
-    observability_resolver: &mut RadixTree<Vec<ObservabilityProviderEntry>>,
+    observability_resolver: &mut HostMap<Vec<ObservabilityProviderEntry>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let observability_extractor = ObservabilityConfigExtractor::new(host_block);
     let mut entries: Vec<ObservabilityProviderEntry> = Vec::new();
@@ -1373,9 +1377,9 @@ impl BasicHttpModule {
         https_policies: &Arc<HttpsPolicies>,
     ) -> Result<HttpServerConfig, Box<dyn std::error::Error>> {
         let hosts = &merge_host_blocks(host_blocks);
-        let mut http_connection_options_resolver = RadixTree::new();
-        let mut observability_resolver = RadixTree::new();
-        let mut trace_settings_resolver: RadixTree<Arc<HttpTraceSettings>> = RadixTree::new();
+        let mut http_connection_options_resolver = HostMap::new();
+        let mut observability_resolver = HostMap::new();
+        let mut trace_settings_resolver: HostMap<Arc<HttpTraceSettings>> = HostMap::new();
         let mut https_redirects = HttpsRedirects::new(listener, https_policies);
 
         // Global trace settings act as the fallback for every host. Each host

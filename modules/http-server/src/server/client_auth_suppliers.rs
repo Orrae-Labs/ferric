@@ -30,7 +30,7 @@ use ferron_core::config::{
 use ferron_core::registry::Registry;
 
 use super::client_auth_conflicts::{Statement, block_name, located_block, statements};
-use super::tls_resolve::{RadixTree, ip_key};
+use super::tls_resolve::{HostMap, ip_key};
 use super::{
     HostBlock, Listener, TcpPort, applied_tls, client_auth_of, host_policies, merge_host_blocks,
 };
@@ -84,7 +84,7 @@ impl Block<'_> {
 
 /// Host blocks as routing finds them. Blocks that it cannot tell apart are in
 /// one group.
-type Blocks<'a, 'b> = RadixTree<Vec<&'b Block<'a>>>;
+type Blocks<'a, 'b> = HostMap<Vec<&'b Block<'a>>>;
 
 /// A listener as it will be built from the configuration.
 #[derive(Clone, Copy)]
@@ -651,11 +651,11 @@ impl<'a> SupplierCheck<'a> {
                 .or_default()
                 .push(block);
         }
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
         for ((ip, host), blocks) in groups {
-            tree.insert(ip, host, blocks);
+            host_map.insert(ip, host, blocks);
         }
-        tree
+        host_map
     }
 
     /// The addresses that blocks name, and `None` for all others. Unix sockets

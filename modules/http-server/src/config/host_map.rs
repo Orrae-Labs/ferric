@@ -31,14 +31,14 @@ pub(crate) const fn ip_key(ip: IpAddr) -> IpAddr {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct RadixTree<T> {
+pub(crate) struct HostMap<T> {
     root_data: Option<T>,
     ip_map: BTreeMap<IpAddr, T>,
     host_tree: HostnameRadixTree<T>,
     ip_host_trees: BTreeMap<IpAddr, HostnameRadixTree<T>>,
 }
 
-impl<T> RadixTree<T> {
+impl<T> HostMap<T> {
     #[inline]
     #[must_use]
     pub(crate) const fn new() -> Self {
@@ -114,7 +114,7 @@ impl<T> RadixTree<T> {
     }
 }
 
-impl<T> Default for RadixTree<T> {
+impl<T> Default for HostMap<T> {
     #[inline]
     fn default() -> Self {
         Self::new()
@@ -128,18 +128,18 @@ mod tests {
 
     #[test]
     fn test_insert_and_lookup_ip() {
-        let mut tree = RadixTree::new();
-        tree.insert(
+        let mut host_map = HostMap::new();
+        host_map.insert(
             Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             None,
             "127-resolver".to_string(),
         );
 
-        let found = tree.lookup(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), None);
+        let found = host_map.lookup(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), None);
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "127-resolver");
 
-        let not_found = tree.lookup(Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1))), None);
+        let not_found = host_map.lookup(Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1))), None);
         assert!(not_found.is_none());
     }
 
@@ -147,244 +147,248 @@ mod tests {
     // connection settings have to as well.
     #[test]
     fn test_loopback_addresses_share_an_entry() {
-        let mut tree = RadixTree::new();
-        tree.insert(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), None, "loopback");
-        tree.insert(Some("::1".parse().unwrap()), Some("localhost"), "named");
+        let mut host_map = HostMap::new();
+        host_map.insert(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), None, "loopback");
+        host_map.insert(Some("::1".parse().unwrap()), Some("localhost"), "named");
 
         for ip in ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"] {
             let ip = ip.parse().unwrap();
-            assert_eq!(tree.lookup(Some(ip), None), Some(&"loopback"));
-            assert_eq!(tree.lookup(Some(ip), Some("localhost")), Some(&"named"));
+            assert_eq!(host_map.lookup(Some(ip), None), Some(&"loopback"));
+            assert_eq!(host_map.lookup(Some(ip), Some("localhost")), Some(&"named"));
         }
-        assert_eq!(tree.lookup(Some("192.0.2.1".parse().unwrap()), None), None);
+        assert_eq!(
+            host_map.lookup(Some("192.0.2.1".parse().unwrap()), None),
+            None
+        );
     }
 
     #[test]
     fn test_insert_and_lookup_hostname() {
-        let mut tree = RadixTree::new();
-        tree.insert(None, Some("example.com"), "example-com".to_string());
+        let mut host_map = HostMap::new();
+        host_map.insert(None, Some("example.com"), "example-com".to_string());
 
-        let found = tree.lookup(None, Some("example.com"));
+        let found = host_map.lookup(None, Some("example.com"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "example-com");
 
-        let not_found = tree.lookup(None, Some("test.com"));
+        let not_found = host_map.lookup(None, Some("test.com"));
         assert!(not_found.is_none());
     }
 
     #[test]
     fn test_wildcard_lookup() {
-        let mut tree = RadixTree::new();
-        tree.insert(
+        let mut host_map = HostMap::new();
+        host_map.insert(
             None,
             Some("*.example.com"),
             "wildcard-example-com".to_string(),
         );
 
-        let found = tree.lookup(None, Some("sub.example.com"));
+        let found = host_map.lookup(None, Some("sub.example.com"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "wildcard-example-com");
     }
 
     #[test]
     fn test_hierarchy_priority() {
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
 
-        tree.insert(
+        host_map.insert(
             None,
             Some("example.com"),
             "example-com-resolver".to_string(),
         );
-        tree.insert(None, Some("*.com"), "wildcard-com-resolver".to_string());
+        host_map.insert(None, Some("*.com"), "wildcard-com-resolver".to_string());
 
-        let found = tree.lookup(None, Some("example.com"));
+        let found = host_map.lookup(None, Some("example.com"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "example-com-resolver");
 
-        let found = tree.lookup(None, Some("other.com"));
+        let found = host_map.lookup(None, Some("other.com"));
         assert_eq!(found.map(String::as_str), Some("wildcard-com-resolver"));
     }
 
     #[test]
     fn test_mixed_ip_and_hostname() {
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
 
-        tree.insert(
+        host_map.insert(
             Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             None,
             "ip-127".to_string(),
         );
-        tree.insert(None, Some("localhost"), "localhost".to_string());
+        host_map.insert(None, Some("localhost"), "localhost".to_string());
 
         assert_eq!(
-            tree.lookup(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), None)
+            host_map
+                .lookup(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), None)
                 .map(String::as_str),
             Some("ip-127")
         );
         assert_eq!(
-            tree.lookup(None, Some("localhost")).map(String::as_str),
+            host_map.lookup(None, Some("localhost")).map(String::as_str),
             Some("localhost")
         );
     }
 
     #[test]
     fn test_btree_ordering() {
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
 
-        tree.insert(None, Some("z.com"), "z-resolver".to_string());
-        tree.insert(None, Some("a.com"), "a-resolver".to_string());
-        tree.insert(None, Some("m.com"), "m-resolver".to_string());
+        host_map.insert(None, Some("z.com"), "z-resolver".to_string());
+        host_map.insert(None, Some("a.com"), "a-resolver".to_string());
+        host_map.insert(None, Some("m.com"), "m-resolver".to_string());
 
         assert_eq!(
-            tree.lookup(None, Some("z.com")).map(String::as_str),
+            host_map.lookup(None, Some("z.com")).map(String::as_str),
             Some("z-resolver")
         );
         assert_eq!(
-            tree.lookup(None, Some("a.com")).map(String::as_str),
+            host_map.lookup(None, Some("a.com")).map(String::as_str),
             Some("a-resolver")
         );
         assert_eq!(
-            tree.lookup(None, Some("m.com")).map(String::as_str),
+            host_map.lookup(None, Some("m.com")).map(String::as_str),
             Some("m-resolver")
         );
     }
 
     #[test]
     fn test_insert_ip_and_hostname() {
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        tree.insert(Some(ip), Some("localhost"), "combined".to_string());
+        host_map.insert(Some(ip), Some("localhost"), "combined".to_string());
 
-        let found = tree.lookup(Some(ip), Some("localhost"));
+        let found = host_map.lookup(Some(ip), Some("localhost"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "combined");
 
-        let ip_only = tree.lookup(Some(ip), None);
+        let ip_only = host_map.lookup(Some(ip), None);
         assert!(ip_only.is_none());
 
-        let hostname_only = tree.lookup(None, Some("localhost"));
+        let hostname_only = host_map.lookup(None, Some("localhost"));
         assert!(hostname_only.is_none());
     }
 
     #[test]
     fn test_ip_and_hostname_with_wildcard() {
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        tree.insert(Some(ip), Some("*.example.com"), "wildcard".to_string());
+        host_map.insert(Some(ip), Some("*.example.com"), "wildcard".to_string());
 
-        let found = tree.lookup(Some(ip), Some("sub.example.com"));
+        let found = host_map.lookup(Some(ip), Some("sub.example.com"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "wildcard");
     }
 
     #[test]
     fn test_ip_and_hostname_without_wildcard() {
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        tree.insert(Some(ip), Some("example.com"), "exact".to_string());
+        host_map.insert(Some(ip), Some("example.com"), "exact".to_string());
 
-        let found = tree.lookup(Some(ip), Some("example.com"));
+        let found = host_map.lookup(Some(ip), Some("example.com"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "exact");
 
-        let not_found = tree.lookup(Some(ip), Some("sub.example.com"));
+        let not_found = host_map.lookup(Some(ip), Some("sub.example.com"));
         assert!(not_found.is_none());
     }
 
     #[test]
     fn test_lookup_fallback_order() {
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
 
         let ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
-        tree.insert(Some(ip), None, "ip-only".to_string());
-        tree.insert(None, Some("example.com"), "hostname-only".to_string());
+        host_map.insert(Some(ip), None, "ip-only".to_string());
+        host_map.insert(None, Some("example.com"), "hostname-only".to_string());
 
         // The hostname entry comes before the IP entry, as in routing.
-        let found = tree.lookup(Some(ip), Some("example.com"));
+        let found = host_map.lookup(Some(ip), Some("example.com"));
         assert_eq!(found.map(String::as_str), Some("hostname-only"));
-        let found = tree.lookup(Some(ip), Some("other.example"));
+        let found = host_map.lookup(Some(ip), Some("other.example"));
         assert_eq!(found.map(String::as_str), Some("ip-only"));
 
         // Without an IP entry, the hostname entry applies.
         let other_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
-        let found = tree.lookup(Some(other_ip), Some("example.com"));
+        let found = host_map.lookup(Some(other_ip), Some("example.com"));
         assert_eq!(found.map(String::as_str), Some("hostname-only"));
     }
 
     #[test]
     fn test_combined_more_specific_than_separate() {
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
 
         let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
-        tree.insert(Some(ip), None, "ip-resolver".to_string());
-        tree.insert(None, Some("example.com"), "hostname-resolver".to_string());
-        tree.insert(
+        host_map.insert(Some(ip), None, "ip-resolver".to_string());
+        host_map.insert(None, Some("example.com"), "hostname-resolver".to_string());
+        host_map.insert(
             Some(ip),
             Some("example.com"),
             "combined-resolver".to_string(),
         );
 
-        let found = tree.lookup(Some(ip), Some("example.com"));
+        let found = host_map.lookup(Some(ip), Some("example.com"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "combined-resolver");
     }
 
     #[test]
     fn test_ipv6_support() {
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
         let ip = IpAddr::V6("::1".parse().unwrap());
-        tree.insert(Some(ip), None, "ipv6-localhost".to_string());
+        host_map.insert(Some(ip), None, "ipv6-localhost".to_string());
 
-        let found = tree.lookup(Some(ip), None);
+        let found = host_map.lookup(Some(ip), None);
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "ipv6-localhost");
     }
 
     #[test]
     fn test_root_data() {
-        let mut tree = RadixTree::new();
+        let mut host_map = HostMap::new();
 
-        assert!(tree.root_data().is_none());
+        assert!(host_map.root_data().is_none());
 
-        tree.insert(None, None, "root-resolver".to_string());
-        assert!(tree.root_data().is_some());
-        assert_eq!(tree.root_data().unwrap(), "root-resolver");
+        host_map.insert(None, None, "root-resolver".to_string());
+        assert!(host_map.root_data().is_some());
+        assert_eq!(host_map.root_data().unwrap(), "root-resolver");
 
         let ip = IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4));
-        let found = tree.lookup(Some(ip), None);
+        let found = host_map.lookup(Some(ip), None);
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "root-resolver");
 
-        let found = tree.lookup(None, Some("nonexistent.com"));
+        let found = host_map.lookup(None, Some("nonexistent.com"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "root-resolver");
     }
 
     #[test]
     fn test_root_data_with_specific_matches() {
-        let mut tree = RadixTree::new();
-        tree.insert(None, None, "root-resolver".to_string());
+        let mut host_map = HostMap::new();
+        host_map.insert(None, None, "root-resolver".to_string());
 
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        tree.insert(Some(ip), None, "specific-resolver".to_string());
+        host_map.insert(Some(ip), None, "specific-resolver".to_string());
 
-        let found = tree.lookup(Some(ip), None);
+        let found = host_map.lookup(Some(ip), None);
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "specific-resolver");
 
         let other_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
-        let found = tree.lookup(Some(other_ip), None);
+        let found = host_map.lookup(Some(other_ip), None);
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "root-resolver");
     }
 
     #[test]
     fn test_lookup_ip_and_hostname_with_root_fallback() {
-        let mut tree = RadixTree::new();
-        tree.insert(None, None, "root-resolver".to_string());
+        let mut host_map = HostMap::new();
+        host_map.insert(None, None, "root-resolver".to_string());
 
         let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
-        let found = tree.lookup(Some(ip), Some("example.com"));
+        let found = host_map.lookup(Some(ip), Some("example.com"));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "root-resolver");
     }
@@ -392,15 +396,21 @@ mod tests {
     #[test]
     fn lookup_uses_the_entry_for_the_known_parts() {
         let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
-        let mut tree = RadixTree::new();
-        tree.insert(None, None, "root");
-        tree.insert(Some(ip), None, "ip");
-        tree.insert(None, Some("example.com"), "hostname");
-        tree.insert(Some(ip), Some("example.com"), "both");
+        let mut host_map = HostMap::new();
+        host_map.insert(None, None, "root");
+        host_map.insert(Some(ip), None, "ip");
+        host_map.insert(None, Some("example.com"), "hostname");
+        host_map.insert(Some(ip), Some("example.com"), "both");
 
-        assert_eq!(tree.lookup(Some(ip), Some("example.com")), Some(&"both"));
-        assert_eq!(tree.lookup(Some(ip), None), Some(&"ip"));
-        assert_eq!(tree.lookup(None, Some("example.com")), Some(&"hostname"));
-        assert_eq!(tree.lookup(None, None), Some(&"root"));
+        assert_eq!(
+            host_map.lookup(Some(ip), Some("example.com")),
+            Some(&"both")
+        );
+        assert_eq!(host_map.lookup(Some(ip), None), Some(&"ip"));
+        assert_eq!(
+            host_map.lookup(None, Some("example.com")),
+            Some(&"hostname")
+        );
+        assert_eq!(host_map.lookup(None, None), Some(&"root"));
     }
 }

@@ -16,7 +16,7 @@ use ferron_core::config::ServerConfigurationHostFilters;
 use ferron_tls::config::{TlsClientAuthCaSource, TlsClientAuthConfig, build_root_cert_store};
 use ferron_tls::trust_anchors::TrustAnchors;
 
-use crate::config::RadixTree;
+use crate::config::HostMap;
 
 /// What a TLS handshake checks about the client.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -182,12 +182,12 @@ impl PolicyReader {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct HttpsPolicies {
-    hosts: RadixTree<Arc<ClientAuthPolicy>>,
+    hosts: HostMap<Arc<ClientAuthPolicy>>,
     /// Whether some host asks for a client certificate.
     has_client_auth: bool,
     /// The hosts that the HTTPS listener has TLS for. `hosts` also has blocks
     /// that are not on this listener.
-    served: RadixTree<()>,
+    served: HostMap<()>,
 }
 
 impl HttpsPolicies {
@@ -297,7 +297,7 @@ impl RequestPolicy {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct HostPolicies {
-    blocks: RadixTree<PolicyBlock>,
+    blocks: HostMap<PolicyBlock>,
     https: Arc<HttpsPolicies>,
     /// Whether some block asks for a client certificate.
     has_client_auth: bool,
@@ -306,7 +306,7 @@ pub(crate) struct HostPolicies {
 impl HostPolicies {
     pub(crate) fn new(https: Arc<HttpsPolicies>) -> Self {
         Self {
-            blocks: RadixTree::new(),
+            blocks: HostMap::new(),
             has_client_auth: https.has_client_auth,
             https,
         }

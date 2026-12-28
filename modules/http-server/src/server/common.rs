@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
 use crate::handler::{ConnectionSecurity, RequestHandlerInput, request_handler};
 pub(super) use crate::server::HttpServerConfig;
-use crate::server::tls_resolve::RadixTree;
+use crate::server::tls_resolve::HostMap;
 
 const LOG_TARGET: &str = "ferron-http-server";
 type ResponseBody = UnsyncBoxBody<bytes::Bytes, io::Error>;
@@ -38,12 +38,12 @@ pub(super) struct RequestHandlerState {
     /// Pre-resolved observability sinks for this connection's IP + SNI hostname.
     pub connection_observability: CompositeEventSink,
     /// Kept for virtual-hosting lookups when request Host header differs from SNI.
-    pub observability_resolver: Arc<RadixTree<Vec<ObservabilityProviderEntry>>>,
+    pub observability_resolver: Arc<HostMap<Vec<ObservabilityProviderEntry>>>,
     /// Per-host `http { trace { generate, trust_request }, trace_sampling }` settings.
     ///
     /// Looked up per request (not cached per connection) because virtual hosts
     /// can share one connection.
-    pub trace_settings_resolver: Arc<RadixTree<Arc<HttpTraceSettings>>>,
+    pub trace_settings_resolver: Arc<HostMap<Arc<HttpTraceSettings>>>,
     /// Trace sampler already attached to `connection_observability`.
     ///
     /// Compared against the per-host sampler so that requests for the
@@ -198,7 +198,7 @@ impl Default for HttpProtocols {
 
 #[inline]
 pub(super) fn resolve_http_connection_options(
-    resolver: &RadixTree<HttpConnectionOptions>,
+    resolver: &HostMap<HttpConnectionOptions>,
     ip: Option<IpAddr>,
     hostname: Option<&str>,
 ) -> HttpConnectionOptions {
@@ -232,7 +232,7 @@ fn initialize_sinks_from_providers(
 #[inline]
 #[must_use]
 pub(super) fn resolve_root_observability_sink(
-    observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
+    observability_resolver: &HostMap<Vec<ObservabilityProviderEntry>>,
     trace_sampler: Option<&ferron_observability::sampler::TraceSampler>,
 ) -> CompositeEventSink {
     let sinks = observability_resolver
@@ -246,7 +246,7 @@ pub(super) fn resolve_root_observability_sink(
 /// fallback stored as root data).
 #[inline]
 fn resolve_host_trace_settings(
-    trace_settings_resolver: &RadixTree<Arc<HttpTraceSettings>>,
+    trace_settings_resolver: &HostMap<Arc<HttpTraceSettings>>,
     ip: Option<IpAddr>,
     hostname: Option<&str>,
 ) -> Arc<HttpTraceSettings> {
@@ -262,7 +262,7 @@ fn resolve_host_trace_settings(
 /// hosts that define their own `observability` block.
 #[inline]
 pub(super) fn resolve_host_control_plane_metadata(
-    observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
+    observability_resolver: &HostMap<Vec<ObservabilityProviderEntry>>,
     ip: Option<IpAddr>,
     hostname: Option<&str>,
 ) -> Option<Arc<std::collections::BTreeMap<String, String>>> {
@@ -287,7 +287,7 @@ pub(super) fn resolve_host_control_plane_metadata(
 /// to hosts that define their own `observability` block.
 #[inline]
 pub(super) fn resolve_host_control_plane_span_links(
-    observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
+    observability_resolver: &HostMap<Vec<ObservabilityProviderEntry>>,
     ip: Option<IpAddr>,
     hostname: Option<&str>,
 ) -> Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>> {
@@ -309,7 +309,7 @@ pub(super) fn resolve_host_control_plane_span_links(
 
 #[inline]
 pub(super) fn resolve_observability_sink(
-    observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
+    observability_resolver: &HostMap<Vec<ObservabilityProviderEntry>>,
     ip: Option<IpAddr>,
     hostname: Option<&str>,
     fallback: &CompositeEventSink,
@@ -325,7 +325,7 @@ pub(super) fn resolve_observability_sink(
 
 #[inline]
 fn resolve_observability_sink_normalized(
-    observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
+    observability_resolver: &HostMap<Vec<ObservabilityProviderEntry>>,
     ip: Option<IpAddr>,
     normalized_hostname: Option<&str>,
     fallback: &CompositeEventSink,

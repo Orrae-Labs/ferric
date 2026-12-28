@@ -23,7 +23,7 @@ pub(crate) mod trace;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use host_map::{RadixTree, ip_key};
+pub(crate) use host_map::{HostMap, ip_key};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

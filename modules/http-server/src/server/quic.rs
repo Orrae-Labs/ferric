@@ -21,11 +21,11 @@ use crate::server::native_sockets::{
     ConnectionAddr, HttpConnection, Transport, TransportErrorKind, emit_connection_error_metric,
     report_transport_error,
 };
-use crate::server::tls_resolve::{RadixTree, ip_key};
+use crate::server::tls_resolve::{HostMap, ip_key};
 use crate::util::quinn_mt::{QuinnMTRuntime, quinn_mt_endpoints};
 
 /// The certificate resolvers of the hosts that serve HTTP/3.
-pub(super) type QuicCertResolvers = RadixTree<Arc<dyn ResolvesServerCert>>;
+pub(super) type QuicCertResolvers = HostMap<Arc<dyn ResolvesServerCert>>;
 
 /// Picks the certificate resolver by SNI hostname for connections to one
 /// local address, or to any address without entries of its own.

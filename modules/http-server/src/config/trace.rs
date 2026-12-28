@@ -5,7 +5,7 @@
 //! span and the trace context propagated to upstreams are created at the very
 //! start of request handling, before location/conditional resolution. They are
 //! therefore resolved from host scope (global block plus one host block) at
-//! configuration load time and looked up per request through a radix tree
+//! configuration load time and looked up per request through a host map
 //! keyed the same way as the observability sinks.
 
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};

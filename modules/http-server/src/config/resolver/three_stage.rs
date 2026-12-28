@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use crate::client_auth::ClientAuthPolicy;
 use crate::client_auth::{HostPolicies, RequestPolicy};
 
-use super::super::host_map::RadixTree;
+use super::super::host_map::HostMap;
 use super::super::path::path_segments;
 use super::super::prepare::{
     PreparedConfiguration, PreparedHostConfigurationBlock, PreparedHostConfigurationErrorConfig,
@@ -170,7 +170,7 @@ struct BaseResolution {
 )]
 pub struct ThreeStageResolver {
     global: Option<Arc<ServerConfigurationBlock>>,
-    hosts: RadixTree<CompiledHost>,
+    hosts: HostMap<CompiledHost>,
     client_auth: HostPolicies,
     /// Whether some block finds the client IP in a header.
     has_forwarded_client_ip: bool,
@@ -189,7 +189,7 @@ impl ThreeStageResolver {
     pub fn new() -> Self {
         Self {
             global: None,
-            hosts: RadixTree::new(),
+            hosts: HostMap::new(),
             client_auth: HostPolicies::default(),
             has_forwarded_client_ip: false,
         }
