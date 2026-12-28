@@ -127,7 +127,7 @@ example.com {
         purge_method
         purge_allowed_ips "10.0.0.0/8"
         purge_propagation {
-            control_plane_url http://control-plane:9090/cache/purge
+            control_plane_url https://control-plane:9090/cache/purge
             shared_secret my-secret
             node_id edge-1
         }

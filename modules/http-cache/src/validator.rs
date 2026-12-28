@@ -261,7 +261,8 @@ fn validate_purge_access_directives(
             for arg in &entry.args {
                 if arg
                     .as_str()
-                    .is_some_and(|value| value == "0.0.0.0/0" || value == "::/0")
+                    .and_then(|value| value.parse::<IpCidr>().ok())
+                    .is_some_and(|network| network.network_length() == 0)
                 {
                     ctx.add_best_practice_violation(
                         "`purge_allowed_ips` allows every source address; restrict cache purging to trusted operators or internal networks",
@@ -444,8 +445,9 @@ fn validate_purge_propagation_block(
     if let Some(entries) = block.directives.get("control_plane_url") {
         for entry in entries {
             if let Some(url) = entry.args.first().and_then(|v| v.as_str())
-                && !url.starts_with("http://")
-                && !url.starts_with("https://")
+                && !url
+                    .split_once("://")
+                    .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
             {
                 ctx.add_best_practice_violation(
                     "`control_plane_url` should use HTTPS in production environments",
@@ -778,5 +780,40 @@ mod tests {
             )),
             Ok(0)
         );
+    }
+
+    #[test]
+    fn a_control_plane_without_https_gives_a_warning() {
+        for (url, warnings) in [
+            ("http://control-plane/purge", 2),
+            ("HTTP://control-plane/purge", 2),
+            ("https://control-plane/purge", 1),
+            ("HTTPS://control-plane/purge", 1),
+        ] {
+            // The missing `shared_secret` gives the other warning.
+            let propagation = block("control_plane_url", vec![string(url)], None);
+            assert_eq!(
+                validate(block("purge_propagation", vec![], Some(propagation))),
+                Ok(warnings),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn purge_access_for_every_address_gives_a_warning() {
+        for (network, warnings) in [
+            ("0.0.0.0/0", 1),
+            ("::/0", 1),
+            ("::0/0", 1),
+            ("0:0:0:0:0:0:0:0/0", 1),
+            ("10.0.0.0/8", 0),
+        ] {
+            assert_eq!(
+                validate(block("purge_allowed_ips", vec![string(network)], None)),
+                Ok(warnings),
+                "{network}"
+            );
+        }
     }
 }
