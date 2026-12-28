@@ -25,7 +25,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes, BytesMut};
-use futures_util::{FutureExt as _, future::FusedFuture as _};
+use futures_util::{FutureExt, future::FusedFuture as _};
 use http::{HeaderMap, HeaderValue, Request, Response, Version, header};
 use http_body::Body;
 use http_body_util::Empty;
@@ -484,15 +484,19 @@ where
             let io = RefCell::new(&mut self.io);
             // 103 Early Hints
             let has_interim_responses = version != Version::HTTP_10;
-            let early_hints_fut = if self.options.enable_early_hints {
+            // Interim responses come from two futures and must not mix.
+            let interim = tokio::sync::Mutex::new(());
+            let early_hints = self.options.enable_early_hints.then(|| {
                 let (early_hints, mut early_hints_rx) = EarlyHints::new_lazy();
                 request.extensions_mut().insert(early_hints);
                 let mut io = SharedIo(&io);
-                futures_util::future::Either::Left(async move {
+                let interim = &interim;
+                async move {
                     while let Some((headers, sender)) =
-                        std::future::poll_fn(|cx| early_hints_rx.poll_recv(cx)).await
+                        poll_fn(|cx| early_hints_rx.poll_recv(cx)).await
                     {
                         let sent = if has_interim_responses {
+                            let _written_alone = interim.lock().await;
                             write_early_hints(&mut io, headers).await
                         } else {
                             // They are only hints, so the handler need not know.
@@ -501,13 +505,8 @@ where
                         // The handler may no longer wait for them.
                         let _unwanted = sender.into_inner().send(sent);
                     }
-                    futures_util::future::pending::<Result<(), std::io::Error>>().await
-                })
-            } else {
-                futures_util::future::Either::Right(futures_util::future::pending::<
-                    Result<(), std::io::Error>,
-                >())
-            };
+                }
+            });
 
             let write_trailers = request
                 .headers()
@@ -536,6 +535,7 @@ where
                     body_tx,
                     send_continue_body,
                     continue_sent: &continue_sent,
+                    interim: &interim,
                     is_optional: &is_body_optional,
                     discard_budget: MAX_DISCARDED_BODY,
                 };
@@ -558,7 +558,7 @@ where
                 };
                 let mut body = pin!(body.fuse());
                 let mut handler = pin!(request_fn(request));
-                let mut early_hints = pin!(early_hints_fut);
+                let mut early_hints = pin!(early_hints.map(FutureExt::fuse));
                 let handled = poll_fn(|cx| {
                     // This ends once the state is known.
                     let _reading = body.as_mut().poll(cx);
@@ -567,8 +567,10 @@ where
                     {
                         return Poll::Ready(None);
                     }
-                    // This never ends.
-                    let _pending = early_hints.as_mut().poll(cx);
+                    if let Some(early_hints) = early_hints.as_mut().as_pin_mut() {
+                        // This ends when the handler drops the request.
+                        let _sending = early_hints.poll(cx);
+                    }
                     handler.as_mut().poll(cx).map(Some)
                 })
                 .await;
@@ -599,15 +601,33 @@ where
                         .await;
                         let is_body_complete = matches!(*body_state.borrow(), BodyState::Complete);
 
-                        // Response-triggered 100 Continue
-                        if is_100_continue
-                            && is_body_complete
-                            && !continue_sent.get()
-                            && !response.status().is_client_error()
-                            && !response.status().is_server_error()
-                            && let Err(error) = write_100_continue(&mut SharedIo(&io)).await
                         {
-                            return ConnectionEnd::Broken(error);
+                            let mut lock = pin!(interim.lock());
+                            let _written_alone = poll_fn(|cx| {
+                                // One of these can be in the middle of an interim response.
+                                let _reading = body.as_mut().poll(cx);
+                                if let Some(early_hints) = early_hints.as_mut().as_pin_mut() {
+                                    let _sending = early_hints.poll(cx);
+                                }
+                                lock.as_mut().poll(cx)
+                            })
+                            .await;
+                            // An interim response after the final one would count as the next, so
+                            // the body gets its `100 Continue` now or never.
+                            let is_body_wanted = matches!(
+                                *body_state.borrow(),
+                                BodyState::Reading | BodyState::Complete
+                            );
+                            if is_100_continue
+                                && !continue_sent.replace(true)
+                                && is_body_wanted
+                                && !response.status().is_client_error()
+                                && !response.status().is_server_error()
+                                && let Err(error) = write_100_continue(&mut SharedIo(&io)).await
+                            {
+                                return ConnectionEnd::Broken(error);
+                            }
+                            early_hints.set(None);
                         }
 
                         // The client must not reuse a connection that ends after this response. If

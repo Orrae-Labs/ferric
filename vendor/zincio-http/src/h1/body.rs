@@ -96,6 +96,8 @@ pub(super) struct BodyReader<'a, Io> {
     /// The signal that asks for the body, if the client waits for that.
     pub(super) send_continue_body: Option<Arc<ContinueSignal>>,
     pub(super) continue_sent: &'a Cell<bool>,
+    /// Held while an interim response is written.
+    pub(super) interim: &'a tokio::sync::Mutex<()>,
     /// Whether the body need not be read to its end if the handler has dropped it.
     pub(super) is_optional: &'a Cell<bool>,
     /// How much more may be dropped without waiting for it.
@@ -286,8 +288,11 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
                 .as_ref()
                 .is_some_and(|signal| signal.is_wanted())
         {
-            self.continue_sent.set(true);
-            write_100_continue(&mut self.io).await?;
+            let _written_alone = self.interim.lock().await;
+            // The final response can have begun by now.
+            if !self.continue_sent.replace(true) {
+                write_100_continue(&mut self.io).await?;
+            }
         }
         Ok(())
     }
