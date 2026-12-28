@@ -208,7 +208,7 @@ async fn test_same_upstream_retry_non_idempotent_no_retry() {
 
     let network = "e2e-test-same-retry-post";
 
-    let _backend = create_backend_container(network, "backend", "backend", 5)
+    let _backend = create_backend_container(network, "backend", "backend", 2)
         .await
         .unwrap();
 
@@ -237,15 +237,23 @@ async fn test_same_upstream_retry_non_idempotent_no_retry() {
         .unwrap();
 
     let client = reqwest::Client::new();
-    // POST to /unsafe always destroys the socket; non-idempotent must not be retried
+    // The backend fails two requests. If the POST was retried, it would use up both failures and
+    // succeed.
     let response = client
-        .post(format!("http://localhost:{port}/unsafe"))
+        .post(format!("http://localhost:{port}/unstable?unsafe=true"))
         .body("hello")
         .send()
         .await
         .unwrap();
-
     assert_eq!(response.status(), reqwest::StatusCode::BAD_GATEWAY);
+
+    let response = client
+        .get(format!("http://localhost:{port}/unstable?unsafe=true"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "backend");
 
     ferron.stop().await.unwrap();
 }
