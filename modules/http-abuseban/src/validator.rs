@@ -143,7 +143,7 @@ impl AbuseProtectionValidator {
                         ))
                         .with_span(entry_span(entry))
                     })?;
-                    if network.network_length() == 0 {
+                    if ferron_http::client_ip::canonical_cidr(network).network_length() == 0 {
                         ctx.add_best_practice_violation(
                             "`allowlist` exempts every source address from abuse protection; restrict it to known trusted clients",
                             entry_span(entry),

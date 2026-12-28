@@ -371,7 +371,7 @@ fn collect_purge_allowed_ips(configuration: &LayeredConfiguration) -> Vec<IpCidr
                     if let Some(value) = arg.as_str()
                         && let Ok(cidr) = value.parse::<IpCidr>()
                     {
-                        ips.push(cidr);
+                        ips.push(ferron_http::client_ip::canonical_cidr(cidr));
                     }
                 }
             }
@@ -703,6 +703,20 @@ mod tests {
         configuration.add_layer(cache_layer(global));
         configuration.add_layer(cache_layer(host));
         configuration
+    }
+
+    // Requirement: an entry for an IPv4-mapped IPv6 address or range allows the IPv4
+    // clients, which are compared in that form.
+    #[test]
+    fn mapped_addresses_that_may_purge_are_ipv4_addresses() {
+        for (value, expected) in [
+            ("::ffff:192.0.2.0/120", "192.0.2.0/24"),
+            ("::ffff:192.0.2.1", "192.0.2.1"),
+        ] {
+            let configuration = layered(&[], &[("purge_allowed_ips", value)]);
+            let expected: IpCidr = expected.parse().unwrap();
+            assert_eq!(collect_purge_allowed_ips(&configuration), [expected]);
+        }
     }
 
     // Requirement: zones do not share their files, and these stay inside the

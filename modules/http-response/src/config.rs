@@ -7,6 +7,7 @@ use cidr::IpCidr;
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_http::HttpContext;
+use ferron_http::client_ip::canonical_cidr;
 use http::StatusCode;
 use regex::Regex;
 
@@ -130,19 +131,8 @@ impl AbortConfig {
     }
 }
 
-/// The network in `value`, as an IPv4 one if it is written as `::ffff:192.0.2.0/120`,
-/// because the address of a client is compared in its IPv4 form.
 fn parse_ip_from_value(value: &ServerConfigurationValue) -> Option<IpCidr> {
-    let network = value.as_str()?.parse::<IpCidr>().ok()?;
-    if let IpAddr::V6(address) = network.first_address()
-        && let (Some(address), Some(length)) = (
-            address.to_ipv4_mapped(),
-            network.network_length().checked_sub(96),
-        )
-    {
-        return IpCidr::new(IpAddr::V4(address), length).ok();
-    }
-    Some(network)
+    value.as_str()?.parse().ok().map(canonical_cidr)
 }
 
 impl IpAccessConfig {

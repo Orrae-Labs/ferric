@@ -141,6 +141,7 @@
 - **Warnings for purging no longer miss cases**: `ferron doctor` gave no warning for a `control_plane_url` with `http://`, although it sends the shared secret in clear text, and none for a `purge_allowed_ips` with another spelling of the whole address space, such as `::0/0`. Both are now reported.
 - **Persisted zones have their own directories**: a zone called `..` wrote its files outside the `persist` directory, and zones such as `a b` and `a_b`, or a named zone and a host with the same name, shared one directory and lost each other's entries. The global zone is now stored in `@global`, and a named zone in `zone@` and its name. These zones start empty once, and their old directories can be deleted. Names that are too long for a file system are shortened and end with a hash. Most hosts keep their directory.
 - **`max_entries` is a real limit**: the cache splits its entries over several parts and gave each part at least one, so a small `max_entries` was exceeded. With `max_entries 1`, a zone could hold a response per part, for example 16 on a machine with 4 CPUs. The limit now holds, also after a reload that lowers it.
+- **IPv4-mapped ranges work in `purge_allowed_ips`**: an address or range such as `::ffff:192.0.2.0/120` matched no client, so Ferron refused their `PURGE` requests. It now counts as the IPv4 range.
 
 #### HTTP server core
 
@@ -577,6 +578,7 @@
 - **Events no longer scan all clients**: each rate limit violation, failed login or counted error response looked at every client with recent events, so an attack from many addresses made each of its requests more expensive. An event now removes at most 32 clients whose events have expired.
 - **`status` rules ban nobody**: the answer of a `status` rule with a `body`, such as a maintenance page with `status 503`, counted for `error_rate_threshold`, so clients that asked for it got banned. Ferron no longer counts the answer of a `status` rule.
 - **`handle_error` does not count an event twice**: with a `handle_error` block, Ferron handles a failed request again and counted its error response or `abuse_event` a second time. With `error_rate_threshold { events 4 }`, a client was banned from its third `404` on instead of its fifth request. A request now counts once for each threshold. A threshold that is only in the `handle_error` block still counts.
+- **IPv4-mapped ranges work in `allowlist`**: an address or range such as `::ffff:192.0.2.0/120` matched no client, so Ferron could ban clients that it should exempt. It now counts as the IPv4 range.
 
 #### Rate limiting
 

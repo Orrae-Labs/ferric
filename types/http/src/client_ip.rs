@@ -361,9 +361,11 @@ fn split_unquoted(value: &[u8], separator: u8) -> Vec<&[u8]> {
         .collect()
 }
 
-/// Turns a range of IPv4-mapped IPv6 addresses into the IPv4 range, as
-/// addresses are compared in that form.
-fn canonical_cidr(cidr: IpCidr) -> IpCidr {
+/// Turns a range of IPv4-mapped IPv6 addresses into the IPv4 range. Ranges in a
+/// configuration need this, as the address of a client is compared in its
+/// [canonical](IpAddr::to_canonical) form.
+#[must_use]
+pub fn canonical_cidr(cidr: IpCidr) -> IpCidr {
     let IpCidr::V6(v6) = cidr else {
         return cidr;
     };

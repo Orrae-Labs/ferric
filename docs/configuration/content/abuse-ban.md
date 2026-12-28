@@ -107,7 +107,7 @@ example.com {
 }
 ```
 
-Ferron never bans an IP in the `allowlist`, even when it exceeds a threshold. Use this for internal networks, monitoring systems, and other trusted infrastructure.
+Ferron never bans an IP in the `allowlist`, even when it exceeds a threshold. Use this for internal networks, monitoring systems, and other trusted infrastructure. An IPv4-mapped IPv6 address or range such as `::ffff:192.0.2.0/120` counts as the IPv4 one, here `192.0.2.0/24`.
 
 ### Disable abuse protection
 

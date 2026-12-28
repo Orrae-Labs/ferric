@@ -140,7 +140,7 @@ fn parse_abuse_protection_block(
                 if let Some(s) = arg.as_str()
                     && let Ok(cidr) = s.parse::<IpCidr>()
                 {
-                    allowlist.push(cidr);
+                    allowlist.push(ferron_http::client_ip::canonical_cidr(cidr));
                 }
             }
         }
@@ -285,6 +285,22 @@ mod tests {
             parse(vec![ServerConfigurationValue::Boolean(false, None)]),
             AbuseProtection::Disabled
         ));
+    }
+
+    // Requirement: an entry for an IPv4-mapped IPv6 address or range exempts the IPv4
+    // clients, which are compared in that form.
+    #[test]
+    fn mapped_addresses_in_the_allowlist_are_ipv4_addresses() {
+        for (value, expected) in [
+            ("::ffff:192.0.2.0/120", "192.0.2.0/24"),
+            ("::ffff:192.0.2.1", "192.0.2.1"),
+            ("2001:db8::/32", "2001:db8::/32"),
+        ] {
+            let value = ServerConfigurationValue::String(value.to_owned(), None);
+            let registry_config =
+                parse_abuse_protection_block(&block(&[("allowlist", vec![value])])).unwrap();
+            assert_eq!(registry_config.allowlist, [expected.parse().unwrap()]);
+        }
     }
 
     #[test]
