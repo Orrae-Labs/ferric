@@ -161,6 +161,7 @@
 - **Active health checks connect the way requests do**: probes sent no PROXY protocol header with `proxy_header`, and used HTTP/1.1 for a cleartext backend with `http2` or `http2_only`. A backend that needs either was marked unhealthy although requests worked. Probes over TLS now also offer HTTP/2 only if `http2` or `http2_only` is set.
 - **Health checks: `consecutive_fails` counts failures in a row.** A probe that passed did not reset the count while the backend was healthy, so isolated failures added up, even days apart, and took a working backend out of rotation. With a single backend, clients then got `503`.
 - **A DNS failure no longer hides behind another answer**: for one upstream hostname, Ferron asks for A and AAAA records, and tries the search domains of `/etc/resolv.conf`. If the DNS server failed for the real records but one of the other questions had the answer "no such record", often from a cache, Ferron took the name for gone, dropped the last known addresses and answered with `502`. This hit backends with only an A record, and `srv` names on hosts with a search domain. A name now counts as gone only if every answer says so.
+- **Hosts with the same upstream share its health probes**: hosts whose `proxy` blocks had the same upstream with the same settings each sent their own probes, but counted the results together. The backend got a multiple of the configured probes, and `consecutive_fails` and `consecutive_passes` were reached that much faster. One probe per `interval` is now sent.
 
 #### Forward proxy
 

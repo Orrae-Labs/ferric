@@ -1,13 +1,12 @@
 //! Active health check task for probing upstream backends.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
 use tokio::io::AsyncWriteExt as _;
-use tokio::time::sleep;
+use tokio::time::sleep_until;
 
 use ferron_core::cast::usize_to_f64;
 use ferron_core::config::ServerConfigurationBlock;
@@ -727,11 +726,9 @@ pub(crate) fn spawn_health_check_task(
             event_sink,
             metrics_resolved_ip,
         };
-        let mut last_probe_times: HashMap<Arc<ResolvedUpstream>, tokio::time::Instant> =
-            HashMap::new();
         while configuration.is_in_use() {
             let now = tokio::time::Instant::now();
-            let mut next_wake = now + Duration::from_secs(60);
+            let mut next_wake = now + MAX_SLEEP;
 
             let mut probes_due = Vec::new();
 
@@ -740,31 +737,49 @@ pub(crate) fn spawn_health_check_task(
                 let upstreams = resolve_probe_upstreams(upstream, &run.event_sink).await;
 
                 for upstream in upstreams {
-                    let last_probe = last_probe_times.get(&upstream);
-                    let elapsed = last_probe.map_or(Duration::MAX, tokio::time::Instant::elapsed);
-
-                    if elapsed >= interval {
-                        probes_due.push(upstream.clone());
-                        next_wake = now;
+                    if let Err(left) = claim_probe(&run.state_map, &upstream, interval) {
+                        next_wake = next_wake.min(now + left.min(MAX_SLEEP));
                     } else {
-                        let time_until_due = interval.saturating_sub(elapsed);
-                        if time_until_due < next_wake - now {
-                            next_wake = now + time_until_due;
-                        }
+                        probes_due.push(upstream);
+                        next_wake = now;
                     }
                 }
             }
 
             if !probes_due.is_empty() {
-                for upstream in &probes_due {
-                    last_probe_times.insert(Arc::clone(upstream), now);
-                }
                 run.probe_all(probes_due).await;
             }
 
-            sleep(next_wake - now).await;
+            sleep_until(next_wake).await;
         }
     })
+}
+
+/// The longest time between two checks for due probes.
+const MAX_SLEEP: Duration = Duration::from_mins(1);
+
+/// Takes on the next probe of `upstream` if `interval` has passed since the last
+/// one, and returns the time that is left otherwise.
+///
+/// Hosts with the same upstream share its health state, so they also share the
+/// probes. If each made its own, thresholds would be reached too fast.
+fn claim_probe(
+    state_map: &HealthCheckStateMap,
+    upstream: &Arc<ResolvedUpstream>,
+    interval: Duration,
+) -> Result<(), Duration> {
+    let last_start = &mut state_map
+        .entry(Arc::clone(upstream))
+        .or_default()
+        .last_probe_start;
+    let left = last_start.map_or(Duration::ZERO, |start| {
+        interval.saturating_sub(start.elapsed())
+    });
+    if !left.is_zero() {
+        return Err(left);
+    }
+    *last_start = Some(tokio::time::Instant::now());
+    Ok(())
 }
 
 /// Probe results grouped by backend without its resolved IP, for reporting
@@ -1357,5 +1372,45 @@ mod tests {
             is_upstream_healthy(&state_map, &backend("http://other:3000")),
             "a different upstream must keep its own state"
         );
+    }
+
+    #[tokio::test]
+    async fn hosts_with_the_same_upstream_share_the_probes() {
+        const INTERVAL: Duration = Duration::from_millis(200);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut target = (*backend(&format!("http://{}", listener.local_addr().unwrap()))).clone();
+        let settings = Arc::make_mut(&mut target.inner.settings);
+        settings.health_check.enabled = true;
+        settings.health_check.interval = INTERVAL;
+        let upstream = Upstream::Static(crate::types::upstream::StaticUpstream {
+            url: target.proxy_to,
+            unix_socket: None,
+            logical_dns: false,
+            dns_servers: Vec::new(),
+            inner: target.inner,
+        });
+
+        let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
+        let hosts = [(); 2].map(|()| {
+            spawn_health_check_task(
+                vec![upstream.clone()],
+                state_map.clone(),
+                &tokio::runtime::Handle::current(),
+                Arc::new(ferron_observability::CompositeEventSink::new(vec![])),
+                false,
+                ProbedConfiguration::new(crate::connections::current_generation(), [].into_iter()),
+            )
+        });
+
+        let start = tokio::time::Instant::now();
+        for _ in 0..6 {
+            let accepted = tokio::time::timeout(Duration::from_secs(30), listener.accept());
+            drop(accepted.await.expect("another probe").unwrap());
+        }
+        for host in hosts {
+            host.abort();
+        }
+        // The first probe comes at once, so six take about five intervals.
+        assert!(start.elapsed() >= INTERVAL * 4);
     }
 }

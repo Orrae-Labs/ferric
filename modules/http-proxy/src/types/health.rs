@@ -139,6 +139,8 @@ pub(crate) struct HealthCheckState {
     pub last_success_time: Option<std::time::SystemTime>,
     /// Timestamp of last failed probe.
     pub last_failure_time: Option<std::time::SystemTime>,
+    /// When the last probe started, by the task of any host.
+    pub last_probe_start: Option<tokio::time::Instant>,
 }
 
 impl Default for HealthCheckState {
@@ -152,6 +154,7 @@ impl Default for HealthCheckState {
             last_probe_error: None,
             last_success_time: None,
             last_failure_time: None,
+            last_probe_start: None,
         }
     }
 }

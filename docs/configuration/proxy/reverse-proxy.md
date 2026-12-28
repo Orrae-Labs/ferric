@@ -696,6 +696,8 @@ example.com {
 }
 ```
 
+Hosts whose `proxy` blocks have the same upstream with the same settings share its health state and its probes. The logs and metrics of a probe go to the observability settings of the host that made it.
+
 > [!tip]
 > The `no_verification` setting of the `proxy` block does not apply to probes. If the certificate of a backend cannot be checked, set it in `active_check` too, or better, set `ca`, which applies to both.
 >
