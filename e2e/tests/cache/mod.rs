@@ -14,6 +14,26 @@ mod lscache;
 mod persistence;
 mod zones;
 
+/// The second member of `Cache-Status`, such as `hit`, `fwd=miss` or `fwd=bypass`.
+/// A revalidated response has `fwd=hit`.
+fn cache_outcome(response: &reqwest::Response) -> &str {
+    response
+        .headers()
+        .get("Cache-Status")
+        .expect("Cache-Status header missing")
+        .to_str()
+        .unwrap()
+        .split(';')
+        .nth(1)
+        .expect("Cache-Status must name an outcome")
+        .trim()
+}
+
+/// A revalidated response does not count, because Ferron asked the origin for it.
+fn is_cache_hit(response: &reqwest::Response) -> bool {
+    cache_outcome(response) == "hit"
+}
+
 async fn create_ferron_container(
     webroot_dir: &Path,
     config_file: &Path,
@@ -94,10 +114,7 @@ async fn test_cache_hit() {
     .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
     container.stop().await.unwrap();
@@ -292,10 +309,7 @@ async fn test_cache_only_if_cached() {
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
     container.stop().await.unwrap();
@@ -356,10 +370,7 @@ async fn test_cache_request_max_age_revalidates() {
     // A plain request within the TTL now serves the refreshed entry from cache.
     let response = client.get(&url).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v2");
 
     container.stop().await.unwrap();
@@ -414,10 +425,7 @@ async fn test_cache_request_no_store() {
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
     // A no-store request that misses is forwarded but its response is not stored.
@@ -647,10 +655,7 @@ async fn test_cache_purge_scoped_to_requesting_host() {
 
     let response = get("b.example.com").await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     drop(response);
 
     container.stop().await.unwrap();
@@ -737,24 +742,19 @@ async fn test_cache_is_separate_per_listener() {
             .header("Host", "a.test:8080")
     };
     let get_protected = || request("GET", protected_port).basic_auth("alice", Some("secret123"));
-    let is_hit = |response: &reqwest::Response| {
-        response.headers()["Cache-Status"]
-            .to_str()
-            .unwrap()
-            .contains("hit")
-    };
 
     let response = get_protected().send().await.unwrap();
     assert_eq!(response.text().await.unwrap(), "protected page");
-    assert!(is_hit(&get_protected().send().await.unwrap()));
+    assert!(is_cache_hit(&get_protected().send().await.unwrap()));
 
     let response = request("GET", open_port).send().await.unwrap();
-    assert!(!is_hit(&response));
+    assert_eq!(cache_outcome(&response), "fwd=miss");
     assert_eq!(response.text().await.unwrap(), "open page");
 
     let response = request("PURGE", open_port).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(!is_hit(&get_protected().send().await.unwrap()));
+    let response = get_protected().send().await.unwrap();
+    assert_eq!(cache_outcome(&response), "fwd=miss");
 
     container.stop().await.unwrap();
 }
@@ -814,26 +814,31 @@ async fn test_cache_is_separate_per_if_branch() {
             .header("X-Device", device)
             .send()
     };
-    // The body, and whether it came from the cache.
+    // The body, and the outcome in `Cache-Status`.
     let get = async |device: &str| {
         let response = request("GET", device).await.unwrap();
-        let cache_status = response.headers()["Cache-Status"].to_str().unwrap();
-        let is_hit = cache_status.contains("hit");
-        (response.text().await.unwrap(), is_hit)
+        let outcome = cache_outcome(&response).to_owned();
+        (response.text().await.unwrap(), outcome)
     };
 
-    for is_hit in [false, true] {
+    for outcome in ["fwd=miss", "hit"] {
         for (device, body) in [("mobile", "mobile"), ("desktop", "desktop")] {
-            assert_eq!(get(device).await, (body.to_owned(), is_hit));
+            assert_eq!(get(device).await, (body.to_owned(), outcome.to_owned()));
         }
     }
     // Another client that matches the same blocks shares the response.
-    assert_eq!(get("tablet").await, ("desktop".to_owned(), true));
+    assert_eq!(
+        get("tablet").await,
+        ("desktop".to_owned(), "hit".to_owned())
+    );
 
     let response = request("PURGE", "desktop").await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     for device in ["mobile", "desktop"] {
-        assert_eq!(get(device).await, (device.to_owned(), false));
+        assert_eq!(
+            get(device).await,
+            (device.to_owned(), "fwd=miss".to_owned())
+        );
     }
 
     container.stop().await.unwrap();
@@ -913,10 +918,7 @@ async fn test_cache_propagation_purge_requires_shared_secret() {
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
 
     // A propagation claim with the matching secret purges.
     let response = propagated_purge(Some("hunter2")).await.unwrap();
@@ -1020,10 +1022,7 @@ async fn test_cache_vary() {
         .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
     container.stop().await.unwrap();
@@ -1089,10 +1088,7 @@ async fn test_cache_vary_cookies() {
         .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
     self::common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
@@ -1133,10 +1129,7 @@ async fn test_cache_vary_cookies() {
         .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
     container.stop().await.unwrap();
@@ -1203,10 +1196,7 @@ async fn test_cache_vary_cookies_multiple() {
         .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
     self::common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
@@ -1247,10 +1237,7 @@ async fn test_cache_vary_cookies_multiple() {
         .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
     container.stop().await.unwrap();

@@ -6,6 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
+use super::is_cache_hit;
 use crate::common;
 
 async fn create_persist_container(
@@ -102,10 +103,7 @@ async fn test_cache_persistence_survives_restart() {
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit")
-    );
+    assert!(is_cache_hit(&response));
     drop(response);
 
     // The writer appends the entry to the journal, but its first snapshot
@@ -155,8 +153,7 @@ async fn test_cache_persistence_survives_restart() {
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("hit"),
+        is_cache_hit(&response),
         "restored entry must be served as a cache hit"
     );
     assert_eq!(&*response.bytes().await.unwrap(), b"persist-v1");

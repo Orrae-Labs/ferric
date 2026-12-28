@@ -6,6 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
+use super::is_cache_hit;
 use crate::common;
 
 async fn create_ferron_container(
@@ -122,10 +123,7 @@ async fn test_cache_zone_global_shared() {
         .to_str()
         .unwrap()
         .to_string();
-    assert!(
-        cache_status.contains("hit"),
-        "expected hit, got: {cache_status}"
-    );
+    assert!(is_cache_hit(&resp), "expected hit, got: {cache_status}");
 
     let resp = client
         .get(format!("http://localhost:{}/test.txt", port))
@@ -162,7 +160,7 @@ async fn test_cache_zone_global_shared() {
         .unwrap()
         .to_string();
     assert!(
-        cache_status.contains("hit"),
+        is_cache_hit(&resp),
         "expected hit for host-b, got: {cache_status}"
     );
 
@@ -250,7 +248,7 @@ async fn test_cache_zone_per_host_opt_out() {
         .unwrap()
         .to_string();
     assert!(
-        cache_status.contains("hit"),
+        is_cache_hit(&resp),
         "host-a expected hit, got: {cache_status}"
     );
 
@@ -278,7 +276,7 @@ async fn test_cache_zone_per_host_opt_out() {
         .unwrap()
         .to_string();
     assert!(
-        cache_status.contains("hit"),
+        is_cache_hit(&resp),
         "host-b expected hit, got: {cache_status}"
     );
 
@@ -380,7 +378,7 @@ async fn test_cache_zone_named_shared() {
         .unwrap()
         .to_string();
     assert!(
-        cache_status.contains("hit"),
+        is_cache_hit(&resp),
         "host-a second request should hit, got: {cache_status}"
     );
 
@@ -419,7 +417,7 @@ async fn test_cache_zone_named_shared() {
         .unwrap()
         .to_string();
     assert!(
-        cache_status.contains("hit"),
+        is_cache_hit(&resp),
         "host-b second request should hit, got: {cache_status}"
     );
 
@@ -498,7 +496,7 @@ async fn test_cache_zone_per_host_default() {
         .unwrap()
         .to_string();
     assert!(
-        cache_status.contains("hit"),
+        is_cache_hit(&resp),
         "host-a expected hit, got: {cache_status}"
     );
 
@@ -526,7 +524,7 @@ async fn test_cache_zone_per_host_default() {
         .unwrap()
         .to_string();
     assert!(
-        cache_status.contains("hit"),
+        is_cache_hit(&resp),
         "host-b expected hit, got: {cache_status}"
     );
 

@@ -321,8 +321,7 @@ async fn test_lscache_no_store() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let cache_result = ls_cache(&resp);
-    assert!(cache_result == "miss" || cache_result == "bypass");
+    assert_eq!(ls_cache(&resp), "miss");
     assert_eq!(resp.text().await.unwrap(), "v1");
 
     let resp = ctx
@@ -959,6 +958,40 @@ async fn test_lscache_public_tag_with_private_cache() {
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(ls_cache(&resp), "hit,private");
     assert_eq!(resp.text().await.unwrap(), "priv-with-pub-tag");
+
+    // FIXME: purging by the public tag is not tested, because Ferron finds no private entry by a
+    // `public:` tag.
+    for (tag, expected_result, expected_body) in [
+        ("OtherTag", "hit,private", "priv-with-pub-tag"),
+        ("PrivTag", "miss", "after-purge"),
+    ] {
+        let purge = format!("private,tag={tag}");
+        let resp = ctx
+            .get_with_headers(
+                "/priv-pub-tag-trigger",
+                &[
+                    ("X-Test-Purge", purge.as_str()),
+                    ("Cookie", "phpsessid=abcdef1234567890"),
+                ],
+            )
+            .await;
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        let resp = ctx
+            .get_with_headers(
+                "/priv-pub-tag",
+                &[
+                    ("X-Test-Cache-Control", "private,max-age=60"),
+                    ("X-Test-Tag", "public:PubTag,PrivTag"),
+                    ("X-Test-Body", "after-purge"),
+                    ("Cookie", "phpsessid=abcdef1234567890"),
+                ],
+            )
+            .await;
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(ls_cache(&resp), expected_result, "{tag}");
+        assert_eq!(resp.text().await.unwrap(), expected_body, "{tag}");
+    }
 }
 
 #[tokio::test]
@@ -972,8 +1005,7 @@ async fn test_lscache_bypass_uncacheable_status() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-    let cache_result = ls_cache(&resp);
-    assert!(cache_result == "bypass" || cache_result == "miss");
+    assert_eq!(ls_cache(&resp), "miss");
 
     let resp = ctx
         .get_with_headers(
@@ -982,8 +1014,7 @@ async fn test_lscache_bypass_uncacheable_status() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-    let cache_result = ls_cache(&resp);
-    assert!(cache_result == "bypass" || cache_result == "miss"); // Second time, it must not be stored
+    assert_eq!(ls_cache(&resp), "miss");
 }
 
 #[tokio::test]
@@ -1001,8 +1032,7 @@ async fn test_lscache_shared_cache_control() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let cache_result = ls_cache(&resp);
-    assert!(cache_result == "miss" || cache_result == "hit");
+    assert_eq!(ls_cache(&resp), "miss");
     assert_eq!(resp.text().await.unwrap(), "shared-content");
 
     let resp = ctx
@@ -1016,12 +1046,40 @@ async fn test_lscache_shared_cache_control() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(ls_cache(&resp), "hit,private");
     assert_eq!(resp.text().await.unwrap(), "shared-content");
+
+    // `private` limits the entry to one client, also next to `shared`.
+    let resp = ctx
+        .get_with_headers(
+            "/shared-test",
+            &[
+                ("X-Test-Cache-Control", "shared,private,max-age=60"),
+                ("X-Test-Body", "other-client"),
+                ("Cookie", "phpsessid=0987654321fedcba"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(ls_cache(&resp), "miss");
+    assert_eq!(resp.text().await.unwrap(), "other-client");
 }
 
 #[tokio::test]
 async fn test_lscache_purge_private_scope() {
     let ctx = LSCacheTestContext::new("purge-private", BASE_CONFIG_OVERRIDE_LS).await;
+
+    let resp = ctx
+        .get_with_headers(
+            "/public-entry",
+            &[
+                ("X-Test-Cache-Control", "public,max-age=60"),
+                ("X-Test-Body", "public-v1"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(resp.text().await.unwrap(), "public-v1");
 
     let resp = ctx
         .get_with_headers(
@@ -1073,6 +1131,19 @@ async fn test_lscache_purge_private_scope() {
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(resp.text().await.unwrap(), "private-v2");
+
+    let resp = ctx
+        .get_with_headers(
+            "/public-entry",
+            &[
+                ("X-Test-Cache-Control", "public,max-age=60"),
+                ("X-Test-Body", "should-not-appear"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(ls_cache(&resp), "hit");
+    assert_eq!(resp.text().await.unwrap(), "public-v1");
 }
 
 #[tokio::test]
@@ -1447,7 +1518,7 @@ async fn test_lscache_purge_method_security() {
     assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
 }
 
-const BASE_CONFIG_PURGE_PROPAGATION_LOOP_PREVENTION: &str = r#"
+const PURGE_PROPAGATION_CONFIG: &str = r#"
 *:80 {
   proxy "http://backend:3000"
   cache {
@@ -1456,9 +1527,9 @@ const BASE_CONFIG_PURGE_PROPAGATION_LOOP_PREVENTION: &str = r#"
     purge_method true
     purge_allowed_ips "0.0.0.0/0"
     purge_propagation {
-      control_plane_url "http://0.0.0.0:1/cache/purge"
+      control_plane_url "http://control-plane:9090/cache/purge"
       shared_secret "test-secret"
-      node_id "edge-test"
+      node_id "edge-1"
     }
   }
 }
@@ -1466,11 +1537,9 @@ const BASE_CONFIG_PURGE_PROPAGATION_LOOP_PREVENTION: &str = r#"
 
 #[tokio::test]
 async fn test_lscache_purge_propagation_loop_prevention() {
-    let ctx = LSCacheTestContext::new(
-        "purge-propagation-loop",
-        BASE_CONFIG_PURGE_PROPAGATION_LOOP_PREVENTION,
-    )
-    .await;
+    let test_name = "purge-propagation-loop";
+    let control_plane = ControlPlane::start(test_name).await;
+    let ctx = LSCacheTestContext::new(test_name, PURGE_PROPAGATION_CONFIG).await;
 
     let resp = ctx
         .get_with_headers(
@@ -1538,24 +1607,26 @@ async fn test_lscache_purge_propagation_loop_prevention() {
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(ls_cache(&resp), "miss");
     assert_eq!(resp.text().await.unwrap(), "after-propagated-purge");
-}
 
-const PURGE_PROPAGATION_CONFIG: &str = r#"
-*:80 {
-  proxy "http://backend:3000"
-  cache {
-    emit_litespeed_headers true
-    litespeed_override_cache_control true
-    purge_method true
-    purge_allowed_ips "0.0.0.0/0"
-    purge_propagation {
-      control_plane_url "http://control-plane:9090/cache/purge"
-      shared_secret "test-secret"
-      node_id "edge-1"
-    }
-  }
+    // Control: a local purge of another path is sent on. It is the only webhook, so the
+    // propagated purge before it sent none.
+    let resp = ctx
+        .get_with_headers(
+            "/local-purge-test",
+            &[
+                ("X-Test-Cache-Control", "public,max-age=60"),
+                ("X-Test-Body", "local"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let resp = ctx.purge("/local-purge-test").await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        control_plane.wait_for_webhooks().await,
+        [serde_json::json!({ "path": "/local-purge-test", "origin": "edge-1" })]
+    );
 }
-"#;
 
 #[tokio::test]
 async fn test_lscache_purge_propagation_outbound_webhook() {

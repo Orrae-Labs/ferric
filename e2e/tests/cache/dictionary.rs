@@ -10,6 +10,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
+use super::is_cache_hit;
 use crate::common;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -130,14 +131,6 @@ fn header_text<'a>(response: &'a reqwest::Response, name: &str) -> TestResult<&'
     Ok(value.to_str()?)
 }
 
-/// True only for a response served from the cache. Ferron writes
-/// `FerronCache; hit; ...` for those. A revalidated response carries
-/// `fwd=hit` instead and does not count.
-fn is_cache_hit(response: &reqwest::Response) -> TestResult<bool> {
-    let status = header_text(response, "Cache-Status")?;
-    Ok(status.split(';').nth(1).map(str::trim) == Some("hit"))
-}
-
 // RFC 9842 section 5 defines `dcz` as a content coding. Ferron passes it
 // through without decoding or re-encoding it. `dcb` takes the same path and
 // is covered by the unit tests in `modules/http-compression/src/stage.rs`.
@@ -168,7 +161,7 @@ async fn cached_delta_is_served_only_for_the_same_available_dictionary() -> Test
 
     let first = ctx.get(Some(FIRST_HASH)).await?;
     assert!(
-        !is_cache_hit(&first)?,
+        !is_cache_hit(&first),
         "first request must reach the backend"
     );
     assert_eq!(
@@ -178,7 +171,7 @@ async fn cached_delta_is_served_only_for_the_same_available_dictionary() -> Test
 
     let second = ctx.get(Some(SECOND_HASH)).await?;
     assert!(
-        !is_cache_hit(&second)?,
+        !is_cache_hit(&second),
         "a delta against another dictionary must not be served"
     );
     assert_eq!(
@@ -194,7 +187,7 @@ async fn cached_delta_is_served_only_for_the_same_available_dictionary() -> Test
         .send_with(reqwest::Method::GET, ACCEPT_ENCODING_WITH_DICTIONARY, None)
         .await?;
     assert!(
-        !is_cache_hit(&dcz_without_hash)?,
+        !is_cache_hit(&dcz_without_hash),
         "a delta must not be served when Available-Dictionary is absent"
     );
     assert_eq!(header_text(&dcz_without_hash, "Content-Encoding")?, "zstd");
@@ -206,7 +199,7 @@ async fn cached_delta_is_served_only_for_the_same_available_dictionary() -> Test
     // path, not the Available-Dictionary key on its own.
     let without_dictionary = ctx.get(None).await?;
     assert!(
-        !is_cache_hit(&without_dictionary)?,
+        !is_cache_hit(&without_dictionary),
         "a client that offered no dictionary must reach the backend"
     );
     // The backend answers uncompressed, and `dynamic_compressed` then picks
@@ -219,7 +212,7 @@ async fn cached_delta_is_served_only_for_the_same_available_dictionary() -> Test
     assert_eq!(zstd::decode_all(compressed.as_ref())?, b"full-response");
 
     let repeat = ctx.get(Some(FIRST_HASH)).await?;
-    assert!(is_cache_hit(&repeat)?, "same dictionary must hit the cache");
+    assert!(is_cache_hit(&repeat), "same dictionary must hit the cache");
     assert_eq!(header_text(&repeat, "Content-Encoding")?, "dcz");
     assert_eq!(
         repeat.bytes().await?.as_ref(),
@@ -235,7 +228,7 @@ async fn head_reuses_cached_delta_only_for_same_available_dictionary() -> TestRe
     let ctx = DictionaryTestContext::new("head").await?;
 
     let get = ctx.get(Some(FIRST_HASH)).await?;
-    assert!(!is_cache_hit(&get)?, "first GET must reach the backend");
+    assert!(!is_cache_hit(&get), "first GET must reach the backend");
     assert_eq!(
         get.bytes().await?.as_ref(),
         delta_body(FIRST_HASH).as_slice()
@@ -243,7 +236,7 @@ async fn head_reuses_cached_delta_only_for_same_available_dictionary() -> TestRe
 
     let head_same = ctx.head(Some(FIRST_HASH)).await?;
     assert!(
-        is_cache_hit(&head_same)?,
+        is_cache_hit(&head_same),
         "HEAD with the same hash reuses the cached GET delta"
     );
     assert_eq!(header_text(&head_same, "Content-Encoding")?, "dcz");
@@ -251,7 +244,7 @@ async fn head_reuses_cached_delta_only_for_same_available_dictionary() -> TestRe
 
     let head_other = ctx.head(Some(SECOND_HASH)).await?;
     assert!(
-        !is_cache_hit(&head_other)?,
+        !is_cache_hit(&head_other),
         "HEAD with another hash must not reuse the cached delta"
     );
     Ok(())
