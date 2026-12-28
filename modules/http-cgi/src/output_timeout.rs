@@ -11,14 +11,6 @@ use ferron_observability::{
     MetricEvent, MetricType, MetricValue,
 };
 
-/// As long as the default `timeout` of a request, which already limits the time until a
-/// program sends its headers.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) const DEFAULT_OUTPUT_TIMEOUT: Duration = Duration::from_mins(5);
-
 /// When a program was last active. Clones share the time.
 #[derive(Clone)]
 #[expect(

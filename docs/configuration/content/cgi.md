@@ -92,9 +92,9 @@ Ferron sets the working directory to the directory that contains the script file
 
 ### `output_timeout`
 
-| Nested directive | Arguments                 | Description                                                      | Default |
-| ---------------- | ------------------------- | ---------------------------------------------------------------- | ------- |
-| `output_timeout` | `<duration>` or `false`   | How long a script can go without output before Ferron stops it.  | `5m`    |
+| Nested directive | Arguments                 | Description                                                      | Default                               |
+| ---------------- | ------------------------- | ---------------------------------------------------------------- | ------------------------------------- |
+| `output_timeout` | `<duration>` or `false`   | How long a script can go without output before Ferron stops it.  | The `timeout` of the request (`5m`)   |
 
 ```ferron
 example.com {
@@ -108,7 +108,7 @@ The time starts again with each part of the response that the script sends, and 
 
 If the script has not sent its headers in time, the client gets `504 Gateway Timeout`. If it has, Ferron cuts the response off, so that the client can tell that it is incomplete. In both cases, Ferron logs a warning and stops the script in the same way as for [disconnected clients](#disconnected-clients).
 
-Until the headers arrive, the [`timeout`](/docs/configuration/server/host#timeout) of the request applies as well, which is 5 minutes by default. For a script that needs longer to answer, raise both.
+Until the headers arrive, the [`timeout`](/docs/configuration/server/host#timeout) of the request applies as well. Without `output_timeout`, it also sets the limit after the headers: with `timeout "30m"`, a script can go 30 minutes without output, and with `timeout false`, there is no limit. For a script that needs longer to answer, raise `timeout`. If you keep `timeout` short, set a longer `output_timeout` for scripts that pause for longer once they have started to answer.
 
 `false` turns the limit off. Scripts that hang then keep running until their client is gone, and over HTTP/1.1 even longer.
 

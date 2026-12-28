@@ -4,8 +4,6 @@ use std::time::Duration;
 use ferron_core::config::ServerConfigurationValue;
 use ferron_http::HttpContext;
 
-use crate::output_timeout::DEFAULT_OUTPUT_TIMEOUT;
-
 /*
   cgi {
     extension ".php"
@@ -38,6 +36,9 @@ pub(crate) enum InterpreterSetting {
     Command(Vec<String>),
 }
 
+/// The `timeout` of a request without one in the configuration.
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_mins(5);
+
 impl CgiConfiguration {
     pub(crate) fn from_http_ctx(ctx: &HttpContext) -> Option<Self> {
         let cgi_config = ctx.configuration.get_entry("cgi", false)?;
@@ -49,7 +50,7 @@ impl CgiConfiguration {
                 additional_extensions: HashSet::new(),
                 interpreters: HashMap::new(),
                 environment: HashMap::new(),
-                output_timeout: Some(DEFAULT_OUTPUT_TIMEOUT),
+                output_timeout: default_output_timeout(ctx),
             });
         };
 
@@ -101,8 +102,8 @@ impl CgiConfiguration {
 
         let output_timeout = cgi_children
             .get_value("output_timeout")
-            .map_or(Some(Some(DEFAULT_OUTPUT_TIMEOUT)), parse_output_timeout)
-            .unwrap_or(Some(DEFAULT_OUTPUT_TIMEOUT));
+            .and_then(parse_output_timeout)
+            .unwrap_or_else(|| default_output_timeout(ctx));
 
         Some(Self {
             additional_extensions,
@@ -111,6 +112,15 @@ impl CgiConfiguration {
             output_timeout,
         })
     }
+}
+
+/// The `timeout` of the request, so that raising it or turning it off is enough for
+/// programs that take long. It already limits the time until a program sends its headers.
+fn default_output_timeout(ctx: &HttpContext) -> Option<Duration> {
+    ctx.configuration
+        .get_nested_value("http", "timeout", false)
+        .and_then(parse_output_timeout)
+        .unwrap_or(Some(DEFAULT_REQUEST_TIMEOUT))
 }
 
 /// The time limit that a value sets, with `Some(None)` for `false`. `None` if it is invalid.

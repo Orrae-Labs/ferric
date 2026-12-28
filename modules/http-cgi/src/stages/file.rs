@@ -780,11 +780,13 @@ mod tests {
         }
     }
 
-    /// Limits the time that the program of a request can be quiet.
+    /// Sets a directive in a block of the configuration of a request.
     #[cfg(unix)]
-    fn set_output_timeout(
+    fn set_nested(
         ctx: &mut super::HttpFileContext,
-        timeout: ferron_core::config::ServerConfigurationValue,
+        parent: &str,
+        name: &str,
+        value: Option<ferron_core::config::ServerConfigurationValue>,
     ) {
         use std::sync::Arc;
 
@@ -804,10 +806,51 @@ mod tests {
             ),
             ..Default::default()
         };
-        let cgi = block("output_timeout", vec![timeout], None);
+        let children = value.map(|value| block(name, vec![value], None));
         ctx.http
             .configuration
-            .add_layer(Arc::new(block("cgi", Vec::new(), Some(cgi))));
+            .add_layer(Arc::new(block(parent, Vec::new(), children)));
+    }
+
+    /// Limits the time that the program of a request can be quiet.
+    #[cfg(unix)]
+    fn set_output_timeout(
+        ctx: &mut super::HttpFileContext,
+        timeout: ferron_core::config::ServerConfigurationValue,
+    ) {
+        set_nested(ctx, "cgi", "output_timeout", Some(timeout));
+    }
+
+    // Requirement: who turns the `timeout` of requests off or raises it does not
+    // get a new limit for CGI programs.
+    #[cfg(unix)]
+    #[test]
+    fn the_output_timeout_follows_the_request_timeout() {
+        use std::time::Duration;
+
+        use ferron_core::config::ServerConfigurationValue::{Boolean, String as Text};
+
+        use crate::config::CgiConfiguration;
+
+        let minutes = |minutes| Some(Duration::from_mins(minutes));
+        let text = |value: &str| Some(Text(value.to_string(), None));
+        for (timeout, output_timeout, expected) in [
+            (None, None, minutes(5)),
+            (Some(Boolean(false, None)), None, None),
+            (text("30m"), None, minutes(30)),
+            (text("30m"), text("1m"), minutes(1)),
+            (Some(Boolean(false, None)), text("1m"), minutes(1)),
+            (text("30m"), Some(Boolean(false, None)), None),
+        ] {
+            let (_root, mut ctx) = program_request("", http::Method::GET, &[]);
+            let case = format!("{timeout:?} {output_timeout:?}");
+            set_nested(&mut ctx, "http", "timeout", timeout);
+            // The host that `http` belongs to; `cgi` is in a `location` of it.
+            ctx.http.configuration.mark_current_skip_noinherit();
+            set_nested(&mut ctx, "cgi", "output_timeout", output_timeout);
+            let config = CgiConfiguration::from_http_ctx(&ctx.http).unwrap();
+            assert_eq!(config.output_timeout, expected, "{case}");
+        }
     }
 
     // Requirement: a program that sends nothing for too long is stopped, also
