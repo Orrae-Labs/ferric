@@ -297,7 +297,7 @@ fn the_same_response_with_status_200_is_encoded() {
 
 /// The body of `response`, decoded with its `Content-Encoding`.
 fn decoded(response: http::Response<Body>) -> Vec<u8> {
-    use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZstdDecoder};
+    use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZlibDecoder, ZstdDecoder};
     use tokio_util::io::ReaderStream;
 
     let coding = content_encoding(&response).map(<[u8]>::to_vec);
@@ -307,6 +307,8 @@ fn decoded(response: http::Response<Body>) -> Vec<u8> {
         Some(b"gzip") => read_all(ReaderStream::new(GzipDecoder::new(reader))),
         Some(b"br") => read_all(ReaderStream::new(BrotliDecoder::new(reader))),
         Some(b"zstd") => read_all(ReaderStream::new(ZstdDecoder::new(reader))),
+        // RFC 9110 section 8.4.1.2: `deflate` is the zlib format.
+        Some(b"deflate") => read_all(ReaderStream::new(ZlibDecoder::new(reader))),
         other => panic!("no decoder for {other:?}"),
     }
 }
@@ -382,6 +384,15 @@ fn the_same_response_without_a_content_encoding_is_encoded() {
     );
     std::assert_matches!(content_encoding(&response), Some(b"gzip" | b"br" | b"zstd"));
     assert_eq!(decoded(response), PAGE);
+}
+
+#[test]
+fn every_coding_can_be_decoded() {
+    for coding in ["gzip", "br", "zstd", "deflate"] {
+        let response = respond(&[("accept-encoding", coding)], StatusCode::OK, &[]);
+        assert_eq!(content_encoding(&response), Some(coding.as_bytes()));
+        assert_eq!(decoded(response), PAGE, "{coding}");
+    }
 }
 
 #[test]

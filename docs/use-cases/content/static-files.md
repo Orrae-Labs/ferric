@@ -93,6 +93,9 @@ Ferron checks for these sidecar extensions:
 > [!tip]
 > If Ferron does not serve a precompressed variant, check that the sidecar file exists next to the source file. Regenerate the sidecars after you change the source assets.
 
+> [!important]
+> A `.deflate` file must hold data in the zlib format. Ferron sends it as it is, and `ferron-precompress` from Ferron 3.0.0-rc.11 and earlier wrote raw DEFLATE data, which browsers may not be able to read. Regenerate these files.
+
 `ferron-precompress` writes all four sidecars for every compressible file under a directory:
 
 ```sh

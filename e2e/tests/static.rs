@@ -176,7 +176,7 @@ async fn test_compression_deflate() {
         "deflate"
     );
     let bytes = response.bytes().await.unwrap();
-    let mut decoder = flate2::read::DeflateDecoder::new(&bytes[..]);
+    let mut decoder = flate2::read::ZlibDecoder::new(&bytes[..]);
     let mut content = String::new();
     decoder.read_to_string(&mut content).unwrap();
     assert_eq!(content, BASIC_CONTENT);

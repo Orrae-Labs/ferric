@@ -9,7 +9,7 @@ async-compression = { version = "0.4", features = [
     "tokio",
     "gzip",
     "brotli",
-    "deflate",
+    "zlib",
     "zstd",
 ] }
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }

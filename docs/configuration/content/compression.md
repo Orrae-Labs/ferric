@@ -14,7 +14,7 @@ Ferron uses a fixed preference order, not the order in the client header:
 1. Zstandard. Best ratio for text, fast decoding.
 2. Brotli. Strong ratio, widely supported.
 3. gzip. The most widely supported algorithm.
-4. Deflate. Similar to gzip without the CRC checksum overhead. Less common.
+4. Deflate. The same compression as gzip in the zlib format, as RFC 9110 section 8.4.1.2 requires. Less common.
 
 ```text
 Accept-Encoding: gzip, br, zstd

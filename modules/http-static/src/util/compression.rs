@@ -2,7 +2,7 @@
 
 use async_compression::Level;
 use async_compression::brotli::EncoderParams;
-use async_compression::tokio::bufread::{BrotliEncoder, DeflateEncoder, GzipEncoder, ZstdEncoder};
+use async_compression::tokio::bufread::{BrotliEncoder, GzipEncoder, ZlibEncoder, ZstdEncoder};
 use async_compression::zstd::CParameter;
 use bytes::Bytes;
 use futures_util::TryStreamExt;
@@ -255,8 +255,9 @@ macro_rules! compress_streaming {
 compress_streaming!(compress_streaming_gzip, |reader| {
     GzipEncoder::with_quality(reader, Level::Precise(4))
 });
+// RFC 9110 section 8.4.1.2: the `deflate` coding is the zlib format.
 compress_streaming!(compress_streaming_deflate, |reader| {
-    DeflateEncoder::with_quality(reader, Level::Precise(4))
+    ZlibEncoder::with_quality(reader, Level::Precise(4))
 });
 compress_streaming!(compress_streaming_brotli, |reader| {
     BrotliEncoder::with_params(
@@ -274,3 +275,35 @@ compress_streaming!(compress_streaming_zstd, |reader| {
         &[CParameter::window_log(17), CParameter::hash_log(10)],
     )
 });
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
+    use http_body_util::BodyExt;
+
+    use super::compress_streaming_deflate;
+
+    // Requirement: the `deflate` coding is the zlib format (RFC 9110 section 8.4.1.2).
+    #[test]
+    fn deflate_is_the_zlib_format() {
+        let content = "body { color: red }\n".repeat(64);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("style.css");
+        std::fs::write(&path, &content).unwrap();
+        let runtime = zincio::RuntimeBuilder::new().build().unwrap();
+        let compressed = runtime.block_on(async move {
+            let file = ReusedFile::open_with_symlink_mode(&path, dir.path(), SymlinkMode::Off)
+                .await
+                .unwrap();
+            let body = compress_streaming_deflate(file, None);
+            body.collect().await.unwrap().to_bytes()
+        });
+        let mut decoded = String::new();
+        flate2::read::ZlibDecoder::new(compressed.as_ref())
+            .read_to_string(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, content);
+    }
+}

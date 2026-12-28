@@ -84,6 +84,7 @@
 - **`Accept-Encoding` weights are read as RFC 9110 defines them**: an item whose first parameter is not `q`, such as `br;x=1;q=0.9`, and one with `Q=0.5` had the weight 0, and values such as `q=5` ranked above 1. Ferron now looks for `q` among all parameters, in upper or lower case. A weight that is not a number from 0 to 1 with at most three decimals counts as 0. This also affects static file compression.
 - **`q=0` refuses a compression algorithm**: with `Accept-Encoding: gzip;q=0`, Ferron still compressed dynamic responses and static files with gzip, or sent a pre-compressed file, although the weight 0 means that the client doesn't accept it. Such an algorithm is no longer used.
 - **No dictionary pattern for `//` paths**: with `url_sanitize false`, a versioned file requested with a path such as `//js/app.3f9a1c2b.js` got a `Use-As-Dictionary` pattern that starts with `//`, which a browser can read as another host. Such a response has no pattern now, as a configured one is refused, too.
+- **`deflate` responses use the zlib format**: Ferron sent raw DEFLATE data with `Content-Encoding: deflate`, for dynamic responses and static files, and `ferron-precompress` wrote it to `.deflate` files. RFC 9110 section 8.4.1.2 defines the coding as the zlib format, so a strict client could not read the response. All three now use the zlib format. Run `ferron-precompress` again, because Ferron sends existing `.deflate` files as they are.
 
 #### HTTP response control
 

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use async_compression::Level;
 use async_compression::brotli::EncoderParams;
-use async_compression::tokio::bufread::{BrotliEncoder, DeflateEncoder, GzipEncoder, ZstdEncoder};
+use async_compression::tokio::bufread::{BrotliEncoder, GzipEncoder, ZlibEncoder, ZstdEncoder};
 use async_compression::zstd::CParameter;
 use bytes::Bytes;
 use ferron_compression_dictionary::{DictionaryCoding, HASH_LEN};
@@ -852,8 +852,9 @@ fn compress_body(
                 &[CParameter::window_log(17), CParameter::hash_log(10)],
             )
         }),
+        // RFC 9110 section 8.4.1.2: the `deflate` coding is the zlib format.
         ContentCoding::Deflate => encoded_body(body, |reader| {
-            DeflateEncoder::with_quality(reader, Level::Precise(4))
+            ZlibEncoder::with_quality(reader, Level::Precise(4))
         }),
         ContentCoding::Gzip => encoded_body(body, |reader| {
             GzipEncoder::with_quality(reader, Level::Precise(4))

@@ -260,8 +260,8 @@ fn compress_asset_deflate(path: &PathBuf) -> Result<(), std::io::Error> {
     let compressed_path = sidecar_path(path, "deflate");
     let mut input = std::fs::File::open(path)?;
     let mut output = std::fs::File::create(&compressed_path)?;
-    let mut encoder =
-        flate2::write::DeflateEncoder::new(&mut output, flate2::Compression::default());
+    // RFC 9110 section 8.4.1.2: the `deflate` coding is the zlib format.
+    let mut encoder = flate2::write::ZlibEncoder::new(&mut output, flate2::Compression::default());
     std::io::copy(&mut input, &mut encoder)?;
     encoder.finish()?;
     Ok(())
@@ -782,6 +782,19 @@ mod tests {
         ] {
             assert_eq!(sidecar_path(Path::new(asset), "br"), Path::new(sidecar));
         }
+    }
+
+    // Requirement: the `deflate` coding is the zlib format (RFC 9110 section 8.4.1.2).
+    #[test]
+    fn deflate_sidecar_is_the_zlib_format() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let app = directory.path().join("app.js");
+        let content = "console.log('hello');\n".repeat(64);
+        std::fs::write(&app, &content).expect("write");
+        compress_asset_deflate(&app).expect("compressed");
+        let sidecar = std::fs::File::open(sidecar_path(&app, "deflate")).expect("sidecar");
+        let decoded = std::io::read_to_string(flate2::read::ZlibDecoder::new(sidecar));
+        assert_eq!(decoded.expect("zlib data"), content);
     }
 
     #[test]
