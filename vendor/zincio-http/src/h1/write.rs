@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use http::{HeaderMap, HeaderValue, Response, Version, header};
+use http::{HeaderMap, HeaderValue, Response, StatusCode, Version, header};
 use http_body::Body;
 use http_body_util::BodyExt;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -42,30 +42,40 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
             impl Body<Data = bytes::Bytes, Error = impl std::error::Error> + Unpin,
         >,
     ) -> Result<WrittenResponse, std::io::Error> {
-        // If the body has a size hint, set the Content-Length header if it's not already set
-        if let Some(suggested_content_length) = response.body().size_hint().exact() {
+        let has_no_body = is_without_body(response.status());
+        if has_no_body {
+            let is_not_modified = response.status() == StatusCode::NOT_MODIFIED;
             let headers = response.headers_mut();
-            if !headers.contains_key(header::CONTENT_LENGTH) {
-                headers.insert(header::CONTENT_LENGTH, suggested_content_length.into());
+            headers.remove(header::TRANSFER_ENCODING);
+            // A 304 may tell the length of the body that the client already has.
+            if !is_not_modified {
+                headers.remove(header::CONTENT_LENGTH);
             }
+        } else if let Some(length) = response.body().size_hint().exact()
+            && !response.headers().contains_key(header::CONTENT_LENGTH)
+        {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_LENGTH, length.into());
         }
 
-        let chunked = response
-            .headers()
-            .get(header::TRANSFER_ENCODING)
-            .map(|v| {
-                v.to_str().ok().is_some_and(|s| {
-                    s.split(',')
-                        .any(|s| s.trim().eq_ignore_ascii_case("chunked"))
+        let chunked = !has_no_body
+            && response
+                .headers()
+                .get(header::TRANSFER_ENCODING)
+                .map(|v| {
+                    v.to_str().ok().is_some_and(|s| {
+                        s.split(',')
+                            .any(|s| s.trim().eq_ignore_ascii_case("chunked"))
+                    })
                 })
-            })
-            .unwrap_or_else(|| {
-                response
-                    .headers()
-                    .get(header::CONTENT_LENGTH)
-                    .and_then(|v| v.to_str().ok())
-                    .is_none_or(|s| s.parse::<u64>().is_err())
-            });
+                .unwrap_or_else(|| {
+                    response
+                        .headers()
+                        .get(header::CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok())
+                        .is_none_or(|s| s.parse::<u64>().is_err())
+                });
 
         if chunked {
             response.headers_mut().insert(
@@ -79,7 +89,7 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
             {}
         }
 
-        let (parts, body, chunked) = if !self.is_head {
+        let (parts, body, chunked) = if !self.is_head && !has_no_body {
             let (parts, body) = response.into_parts();
             (parts, Some(body), chunked)
         } else {
@@ -203,6 +213,13 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
         self.write_buf.flush(&mut self.io, self.options).await?;
         within(self.options.write_timeout, self.io.flush()).await
     }
+}
+
+/// Whether a response always ends with its header section, because of its status
+/// (RFC 9112 section 6.3).
+#[inline]
+fn is_without_body(status: StatusCode) -> bool {
+    status.is_informational() || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
 }
 
 /// Sends the first `length` bytes of `file`.
