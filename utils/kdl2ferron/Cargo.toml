@@ -12,6 +12,9 @@ kdlite = "0.1.1"
 rand = "0.10.1"
 regex-syntax = "0.8.10"
 
+[dev-dependencies]
+regex = "1.13.1"
+
 [build-dependencies]
 winresource = "0.1.19"
 

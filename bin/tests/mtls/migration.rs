@@ -924,3 +924,58 @@ fn trust_in_forwarded_addresses_stays_the_same_after_a_migration() {
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 }
+
+// Requirement: a condition about the address of the client holds for the same
+// clients after a migration, or a warning names it.
+#[test]
+fn address_conditions_hold_for_the_same_clients_after_a_migration() {
+    let lab = Lab::new();
+    let config = |condition: &str| {
+        format!(
+            "localhost:PORT {{\ncondition \"C\" {{\n{condition}\n}}\nif \"C\" {{\nstatus 200\n}}\nif_not \"C\" {{\nstatus 403\n}}\n}}\n"
+        )
+    };
+    for (list, holds) in [
+        ("\"127.0.0.1\"", true),
+        ("\"192.0.2.1\" \"127.0.0.1\"", true),
+        ("\"127.0.0.0/8\"", true),
+        ("\"0.0.0.0/0\"", true),
+        ("\"192.0.2.0/24\"", false),
+        ("\"127.0.0.11\"", false),
+        ("\"::1\" \"2001:db8::/32\"", false),
+        ("", false),
+    ] {
+        for (name, is_negated) in [("is_remote_ip", false), ("is_not_remote_ip", true)] {
+            let status = if holds == is_negated { 403 } else { 200 };
+            let kdl = config(&format!("{name} {list}"));
+            let warnings = check_requests(&lab, &kdl, &[("/", None, status)]);
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+    let warnings = check_requests(&lab, &config("is_remote_ip \"::/16\""), &[("/", None, 403)]);
+    assert!(
+        warnings[0].starts_with("The condition `C` never holds"),
+        "{warnings:?}"
+    );
+
+    for (name, inside, outside) in [
+        ("is_forwarded_for", 200, 403),
+        ("is_not_forwarded_for", 403, 200),
+    ] {
+        let kdl = config(&format!("{name} \"192.0.2.0/24\" \"::1\""));
+        let requests = [
+            ("X-Forwarded-For: 192.0.2.7", inside),
+            ("X-Forwarded-For:  192.0.2.7 , 198.51.100.1", inside),
+            ("X-Forwarded-For: ::1", inside),
+            ("X-Forwarded-For: 198.51.100.1, 192.0.2.7", outside),
+            ("X-Forwarded-For: 192.0.2.777", outside),
+            ("X-Other: 192.0.2.7", outside),
+        ]
+        .map(|(header, status)| ("/", Some(header), status));
+        let warnings = check_requests(&lab, &kdl, &requests);
+        assert!(
+            warnings[0].contains(&format!("without `X-Forwarded-For`, `{name}`")),
+            "{warnings:?}"
+        );
+    }
+}

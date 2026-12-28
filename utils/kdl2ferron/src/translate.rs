@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::access::{Access, ServerAccess, translate_address_status};
+use crate::addresses::{Addresses, UnsupportedEntry};
 use crate::client_certificates;
 use crate::host_tls;
 use crate::read_kdl::read_kdl_file;
@@ -3337,6 +3338,7 @@ fn translate_condition(
             match translate_subcondition(child, diagnostics)? {
                 Subcondition::Expression(expression) => ferron3_conditions.push(expression),
                 Subcondition::AlwaysTrue => {}
+                Subcondition::NeverTrue => ferron3_conditions.push(never()),
                 Subcondition::Unsupported => {
                     let message = format!(
                         "The condition `{condition_name}` never holds in Ferron 3, as its \
@@ -3346,15 +3348,7 @@ fn translate_condition(
                     );
                     diagnostics.warn(message.as_str());
                     diagnostics.todo(message);
-                    // Every request has a method.
-                    ferron3_conditions.push(matcher_expression(
-                        identifier_operand(&["request", "method"]),
-                        ferronconf::Operand::String(
-                            String::new(),
-                            ferronconf::Span { line: 0, column: 0 },
-                        ),
-                        ferronconf::Operator::Eq,
-                    ));
+                    ferron3_conditions.push(never());
                 }
             }
         }
@@ -3368,12 +3362,10 @@ fn translate_condition(
     Ok(())
 }
 
-const REMOTE_IP: [&str; 2] = ["remote", "ip"];
-const X_FORWARDED_FOR: [&str; 3] = ["request", "header", "x_forwarded_for"];
-
 enum Subcondition {
     Expression(ferronconf::MatcherExpression),
     AlwaysTrue,
+    NeverTrue,
     Unsupported,
 }
 
@@ -3389,11 +3381,17 @@ fn translate_subcondition(
     diagnostics: &mut MigrationDiagnostics,
 ) -> Result<Subcondition, anyhow::Error> {
     let expression = match child.name() {
-        "is_remote_ip" => ip_condition(child, &REMOTE_IP, ferronconf::Operator::Regex),
-        "is_forwarded_for" => ip_condition(child, &X_FORWARDED_FOR, ferronconf::Operator::Regex),
-        "is_not_remote_ip" => ip_condition(child, &REMOTE_IP, ferronconf::Operator::NotRegex),
-        "is_not_forwarded_for" => {
-            ip_condition(child, &X_FORWARDED_FOR, ferronconf::Operator::NotRegex)
+        "is_remote_ip" => return Ok(ip_condition(child, ClientAddress::Remote, false)),
+        "is_not_remote_ip" => return Ok(ip_condition(child, ClientAddress::Remote, true)),
+        "is_forwarded_for" | "is_not_forwarded_for" => {
+            let is_negated = child.name() == "is_not_forwarded_for";
+            diagnostics.report(&format!(
+                "For a request without `X-Forwarded-For`, `{}` {} holds in Ferron 3. Ferron 2 \
+                 looked at the address of the client then.",
+                child.name(),
+                if is_negated { "always" } else { "never" },
+            ));
+            return Ok(ip_condition(child, ClientAddress::Forwarded, is_negated));
         }
         "is_equal" => {
             let left = condition_operand(child.entries.first(), diagnostics)
@@ -3466,29 +3464,56 @@ fn identifier_operand(path: &[&str]) -> ferronconf::Operand {
     )
 }
 
-/// Translates `is_remote_ip`, `is_forwarded_for` and their negations: the
-/// identifier at `path` is matched against any of the string entries of
-/// `child`, each as a whole word.
+/// A condition that no request meets, as every request has a method.
+fn never() -> ferronconf::MatcherExpression {
+    matcher_expression(
+        identifier_operand(&["request", "method"]),
+        ferronconf::Operand::String(String::new(), ferronconf::Span { line: 0, column: 0 }),
+        ferronconf::Operator::Eq,
+    )
+}
+
+/// Which address of the client a condition looks at.
+#[derive(Clone, Copy)]
+enum ClientAddress {
+    Remote,
+    /// The first one in `X-Forwarded-For`.
+    Forwarded,
+}
+
+/// Translates `is_remote_ip`, `is_forwarded_for` and their negations, which
+/// compare the address of the client with the list in `child`.
 fn ip_condition(
     child: &kdlite::dom::Node<'static>,
-    path: &[&str],
-    op: ferronconf::Operator,
-) -> ferronconf::MatcherExpression {
-    let ips = child
-        .entries
-        .iter()
-        .filter_map(|e| kdl_str(&e.value))
-        .map(regex_syntax::escape)
-        .collect::<Vec<_>>()
-        .join("|");
-    matcher_expression(
-        identifier_operand(path),
-        ferronconf::Operand::String(
-            format!("\\b(?:{ips})\\b"),
-            ferronconf::Span { line: 0, column: 0 },
+    client: ClientAddress,
+    is_negated: bool,
+) -> Subcondition {
+    let list = child.entries.iter().filter(|entry| entry.key().is_none());
+    let pattern = match Addresses::parse(list.filter_map(|entry| kdl_str(&entry.value))) {
+        Ok(Addresses::Pattern(pattern)) => pattern,
+        Ok(Addresses::None) if is_negated => return Subcondition::AlwaysTrue,
+        Ok(Addresses::None) => return Subcondition::NeverTrue,
+        Err(UnsupportedEntry) => return Subcondition::Unsupported,
+    };
+    let (variable, pattern) = match client {
+        ClientAddress::Remote => (
+            identifier_operand(&["remote", "ip"]),
+            format!("^{pattern}$"),
         ),
-        op,
-    )
+        ClientAddress::Forwarded => (
+            identifier_operand(&["request", "header", "x_forwarded_for"]),
+            format!("(?i)^ *{pattern} *(?:,|$)"),
+        ),
+    };
+    Subcondition::Expression(matcher_expression(
+        variable,
+        ferronconf::Operand::String(pattern, ferronconf::Span { line: 0, column: 0 }),
+        if is_negated {
+            ferronconf::Operator::NotRegex
+        } else {
+            ferronconf::Operator::Regex
+        },
+    ))
 }
 
 /// Translates `is_regex` and `is_not_regex`. `directive` names the condition

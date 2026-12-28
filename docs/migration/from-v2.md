@@ -253,7 +253,7 @@ Key differences:
 - Placeholders like `{path}` become variables like `request.uri.path`
 - `is_language` becomes the `in` operator on `request.header.accept_language`
 - `is_equal` / `is_not_equal` / `is_regex` / `is_not_regex` become `==`, `!=`, `~`, `!~`
-- `is_remote_ip` / `is_forwarded_for` become `remote.ip ==` comparisons
+- `is_remote_ip` / `is_forwarded_for` become `remote.ip ==` comparisons. The migration tool writes regular expressions, which also cover CIDR ranges. Without an `X-Forwarded-For` header, Ferron 2 compared the address of the client for `is_forwarded_for`, and Ferron 3 does not
 - Rego subconditions are no longer supported. Use standard match expressions instead
 
 ### Placeholders in match blocks

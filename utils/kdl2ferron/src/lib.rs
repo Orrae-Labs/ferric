@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod addresses;
 mod client_certificates;
 mod host_tls;
 mod inherited;
