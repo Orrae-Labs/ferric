@@ -6,7 +6,7 @@ use testcontainers::{ContainerAsync, GenericImage, core::ContainerPort};
 use e2e::common;
 
 struct StaticTestContext {
-    _container: ContainerAsync<GenericImage>,
+    container: ContainerAsync<GenericImage>,
     base_url: String,
     client: reqwest::Client,
     // We need to keep these alive
@@ -100,7 +100,7 @@ impl StaticTestContext {
             .unwrap();
 
         Self {
-            _container: container,
+            container,
             base_url,
             client,
             webroot_dir,
@@ -388,17 +388,39 @@ async fn test_etags() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
 }
 
+// Requirement: no spelling of a parent directory leaves the web root. The requests are written by
+// hand, because the URL parser of reqwest resolves `..` and `%2e%2e` itself.
 #[tokio::test]
 async fn test_path_traversal() {
     let ctx = StaticTestContext::new().await;
-    let traversal_path = "/%2e%2e/%2e%2e/%2e%2e/%2e%2e/etc/passwd";
-    let response = ctx
-        .client
-        .get(format!("{}{}", ctx.base_url, traversal_path))
-        .send()
+    let port = ctx
+        .container
+        .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    assert_ne!(response.status(), reqwest::StatusCode::OK);
+    let request = async |path: &str| {
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        common::raw_exchange(port, request.as_bytes())
+            .await
+            .unwrap()
+    };
+
+    let served = request("/basic.txt").await;
+    assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
+
+    for path in [
+        "/../../../etc/passwd",
+        "/%2e%2e/%2e%2e/%2e%2e/etc/passwd",
+        "/..%2f..%2f..%2fetc/passwd",
+        "/dirlisting/../../../../etc/passwd",
+    ] {
+        let refused = request(path).await;
+        assert!(
+            refused.starts_with("HTTP/1.1 400 "),
+            "{path} was answered with: {refused}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -557,25 +579,27 @@ async fn test_multipart_range_content() {
         .to_string();
     assert!(content_type.starts_with("multipart/byteranges"));
 
-    let body = response.bytes().await.unwrap();
-    let body_str = String::from_utf8_lossy(&body);
+    let body = response.text().await.unwrap();
+    let boundary = content_type.split("boundary=").nth(1).unwrap();
 
-    // Each part must have the "bytes " prefix in content-range
-    assert!(body_str.contains("content-range: bytes 0-11/"));
-    assert!(body_str.contains("content-range: bytes 100-200/"));
-
-    let boundary = content_type.split("boundary=").nth(1).unwrap().to_string();
-
-    let parts: Vec<&str> = body_str.split(&format!("--{boundary}")).collect();
-    // parts[0] = preamble (empty), parts[last] = "--\r\n" (epilogue)
-    // Intermediate parts are actual range data
-
-    for (i, part) in parts.iter().enumerate().skip(1).take(parts.len() - 2) {
-        let trimmed = part.trim_start_matches("\r\n");
-        if let Some(body_section) = trimmed.split_once("\r\n\r\n") {
-            let part_body = body_section.1.trim_end_matches("\r\n");
-            assert!(!part_body.is_empty(), "part {i} should have content");
-        }
+    let parts: Vec<&str> = body.split(&format!("--{boundary}")).collect();
+    let [_preamble, first, second, epilogue] = parts.as_slice() else {
+        panic!("not exactly two parts: {body}");
+    };
+    assert_eq!(epilogue.trim_end(), "--");
+    for (part, first_byte, last_byte) in [(first, 0, 11), (second, 100, 200)] {
+        let (headers, part_body) = part
+            .split_once("\r\n\r\n")
+            .expect("a part without a header section");
+        let content_range = format!(
+            "content-range: bytes {first_byte}-{last_byte}/{}",
+            BASIC_CONTENT.len()
+        );
+        assert!(headers.contains(&content_range), "{headers}");
+        assert_eq!(
+            part_body.strip_suffix("\r\n"),
+            Some(&BASIC_CONTENT[first_byte..=last_byte])
+        );
     }
 }
 
