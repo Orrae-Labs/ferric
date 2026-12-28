@@ -26,6 +26,8 @@ pub(super) fn entry_matches_purge(
     private: PrivatePurge<'_>,
     requesting_host: Option<&str>,
 ) -> bool {
+    // FIXME: a private entry can have a `public:` tag, but a purge of that public tag never reaches
+    // the entry, because the scopes of the entry and the operation differ here.
     if entry.scope != operation.scope {
         return false;
     }
