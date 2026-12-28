@@ -398,15 +398,12 @@ mod tests {
             tracker.canonicalize("key1", "v1", Some(1)),
             Some("v1".into())
         );
+        // A set shared by all keys would be full here.
         assert_eq!(
-            tracker.canonicalize("key2", "v1", Some(1)),
-            Some("v1".into())
+            tracker.canonicalize("key2", "v2", Some(1)),
+            Some("v2".into())
         );
-        // key2's v1 should not be affected by key1's cap
-        assert_eq!(
-            tracker.canonicalize("key2", "v1", Some(1)),
-            Some("v1".into())
-        );
+        assert_eq!(tracker.canonicalize("key1", "v2", Some(1)), None);
     }
 
     fn max_distinct_entry(value: ServerConfigurationValue) -> ServerConfigurationDirectiveEntry {
