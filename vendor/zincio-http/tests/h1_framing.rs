@@ -351,3 +351,35 @@ async fn a_chunk_is_passed_on_in_parts() {
         })
         .await;
 }
+
+// Requirement: the size of a chunk does not decide how much of a body is held in memory while the
+// handler does not read it.
+#[tokio::test]
+async fn a_large_chunk_waits_for_the_handler() {
+    const CHUNK: usize = 64 << 20;
+    const LIMIT: usize = 1 << 20;
+    LocalSet::new()
+        .run_until(async {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let options = Http1Options::new().without_timeouts();
+            let connection = Http1::new(server, options).handle(|request| async move {
+                let _unread = request;
+                std::future::pending::<Result<Response<Full<Bytes>>, Infallible>>().await
+            });
+            tokio::task::spawn_local(connection);
+            let head = format!(
+                "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n{CHUNK:x}\r\n"
+            );
+            client.write_all(head.as_bytes()).await.unwrap();
+            let part = [b'x'; 1 << 14];
+            let mut taken = 0;
+            // The stream takes nothing more as soon as the server stops reading.
+            while let Ok(written) =
+                tokio::time::timeout(Duration::from_millis(500), client.write(&part)).await
+            {
+                taken += written.unwrap();
+                assert!(taken < LIMIT, "the server holds {taken} bytes");
+            }
+        })
+        .await;
+}
