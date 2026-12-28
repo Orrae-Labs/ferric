@@ -955,6 +955,34 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
     container.stop().await.unwrap();
 }
 
+/// Sends a request in a new TLS session and reads the answer to its end, so that the client stores
+/// the session tickets that the server sent.
+async fn request_handshake(connector: &TlsConnector, port: u16) -> rustls::HandshakeKind {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut tls_stream = connector
+            .connect(ServerName::try_from("localhost").unwrap(), stream)
+            .await
+            .unwrap();
+        tls_stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        // The response has a length, so a connection closed without close_notify is fine.
+        if let Err(error) = tls_stream.read_to_end(&mut response).await {
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof, "{error}");
+        }
+        let response = String::from_utf8_lossy(&response);
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+        tls_stream.get_ref().1.handshake_kind().unwrap()
+    })
+    .await
+    .expect("no complete answer within 10 seconds")
+}
+
 #[tokio::test]
 async fn test_tls_session_tickets_auto_rotate_enabled() {
     common::ensure_crypto_provider();
@@ -1026,48 +1054,27 @@ async fn test_tls_session_tickets_auto_rotate_enabled() {
     client_config.resumption = rustls::client::Resumption::store(store.clone());
     let client_config = Arc::new(client_config);
 
-    // 1. First connection to get a ticket
-    let connector = TlsConnector::from(client_config.clone());
-    let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
-        .await
-        .unwrap();
-    let domain = ServerName::try_from("localhost").unwrap();
-    let mut tls_stream = connector.connect(domain.clone(), stream).await.unwrap();
+    let connector = TlsConnector::from(client_config);
+    assert_ne!(
+        request_handshake(&connector, port).await,
+        rustls::HandshakeKind::Resumed
+    );
+    assert_eq!(
+        request_handshake(&connector, port).await,
+        rustls::HandshakeKind::Resumed
+    );
+    assert!(
+        !sessions.lock().is_empty(),
+        "no ticket to offer after the rotation"
+    );
 
-    tls_stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .await
-        .unwrap();
-    let mut buf = Vec::new();
-    // Only the tickets matter here, so a connection closed without close_notify is fine.
-    let _read_result = tls_stream.read_to_end(&mut buf).await;
-    drop(tls_stream);
-
-    // 2. Second connection to verify resumption
-    {
-        let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
-            .await
-            .unwrap();
-        let mut tls_stream = connector.connect(domain.clone(), stream).await.unwrap();
-
-        let (_, conn) = tls_stream.get_mut();
-        let is_resumed = conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed);
-        assert!(is_resumed, "Handshake was not resumed");
-    }
-
+    // Two keys are kept, so the key of the stored ticket is gone after two rotations.
     tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
 
-    // At this point, initial session ticket key is rotated away...
-    {
-        let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
-            .await
-            .unwrap();
-        let mut tls_stream = connector.connect(domain, stream).await.unwrap();
-
-        let (_, conn) = tls_stream.get_mut();
-        let is_resumed = conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed);
-        assert!(!is_resumed, "Handshake was resumed");
-    }
+    assert_ne!(
+        request_handshake(&connector, port).await,
+        rustls::HandshakeKind::Resumed
+    );
 
     container.stop().await.unwrap();
 }
