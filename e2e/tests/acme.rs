@@ -308,6 +308,29 @@ pub fn generate_custom_resolv_conf(
     conf
 }
 
+async fn wait_for_https(hostname: &str, port: u16, attempts: usize) -> bool {
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .resolve(
+            hostname,
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)),
+        )
+        .build()
+        .unwrap();
+    for _ in 0..attempts {
+        if let Ok(response) = client
+            .get(format!("https://{hostname}:{port}/"))
+            .send()
+            .await
+            && response.status().is_success()
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    false
+}
+
 async fn test_acme_common(
     challenge_type: &str,
     hostname: &str,
@@ -514,35 +537,8 @@ async fn test_acme_common(
         .await
         .unwrap();
 
-    let client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .resolve(
-            hostname,
-            std::net::SocketAddr::new(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
-                port,
-            ),
-        )
-        .build()
-        .unwrap();
-
-    let mut success = false;
-    for _ in 0..100 {
-        // 100 seconds should be enough
-        if let Ok(response) = client
-            .get(format!("https://{}:{}/", hostname, port))
-            .send()
-            .await
-            && response.status().is_success()
-        {
-            success = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-
     assert!(
-        success,
+        wait_for_https(hostname, port, 100).await,
         "Failed to connect to Ferron via HTTPS with auto-obtained certificate"
     );
 
@@ -795,34 +791,8 @@ ferron-fallback {
         .await
         .unwrap();
 
-    let client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .resolve(
-            "ferron-fallback",
-            std::net::SocketAddr::new(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
-                port,
-            ),
-        )
-        .build()
-        .unwrap();
-
-    let mut success = false;
-    for _ in 0..100 {
-        if let Ok(response) = client
-            .get(format!("https://ferron-fallback:{}/", port))
-            .send()
-            .await
-            && response.status().is_success()
-        {
-            success = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-
     assert!(
-        success,
+        wait_for_https("ferron-fallback", port, 100).await,
         "Failed to connect to Ferron via HTTPS with fallback ACME provider"
     );
 }
@@ -936,57 +906,10 @@ async fn test_acme_http01_shared_cache_two_nodes() {
         .await
         .unwrap();
 
-    // `resolve` keeps a single override per hostname, so each node has its own
-    // client.
-    let client1 = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .resolve(
-            hostname,
-            std::net::SocketAddr::new(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
-                port1,
-            ),
-        )
-        .build()
-        .unwrap();
-    let client2 = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .resolve(
-            hostname,
-            std::net::SocketAddr::new(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
-                port2,
-            ),
-        )
-        .build()
-        .unwrap();
-
-    let mut success1 = false;
-    let mut success2 = false;
-    for _ in 0..150 {
-        if !success1
-            && let Ok(response) = client1
-                .get(format!("https://{}:{}/", hostname, port1))
-                .send()
-                .await
-            && response.status().is_success()
-        {
-            success1 = true;
-        }
-        if !success2
-            && let Ok(response) = client2
-                .get(format!("https://{}:{}/", hostname, port2))
-                .send()
-                .await
-            && response.status().is_success()
-        {
-            success2 = true;
-        }
-        if success1 && success2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let (success1, success2) = tokio::join!(
+        wait_for_https(hostname, port1, 150),
+        wait_for_https(hostname, port2, 150),
+    );
 
     assert!(
         success1 && success2,
