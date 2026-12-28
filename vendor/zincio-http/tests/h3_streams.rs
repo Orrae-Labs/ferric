@@ -834,6 +834,61 @@ async fn qpack_acknowledgments_do_not_wait_for_the_encoder_stream() {
     .await;
 }
 
+// Requirement: a request whose headers or trailers wait for the client's
+// encoder stream (RFC 9204 Section 2.2.1) goes on when that arrives, without
+// anything else happening on the connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_request_goes_on_with_the_encoder_stream() {
+    within(async {
+        let options = Http3Options::new()
+            .qpack_max_table_capacity(4096)
+            .qpack_blocked_streams(16);
+        let pair = Pair::new(options, |request| {
+            Box::pin(async {
+                let body = request.into_body().collect().await;
+                let trailers = body.is_ok_and(|body| body.trailers().is_some());
+                respond(if trailers { "trailers" } else { "none" })
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let mut encoder_stream = pair.client.open_uni().await.unwrap();
+        encoder_stream.write_all(&[0x02]).await.unwrap();
+        let mut encoder = Encoder::new(4096, false);
+        let fields = |fields: &[(&str, &str)]| -> Vec<(Bytes, Bytes)> {
+            fields
+                .iter()
+                .map(|(name, value)| (Bytes::from(name.to_string()), value.to_string().into()))
+                .collect()
+        };
+        let mut blocked_headers = GET.to_vec();
+        blocked_headers.push(("x-first", "1"));
+        for (id, head, trailers, answer) in [
+            (0, blocked_headers, None, "none"),
+            (4, POST.to_vec(), Some([("x-second", "2")]), "trailers"),
+        ] {
+            let mut wire = BytesMut::new();
+            let mut instructions = BytesMut::new();
+            let trailers = trailers.as_ref().map(|trailers| &trailers[..]);
+            for section in [Some(&head[..]), trailers].into_iter().flatten() {
+                let section = encoder.encode_section(id, &fields(section));
+                Frame::Headers(section.block).encode(&mut wire);
+                instructions.extend_from_slice(&section.encoder_stream);
+            }
+            assert!(!instructions.is_empty());
+            let (mut send, recv) = pair.client.open_bi().await.unwrap();
+            send.write_all(&wire).await.unwrap();
+            send.finish().unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            encoder_stream.write_all(&instructions).await.unwrap();
+            let (status, body) = Reply::new(recv).read().await.unwrap();
+            assert_eq!((status.as_str(), &body[..]), ("200", answer.as_bytes()));
+        }
+        pair.stop().await;
+    })
+    .await;
+}
+
 /// Reports its drop.
 struct Guard(kanal::Sender<()>);
 

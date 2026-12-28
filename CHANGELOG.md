@@ -464,6 +464,7 @@
 - **Several stalled HTTP/2 uploads no longer hold up the others**: with three uploads on a connection that a backend didn't read, a fourth one could stop for good, although there was room for it. Ferron held back the credit that lets the client go on. The connection now also has room for 16 such uploads instead of four.
 - **HTTP/3 requests with several `Content-Length` lines are refused**: Ferron answers them with `400`, also if the values are the same, as over HTTP/1.1 and HTTP/2.
 - **HTTP/2 responses with trailers arrive whole**: when a client read a response with trailers slower than Ferron sent it, for example a gRPC or proxied response, Ferron sent the trailers before the data that still waited. The response ended early but looked complete. Trailers now follow the data.
+- **HTTP/3 requests no longer hang for 30 seconds with a compression table**: with `h3_qpack_max_table_capacity` and `h3_qpack_blocked_streams`, a request can arrive before the table entries that its headers or trailers refer to. Ferron did not notice when the entries came, and went on only after another event, such as a timeout. It now goes on at once.
 
 #### HTTP basic authentication
 

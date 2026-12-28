@@ -443,7 +443,8 @@ impl RequestStream {
                 }
                 Ok(None) => {
                     self.headers_blocked = true;
-                    Poll::Pending
+                    // Registers the waker.
+                    self.poll_headers(cx)
                 }
                 Err(err) => Poll::Ready(Err(err)),
             },
@@ -469,10 +470,11 @@ impl RequestStream {
         if let Some(data) = self.recv_data.pop_front() {
             return Poll::Ready(Ok(Some(data)));
         }
-        if self.recv_finished {
+        // Blocked trailers have arrived, so the body before them is over.
+        if self.recv_finished || self.trailers_blocked {
             return Poll::Ready(Ok(None));
         }
-        if self.awaiting_headers || self.headers_blocked || self.trailers_blocked {
+        if self.awaiting_headers || self.headers_blocked {
             // The request is not past its HEADERS yet; the driver must
             // poll headers first.
             return Poll::Pending;
@@ -573,7 +575,8 @@ impl RequestStream {
                 }
                 Ok(None) => {
                     self.trailers_blocked = true;
-                    Poll::Pending
+                    // Registers the waker.
+                    self.poll_recv_trailers(cx)
                 }
                 Err(err) => Poll::Ready(Err(err)),
             },

@@ -1155,3 +1155,39 @@ fn a_dropped_stream_leaves_nothing_behind() {
         assert!(shared.waiters.lock().is_empty() && shared.unblocked.lock().is_empty());
     }
 }
+
+// Requirement: a request that waits for the peer's encoder stream is polled
+// again when that arrives (RFC 9204 Section 2.2.1), without anything else
+// happening on its stream. This holds for the headers and for the trailers,
+// whichever poll finds them.
+#[test]
+fn a_blocked_field_section_registers_its_waker() {
+    let mut lines = request_lines("POST", "/x");
+    let plain = Encoder::new(0, true).encode_section(0, &lines).block;
+    lines.push(("x-warmup".into(), "wednesday".into()));
+    let blocked = Encoder::new(4096, true).encode_section(0, &lines).block;
+    let request = |sections: &[&Bytes]| {
+        let shared = shared_with_encoder();
+        let mut wire = BytesMut::new();
+        for section in sections {
+            Frame::Headers(Bytes::clone(section)).encode(&mut wire);
+        }
+        let mut stream = MockBidi::new(0);
+        stream.feed(&wire);
+        let request = RequestStream::new(Box::new(stream), Arc::clone(&shared), false);
+        (request, shared)
+    };
+    let mut cx = cx();
+
+    let (mut headers, shared) = request(&[&blocked]);
+    assert!(headers.poll_headers(&mut cx).is_pending());
+    assert_eq!(shared.take_waiters_for(&[0]).len(), 1, "headers");
+
+    let (mut trailers, shared) = request(&[&plain, &blocked]);
+    assert!(trailers.poll_headers(&mut cx).is_ready());
+    assert_eq!(shared.take_waiters_for(&[0]).len(), 0, "nothing is blocked");
+    assert!(trailers.poll_recv_trailers(&mut cx).is_pending());
+    assert_eq!(shared.take_waiters_for(&[0]).len(), 1, "trailers");
+    // The body before them is over.
+    assert_eq!(trailers.poll_recv_data(&mut cx), Poll::Ready(Ok(None)));
+}
