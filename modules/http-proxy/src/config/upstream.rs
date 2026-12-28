@@ -8,8 +8,8 @@ use ferron_core::config::ServerConfigurationDirectiveEntry;
 use super::resilience::parse_active_health_check;
 use super::types::ProxyConfig;
 use super::{
-    DEFAULT_CONNECTION_TIMEOUT_MS, DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS, first_arg, first_duration,
-    first_flag, first_number, first_str, first_string, tls_files::client_credentials,
+    first_arg, first_duration, first_flag, first_number, first_str, first_string,
+    tls_files::client_credentials,
 };
 use crate::types::health::UpstreamHealthCheckConfig;
 use crate::types::srv::srv_scheme;
@@ -17,6 +17,9 @@ use crate::types::upstream::{
     BackendSettings, MtlsCredentials, StaticUpstream, Upstream, UpstreamInner,
 };
 use crate::types::upstream::{SrvUpstream, uses_tls};
+
+const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
+const DEFAULT_KEEPALIVE_IDLE_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// The `connection_timeout` directive.
 enum ConnectTimeout {
@@ -113,7 +116,7 @@ impl CommonUpstreamOptions {
     /// Fills in default timeouts and builds the shared upstream settings.
     fn into_parts(self, mtls: Option<Arc<MtlsCredentials>>) -> (UpstreamInner, Vec<IpAddr>) {
         let connection_timeout = match self.connection_timeout {
-            ConnectTimeout::Default => Some(Duration::from_millis(DEFAULT_CONNECTION_TIMEOUT_MS)),
+            ConnectTimeout::Default => Some(DEFAULT_CONNECTION_TIMEOUT),
             ConnectTimeout::Disabled => None,
             ConnectTimeout::After(timeout) => Some(timeout),
         };
@@ -123,9 +126,7 @@ impl CommonUpstreamOptions {
             mtls,
             priority: self.priority,
             connection_timeout,
-            idle_timeout: self
-                .idle_timeout
-                .unwrap_or(Duration::from_millis(DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS)),
+            idle_timeout: self.idle_timeout.unwrap_or(DEFAULT_KEEPALIVE_IDLE_TIMEOUT),
             settings: Arc::new(BackendSettings {
                 health_check: self.health_check_config,
                 ..BackendSettings::default()
@@ -133,6 +134,18 @@ impl CommonUpstreamOptions {
         };
         (inner, self.dns_servers)
     }
+}
+
+/// A backend from `proxy <url>`, which gets the defaults of an `upstream` block.
+pub(super) fn upstream_from_url(url: String) -> Upstream {
+    let (inner, dns_servers) = CommonUpstreamOptions::new().into_parts(None);
+    Upstream::Static(StaticUpstream {
+        url,
+        unix_socket: None,
+        logical_dns: false,
+        dns_servers,
+        inner,
+    })
 }
 
 /// Parses an `upstream` entry and appends it to `cfg.upstreams`.

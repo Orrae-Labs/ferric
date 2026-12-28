@@ -48,11 +48,6 @@ use self::upstream::parse_upstream_entry;
 use crate::types::lb::LoadBalancerAlgorithm;
 use crate::types::upstream::ProxyHeader;
 
-/// Default keep-alive idle timeout in milliseconds.
-const DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS: u64 = 60_000;
-/// Default connection timeout in milliseconds.
-const DEFAULT_CONNECTION_TIMEOUT_MS: u64 = 2_000;
-
 /// The entries of the directive `name` in `block`.
 fn entries_of<'a>(
     block: Option<&'a ServerConfigurationBlock>,
@@ -108,16 +103,6 @@ fn first_positive_u64(entries: &[ServerConfigurationDirectiveEntry]) -> Option<u
     first_number(entries)
         .filter(|number| *number > 0)
         .and_then(|number| u64::try_from(number).ok())
-}
-
-/// A non-negative configuration integer as `usize`, saturating at `usize::MAX`
-/// on targets where it does not fit. Negative values give `None`.
-fn non_negative_usize(number: i64) -> Option<usize> {
-    if number < 0 {
-        None
-    } else {
-        Some(usize::try_from(number).unwrap_or(usize::MAX))
-    }
 }
 
 /// Whether `value` has a variable other than `env.NAME`.
@@ -188,28 +173,9 @@ pub(crate) fn parse_proxy_config(
         ..ProxyConfig::default()
     };
 
-    let default_timeout = Duration::from_millis(DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS);
     for arg in &entry.args {
         if let Some(url) = arg.as_string_with_interpolations(ctx) {
-            cfg.upstreams.push(crate::types::upstream::Upstream::Static(
-                crate::types::upstream::StaticUpstream {
-                    url,
-                    unix_socket: None,
-                    inner: crate::types::upstream::UpstreamInner {
-                        limit: None,
-                        weight: 1,
-                        mtls: None,
-                        priority: 0,
-                        connection_timeout: Some(Duration::from_millis(
-                            DEFAULT_CONNECTION_TIMEOUT_MS,
-                        )),
-                        idle_timeout: default_timeout,
-                        settings: std::sync::Arc::default(),
-                    },
-                    logical_dns: false,
-                    dns_servers: Vec::new(),
-                },
-            ));
+            cfg.upstreams.push(upstream::upstream_from_url(url));
         }
     }
 
@@ -229,19 +195,6 @@ pub(crate) fn parse_proxy_config(
     };
     for upstream in &mut cfg.upstreams {
         upstream.set_connection_setup(connection.clone());
-    }
-
-    if let Some(conns_entry) = ctx
-        .configuration
-        .get_entries("proxy_concurrent_conns", false)
-        .first()
-        && let Some(limit) = conns_entry
-            .args
-            .first()
-            .and_then(ServerConfigurationValue::as_number)
-            .and_then(non_negative_usize)
-    {
-        cfg.concurrent_conns = Some(limit);
     }
 
     Ok(Some(cfg))
@@ -425,11 +378,6 @@ fn parse_proxy_block(
             "request_header" => {
                 for entry in entries {
                     parse_request_header_entry(entry, cfg, ctx)?;
-                }
-            }
-            "proxy_concurrent_conns" => {
-                if let Some(limit) = first_number(entries).and_then(non_negative_usize) {
-                    cfg.concurrent_conns = Some(limit);
                 }
             }
             "affinity" => {

@@ -95,7 +95,6 @@ pub(crate) struct ProxyConfig {
     pub headers_to_add: Vec<(http::header::HeaderName, String)>,
     pub headers_to_replace: Vec<(http::header::HeaderName, String)>,
     pub headers_to_remove: Vec<http::header::HeaderName>,
-    pub concurrent_conns: Option<usize>,
     pub affinity: Option<crate::types::affinity::AffinityConfig>,
     pub metrics_resolved_ip: bool,
     /// The configuration load this was read under.
@@ -123,7 +122,6 @@ impl Default for ProxyConfig {
             headers_to_add: Vec::new(),
             headers_to_replace: Vec::new(),
             headers_to_remove: Vec::new(),
-            concurrent_conns: None,
             affinity: None,
             metrics_resolved_ip: false,
             generation: 0,

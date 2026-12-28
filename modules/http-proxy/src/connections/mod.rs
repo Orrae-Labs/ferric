@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, OnceCell};
 use std::net::IpAddr;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -228,7 +229,7 @@ pub(crate) struct ConnectionManager {
     /// Pre-thread global limit. Uses `AtomicUsize` for thread-safe interior mutability.
     global_limit_per_thread: AtomicUsize,
     /// Available parallelism for thread-local pool sizing.
-    available_parallelism: usize,
+    available_parallelism: NonZeroUsize,
 }
 
 impl ConnectionManager {
@@ -236,18 +237,13 @@ impl ConnectionManager {
     #[inline]
     #[must_use]
     pub(crate) fn with_global_limit(global_limit: usize) -> Self {
-        let available_parallelism = std::thread::available_parallelism()
-            .ok()
-            .map_or(1, std::num::NonZero::get);
-        let per_thread = if available_parallelism > 0 {
-            global_limit.div_ceil(available_parallelism)
-        } else {
-            global_limit
+        let manager = Self {
+            global_limit_per_thread: AtomicUsize::default(),
+            available_parallelism: std::thread::available_parallelism()
+                .unwrap_or(NonZeroUsize::MIN),
         };
-        Self {
-            global_limit_per_thread: AtomicUsize::new(per_thread),
-            available_parallelism,
-        }
+        manager.update_global_limit(global_limit);
+        manager
     }
 
     /// Updates the global concurrent connections limit.
@@ -255,13 +251,7 @@ impl ConnectionManager {
     /// Existing thread-local pools observe the new capacity on their next access.
     #[inline]
     pub(crate) fn update_global_limit(&self, new_limit: usize) {
-        let available_parallelism = self.available_parallelism;
-        let per_thread = if available_parallelism > 0 {
-            new_limit.div_ceil(available_parallelism)
-        } else {
-            new_limit
-        };
-
+        let per_thread = new_limit.div_ceil(self.available_parallelism.get());
         self.global_limit_per_thread
             .store(per_thread, Ordering::Relaxed);
     }
