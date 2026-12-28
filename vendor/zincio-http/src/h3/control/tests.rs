@@ -289,17 +289,8 @@ fn peer_settings_then_goaway_events() {
     }
     assert!(matches!(events[1], ControlEvent::Goaway { id: 7 }));
     assert!(plane.settings_received());
-    // The encoder is created once the peer's SETTINGS bound its table.
-    assert_eq!(
-        plane
-            .shared()
-            .encoder
-            .lock()
-            .as_ref()
-            .expect("encoder")
-            .max_capacity(),
-        4096
-    );
+    // The encoder is replaced once the peer's SETTINGS bound its table.
+    assert_eq!(plane.shared().encoder.lock().max_capacity(), 4096);
 }
 
 #[test]

@@ -38,7 +38,6 @@ use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Request, StatusCode, Uri, Version};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
-use tokio::sync::Notify;
 
 use crate::h3::error::{H3Error, TransportError};
 use crate::h3::frame::{
@@ -155,9 +154,10 @@ fn map_frame_error(err: FrameError) -> StreamError {
 pub(crate) struct SharedCodecs {
     /// Decoder for the peer's field sections, sized by our own SETTINGS.
     pub(crate) decoder: Mutex<Decoder>,
-    /// Encoder for our field sections, created once the peer's SETTINGS
-    /// bound its dynamic table; `None` before that (RFC 9204 Section 5).
-    pub(crate) encoder: Mutex<Option<Encoder>>,
+    /// Encoder for our field sections. It starts without a dynamic table,
+    /// the initial value of the setting (RFC 9204 Section 5), and is replaced
+    /// when the peer's SETTINGS arrive.
+    pub(crate) encoder: Mutex<Encoder>,
     /// Encoder stream instructions (RFC 9204 Section 4.2) queued by the
     /// send path; the control plane writes them on the QPACK encoder
     /// stream.
@@ -176,10 +176,6 @@ pub(crate) struct SharedCodecs {
     /// Keyed by stream ID; the control plane wakes only the streams whose
     /// sections were unblocked.
     pub(crate) waiters: Mutex<FxHashMap<u64, Waker>>,
-    /// Notifier for tasks waiting for the encoder to be created (peer's
-    /// SETTINGS). `wait_for_encoder` awaits this; the control plane calls
-    /// `notify_waiters` once.
-    pub(crate) encoder_notify: Notify,
     /// Waker for connection driver (used for encoder stream pushes)
     pub(crate) driver_waiter: Mutex<Option<Waker>>,
 }
@@ -203,13 +199,12 @@ impl SharedCodecs {
         );
         Self {
             decoder: Mutex::new(decoder),
-            encoder: Mutex::new(None),
+            encoder: Mutex::new(Encoder::with_max_blocked(0, 0, true)),
             encoder_stream: Mutex::new(VecDeque::new()),
             unblocked: Mutex::new(FxHashMap::default()),
             peer_max_field_section_size: Mutex::new(None),
             local_max_field_section_size: local.max_field_section_size,
             waiters: Mutex::new(FxHashMap::default()),
-            encoder_notify: Notify::new(),
             driver_waiter: Mutex::new(None),
         }
     }
@@ -743,11 +738,11 @@ impl RequestStream {
     /// lets the transport write the QPACK output without copying it again.
     #[inline]
     fn encode_headers(&mut self, lines: &[(Bytes, Bytes)]) -> Result<(Bytes, Bytes), StreamError> {
-        let section = {
-            let mut encoder_guard = self.shared.encoder.lock();
-            let encoder = encoder_guard.as_mut().ok_or(StreamError::Message)?;
-            encoder.encode_section_with_ack_base(self.stream_id, lines)
-        };
+        let section = self
+            .shared
+            .encoder
+            .lock()
+            .encode_section_with_ack_base(self.stream_id, lines);
         let size = section.block.len() as u64;
         if let Some(limit) = *self.shared.peer_max_field_section_size.lock()
             && size > limit

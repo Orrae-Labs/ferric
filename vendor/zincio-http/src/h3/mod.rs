@@ -52,7 +52,7 @@ use crate::{
     h3::{
         control::{ControlEvent, ControlStreams},
         date::DateCache,
-        stream::{RequestStream, SharedCodecs, StreamError},
+        stream::{RequestStream, StreamError},
     },
 };
 
@@ -325,21 +325,6 @@ fn remove_invalid_http3_headers(headers: &mut http::HeaderMap) {
     }
 }
 
-/// Waits until the peer's SETTINGS bound the QPACK encoder, so field
-/// sections can be encoded (RFC 9204 Section 5).
-///
-/// The control plane wakes this task via `encoder_notify` when the
-/// SETTINGS frame arrives; no per-stream waker map is needed.
-#[inline]
-async fn wait_for_encoder(shared: &Arc<SharedCodecs>, _stream_id: u64) {
-    loop {
-        if shared.encoder.lock().is_some() {
-            return;
-        }
-        shared.encoder_notify.notified().await;
-    }
-}
-
 /// Writes an interim (1xx) response HEADERS frame.
 #[inline]
 async fn send_interim_response(
@@ -352,17 +337,14 @@ async fn send_interim_response(
         .map_err(h3_stream_error_to_io)
 }
 
-/// Writes the response HEADERS frame for `status`/`headers`, waiting for
-/// the peer's SETTINGS first.
+/// Writes the response HEADERS frame for `status`/`headers`. This does not wait
+/// for the peer's SETTINGS (RFC 9114 Section 7.2.4.2).
 #[inline]
 async fn send_response(
     stream: &SharedRequest,
-    shared: &Arc<SharedCodecs>,
-    stream_id: u64,
     status: StatusCode,
     headers: &http::HeaderMap,
 ) -> Result<(), std::io::Error> {
-    wait_for_encoder(shared, stream_id).await;
     let mut guard = stream.lock().await;
 
     std::future::poll_fn(|cx| guard.poll_send_response(cx, status, headers))
@@ -421,7 +403,6 @@ async fn send_finish(stream: &SharedRequest) -> Result<(), std::io::Error> {
 #[allow(clippy::too_many_arguments)]
 async fn handle_request<F, Fut, ResB, ResBE, ResE>(
     stream: SharedRequest,
-    shared: Arc<SharedCodecs>,
     stream_id: u64,
     request_fn: Rc<F>,
     date_cache: DateCache,
@@ -603,16 +584,7 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             Some(futures_util::future::Either::Right(Ok((headers, sender)))) => {
                 sender
                     .into_inner()
-                    .send(
-                        send_response(
-                            &stream,
-                            &shared,
-                            stream_id,
-                            StatusCode::EARLY_HINTS,
-                            &headers,
-                        )
-                        .await,
-                    )
+                    .send(send_response(&stream, StatusCode::EARLY_HINTS, &headers).await)
                     .ok();
             }
             Some(futures_util::future::Either::Right(Err(()))) => {
@@ -678,8 +650,6 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
     let (response_parts, mut response_body) = response.into_parts();
     if let Err(error) = send_response(
         &stream,
-        &shared,
-        stream_id,
         if upgrade.is_some() && response_parts.status == StatusCode::SWITCHING_PROTOCOLS {
             // HTTP/3 upgrades use 200 OK, not 101 Switching Protocols
             StatusCode::OK
@@ -1183,14 +1153,12 @@ where
                                         )));
                                     let request_fn = request_fn.clone();
                                     let date_cache = date_cache.clone();
-                                    let shared = shared.clone();
                                     let conn_state_for_task = conn_state.clone();
                                     let stream_error_callback = stream_error_callback.clone();
                                     zincio::spawn(async move {
                                         let _end = end_tx;
                                         handle_request(
                                             request_stream,
-                                            shared.clone(),
                                             id,
                                             request_fn,
                                             date_cache,

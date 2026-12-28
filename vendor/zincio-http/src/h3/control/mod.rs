@@ -195,7 +195,7 @@ pub(crate) struct ControlStreams {
 
     // The connection's QPACK codecs, shared with the request streams. The
     // decoder's capacity is fixed by our own SETTINGS; the encoder is
-    // created when the peer's SETTINGS bound its table.
+    // replaced when the peer's SETTINGS bound its table.
     shared: Arc<SharedCodecs>,
 
     settings_received: bool,
@@ -244,7 +244,7 @@ impl ControlStreams {
     /// The QPACK codecs shared with the connection's request streams.
     ///
     /// The decoder's capacity is fixed by our own SETTINGS; the encoder is
-    /// created once the peer's SETTINGS bound its table (see
+    /// replaced once the peer's SETTINGS bound its table (see
     /// [`ControlStreams::poll_read`]).
     #[inline]
     pub(crate) fn shared(&self) -> &Arc<SharedCodecs> {
@@ -557,13 +557,8 @@ impl ControlStreams {
             if let Some(stream) = self.in_decoder.as_mut() {
                 match stream.poll_recv(cx).map_err(ControlError::from)? {
                     Poll::Ready(Some(chunk)) => {
-                        {
-                            let mut encoder_guard = self.shared.encoder.lock();
-                            if let Some(encoder) = encoder_guard.as_mut()
-                                && let Err(err) = encoder.feed_decoder_stream(&chunk)
-                            {
-                                return Poll::Ready(Err(ControlError::Qpack(err)));
-                            }
+                        if let Err(err) = self.shared.encoder.lock().feed_decoder_stream(&chunk) {
+                            return Poll::Ready(Err(ControlError::Qpack(err)));
                         }
                         {
                             let mut decoder = self.shared.decoder.lock();
@@ -682,13 +677,9 @@ impl ControlStreams {
                         return Poll::Ready(Err(ControlError::StreamCreation));
                     }
                     if !leftover.is_empty() {
+                        if let Err(err) = self.shared.encoder.lock().feed_decoder_stream(&leftover)
                         {
-                            let mut encoder_guard = self.shared.encoder.lock();
-                            if let Some(encoder) = encoder_guard.as_mut()
-                                && let Err(err) = encoder.feed_decoder_stream(&leftover)
-                            {
-                                return Poll::Ready(Err(ControlError::Qpack(err)));
-                            }
+                            return Poll::Ready(Err(ControlError::Qpack(err)));
                         }
                         let mut decoder = self.shared.decoder.lock();
                         if let Err(err) = decoder.feed_decoder_stream(&leftover) {
@@ -727,15 +718,14 @@ impl ControlStreams {
                 self.settings_received = true;
                 self.peer.apply(&settings);
                 {
-                    *self.shared.encoder.lock() = Some(Encoder::with_max_blocked(
+                    *self.shared.encoder.lock() = Encoder::with_max_blocked(
                         self.peer.qpack_max_table_capacity(),
                         self.peer.qpack_blocked_streams(),
                         true,
-                    ));
+                    );
                     *self.shared.peer_max_field_section_size.lock() =
                         self.peer.max_field_section_size();
                 }
-                self.shared.encoder_notify.notify_waiters();
                 self.events
                     .push_back(ControlEvent::Settings(self.peer.clone()));
             }

@@ -425,6 +425,7 @@
 - **Extended CONNECT over HTTP/3 needs a complete target**: with `h3_enable_connect_protocol`, an extended CONNECT request without `:scheme`, `:authority` or `:path` is malformed and now always resets its stream with `H3_MESSAGE_ERROR`.
 - **HTTP/3 request bodies are not collected in memory**: Ferron stored each `DATA` frame as a whole before it passed the body on, and refused frames above 16 MiB. A body is now passed on while it arrives, whatever its frame size. Unknown frames are skipped without storing them, a connection can have at most 16 MiB of unread data, and frames that are not allowed on the control stream close the connection at once.
 - **HTTP/3 requests must match their `Content-Length`**: Ferron accepted a request over HTTP/3 whose body was longer or shorter than its `Content-Length`, or whose `Content-Length` was not a number or had different values. Such a request is now malformed: its stream is reset with `H3_MESSAGE_ERROR`, and a body error reaches the backend or the application as an error instead of a normal end.
+- **HTTP/3 responses do not wait for the client settings**: a request of a client that sent no `SETTINGS` frame stayed open without a response and without a time limit. Ferron now answers at once, and uses header compression with a dynamic table only after the settings arrive.
 
 #### HTTP basic authentication
 

@@ -385,3 +385,15 @@ async fn a_connection_error_in_a_body_closes_the_connection() {
         .await;
     }
 }
+
+// Requirement: a response does not wait for the SETTINGS of the client
+// (RFC 9114 Section 7.2.4.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_response_does_not_wait_for_settings() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |_| Box::pin(async { respond("ok") })).await;
+        assert_eq!(pair.get().await, ("200".into(), b"ok".to_vec()));
+        pair.stop().await;
+    })
+    .await;
+}
