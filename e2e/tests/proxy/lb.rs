@@ -151,7 +151,6 @@ async fn test_lb() {
     // Fix test flakiness, maybe caused by networking issues?
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-    // Helper to test an algorithm
     let test_algo = |host: &'static str, count: usize, backend_order: BackendOrder| {
         let client = client.clone();
         async move {

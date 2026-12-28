@@ -114,8 +114,6 @@ ferron-affinity-cookie:80 {
     );
     let body1 = resp1.text().await.unwrap();
 
-    // The cookie should be set on the response (we can't easily verify without cookie parsing)
-    // Subsequent requests should work correctly
     for _ in 0..5 {
         let resp = client
             .get(format!("http://localhost:{port}/whoami"))
