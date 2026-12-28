@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use testcontainers::{
     ContainerAsync, GenericBuildableImage, GenericImage, ImageExt, TestcontainersError,
     core::{BuildImageOptions, ContainerPort, Mount, WaitFor, wait::HttpWaitStrategy},
     runners::{AsyncBuilder, AsyncRunner},
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::OnceCell;
 
 static FERRON_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
@@ -24,6 +26,43 @@ pub fn ensure_crypto_provider() {
     // Installing fails only when another test in this binary did it first.
     let _provider_already_installed =
         rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+/// Repeats `attempt` until it returns a value.
+///
+/// # Errors
+///
+/// Returns an error when there is no value after 30 seconds.
+pub async fn poll_until<T>(
+    mut attempt: impl AsyncFnMut() -> Option<T>,
+) -> Result<T, tokio::time::error::Elapsed> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(value) = attempt().await {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+}
+
+/// Sends `request` as it is to a port on localhost and reads until the server closes the
+/// connection.
+///
+/// # Errors
+///
+/// Returns the error of a failed connect, write or read, or `TimedOut` when the exchange takes
+/// longer than 10 seconds.
+pub async fn raw_exchange(port: u16, request: &[u8]) -> std::io::Result<String> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        stream.write_all(request).await?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await?;
+        Ok(String::from_utf8_lossy(&response).into_owned())
+    })
+    .await?
 }
 
 /// # Errors

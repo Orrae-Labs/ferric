@@ -1,13 +1,10 @@
 use std::io::Write;
-use std::time::Duration;
 
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt, TestcontainersError,
     core::{ContainerPort, Mount, WaitFor},
     runners::AsyncRunner,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 use e2e::common;
 
@@ -20,7 +17,7 @@ async fn create_ferron_container(
     let ferron_image = common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
-        .with_wait_for(WaitFor::seconds(5))
+        .with_wait_for(WaitFor::message_on_stdout("HTTP server listening on"))
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
             "/var/www/ferron",
@@ -31,40 +28,6 @@ async fn create_ferron_container(
         ))
         .start()
         .await
-}
-
-async fn wait_until_ready(port: u16, send: &[u8], expected: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        assert!(
-            std::time::Instant::now() <= deadline,
-            "Timed out waiting for container on port {port}"
-        );
-        let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            continue;
-        };
-        if stream.write_all(send).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            continue;
-        }
-        stream.flush().await.unwrap_or_default();
-        let mut buf = vec![0u8; 4096];
-        match stream.read(&mut buf).await {
-            Ok(0) => {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                continue;
-            }
-            Ok(_) => {
-                let resp = String::from_utf8_lossy(&buf);
-                if resp.contains(expected) {
-                    return;
-                }
-            }
-            Err(_) => {}
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
 }
 
 fn make_v1_header(
@@ -87,42 +50,6 @@ fn make_v2_header_tcp4(src_ip: [u8; 4], dst_ip: [u8; 4], src_port: u16, dst_port
     header.extend_from_slice(&src_port.to_be_bytes());
     header.extend_from_slice(&dst_port.to_be_bytes());
     header
-}
-
-async fn send_proxy_then_http(
-    port: u16,
-    proxy_header: &[u8],
-    http_request: &[u8],
-) -> Result<Vec<u8>, String> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
-        .await
-        .map_err(|e| format!("connect: {e}"))?;
-    stream
-        .write_all(proxy_header)
-        .await
-        .map_err(|e| format!("write proxy header: {e}"))?;
-    stream
-        .write_all(http_request)
-        .await
-        .map_err(|e| format!("write http: {e}"))?;
-    stream.flush().await.map_err(|e| format!("flush: {e}"))?;
-
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        match stream.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
-    }
-    Ok(buf)
-}
-
-fn parse_status_code(response: &[u8]) -> Option<u16> {
-    String::from_utf8_lossy(response)
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
 }
 
 #[tokio::test]
@@ -161,26 +88,11 @@ async fn test_proxy_protocol_v1() {
     let proxy_header = make_v1_header("TCP4", "10.0.0.1", "10.0.0.2", 54321, 80);
     let http_request = b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
 
-    wait_until_ready(
-        ferron_port,
-        &[&proxy_header[..], &http_request[..]].concat(),
-        "200",
-    )
-    .await;
-
-    let response = send_proxy_then_http(ferron_port, &proxy_header, http_request)
+    let response = common::raw_exchange(ferron_port, &[&proxy_header, &http_request[..]].concat())
         .await
-        .expect("request failed");
-    assert_eq!(
-        parse_status_code(&response),
-        Some(200),
-        "Response: {:?}",
-        String::from_utf8_lossy(&response)
-    );
-    assert!(
-        String::from_utf8_lossy(&response).contains("hello proxy"),
-        "Response body should contain 'hello proxy'"
-    );
+        .unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    assert!(response.ends_with("\r\n\r\nhello proxy"), "{response}");
 }
 
 #[tokio::test]
@@ -219,26 +131,11 @@ async fn test_proxy_protocol_v2() {
     let proxy_header = make_v2_header_tcp4([10, 0, 0, 1], [10, 0, 0, 2], 54321, 80);
     let http_request = b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
 
-    wait_until_ready(
-        ferron_port,
-        &[&proxy_header[..], &http_request[..]].concat(),
-        "200",
-    )
-    .await;
-
-    let response = send_proxy_then_http(ferron_port, &proxy_header, http_request)
+    let response = common::raw_exchange(ferron_port, &[&proxy_header, &http_request[..]].concat())
         .await
-        .expect("request failed");
-    assert_eq!(
-        parse_status_code(&response),
-        Some(200),
-        "Response: {:?}",
-        String::from_utf8_lossy(&response)
-    );
-    assert!(
-        String::from_utf8_lossy(&response).contains("hello proxy v2"),
-        "Response body should contain 'hello proxy v2'"
-    );
+        .unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    assert!(response.ends_with("\r\n\r\nhello proxy v2"), "{response}");
 }
 
 #[tokio::test]
@@ -274,39 +171,17 @@ async fn test_proxy_protocol_malformed_rejected() {
         .await
         .expect("Failed to get host port");
 
-    {
-        let proxy_header = make_v1_header("TCP4", "10.0.0.1", "10.0.0.2", 54321, 80);
-        let http_request =
-            b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-        wait_until_ready(
-            ferron_port,
-            &[&proxy_header[..], &http_request[..]].concat(),
-            "200",
-        )
-        .await;
-    }
-
-    let mut stream = TcpStream::connect(("127.0.0.1", ferron_port))
-        .await
-        .expect("connect failed");
-    stream
-        .write_all(b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    let http_request = b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let proxy_header = make_v1_header("TCP4", "10.0.0.1", "10.0.0.2", 54321, 80);
+    let accepted = common::raw_exchange(ferron_port, &[&proxy_header, &http_request[..]].concat())
         .await
         .unwrap();
-    stream.flush().await.unwrap();
+    assert!(accepted.starts_with("HTTP/1.1 200 "), "{accepted}");
 
-    let mut buf = [0u8; 1024];
-    let result = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await;
-
-    // When PROXY protocol is enabled and the header is missing/malformed,
-    // Ferron should close the connection.
-    match result {
-        Ok(Ok(0) | Err(_)) => {} // a clean close and a connection reset are both expected
-        Err(elapsed) => panic!("Expected connection to be dropped, but it stayed open: {elapsed}"),
-        Ok(Ok(n)) => {
-            let resp = String::from_utf8_lossy(&buf[..n]);
-            panic!("Expected connection to be dropped, but got response ({n} bytes): {resp}");
-        }
+    // Requirement: a connection without a valid PROXY header is closed without a response.
+    match common::raw_exchange(ferron_port, http_request).await {
+        Ok(response) => assert_eq!(response, ""),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset, "{error}"),
     }
 }
 
@@ -349,16 +224,15 @@ named.example.com:80 {
     let proxy_header = make_v1_header("TCP4", "10.0.0.1", "10.0.0.2", 54321, 80);
     let http_request =
         b"GET /index.html HTTP/1.1\r\nHost: named.example.com\r\nConnection: close\r\n\r\n";
-    let response = send_proxy_then_http(ferron_port, &proxy_header, http_request)
+    let response = common::raw_exchange(ferron_port, &[&proxy_header, &http_request[..]].concat())
         .await
-        .expect("send failed");
+        .unwrap();
 
-    assert_eq!(
-        parse_status_code(&response),
-        Some(200),
-        "expected the global `protocol_proxy` to be honored, got: {}",
-        String::from_utf8_lossy(&response)
+    assert!(
+        response.starts_with("HTTP/1.1 200 "),
+        "expected the global `protocol_proxy` to be honored, got: {response}"
     );
+    assert!(response.ends_with("\r\n\r\nhello proxy"), "{response}");
 
     container.stop().await.unwrap();
 }
