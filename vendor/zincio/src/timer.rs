@@ -89,8 +89,9 @@ impl Timer {
         }
         let since_start = deadline.saturating_duration_since(self.start);
         // Rounded up: a timer is never early.
-        let tick = whole_millis(since_start)
-            + u64::from(!since_start.subsec_nanos().is_multiple_of(NANOS_PER_MILLI));
+        let tick = whole_millis(since_start).saturating_add(u64::from(
+            !since_start.subsec_nanos().is_multiple_of(NANOS_PER_MILLI),
+        ));
         Some(self.queue.borrow_mut().insert(waker, tick))
     }
 

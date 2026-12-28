@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::deadline_after;
 use crate::executor::current_timer;
 use crate::timer::{Timer, TimerHandle};
 
@@ -54,7 +55,7 @@ impl Sleep {
             fired: Cell::new(false),
             yield_scheduled: Cell::new(false),
             zero_behavior: ZeroBehavior::Immediate,
-            deadline: Instant::now() + duration,
+            deadline: deadline_after(Instant::now(), duration),
             timer: None,
         }
     }
@@ -68,7 +69,7 @@ impl Sleep {
             fired: Cell::new(false),
             yield_scheduled: Cell::new(false),
             zero_behavior,
-            deadline: Instant::now() + duration,
+            deadline: deadline_after(Instant::now(), duration),
             timer: None,
         }
     }

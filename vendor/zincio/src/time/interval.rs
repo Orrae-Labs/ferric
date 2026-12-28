@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::sleep::Sleep;
+use super::{deadline_after, sleep::Sleep};
 
 /// How to handle missed ticks for `Interval`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +71,9 @@ impl Interval {
         let now = Instant::now();
 
         // Determine base next (the previous next_deadline or now+period)
-        let base_next = self.next_deadline.unwrap_or_else(|| now + self.period);
+        let base_next = self
+            .next_deadline
+            .unwrap_or_else(|| deadline_after(now, self.period));
 
         match self.missed_tick_behavior {
             MissedTickBehavior::Skip => {
@@ -85,7 +87,7 @@ impl Interval {
                         // Use a loop; the number of iterations is typically small.
                         let mut cnt: u64 = 0;
                         while target <= now {
-                            target += self.period;
+                            target = deadline_after(target, self.period);
                             cnt = cnt.saturating_add(1);
                             // Safety: in pathological cases we break after huge iterations,
                             // but such large loops are unlikely in practice.
@@ -106,7 +108,7 @@ impl Interval {
                 }
 
                 // Schedule next deadline for subsequent tick
-                self.next_deadline = Some(target + self.period);
+                self.next_deadline = Some(deadline_after(target, self.period));
                 1
             }
             MissedTickBehavior::CatchUp => {
@@ -119,13 +121,13 @@ impl Interval {
                     } else {
                         Sleep::new(remaining).await;
                     }
-                    self.next_deadline = Some(base_next + self.period);
+                    self.next_deadline = Some(deadline_after(base_next, self.period));
                     1
                 } else {
                     // We missed one or more ticks. Compute how many.
                     if self.period.as_nanos() == 0 {
                         // If period is zero, avoid infinite loops; treat as a single tick.
-                        self.next_deadline = Some(Instant::now() + self.period);
+                        self.next_deadline = Some(Instant::now());
                         return 1;
                     }
 
@@ -137,11 +139,11 @@ impl Interval {
                     // Advance base_next by `missed` periods to compute the next deadline.
                     let mut new_next = base_next;
                     for _ in 0..missed {
-                        new_next += self.period;
+                        new_next = deadline_after(new_next, self.period);
                     }
 
                     // Set next_deadline to the instant after the catch-up window.
-                    self.next_deadline = Some(new_next + self.period);
+                    self.next_deadline = Some(deadline_after(new_next, self.period));
 
                     missed
                 }
