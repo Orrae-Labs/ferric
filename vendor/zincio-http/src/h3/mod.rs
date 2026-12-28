@@ -1001,6 +1001,7 @@ where
                     // Hand the request streams' queued QPACK encoder
                     // instructions to the control plane.
                     controls.queue_encoder_streams_from_shared(&shared);
+                    controls.queue_decoder_stream_from_shared();
 
                     // Write the control plane's outbound streams. If the peer tore
                     // it down while we were shutting down (e.g. an h3 0.0.8 client

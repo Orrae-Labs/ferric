@@ -149,6 +149,10 @@ fn map_frame_error(err: FrameError) -> ControlError {
     }
 }
 
+/// How many batches of QPACK instructions may wait for each QPACK stream. A
+/// peer that lets requests run but does not read these streams reaches it.
+const MAX_QUEUED_INSTRUCTIONS: usize = 1024;
+
 /// A control-plane event for the connection driver.
 #[derive(Debug)]
 pub(crate) enum ControlEvent {
@@ -345,15 +349,24 @@ impl ControlStreams {
     /// Call until `Ready`.
     #[inline]
     pub(crate) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ControlError>> {
-        if let Some(stream) = self.out_control.as_mut()
-            && !self.control_buf.is_empty()
-        {
-            ready!(
-                stream
-                    .poll_send(cx, &self.control_buf)
-                    .map_err(ControlError::from)?
-            );
-            self.control_buf.clear();
+        let flushed = self.poll_write_queued(cx);
+        if self.encoder_pending.len().max(self.decoder_pending.len()) > MAX_QUEUED_INSTRUCTIONS {
+            return Poll::Ready(Err(ControlError::ExcessiveLoad));
+        }
+        flushed
+    }
+
+    #[inline]
+    fn poll_write_queued(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ControlError>> {
+        if let Some(stream) = self.out_control.as_mut() {
+            if !self.control_buf.is_empty() {
+                ready!(
+                    stream
+                        .poll_send(cx, &self.control_buf)
+                        .map_err(ControlError::from)?
+                );
+                self.control_buf.clear();
+            }
         }
         if let Some(stream) = self.out_encoder.as_mut() {
             while let Some(bytes) = self.encoder_pending.front() {
@@ -432,6 +445,17 @@ impl ControlStreams {
         let mut pending = shared.encoder_stream.lock();
         if !pending.is_empty() {
             self.encoder_pending.append(&mut *pending);
+        }
+    }
+
+    /// Queues the QPACK decoder instructions of the request streams, such as
+    /// Section Acknowledgments and Stream Cancellations.
+    #[inline]
+    pub(crate) fn queue_decoder_stream_from_shared(&mut self) {
+        let mut decoder = self.shared.decoder.lock();
+        if decoder.has_decoder_stream() {
+            self.decoder_pending
+                .push_back(decoder.take_decoder_stream());
         }
     }
 

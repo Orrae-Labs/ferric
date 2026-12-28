@@ -148,14 +148,14 @@ impl Pair {
         reply.read().await.unwrap()
     }
 
-    /// Accepts the control stream of the server.
-    async fn control(&self) -> Reply {
+    /// Accepts the unidirectional stream of the server with this type.
+    async fn server_uni(&self, expected: u8) -> quinn::RecvStream {
         loop {
             let mut stream = self.client.accept_uni().await.unwrap();
             let mut ty = [0xff];
             stream.read_exact(&mut ty).await.unwrap();
-            if ty == [0x00] {
-                return Reply::new(stream);
+            if ty == [expected] {
+                return stream;
             }
         }
     }
@@ -493,7 +493,7 @@ async fn a_shutdown_answers_accepted_requests_and_rejects_later_ones() {
         let (mut send, accepted) = pair.open(&GET).await;
         send.finish().unwrap();
         started.recv().await.unwrap();
-        let mut control = pair.control().await;
+        let mut control = Reply::new(pair.server_uni(0x00).await);
         pair.shutdown.cancel();
         assert_eq!(control.goaway().await, 4);
 
@@ -520,7 +520,7 @@ async fn a_shutdown_without_requests_accepts_none() {
     within(async {
         let pair = Pair::new(Http3Options::new(), |_| Box::pin(async { respond("ok") })).await;
         let _control = pair.settings().await;
-        let mut control = pair.control().await;
+        let mut control = Reply::new(pair.server_uni(0x00).await);
         let (id, ()) = tokio::join!(control.goaway(), async { pair.shutdown.cancel() });
         assert_eq!(id, 0);
         pair.stop().await;
@@ -673,4 +673,61 @@ async fn a_tunnel_reports_its_end_to_the_application() {
         })
         .await;
     }
+}
+
+// Requirement: the client learns at once which field sections were processed
+// (RFC 9204 Sections 2.2.2.1 and 2.2.2.2), also when it sends nothing more on
+// its encoder stream, as it can reuse the memory of its table only then.
+#[tokio::test(flavor = "multi_thread")]
+async fn qpack_acknowledgments_do_not_wait_for_the_encoder_stream() {
+    within(async {
+        let options = Http3Options::new()
+            .qpack_max_table_capacity(4096)
+            .qpack_blocked_streams(16);
+        let pair = Pair::new(options, |_| {
+            Box::pin(async {
+                zincio::time::sleep(Duration::from_millis(100)).await;
+                respond("ok")
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let mut encoder = Encoder::new(4096, false);
+        let mut fields: Vec<_> = GET
+            .map(|(name, value)| (Bytes::from(name), Bytes::from(value)))
+            .to_vec();
+        fields.push(("x-name".into(), "value".into()));
+        let mut encoder_stream = pair.client.open_uni().await.unwrap();
+        encoder_stream.write_all(&[0x02]).await.unwrap();
+        let mut acknowledgments = Vec::new();
+        // The type of the stream has been read, so only instructions are left.
+        let mut decoder_stream = pair.server_uni(0x03).await;
+        for (id, last) in [(0u8, 0x80), (4, 0x84), (8, 0x48)] {
+            let section = encoder.encode_section(id.into(), &fields);
+            assert_eq!(section.encoder_stream.is_empty(), id != 0);
+            encoder_stream
+                .write_all(&section.encoder_stream)
+                .await
+                .unwrap();
+            let mut wire = BytesMut::new();
+            Frame::Headers(section.block).encode(&mut wire);
+            let (mut send, recv) = pair.client.open_bi().await.unwrap();
+            send.write_all(&wire).await.unwrap();
+            if id != 8 {
+                send.finish().unwrap();
+            }
+            while acknowledgments.last() != Some(&last) {
+                let chunk = decoder_stream.read_chunk(64, true).await.unwrap();
+                acknowledgments.extend_from_slice(&chunk.unwrap().bytes);
+            }
+            assert_eq!(Reply::new(recv).read().await.unwrap().0, "200");
+            // The rest of the request was not needed.
+            if id == 8 {
+                let stopped = send.stopped().await.unwrap();
+                assert_eq!(stopped.map(quinn::VarInt::into_inner), Some(0x0100));
+            }
+        }
+        pair.stop().await;
+    })
+    .await;
 }

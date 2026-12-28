@@ -296,6 +296,18 @@ impl Decoder {
         self.blocked.len()
     }
 
+    /// The number of streams with a field-section budget or blocked sections.
+    #[cfg(test)]
+    pub(crate) fn tracked_streams(&self) -> usize {
+        self.section_size_by_stream.len() + self.blocked_by_stream.len()
+    }
+
+    /// Whether decoder stream instructions wait to be sent.
+    #[inline]
+    pub(crate) fn has_decoder_stream(&self) -> bool {
+        !self.decoder_stream.is_empty()
+    }
+
     /// Takes the accumulated decoder stream instructions.
     #[inline]
     pub fn take_decoder_stream(&mut self) -> Bytes {
@@ -569,12 +581,16 @@ impl Decoder {
 
     /// Notifies that `stream_id` was reset or abandoned: buffered blocked
     /// sections for it are dropped and a Stream Cancellation instruction is
-    /// queued (RFC 9204 Section 2.2.2.2). Returns the instruction.
+    /// queued (RFC 9204 Section 2.2.2.2). Returns the instruction, which is
+    /// empty without a dynamic table, as there are no references to release.
     #[inline]
     pub fn stream_cancelled(&mut self, stream_id: u64) -> Bytes {
         self.blocked.retain(|b| b.stream_id != stream_id);
         self.blocked_by_stream.remove(&stream_id);
         self.section_size_by_stream.remove(&stream_id);
+        if self.max_capacity == 0 {
+            return Bytes::new();
+        }
         let mut out = Vec::new();
         integer::encode(&mut out, stream_id, 6, STREAM_CANCELLATION);
         self.decoder_stream.extend_from_slice(&out);

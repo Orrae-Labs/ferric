@@ -16,9 +16,8 @@
 //!   [`quinn::SendStream`] and `accept_uni` a read-only [`quinn::RecvStream`].
 //!   The HTTP/3 layer needs both halves on one `UniStream` handle, so the
 //!   adapter maps them onto an internal enum (see `UniStream`).
-//! - `RecvStream::poll_recv` uses a [`ReusableBoxFuture`] wrapping
-//!   `read_chunk(usize::MAX, true)` (ordered reads only), the same
-//!   zero-copy pattern `h3-quinn` uses.
+//! - `RecvStream::poll_recv` polls `read_chunk(usize::MAX, true)`, which
+//!   returns the received chunks in order and without a copy.
 //! - `SendStream::poll_send` must consume its whole buffer, so partial
 //!   `poll_write` results are staged in an internal `BytesMut` remainder.
 //!
@@ -34,7 +33,6 @@ use std::{
 
 use bytes::{Buf, Bytes};
 use futures_util::{Stream, StreamExt, ready, stream};
-use tokio_util::sync::ReusableBoxFuture;
 
 use crate::h3::error::TransportError;
 use crate::h3::transport::{
@@ -273,66 +271,35 @@ impl Send {
     }
 }
 
-type ReadChunkFuture = ReusableBoxFuture<
-    'static,
-    (
-        quinn::RecvStream,
-        Result<Option<quinn::Chunk>, quinn::ReadError>,
-    ),
->;
-
 /// The receive half of a QUIC stream, adapted to [`RecvStreamTrait`].
-pub(crate) struct Recv {
-    stream: Option<quinn::RecvStream>,
-    /// In-flight `read_chunk` future.
-    ///
-    /// `ReusableBoxFuture` holds the borrowing `read_chunk` future across
-    /// polls; the boxed stream is returned alongside the result and stashed
-    /// back so the future can be re-armed for the next chunk.
-    read_chunk_fut: ReadChunkFuture,
-}
+pub(crate) struct Recv(quinn::RecvStream);
 
 impl Recv {
     #[inline]
     fn new(stream: quinn::RecvStream) -> Self {
-        Self {
-            stream: Some(stream),
-            read_chunk_fut: ReusableBoxFuture::new(async { unreachable!("armed before poll") }),
-        }
+        Self(stream)
     }
 
     #[inline]
     fn id(&self) -> u64 {
-        self.stream.as_ref().map_or(0, |stream| stream.id().into())
+        self.0.id().into()
     }
 
     #[inline]
     fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Bytes>, TransportError>> {
-        if let Some(mut stream) = self.stream.take() {
-            self.read_chunk_fut.set(async move {
-                let chunk = stream.read_chunk(usize::MAX, true).await;
-                (stream, chunk)
-            });
-        }
-        let (stream, chunk) = ready!(self.read_chunk_fut.poll(cx));
-        self.stream = Some(stream);
-        Poll::Ready(
-            chunk
-                .map_err(map_read_error)
-                .map(|chunk| chunk.map(|chunk| chunk.bytes)),
-        )
+        // A new future for each poll loses no wake-up: quinn keeps the waker
+        // of a blocked reader with the connection, not in the future. So the
+        // stream stays at hand for `stop_sending`.
+        let read = std::pin::pin!(self.0.read_chunk(usize::MAX, true));
+        read.poll(cx)
+            .map_ok(|chunk| chunk.map(|chunk| chunk.bytes))
+            .map_err(map_read_error)
     }
 
     #[inline]
     fn stop_sending(&mut self, code: u64) -> Result<(), TransportError> {
-        let code = match quinn::VarInt::from_u64(code) {
-            Ok(code) => code,
-            Err(_) => return Err(TransportError::Other),
-        };
-        match self.stream.as_mut() {
-            Some(stream) => stream.stop(code).map_err(|_| TransportError::Other),
-            None => Err(TransportError::Other),
-        }
+        let code = quinn::VarInt::from_u64(code).map_err(|_| TransportError::Other)?;
+        self.0.stop(code).map_err(|_| TransportError::Other)
     }
 }
 

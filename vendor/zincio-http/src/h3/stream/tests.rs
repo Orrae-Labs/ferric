@@ -1093,3 +1093,56 @@ fn a_plain_connect_needs_a_port() {
         );
     }
 }
+
+// Requirement: nothing is kept for a stream that is gone, whether its request
+// was read to the end, left unread or never became decodable. The client
+// learns about the latter two (RFC 9204 Section 2.2.2.2).
+#[test]
+fn a_dropped_stream_leaves_nothing_behind() {
+    let (shared, mut peer_encoder) = shared_and_peer_encoder();
+    let mut fields = lines(&[
+        (":method", "GET"),
+        (":scheme", "https"),
+        (":authority", "example.com"),
+        (":path", "/"),
+    ]);
+    for (id, end) in [(0, "finished"), (4, "unread"), (8, "blocked")] {
+        fields.push((Bytes::from(format!("x-{end}")), Bytes::from_static(b"1")));
+        let section = peer_encoder.encode_section(id, &fields);
+        if end != "blocked" {
+            let mut decoder = shared.decoder.lock();
+            decoder
+                .feed_encoder_stream(&section.encoder_stream)
+                .unwrap();
+        }
+        let mut wire = BytesMut::new();
+        Frame::Headers(section.block).encode(&mut wire);
+        let mut stream = MockBidi::new(id);
+        stream.feed(&wire);
+        if end == "finished" {
+            stream.finish();
+        }
+        let mut request = RequestStream::new(Box::new(stream), shared.clone(), false);
+        assert_eq!(
+            request.poll_headers(&mut cx()).is_pending(),
+            end == "blocked"
+        );
+        if end == "finished" {
+            assert!(matches!(
+                request.poll_recv_data(&mut cx()),
+                Poll::Ready(Ok(None))
+            ));
+        }
+        drop(shared.decoder.lock().take_decoder_stream());
+        drop(request);
+        let mut decoder = shared.decoder.lock();
+        assert_eq!(decoder.tracked_streams(), 0, "{end}");
+        let cancellation = if end == "finished" {
+            vec![]
+        } else {
+            vec![0x40 | id as u8]
+        };
+        assert_eq!(decoder.take_decoder_stream(), cancellation, "{end}");
+        assert!(shared.waiters.lock().is_empty() && shared.unblocked.lock().is_empty());
+    }
+}

@@ -223,6 +223,16 @@ impl SharedCodecs {
             .collect()
     }
 
+    /// Wakes the connection driver, which writes the queued QPACK
+    /// instructions and closes the connection for a recorded error.
+    #[inline]
+    pub(crate) fn wake_driver(&self) {
+        let driver = self.driver_waiter.lock().take();
+        if let Some(driver) = driver {
+            driver.wake();
+        }
+    }
+
     /// Drains and returns waiters only for the given stream IDs.
     #[inline]
     pub(crate) fn take_waiters_for(&self, ids: &[u64]) -> Vec<Waker> {
@@ -385,9 +395,7 @@ impl RequestStream {
             | StreamError::ExcessiveLoad
             | StreamError::FrameUnexpected
             | StreamError::Qpack(_) => {
-                if let Some(driver) = self.shared.driver_waiter.lock().take() {
-                    driver.wake();
-                }
+                self.shared.wake_driver();
                 Some(error.h3_code())
             }
             StreamError::Transport(_) | StreamError::HeadersTooBig { .. } => None,
@@ -761,9 +769,7 @@ impl RequestStream {
         let encoder_stream = section.encoder_stream;
         if !encoder_stream.is_empty() {
             self.shared.encoder_stream.lock().push_back(encoder_stream);
-            if let Some(waiter) = self.shared.driver_waiter.lock().take() {
-                waiter.wake();
-            }
+            self.shared.wake_driver();
         }
         let mut frame_header =
             BytesMut::with_capacity(1 + crate::h3::frame::varint_size(block.len() as u64));
@@ -776,11 +782,14 @@ impl RequestStream {
     /// it blocked when a dynamic table entry is missing.
     #[inline]
     fn decode_block(&self, block: &[u8]) -> Result<Option<Vec<(Bytes, Bytes)>>, StreamError> {
-        self.shared
-            .decoder
-            .lock()
-            .decode_block(block, self.stream_id, now())
-            .map_err(StreamError::Qpack)
+        let mut decoder = self.shared.decoder.lock();
+        let headers = decoder.decode_block(block, self.stream_id, now());
+        let acknowledged = decoder.has_decoder_stream();
+        drop(decoder);
+        if acknowledged {
+            self.shared.wake_driver();
+        }
+        headers.map_err(StreamError::Qpack)
     }
 
     /// Marks the stream's receive side complete: the peer ended its send
@@ -910,6 +919,29 @@ impl RequestStream {
             self.send_buf.push_back(second);
         }
         self.poll_write(cx, Bytes::new())
+    }
+}
+
+impl Drop for RequestStream {
+    /// Releases what the connection keeps for the stream. If the request was
+    /// not read to its end, the client is told to stop sending it (RFC 9114
+    /// Section 4.1) and that its field sections may go unread (RFC 9204
+    /// Section 2.2.2.2).
+    fn drop(&mut self) {
+        if self.recv_finished {
+            self.shared.decoder.lock().stream_finished(self.stream_id);
+        } else {
+            let mut cx = Context::from_waker(Waker::noop());
+            // Fails only on a stream that has ended already.
+            let _: Poll<Result<(), StreamError>> =
+                self.poll_stop_sending(&mut cx, H3Error::NoError.code());
+            let cancellation = self.shared.decoder.lock().stream_cancelled(self.stream_id);
+            if !cancellation.is_empty() {
+                self.shared.wake_driver();
+            }
+        }
+        self.shared.unblocked.lock().remove(&self.stream_id);
+        self.shared.waiters.lock().remove(&self.stream_id);
     }
 }
 
