@@ -39,16 +39,16 @@ fn parse_arguments() -> ArgMatches {
 fn main() {
     let args = parse_arguments();
 
-    let Some(input_pathbuf) = args.get_one::<PathBuf>("input").cloned() else {
+    let Some(input_pathbuf) = args.get_one::<PathBuf>("input") else {
         eprintln!("Cannot obtain the input file path");
         std::process::exit(1);
     };
-    let Some(output_pathbuf) = args.get_one::<PathBuf>("output").cloned() else {
+    let Some(output_pathbuf) = args.get_one::<PathBuf>("output") else {
         eprintln!("Cannot obtain the output file path");
         std::process::exit(1);
     };
 
-    let kdl_config = match read_kdl_file(input_pathbuf.as_path()) {
+    let kdl_config = match read_kdl_file(input_pathbuf) {
         Ok(config) => config,
         Err(err) => {
             eprintln!("Error reading the input KDL configuration: {err}");
