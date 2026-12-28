@@ -19,6 +19,7 @@ use bytes::{Buf, Bytes, BytesMut};
 use http::{header, HeaderMap, HeaderValue, Request, Response, Version};
 use http_body::Body;
 use http_body_util::Empty;
+use futures_util::FutureExt as _;
 use memchr::memchr3_iter;
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
@@ -304,6 +305,36 @@ where
         ))
     }
 
+    fn is_shutting_down(&self) -> bool {
+        self.cancel_token
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+    }
+
+    /// Reads the next request, or returns `None` if a graceful shutdown ends the
+    /// connection first.
+    ///
+    /// A request of which some bytes have arrived when the shutdown starts is still read:
+    /// the client has sent it on a connection that it was told to reuse.
+    async fn next_request(&mut self) -> Option<Result<Option<body::ReadRequest>, std::io::Error>> {
+        let Some(token) = self.cancel_token.clone() else {
+            return Some(self.read_request().await);
+        };
+        if let Some(result) = token.run_until_cancelled(self.read_request()).await {
+            return Some(result);
+        }
+        if self.read_buf.is_empty() {
+            // Takes what the socket has already received, without waiting for more.
+            if let Some(result) = self.read_request().now_or_never() {
+                return Some(result);
+            }
+        }
+        if self.read_buf.is_empty() {
+            return None;
+        }
+        Some(self.read_request().await)
+    }
+
     #[inline]
     pub(crate) async fn handle_with_error_fn_and_zerocopy<
         F,
@@ -339,20 +370,11 @@ where
         let mut keep_alive = true;
 
         while keep_alive {
-            let (mut request, body_tx, send_continue_body) = match if let Some(timeout) =
-                self.options.header_read_timeout
-            {
-                zincio::time::timeout(timeout, async {
-                    if let Some(token) = self.cancel_token.clone() {
-                        token.run_until_cancelled(self.read_request()).await
-                    } else {
-                        Some(self.read_request().await)
-                    }
-                })
-                .await
-            } else {
-                Ok(Some(self.read_request().await))
-            } {
+            let next_request = match self.options.header_read_timeout {
+                Some(timeout) => zincio::time::timeout(timeout, self.next_request()).await,
+                None => Ok(self.next_request().await),
+            };
+            let (mut request, body_tx, send_continue_body) = match next_request {
                 Ok(Some(Ok(Some(d)))) => d,
                 Ok(Some(Ok(None))) => {
                     return Ok(());
@@ -557,6 +579,11 @@ where
                 self.write_100_continue(version).await?;
             }
 
+            // The client must not reuse a connection that ends after this response.
+            if self.is_shutting_down() {
+                keep_alive = false;
+            }
+
             let mut was_upgraded = false;
             if upgraded.load(std::sync::atomic::Ordering::Relaxed) {
                 was_upgraded = true;
@@ -594,11 +621,6 @@ where
                     },
                 ));
                 return Ok(());
-            }
-
-            if self.cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
-                // Graceful shutdown requested, break out of loop
-                break;
             }
 
             self.connection_idle = true;

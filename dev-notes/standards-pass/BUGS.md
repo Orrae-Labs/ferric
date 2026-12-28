@@ -714,7 +714,6 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - After a reload, open WebSocket connections and streams keep the configuration they started with.
 - `cargo shear` reports a redundant `flate2` ignore entry in `modules/http-compression/Cargo.toml`.
 - A reload that changes the options of two `unix` listeners whose paths differ only in the last character (`/run/web1`, `/run/web2`) is refused, because both use the same temporary name (`temporary_path` in `modules/http-server/src/server/unix.rs`).
-- A reload closes reused HTTP/1.1 connections after the response in progress without `Connection: close`, so a client that sends its next request at that moment gets an error. `zincio-http` 0.4.17 overwrites the header, so the fix belongs there (`src/h1/mod.rs`).
 - Up/down gauges in Prometheus are wrong after a reload: they start at zero, but later events are differences. This concerns `process_memory_usage` and `http_server_active_requests`.
 - The certificate expiry metric is sent only while a configuration loads, so it can be missing after a reload.
 - http-proxy starts another task for pool metrics and another for the DNS cleanup with each reload and never ends the old ones.

@@ -214,7 +214,7 @@ On Unix, a `SIGHUP` signal also reloads it.
 
 Ferron accepts connections without a break during a reload. The ports and sockets that the new configuration still has stay open. Existing connections go on with the previous configuration, but only for a short time:
 
-- A request that is in progress runs to its end. Then Ferron closes the connection.
+- A request that is in progress runs to its end. Then Ferron closes the connection. With HTTP/1.1, the response says so with `Connection: close`, unless Ferron had already started to send it when the reload came.
 - A connection without a request yet gets until 5 seconds after the reload, so that a client that has just connected gets a response. The previous configuration serves this request too, including its access rules. Ferron closes a connection whose TLS handshake ends later than that without a response.
 - The previous configuration answers only the first request of such a connection. With HTTP/2 and HTTP/3, it also answers the requests that the client has sent together with the first one.
 - Ferron closes an idle connection at once. A client that reuses its connections has to open a new one.

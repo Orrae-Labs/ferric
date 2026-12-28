@@ -50,6 +50,13 @@ impl ContinueSignal {
     }
 }
 
+/// A request, the sender of its body and the signal that asks for the body.
+pub(super) type ReadRequest = (
+    Request<Incoming>,
+    kanal::AsyncSender<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>,
+    Option<Arc<ContinueSignal>>,
+);
+
 impl<Io> Http1<Io>
 where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
@@ -347,14 +354,7 @@ where
     #[inline]
     pub(crate) async fn read_request(
         &mut self,
-    ) -> Result<
-        Option<(
-            Request<Incoming>,
-            kanal::AsyncSender<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>,
-            Option<Arc<ContinueSignal>>,
-        )>,
-        std::io::Error,
-    > {
+    ) -> Result<Option<ReadRequest>, std::io::Error> {
         let (request, body_tx, send_continue_body) = {
             let Some((head, headers)) = self.get_head().await? else {
                 return Ok(None);

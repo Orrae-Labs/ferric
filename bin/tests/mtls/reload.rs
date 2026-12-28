@@ -949,3 +949,31 @@ fn a_daemon_reloads_once_for_each_signal() {
     assert!(daemon.signal("-TERM"));
     wait_until("the daemon ends", || get_path(port, "/").is_err());
 }
+
+#[test]
+fn a_response_during_a_reload_announces_the_close() {
+    let lab = Lab::new();
+    let port = free_port();
+    let ferron = Ferron::start(lab.path(), "edge", port, &hosts_config(port, "first", &[]));
+    let mut stream = connect(port).unwrap();
+    write!(
+        stream,
+        "POST / HTTP/1.1\r\nHost: load.example\r\nContent-Length: 2\r\n\r\na"
+    )
+    .unwrap();
+    // Without this, the request could arrive after the reload.
+    std::thread::sleep(Duration::from_millis(300));
+    ferron.reload_with(&hosts_config(port, "second", &[]));
+    wait_until("the new configuration is loaded", || {
+        get(port, "load.example", &[]).text.contains("second")
+    });
+
+    // `exchange` reads until the server closes the connection.
+    let response = exchange(&mut stream, "b").unwrap();
+    assert_ok(&response, "first");
+    assert!(
+        response.text.to_lowercase().contains("connection: close"),
+        "{}",
+        response.text
+    );
+}
