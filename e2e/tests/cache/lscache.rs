@@ -127,6 +127,15 @@ impl LSCacheTestContext {
     }
 }
 
+fn ls_cache(response: &reqwest::Response) -> &str {
+    response
+        .headers()
+        .get("X-LiteSpeed-Cache")
+        .expect("X-LiteSpeed-Cache header missing")
+        .to_str()
+        .unwrap()
+}
+
 const BASE_CONFIG_OVERRIDE_LS: &str = r#"
 *:80 {
   proxy "http://backend:3000"
@@ -151,13 +160,7 @@ async fn test_lscache_miss_then_hit() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "miss");
+    assert_eq!(ls_cache(&resp), "miss");
     assert_eq!(resp.text().await.unwrap(), "first");
 
     let resp = ctx
@@ -170,13 +173,7 @@ async fn test_lscache_miss_then_hit() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
     assert_eq!(resp.text().await.unwrap(), "first");
 }
 
@@ -197,13 +194,7 @@ async fn test_lscache_hop_by_hop_headers_stripped_on_serve() {
 
     let resp = ctx.get_with_headers("/cache-test", &headers).await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
     for name in ["Connection", "X-Custom", "Keep-Alive"] {
         assert!(
             resp.headers().get(name).is_none(),
@@ -227,13 +218,7 @@ async fn test_lscache_private_cache() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "miss");
+    assert_eq!(ls_cache(&resp), "miss");
 
     let resp = ctx
         .get_with_headers(
@@ -246,13 +231,7 @@ async fn test_lscache_private_cache() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit,private");
+    assert_eq!(ls_cache(&resp), "hit,private");
 }
 
 #[tokio::test]
@@ -269,23 +248,11 @@ async fn test_lscache_private_hit_rehydrates_lsc_cookie_but_not_origin_set_cooki
 
     let resp = ctx.get_with_headers("/private-cookie-test", &headers).await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "miss");
+    assert_eq!(ls_cache(&resp), "miss");
 
     let resp = ctx.get_with_headers("/private-cookie-test", &headers).await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit,private");
+    assert_eq!(ls_cache(&resp), "hit,private");
 
     let set_cookies: Vec<&str> = resp
         .headers()
@@ -314,13 +281,8 @@ async fn test_lscache_no_store() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert!(ls_cache == "miss" || ls_cache == "bypass");
+    let cache_result = ls_cache(&resp);
+    assert!(cache_result == "miss" || cache_result == "bypass");
     assert_eq!(resp.text().await.unwrap(), "v1");
 
     let resp = ctx
@@ -384,13 +346,7 @@ async fn test_lscache_override_standard_no_store() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
     assert_eq!(resp.text().await.unwrap(), "cached");
 }
 
@@ -632,13 +588,7 @@ async fn test_lscache_tag() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "miss");
+    assert_eq!(ls_cache(&resp), "miss");
     assert_eq!(resp.text().await.unwrap(), "tagged");
 
     let resp = ctx
@@ -652,13 +602,7 @@ async fn test_lscache_tag() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
     assert_eq!(resp.text().await.unwrap(), "tagged");
 }
 
@@ -690,13 +634,7 @@ async fn test_lscache_purge_by_tag() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
     assert_eq!(resp.text().await.unwrap(), "before-purge");
 
     let resp = ctx
@@ -721,13 +659,7 @@ async fn test_lscache_purge_by_tag() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "miss");
+    assert_eq!(ls_cache(&resp), "miss");
     assert_eq!(resp.text().await.unwrap(), "after-purge");
 }
 
@@ -742,13 +674,7 @@ async fn test_lscache_purge_by_url() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "miss");
+    assert_eq!(ls_cache(&resp), "miss");
     assert_eq!(resp.text().await.unwrap(), "OK");
 
     let resp = ctx
@@ -758,13 +684,7 @@ async fn test_lscache_purge_by_url() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
 
     let resp = ctx
         .get_with_headers(
@@ -785,13 +705,7 @@ async fn test_lscache_purge_by_url() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "miss");
+    assert_eq!(ls_cache(&resp), "miss");
 }
 
 #[tokio::test]
@@ -910,13 +824,7 @@ async fn test_lsc_cookie_to_set_cookie() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
     let set_cookie = resp
         .headers()
         .get_all("Set-Cookie")
@@ -994,13 +902,7 @@ async fn test_lscache_public_tag_with_private_cache() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "miss");
+    assert_eq!(ls_cache(&resp), "miss");
     assert_eq!(resp.text().await.unwrap(), "priv-with-pub-tag");
 
     let resp = ctx
@@ -1015,13 +917,7 @@ async fn test_lscache_public_tag_with_private_cache() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit,private");
+    assert_eq!(ls_cache(&resp), "hit,private");
     assert_eq!(resp.text().await.unwrap(), "priv-with-pub-tag");
 }
 
@@ -1036,13 +932,8 @@ async fn test_lscache_bypass_uncacheable_status() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert!(ls_cache == "bypass" || ls_cache == "miss");
+    let cache_result = ls_cache(&resp);
+    assert!(cache_result == "bypass" || cache_result == "miss");
 
     let resp = ctx
         .get_with_headers(
@@ -1051,13 +942,8 @@ async fn test_lscache_bypass_uncacheable_status() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert!(ls_cache == "bypass" || ls_cache == "miss"); // Second time, it must not be stored
+    let cache_result = ls_cache(&resp);
+    assert!(cache_result == "bypass" || cache_result == "miss"); // Second time, it must not be stored
 }
 
 #[tokio::test]
@@ -1075,13 +961,8 @@ async fn test_lscache_shared_cache_control() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert!(ls_cache == "miss" || ls_cache == "hit");
+    let cache_result = ls_cache(&resp);
+    assert!(cache_result == "miss" || cache_result == "hit");
     assert_eq!(resp.text().await.unwrap(), "shared-content");
 
     let resp = ctx
@@ -1283,14 +1164,7 @@ async fn test_lscache_vary_value() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
     assert_eq!(resp.text().await.unwrap(), "mobile-version");
 
     // Desktop request still hits the default variant.
@@ -1435,14 +1309,7 @@ async fn test_lscache_combined_vary_cookie_and_value() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
     assert_eq!(resp.text().await.unwrap(), "region-us");
 
     // Same cookie but a different segment misses (other variant).
@@ -1511,13 +1378,7 @@ async fn test_lscache_purge_method() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
     assert_eq!(resp.text().await.unwrap(), "before-purge");
 
     let resp = ctx.purge("/purge-method-test").await;
@@ -1533,13 +1394,7 @@ async fn test_lscache_purge_method() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "miss");
+    assert_eq!(ls_cache(&resp), "miss");
     assert_eq!(resp.text().await.unwrap(), "after-purge");
 }
 
@@ -1599,13 +1454,7 @@ async fn test_lscache_purge_propagation_loop_prevention() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "hit");
+    assert_eq!(ls_cache(&resp), "hit");
     assert_eq!(resp.text().await.unwrap(), "original-content");
 
     // Send PURGE with X-Purge-Source: propagation header.
@@ -1647,13 +1496,7 @@ async fn test_lscache_purge_propagation_loop_prevention() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let ls_cache = resp
-        .headers()
-        .get("X-LiteSpeed-Cache")
-        .expect("X-LiteSpeed-Cache header missing")
-        .to_str()
-        .unwrap();
-    assert_eq!(ls_cache, "miss");
+    assert_eq!(ls_cache(&resp), "miss");
     assert_eq!(resp.text().await.unwrap(), "after-propagated-purge");
 }
 
@@ -1665,19 +1508,7 @@ async fn test_lscache_purge_propagation_outbound_webhook() {
 
     let network = "e2e-test-lscache-propagation-webhook";
 
-    let backend_image = common::build_lscache_backend_image().await.unwrap();
-    let _backend = backend_image
-        .with_exposed_port(ContainerPort::Tcp(3000))
-        .with_wait_for(WaitFor::Http(Box::new(
-            HttpWaitStrategy::new("/")
-                .with_port(ContainerPort::Tcp(3000))
-                .with_response_matcher(|_| true),
-        )))
-        .with_network(network)
-        .with_hostname("backend")
-        .start()
-        .await
-        .unwrap();
+    let _backend = create_backend_container(network).await.unwrap();
 
     let control_plane_image = common::build_mock_control_plane_image().await.unwrap();
     let control_plane = control_plane_image
@@ -1713,21 +1544,7 @@ async fn test_lscache_purge_propagation_outbound_webhook() {
         .write_all(config.as_bytes())
         .unwrap();
 
-    let ferron_image = common::build_ferron_image().await.unwrap();
-    let ferron = ferron_image
-        .with_exposed_port(ContainerPort::Tcp(80))
-        .with_wait_for(WaitFor::Http(Box::new(
-            HttpWaitStrategy::new("/")
-                .with_port(ContainerPort::Tcp(80))
-                .with_response_matcher(|_| true),
-        )))
-        .with_network(network)
-        .with_hostname("ferron")
-        .with_mount(Mount::bind_mount(
-            config_file.path().to_string_lossy().to_string(),
-            "/etc/ferron.conf",
-        ))
-        .start()
+    let ferron = create_ferron_container(network, config_file.path())
         .await
         .unwrap();
 
