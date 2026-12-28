@@ -23,7 +23,6 @@ pub type SendTcpStreamPollDropGuard = SendStreamPollDropGuard<PollTcpStream>;
 #[cfg(unix)]
 pub type SendUnixStreamPoll = SendStreamPoll<PollUnixStream>;
 
-/// A trait that allows a stream to be wrapped in a `SendStreamPoll`.
 #[cfg(unix)]
 trait SendableStreamPoll: Sized + AsyncRead + AsyncWrite + IntoRawFd + AsRawFd + Unpin {
     /// Creates a `SendableStreamPoll` from a raw file descriptor.
@@ -39,7 +38,6 @@ trait SendableStreamPoll: Sized + AsyncRead + AsyncWrite + IntoRawFd + AsRawFd +
     unsafe fn from_raw_fd(fd: RawFd) -> std::io::Result<Self>;
 }
 
-/// A trait that allows a stream to be wrapped in a `SendStreamPoll`.
 #[cfg(windows)]
 trait SendableStreamPoll: Sized + AsyncRead + AsyncWrite + IntoRawSocket + AsRawSocket + Unpin {
     /// Creates a `SendableStreamPoll` from a raw socket.
@@ -139,7 +137,6 @@ pub struct SendStreamPoll<S: SendableStreamPoll> {
     reason = "`SendableStreamPoll` is internal: making it public would expose its unsafe raw-fd constructor"
 )]
 impl<S: SendableStreamPoll> SendStreamPoll<S> {
-    /// Creates a new wrapper from a zincio poll-based stream.
     #[inline]
     pub fn new(inner: S) -> Self {
         #[cfg(unix)]
@@ -187,7 +184,6 @@ impl<S: SendableStreamPoll> SendStreamPoll<S> {
         );
         self.obtained_dropped = true;
         let inner = self.inner.as_ref().map(|inner| {
-            // Copy the inner TcpStreamPoll
             let mut inner_data = std::mem::MaybeUninit::uninit();
             // SAFETY: `inner` is a valid, aligned `S` and `inner_data` is a
             // separate allocation of the same type, so the regions do not
@@ -377,6 +373,10 @@ impl<S: SendableStreamPoll> Drop for SendStreamPoll<S> {
         if self.marked_dropped.swap(true, Ordering::Relaxed) {
             // The drop guard already released the stream; dropping `inner`
             // too would release it twice, so leave it undropped.
+            // FIXME: the guard releases the stream without closing its socket.
+            // If the guard fired and no I/O rebuilt the stream since, nothing
+            // closes the socket, for example when an upgraded connection is
+            // dropped unused.
             let _released_by_guard = ManuallyDrop::new(self.inner.take());
         } else {
             // Rebuild on this thread (if needed) so `inner` drops where it
@@ -418,7 +418,6 @@ impl<S: SendableStreamPoll> Drop for SendStreamPollDropGuard<S> {
         if let Some(inner) = self.inner.take()
             && !self.marked_dropped.swap(true, Ordering::Relaxed)
         {
-            // Drop if not marked as dropped
             // Release the copy without closing the fd: the wrapper may
             // still rebuild a stream from it.
             #[cfg(unix)]

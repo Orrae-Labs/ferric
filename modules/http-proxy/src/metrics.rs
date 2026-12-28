@@ -172,7 +172,6 @@ pub(crate) fn inject_upstream_state_span_attributes(
 ) {
     let sa = ctx.get_span_attributes();
 
-    // Circuit breaker state
     if let Some(cb) = circuit_breaker_state.get(backend) {
         sa.insert(
             "ferron.proxy.upstream.circuit_state",
@@ -180,7 +179,6 @@ pub(crate) fn inject_upstream_state_span_attributes(
         );
     }
 
-    // Flapping state
     if let Some(flapping) = flapping_state.get(backend) {
         sa.insert(
             "ferron.proxy.upstream.is_flapping",
@@ -421,7 +419,6 @@ fn backend_attrs(
     attrs
 }
 
-/// Emit idle/outstanding connection gauges for each backend and worker thread.
 fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
     use crate::connections::PoolDepth;
 
@@ -451,7 +448,6 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
     }
 }
 
-/// Emit the per-upstream local connection limit and the global connection limit.
 fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink) {
     let local_limit_snapshot = crate::connections::POOL_STATS.snapshot_local_limits();
     for (upstream, limit) in local_limit_snapshot {
@@ -480,7 +476,6 @@ fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink) {
     }));
 }
 
-/// Emit DNS result cache hit/miss counters and TTL gauges.
 fn emit_dns_cache_metrics(pool_sink: &CompositeEventSink, dns_caches: &DnsCaches) {
     let CacheUse { hits, misses } = dns_caches.take_use();
     if hits > 0 {
@@ -509,7 +504,6 @@ fn emit_dns_cache_metrics(pool_sink: &CompositeEventSink, dns_caches: &DnsCaches
     }
 }
 
-/// Emit remaining-TTL and entry-count gauges for the DNS result cache.
 fn emit_dns_ttl_gauges(pool_sink: &CompositeEventSink, ttl_stats: &DnsCacheTtlStats) {
     let (min, max, avg) = (
         ttl_stats.min_remaining_secs,

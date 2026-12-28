@@ -15,7 +15,6 @@ use crate::connections::{PoolKey, PooledConnection, Readiness};
 use crate::types::error::ProxyError;
 use crate::types::upstream::ResolvedUpstream;
 
-/// Body type used for proxied requests.
 struct ProxyBodyInner {
     inner: UnsyncBoxBody<Bytes, std::io::Error>,
     recycleable: bool,
@@ -112,7 +111,6 @@ impl SendRequestInner {
 /// canceled.
 type ConnectionFailure = Arc<OnceLock<Arc<hyper::Error>>>;
 
-/// A pooled HTTP send request.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -158,7 +156,6 @@ impl SendRequestWrapper {
         }
     }
 
-    /// Check if the connection is closed.
     #[inline]
     #[must_use]
     pub(crate) fn is_closed(&self) -> bool {
@@ -211,8 +208,6 @@ impl SendRequestWrapper {
         .await
     }
 
-    /// Send an HTTP request and receive the response.
-    ///
     /// # Errors
     ///
     /// Returns [`ProxyError::NoConnectionToSendOn`] if the wrapper no longer holds
@@ -250,7 +245,6 @@ impl SendRequestWrapper {
         ProxyError::SendRequestFailed(reason.unwrap_or_else(|| Arc::new(error)))
     }
 
-    /// Check if the connection is multiplexable (HTTP/2).
     #[inline]
     #[must_use]
     pub(crate) const fn multiplexable(&self) -> bool {
@@ -343,18 +337,14 @@ where
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct PoolReturnInfo {
-    /// The upstream and client IP key.
     key: Option<PoolKey>,
-    /// The connection wrapper to return.
     wrapper: Option<SendRequestWrapper>,
     /// Local limit key, if one was applied.
     local_limit_key: Option<Arc<ResolvedUpstream>>,
 }
 
 impl PoolReturnInfo {
-    /// Creates a new `PoolReturnInfo` from a pool item and wrapper.
-    ///
-    /// This disarms the item's Drop accounting (via `disarm`) and moves its
+    /// Disarms the item's Drop accounting (via `disarm`) and moves its
     /// key out, allowing the wrapper to be stored separately and returned
     /// later without leaking the item's `Rc` pool reference and `Arc`
     /// upstream key.

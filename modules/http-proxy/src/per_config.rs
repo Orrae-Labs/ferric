@@ -30,7 +30,6 @@ impl<T> Default for PerConfigCache<T> {
 }
 
 impl<T> PerConfigCache<T> {
-    /// Create an empty cache.
     #[inline]
     #[must_use]
     pub(crate) fn new() -> Self {
@@ -51,7 +50,6 @@ impl<T> PerConfigCache<T> {
         self.inner.entry(key.to_vec()).or_insert_with(init).clone()
     }
 
-    /// Remove all entries.
     #[inline]
     pub(crate) fn clear(&self) {
         self.inner.clear();
@@ -79,7 +77,6 @@ impl Default for TaskRegistry {
 }
 
 impl TaskRegistry {
-    /// Create an empty registry.
     #[inline]
     #[must_use]
     pub(crate) fn new() -> Self {
@@ -134,7 +131,6 @@ impl TaskRegistry {
         self.inner.clear();
     }
 
-    /// Number of registered tasks.
     #[cfg(test)]
     #[inline]
     fn len(&self) -> usize {

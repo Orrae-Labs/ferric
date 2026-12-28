@@ -85,8 +85,7 @@ pub(crate) fn get_secondary_runtime_handle(
 /// Returns a cached Hickory resolver for the given DNS servers, creating one
 /// if it doesn't exist yet.
 ///
-/// Returns `None` if the secondary runtime handle hasn't been captured yet
-/// (i.e., `Module::start()` hasn't been called).
+/// Returns `None` if hickory cannot build a resolver for these servers.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
