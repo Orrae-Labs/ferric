@@ -1877,6 +1877,7 @@ version = "3.0.0-rc.11"
 dependencies = [
  "async-channel",
  "ferron-core",
+ "parking_lot",
  "rustc-hash",
  "tokio-util",
  "urlencoding",

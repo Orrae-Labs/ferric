@@ -35,6 +35,10 @@ pub mod sampler;
 mod sink;
 mod sink_builder;
 
+/// Held by a test that loads configurations, since their token is global.
+#[cfg(test)]
+static CONFIGURATION_LOADS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 pub use config::*;
 pub use event::*;
 pub use provider::*;

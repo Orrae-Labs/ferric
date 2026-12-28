@@ -49,7 +49,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use ferron_core::config::ServerConfigurationBlock;
@@ -60,7 +59,8 @@ use ferron_core::shutdown::PerConfiguration;
 use ferron_core::{Module, config_validator_scoped_key};
 use ferron_observability::baggage::{BaggageKeyPromotion, DistinctValueTracker};
 use ferron_observability::module::{
-    ConfiguredEvent, SharedEventChannel, provider_blocks, try_send_event,
+    ConfiguredEvent, SharedEventChannel, TargetEvent, TargetEvents, Targets, provider_blocks,
+    try_send_event,
 };
 use ferron_observability::{
     CompositeEventSink, Event, EventSink, LogAttributeValue, LogEvent, LogLevel,
@@ -146,7 +146,7 @@ struct OtlpObservabilityModule {
     registry: Arc<Registry>,
     event_sink: Option<Arc<CompositeEventSink>>,
     /// The [`config_cache_key`] of every `otlp` block in a configuration.
-    pipeline_keys: Arc<PerConfiguration<Arc<HashSet<String>>>>,
+    pipeline_keys: Arc<PerConfiguration<Targets<String>>>,
 }
 
 /// Per-config state for the trace pipeline: the exporter handle, the
@@ -436,50 +436,29 @@ impl Module for OtlpObservabilityModule {
         runtime: &mut ferron_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
-        let rx = self.inner.clone();
+        let mut events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.pipeline_keys));
         let registry = self.registry.clone();
         let event_sink = self.event_sink.clone();
-        let pipeline_keys = Arc::clone(&self.pipeline_keys);
 
         runtime.spawn_secondary_task(async move {
             let mut pipelines: Pipelines = HashMap::default();
-            let mut keys_in_use = None;
 
-            while let Some((configuration_token, keys)) = pipeline_keys.get() {
-                if !keys_in_use
-                    .as_ref()
-                    .is_some_and(|in_use| Arc::ptr_eq(in_use, &keys))
-                {
-                    end_unused(&mut pipelines, &keys);
-                    keys_in_use = Some(Arc::clone(&keys));
-                }
-
-                let msg = tokio::select! {
-                    biased;
-                    () = cancel_token.cancelled() => break,
-                    () = configuration_token.cancelled(),
-                        if !configuration_token.is_cancelled() => continue,
-                    result = rx.recv() => match result {
-                        Ok(msg) => msg,
-                        Err(async_channel::RecvError) => break,
-                    },
+            // FIXME: every event re-parses its configuration block and
+            // re-formats the cache key, although both are a function of the
+            // same `Arc<ServerConfigurationBlock>`. Parsing once per
+            // configuration needs a per-backend payload on the
+            // `ConfiguredEvent` that all observability backends share.
+            while let Some(Some(event)) = cancel_token
+                .run_until_cancelled(events.recv(config_with_cache_key))
+                .await
+            {
+                let (msg, config, key) = match event {
+                    TargetEvent::Event(msg, config, key) => (msg, config, key),
+                    TargetEvent::Reloaded(keys) => {
+                        end_unused(&mut pipelines, &keys);
+                        continue;
+                    }
                 };
-                ferron_core::admin::ADMIN_METRICS
-                    .observability_event_queue_len
-                    .fetch_sub(1, Ordering::Relaxed);
-
-                // FIXME: every event re-parses its configuration block and
-                // re-formats the cache key, although both are a function of the
-                // same `Arc<ServerConfigurationBlock>`. Parsing once per
-                // configuration needs a per-backend payload on the
-                // `ConfiguredEvent` that all observability backends share.
-                let config = OtlpBackendConfig::parse_config(&msg.log_config);
-                let key = config_cache_key(&config);
-                // A request that a replaced configuration still serves reports to
-                // the endpoint of that one, whose pipelines must not start again.
-                if !keys.contains(&key) {
-                    continue;
-                }
 
                 let entries = pipelines.entry(key).or_insert_with(|| {
                     PipelineEntries::init(
@@ -598,6 +577,13 @@ fn config_cache_key(config: &OtlpBackendConfig) -> String {
     )
 }
 
+/// Parses an `otlp` block. Returns its [`config_cache_key`] too.
+fn config_with_cache_key(block: &ServerConfigurationBlock) -> (OtlpBackendConfig, String) {
+    let config = OtlpBackendConfig::parse_config(block);
+    let key = config_cache_key(&config);
+    (config, key)
+}
+
 struct OtlpObservabilityProvider {
     shared: Arc<SharedEventChannel>,
 }
@@ -663,10 +649,10 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn Error>> {
-        let pipeline_keys: Arc<HashSet<String>> = Arc::new(
+        let pipeline_keys: Targets<String> = Arc::new(
             provider_blocks(&config, "otlp")
                 .iter()
-                .map(|block| config_cache_key(&OtlpBackendConfig::parse_config(block)))
+                .map(|block| config_with_cache_key(block).1)
                 .collect(),
         );
         if let Some(module) = &self.cache {

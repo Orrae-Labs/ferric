@@ -142,6 +142,7 @@ mod tests {
     // the configuration in use, not to those it was started with.
     #[test]
     fn a_kept_sink_follows_the_configuration_in_use() {
+        let _loads = crate::CONFIGURATION_LOADS.lock();
         let (sender, targets) = channel();
         let registry = RegistryBuilder::new()
             .with_provider::<ObservabilityContext, _>(move || {

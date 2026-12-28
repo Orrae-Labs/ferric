@@ -8,18 +8,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
 
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::{Registry, RegistryBuilder};
-use ferron_core::shutdown::CONFIGURATION_TOKEN;
+use ferron_core::shutdown::PerConfiguration;
 use ferron_core::{Module, config_validator_scoped_key};
 use ferron_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
 use ferron_observability::module::{
-    ConfiguredEvent, SharedEventChannel, provider_blocks, try_send_event,
+    ConfiguredEvent, SharedEventChannel, TargetEvent, TargetEvents, Targets, provider_blocks,
+    try_send_event,
 };
 use ferron_observability::{
     Event, EventSink, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
@@ -27,6 +27,9 @@ use ferron_observability::{
 };
 
 use crate::config::{Dialect, StatsdBackendConfig};
+
+/// The host and port of a `StatsD` server.
+type Server = (String, NonZeroU16);
 
 static FAILED_DATAGRAM_SEND: Once = Once::new();
 
@@ -244,10 +247,9 @@ fn format_metric_datagram(
 
 struct StatsdObservabilityModule {
     inner: async_channel::Receiver<ConfiguredEvent>,
-    /// The host and port of the servers in this configuration.
-    servers: Arc<[(String, NonZeroU16)]>,
-    /// Cancelled once another configuration has replaced this one.
-    configuration_token: Arc<tokio_util::sync::CancellationToken>,
+    cancel_token: tokio_util::sync::CancellationToken,
+    /// The servers of every `statsd` block in a configuration.
+    servers: Arc<PerConfiguration<Targets<Server>>>,
 }
 
 impl Module for StatsdObservabilityModule {
@@ -259,16 +261,30 @@ impl Module for StatsdObservabilityModule {
         &self,
         runtime: &mut ferron_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let configuration_token = self.configuration_token.clone();
-        let rx = self.inner.clone();
-        let servers = Arc::clone(&self.servers);
+        let cancel_token = self.cancel_token.clone();
+        let events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.servers));
 
         runtime.spawn_secondary_task(async move {
-            run_statsd_consumer(rx, &servers, configuration_token).await;
+            cancel_token
+                .run_until_cancelled(run_statsd_consumer(events))
+                .await;
         });
 
         Ok(())
     }
+}
+
+impl Drop for StatsdObservabilityModule {
+    fn drop(&mut self) {
+        self.cancel_token.cancel();
+    }
+}
+
+/// Parses a `statsd` block. Returns its server too.
+fn config_with_server(block: &ServerConfigurationBlock) -> (StatsdBackendConfig, Server) {
+    let config = StatsdBackendConfig::parse_config(block);
+    let server = (config.host.clone(), config.port);
+    (config, server)
 }
 
 struct ConnectedTarget {
@@ -279,40 +295,25 @@ struct ConnectedTarget {
 
 /// Consume metric events from the channel and send them to the `StatsD` server
 /// as UDP datagrams. The UDP socket is recreated when the target address
-/// changes.
-async fn run_statsd_consumer(
-    rx: async_channel::Receiver<ConfiguredEvent>,
-    servers: &[(String, NonZeroU16)],
-    configuration_token: Arc<tokio_util::sync::CancellationToken>,
-) {
+/// changes, and after a reload.
+async fn run_statsd_consumer(mut events: TargetEvents<Server>) {
     let mut target: Option<ConnectedTarget> = None;
     let mut baggage_tracker = DistinctValueTracker::new();
 
-    while let Some(msg) = tokio::select! {
-        // The events that are left are for the next configuration.
-        biased;
-        () = configuration_token.cancelled() => None,
-        result = rx.recv() => result.ok(),
-    } {
-        ferron_core::admin::ADMIN_METRICS
-            .observability_event_queue_len
-            .fetch_sub(1, Ordering::Relaxed);
-
-        // FIXME: the whole config is parsed again for every metric event, and
-        // the consumer keeps one socket and one distinct-value tracker for all
-        // observability blocks. Two blocks with different targets rebind the
-        // socket on alternating events and share `max_distinct` caps. Parse once
-        // per config generation and keep a socket and tracker per target.
-        let config = StatsdBackendConfig::parse_config(&msg.log_config);
-
-        // A request that a replaced configuration still serves reports to the
-        // server of that one, which gets no more metrics after the reload.
-        if !servers
-            .iter()
-            .any(|(host, port)| *host == config.host && *port == config.port)
-        {
-            continue;
-        }
+    // FIXME: the whole config is parsed again for every metric event, and
+    // the consumer keeps one socket and one distinct-value tracker for all
+    // observability blocks. Two blocks with different targets rebind the
+    // socket on alternating events and share `max_distinct` caps. Parse once
+    // per config generation and keep a socket and tracker per target.
+    while let Some(event) = events.recv(config_with_server).await {
+        let (msg, config) = match event {
+            TargetEvent::Event(msg, config, _server) => (msg, config),
+            TargetEvent::Reloaded(_servers) => {
+                target = None;
+                baggage_tracker = DistinctValueTracker::new();
+                continue;
+            }
+        };
 
         let needs_socket = match target.as_ref() {
             Some(connected) => connected.host != config.host || connected.port != config.port,
@@ -419,12 +420,14 @@ impl Provider<ObservabilityContext> for StatsdObservabilityProvider {
 }
 
 pub struct StatsdObservabilityModuleLoader {
+    cache: Option<Arc<StatsdObservabilityModule>>,
     shared: Arc<SharedEventChannel>,
 }
 
 impl Default for StatsdObservabilityModuleLoader {
     fn default() -> Self {
         Self {
+            cache: None,
             // Allocated lazily once the backend is selected by the
             // configuration, avoiding ~4 MB of idle memory when unused.
             shared: Arc::new(SharedEventChannel::new()),
@@ -449,20 +452,25 @@ impl ModuleLoader for StatsdObservabilityModuleLoader {
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn Error>> {
-        let servers: Arc<[_]> = provider_blocks(&config, "statsd")
-            .iter()
-            .map(StatsdBackendConfig::parse_config)
-            .map(|config| (config.host, config.port))
-            .collect();
-        if servers.is_empty() {
-            return Ok(());
-        }
+        let servers: Targets<Server> = Arc::new(
+            provider_blocks(&config, "statsd")
+                .iter()
+                .map(|block| config_with_server(block).1)
+                .collect(),
+        );
+        if let Some(module) = &self.cache {
+            module.servers.set(servers);
+        } else if !servers.is_empty() {
+            let module = Arc::new(StatsdObservabilityModule {
+                inner: self.shared.get_or_init().1.clone(),
+                cancel_token: tokio_util::sync::CancellationToken::new(),
+                servers: Arc::default(),
+            });
+            module.servers.set(servers);
 
-        modules.push(Arc::new(StatsdObservabilityModule {
-            inner: self.shared.get_or_init().1.clone(),
-            servers,
-            configuration_token: CONFIGURATION_TOKEN.load_full(),
-        }));
+            self.cache = Some(Arc::clone(&module));
+            modules.push(module);
+        }
 
         Ok(())
     }
@@ -1002,6 +1010,13 @@ mod tests {
         assert_eq!(datagram, "ferron.test.counter:1|c");
     }
 
+    fn servers(port: u16) -> Arc<PerConfiguration<Targets<Server>>> {
+        let server = ("127.0.0.1".to_string(), NonZeroU16::new(port).unwrap());
+        let servers = PerConfiguration::new();
+        servers.set(Arc::new([server].into()));
+        Arc::new(servers)
+    }
+
     // Requirement: the server of a replaced configuration gets no metrics, even
     // from the requests that it still serves.
     #[tokio::test]
@@ -1032,11 +1047,7 @@ mod tests {
         }
         drop(tx);
 
-        let servers = [(
-            "127.0.0.1".to_string(),
-            NonZeroU16::new(port(&server)).unwrap(),
-        )];
-        run_statsd_consumer(rx, &servers, Arc::default()).await;
+        run_statsd_consumer(TargetEvents::new(rx, servers(port(&server)))).await;
 
         let mut datagram = [0; 64];
         let length = server.recv(&mut datagram).unwrap();
@@ -1051,15 +1062,10 @@ mod tests {
         let target = receiver.local_addr().unwrap();
 
         let (tx, rx) = async_channel::bounded(16);
-        let cancel = Arc::new(tokio_util::sync::CancellationToken::new());
-        let servers = [(
-            "127.0.0.1".to_string(),
-            NonZeroU16::new(target.port()).unwrap(),
-        )];
-        let consumer = tokio::spawn({
-            let cancel = cancel.clone();
-            async move { run_statsd_consumer(rx, &servers, cancel).await }
-        });
+        let consumer = tokio::spawn(run_statsd_consumer(TargetEvents::new(
+            rx,
+            servers(target.port()),
+        )));
 
         // Feed a metric event through the sink machinery. The consumer parses
         // the target address from the event's log configuration.
@@ -1140,7 +1146,7 @@ mod tests {
             b"e2e.ferron.http.server.request_count:1|c|#ferron.host:localhost"
         );
 
-        cancel.cancel();
+        drop(sink);
         consumer.await.unwrap();
     }
 
