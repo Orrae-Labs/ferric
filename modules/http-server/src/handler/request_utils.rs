@@ -93,6 +93,9 @@ pub(super) fn is_http3_tunnel(request: &HttpRequest) -> bool {
 /// Why the `Host` header of a request is refused.
 #[derive(Debug)]
 pub(super) enum HostHeaderError {
+    /// An HTTP/2 or HTTP/3 request names no host, neither in `:authority` nor in
+    /// `Host`.
+    Missing,
     Multiple,
     NotVisibleAscii(ToStrError),
     /// The header, or the authority of the request target, is not
@@ -104,6 +107,7 @@ pub(super) enum HostHeaderError {
 impl std::fmt::Display for HostHeaderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Missing => f.write_str("the request has no host"),
             Self::Multiple => f.write_str("Multiple Host headers found"),
             Self::NotVisibleAscii(e) => e.fmt(f),
             Self::InvalidAuthority => f.write_str("the host is not a valid `host[:port]`"),
@@ -115,7 +119,7 @@ impl std::fmt::Display for HostHeaderError {
 impl std::error::Error for HostHeaderError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Multiple | Self::InvalidAuthority => None,
+            Self::Missing | Self::Multiple | Self::InvalidAuthority => None,
             Self::NotVisibleAscii(e) => e.source(),
             Self::InvalidNormalized(e) => e.source(),
         }
@@ -194,7 +198,12 @@ pub(super) fn normalize_host_header(request: &mut HttpRequest) -> Result<(), Hos
     }
 
     let Some(host) = authority.or(host_header) else {
-        return Ok(());
+        // The HTTP/1 server refuses such a request itself, except for HTTP/1.0,
+        // which has no `Host`.
+        return match request.version() {
+            http::Version::HTTP_2 | http::Version::HTTP_3 => Err(HostHeaderError::Missing),
+            _ => Ok(()),
+        };
     };
     let without_dot = host.strip_suffix('.').unwrap_or(host);
     // Most requests have the header in the right form already.

@@ -686,6 +686,32 @@ async fn requests_with_an_invalid_host_are_refused() {
     }
 }
 
+// Requirement: an HTTP/2 or HTTP/3 request says which host it is for (RFC 9110
+// section 7.2, RFC 9114 section 4.3.1), like one over HTTP/1.1, where the
+// connection refuses it. HTTP/1.0 has no such rule.
+#[tokio::test(flavor = "current_thread")]
+async fn requests_without_a_host_are_refused() {
+    let (_dir, root) = web_root(&["s.txt"]);
+    let server = TestServer::new(&format!("*:80 {{\n root {root}\n}}"));
+    for (version, uri, status) in [
+        (http::Version::HTTP_10, "/s.txt", 200),
+        (http::Version::HTTP_2, "/s.txt", 400),
+        (http::Version::HTTP_3, "/s.txt", 400),
+        (http::Version::HTTP_2, "http://localhost/s.txt", 200),
+        (http::Version::HTTP_3, "http://localhost/s.txt", 200),
+    ] {
+        let request = http::Request::get(uri)
+            .version(version)
+            .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+            .unwrap();
+        let (actual, seen_paths) = server
+            .request(request, &ConnectionSecurity::Cleartext, None)
+            .await;
+        assert_eq!(actual, status, "{version:?} {uri}");
+        assert_eq!(seen_paths.is_empty(), status == 400, "{version:?} {uri}");
+    }
+}
+
 // Requirement: without TLS, a host that authenticates its clients in the TLS
 // handshake answers with the redirect or not at all, whatever the request and
 // the configuration say about HTTPS.
