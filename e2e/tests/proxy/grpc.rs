@@ -18,7 +18,7 @@ async fn create_backend_grpc_container(
     let backend_grpc_image: GenericImage = e2e::common::build_backend_grpc_image().await?;
     backend_grpc_image
         .with_exposed_port(ContainerPort::Tcp(50051))
-        .with_wait_for(WaitFor::seconds(3)) // Fixed wait duration, since the gRPC server is HTTP/2-only
+        .with_wait_for(WaitFor::message_on_stdout("gRPC listening on"))
         .with_network(network)
         .with_hostname("backend")
         .with_mount(Mount::bind_mount(
@@ -46,9 +46,7 @@ async fn create_ferron_container(
                         .danger_accept_invalid_certs(true)
                         .danger_accept_invalid_hostnames(true)
                         .build()
-                        .map_err(|_| {
-                            TestcontainersError::other("failed to configure HTTP client")
-                        })?,
+                        .map_err(TestcontainersError::other)?,
                 )
                 .with_response_matcher(|_| true),
         )))
@@ -148,11 +146,13 @@ async fn call_say_hello(
 
     let body_bytes = response.bytes().await?;
 
-    // Skip compression flag (1 byte) and length (4 bytes)
-    if body_bytes.len() < 5 {
-        return Err("Response too short".into());
+    let Some(([compressed, length @ ..], message_bytes)) = body_bytes.split_first_chunk::<5>()
+    else {
+        return Err(format!("no gRPC message in {body_bytes:?}").into());
+    };
+    if *compressed != 0 || usize::try_from(u32::from_be_bytes(*length))? != message_bytes.len() {
+        return Err(format!("not exactly one uncompressed message: {body_bytes:?}").into());
     }
-    let message_bytes = &body_bytes[5..];
     let response_msg = hello::HelloReply::decode(message_bytes)?;
 
     Ok(response_msg.message)
