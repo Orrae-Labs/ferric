@@ -197,7 +197,7 @@ ferron-fmt --no-trailing-newline ferron.conf
 
 ## Sorting directives
 
-By default, directives keep their order from the source. `--sort-directives` sorts them alphabetically:
+By default, directives keep their order from the source. `--sort-directives` sorts the ones in blocks alphabetically:
 
 ```bash
 ferron-fmt --sort-directives ferron.conf
@@ -216,6 +216,8 @@ example.com {
     }
 }
 ```
+
+Repeated directives keep their order, because the last one counts for many of them. For the same reason, nothing moves across a `use` or `include`: the directives before it and those after it are sorted on their own. Top-level statements are not sorted.
 
 ## Blank lines
 

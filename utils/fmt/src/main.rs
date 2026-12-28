@@ -4,6 +4,7 @@ mod config;
 mod formatter;
 mod quoting;
 mod source_analysis;
+mod tree;
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -79,7 +80,6 @@ impl Cli {
             normalize_quotes: !self.no_normalize_quotes,
             max_blank_lines: self.max_blank_lines,
             trailing_newline: !self.no_trailing_newline,
-            sort_directives: self.sort_directives,
         }
     }
 }
@@ -97,13 +97,17 @@ fn main() {
         }
     };
 
-    let config = match ferronconf::Config::from_str(&input) {
+    let mut config = match ferronconf::Config::from_str(&input) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Parse error: {e}");
             process::exit(1);
         }
     };
+
+    if cli.sort_directives {
+        tree::sort_directives(&mut config);
+    }
 
     let analysis = source_analysis::analyze_input(&input);
     let formatted = formatter::format_config_with_analysis(&config, &fmt_config, Some(&analysis));

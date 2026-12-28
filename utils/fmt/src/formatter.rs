@@ -237,20 +237,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_block_contents(&mut self, block: &Block, output: &mut String) {
-        let statements: Vec<(usize, &Statement)> = if self.config.sort_directives {
-            let mut indexed: Vec<(usize, &Statement)> =
-                block.statements.iter().enumerate().collect();
-            indexed.sort_by(|a, b| {
-                let name_a = Self::statement_name(a.1);
-                let name_b = Self::statement_name(b.1);
-                name_a.cmp(name_b)
-            });
-            indexed
-        } else {
-            block.statements.iter().enumerate().collect()
-        };
-
-        for (position, &(i, stmt)) in statements.iter().enumerate() {
+        for (i, stmt) in block.statements.iter().enumerate() {
             let blank = block.blank_lines_before.get(&i).copied().unwrap_or(0);
             let blank = blank.min(self.config.max_blank_lines);
             if i > 0 {
@@ -258,18 +245,8 @@ impl<'a> Formatter<'a> {
                     output.push('\n');
                 }
             }
-            let following = statements.iter().skip(position + 1).map(|(_, next)| *next);
-            let has_semicolon = stmt.needs_semicolon_before(following);
+            let has_semicolon = stmt.needs_semicolon_before(block.statements.iter().skip(i + 1));
             self.format_statement(stmt, output, &block.trailing_comments, i, has_semicolon);
-        }
-    }
-
-    fn statement_name(stmt: &Statement) -> &str {
-        match stmt {
-            Statement::Directive(d) => &d.name,
-            Statement::MatchBlock(m) => &m.matcher,
-            Statement::SnippetBlock(s) => &s.name,
-            Statement::HostBlock(_) | Statement::GlobalBlock(_) | Statement::Comment(_, _) => "",
         }
     }
 

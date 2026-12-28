@@ -13,7 +13,6 @@ pub(crate) struct FormatConfig {
     /// Maximum number of consecutive blank lines to preserve.
     pub max_blank_lines: usize,
     pub trailing_newline: bool,
-    pub sort_directives: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
