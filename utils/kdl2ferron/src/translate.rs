@@ -5,7 +5,6 @@ use crate::read_kdl::read_kdl_file;
 const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
 const LETS_ENCRYPT_STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
 
-/// Migration diagnostics for Ferron 2 to Ferron 3 conversion
 #[derive(Debug, Clone, Default)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -144,21 +143,13 @@ pub(crate) fn translate(
     Ok(config)
 }
 
-/// A per-directive translator used by [`process_block`].
 #[derive(Clone, Copy)]
 enum DirectiveTranslator {
-    /// A translator that cannot fail.
     Infallible(fn(&kdlite::dom::Node<'static>, &mut BlockContext<'_>)),
-    /// A translator that rejects some inputs with an error.
     Fallible(fn(&kdlite::dom::Node<'static>, &mut BlockContext<'_>) -> Result<(), anyhow::Error>),
 }
 
 impl DirectiveTranslator {
-    /// Runs the translator on `node`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a fallible translator.
     fn run(
         self,
         node: &kdlite::dom::Node<'static>,
@@ -184,11 +175,8 @@ struct BlockContext<'ctx> {
     nested_directives: BTreeMap<String, ferronconf::Block>,
     /// Value of `log_date_format`.
     date_format: Option<String>,
-    /// Collects the `log` directives.
     observability_log: ferronconf::Block,
-    /// Collects the `error_log` directives.
     observability_error_log: ferronconf::Block,
-    /// Collects the `otlp_*` directives.
     observability_otlp: ferronconf::Block,
 }
 
@@ -230,7 +218,6 @@ fn push_circuit_breaker_option(
     }
 }
 
-/// Returns `true` for a `provider` directive.
 fn is_provider_directive(statement: &ferronconf::Statement) -> bool {
     match statement {
         ferronconf::Statement::Directive(directive) => directive.name == "provider",
@@ -242,7 +229,6 @@ fn is_provider_directive(statement: &ferronconf::Statement) -> bool {
     }
 }
 
-/// Returns an empty block with no position information.
 fn empty_block() -> ferronconf::Block {
     ferronconf::Block {
         trailing_comments: HashMap::new(),
@@ -252,7 +238,6 @@ fn empty_block() -> ferronconf::Block {
     }
 }
 
-/// Process a block and translate to Ferron 3 configuration
 fn process_block(
     block: &kdlite::dom::Document<'static>,
     snippets: &HashMap<String, kdlite::dom::Document<'static>>,
@@ -357,7 +342,6 @@ fn process_block(
     })
 }
 
-/// Returns the translator for a directive in the tls group, if `name` is one.
 fn tls_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     let translator: DirectiveTranslator = match name {
         "tls" => DirectiveTranslator::Infallible(translate_tls),
@@ -410,7 +394,6 @@ fn tls_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     Some(translator)
 }
 
-/// Returns the translator for a directive in the backend group, if `name` is one.
 fn backend_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     let translator: DirectiveTranslator = match name {
         "cgi" => DirectiveTranslator::Infallible(translate_cgi),
@@ -461,7 +444,6 @@ fn backend_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     Some(translator)
 }
 
-/// Returns the translator for a directive in the proxy group, if `name` is one.
 fn proxy_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     let translator: DirectiveTranslator = match name {
         "proxy" => DirectiveTranslator::Infallible(translate_proxy),
@@ -522,7 +504,6 @@ fn proxy_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     Some(translator)
 }
 
-/// Returns the translator for a directive in the conditional group, if `name` is one.
 fn conditional_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     let translator: DirectiveTranslator = match name {
         "if" => DirectiveTranslator::Fallible(translate_if),
@@ -535,7 +516,6 @@ fn conditional_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     Some(translator)
 }
 
-/// Returns the translator for a directive in the snippet group, if `name` is one.
 fn snippet_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     let translator: DirectiveTranslator = match name {
         "use" => DirectiveTranslator::Fallible(translate_use),
@@ -544,7 +524,6 @@ fn snippet_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     Some(translator)
 }
 
-/// Returns the translator for a directive in the http protocol group, if `name` is one.
 fn http_protocol_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     let translator: DirectiveTranslator = match name {
         "default_http_port" => DirectiveTranslator::Infallible(translate_default_http_port),
@@ -566,7 +545,6 @@ fn http_protocol_directive_translator(name: &str) -> Option<DirectiveTranslator>
     Some(translator)
 }
 
-/// Returns the translator for a directive in the networking group, if `name` is one.
 fn networking_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     let translator: DirectiveTranslator = match name {
         "listen_ip" => DirectiveTranslator::Fallible(translate_listen_ip),
@@ -578,7 +556,6 @@ fn networking_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     Some(translator)
 }
 
-/// Returns the translator for a directive in the routing group, if `name` is one.
 fn routing_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     let translator: DirectiveTranslator = match name {
         "header" => DirectiveTranslator::Infallible(translate_header),
@@ -610,7 +587,6 @@ fn routing_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     Some(translator)
 }
 
-/// Translates the `tls` directive.
 fn translate_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let cert = node
@@ -675,7 +651,6 @@ fn translate_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) 
     }));
 }
 
-/// Translates the `auto_tls` directive.
 fn translate_auto_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -707,7 +682,6 @@ fn translate_auto_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
     }
 }
 
-/// Translates the `auto_tls_contact` directive.
 fn translate_auto_tls_contact(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -739,7 +713,6 @@ fn translate_auto_tls_contact(node: &kdlite::dom::Node<'static>, ctx: &mut Block
     }
 }
 
-/// Translates the `auto_tls_cache` directive.
 fn translate_auto_tls_cache(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -771,7 +744,6 @@ fn translate_auto_tls_cache(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
     }
 }
 
-/// Translates the `auto_tls_letsencrypt_production`, `auto_tls_directory` directives.
 fn translate_auto_tls_directory(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -810,7 +782,6 @@ fn translate_auto_tls_directory(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
     }
 }
 
-/// Translates the `auto_tls_challenge` directive.
 fn translate_auto_tls_challenge(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -863,7 +834,6 @@ impl AutoTlsOption {
     }
 }
 
-/// Translates the `auto_tls_no_verification`, `auto_tls_profile`, `auto_tls_on_demand`, `auto_tls_on_demand_ask`, `auto_tls_on_demand_ask_no_verification` directives.
 fn translate_auto_tls_option(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -905,7 +875,6 @@ fn translate_auto_tls_option(
     }
 }
 
-/// Translates the `auto_tls_eab` directive.
 fn translate_auto_tls_eab(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -941,7 +910,6 @@ fn translate_auto_tls_eab(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCont
     }
 }
 
-/// Translates the `auto_tls_save_data` directive.
 fn translate_auto_tls_save_data(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -977,7 +945,6 @@ fn translate_auto_tls_save_data(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
     }
 }
 
-/// Translates the `auto_tls_post_obtain_command` directive.
 fn translate_auto_tls_post_obtain_command(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -1030,7 +997,6 @@ impl TlsParameter {
         }
     }
 
-    /// Whether Ferron 3 accepts `value` for this parameter.
     fn accepts(self, value: &str) -> bool {
         match self {
             Self::EcdhCurve => matches!(
@@ -1052,8 +1018,6 @@ impl TlsParameter {
     }
 }
 
-/// Translates the `tls_cipher_suite`, `tls_ecdh_curve`, `tls_min_version`, `tls_max_version` directives.
-///
 /// Ferron 3 negotiates TLS 1.3 with post-quantum key exchange only, so a
 /// classical curve, a TLS 1.2 cipher suite or `TLSv1.2` is left out with a
 /// warning instead of being written into a configuration that would fail
@@ -1102,7 +1066,6 @@ fn translate_tls_parameter(
     }
 }
 
-/// Translates the `tls_client_certificate` directive.
 fn translate_tls_client_certificate(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -1159,7 +1122,6 @@ fn translate_tls_client_certificate(node: &kdlite::dom::Node<'static>, ctx: &mut
     }
 }
 
-/// Translates the `ocsp_stapling` directive.
 fn translate_ocsp_stapling(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -1204,7 +1166,6 @@ fn translate_ocsp_stapling(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
         }));
 }
 
-/// Translates the `session_tickets` directive.
 fn translate_session_tickets(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -1238,7 +1199,6 @@ fn translate_session_tickets(node: &kdlite::dom::Node<'static>, ctx: &mut BlockC
     }
 }
 
-/// Translates the `cgi` directive.
 fn translate_cgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let enabled = node
@@ -1262,7 +1222,6 @@ fn translate_cgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) 
     }
 }
 
-/// Translates the `cgi_extension` directive.
 fn translate_cgi_extension(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -1295,7 +1254,6 @@ fn translate_cgi_extension(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
     }
 }
 
-/// Translates the `cgi_interpreter` directive.
 fn translate_cgi_interpreter(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -1333,7 +1291,6 @@ fn translate_cgi_interpreter(node: &kdlite::dom::Node<'static>, ctx: &mut BlockC
         }));
 }
 
-/// Translates the `cgi_environment` directive.
 fn translate_cgi_environment(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives,
@@ -1381,7 +1338,6 @@ fn translate_cgi_environment(node: &kdlite::dom::Node<'static>, ctx: &mut BlockC
     }
 }
 
-/// Translates the `scgi` directive.
 fn translate_scgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let to = node
@@ -1402,7 +1358,6 @@ fn translate_scgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>)
     }
 }
 
-/// Translates the `scgi_environment` directive.
 fn translate_scgi_environment(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives,
@@ -1450,7 +1405,6 @@ fn translate_scgi_environment(node: &kdlite::dom::Node<'static>, ctx: &mut Block
     }
 }
 
-/// Translates the `fcgi` directive.
 fn translate_fcgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let to = node
@@ -1511,7 +1465,6 @@ fn translate_fcgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>)
     }));
 }
 
-/// Translates the `fcgi_php` directive.
 fn translate_fcgi_php(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let to = node
@@ -1532,7 +1485,6 @@ fn translate_fcgi_php(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
     }
 }
 
-/// Translates the `fcgi_extension` directive.
 fn translate_fcgi_extension(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -1565,7 +1517,6 @@ fn translate_fcgi_extension(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
     }
 }
 
-/// Translates the `fcgi_environment` directive.
 fn translate_fcgi_environment(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives,
@@ -1613,7 +1564,6 @@ fn translate_fcgi_environment(node: &kdlite::dom::Node<'static>, ctx: &mut Block
     }
 }
 
-/// Translates the `trust_x_forwarded_for` directive.
 fn translate_trust_x_forwarded_for(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let enabled = node
@@ -1648,7 +1598,6 @@ fn translate_trust_x_forwarded_for(node: &kdlite::dom::Node<'static>, ctx: &mut 
     }
 }
 
-/// Translates the `status` directive.
 fn translate_status(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -1734,8 +1683,6 @@ fn translate_basic_auth_status(
         .extend(options);
 }
 
-/// Builds the block of a Ferron 3 `status` directive from the `url`, `regex`,
-/// `body` and `location` properties of a Ferron 2 `status` directive.
 fn status_options_block(
     node: &kdlite::dom::Node<'static>,
     diagnostics: &mut MigrationDiagnostics,
@@ -1829,7 +1776,6 @@ fn status_options_block(
     status_block
 }
 
-/// Translates the `user` directive.
 fn translate_user(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -1876,7 +1822,6 @@ fn translate_user(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>)
     }
 }
 
-/// Translates the `block` directive.
 fn translate_block(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let ips = node
@@ -1898,7 +1843,6 @@ fn translate_block(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
     }
 }
 
-/// Translates the `allow` directive.
 fn translate_allow(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let ips = node
@@ -1920,7 +1864,6 @@ fn translate_allow(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
     }
 }
 
-/// Translates the `abort` directive.
 fn translate_abort(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let enabled = node
@@ -1939,7 +1882,6 @@ fn translate_abort(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
     }));
 }
 
-/// Translates the `limit` directive.
 fn translate_limit(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let enabled = node
@@ -2013,7 +1955,6 @@ fn translate_limit(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
     }
 }
 
-/// Translates the `log` directive.
 fn translate_log(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         observability_log, ..
@@ -2056,7 +1997,6 @@ fn translate_log(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) 
     }
 }
 
-/// Translates the `error_log` directive.
 fn translate_error_log(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         observability_error_log,
@@ -2091,7 +2031,6 @@ fn translate_error_log(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext
     }
 }
 
-/// Translates the `otlp_logs`, `otlp_metrics`, `otlp_traces` directives.
 fn translate_otlp_endpoints(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         observability_otlp, ..
@@ -2178,7 +2117,6 @@ fn translate_otlp_endpoints(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
     }
 }
 
-/// Translates the `log_date_format` directive.
 fn translate_log_date_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         date_format,
@@ -2268,7 +2206,6 @@ fn convert_log_placeholders(format: &str, date_format: Option<&str>) -> String {
     converted
 }
 
-/// Translates the `log_format` directive.
 fn translate_log_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         date_format,
@@ -2281,6 +2218,8 @@ fn translate_log_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
         .first()
         .and_then(|e| kdl_str(&e.value).map(str::to_string))
         .map(|value| convert_log_placeholders(&value, date_format.as_deref()));
+    // FIXME: Ferron 3 takes a text pattern in `access_pattern`; `format` only
+    // selects the formatter, such as `text` or `json`.
     if let Some(value) = value {
         observability_log
             .statements
@@ -2309,7 +2248,6 @@ fn translate_log_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
     }
 }
 
-/// Translates the `log_json` directive.
 fn translate_log_json(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         observability_log,
@@ -2379,7 +2317,6 @@ impl OtlpOption {
     }
 }
 
-/// Translates the `otlp_service_name`, `otlp_no_verification` directives.
 fn translate_otlp_option(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -2426,7 +2363,6 @@ enum RotationLimit {
     Keep,
 }
 
-/// Translates the `log_rotate_size`, `log_rotate_keep`, `error_log_rotate_size`, `error_log_rotate_keep` directives.
 fn translate_log_rotation(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -2465,7 +2401,6 @@ fn translate_log_rotation(
     }
 }
 
-/// Translates the `proxy` directive.
 fn translate_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives,
@@ -2553,6 +2488,7 @@ fn proxy_entry_option(key: &str, value: &kdlite::dom::Value<'_>) -> Option<ferro
             trailing_comment: None,
             name: "idle_timeout".to_string(),
             args: vec![ferronconf::Value::String(
+                // FIXME: Ferron 3 durations have no `ms` suffix, so it rejects this value.
                 format!("{}ms", kdl_integer(value)?),
                 ferronconf::Span { line: 0, column: 0 },
             )],
@@ -2564,7 +2500,6 @@ fn proxy_entry_option(key: &str, value: &kdlite::dom::Value<'_>) -> Option<ferro
     Some(ferronconf::Statement::Directive(directive))
 }
 
-/// Translates the `lb_health_check` directive.
 fn translate_lb_health_check(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -2594,7 +2529,6 @@ fn translate_lb_health_check(node: &kdlite::dom::Node<'static>, ctx: &mut BlockC
         }));
 }
 
-/// Translates the `lb_health_check_max_fails` directive.
 fn translate_lb_health_check_max_fails(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -2630,7 +2564,6 @@ fn translate_lb_health_check_max_fails(
     }
 }
 
-/// Translates the `proxy_no_verification`, `proxy_intercept_errors`, `proxy_keepalive`, `proxy_http2`, `lb_retry_connection`, `proxy_http2_only` directives.
 fn translate_proxy_flags(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -2650,7 +2583,6 @@ fn translate_proxy_flags(node: &kdlite::dom::Node<'static>, ctx: &mut BlockConte
         .statements
         .push(ferronconf::Statement::Directive(ferronconf::Directive {
             trailing_comment: None,
-            // Strip "proxy_" and "lb_" prefixes from directive names
             name: node
                 .name()
                 .to_string()
@@ -2670,7 +2602,6 @@ fn translate_proxy_flags(node: &kdlite::dom::Node<'static>, ctx: &mut BlockConte
         }));
 }
 
-/// Translates the `lb_algorithm` directive.
 fn translate_lb_algorithm(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -2702,7 +2633,6 @@ fn translate_lb_algorithm(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCont
     }
 }
 
-/// Translates the `lb_health_check_window` directive.
 fn translate_lb_health_check_window(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -2725,6 +2655,7 @@ fn translate_lb_health_check_window(node: &kdlite::dom::Node<'static>, ctx: &mut
                 trailing_comment: None,
                 name: "window".to_string(),
                 args: vec![ferronconf::Value::String(
+                    // FIXME: Ferron 3 durations have no `ms` suffix, so it rejects this value.
                     format!("{i}ms"),
                     ferronconf::Span { line: 0, column: 0 },
                 )],
@@ -2735,7 +2666,6 @@ fn translate_lb_health_check_window(node: &kdlite::dom::Node<'static>, ctx: &mut
     }
 }
 
-/// Translates the `proxy_proxy_header` directive.
 fn translate_proxy_proxy_header(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -2767,7 +2697,6 @@ fn translate_proxy_proxy_header(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
     }
 }
 
-/// Translates the `proxy_srv` directive.
 fn translate_proxy_srv(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let to = node
@@ -2799,7 +2728,6 @@ fn translate_proxy_srv(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext
     }
 }
 
-/// Translates the `forward_proxy` directive.
 fn translate_forward_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let enabled = node
@@ -2878,7 +2806,6 @@ fn translate_forward_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
     }));
 }
 
-/// Translates the `auth_to` directive.
 fn translate_auth_to(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let to = node
@@ -2899,7 +2826,6 @@ fn translate_auth_to(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'
     }
 }
 
-/// Translates the `auth_to_no_verification` directive.
 fn translate_auth_to_no_verification(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -2932,7 +2858,6 @@ fn translate_auth_to_no_verification(
     }));
 }
 
-/// Translates the `auth_to_copy` directive.
 fn translate_auth_to_copy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let headers = node
@@ -2969,18 +2894,13 @@ fn translate_auth_to_copy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCont
     }));
 }
 
-/// The edit a Ferron 2 `proxy_request_header*` directive makes.
 #[derive(Clone, Copy)]
 enum RequestHeaderEdit {
-    /// `proxy_request_header`: add a header value.
     Add,
-    /// `proxy_request_header_remove`: remove a header.
     Remove,
-    /// `proxy_request_header_replace`: replace a header value.
     Replace,
 }
 
-/// Translates the `proxy_request_header`, `proxy_request_header_remove`, `proxy_request_header_replace` directives.
 fn translate_proxy_request_headers(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -3071,7 +2991,6 @@ fn translate_proxy_request_headers(
         .push(directive);
 }
 
-/// Translates the `proxy_concurrent_conns`, `auth_to_concurrent_conns` directives.
 fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let value = node.entries.first().and_then(|e| kdl_i64(&e.value));
@@ -3089,7 +3008,6 @@ fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut Block
     }
 }
 
-/// Translates the `forward_proxy_auth` directive.
 fn translate_forward_proxy_auth(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let mut auth_block = ferronconf::Block {
@@ -3125,7 +3043,6 @@ fn translate_forward_proxy_auth(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
     }));
 }
 
-/// Translates the `root` directive.
 fn translate_root(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         statements,
@@ -3152,7 +3069,6 @@ fn translate_root(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>)
     }
 }
 
-/// Translates the `etag`, `compressed`, `precompressed`, `directory_listing`, `dynamic_compressed` directives.
 fn translate_static_file_flags(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let enabled = node
@@ -3171,7 +3087,6 @@ fn translate_static_file_flags(node: &kdlite::dom::Node<'static>, ctx: &mut Bloc
     }));
 }
 
-/// Translates the `mime_type` directive.
 fn translate_mime_type(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let ext = node
@@ -3196,7 +3111,6 @@ fn translate_mime_type(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext
     }
 }
 
-/// Translates the `index` directive.
 fn translate_index(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let files = node
@@ -3222,7 +3136,6 @@ fn translate_index(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
     }));
 }
 
-/// Translates the `cache` directive.
 fn translate_cache(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         statements,
@@ -3256,7 +3169,6 @@ fn translate_cache(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
     }
 }
 
-/// Translates the `cache_max_entries` directive.
 fn translate_cache_max_entries(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -3285,7 +3197,6 @@ fn translate_cache_max_entries(node: &kdlite::dom::Node<'static>, ctx: &mut Bloc
     }
 }
 
-/// Translates the `cache_max_response_size` directive.
 fn translate_cache_max_response_size(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -3317,7 +3228,6 @@ fn translate_cache_max_response_size(
     }
 }
 
-/// Translates the `cache_vary` directive.
 fn translate_cache_vary(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -3354,7 +3264,6 @@ fn translate_cache_vary(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
         }));
 }
 
-/// Translates the `cache_ignore` directive.
 fn translate_cache_ignore(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -3391,7 +3300,6 @@ fn translate_cache_ignore(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCont
         }));
 }
 
-/// Translates the `file_cache_control` directive.
 fn translate_file_cache_control(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let value = node
@@ -3412,7 +3320,6 @@ fn translate_file_cache_control(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
     }
 }
 
-/// Translates the `replace` directive.
 fn translate_replace(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let search = node
@@ -3464,7 +3371,6 @@ fn translate_replace(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'
     }
 }
 
-/// Translates the `replace_last_modified` directive.
 fn translate_replace_last_modified(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let value = node
@@ -3483,7 +3389,6 @@ fn translate_replace_last_modified(node: &kdlite::dom::Node<'static>, ctx: &mut 
     }));
 }
 
-/// Translates the `replace_filter_types` directive.
 fn translate_replace_filter_types(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let types = node
@@ -3509,7 +3414,6 @@ fn translate_replace_filter_types(node: &kdlite::dom::Node<'static>, ctx: &mut B
     }));
 }
 
-/// Translates the `if` directive.
 fn translate_if(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -3544,7 +3448,6 @@ fn translate_if(
     Ok(())
 }
 
-/// Translates the `if_not` directive.
 fn translate_if_not(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -3579,7 +3482,6 @@ fn translate_if_not(
     Ok(())
 }
 
-/// Translates the `error_config` directive.
 fn translate_error_config(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -3621,7 +3523,6 @@ fn translate_error_config(
     Ok(())
 }
 
-/// Translates the `condition` directive.
 fn translate_condition(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -3641,7 +3542,6 @@ fn translate_condition(
     if let Some(children) = &node.children {
         let mut nodes = children.nodes.iter().collect::<VecDeque<_>>();
         while let Some(child) = nodes.pop_front() {
-            // Snippets
             if child.name() == "use" {
                 let snippet_name = child
                     .entries
@@ -3669,9 +3569,7 @@ fn translate_condition(
     Ok(())
 }
 
-/// Identifier of the client IP address in Ferron 3 matchers.
 const REMOTE_IP: [&str; 2] = ["remote", "ip"];
-/// Identifier of the `X-Forwarded-For` request header in Ferron 3 matchers.
 const X_FORWARDED_FOR: [&str; 3] = ["request", "header", "x_forwarded_for"];
 
 /// Translates one subcondition of a Ferron 2 `condition` block into a Ferron 3
@@ -3747,7 +3645,6 @@ fn translate_subcondition(
     Ok(Some(expression))
 }
 
-/// Builds a matcher expression with no position information.
 const fn matcher_expression(
     left: ferronconf::Operand,
     right: ferronconf::Operand,
@@ -3761,7 +3658,6 @@ const fn matcher_expression(
     }
 }
 
-/// Builds an identifier operand such as `remote.ip` from its path segments.
 fn identifier_operand(path: &[&str]) -> ferronconf::Operand {
     ferronconf::Operand::Identifier(
         path.iter().map(ToString::to_string).collect(),
@@ -3871,7 +3767,6 @@ fn condition_operand(
     }
 }
 
-/// Translates the `location` directive.
 fn translate_location(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -3956,7 +3851,6 @@ fn translate_location(
     Ok(())
 }
 
-/// Translates the `use` directive.
 fn translate_use(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -3980,7 +3874,6 @@ fn translate_use(
     Ok(())
 }
 
-/// Translates the `default_http_port` directive.
 fn translate_default_http_port(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let default_http_port = node.entries.first().and_then(|e| kdl_i64(&e.value));
@@ -3996,7 +3889,6 @@ fn translate_default_http_port(node: &kdlite::dom::Node<'static>, ctx: &mut Bloc
     }));
 }
 
-/// Translates the `default_https_port` directive.
 fn translate_default_https_port(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let default_https_port = node.entries.first().and_then(|e| kdl_i64(&e.value));
@@ -4012,7 +3904,6 @@ fn translate_default_https_port(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
     }));
 }
 
-/// Translates the `protocols` directive.
 fn translate_protocols(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -4046,7 +3937,6 @@ fn translate_protocols(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext
         }));
 }
 
-/// Translates the `timeout` directive.
 fn translate_timeout(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -4078,7 +3968,6 @@ fn translate_timeout(
     Ok(())
 }
 
-/// Translates the `h2_initial_window_size`, `h2_max_frame_size`, `h2_max_concurrent_streams`, `h2_max_header_list_size` directives.
 fn translate_h2_settings(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -4086,6 +3975,8 @@ fn translate_h2_settings(
     let BlockContext {
         nested_directives, ..
     } = ctx;
+    // FIXME: these are byte sizes and counts, but they go through the
+    // millisecond conversion: 65536 becomes "65s", which Ferron 3 rejects.
     let value = node
         .entries
         .first()
@@ -4110,7 +4001,6 @@ fn translate_h2_settings(
     Ok(())
 }
 
-/// Translates the `h2_enable_connect_protocol`, `protocol_proxy` directives.
 fn translate_protocol_flags(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -4140,7 +4030,6 @@ fn translate_protocol_flags(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
         }));
 }
 
-/// Translates the `buffer_request`, `buffer_response` directives.
 fn translate_buffer_sizes(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -4181,7 +4070,6 @@ fn translate_buffer_sizes(
     Ok(())
 }
 
-/// Translates the `listen_ip` directive.
 fn translate_listen_ip(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -4216,7 +4104,6 @@ fn translate_listen_ip(
     Ok(())
 }
 
-/// Translates the `io_uring` directive.
 fn translate_io_uring(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -4246,7 +4133,6 @@ fn translate_io_uring(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
         }));
 }
 
-/// Translates the `tcp_send_buffer` directive.
 fn translate_tcp_send_buffer(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -4281,7 +4167,6 @@ fn translate_tcp_send_buffer(
     Ok(())
 }
 
-/// Translates the `tcp_recv_buffer` directive.
 fn translate_tcp_recv_buffer(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -4316,7 +4201,6 @@ fn translate_tcp_recv_buffer(
     Ok(())
 }
 
-/// Translates the `header` directive.
 fn translate_header(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         statements,
@@ -4356,7 +4240,6 @@ fn translate_header(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_
     }
 }
 
-/// Translates the `header_remove` directive.
 fn translate_header_remove(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let name = node
@@ -4377,7 +4260,6 @@ fn translate_header_remove(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
     }
 }
 
-/// Translates the `header_replace` directive.
 fn translate_header_replace(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         statements,
@@ -4417,7 +4299,6 @@ fn translate_header_replace(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
     }
 }
 
-/// Translates the `server_administrator_email` directive.
 fn translate_server_administrator_email(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -4439,7 +4320,6 @@ fn translate_server_administrator_email(
     }
 }
 
-/// Translates the `error_page` directive.
 fn translate_error_page(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
     let code = node.entries.first().and_then(|e| kdl_i64(&e.value));
@@ -4461,7 +4341,6 @@ fn translate_error_page(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
     }
 }
 
-/// Translates the `wwwredirect` directive.
 fn translate_wwwredirect(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         statements,
@@ -4572,7 +4451,6 @@ enum UrlFlag {
     UrlSanitize,
 }
 
-/// Translates the `allow_double_slashes`, `no_redirect_to_https`, `rewrite_log`, `no_trailing_redirect`, `disable_url_sanitizer` directives.
 fn translate_url_flag(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
@@ -4602,7 +4480,6 @@ fn translate_url_flag(
     }));
 }
 
-/// Translates the `rewrite` directive.
 fn translate_rewrite(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         statements,
@@ -4683,6 +4560,7 @@ fn duration_kdl_to_ferron(duration: &kdlite::dom::Value) -> Option<ferronconf::V
             {
                 // Ferron 3 support "h" (hours), "m" (minutes), "s" (seconds) and "d" (days) suffixes
                 // Ferron 2 durations are in milliseconds
+                // FIXME: the division drops the part below one second, so 500 becomes "0s".
                 format!("{}s", i / 1000)
             },
             ferronconf::Span { line: 0, column: 0 },
@@ -4753,7 +4631,6 @@ fn convert_placeholders_into_interpolated_strings(
     ferronconf::Value::InterpolatedString(parts, ferronconf::Span { line: 0, column: 0 })
 }
 
-/// Returns the text of a KDL string value, or `None` for any other kind.
 fn kdl_str<'value>(value: &'value kdlite::dom::Value<'_>) -> Option<&'value str> {
     match value {
         kdlite::dom::Value::String(text) => Some(text),
@@ -4764,7 +4641,6 @@ fn kdl_str<'value>(value: &'value kdlite::dom::Value<'_>) -> Option<&'value str>
     }
 }
 
-/// Returns a KDL boolean value, or `None` for any other kind.
 const fn kdl_bool(value: &kdlite::dom::Value<'_>) -> Option<bool> {
     match value {
         kdlite::dom::Value::Bool(flag) => Some(*flag),
@@ -4775,7 +4651,6 @@ const fn kdl_bool(value: &kdlite::dom::Value<'_>) -> Option<bool> {
     }
 }
 
-/// Returns a KDL integer value as parsed (`i128`), or `None` for any other kind.
 const fn kdl_integer(value: &kdlite::dom::Value<'_>) -> Option<i128> {
     match value {
         kdlite::dom::Value::Integer(integer) => Some(*integer),
@@ -4793,12 +4668,10 @@ fn kdl_i64(value: &kdlite::dom::Value<'_>) -> Option<i64> {
     kdl_integer(value).map(i128_to_i64_saturating)
 }
 
-/// Converts an `i128` to `i64`, saturating at the bounds of `i64`.
 fn i128_to_i64_saturating(integer: i128) -> i64 {
     i64::try_from(integer).unwrap_or(if integer < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// Returns a KDL integer or float value as `f64`, or `None` for any other kind.
 #[expect(
     clippy::cast_precision_loss,
     reason = "the value becomes a Ferron 3 float directive argument; an integer past 2^53 rounds to the nearest f64, the same as if it had been written as a float"
@@ -4817,8 +4690,6 @@ const fn kdl_f64(value: &kdlite::dom::Value<'_>) -> Option<f64> {
 mod tests {
     use super::*;
 
-    /// Translates `source`, a Ferron 2 KDL configuration, and returns the
-    /// Ferron 3 configuration text.
     fn translate_source(source: &str) -> String {
         let document = kdlite::dom::Document::parse(source).unwrap().into_owned();
         let mut diagnostics = MigrationDiagnostics::new();
@@ -4845,7 +4716,8 @@ mod tests {
 
     #[test]
     fn proxy_without_entries_does_not_panic() {
-        // Before the lint pass, `proxy` with no entries panicked on `entries[1..]`.
+        // Requirement: a `proxy` or `forward_proxy_auth` with no entries
+        // translates without panicking.
         let output = translate_source("example.com {\n  proxy\n}\n");
         assert!(output.contains("proxy {"), "{output}");
         let output = translate_source("example.com {\n  forward_proxy_auth\n}\n");
