@@ -4,7 +4,10 @@
 //! into typed `BasicAuthConfig` structures. Only hashed passwords are supported.
 
 use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry, Variables};
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    Variables,
+};
 
 use crate::brute_force::BruteForceLimits;
 
@@ -56,7 +59,9 @@ fn resolve_password_hash(
 /// Merges all `basic_auth` blocks of the layered configuration. An inner scope
 /// overrides an outer one, and within a scope the last block wins.
 ///
-/// Returns `None` if there is no `basic_auth` directive. Validation requires at
+/// `basic_auth false` turns off the blocks of the scopes outside its own.
+///
+/// Returns `None` if no `basic_auth` block applies. Validation requires at
 /// least one user, and without any usable one every login fails, so a broken
 /// configuration never leaves the host open.
 #[expect(
@@ -65,18 +70,33 @@ fn resolve_password_hash(
 )]
 pub(crate) fn parse_basicauth_config(config: &LayeredConfiguration) -> Option<BasicAuthConfig<'_>> {
     let entries = config.get_entries("basic_auth", false);
-    if entries.is_empty() {
-        return None;
-    }
+    let is_in_scope = |entry: &ServerConfigurationDirectiveEntry| {
+        entries.iter().any(|&used| std::ptr::eq(used, entry))
+    };
+    let innermost_off = config.layers.iter().rposition(|layer| {
+        layer
+            .directives
+            .get("basic_auth")
+            .into_iter()
+            .flatten()
+            .any(|entry| turns_login_off(entry) && is_in_scope(entry))
+    });
     // `get_entries` puts the highest-priority layer first but keeps the source
     // order within a layer. Walking the layers gives one order, in which later
     // blocks always override earlier ones.
-    let blocks: Vec<&ServerConfigurationBlock> = config
+    let applied: Vec<&ServerConfigurationDirectiveEntry> = config
         .layers
         .iter()
+        .skip(innermost_off.unwrap_or(0))
         .filter_map(|layer| layer.directives.get("basic_auth"))
         .flatten()
-        .filter(|entry| entries.iter().any(|&used| std::ptr::eq(used, *entry)))
+        .filter(|entry| is_in_scope(entry) && !turns_login_off(entry))
+        .collect();
+    if applied.is_empty() {
+        return None;
+    }
+    let blocks: Vec<&ServerConfigurationBlock> = applied
+        .iter()
         .filter_map(|entry| entry.children.as_ref())
         .collect();
 
@@ -94,6 +114,19 @@ pub(crate) fn parse_basicauth_config(config: &LayeredConfiguration) -> Option<Ba
         blocks,
         brute_force,
     })
+}
+
+/// Whether `entry` is `basic_auth false`.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const fn turns_login_off(entry: &ServerConfigurationDirectiveEntry) -> bool {
+    entry.children.is_none()
+        && matches!(
+            entry.args.as_slice(),
+            [ServerConfigurationValue::Boolean(false, _)]
+        )
 }
 
 /// The last `brute_force_protection` directive decides whether protection is on. The
@@ -146,9 +179,7 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, limits: &mut BruteF
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::{
-        ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
-    };
+    use ferron_core::config::ServerConfigurationInterpolatedStringPart;
     use rustc_hash::FxHashMap;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -327,6 +358,42 @@ mod tests {
         assert_eq!(
             config.brute_force.map(|limits| limits.max_attempts),
             Some(3)
+        );
+    }
+
+    // Requirement: `basic_auth false` turns off the logins of the outer scopes only.
+    #[test]
+    fn false_turns_off_the_outer_blocks() {
+        let login = |user| {
+            let users = users(vec![(user, string("hash"))]);
+            ("basic_auth", entry(vec![], Some(block(vec![users]))))
+        };
+        let off = || {
+            let value = ServerConfigurationValue::Boolean(false, None);
+            ("basic_auth", entry(vec![value], None))
+        };
+        // The users that can log in, or `None` without a login.
+        let accepted = |outer, inner| {
+            let mut config = LayeredConfiguration::new();
+            config.add_layer(Arc::new(block(outer)));
+            config.mark_current_skip_noinherit();
+            config.add_layer(Arc::new(block(inner)));
+            let vars = HashMap::new();
+            parse_basicauth_config(&config).map(|config| {
+                let mut names = vec!["alice", "bob"];
+                names.retain(|name| config.password_hash(name, &vars).is_some());
+                names
+            })
+        };
+
+        assert_eq!(accepted(vec![login("alice")], vec![off()]), None);
+        assert_eq!(accepted(vec![off()], vec![login("bob")]), Some(vec!["bob"]));
+        for own in [vec![off(), login("bob")], vec![login("bob"), off()]] {
+            assert_eq!(accepted(vec![login("alice")], own), Some(vec!["bob"]));
+        }
+        assert_eq!(
+            accepted(vec![login("alice")], vec![login("bob")]),
+            Some(vec!["alice", "bob"])
         );
     }
 

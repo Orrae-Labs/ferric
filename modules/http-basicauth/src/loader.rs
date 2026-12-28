@@ -33,8 +33,8 @@ impl ModuleLoader for HttpBasicAuthModuleLoader {
             .register(
                 Directive {
                     name: "basic_auth",
-                    usage: "basic_auth { ... }",
-                    description: "This directive configures HTTP basic authentication with realm and user credentials.",
+                    usage: "basic_auth { ... } | basic_auth false",
+                    description: "This directive configures HTTP basic authentication with realm and user credentials. `false` turns off the logins of outer blocks.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
                     subblock_link: Some(DirectiveSubblock::custom("http_basic_auth")),

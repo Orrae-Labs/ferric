@@ -26,6 +26,10 @@
 
 - **Support for configuring EWMA load balancing parameters**: added `alpha`, `decay_half_life`, `connection_penalty` and `default_ewma` nested directives to the `algorithm` directive inside the reverse proxy configuration.
 
+#### HTTP basic authentication
+
+- **`basic_auth false` turns the login off**: in a `location` or another inner block, `basic_auth false` turns off the `basic_auth` blocks of the outer scopes, like `auth_to false`. Before, it was rejected or had no effect.
+
 ### Changed
 
 #### TLS
@@ -356,7 +360,7 @@
 #### HTTP basic authentication
 
 - **No map lock held while checking a password**: `basic_auth` kept a lock on its shared brute-force engine map while it verified the password. A slow password hash could then block another request on the same thread that needed the same part of the map.
-- **`basic_auth` without a block no longer leaves the host open**: `basic_auth` or `basic_auth true` with no block passed validation, and requests were let through without authentication. It is now a configuration error that names the directive. `basic_auth false`, which had no effect, is an error too. If no user can be used at run time, every request is rejected instead of allowed.
+- **`basic_auth` without a block no longer leaves the host open**: `basic_auth` or `basic_auth true` with no block passed validation, and requests were let through without authentication. It is now a configuration error that names the directive. If no user can be used at run time, every request is rejected instead of allowed.
 - **The inner `basic_auth` block wins**: when a host and a `location`, or the global configuration and a host, both set `basic_auth`, the outer block overrode the `realm`, the brute-force settings and the password of a user with the same name. An outer `brute_force_protection false` turned off the protection that a `location` had set. The innermost block now takes precedence. Check the passwords of users defined in more than one scope.
 - **Password checks are limited by default**: without `basic_auth_concurrency` there was no limit on concurrent password checks, although the documented default is 128, so a flood of logins could use up CPU and memory. The default now applies. A very large value no longer crashes the server at startup.
 - **Brute-force durations are checked, and a client can be locked out again**: a very large `lockout_duration` crashed the server at the first lockout, and an unreadable, zero or negative `lockout_duration` or `window` was silently replaced by the default. Both must now be from 1 second to 100 years, otherwise the configuration is rejected. When `window` is longer than `lockout_duration`, failures after an expired lockout could fail to start a new one; they now count from zero and lock the client again.

@@ -10,6 +10,7 @@ use ferron_core::config::{
 use ferron_core::validate_directive;
 
 use crate::brute_force::BruteForceLimits;
+use crate::config::turns_login_off;
 
 /// Recognized directives inside a `basic_auth { ... }` block.
 const BASICAUTH_DIRECTIVES: &[&str] = &["realm", "users", "brute_force_protection"];
@@ -51,9 +52,16 @@ impl ConfigurationValidator for BasicAuthValidator {
         if let Some(entries) = config.directives.get("basic_auth") {
             ctx.used_directives.insert("basic_auth".to_string());
             for entry in entries {
-                let Some(ref children) = entry.children else {
+                if turns_login_off(entry) {
+                    continue;
+                }
+                let is_false = matches!(
+                    entry.args.first(),
+                    Some(ServerConfigurationValue::Boolean(false, _))
+                );
+                let Some(children) = entry.children.as_ref().filter(|_| !is_false) else {
                     return Err(ConfigurationValidationError::from(
-                        "Invalid `basic_auth` - expected a block with a `users` block",
+                        "Invalid `basic_auth` - expected a block with a `users` block, or `false`",
                     )
                     .with_span(entry_span(entry)));
                 };
@@ -411,6 +419,19 @@ mod tests {
             let error = validate(&directive("basic_auth", args, None)).unwrap_err();
             assert!(error.contains("`basic_auth`"), "{error}");
         }
+    }
+
+    #[test]
+    fn basic_auth_false_takes_no_block() {
+        let off = || vec![ServerConfigurationValue::Boolean(false, None)];
+        assert_eq!(validate(&directive("basic_auth", off(), None)), Ok(()));
+        let error = validate(&directive(
+            "basic_auth",
+            off(),
+            Some(ServerConfigurationBlock::default()),
+        ))
+        .unwrap_err();
+        assert!(error.contains("or `false`"), "{error}");
     }
 
     #[test]

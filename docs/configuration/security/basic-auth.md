@@ -46,9 +46,28 @@ example.com {
 }
 ```
 
-`basic_auth` needs a block with at least one user. Without one, configuration validation fails.
+`basic_auth` needs a block with at least one user, or the value `false`. Otherwise configuration validation fails.
 
 You can define multiple `basic_auth` blocks. Ferron merges the users from all blocks. When two blocks set the same user, `realm` or brute-force setting, the inner scope wins, for example a `location` over its host. Within one scope, the last block wins. A user of an outer block can still log in to an inner scope that has its own `basic_auth` block, unless that block sets the same username.
+
+`basic_auth false` turns off the `basic_auth` blocks of the outer scopes, but not those of its own or an inner scope. Use it for a path that everyone can request, such as a health check:
+
+```ferron
+example.com {
+    basic_auth {
+        users {
+            alice "$argon2id$v=19$m=19456,t=2,p=1$..."
+        }
+    }
+
+    location /health {
+        basic_auth false
+        status 200 {
+            body "OK"
+        }
+    }
+}
+```
 
 > [!note]
 > A named host does not inherit `basic_auth` from the wildcard `*` host. It still inherits from global defaults. A `location` block inherits `basic_auth` from its own host.
