@@ -44,6 +44,7 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
             {
               validate_scoped_block(tls, ctx, "provider", "tls", Some("manual"))?;
         });
+        check_tls_providers(config)?;
 
         validate_http_block(config, ctx)?;
 
@@ -81,6 +82,33 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
 
         Ok(())
     }
+}
+
+/// Refuses a `tls` directive that turns TLS on without a provider. Only the
+/// shorthand `tls <cert> <key>` implies one.
+fn check_tls_providers(
+    config: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    for entry in config.directives.get("tls").into_iter().flatten() {
+        let is_disabled = entry
+            .args
+            .first()
+            .and_then(ServerConfigurationValue::as_boolean)
+            == Some(false);
+        let has_provider = entry
+            .children
+            .as_ref()
+            .is_some_and(|children| children.get_value("provider").is_some());
+        if !is_disabled && !has_provider && entry.args.len() != 2 {
+            return Err(ConfigurationValidationError::from(
+                "`tls` has no `provider`. Use `tls { provider acme }` or \
+                 `tls { provider local }` for an automatic certificate, or \
+                 `provider manual` with `cert` and `key`",
+            )
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
 }
 
 fn validate_default_ports(
@@ -625,6 +653,26 @@ mod tests {
         ] {
             let block = parse(&format!("{{\ntimeout {timeout}\n}}")).global_config;
             assert_eq!(validate_timeout(&block).is_ok(), valid, "{timeout}");
+        }
+    }
+
+    // Requirement: `ferron validate` refuses a `tls` directive that no
+    // listener can use.
+    #[test]
+    fn tls_without_a_provider_is_refused() {
+        for (tls, valid) in [
+            ("tls", false),
+            ("tls true", false),
+            ("tls {\nclient_auth\n}", false),
+            ("tls {\ncert \"/c.pem\"\nkey \"/k.pem\"\n}", false),
+            ("tls false", true),
+            ("tls {\nprovider local\n}", true),
+            ("tls \"/c.pem\" \"/k.pem\"", true),
+            ("tls \"/c.pem\" \"/k.pem\" {\nclient_auth\n}", true),
+        ] {
+            let config = parse(&format!("{{\n{tls}\n}}")).global_config;
+            let result = check_tls_providers(&config).map_err(|error| error.to_string());
+            assert_eq!(result.is_ok(), valid, "{tls}: {result:?}");
         }
     }
 
