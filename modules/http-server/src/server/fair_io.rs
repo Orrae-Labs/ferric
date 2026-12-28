@@ -35,6 +35,9 @@ pub(super) trait Socket {
 
     /// Makes the socket send a reset when it is closed.
     fn reset_on_drop(&self);
+
+    /// Whether the system still holds data that the client has not confirmed.
+    fn has_unsent_data(&self) -> bool;
 }
 
 macro_rules! impl_socket {
@@ -61,6 +64,11 @@ macro_rules! impl_socket {
                 let _best_effort =
                     socket2::SockRef::from(self).set_linger(Some(std::time::Duration::ZERO));
             }
+
+            fn has_unsent_data(&self) -> bool {
+                // An unknown amount is no reason to wait.
+                self.unsent_bytes().is_ok_and(|unsent| unsent > 0)
+            }
         }
     };
 }
@@ -85,6 +93,14 @@ impl Socket for TlsStream<TlsInnerSocket> {
             TlsInnerSocket::Unix(socket) => socket.reset_on_drop(),
         }
     }
+
+    fn has_unsent_data(&self) -> bool {
+        match self.get_ref().0 {
+            TlsInnerSocket::Tcp(socket) => socket.has_unsent_data(),
+            #[cfg(unix)]
+            TlsInnerSocket::Unix(socket) => socket.has_unsent_data(),
+        }
+    }
 }
 
 /// A stream whose task waits after [`TURN`] reads and writes in a row.
@@ -106,6 +122,7 @@ impl<S: Socket + Unpin> FairIo<S> {
     pub(super) fn control() -> zincio_http::StreamControl<Self> {
         zincio_http::StreamControl {
             reset_on_drop: |io| io.stream.reset_on_drop(),
+            has_unsent_data: |io| io.stream.has_unsent_data(),
         }
     }
 
@@ -233,6 +250,10 @@ mod tests {
         }
 
         fn reset_on_drop(&self) {}
+
+        fn has_unsent_data(&self) -> bool {
+            false
+        }
     }
 
     impl AsyncRead for Fixed {

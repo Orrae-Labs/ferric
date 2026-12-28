@@ -510,3 +510,38 @@ fn an_http_1_0_client_notices_a_body_that_breaks_off() {
         assert_eq!(result.is_ok(), is_whole, "TLS {path}: {result:?}");
     }
 }
+
+// Requirement: RFC 9112 section 9.6. A client gets the whole last response, also if it sends
+// something after Ferron has written the end of it, but before that arrives.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_last_response_on_its_way_arrives_whole() {
+    const SIZE: usize = 150_000;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file.bin"), vec![b'x'; SIZE]).unwrap();
+    let port = free_port();
+    // The system takes the whole response at once, but the client has little room for it.
+    let config = format!(
+        "{}\n*:{port} {{\nroot \"{}\"\n}}\n",
+        GLOBAL.replace("tcp {", "tcp {\n        send_buf 1000000"),
+        dir.path().display()
+    );
+    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    socket.connect(&address.into()).unwrap();
+    let mut stream = std::net::TcpStream::from(socket);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    stream
+        .write_all(b"GET /file.bin HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    stream.write_all(b"\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    assert!(response.len() > SIZE, "{} bytes", response.len());
+}

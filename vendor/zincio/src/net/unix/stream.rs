@@ -272,6 +272,26 @@ impl UnixStream {
 }
 
 impl PollUnixStream {
+    /// Returns how many bytes the system still holds for the peer.
+    ///
+    /// For TCP, these are the bytes that the peer has not confirmed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::Unsupported`] on systems other than Linux, or the error of the
+    /// system.
+    #[inline]
+    pub fn unsent_bytes(&self) -> Result<usize, io::Error> {
+        #[cfg(target_os = "linux")]
+        {
+            crate::net::unsent_bytes(std::os::fd::AsFd::as_fd(self))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     /// Connects to the specified Unix domain socket path using poll-based I/O.
     ///
     /// # Errors

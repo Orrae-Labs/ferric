@@ -86,6 +86,20 @@ fn new_stream_socket(domain: libc::c_int) -> Result<libc::c_int, std::io::Error>
     Ok(socket_fd)
 }
 
+#[cfg(target_os = "linux")]
+fn unsent_bytes(socket: std::os::fd::BorrowedFd<'_>) -> Result<usize, std::io::Error> {
+    use std::os::fd::AsRawFd as _;
+
+    let mut unsent: libc::c_int = 0;
+    // SAFETY: the socket is open, and `SIOCOUTQ`, which has the same number as `TIOCOUTQ`, writes
+    // one `int`.
+    let result = unsafe { libc::ioctl(socket.as_raw_fd(), libc::TIOCOUTQ, &raw mut unsent) };
+    if result == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    usize::try_from(unsent).map_err(std::io::Error::other)
+}
+
 #[cfg(unix)]
 fn socket_addr_to_raw(
     address: SocketAddr,

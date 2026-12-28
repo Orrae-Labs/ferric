@@ -17,7 +17,7 @@ use std::{
     mem::MaybeUninit,
     pin::pin,
     task::Poll,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::{Buf, Bytes, BytesMut};
@@ -44,6 +44,9 @@ const WRITE_BUF_BATCH_THRESHOLD: usize = 16384;
 /// How much of a request body that nobody wants is dropped to keep the connection.
 const MAX_DISCARDED_BODY: usize = 1 << 16;
 
+/// How often a closed stream is checked for data that the client has not got yet.
+const UNSENT_DATA_CHECK: Duration = Duration::from_millis(100);
+
 /// What [`Http1`] needs from a stream at its end ([`Http1::stream_control`]).
 #[derive(Clone, Copy, Debug)]
 pub struct StreamControl<Io> {
@@ -52,6 +55,11 @@ pub struct StreamControl<Io> {
     /// A response to an HTTP/1.0 client can end with the connection. This is the only way to tell
     /// the client that it broke off.
     pub reset_on_drop: fn(&Io),
+    /// Whether the system still holds data that has not reached the client.
+    ///
+    /// The connection stays open for that time, but not longer than
+    /// [`close_timeout`](Http1Options::close_timeout).
+    pub has_unsent_data: fn(&Io) -> bool,
 }
 
 /// How a connection ends.
@@ -344,20 +352,37 @@ where
     async fn close(&mut self, is_client_sending: bool) {
         let must_wait =
             is_client_sending || !self.read_buf.is_empty() || self.has_unread_input().await;
+        let limit = self.options.close_timeout;
         let closed = async {
             self.io.shutdown().await?;
-            if must_wait && self.options.close_timeout.is_some() {
-                loop {
-                    self.read_buf.clear();
-                    if fill_buf(&mut self.io, &mut self.read_buf).await? == 0 {
+            if limit.is_none() {
+                return Ok(());
+            }
+            while must_wait || self.has_unsent_data() {
+                self.read_buf.clear();
+                let filled = fill_buf(&mut self.io, &mut self.read_buf);
+                if must_wait {
+                    if filled.await? == 0 {
                         break;
                     }
+                } else if let Ok(filled) = zincio::time::timeout(UNSENT_DATA_CHECK, filled).await
+                    && filled? == 0
+                {
+                    break;
                 }
             }
             Ok(())
         };
         // The response is out, so there is nothing left to do for a client that is gone.
-        let _gone = within(self.options.close_timeout, closed).await;
+        let _gone = within(limit, closed).await;
+    }
+
+    /// Whether something of the last response is still on its way. If more arrives from the client
+    /// after the stream is closed, the system drops it.
+    fn has_unsent_data(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(|control| (control.has_unsent_data)(&self.io))
     }
 
     /// Whether something has arrived that nobody has read. If the stream is closed then, the
