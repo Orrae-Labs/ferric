@@ -110,11 +110,11 @@ async fn send_proxy_then_http(
     stream.flush().await.map_err(|e| format!("flush: {e}"))?;
 
     let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
+    let mut chunk = [0u8; 4096];
     loop {
-        match stream.read(&mut tmp).await {
+        match stream.read(&mut chunk).await {
             Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
             Err(_) => break,
         }
     }
