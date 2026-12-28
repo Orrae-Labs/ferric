@@ -175,6 +175,25 @@ async fn test_private_scope_requires_identity_not_ip() {
     );
     assert_eq!(&*second.bytes().await.unwrap(), b"two");
 
+    // ... while a client with a session cookie, of at least 16 characters, has its own entry.
+    let client = reqwest::Client::new();
+    let get_with_session = async |session: &str| {
+        client
+            .get(format!("{base_url}private.txt"))
+            .header(reqwest::header::COOKIE, format!("phpsessid={session}"))
+            .send()
+            .await
+            .unwrap()
+    };
+    assert!(!is_cache_hit(&get_with_session("0123456789abcdef").await));
+    common::write_file(webroot_dir.path().join("private.txt"), b"three").unwrap();
+    let same_session = get_with_session("0123456789abcdef").await;
+    assert!(is_cache_hit(&same_session));
+    assert_eq!(&*same_session.bytes().await.unwrap(), b"two");
+    let other_session = get_with_session("fedcba9876543210").await;
+    assert!(!is_cache_hit(&other_session));
+    assert_eq!(&*other_session.bytes().await.unwrap(), b"three");
+
     container.stop().await.unwrap();
 }
 
@@ -951,7 +970,7 @@ async fn test_cache_vary() {
             r#"
       *:80 {
         root "/var/www/ferron"
-        file_cache_control "public, max-age=2"
+        file_cache_control "public, max-age=60"
         cache {
           vary "X-Test-Header"
         }
@@ -1264,6 +1283,7 @@ struct CacheRevalidationTestContext {
     _ferron: ContainerAsync<GenericImage>,
     base_url: String,
     client: reqwest::Client,
+    _config_file: tempfile::NamedTempFile,
 }
 
 impl CacheRevalidationTestContext {
@@ -1312,13 +1332,12 @@ impl CacheRevalidationTestContext {
             .await
             .unwrap();
 
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
         Self {
             backend,
             _ferron: ferron,
             base_url: format!("http://localhost:{port}"),
             client: reqwest::Client::new(),
+            _config_file: config_file,
         }
     }
 
