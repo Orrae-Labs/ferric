@@ -1,49 +1,16 @@
 //! HTTP quality-value header parsing.
 //!
 //! Parses headers like `Accept`, `Accept-Encoding`, and `Accept-Language`
-//! that use the `value; q=weight` format. Values without an explicit `q`
-//! parameter default to `1.0`. Results are sorted by descending quality.
+//! that use the `value; q=weight` format.
 
-use std::cmp::Ordering;
-use std::str::FromStr;
-
-/// A parsed header value with an optional quality weight.
-#[derive(Debug, PartialEq)]
-struct HeaderValue {
-    /// The header value (e.g. `"text/html"`).
-    value: String,
-    /// The quality weight (0.0-1.0), or `None` if not specified.
-    q_value: Option<f32>,
-}
-
-impl FromStr for HeaderValue {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let mut parts = s.split(';').take(2);
-        let value = parts.next().ok_or(())?.trim().to_string();
-
-        let q_value = parts.next().map(|part| {
-            part.trim()
-                .strip_prefix("q=")
-                .unwrap_or("0")
-                .parse::<f32>()
-                .ok()
-                // `parse` accepts "nan", which has no order. `sort_by` may
-                // panic on it, and a panic stops the server.
-                .filter(|weight| !weight.is_nan())
-                .unwrap_or(0.0)
-        });
-
-        Ok(Self { value, q_value })
-    }
-}
+use super::q_value::sorted_by_weight;
 
 /// Parse an HTTP quality-value header into a sorted list of values.
 ///
 /// Values are returned in descending quality order. Values without an
-/// explicit `q` parameter default to `1.0`. Values with the same quality
-/// retain their original order.
+/// explicit `q` parameter get the quality of the next value that has one, or
+/// `1.0` if there is none. Values with the same quality retain their original
+/// order.
 ///
 /// # Example
 ///
@@ -53,23 +20,10 @@ impl FromStr for HeaderValue {
 /// ```
 #[must_use]
 pub fn parse_q_value_header(header: &str) -> Vec<String> {
-    let mut values: Vec<HeaderValue> = header
-        .split(',')
-        .filter_map(|s| HeaderValue::from_str(s.trim()).ok())
-        .collect();
-
-    let mut last_some_q_value = None;
-    for value in values.iter_mut().rev() {
-        if value.q_value.is_none() {
-            value.q_value = Some(last_some_q_value.unwrap_or(1.0));
-        } else {
-            last_some_q_value = value.q_value;
-        }
-    }
-
-    values.sort_by(|a, b| b.q_value.partial_cmp(&a.q_value).unwrap_or(Ordering::Equal));
-
-    values.into_iter().map(|v| v.value).collect::<Vec<String>>()
+    sorted_by_weight(header)
+        .into_iter()
+        .map(|value| value.value.to_string())
+        .collect()
 }
 
 #[cfg(test)]
