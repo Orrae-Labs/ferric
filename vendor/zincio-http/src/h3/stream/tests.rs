@@ -582,29 +582,36 @@ fn send_trailers_after_response() {
     assert!(matches!(request.poll_finish(&mut cx), Poll::Ready(Ok(()))));
 }
 
+// Requirement: the limit of the peer counts the uncompressed names and values
+// plus 32 per field (RFC 9114 Section 4.2.2), and a response over it leaves
+// nothing in the table that the peer doesn't learn of: later responses would
+// refer to it and could not be decoded (RFC 9204 Section 4.3).
 #[test]
-fn response_over_peer_field_section_limit() {
-    let shared = SharedCodecs::new(&local_settings());
-    // Capacity 0 disables the dynamic table (RFC 9204 Section 3.2.3),
-    // so the field section is encoded inline as literal lines instead
-    // of shrinking to a dynamic-table reference.
-    *shared.encoder.lock() = Encoder::new(0, true);
-    *shared.peer_max_field_section_size.lock() = Some(10);
-    let shared = Arc::new(shared);
-    let stream = MockBidi::new(49);
-    let mut request = RequestStream::new(Box::new(stream), shared, false);
-    let mut cx = cx();
-
+fn a_response_over_the_limit_of_the_peer_changes_no_table() {
+    const SIZE: u64 = (7 + 3 + 32) + (6 + 20 + 32);
+    let shared = shared_with_encoder();
     let mut headers = HeaderMap::new();
-    headers.insert(
-        "x-long-header",
-        HeaderValue::from_static("something bigger than ten bytes"),
+    headers.insert("x-long", HeaderValue::from_static("aaaaaaaaaaaaaaaaaaaa"));
+    let send = |limit| {
+        *shared.peer_max_field_section_size.lock() = Some(limit);
+        let stream = Box::new(MockBidi::new(49));
+        RequestStream::new(stream, shared.clone(), false).poll_send_response(
+            &mut cx(),
+            StatusCode::OK,
+            &headers,
+        )
+    };
+
+    std::assert_matches!(
+        send(SIZE - 1),
+        Poll::Ready(Err(StreamError::HeadersTooBig { size: SIZE, .. }))
     );
-    let result = request.poll_send_response(&mut cx, StatusCode::OK, &headers);
-    assert!(matches!(
-        result,
-        Poll::Ready(Err(StreamError::HeadersTooBig { .. }))
-    ));
+    assert_eq!(shared.encoder.lock().required_insert_count(), 0);
+    assert!(shared.encoder_stream.lock().is_empty());
+
+    std::assert_matches!(send(SIZE), Poll::Ready(Ok(())));
+    assert_eq!(shared.encoder.lock().required_insert_count(), 1);
+    assert!(!shared.encoder_stream.lock().is_empty());
 }
 
 #[test]

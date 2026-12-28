@@ -44,7 +44,7 @@ use crate::h3::frame::{
     FRAME_CANCEL_PUSH, FRAME_DATA, FRAME_GOAWAY, FRAME_HEADERS, FRAME_MAX_PUSH_ID,
     FRAME_PUSH_PROMISE, FRAME_SETTINGS, Frame, FrameDecoder, FrameError, write_varint,
 };
-use crate::h3::qpack::{Decoder, Encoder, QpackError, UnblockedSection};
+use crate::h3::qpack::{Decoder, Encoder, QpackError, UnblockedSection, decoder::FIELD_OVERHEAD};
 use crate::h3::settings::LocalSettings;
 use crate::h3::transport::BidiStream;
 
@@ -76,9 +76,9 @@ pub(crate) enum StreamError {
     /// The peer's QPACK encoder stream state made a field section
     /// undecodable (RFC 9204 Section 6).
     Qpack(QpackError),
-    /// An encoded field section larger than the peer's announced
+    /// A field section larger than the peer's announced
     /// `SETTINGS_MAX_FIELD_SECTION_SIZE`; the peer will likely refuse it
-    /// (RFC 9114 Sections 4.2.2 and 7.2.4.1).
+    /// (RFC 9114 Sections 4.2.2 and 7.2.4.1). It was not encoded.
     HeadersTooBig { size: u64, limit: u64 },
 }
 
@@ -777,17 +777,22 @@ impl RequestStream {
     /// lets the transport write the QPACK output without copying it again.
     #[inline]
     fn encode_headers(&mut self, lines: &[(Bytes, Bytes)]) -> Result<(Bytes, Bytes), StreamError> {
+        // Before the encoder adds fields to its table: the peer has to learn
+        // of each addition (RFC 9204 Section 4.3).
+        if let Some(limit) = *self.shared.peer_max_field_section_size.lock() {
+            let size = lines
+                .iter()
+                .map(|(name, value)| (name.len() + value.len() + FIELD_OVERHEAD) as u64)
+                .sum();
+            if size > limit {
+                return Err(StreamError::HeadersTooBig { size, limit });
+            }
+        }
         let section = self
             .shared
             .encoder
             .lock()
             .encode_section_with_ack_base(self.stream_id, lines);
-        let size = section.block.len() as u64;
-        if let Some(limit) = *self.shared.peer_max_field_section_size.lock()
-            && size > limit
-        {
-            return Err(StreamError::HeadersTooBig { size, limit });
-        }
         let block = section.block;
         let encoder_stream = section.encoder_stream;
         if !encoder_stream.is_empty() {
