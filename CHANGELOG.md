@@ -134,6 +134,7 @@
 - **`vary_cookies` without usable names is a configuration error**: `vary_cookies` with no names, or with a value that is not a string, was accepted and the name was dropped. A name that no cookie can have, such as `lang=en`, was accepted too. The cookie was then not part of the cache key, so clients with different values got the same response. The error names the directive.
 - **Warnings for purging no longer miss cases**: `ferron doctor` gave no warning for a `control_plane_url` with `http://`, although it sends the shared secret in clear text, and none for a `purge_allowed_ips` with another spelling of the whole address space, such as `::0/0`. Both are now reported.
 - **Persisted zones have their own directories**: a zone called `..` wrote its files outside the `persist` directory, and zones such as `a b` and `a_b`, or a named zone and a host with the same name, shared one directory and lost each other's entries. The global zone is now stored in `@global`, and a named zone in `zone@` and its name. These zones start empty once, and their old directories can be deleted. Names that are too long for a file system are shortened and end with a hash. Most hosts keep their directory.
+- **`max_entries` is a real limit**: the cache splits its entries over several parts and gave each part at least one, so a small `max_entries` was exceeded. With `max_entries 1`, a zone could hold a response per part, for example 16 on a machine with 4 CPUs. The limit now holds, also after a reload that lowers it.
 
 #### HTTP server core
 

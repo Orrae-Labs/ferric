@@ -46,7 +46,7 @@ The global `cache { ... }` block configures shared capacity and named zones. It 
 | `persist_interval` | `<string>` | Interval for writing queued mutations to disk. Minimum is `1s`.     | `30s`   |
 | `persist_private`  | `[<bool>]` | Also write private cache entries to disk.                           | `false` |
 
-With `max_entries 0`, the module stays loaded but stores no new entries. See [Cache zones](#cache-zones) and [Disk persistence](#disk-persistence).
+A zone never holds more than `max_entries` responses. It can hold somewhat fewer, because Ferron splits a large zone into parts with a share of the limit each. With `max_entries 0`, the module stays loaded but stores no new entries. See [Cache zones](#cache-zones) and [Disk persistence](#disk-persistence).
 
 ### Host cache block
 

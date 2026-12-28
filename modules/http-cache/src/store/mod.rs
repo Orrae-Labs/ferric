@@ -189,7 +189,7 @@ impl CacheStore {
     #[inline]
     fn with_persistence(max_entries: usize, persist: Option<Arc<ZonePersistState>>) -> Self {
         let base_key_entries = Arc::new(dashmap::DashMap::with_hasher(FxBuildHasher));
-        Self {
+        let store = Self {
             entries: Cache::with(
                 max_entries.max(1),
                 max_entries as u64,
@@ -208,7 +208,9 @@ impl CacheStore {
             expired_count: Arc::new(AtomicUsize::new(0)),
             cleanup_task_active: AtomicBool::new(false),
             cached_len: AtomicUsize::new(0),
-        }
+        };
+        store.set_max_entries(max_entries);
+        store
     }
 
     /// Attach a persistence state after creation. Only meaningful before the
@@ -249,8 +251,41 @@ impl CacheStore {
     #[inline]
     pub(crate) fn set_max_entries(&self, max_entries: usize) {
         self.max_entries.store(max_entries, Ordering::Relaxed);
-        self.entries.set_capacity(max_entries as u64);
-        self.cached_len.store(self.entries.len(), Ordering::Relaxed);
+        // The cache splits its capacity over its shards and rounds each share up, so only a
+        // multiple of the number of shards holds. Below one entry per shard, `trim` helps.
+        let remainder = max_entries % self.entries.num_shards();
+        let capacity = if remainder == max_entries {
+            max_entries
+        } else {
+            max_entries - remainder
+        };
+        self.entries.set_capacity(capacity as u64);
+        for base_key in self.trim(None) {
+            self.remove_orphaned_base_key(&base_key);
+        }
+        self.sync_cached_len();
+    }
+
+    /// Removes entries other than `newest` until `max_entries` holds, and returns the base keys
+    /// of the removed ones. Only a store that was created for many more entries has shards
+    /// enough to need this, after a reload that lowers the limit.
+    fn trim(&self, newest: Option<&str>) -> Vec<String> {
+        let max_entries = self.max_entries.load(Ordering::Relaxed);
+        let mut base_keys = Vec::new();
+        while self.entries.len() > max_entries {
+            let Some((key, _)) = self
+                .entries
+                .iter()
+                .find(|(key, _)| Some(key.as_str()) != newest)
+            else {
+                break;
+            };
+            if let Some((_, entry)) = self.remove(&key) {
+                self.record_delete(&key);
+                base_keys.push(entry.base_key);
+            }
+        }
+        base_keys
     }
 
     #[inline]
@@ -472,7 +507,10 @@ impl CacheStore {
         self.remember_variant(&entry);
 
         let mut request_state = StoreRequestState::default();
-        self.insert_with_lifecycle(key, entry, &mut request_state);
+        self.insert_with_lifecycle(key.clone(), entry, &mut request_state);
+        let trimmed = self.trim(Some(&key));
+        request_state.size_evictions += trimmed.len();
+        request_state.evicted_base_keys.extend(trimmed);
         stats.size_evictions = request_state.size_evictions;
         for base_key in request_state.evicted_base_keys {
             self.remove_orphaned_base_key(&base_key);

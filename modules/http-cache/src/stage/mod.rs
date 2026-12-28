@@ -148,6 +148,20 @@ impl Hash for LayerSet {
     }
 }
 
+/// The configured `max_entries` of a zone.
+fn zone_max_entries(
+    zone_id: &CacheZoneId,
+    configuration: &ferron_core::config::layer::LayeredConfiguration,
+) -> usize {
+    match zone_id {
+        CacheZoneId::Named(name) => {
+            crate::config::parse_global_zone_max_entries(configuration, name)
+                .unwrap_or(crate::config::DEFAULT_MAX_CACHE_ENTRIES)
+        }
+        CacheZoneId::Global | CacheZoneId::Host(_) => parse_max_entries(configuration),
+    }
+}
+
 /// Tracks the config generation at which a zone's `max_entries` was last applied.
 struct ZoneGeneration {
     generation: AtomicU64,
@@ -249,14 +263,7 @@ impl HttpCacheStage {
         };
 
         if should_update {
-            let new_max = match zone_id {
-                CacheZoneId::Named(name) => {
-                    crate::config::parse_global_zone_max_entries(configuration, name)
-                        .unwrap_or(crate::config::DEFAULT_MAX_CACHE_ENTRIES)
-                }
-                CacheZoneId::Global | CacheZoneId::Host(_) => parse_max_entries(configuration),
-            };
-            store.set_max_entries(new_max);
+            store.set_max_entries(zone_max_entries(zone_id, configuration));
             self.zone_generations
                 .entry(zone_id.clone())
                 .or_insert_with(|| ZoneGeneration {
@@ -287,7 +294,7 @@ impl HttpCacheStage {
         if let Some(existing) = self.zones.get(zone_id) {
             return Arc::clone(&existing);
         }
-        let store = Arc::new(CacheStore::new(crate::config::DEFAULT_MAX_CACHE_ENTRIES));
+        let store = Arc::new(CacheStore::new(zone_max_entries(zone_id, configuration)));
         if let Some(persist_config) = resolve_persist_config(zone_id, configuration) {
             let label = zone_id.label().to_string();
             let zone_dir = persist_config.dir.join(zone_id.directory_name());

@@ -242,6 +242,40 @@ fn variant_map_per_base_is_bounded_and_evicts_oldest() {
     assert!(evicted, "oldest variant should be evicted");
 }
 
+// Requirement: a store never holds more than `max_entries`, also when a reload lowers the limit,
+// and the response stored last stays.
+#[test]
+fn max_entries_is_never_exceeded() {
+    let headers = HeaderMap::new();
+    let cookies = AHashMap::default();
+    let variables = FxHashMap::default();
+    for max_entries in [1, 5, 40, 1000] {
+        let created = CacheStore::new(max_entries);
+        let lowered = CacheStore::new(4096);
+        lowered.set_max_entries(max_entries);
+        for store in [created, lowered] {
+            for index in 0..1100 {
+                let url = format!("https://example.com/{index}");
+                store.insert_with_request(
+                    stored_entry(&url, CacheScope::Public, "x", VaryRule::default()),
+                    None,
+                    &headers,
+                    &cookies,
+                    &variables,
+                );
+                assert!(
+                    store.len() <= max_entries,
+                    "{} of {max_entries}",
+                    store.len()
+                );
+                let newest = store.lookup(&url, &headers, &cookies, None, &variables);
+                assert!(newest.entry.is_ok(), "{url} with {max_entries}");
+            }
+            assert_eq!(store.variants_by_base.len(), store.len());
+        }
+    }
+}
+
 #[test]
 fn set_max_entries_trims_entries_to_capacity() {
     let store = CacheStore::new(3);
