@@ -3,10 +3,13 @@
 //! The URL of a backend can depend on the request, and then clients decide how
 //! many backends there are.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dashmap::{DashMap, Entry};
 use parking_lot::Mutex;
+use rustc_hash::FxBuildHasher;
 
 use super::circuit::report_forgotten_circuit;
 use super::lb::EwmaStateMap;
@@ -28,6 +31,9 @@ const MAX_BACKENDS_KEPT: usize = 1024;
 
 const SWEEP_INTERVAL: Duration = Duration::from_mins(1);
 
+/// How many backends one request looks at. The next requests go on.
+const MAX_LOOKED_AT: usize = 10_000;
+
 /// What the proxy remembers about each backend.
 #[expect(
     clippy::redundant_pub_crate,
@@ -42,79 +48,149 @@ pub(crate) struct BackendMemory<'a> {
 }
 
 impl BackendMemory<'_> {
-    /// Removes what is not needed from `now` on. Circuits with a trial and
-    /// backends with connections always stay.
-    fn forget_unused(self, now: Instant) {
-        for circuit in self.circuits.iter() {
-            circuit.drop_ended_count();
+    /// Whether something about the backend still matters from `now` on.
+    fn is_needed(self, upstream: &Arc<ResolvedUpstream>, now: Instant) -> bool {
+        let has_circuit = self
+            .circuits
+            .get(upstream)
+            .is_some_and(|circuit| !circuit.can_be_forgotten(now));
+        // A request that ends late can still count as a failure.
+        let is_connected = self
+            .connections
+            .get(upstream)
+            .is_some_and(|tracker| Arc::strong_count(&*tracker) > 1);
+        has_circuit
+            || is_connected
+            || self
+                .ewma
+                .get(upstream)
+                .is_some_and(|data| is_recent(data.last_update, now))
+    }
+
+    /// Forgets the backend, except for what a new request has needed since
+    /// [`Self::is_needed`].
+    fn forget(self, upstream: &Arc<ResolvedUpstream>, now: Instant) {
+        if let Some((_, circuit)) = self
+            .circuits
+            .remove_if(upstream, |_, circuit| circuit.can_be_forgotten(now))
+        {
+            self.flapping.remove(upstream);
+            report_forgotten_circuit(upstream, circuit);
         }
-        if self.circuits.len() > MAX_BACKENDS_KEPT {
-            let unused: Vec<Arc<ResolvedUpstream>> = self
-                .circuits
-                .iter()
-                .filter(|circuit| circuit.can_be_forgotten(now))
-                .map(|circuit| Arc::clone(circuit.key()))
-                .collect();
-            for upstream in unused {
-                let is_connected = self
-                    .connections
-                    .get(&upstream)
-                    .is_some_and(|tracker| Arc::strong_count(&*tracker) > 1);
-                // A request that ends late can still count as a failure.
-                if is_connected {
-                    continue;
-                }
-                let Some((_, circuit)) = self
-                    .circuits
-                    .remove_if(&upstream, |_, circuit| circuit.can_be_forgotten(now))
-                else {
-                    continue;
-                };
-                self.flapping.remove(&upstream);
-                report_forgotten_circuit(&upstream, circuit);
-            }
-        }
-        if self.connections.len() > MAX_BACKENDS_KEPT {
-            self.connections
-                .retain(|_, tracker| Arc::strong_count(tracker) > 1);
-        }
-        if self.ewma.len() > MAX_BACKENDS_KEPT {
-            self.ewma
-                .retain(|_, data| now.saturating_duration_since(data.last_update) < KEEP_UNUSED);
-        }
+        self.connections
+            .remove_if(upstream, |_, tracker| Arc::strong_count(tracker) == 1);
+        self.ewma
+            .remove_if(upstream, |_, data| !is_recent(data.last_update, now));
     }
 }
 
-/// Runs [`BackendMemory::forget_unused`] now and then.
+fn is_recent(last_update: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last_update) < KEEP_UNUSED
+}
+
+struct Sweep {
+    started_at: Instant,
+    /// How many backends it has yet to look at.
+    left: usize,
+}
+
+/// Knows every backend that [`BackendMemory`] can have, and removes the unused
+/// ones now and then.
+///
+/// The maps cannot be read in parts, so a queue has the backends as well.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct Sweeper {
-    last_sweep: Mutex<Instant>,
+    /// The backends in `queue`. A clone of the value keeps the backend there.
+    known: DashMap<Arc<ResolvedUpstream>, Arc<()>, FxBuildHasher>,
+    /// The next backend to look at comes first.
+    queue: Mutex<VecDeque<Arc<ResolvedUpstream>>>,
+    sweep: Mutex<Sweep>,
 }
 
 impl Sweeper {
     pub(crate) fn new() -> Self {
         Self {
-            last_sweep: Mutex::new(Instant::now()),
+            known: DashMap::with_hasher(FxBuildHasher),
+            queue: Mutex::default(),
+            sweep: Mutex::new(Sweep {
+                started_at: Instant::now(),
+                left: 0,
+            }),
         }
+    }
+
+    /// Makes the backends of a request known, and keeps them so until the
+    /// result is dropped. A request does this before it changes the memory.
+    #[must_use]
+    pub(crate) fn hold(&self, upstreams: &[Arc<ResolvedUpstream>]) -> Vec<Arc<()>> {
+        upstreams
+            .iter()
+            .map(|upstream| {
+                let known = self.known.get(upstream).as_deref().map(Arc::clone);
+                known.unwrap_or_else(|| match self.known.entry(Arc::clone(upstream)) {
+                    Entry::Occupied(entry) => Arc::clone(entry.get()),
+                    Entry::Vacant(entry) => {
+                        let holder = Arc::clone(&*entry.insert(Arc::default()));
+                        self.queue.lock().push_back(Arc::clone(upstream));
+                        holder
+                    }
+                })
+            })
+            .collect()
     }
 
     /// Every proxied request calls this.
     pub(crate) fn sweep_if_due(&self, memory: BackendMemory<'_>) {
+        // Another request is at it if the lock is taken.
+        let Some(mut sweep) = self.sweep.try_lock() else {
+            return;
+        };
         let now = Instant::now();
-        {
-            // Another request is at it if the lock is taken.
-            let Some(mut last_sweep) = self.last_sweep.try_lock() else {
-                return;
-            };
-            if now.duration_since(*last_sweep) < SWEEP_INTERVAL {
+        if sweep.left == 0 {
+            if now.duration_since(sweep.started_at) < SWEEP_INTERVAL {
                 return;
             }
-            *last_sweep = now;
+            *sweep = Sweep {
+                started_at: now,
+                left: self.queue.lock().len(),
+            };
         }
-        memory.forget_unused(now);
+        let count = sweep.left.min(MAX_LOOKED_AT);
+        sweep.left -= count;
+        self.look_at(count, memory, now);
+        drop(sweep);
+    }
+
+    /// Looks at the next `count` backends. Those that are still needed go to
+    /// the end of the queue.
+    fn look_at(&self, count: usize, memory: BackendMemory<'_>, now: Instant) {
+        let (mut backends, can_forget) = {
+            let mut queue = self.queue.lock();
+            let can_forget = queue.len() > MAX_BACKENDS_KEPT;
+            let count = count.min(queue.len());
+            let backends: Vec<_> = queue.drain(..count).collect();
+            drop(queue);
+            (backends, can_forget)
+        };
+        backends.retain(|upstream| {
+            if let Some(circuit) = memory.circuits.get(upstream) {
+                circuit.drop_ended_count();
+            }
+            let is_forgotten = can_forget
+                && !memory.is_needed(upstream, now)
+                && self
+                    .known
+                    .remove_if(upstream, |_, holder| Arc::strong_count(holder) == 1)
+                    .is_some();
+            if is_forgotten {
+                memory.forget(upstream, now);
+            }
+            !is_forgotten
+        });
+        self.queue.lock().extend(backends);
     }
 }
 
@@ -135,6 +211,13 @@ mod tests {
         flapping: FlappingStateMap,
         connections: ConnectionsTrackState,
         ewma: EwmaStateMap,
+        sweeper: Sweeper,
+    }
+
+    impl Default for Sweeper {
+        fn default() -> Self {
+            Self::new()
+        }
     }
 
     impl Maps {
@@ -147,9 +230,19 @@ mod tests {
             }
         }
 
+        /// Sweeps all backends once, and returns in how many steps.
+        fn forget_unused(&self, now: Instant) -> usize {
+            let count = self.sweeper.queue.lock().len();
+            for _ in 0..count.div_ceil(MAX_LOOKED_AT) {
+                self.sweeper.look_at(MAX_LOOKED_AT, self.memory(), now);
+            }
+            count.div_ceil(MAX_LOOKED_AT)
+        }
+
         /// Handles a request to `upstream`. Returns its admission and the
         /// tracker of its connection.
         fn request(&self, upstream: &Arc<ResolvedUpstream>) -> (Admission, Arc<()>) {
+            let _held = self.sweeper.hold(std::slice::from_ref(upstream));
             let circuit = self.circuits.entry(Arc::clone(upstream)).or_default();
             let admission = circuit.admit(&at_once()).unwrap().admission;
             drop(circuit);
@@ -248,13 +341,12 @@ mod tests {
         });
 
         let all = maps.lens();
-        maps.memory().forget_unused(Instant::now());
-        let [circuits, flapping, _, ewma] = maps.lens();
-        assert_eq!([circuits, flapping, ewma], [all[0], all[1], all[3]]);
+        maps.forget_unused(Instant::now());
+        assert_eq!(maps.lens(), all);
 
         let later = Instant::now() + KEEP_UNUSED;
-        maps.memory().forget_unused(later);
-        assert_eq!(maps.lens(), [5, 5, 1, 0]);
+        maps.forget_unused(later);
+        assert_eq!(maps.lens(), [5; 4]);
         assert_eq!(
             maps.circuit(&open, CircuitBreakerState::status),
             CircuitStatus::Open
@@ -308,14 +400,42 @@ mod tests {
         maps.request(&in_trial);
 
         let in_minutes = |minutes| Instant::now() + Duration::from_mins(minutes);
-        maps.memory().forget_unused(in_minutes(9));
+        maps.forget_unused(in_minutes(9));
         assert_eq!(maps.circuits.len(), MANY + 2);
-        maps.memory().forget_unused(in_minutes(69));
+        maps.forget_unused(in_minutes(69));
         assert_eq!(maps.circuits.len(), MANY + 1);
         assert!(!maps.circuits.contains_key(&half_open));
-        maps.memory().forget_unused(in_minutes(71));
+        maps.forget_unused(in_minutes(71));
         assert_eq!(maps.circuits.len(), 1);
         assert!(maps.circuits.contains_key(&in_trial));
+    }
+
+    // Requirement: one request does only a part of the work, and a backend that a
+    // request uses at that moment stays known.
+    #[test]
+    fn a_sweep_of_many_backends_takes_several_requests() {
+        let maps = Maps::default();
+        for index in 0..MAX_LOOKED_AT * 2 + MANY {
+            maps.request(&upstream(&index.to_string()));
+        }
+        let used = upstream("0");
+        let held = maps.sweeper.hold(&[Arc::clone(&used)]);
+        let later = Instant::now() + KEEP_UNUSED;
+        maps.sweeper.look_at(MAX_LOOKED_AT, maps.memory(), later);
+        assert_eq!(maps.lens(), [MAX_LOOKED_AT + MANY + 1; 4]);
+        assert_eq!(maps.forget_unused(later), 2);
+        assert_eq!(maps.lens(), [1; 4], "the one in use");
+
+        // The request goes on, and its backend is swept after it.
+        maps.request(&used);
+        drop(held);
+        for index in 0..MANY {
+            maps.request(&upstream(&index.to_string()));
+        }
+        assert_eq!(maps.sweeper.queue.lock().len(), MANY);
+        maps.forget_unused(Instant::now() + KEEP_UNUSED);
+        assert_eq!(maps.lens(), [0; 4]);
+        assert!(maps.sweeper.known.is_empty());
     }
 
     // Requirement: a configuration with a usual number of backends keeps what
@@ -327,7 +447,7 @@ mod tests {
             maps.request(&upstream(&index.to_string()));
         }
         let later = Instant::now() + Duration::from_hours(1);
-        maps.memory().forget_unused(later);
+        maps.forget_unused(later);
         assert_eq!(maps.lens(), [10; 4]);
     }
 

@@ -30,6 +30,7 @@ use crate::types::upstream::ResolvedUpstream;
 use crate::upstream::AffinityMap;
 use crate::upstream::circuit::{CircuitBreaker, TrialGuard};
 use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
+use crate::upstream::unused::Sweeper;
 use crate::upstream::{BackendSet, SelectionOutcome};
 
 use self::affinity::maybe_set_affinity_cookie;
@@ -125,6 +126,7 @@ pub(crate) struct ProxyShared<'a> {
     pub health_check_state: Option<&'a HealthCheckStateMap>,
     /// Retry budget, if configured.
     pub retry_budget: Option<&'a SharedRetryBudget>,
+    pub sweeper: &'a Sweeper,
 }
 
 /// Values every backend attempt of one request needs.
@@ -593,6 +595,7 @@ pub(crate) async fn execute_proxy(
         shared.dns_caches,
     )
     .await;
+    let _held = shared.sweeper.hold(&upstreams);
     let config: &ProxyConfig = config;
 
     let mut metrics = ProxyMetrics::new();

@@ -110,6 +110,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             ewma_state: Some(&self.state.ewma_state),
             health_check_state: Some(&health_check_state),
             retry_budget: retry_budget.as_ref(),
+            sweeper: &self.state.sweeper,
         };
         let result = crate::proxy::execute_proxy(ctx, &mut config, &shared).await;
         self.state.forget_unused_backends();
