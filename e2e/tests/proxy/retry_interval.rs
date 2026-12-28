@@ -73,7 +73,7 @@ async fn test_retry_interval_recovers() {
     upstream "http://backend:3000"
     algorithm round_robin
     max_retries_per_upstream 1
-    retry_interval "0.2s"
+    retry_interval "0.6s"
   }
 }
 "#,
@@ -90,6 +90,7 @@ async fn test_retry_interval_recovers() {
         .unwrap();
 
     let client = reqwest::Client::new();
+    let started = std::time::Instant::now();
     let response = client
         .get(format!("http://localhost:{port}/unstable?unsafe=true"))
         .send()
@@ -98,6 +99,12 @@ async fn test_retry_interval_recovers() {
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "backend");
+    // The default interval is 0.2 seconds, so an ignored setting ends too early.
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= std::time::Duration::from_millis(600),
+        "the retry came after {elapsed:?}"
+    );
 
     ferron.stop().await.unwrap();
 }
