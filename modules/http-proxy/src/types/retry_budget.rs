@@ -123,21 +123,6 @@ impl RetryBudgetState {
         bucket.tokens
     }
 
-    /// Get the current retry rate (retries / total requests).
-    ///
-    /// Returns `0.0` when no requests have been observed.
-    #[cfg(test)]
-    #[inline]
-    fn current_retry_rate(&self) -> f64 {
-        let requests = self.total_requests.load(Ordering::Relaxed);
-        let retries = self.total_retries.load(Ordering::Relaxed);
-        if requests == 0 {
-            0.0
-        } else {
-            u64_to_f64(retries) / u64_to_f64(requests)
-        }
-    }
-
     /// Estimate seconds until `n` tokens are available.
     ///
     /// Returns `0.0` if tokens are already available. When the refill rate is
@@ -256,21 +241,24 @@ mod tests {
         assert!(budget.available_tokens() <= 3.0);
     }
 
+    // Requirement: retries stay within `max_retry_rate` of the answered
+    // requests, however many tokens are left.
     #[test]
-    fn tracks_retry_rate() {
-        let budget = RetryBudgetState::new(10, 0.0, 1.0);
+    fn retries_stay_within_their_share_of_the_answered_requests() {
+        let budget = RetryBudgetState::new(1_000, 0.0, 0.2);
         for _ in 0..10 {
             budget.record_request();
         }
-        budget.record_retry();
-        budget.record_retry();
-        assert!((budget.current_retry_rate() - 0.2).abs() < f64::EPSILON);
-    }
+        for _ in 0..2 {
+            assert!(budget.try_consume_retry_token());
+            budget.record_retry();
+        }
+        assert!(!budget.try_consume_retry_token());
 
-    #[test]
-    fn zero_rate_when_no_requests() {
-        let budget = RetryBudgetState::new(10, 0.0, 1.0);
-        assert_eq!(budget.current_retry_rate(), 0.0);
+        for _ in 0..5 {
+            budget.record_request();
+        }
+        assert!(budget.try_consume_retry_token());
     }
 
     #[test]
