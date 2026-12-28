@@ -514,6 +514,49 @@ async fn a_shutdown_answers_accepted_requests_and_rejects_later_ones() {
     .await;
 }
 
+// Requirement: uploads that a client starts during a shutdown don't keep the
+// accepted requests from their end (RFC 9114 Section 5.2). Together, they are
+// larger than the window of the connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_that_cross_a_shutdown_do_not_end_the_connection() {
+    within(async {
+        let (started_tx, started) = kanal::bounded_async::<()>(1);
+        let pair = Pair::new(Http3Options::new(), move |request| {
+            let started_tx = started_tx.clone();
+            Box::pin(async move {
+                started_tx.send(()).await.unwrap();
+                let len = body_len(request.into_body()).await.unwrap();
+                respond(len.to_string())
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let (mut send, accepted) = pair.open(&POST).await;
+        send.write_all(&data(b"first")).await.unwrap();
+        started.recv().await.unwrap();
+        let mut control = Reply::new(pair.server_uni(0x00).await);
+        pair.shutdown.cancel();
+        assert_eq!(control.goaway().await, 4);
+
+        static PAYLOAD: [u8; 200_000] = [0; 200_000];
+        for _ in 0..100 {
+            let (mut late, rejected) = pair.open(&POST).await;
+            // Ends as soon as the server refuses the stream.
+            let _refused = late.write_all(&data(&PAYLOAD)).await;
+            assert_eq!(rejected.read().await, Err(0x010b));
+        }
+
+        send.write_all(&data(b"second")).await.unwrap();
+        send.finish().unwrap();
+        assert_eq!(
+            accepted.read().await.unwrap(),
+            ("200".into(), b"11".to_vec())
+        );
+        pair.stop().await;
+    })
+    .await;
+}
+
 // Requirement: a GOAWAY of a server that accepted nothing says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shutdown_without_requests_accepts_none() {

@@ -1132,6 +1132,50 @@ fn streams_opened_during_a_shutdown_are_decoded_and_ignored() {
 }
 
 #[test]
+fn uploads_that_cross_a_shutdown_do_not_end_the_connection() {
+    // RFC 9113 Section 6.8: such streams are ignored, but their DATA counts
+    // for the window of the connection, and gets its credit back. Stream 1 is
+    // accepted, and is answered after more than one window of ignored DATA.
+    let writer = FrameWriter::new(DEFAULT_MAX_FRAME_SIZE);
+    let mut after = Vec::new();
+    let payload = vec![b'x'; DEFAULT_MAX_FRAME_SIZE];
+    for id in (3..).step_by(2).take(40) {
+        writer.write_headers(&mut after, id, false, true, None, &get_block(&[]));
+        for _ in 0..3 {
+            writer.write_data(&mut after, id, false, &payload);
+        }
+        // Some clients end them, some cancel them, and some do neither.
+        match id % 3 {
+            0 => writer.write_data(&mut after, id, true, b""),
+            1 => writer.write_reset(&mut after, id, Reason::Cancel.code()),
+            _ => writer.write_window_update(&mut after, id, 10),
+        }
+    }
+    writer.write_headers(&mut after, 1, true, true, None, PROBE_LITERAL);
+
+    let (decoded, trailers) = run_during_shutdown(&after);
+    assert!(trailers.is_some(), "stream 1 is complete: {decoded:?}");
+    assert_eq!(goaway_code(&decoded), Some(Reason::NoError.code()));
+    assert!(
+        decoded
+            .iter()
+            .any(|frame| matches!(frame, Frame::Headers { stream_id: 1, .. })),
+        "{decoded:?}"
+    );
+    let credit: u32 = decoded
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::WindowUpdate {
+                stream_id: 0,
+                increment,
+            } => Some(*increment),
+            _ => None,
+        })
+        .sum();
+    assert!(credit > 2 << 20, "{credit}");
+}
+
+#[test]
 fn the_connection_send_window_starts_at_65535() {
     // RFC 9113 Section 6.9.2: neither endpoint's settings change it, only the
     // peer's WINDOW_UPDATE. Our own option is what the peer may send.
