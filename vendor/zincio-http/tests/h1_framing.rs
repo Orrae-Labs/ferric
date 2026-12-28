@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::rc::Rc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, Response};
@@ -13,6 +14,8 @@ use tokio::task::LocalSet;
 use zincio_http::{Http1, Http1Options, HttpProtocol as _};
 
 const NEXT: &str = "GET /next HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What the request handler got: the target, the body and the trailers.
 type Handled = (String, Result<(Bytes, Option<HeaderMap>), std::io::Error>);
@@ -71,13 +74,10 @@ async fn serve(parts: &[&str]) -> Served {
                 }
             }
             let mut responses = String::new();
-            tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                client.read_to_string(&mut responses),
-            )
-            .await
-            .expect("the server should close the connection")
-            .unwrap();
+            tokio::time::timeout(TIMEOUT, client.read_to_string(&mut responses))
+                .await
+                .expect("the server should close the connection")
+                .unwrap();
             let result = served.await.unwrap();
             Served {
                 handled: handled.take(),
@@ -241,8 +241,7 @@ async fn the_trailer_section_has_the_size_limit_of_a_head() {
     let head = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n";
     let trailer = format!("x: {}\r\n\r\n", "x".repeat(20_000));
     let served = serve(&[head, &trailer, NEXT]).await;
-    assert!(!served.targets().contains(&"/next"));
-    assert!(served.result.is_err());
+    assert_refused(&served, "400", "trailers");
 }
 
 // Requirement: all recipients must see the same lines (RFC 9112 section 2.2), so a line that
@@ -265,8 +264,7 @@ async fn a_line_without_crlf_is_refused() {
         NEXT,
     ])
     .await;
-    assert!(!served.targets().contains(&"/next"));
-    assert!(served.result.is_err());
+    assert_refused(&served, "400", "trailers");
 }
 
 // Requirement: RFC 9112 section 2.2.
@@ -302,4 +300,58 @@ async fn a_refused_request_does_not_wait_for_its_body() {
             assert_refused(&serve(&[&request]).await, "400", &request);
         }
     }
+}
+
+// Requirement: RFC 9112 section 7.1. Everyone must agree where a chunk ends.
+#[tokio::test]
+async fn a_malformed_chunk_is_refused() {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+    for body in [
+        "+3\r\nabc\r\n0\r\n\r\n",
+        "0x3\r\nabc\r\n0\r\n\r\n",
+        " 3\r\nabc\r\n0\r\n\r\n",
+        "3 \r\nabc\r\n0\r\n\r\n",
+        "3\nabc\r\n0\r\n\r\n",
+        "\r\n",
+        "3\r\nabcXX0\r\n\r\n",
+        "3\r\nabcd\r\n0\r\n\r\n",
+        "3\r\nabc\n0\r\n\r\n",
+        "10000000000000003\r\nabc\r\n0\r\n\r\n",
+    ] {
+        let whole = format!("{head}{body}{NEXT}");
+        assert_refused(&serve(&[&whole]).await, "400", &whole);
+        assert_refused(&serve(&[head, body, NEXT]).await, "400", &whole);
+    }
+}
+
+// Requirement: a chunk reaches the handler as it arrives, however large it says it is.
+#[tokio::test]
+async fn a_chunk_is_passed_on_in_parts() {
+    LocalSet::new()
+        .run_until(async {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let options = Http1Options::new().header_read_timeout(None);
+            let connection = Http1::new(server, options).handle(|request| async {
+                let part = request.into_body().frame().await.unwrap().unwrap();
+                Ok::<_, Infallible>(Response::new(Full::new(part.into_data().unwrap())))
+            });
+            tokio::task::spawn_local(connection);
+            client
+                .write_all(
+                    b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n\
+                      7\r\npar",
+                )
+                .await
+                .unwrap();
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            client.write_all(b"tial\r\n0\r\n\r\n").await.unwrap();
+            let mut response = Vec::new();
+            while !response.ends_with(b"\r\n\r\npar") {
+                let read = tokio::time::timeout(TIMEOUT, client.read_buf(&mut response)).await;
+                assert!(read.expect("the server should answer").unwrap() > 0);
+            }
+        })
+        .await;
 }

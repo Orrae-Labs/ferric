@@ -337,6 +337,7 @@
 - **Requests without a clear end are refused**: Ferron now answers `400` and closes the connection, before any module runs, if a request has more than one `Content-Length`, one that is not a plain decimal number, `Content-Length` together with `Transfer-Encoding`, or `Transfer-Encoding` in HTTP/1.0 (RFC 9112 section 6). `Transfer-Encoding` with anything but `chunked` gets `501`. The log names the reason.
 - **Large files arrive intact on FreeBSD**: over plain HTTP/1.1, Ferron sent files with `sendfile`. If one call did not send the whole file, the next one started at the beginning of the file again, so the client got wrong content. Ferron now reads and writes files itself on FreeBSD, as with HTTPS. This takes more CPU time. Linux still uses `sendfile`.
 - **WebSockets over HTTP/2 deliver all their data**: a message could stay in Ferron until something else happened on the tunnel, if the client was slow to read. The last data before the end of a tunnel could be lost.
+- **Malformed chunks of HTTP/1 requests are refused**: Ferron answers `400` and closes the connection if a chunk size has anything but hexadecimal digits, or if chunk data does not end with CRLF (RFC 9112 section 7.1). Malformed trailers get the same answer. Until now, the connection could end without an answer. Ferron also passes chunks on as they arrive, and no longer holds a whole one in memory.
 
 #### HTTP basic authentication
 

@@ -9,13 +9,13 @@ use http::{
 
 use crate::{FramingError, HostError, RequestRejection};
 
-/// Why there is no next request.
-pub(super) enum HeadError {
+/// Why a request could not be read.
+pub(super) enum RequestError {
     Io(std::io::Error),
     Rejected(RequestRejection),
 }
 
-impl From<std::io::Error> for HeadError {
+impl From<std::io::Error> for RequestError {
     #[inline]
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
@@ -48,7 +48,14 @@ impl From<LineError> for std::io::Error {
     }
 }
 
-impl From<LineError> for HeadError {
+impl From<FramingError> for RequestError {
+    #[inline]
+    fn from(error: FramingError) -> Self {
+        Self::Rejected(RequestRejection::Framing(error))
+    }
+}
+
+impl From<LineError> for RequestError {
     fn from(error: LineError) -> Self {
         Self::Io(error.into())
     }

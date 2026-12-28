@@ -15,7 +15,7 @@ pub(crate) type RawHandle = std::os::fd::RawFd;
 #[cfg(windows)]
 pub(crate) type RawHandle = std::os::windows::io::RawHandle;
 
-use std::{cell::RefCell, mem::MaybeUninit, time::UNIX_EPOCH};
+use std::{cell::RefCell, future::Future as _, mem::MaybeUninit, task::Poll, time::UNIX_EPOCH};
 
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::FutureExt as _;
@@ -28,10 +28,7 @@ use crate::{
     EarlyHints, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
     h1::{
         body::{BodyReader, ReadRequest},
-        head::{
-            BodyLength, HeadError, find_end_of_fields, has_connection_option,
-            is_request_line_complete,
-        },
+        head::{RequestError, find_end_of_fields, has_connection_option, is_request_line_complete},
         io::{SharedIo, fill_buf, write_100_continue, write_early_hints},
         writebuf::WriteBuf,
     },
@@ -202,7 +199,7 @@ where
 
     /// Reads the bytes of the next request head, or returns `None` at the end of the stream.
     #[inline]
-    async fn get_head(&mut self) -> Result<Option<Bytes>, HeadError> {
+    async fn get_head(&mut self) -> Result<Option<Bytes>, RequestError> {
         // The start of the head that has been searched for its end already.
         let mut searched = 0;
         let mut has_request_line = false;
@@ -255,7 +252,7 @@ where
     ///
     /// A request of which some bytes have arrived when the shutdown starts is still read:
     /// the client has sent it on a connection that it was told to reuse.
-    async fn next_request(&mut self) -> Option<Result<Option<ReadRequest>, HeadError>> {
+    async fn next_request(&mut self) -> Option<Result<Option<ReadRequest>, RequestError>> {
         let Some(token) = self.cancel_token.clone() else {
             return Some(self.read_request().await);
         };
@@ -292,6 +289,28 @@ where
         let _unsent = self
             .write_response(response, Version::HTTP_11, false, false, zerocopy)
             .await;
+    }
+
+    /// Answers a request that could not be read. Returns the reason for the end of the connection.
+    async fn refuse<B, E, Fut>(
+        &mut self,
+        error: RequestError,
+        error_fn: impl FnOnce(RequestRejection) -> Fut,
+        zerocopy: &mut impl ZerocopySend<Io>,
+    ) -> std::io::Error
+    where
+        B: Body<Data = Bytes, Error: std::error::Error> + Unpin,
+        Fut: std::future::Future<Output = Result<Response<B>, E>>,
+    {
+        let (rejection, error) = match error {
+            RequestError::Io(error) => (RequestRejection::Malformed, error),
+            RequestError::Rejected(rejection) => (
+                rejection,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, rejection),
+            ),
+        };
+        self.reject(error_fn(rejection), zerocopy).await;
+        error
     }
 
     #[inline]
@@ -343,7 +362,7 @@ where
                 Ok(Some(Ok(None))) => {
                     return Ok(());
                 }
-                Ok(Some(Err(HeadError::Io(e))))
+                Ok(Some(Err(RequestError::Io(e))))
                     if self.connection_idle
                         && matches!(
                             e.kind(),
@@ -357,15 +376,7 @@ where
                     return Ok(());
                 }
                 Ok(Some(Err(error))) => {
-                    let (rejection, error) = match error {
-                        HeadError::Io(error) => (RequestRejection::Malformed, error),
-                        HeadError::Rejected(rejection) => (
-                            rejection,
-                            std::io::Error::new(std::io::ErrorKind::InvalidData, rejection),
-                        ),
-                    };
-                    self.reject(error_fn(rejection), &mut zerocopy).await;
-                    return Err(error);
+                    return Err(self.refuse(error, error_fn, &mut zerocopy).await);
                 }
                 Ok(None) => {
                     // Graceful shutdown
@@ -435,74 +446,46 @@ where
             request.extensions_mut().insert(upgrade);
 
             let mut continue_sent = false;
-            let mut response = {
-                let mut body_reader = BodyReader {
+            let answered = {
+                let body_reader = BodyReader {
                     io: SharedIo(&io),
                     read_buf: &mut self.read_buf,
                     options: &self.options,
+                    version,
+                    body_tx,
+                    send_continue_body,
+                    continue_sent: &mut continue_sent,
                 };
-                let read_body_fut = async {
-                    match body_length {
-                        BodyLength::Chunked => {
-                            body_reader
-                                .read_chunked_body_fn(
-                                    body_tx,
-                                    &send_continue_body,
-                                    &mut continue_sent,
-                                    version,
-                                )
-                                .await
-                        }
-                        BodyLength::Fixed(length) => {
-                            body_reader
-                                .read_body_fn(
-                                    body_tx,
-                                    length,
-                                    &send_continue_body,
-                                    &mut continue_sent,
-                                    version,
-                                )
-                                .await
+                let mut body = std::pin::pin!(body_reader.read_body(body_length));
+                let mut handler = std::pin::pin!(request_fn(request));
+                let mut early_hints = std::pin::pin!(early_hints_fut);
+                let mut has_body_ended = false;
+                let answered = std::future::poll_fn(|cx| {
+                    if !has_body_ended && let Poll::Ready(result) = body.as_mut().poll(cx) {
+                        has_body_ended = true;
+                        if let Err(error) = result {
+                            return Poll::Ready(Err(error));
                         }
                     }
-                };
-                let read_body_fut_pin = std::pin::pin!(read_body_fut);
-                let request_fut = request_fn(request);
-                let request_fut_pin = std::pin::pin!(request_fut);
-                let early_hints_fut_pin = std::pin::pin!(early_hints_fut);
-
-                let select_read_body_either =
-                    futures_util::future::select(request_fut_pin, early_hints_fut_pin);
-                let select_either =
-                    futures_util::future::select(read_body_fut_pin, select_read_body_either).await;
-
-                let (response, body_fut) = match select_either {
-                    futures_util::future::Either::Left((result, request_fut)) => {
-                        result?;
-                        (
-                            match request_fut.await {
-                                futures_util::future::Either::Left((response, _)) => response,
-                                futures_util::future::Either::Right((_, _)) => unreachable!(),
-                            },
-                            None,
-                        )
-                    }
-                    futures_util::future::Either::Right((response, read_body_fut)) => (
-                        match response {
-                            futures_util::future::Either::Left((response, _)) => response,
-                            futures_util::future::Either::Right((_, _)) => unreachable!(),
-                        },
-                        Some(read_body_fut),
-                    ),
-                };
-
-                // Drain away remaining body
-                if let Some(body_fut) = body_fut {
-                    body_fut.await?;
+                    // This never ends.
+                    let _pending = early_hints.as_mut().poll(cx);
+                    handler.as_mut().poll(cx).map(Ok)
+                })
+                .await;
+                match answered {
+                    // Drain away remaining body
+                    Ok(response) if !has_body_ended => body.await.map(|()| response),
+                    answered => answered,
                 }
-
-                response.map_err(|e| std::io::Error::other(e.to_string()))?
             };
+            let response = match answered {
+                Ok(response) => response,
+                Err(RequestError::Io(error)) => return Err(error),
+                Err(error @ RequestError::Rejected(_)) => {
+                    return Err(self.refuse(error, error_fn, &mut zerocopy).await);
+                }
+            };
+            let mut response = response.map_err(|e| std::io::Error::other(e.to_string()))?;
 
             // Response-triggered 100 Continue
             if !continue_sent

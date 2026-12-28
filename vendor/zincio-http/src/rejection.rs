@@ -79,6 +79,10 @@ pub enum FramingError {
     CodingWithContentLength,
     /// The `Transfer-Encoding` is not `chunked` alone.
     UnsupportedCoding,
+    /// A chunk does not start with its size, or does not end with CRLF.
+    InvalidChunk,
+    /// The trailer section is malformed or too large.
+    InvalidTrailers,
 }
 
 impl FramingError {
@@ -89,7 +93,9 @@ impl FramingError {
             Self::SeveralContentLengths
             | Self::InvalidContentLength
             | Self::CodingInHttp10
-            | Self::CodingWithContentLength => StatusCode::BAD_REQUEST,
+            | Self::CodingWithContentLength
+            | Self::InvalidChunk
+            | Self::InvalidTrailers => StatusCode::BAD_REQUEST,
             // RFC 9112 section 6.1
             Self::UnsupportedCoding => StatusCode::NOT_IMPLEMENTED,
         }
@@ -104,6 +110,8 @@ impl fmt::Display for FramingError {
             Self::CodingInHttp10 => "a Transfer-Encoding header in an HTTP/1.0 request",
             Self::CodingWithContentLength => "both a Transfer-Encoding and a Content-Length header",
             Self::UnsupportedCoding => "the Transfer-Encoding is not just `chunked`",
+            Self::InvalidChunk => "a chunk of the body is malformed",
+            Self::InvalidTrailers => "the trailer section is malformed or too large",
         })
     }
 }
