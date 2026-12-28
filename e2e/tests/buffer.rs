@@ -108,9 +108,8 @@ impl BufferTestContext {
     }
 }
 
-// This doesn't really test buffering as-is, but at least it tests if buffering would interfere
-// with regular requests...
-
+// FIXME: this passes when `buffer_request` and `buffer_response` are ignored. It only checks that
+// they do not break a proxied request.
 #[tokio::test]
 async fn test_buffer() {
     let config = br#"
