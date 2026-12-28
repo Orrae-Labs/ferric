@@ -178,7 +178,7 @@ Ferron reuses backend connections through a pool.
 }
 ```
 
-This is a global setting for all FastCGI backends. Setting it to `false` removes the global limit. When the pool is full, new requests wait for a connection.
+This is a global setting for all FastCGI backends. Setting it to `false` removes the global limit. When all connections are in use, new requests wait for one. Idle connections that `keepalive` keeps for reuse don't count. A configuration reload applies a new limit, and starts with new connections.
 
 ### Per-backend limits
 

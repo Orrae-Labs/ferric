@@ -291,6 +291,7 @@
 #### FastCGI
 
 - **FastCGI log target and URL error**: the "FastCGI service unavailable" log used the `ferron-http-scgi` target, so filters on `ferron-http-fcgi` missed it; it now uses `ferron-http-fcgi`. A TCP backend URL without a host reported that the port was missing; it now says the host is missing.
+- **`fcgi_concurrent_conns` takes effect**: the limit was read but never used, so Ferron always allowed 16384 connections in use at a time, whatever the directive said, `false` included. The configured limit now applies, also after a reload. A changed `limit` in `fcgi` takes effect at a reload too; it needed a restart before. If you set a low value, requests can now wait for a connection where they did not before.
 
 #### SCGI
 

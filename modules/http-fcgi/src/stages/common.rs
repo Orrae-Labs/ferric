@@ -17,7 +17,7 @@ use http_body_util::BodyExt;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::ProxyBody;
-use crate::client::{ClientError, FcgiClient, LocalLimitId};
+use crate::client::{ClientError, FcgiClient};
 use crate::util::{SendWrapBody, TrackedBody};
 
 /// Unit of the request counters, kept out of the stages because a literal `{request}` next to a
@@ -127,20 +127,10 @@ pub(super) async fn execute(
         });
     let backend_url: &str = &backend_url;
 
-    let local_limit_id = client.local_limit_id(backend_url, backend.local_limit);
-
     let request_start = Instant::now();
 
-    let Some(response) = send_request(
-        client,
-        http,
-        backend_url,
-        &backend,
-        local_limit_id,
-        request,
-        env_builder,
-    )
-    .await?
+    let Some(response) =
+        send_request(client, http, backend_url, &backend, request, env_builder).await?
     else {
         // The backend is down; a 503 is already set.
         return Ok(StageOutcome::Stop);
@@ -182,12 +172,11 @@ async fn send_request(
     http: &mut HttpContext,
     backend_url: &str,
     backend: &Backend<'_>,
-    local_limit_id: Option<LocalLimitId>,
     request: HttpRequest,
     env_builder: cegla_fcgi::client::CgiBuilder,
 ) -> Result<Option<Response<ProxyBody>>, PipelineError> {
     let mut conn_item = match client
-        .get_connection(backend_url, backend.keepalive, local_limit_id)
+        .get_connection(backend_url, backend.keepalive, backend.local_limit)
         .await
     {
         Ok(conn) => conn,
@@ -474,7 +463,7 @@ mod tests {
                 ),
                 ..Default::default()
             }));
-        let client = Arc::new(FcgiClient::new(1));
+        let client = Arc::new(FcgiClient::new(Some(1)));
         zincio::RuntimeBuilder::new()
             .build()
             .unwrap()

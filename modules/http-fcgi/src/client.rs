@@ -6,7 +6,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use cegla_fcgi::client::SendRequest;
 use http_body_util::combinators::UnsyncBoxBody;
-use parking_lot::RwLock;
+use parking_lot::Mutex;
+use tokio::sync::Semaphore;
 
 use crate::util::ConnectedSocket;
 use crate::{ConnpoolItem, ProxyBody};
@@ -115,32 +116,68 @@ fn is_service_unavailable(err: &std::io::Error) -> bool {
     )
 }
 
+/// The connections of one configuration, with its limits.
+struct FcgiPool {
+    connections: connpool::Pool<String, SendRequest<ProxyBody>>,
+    local_limit_indices: Mutex<HashMap<String, usize>>,
+}
+
+impl FcgiPool {
+    /// `None` means no limit for all backends together.
+    fn new(global_limit: Option<usize>) -> Self {
+        Self {
+            connections: global_limit.map_or_else(connpool::Pool::new_unbounded, |limit| {
+                connpool::Pool::new(limit.min(Semaphore::MAX_PERMITS))
+            }),
+            local_limit_indices: Mutex::default(),
+        }
+    }
+
+    /// The pool's index of the limit for a backend, not the limit itself. The first limit
+    /// given for a URL counts, also for requests that have none.
+    fn local_limit_index(&self, url: &str, limit: Option<usize>) -> Option<usize> {
+        let mut indices = self.local_limit_indices.lock();
+        if let Some(index) = indices.get(url) {
+            return Some(*index);
+        }
+        let index = self.connections.set_local_limit(limit?);
+        indices.insert(url.to_string(), index);
+        drop(indices);
+        Some(index)
+    }
+}
+
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct FcgiClient {
-    pool: Arc<connpool::Pool<String, SendRequest<ProxyBody>>>,
-    global_limit: usize,
-    local_limit_ids: Arc<RwLock<HashMap<String, LocalLimitId>>>,
+    /// Replaced when a configuration is loaded, because the limits of a pool cannot change.
+    pool: Mutex<Arc<FcgiPool>>,
 }
 
-/// Index of a per-backend connection limit in the pool, as `connpool::Pool::set_local_limit`
-/// returns it; not the limit itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct LocalLimitId(usize);
-
 impl FcgiClient {
-    pub(crate) fn new(global_limit: usize) -> Self {
+    pub(crate) fn new(global_limit: Option<usize>) -> Self {
         Self {
-            pool: Arc::new(connpool::Pool::new(global_limit)),
-            global_limit,
-            local_limit_ids: Arc::new(RwLock::new(HashMap::new())),
+            pool: Mutex::new(Arc::new(FcgiPool::new(global_limit))),
         }
+    }
+
+    /// Starts a new pool. Requests that use a connection of the old one keep it.
+    pub(crate) fn set_global_limit(&self, global_limit: Option<usize>) {
+        *self.pool.lock() = Arc::new(FcgiPool::new(global_limit));
+    }
+
+    /// Takes up to `max` connections for different backends, as many as are free.
+    #[cfg(test)]
+    pub(crate) fn take_connections(&self, max: usize) -> Vec<ConnpoolItem> {
+        let pool = Arc::clone(&self.pool.lock());
+        (0..max)
+            .map_while(|index| {
+                pool.connections
+                    .try_pull(format!("tcp://backend-{index}:1/"))
+            })
+            .collect()
     }
 
     /// Takes a pooled connection for `url`, or opens one when the pool has none or only a closed
@@ -153,14 +190,13 @@ impl FcgiClient {
         &self,
         url: &str,
         keep_alive: bool,
-        local_limit_id: Option<LocalLimitId>,
+        local_limit: Option<usize>,
     ) -> Result<ConnpoolItem, ClientError> {
-        let mut item = self
-            .pool
-            .pull_with_wait_local_limit(
-                url.to_string(),
-                local_limit_id.map(|LocalLimitId(index)| index),
-            )
+        let pool = Arc::clone(&self.pool.lock());
+        let local_limit_index = pool.local_limit_index(url, local_limit);
+        let mut item = pool
+            .connections
+            .pull_with_wait_local_limit(url.to_string(), local_limit_index)
             .await;
         if item
             .inner()
@@ -173,50 +209,21 @@ impl FcgiClient {
         *item.inner_mut() = Some(establish_connection(url, keep_alive).await?);
         Ok(item)
     }
-
-    pub(crate) const fn update_global_limit(&mut self, new_limit: usize) {
-        self.global_limit = new_limit;
-    }
-
-    /// Returns the pool's limit id for `url`. The first `Some(limit)` given for a URL registers
-    /// that limit; later limits for the same URL are ignored. `None` only looks the id up.
-    pub(crate) fn local_limit_id(&self, url: &str, limit: Option<usize>) -> Option<LocalLimitId> {
-        let Some(limit) = limit else {
-            return self.local_limit_ids.read().get(url).copied();
-        };
-        Some(
-            *self
-                .local_limit_ids
-                .write()
-                .entry(url.to_string())
-                .or_insert_with(|| LocalLimitId(self.pool.set_local_limit(limit))),
-        )
-    }
-}
-
-impl Clone for FcgiClient {
-    fn clone(&self) -> Self {
-        Self {
-            pool: self.pool.clone(),
-            global_limit: self.global_limit,
-            local_limit_ids: self.local_limit_ids.clone(),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ClientError, FcgiClient};
+    use super::{ClientError, FcgiPool};
 
     #[test]
     fn first_limit_for_a_url_wins_and_none_only_looks_up() {
-        let client = FcgiClient::new(16);
-        assert_eq!(client.local_limit_id("tcp://a:1/", None), None);
-        let first = client.local_limit_id("tcp://a:1/", Some(2));
+        let pool = FcgiPool::new(Some(16));
+        assert_eq!(pool.local_limit_index("tcp://a:1/", None), None);
+        let first = pool.local_limit_index("tcp://a:1/", Some(2));
         assert!(first.is_some());
-        assert_eq!(client.local_limit_id("tcp://a:1/", Some(5)), first);
-        assert_eq!(client.local_limit_id("tcp://a:1/", None), first);
-        assert_ne!(client.local_limit_id("tcp://b:1/", Some(2)), first);
+        assert_eq!(pool.local_limit_index("tcp://a:1/", Some(5)), first);
+        assert_eq!(pool.local_limit_index("tcp://a:1/", None), first);
+        assert_ne!(pool.local_limit_index("tcp://b:1/", Some(2)), first);
     }
 
     #[test]
