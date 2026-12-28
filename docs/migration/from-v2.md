@@ -137,7 +137,7 @@ The migration tool gives you a starting point, not a perfect conversion. Keep th
 3. **Complex `log_format`**: custom log format strings may need a manual review of the placeholder names.
 4. **`fcgi_php`**: the directive stays the same but may need adjustment for the FastCGI setup.
 5. **Logins and address lists**: Ferron 3 adds up the users of nested `basic_auth` blocks and the addresses of nested `allow` directives, and it sends the content of `status` before it asks for a login. It also has no login that is only for the forward proxy. If this changes who gets access, the tool prints a warning that names the directive, and writes it as a `TODO` comment.
-6. **Rego subconditions**: Rego-based conditions are not migrated. Rewrite them with standard match expressions.
+6. **Rego subconditions**: Rego-based conditions are not migrated. A condition with one, or with an unknown subcondition, never holds after the conversion: its `if` blocks are not used, and its `if_not` blocks always are. The tool prints a warning. Rewrite the condition with standard match expressions.
 
 ## What has changed
 

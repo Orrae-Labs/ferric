@@ -3505,8 +3505,28 @@ fn translate_condition(
     let mut ferron3_conditions: Vec<ferronconf::MatcherExpression> = vec![];
     if let Some(children) = &node.children {
         for child in &children.nodes {
-            if let Some(expression) = translate_subcondition(child, diagnostics)? {
-                ferron3_conditions.push(expression);
+            match translate_subcondition(child, diagnostics)? {
+                Subcondition::Expression(expression) => ferron3_conditions.push(expression),
+                Subcondition::AlwaysTrue => {}
+                Subcondition::Unsupported => {
+                    let message = format!(
+                        "The condition `{condition_name}` never holds in Ferron 3, as its \
+                         subcondition '{}' cannot be converted. Its `if` blocks are never used, \
+                         and its `if_not` blocks always are. Review the access to them.",
+                        child.name()
+                    );
+                    diagnostics.warn(message.as_str());
+                    diagnostics.todo(message);
+                    // Every request has a method.
+                    ferron3_conditions.push(matcher_expression(
+                        identifier_operand(&["request", "method"]),
+                        ferronconf::Operand::String(
+                            String::new(),
+                            ferronconf::Span { line: 0, column: 0 },
+                        ),
+                        ferronconf::Operator::Eq,
+                    ));
+                }
             }
         }
     }
@@ -3522,9 +3542,14 @@ fn translate_condition(
 const REMOTE_IP: [&str; 2] = ["remote", "ip"];
 const X_FORWARDED_FOR: [&str; 3] = ["request", "header", "x_forwarded_for"];
 
+enum Subcondition {
+    Expression(ferronconf::MatcherExpression),
+    AlwaysTrue,
+    Unsupported,
+}
+
 /// Translates one subcondition of a Ferron 2 `condition` block into a Ferron 3
-/// matcher expression. Returns `None` for a subcondition that has no Ferron 3
-/// expression (a no-op or an unsupported one).
+/// matcher expression.
 ///
 /// # Errors
 ///
@@ -3533,7 +3558,7 @@ const X_FORWARDED_FOR: [&str; 3] = ["request", "header", "x_forwarded_for"];
 fn translate_subcondition(
     child: &kdlite::dom::Node<'static>,
     diagnostics: &mut MigrationDiagnostics,
-) -> Result<Option<ferronconf::MatcherExpression>, anyhow::Error> {
+) -> Result<Subcondition, anyhow::Error> {
     let expression = match child.name() {
         "is_remote_ip" => ip_condition(child, &REMOTE_IP, ferronconf::Operator::Regex),
         "is_forwarded_for" => ip_condition(child, &X_FORWARDED_FOR, ferronconf::Operator::Regex),
@@ -3562,15 +3587,12 @@ fn translate_subcondition(
             "if_not_regex",
             diagnostics,
         )?,
-        "is_rego" | "set_constant" => {
-            // No-ops in Ferron 3
-            // - is_rego is deprecated in Ferron 2
-            // - set_constant would be unused aside `is_language` in Ferron 2
-            diagnostics.todo(format!(
-                "Directive '{}' was ignored as it is a no-op in Ferron 3.",
-                child.name()
-            ));
-            return Ok(None);
+        "set_constant" => {
+            // Only `is_language` and `is_rego` used the constant.
+            diagnostics.todo(
+                "Directive 'set_constant' was ignored as it is a no-op in Ferron 3.".to_owned(),
+            );
+            return Ok(Subcondition::AlwaysTrue);
         }
         "is_language" => {
             let language = child
@@ -3590,9 +3612,9 @@ fn translate_subcondition(
                 ferronconf::Operator::In,
             )
         }
-        _ => return Ok(None), // Unsupported subcondition
+        _ => return Ok(Subcondition::Unsupported), // Among them, `is_rego`
     };
-    Ok(Some(expression))
+    Ok(Subcondition::Expression(expression))
 }
 
 const fn matcher_expression(

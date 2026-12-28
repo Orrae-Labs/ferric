@@ -484,3 +484,20 @@ fn a_forward_proxy_that_is_off_stays_off_after_a_migration() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(config.trim_end(), "app.test {\n    forward_proxy false\n}");
 }
+
+// Requirement: a condition that Ferron 3 cannot have does not hold for requests
+// for which it did not hold in Ferron 2, and a warning names it.
+#[test]
+fn unsupported_conditions_never_hold_after_a_migration() {
+    let lab = Lab::new();
+    for subcondition in ["is_rego \"package ferron\"", "is_unknown \"x\""] {
+        let kdl = format!(
+            "localhost:PORT {{\ncondition \"C\" {{\nis_equal \"{{method}}\" \"GET\"\n{subcondition}\n}}\nif \"C\" {{\nstatus 200\n}}\nif_not \"C\" {{\nstatus 404\n}}\n}}\n"
+        );
+        let warnings = check_requests(&lab, &kdl, &[("/", None, 404)]);
+        assert!(
+            warnings[0].starts_with("The condition `C` never holds in Ferron 3"),
+            "{warnings:?}"
+        );
+    }
+}
