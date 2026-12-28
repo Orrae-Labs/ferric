@@ -1,11 +1,12 @@
 //! Merges the blocks for the same requests, as Ferron 2 did before it looked for
 //! the settings that a block gets from others.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 
 use kdlite::dom::{Document, Node};
 
-use crate::access::{first_value, is_location_without_base, text};
+use crate::access::{add_used_conditions, first_value, is_location_without_base, text};
 use crate::translate::MigrationDiagnostics;
 
 /// Returns one entry for each host in `blocks`. Hosts with the same blocks stay
@@ -47,7 +48,69 @@ pub(crate) fn merge(
         let nodes = contents.flat_map(|(_, content)| content.nodes.iter().cloned());
         (names, merge_scopes(nodes.collect(), diagnostics))
     };
-    groups.into_iter().map(merge).collect()
+    let mut merged: Vec<_> = groups.into_iter().map(merge).collect();
+    copy_conditions(&mut merged, diagnostics);
+    merged
+}
+
+/// Copies the conditions that a host uses from another host into it. In Ferron 2, a
+/// file had one list of conditions. In Ferron 3, a host has its own and those of
+/// `globals`.
+fn copy_conditions(
+    hosts: &mut [(String, Vec<Node<'static>>)],
+    diagnostics: &mut MigrationDiagnostics,
+) {
+    let conditions = |nodes: &[Node<'static>]| {
+        let mut found = Vec::new();
+        add_conditions(nodes, &mut found);
+        found
+    };
+    let all: Vec<_> = hosts
+        .iter()
+        .map(|(host, nodes)| (host.clone(), conditions(nodes)))
+        .collect();
+    let name_of = |node: &Node<'static>| first_value(node).and_then(text);
+    let globals = all.iter().filter(|(host, _)| host == "globals");
+    let globals: HashSet<_> = globals
+        .flat_map(|(_, found)| found)
+        .filter_map(name_of)
+        .collect();
+    for ((host, nodes), (_, own)) in hosts.iter_mut().zip(&all) {
+        let own: HashSet<_> = own.iter().filter_map(name_of).collect();
+        let mut used = HashSet::new();
+        add_used_conditions(nodes, &mut used);
+        let mut missing: Vec<_> = used
+            .into_iter()
+            .filter(|name| !own.contains(name) && !globals.contains(name))
+            .collect();
+        missing.sort();
+        for name in missing {
+            let mut found = all
+                .iter()
+                .flat_map(|(_, found)| found)
+                .filter(|condition| name_of(condition).as_ref() == Some(&name));
+            let Some(condition) = found.next() else {
+                continue;
+            };
+            if found.any(|other| other != condition) {
+                diagnostics.report(&format!(
+                    "`{host}` uses the condition `{name}` of other hosts, which define it in \
+                     several ways. The first one is used. Review the blocks for this condition."
+                ));
+            }
+            nodes.insert(0, condition.clone());
+        }
+    }
+}
+
+fn add_conditions(nodes: &[Node<'static>], found: &mut Vec<Node<'static>>) {
+    for node in nodes {
+        if node.name() == "condition" {
+            found.push(node.clone());
+        } else if let Some(children) = &node.children {
+            add_conditions(&children.nodes, found);
+        }
+    }
 }
 
 /// The one way to write the name of a host here: `*` for every host, an IPv6

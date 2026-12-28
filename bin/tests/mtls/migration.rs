@@ -1121,6 +1121,23 @@ fn blocks_for_the_same_host_are_one_block_in_a_migration() {
         warnings[0].starts_with("The condition `C` has several definitions"),
         "{warnings:?}"
     );
+
+    // A host can use the conditions of others in the file.
+    let condition =
+        |method: &str| format!("condition \"C\" {{\nis_equal \"{{method}}\" \"{method}\"\n}}");
+    let user = "localhost:PORT {\nif \"C\" {\nstatus 200\n}\n}\n";
+    for owner in ["globals", "*", "b.test"] {
+        let kdl = format!("{owner} {{\n{}\n}}\n{user}", condition("GET"));
+        let warnings = check_requests(&lab, &kdl, &[("/", None, 200)]);
+        assert_eq!(warnings, Vec::<String>::new());
+    }
+    let (get, post) = (condition("GET"), condition("POST"));
+    let kdl = format!("b.test {{\n{get}\n}}\nc.test {{\n{post}\n}}\n{user}");
+    let warnings = check_requests(&lab, &kdl, &[("/", None, 200)]);
+    assert!(
+        warnings[0].contains("the condition `C` of other hosts"),
+        "{warnings:?}"
+    );
 }
 
 // Requirement: a warning names the blocks and the directives if Ferron 2 used one

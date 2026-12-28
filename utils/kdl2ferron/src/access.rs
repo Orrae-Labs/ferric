@@ -473,7 +473,11 @@ fn trusts_forwarded_addresses(nodes: &[Node<'static>]) -> bool {
 }
 
 /// Adds the conditions of the `if` and `if_not` blocks in `nodes` to `names`.
-fn add_used_conditions(nodes: &[Node<'static>], names: &mut HashSet<String>) {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn add_used_conditions(nodes: &[Node<'static>], names: &mut HashSet<String>) {
     for node in nodes {
         if matches!(node.name(), "if" | "if_not") {
             names.extend(first_value(node).and_then(text));
