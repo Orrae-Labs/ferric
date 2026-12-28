@@ -8,6 +8,8 @@ use testcontainers::{
 
 async fn create_backend_container(
     network: &str,
+    hostname: &str,
+    backend_name: &str,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
     let backend_image = e2e::common::build_backend_image().await?;
     backend_image
@@ -18,8 +20,8 @@ async fn create_backend_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("backend")
-        .with_env_var("BACKEND_NAME", "srv-backend")
+        .with_hostname(hostname)
+        .with_env_var("BACKEND_NAME", backend_name)
         .start()
         .await
 }
@@ -74,24 +76,11 @@ async fn create_ferron_container(
         .await
 }
 
-#[tokio::test]
-async fn test_proxy_srv_resolution() {
-    e2e::common::ensure_crypto_provider();
-
-    let zones_dir = e2e::common::create_temp_dir();
-    let mut bind9_config = e2e::common::create_temp_file();
-    let mut ferron_config = e2e::common::create_temp_file();
-    let mut resolv_conf = e2e::common::create_temp_file();
-
-    let network = "e2e-test-proxy-srv";
-
-    let backend = create_backend_container(network).await.unwrap();
-    let backend_ip = backend.get_bridge_ip_address().await.unwrap();
-
+fn named_conf(zone: &str) -> String {
     let tsig_key_name = "ferron-test-key";
     let tsig_key_secret = "c2VjcmV0c2FsdDEyMzQ1Njc4"; // "secretsalt12345678" in base64
 
-    let named_conf = format!(
+    format!(
         r#"key "{tsig_key_name}" {{
     algorithm HMAC-SHA256;
     secret "{tsig_key_secret}";
@@ -103,9 +92,9 @@ options {{
     dnssec-validation no;
 }};
 
-zone "backend.test" {{
+zone "{zone}" {{
     type primary;
-    file "/etc/bind/zones/db.backend.test";
+    file "/etc/bind/zones/db.{zone}";
     allow-update {{ key "{tsig_key_name}"; }};
 }};
 
@@ -114,7 +103,45 @@ zone "." {{
     {{{{FORWARDERS}}}}
     forward only;
 }};"#
-    );
+    )
+}
+
+/// A failed request counts as one that did not reach the backend.
+async fn all_requests_reach(client: &reqwest::Client, port: u16, backend_name: &str) -> bool {
+    for _ in 0..10 {
+        let Ok(response) = client
+            .get(format!("http://localhost:{port}/whoami"))
+            .send()
+            .await
+        else {
+            return false;
+        };
+        if !response.status().is_success() || response.text().await.unwrap().trim() != backend_name
+        {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    true
+}
+
+#[tokio::test]
+async fn test_proxy_srv_resolution() {
+    e2e::common::ensure_crypto_provider();
+
+    let zones_dir = e2e::common::create_temp_dir();
+    let mut bind9_config = e2e::common::create_temp_file();
+    let mut ferron_config = e2e::common::create_temp_file();
+    let mut resolv_conf = e2e::common::create_temp_file();
+
+    let network = "e2e-test-proxy-srv";
+
+    let backend = create_backend_container(network, "backend", "srv-backend")
+        .await
+        .unwrap();
+    let backend_ip = backend.get_bridge_ip_address().await.unwrap();
+
+    let named_conf = named_conf("backend.test");
 
     bind9_config
         .as_file_mut()
@@ -208,66 +235,17 @@ async fn test_proxy_srv_priority_selection() {
 
     let network = "e2e-test-proxy-srv-priority";
 
-    let backend_image = e2e::common::build_backend_image().await.unwrap();
-
-    let backend1 = backend_image
-        .clone()
-        .with_exposed_port(ContainerPort::Tcp(3000))
-        .with_wait_for(WaitFor::Http(Box::new(
-            testcontainers::core::wait::HttpWaitStrategy::new("/")
-                .with_port(ContainerPort::Tcp(3000))
-                .with_response_matcher(|_| true),
-        )))
-        .with_network(network)
-        .with_hostname("backend-high")
-        .with_env_var("BACKEND_NAME", "priority-high")
-        .start()
+    let high_priority = create_backend_container(network, "backend-high", "priority-high")
         .await
         .unwrap();
-    let backend1_ip = backend1.get_bridge_ip_address().await.unwrap();
+    let high_priority_ip = high_priority.get_bridge_ip_address().await.unwrap();
 
-    let backend2 = backend_image
-        .with_exposed_port(ContainerPort::Tcp(3000))
-        .with_wait_for(WaitFor::Http(Box::new(
-            testcontainers::core::wait::HttpWaitStrategy::new("/")
-                .with_port(ContainerPort::Tcp(3000))
-                .with_response_matcher(|_| true),
-        )))
-        .with_network(network)
-        .with_hostname("backend-low")
-        .with_env_var("BACKEND_NAME", "priority-low")
-        .start()
+    let low_priority = create_backend_container(network, "backend-low", "priority-low")
         .await
         .unwrap();
-    let backend2_ip = backend2.get_bridge_ip_address().await.unwrap();
+    let low_priority_ip = low_priority.get_bridge_ip_address().await.unwrap();
 
-    let tsig_key_name = "ferron-test-key";
-    let tsig_key_secret = "c2VjcmV0c2FsdDEyMzQ1Njc4";
-
-    let named_conf = format!(
-        r#"key "{tsig_key_name}" {{
-    algorithm HMAC-SHA256;
-    secret "{tsig_key_secret}";
-}};
-
-options {{
-    directory "/var/lib/bind";
-    allow-query {{ any; }};
-    dnssec-validation no;
-}};
-
-zone "priority.test" {{
-    type primary;
-    file "/etc/bind/zones/db.priority.test";
-    allow-update {{ key "{tsig_key_name}"; }};
-}};
-
-zone "." {{
-    type forward;
-    {{{{FORWARDERS}}}}
-    forward only;
-}};"#
-    );
+    let named_conf = named_conf("priority.test");
 
     bind9_config
         .as_file_mut()
@@ -290,8 +268,8 @@ zone "." {{
 
 _http._tcp.priority.test. IN SRV 10 60 3000 backend-high.priority.test.
 _http._tcp.priority.test. IN SRV 20 60 3000 backend-low.priority.test.
-backend-high.priority.test. IN A {backend1_ip}
-backend-low.priority.test. IN A {backend2_ip}
+backend-high.priority.test. IN A {high_priority_ip}
+backend-low.priority.test. IN A {low_priority_ip}
 "
     );
 
@@ -339,29 +317,8 @@ backend-low.priority.test. IN A {backend2_ip}
         .unwrap();
     let client = reqwest::Client::new();
 
-    let mut all_routed_to_high_priority = true;
-    for _ in 0..10 {
-        if let Ok(resp) = client
-            .get(format!("http://localhost:{port}/whoami"))
-            .send()
-            .await
-            && resp.status().is_success()
-        {
-            let body = resp.text().await.unwrap();
-            if body.trim() != "priority-high" {
-                all_routed_to_high_priority = false;
-                break;
-            }
-        } else {
-            // It won't go to any backend at all...
-            all_routed_to_high_priority = false;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-
     assert!(
-        all_routed_to_high_priority,
+        all_requests_reach(&client, port, "priority-high").await,
         "SRV priority selection failed: not all requests routed to the higher-priority backend"
     );
 

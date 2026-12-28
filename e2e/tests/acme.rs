@@ -400,49 +400,8 @@ async fn wait_for_https(hostname: &str, port: u16, attempts: usize) -> bool {
     false
 }
 
-async fn test_acme_common(
-    challenge: Challenge,
-    hostname: &str,
-    cache_path: &str,
-    extra_host_config: &str,
-    csr_config: CsrConfig,
-) -> String {
-    common::ensure_crypto_provider();
-
-    let webroot_dir = e2e::common::create_temp_dir();
-    let cert_dir = e2e::common::create_temp_dir();
-    let cache_dir = e2e::common::create_temp_dir();
-
-    let mut ferron_config = e2e::common::create_temp_file();
-    let mut pebble_config = e2e::common::create_temp_file();
-
-    let (cert, key) = match csr_config {
-        CsrConfig::Unspecified | CsrConfig::EcdsaP384 => {
-            let cert_key =
-                rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-            (cert_key.cert, cert_key.signing_key)
-        }
-        CsrConfig::Rsa => {
-            // Since `ring` doesn't support RSA key generation, let's use RustCrypto instead
-            let mut rng = rand::thread_rng();
-            let private_key = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
-
-            let pem_string = private_key
-                .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-                .unwrap();
-
-            let key = rcgen::KeyPair::from_pem_and_sign_algo(&pem_string, &rcgen::PKCS_RSA_SHA256)
-                .unwrap();
-            let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
-
-            let cert = params.self_signed(&key).unwrap();
-            (cert, key)
-        }
-    };
-
-    std::fs::write(cert_dir.path().join("ca.crt"), cert.pem()).unwrap();
-    std::fs::write(cert_dir.path().join("ca.key"), key.serialize_pem()).unwrap();
-
+fn create_pebble_config() -> tempfile::NamedTempFile {
+    let mut pebble_config = common::create_temp_file();
     pebble_config
         .as_file_mut()
         .write_all(
@@ -464,8 +423,43 @@ async fn test_acme_common(
 }"#,
         )
         .unwrap();
+    pebble_config
+}
 
-    let (challenge_type, dns_provider_config) = match &challenge {
+fn certificate_authority(csr_config: CsrConfig) -> (rcgen::Certificate, rcgen::KeyPair) {
+    match csr_config {
+        CsrConfig::Unspecified | CsrConfig::EcdsaP384 => {
+            let cert_key =
+                rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+            (cert_key.cert, cert_key.signing_key)
+        }
+        CsrConfig::Rsa => {
+            // Since `ring` doesn't support RSA key generation, let's use RustCrypto instead
+            let mut rng = rand::thread_rng();
+            let private_key = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
+
+            let pem_string = private_key
+                .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+                .unwrap();
+
+            let key = rcgen::KeyPair::from_pem_and_sign_algo(&pem_string, &rcgen::PKCS_RSA_SHA256)
+                .unwrap();
+            let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+
+            let cert = params.self_signed(&key).unwrap();
+            (cert, key)
+        }
+    }
+}
+
+fn ferron_acme_config(
+    challenge: &Challenge,
+    hostname: &str,
+    cache_path: &str,
+    extra_host_config: &str,
+    csr_config: CsrConfig,
+) -> String {
+    let (challenge_type, dns_provider_config) = match challenge {
         Challenge::Http01 => ("http-01", String::new()),
         Challenge::TlsAlpn01 => ("tls-alpn-01", String::new()),
         Challenge::Dns01(dns_config) => (
@@ -489,11 +483,8 @@ async fn test_acme_common(
         CsrConfig::EcdsaP384 => "key_algo PKCS_ECDSA_P384_SHA384",
     };
 
-    ferron_config
-        .as_file_mut()
-        .write_all(
-            format!(
-                r#"
+    format!(
+        r#"
 {{
   console_log
 }}
@@ -512,54 +503,10 @@ async fn test_acme_common(
   root "/var/www/ferron"
 }}
 "#
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-
-    common::write_file(
-        webroot_dir.path().join("index.html"),
-        b"Ferron is installed successfully!",
     )
-    .unwrap();
+}
 
-    let network = format!("e2e-test-ferronacme-{hostname}");
-
-    let dns = match &challenge {
-        Challenge::Http01 | Challenge::TlsAlpn01 => None,
-        Challenge::Dns01(dns_config) => Some(DnsFixture::start(&network, dns_config).await),
-    };
-
-    let _pebble = create_pebble_container(
-        &network,
-        pebble_config.path(),
-        cert_dir.path(),
-        dns.as_ref().map(|dns| dns.resolv_conf.path()),
-    )
-    .await
-    .unwrap();
-
-    let ferron = create_ferron_container(
-        &network,
-        webroot_dir.path(),
-        ferron_config.path(),
-        cache_dir.path(),
-        hostname,
-        dns.as_ref().map(|dns| dns.resolv_conf.path()),
-    )
-    .await
-    .unwrap();
-
-    let port = ferron
-        .get_host_port_ipv4(ContainerPort::Tcp(443))
-        .await
-        .unwrap();
-
-    assert!(
-        wait_for_https(hostname, port, 100).await,
-        "Failed to connect to Ferron via HTTPS with auto-obtained certificate"
-    );
-
+async fn assert_requested_key(csr_config: CsrConfig, hostname: &str, port: u16) {
     let requested_key = match csr_config {
         CsrConfig::Unspecified => None,
         CsrConfig::Rsa => Some(KeyOids {
@@ -610,6 +557,112 @@ async fn test_acme_common(
             );
         }
     }
+}
+
+/// Lock release is async after issuance, so this waits up to 30 seconds for one certificate file
+/// and no lockfiles. Returns the names of the certificate files and of the lockfiles seen last.
+async fn poll_for_released_locks(cache_dir: &Path) -> (Vec<String>, Vec<String>) {
+    let mut cert_files = Vec::new();
+    let mut lock_files = Vec::new();
+    for _ in 0..30 {
+        cert_files.clear();
+        lock_files.clear();
+        let mut entries = tokio::fs::read_dir(cache_dir).await.unwrap();
+        while let Some(entry) = entries.next_entry().await.unwrap() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("certificate_") {
+                cert_files.push(name);
+            } else if name.starts_with("lock_") {
+                lock_files.push(name);
+            }
+        }
+        if cert_files.len() == 1 && lock_files.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    (cert_files, lock_files)
+}
+
+async fn test_acme_common(
+    challenge: Challenge,
+    hostname: &str,
+    cache_path: &str,
+    extra_host_config: &str,
+    csr_config: CsrConfig,
+) -> String {
+    common::ensure_crypto_provider();
+
+    let webroot_dir = e2e::common::create_temp_dir();
+    let cert_dir = e2e::common::create_temp_dir();
+    let cache_dir = e2e::common::create_temp_dir();
+
+    let mut ferron_config = e2e::common::create_temp_file();
+    let pebble_config = create_pebble_config();
+
+    let (cert, key) = certificate_authority(csr_config);
+
+    std::fs::write(cert_dir.path().join("ca.crt"), cert.pem()).unwrap();
+    std::fs::write(cert_dir.path().join("ca.key"), key.serialize_pem()).unwrap();
+
+    ferron_config
+        .as_file_mut()
+        .write_all(
+            ferron_acme_config(
+                &challenge,
+                hostname,
+                cache_path,
+                extra_host_config,
+                csr_config,
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+    common::write_file(
+        webroot_dir.path().join("index.html"),
+        b"Ferron is installed successfully!",
+    )
+    .unwrap();
+
+    let network = format!("e2e-test-ferronacme-{hostname}");
+
+    let dns = match &challenge {
+        Challenge::Http01 | Challenge::TlsAlpn01 => None,
+        Challenge::Dns01(dns_config) => Some(DnsFixture::start(&network, dns_config).await),
+    };
+
+    let _pebble = create_pebble_container(
+        &network,
+        pebble_config.path(),
+        cert_dir.path(),
+        dns.as_ref().map(|dns| dns.resolv_conf.path()),
+    )
+    .await
+    .unwrap();
+
+    let ferron = create_ferron_container(
+        &network,
+        webroot_dir.path(),
+        ferron_config.path(),
+        cache_dir.path(),
+        hostname,
+        dns.as_ref().map(|dns| dns.resolv_conf.path()),
+    )
+    .await
+    .unwrap();
+
+    let port = ferron
+        .get_host_port_ipv4(ContainerPort::Tcp(443))
+        .await
+        .unwrap();
+
+    assert!(
+        wait_for_https(hostname, port, 100).await,
+        "Failed to connect to Ferron via HTTPS with auto-obtained certificate"
+    );
+
+    assert_requested_key(csr_config, hostname, port).await;
 
     String::from_utf8(ferron.stdout_to_vec().await.unwrap()).unwrap()
 }
@@ -751,7 +804,7 @@ async fn test_acme_fallback_provider() {
     let cache_dir = e2e::common::create_temp_dir();
 
     let mut ferron_config = e2e::common::create_temp_file();
-    let mut pebble_config = e2e::common::create_temp_file();
+    let pebble_config = create_pebble_config();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     std::fs::write(cert_dir.path().join("ca.crt"), cert.cert.pem()).unwrap();
@@ -760,28 +813,6 @@ async fn test_acme_fallback_provider() {
         cert.signing_key.serialize_pem(),
     )
     .unwrap();
-
-    pebble_config
-        .as_file_mut()
-        .write_all(
-            br#"{
-  "pebble": {
-    "listenAddress": "0.0.0.0:14000",
-    "managementListenAddress": "0.0.0.0:15000",
-    "certificate": "/etc/certs/ca.crt",
-    "privateKey": "/etc/certs/ca.key",
-    "httpPort": 80,
-    "tlsPort": 443,
-    "externalAccountBindingRequired": false,
-    "domainBlocklist": [],
-    "retryAfter": {
-      "authz": 3,
-      "order": 5
-    }
-  }
-}"#,
-        )
-        .unwrap();
 
     // The primary provider points to a non-existent host (will fail).
     // The fallback provider points to Pebble (will succeed).
@@ -859,7 +890,7 @@ async fn test_acme_http01_shared_cache_two_nodes() {
     // Single shared cache dir bind-mounted into both Ferron containers.
     let cache_dir = common::create_temp_dir();
     let mut ferron_config = common::create_temp_file();
-    let mut pebble_config = common::create_temp_file();
+    let pebble_config = create_pebble_config();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     std::fs::write(cert_dir.path().join("ca.crt"), cert.cert.pem()).unwrap();
@@ -868,28 +899,6 @@ async fn test_acme_http01_shared_cache_two_nodes() {
         cert.signing_key.serialize_pem(),
     )
     .unwrap();
-
-    pebble_config
-        .as_file_mut()
-        .write_all(
-            br#"{
-  "pebble": {
-    "listenAddress": "0.0.0.0:14000",
-    "managementListenAddress": "0.0.0.0:15000",
-    "certificate": "/etc/certs/ca.crt",
-    "privateKey": "/etc/certs/ca.key",
-    "httpPort": 80,
-    "tlsPort": 443,
-    "externalAccountBindingRequired": false,
-    "domainBlocklist": [],
-    "retryAfter": {
-      "authz": 3,
-      "order": 5
-    }
-  }
-}"#,
-        )
-        .unwrap();
 
     ferron_config
         .as_file_mut()
@@ -965,26 +974,7 @@ async fn test_acme_http01_shared_cache_two_nodes() {
          (node1: {success1}, node2: {success2})"
     );
 
-    // Lock release is async after issuance, so allow a grace period.
-    let mut cert_files = Vec::new();
-    let mut lock_files = Vec::new();
-    for _ in 0..30 {
-        cert_files.clear();
-        lock_files.clear();
-        let mut entries = tokio::fs::read_dir(cache_dir.path()).await.unwrap();
-        while let Some(entry) = entries.next_entry().await.unwrap() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("certificate_") {
-                cert_files.push(name);
-            } else if name.starts_with("lock_") {
-                lock_files.push(name);
-            }
-        }
-        if cert_files.len() == 1 && lock_files.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let (cert_files, lock_files) = poll_for_released_locks(cache_dir.path()).await;
 
     assert_eq!(
         cert_files.len(),

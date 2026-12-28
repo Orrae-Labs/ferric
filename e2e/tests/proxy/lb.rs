@@ -47,34 +47,7 @@ async fn create_ferron_container(
         .await
 }
 
-#[derive(Clone, Copy)]
-enum BackendOrder {
-    Any,
-    Alternating,
-}
-
-#[tokio::test]
-async fn test_lb() {
-    e2e::common::ensure_crypto_provider();
-
-    let mut config_file = e2e::common::create_temp_file();
-
-    let network = "e2e-test-lb";
-
-    let _backend1 = create_backend_container(network, "backend-1")
-        .await
-        .unwrap();
-    let _backend2 = create_backend_container(network, "backend-2")
-        .await
-        .unwrap();
-    let _backend3 = create_backend_container(network, "backend-3")
-        .await
-        .unwrap();
-
-    config_file
-        .as_file_mut()
-        .write_all(
-            br#"
+const LB_ALGORITHMS_CONFIG: &[u8] = br#"
 ferron-random:80 {
   proxy {
     upstream "http://backend-1:3000"
@@ -134,8 +107,35 @@ ferron-weighted-round-robin:80 {
     algorithm "round_robin"
   }
 }
-"#,
-        )
+"#;
+
+#[derive(Clone, Copy)]
+enum BackendOrder {
+    Any,
+    Alternating,
+}
+
+#[tokio::test]
+async fn test_lb() {
+    e2e::common::ensure_crypto_provider();
+
+    let mut config_file = e2e::common::create_temp_file();
+
+    let network = "e2e-test-lb";
+
+    let _backend1 = create_backend_container(network, "backend-1")
+        .await
+        .unwrap();
+    let _backend2 = create_backend_container(network, "backend-2")
+        .await
+        .unwrap();
+    let _backend3 = create_backend_container(network, "backend-3")
+        .await
+        .unwrap();
+
+    config_file
+        .as_file_mut()
+        .write_all(LB_ALGORITHMS_CONFIG)
         .unwrap();
 
     let ferron = create_ferron_container(network, config_file.path())

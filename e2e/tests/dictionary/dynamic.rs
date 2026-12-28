@@ -57,6 +57,50 @@ fn assert_dynamic_vary(headers: &HeaderMap) {
     assert!(vary.split(", ").any(|name| name == "origin"), "{vary}");
 }
 
+fn ferron_config(https_directives: &str) -> String {
+    format!(
+        r#"
+*:80 {{
+  dynamic_compressed
+  compression_dictionary "/etc/ferron.dict" "{PATTERN}"
+  proxy "http://backend:3000"
+}}
+
+*:443 {{
+  tls {{
+    provider manual
+    cert "/etc/cert.pem"
+    key "/etc/key.pem"
+  }}
+  http {{
+    protocols "h1" "h2" "h3"
+  }}
+  dynamic_compressed
+  compression_dictionary "/etc/ferron.dict" "{PATTERN}"
+  proxy "http://backend:3000"
+{https_directives}
+}}
+"#
+    )
+}
+
+async fn start_backend(network: &str) -> ContainerAsync<GenericImage> {
+    common::build_backend_image()
+        .await
+        .unwrap()
+        .with_exposed_port(ContainerPort::Tcp(3000))
+        .with_wait_for(WaitFor::Http(Box::new(
+            HttpWaitStrategy::new("/")
+                .with_port(ContainerPort::Tcp(3000))
+                .with_response_matcher(|_| true),
+        )))
+        .with_network(network)
+        .with_hostname("backend")
+        .start()
+        .await
+        .unwrap()
+}
+
 struct Fixture {
     ferron: ContainerAsync<GenericImage>,
     _backend: ContainerAsync<GenericImage>,
@@ -102,50 +146,11 @@ impl Fixture {
         let mut config = common::create_temp_file();
         config
             .as_file_mut()
-            .write_all(
-                format!(
-                    r#"
-*:80 {{
-  dynamic_compressed
-  compression_dictionary "/etc/ferron.dict" "{PATTERN}"
-  proxy "http://backend:3000"
-}}
-
-*:443 {{
-  tls {{
-    provider manual
-    cert "/etc/cert.pem"
-    key "/etc/key.pem"
-  }}
-  http {{
-    protocols "h1" "h2" "h3"
-  }}
-  dynamic_compressed
-  compression_dictionary "/etc/ferron.dict" "{PATTERN}"
-  proxy "http://backend:3000"
-{https_directives}
-}}
-"#
-                )
-                .as_bytes(),
-            )
+            .write_all(ferron_config(https_directives).as_bytes())
             .unwrap();
 
         let network = format!("e2e-test-dictionary-dynamic-{test_name}");
-        let backend = common::build_backend_image()
-            .await
-            .unwrap()
-            .with_exposed_port(ContainerPort::Tcp(3000))
-            .with_wait_for(WaitFor::Http(Box::new(
-                HttpWaitStrategy::new("/")
-                    .with_port(ContainerPort::Tcp(3000))
-                    .with_response_matcher(|_| true),
-            )))
-            .with_network(&network)
-            .with_hostname("backend")
-            .start()
-            .await
-            .unwrap();
+        let backend = start_backend(&network).await;
 
         let ferron = common::build_ferron_image()
             .await

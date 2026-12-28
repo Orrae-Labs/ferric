@@ -2,6 +2,15 @@ use std::io::Write;
 
 use e2e::common;
 
+async fn get(client: &reqwest::Client, port: u16, path: &str) -> reqwest::Response {
+    client
+        .get(format!("http://localhost:{port}{path}"))
+        .header("Host", "ferron")
+        .send()
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn test_host_configuration() {
     common::ensure_crypto_provider();
@@ -78,40 +87,20 @@ async fn test_host_configuration() {
     )
     .unwrap();
 
-    let response = client
-        .get(format!("http://localhost:{port}/basic.txt"))
-        .header("Host", "ferron")
-        .send()
-        .await
-        .unwrap();
+    let response = get(&client, port, "/basic.txt").await;
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), basic_content);
 
-    let response = client
-        .get(format!("http://localhost:{port}/phpmyadmin"))
-        .header("Host", "ferron")
-        .send()
-        .await
-        .unwrap();
+    let response = get(&client, port, "/phpmyadmin").await;
 
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
 
-    let response = client
-        .get(format!("http://localhost:{port}/phpmyadmin/index.php"))
-        .header("Host", "ferron")
-        .send()
-        .await
-        .unwrap();
+    let response = get(&client, port, "/phpmyadmin/index.php").await;
 
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
 
-    let response = client
-        .get(format!("http://localhost:{port}/wp-login.php"))
-        .header("Host", "ferron")
-        .send()
-        .await
-        .unwrap();
+    let response = get(&client, port, "/wp-login.php").await;
 
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
 
@@ -125,12 +114,7 @@ async fn test_host_configuration() {
 
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
 
-    let response = client
-        .get(format!("http://localhost:{port}/missing.txt"))
-        .header("Host", "ferron")
-        .send()
-        .await
-        .unwrap();
+    let response = get(&client, port, "/missing.txt").await;
 
     assert_eq!(response.status(), reqwest::StatusCode::FOUND);
     assert_eq!(response.headers().get("location").unwrap(), "/basic.txt");

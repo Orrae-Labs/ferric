@@ -285,6 +285,30 @@ impl CircuitBreakerTestContext {
             self.ferron_logs().await
         );
     }
+
+    async fn assert_response(
+        &self,
+        ordinal: &str,
+        path: &str,
+        expected_status: reqwest::StatusCode,
+        expected_body: &str,
+    ) {
+        let response = self.get(path).await;
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert_eq!(
+            status,
+            expected_status,
+            "Unexpected {ordinal} response body: {body}\nFerron logs:\n{}",
+            self.ferron_logs().await
+        );
+        assert_eq!(
+            body,
+            expected_body,
+            "Ferron logs:\n{}",
+            self.ferron_logs().await
+        );
+    }
 }
 
 #[tokio::test]
@@ -438,37 +462,11 @@ async fn test_circuit_breaker_skips_backend_after_transport_failure() {
         ctx.ferron_logs().await
     );
 
-    let second = ctx.get("/whoami").await;
-    let second_status = second.status();
-    let second_body = second.text().await.unwrap();
-    assert_eq!(
-        second_status,
-        reqwest::StatusCode::OK,
-        "Unexpected second response body: {second_body}\nFerron logs:\n{}",
-        ctx.ferron_logs().await
-    );
-    assert_eq!(
-        second_body,
-        "backend-ok",
-        "Ferron logs:\n{}",
-        ctx.ferron_logs().await
-    );
+    ctx.assert_response("second", "/whoami", reqwest::StatusCode::OK, "backend-ok")
+        .await;
 
-    let third = ctx.get("/whoami").await;
-    let third_status = third.status();
-    let third_body = third.text().await.unwrap();
-    assert_eq!(
-        third_status,
-        reqwest::StatusCode::OK,
-        "Unexpected third response body: {third_body}\nFerron logs:\n{}",
-        ctx.ferron_logs().await
-    );
-    assert_eq!(
-        third_body,
-        "backend-ok",
-        "Ferron logs:\n{}",
-        ctx.ferron_logs().await
-    );
+    ctx.assert_response("third", "/whoami", reqwest::StatusCode::OK, "backend-ok")
+        .await;
 }
 
 #[tokio::test]
@@ -509,87 +507,32 @@ async fn test_circuit_breaker_half_open_recovery() {
     )
     .await;
 
-    let first = ctx.get("/unstable").await;
-    let first_status = first.status();
-    let first_body = first.text().await.unwrap();
-    assert_eq!(
-        first_status,
+    ctx.assert_response(
+        "first",
+        "/unstable",
         reqwest::StatusCode::SERVICE_UNAVAILABLE,
-        "Unexpected first response body: {first_body}\nFerron logs:\n{}",
-        ctx.ferron_logs().await
-    );
-    assert_eq!(
-        first_body,
         "unstable:backend-flaky",
-        "Ferron logs:\n{}",
-        ctx.ferron_logs().await
-    );
+    )
+    .await;
 
-    let second = ctx.get("/unstable").await;
-    let second_status = second.status();
-    let second_body = second.text().await.unwrap();
-    assert_eq!(
-        second_status,
-        reqwest::StatusCode::OK,
-        "Unexpected second response body: {second_body}\nFerron logs:\n{}",
-        ctx.ferron_logs().await
-    );
-    assert_eq!(
-        second_body,
-        "backend-ok",
-        "Ferron logs:\n{}",
-        ctx.ferron_logs().await
-    );
+    ctx.assert_response("second", "/unstable", reqwest::StatusCode::OK, "backend-ok")
+        .await;
 
-    let third = ctx.get("/unstable").await;
-    let third_status = third.status();
-    let third_body = third.text().await.unwrap();
-    assert_eq!(
-        third_status,
-        reqwest::StatusCode::OK,
-        "Unexpected third response body: {third_body}\nFerron logs:\n{}",
-        ctx.ferron_logs().await
-    );
-    assert_eq!(
-        third_body,
-        "backend-ok",
-        "Ferron logs:\n{}",
-        ctx.ferron_logs().await
-    );
+    ctx.assert_response("third", "/unstable", reqwest::StatusCode::OK, "backend-ok")
+        .await;
 
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
 
-    let fourth = ctx.get("/unstable").await;
-    let fourth_status = fourth.status();
-    let fourth_body = fourth.text().await.unwrap();
-    assert_eq!(
-        fourth_status,
-        reqwest::StatusCode::OK,
-        "Unexpected fourth response body: {fourth_body}\nFerron logs:\n{}",
-        ctx.ferron_logs().await
-    );
-    assert_eq!(
-        fourth_body,
-        "backend-ok",
-        "Ferron logs:\n{}",
-        ctx.ferron_logs().await
-    );
+    ctx.assert_response("fourth", "/unstable", reqwest::StatusCode::OK, "backend-ok")
+        .await;
 
-    let fifth = ctx.get("/unstable").await;
-    let fifth_status = fifth.status();
-    let fifth_body = fifth.text().await.unwrap();
-    assert_eq!(
-        fifth_status,
+    ctx.assert_response(
+        "fifth",
+        "/unstable",
         reqwest::StatusCode::OK,
-        "Unexpected fifth response body: {fifth_body}\nFerron logs:\n{}",
-        ctx.ferron_logs().await
-    );
-    assert_eq!(
-        fifth_body,
         "backend-flaky",
-        "Ferron logs:\n{}",
-        ctx.ferron_logs().await
-    );
+    )
+    .await;
 }
 
 #[tokio::test]

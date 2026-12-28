@@ -35,6 +35,25 @@ async fn create_ferron_container(
     container.start().await
 }
 
+async fn get(client: &reqwest::Client, port: u16, host: &str, path: &str) -> reqwest::Response {
+    client
+        .get(format!("http://localhost:{port}{path}"))
+        .header("Host", host)
+        .send()
+        .await
+        .unwrap()
+}
+
+fn cache_status_header(response: &reqwest::Response) -> String {
+    response
+        .headers()
+        .get("Cache-Status")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
 #[tokio::test]
 async fn test_cache_zone_global_shared() {
     common::ensure_crypto_provider();
@@ -89,76 +108,32 @@ async fn test_cache_zone_global_shared() {
 
     let client = reqwest::Client::new();
 
-    let resp = client
-        .get(format!("http://localhost:{port}/test.txt"))
-        .header("Host", "host-a.example.com")
-        .send()
-        .await
-        .unwrap();
+    let resp = get(&client, port, "host-a.example.com", "/test.txt").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let cache_status = cache_status_header(&resp);
     assert!(
         cache_status.contains("miss"),
         "expected miss, got: {cache_status}"
     );
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"host-a-content");
 
-    let resp = client
-        .get(format!("http://localhost:{port}/test.txt"))
-        .header("Host", "host-a.example.com")
-        .send()
-        .await
-        .unwrap();
+    let resp = get(&client, port, "host-a.example.com", "/test.txt").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let cache_status = cache_status_header(&resp);
     assert!(is_cache_hit(&resp), "expected hit, got: {cache_status}");
 
-    let resp = client
-        .get(format!("http://localhost:{port}/test.txt"))
-        .header("Host", "host-b.example.com")
-        .send()
-        .await
-        .unwrap();
+    let resp = get(&client, port, "host-b.example.com", "/test.txt").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let cache_status = cache_status_header(&resp);
     assert!(
         cache_status.contains("miss"),
         "expected miss for host-b, got: {cache_status}"
     );
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"host-b-content");
 
-    let resp = client
-        .get(format!("http://localhost:{port}/test.txt"))
-        .header("Host", "host-b.example.com")
-        .send()
-        .await
-        .unwrap();
+    let resp = get(&client, port, "host-b.example.com", "/test.txt").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let cache_status = cache_status_header(&resp);
     assert!(
         is_cache_hit(&resp),
         "expected hit for host-b, got: {cache_status}"
@@ -225,56 +200,24 @@ async fn test_cache_zone_per_host_opt_out() {
     let client = reqwest::Client::new();
 
     // host-a caches in the global zone
-    let resp = client
-        .get(format!("http://localhost:{port}/test.txt"))
-        .header("Host", "host-a.example.com")
-        .send()
-        .await
-        .unwrap();
+    let resp = get(&client, port, "host-a.example.com", "/test.txt").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"global-zone");
 
-    let resp = client
-        .get(format!("http://localhost:{port}/test.txt"))
-        .header("Host", "host-a.example.com")
-        .send()
-        .await
-        .unwrap();
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let resp = get(&client, port, "host-a.example.com", "/test.txt").await;
+    let cache_status = cache_status_header(&resp);
     assert!(
         is_cache_hit(&resp),
         "host-a expected hit, got: {cache_status}"
     );
 
     // host-b caches in its own per-host zone (opted out via max_entries)
-    let resp = client
-        .get(format!("http://localhost:{port}/test.txt"))
-        .header("Host", "host-b.example.com")
-        .send()
-        .await
-        .unwrap();
+    let resp = get(&client, port, "host-b.example.com", "/test.txt").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"per-host-zone");
 
-    let resp = client
-        .get(format!("http://localhost:{port}/test.txt"))
-        .header("Host", "host-b.example.com")
-        .send()
-        .await
-        .unwrap();
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let resp = get(&client, port, "host-b.example.com", "/test.txt").await;
+    let cache_status = cache_status_header(&resp);
     assert!(
         is_cache_hit(&resp),
         "host-b expected hit, got: {cache_status}"
@@ -344,78 +287,34 @@ async fn test_cache_zone_named_shared() {
 
     let client = reqwest::Client::new();
 
-    let resp = client
-        .get(format!("http://localhost:{port}/page.txt"))
-        .header("Host", "host-a.example.com")
-        .send()
-        .await
-        .unwrap();
+    let resp = get(&client, port, "host-a.example.com", "/page.txt").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let cache_status = cache_status_header(&resp);
     assert!(
         cache_status.contains("miss"),
         "host-a first request should miss, got: {cache_status}"
     );
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"named-zone-a");
 
-    let resp = client
-        .get(format!("http://localhost:{port}/page.txt"))
-        .header("Host", "host-a.example.com")
-        .send()
-        .await
-        .unwrap();
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let resp = get(&client, port, "host-a.example.com", "/page.txt").await;
+    let cache_status = cache_status_header(&resp);
     assert!(
         is_cache_hit(&resp),
         "host-a second request should hit, got: {cache_status}"
     );
 
     // host-b shares the named zone but has its own cache key.
-    let resp = client
-        .get(format!("http://localhost:{port}/page.txt"))
-        .header("Host", "host-b.example.com")
-        .send()
-        .await
-        .unwrap();
+    let resp = get(&client, port, "host-b.example.com", "/page.txt").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let cache_status = cache_status_header(&resp);
     assert!(
         cache_status.contains("miss"),
         "host-b first request should miss, got: {cache_status}"
     );
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"named-zone-b");
 
-    let resp = client
-        .get(format!("http://localhost:{port}/page.txt"))
-        .header("Host", "host-b.example.com")
-        .send()
-        .await
-        .unwrap();
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let resp = get(&client, port, "host-b.example.com", "/page.txt").await;
+    let cache_status = cache_status_header(&resp);
     assert!(
         is_cache_hit(&resp),
         "host-b second request should hit, got: {cache_status}"
@@ -473,56 +372,24 @@ async fn test_cache_zone_per_host_default() {
 
     let client = reqwest::Client::new();
 
-    let resp = client
-        .get(format!("http://localhost:{port}/item.txt"))
-        .header("Host", "host-a.example.com")
-        .send()
-        .await
-        .unwrap();
+    let resp = get(&client, port, "host-a.example.com", "/item.txt").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"isolated-a");
 
-    let resp = client
-        .get(format!("http://localhost:{port}/item.txt"))
-        .header("Host", "host-a.example.com")
-        .send()
-        .await
-        .unwrap();
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let resp = get(&client, port, "host-a.example.com", "/item.txt").await;
+    let cache_status = cache_status_header(&resp);
     assert!(
         is_cache_hit(&resp),
         "host-a expected hit, got: {cache_status}"
     );
 
     // host-b has its own per-host zone.
-    let resp = client
-        .get(format!("http://localhost:{port}/item.txt"))
-        .header("Host", "host-b.example.com")
-        .send()
-        .await
-        .unwrap();
+    let resp = get(&client, port, "host-b.example.com", "/item.txt").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"isolated-b");
 
-    let resp = client
-        .get(format!("http://localhost:{port}/item.txt"))
-        .header("Host", "host-b.example.com")
-        .send()
-        .await
-        .unwrap();
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let resp = get(&client, port, "host-b.example.com", "/item.txt").await;
+    let cache_status = cache_status_header(&resp);
     assert!(
         is_cache_hit(&resp),
         "host-b expected hit, got: {cache_status}"
