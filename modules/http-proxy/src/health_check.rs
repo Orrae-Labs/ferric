@@ -46,25 +46,8 @@ impl PinnedResolver {
     }
 }
 
-/// Address iterator produced by [`PinnedResolver`].
-#[derive(Debug)]
-struct PinnedAddrs(Vec<std::net::SocketAddr>);
-
-impl Iterator for PinnedAddrs {
-    type Item = std::net::SocketAddr;
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.0.is_empty() {
-            None
-        } else {
-            Some(self.0.remove(0))
-        }
-    }
-}
-
 impl tower_service::Service<hyper_util::client::legacy::connect::dns::Name> for PinnedResolver {
-    type Response = PinnedAddrs;
+    type Response = std::vec::IntoIter<SocketAddr>;
     type Error = std::io::Error;
     type Future = std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
@@ -81,11 +64,11 @@ impl tower_service::Service<hyper_util::client::legacy::connect::dns::Name> for 
     #[inline]
     fn call(&mut self, name: hyper_util::client::legacy::connect::dns::Name) -> Self::Future {
         if let Some(addr) = self.pinned {
-            Box::pin(std::future::ready(Ok(PinnedAddrs(vec![addr]))))
+            Box::pin(std::future::ready(Ok(vec![addr].into_iter())))
         } else {
             let mut gai = hyper_util::client::legacy::connect::dns::GaiResolver::new();
             let resolved = tower_service::Service::call(&mut gai, name);
-            Box::pin(async move { Ok(PinnedAddrs(resolved.await?.collect())) })
+            Box::pin(async move { Ok(resolved.await?.collect::<Vec<_>>().into_iter()) })
         }
     }
 }
