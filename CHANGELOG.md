@@ -499,6 +499,7 @@
 
 - **Line continuations are kept in the right place**: `ferron-fmt` lost a `\` line continuation after a raw string ending in `\` or after non-ASCII text on the line. It also added a continuation to a directive when one of its child directives had one. Continuations are now found per directive, in characters, with raw strings and comments taken into account.
 - **Files with Windows line ends keep their layout**: `ferron-fmt` added an empty line after each line of a file with CRLF line ends. In other files it put the empty lines after a list of hosts in the wrong places.
+- **Lost comments**: `ferron-fmt` keeps comments inside `match` blocks and after the `}` of a global block, and the blank lines after a comment.
 
 #### CLI utilities
 
@@ -584,6 +585,7 @@
 - **Exact numbers**: A number with many digits after the point, such as `3.14159265358979323846`, and the smallest integer `-9223372036854775808` are accepted. Decimals are rounded to the nearest value that can be stored.
 - **Parts of host names were lost**: `http a b.example { }` was read as the host `b.example` with the protocol `a`, and `a:80.b { }` as `a.b:80`. The first is now `http a` and `b.example`, and the second is an error. Brackets around something other than an IPv6 address are an error too. Check your configuration with `ferron validate`.
 - **Semicolon before a host block**: `include conf.d/a.conf; example.com { }` on one line is accepted. The semicolon was taken for a part of the host list, which was then an error.
+- **Comments after a brace**: A comment on the same line as a `{`, after a semicolon, or behind an expression of a `match` block no longer makes the file invalid.
 
 #### Abuse protection
 

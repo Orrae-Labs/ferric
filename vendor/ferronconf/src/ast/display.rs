@@ -55,9 +55,12 @@ impl Statement {
 
 impl Block {
     fn write_statements(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
-        for statement in &self.statements {
+        for (i, statement) in self.statements.iter().enumerate() {
             write!(f, "{}", Indentation { depth })?;
             statement.write_indented(f, depth)?;
+            if matches!(statement, Statement::GlobalBlock(_)) {
+                write_trailing_comment(f, self.trailing_comments.get(&i).map(String::as_str))?;
+            }
             f.write_char('\n')?;
         }
         Ok(())
@@ -163,6 +166,9 @@ impl fmt::Display for Config {
                 f.write_str("\n\n")?;
             }
             write!(f, "{statement}")?;
+            if matches!(statement, Statement::GlobalBlock(_)) {
+                write_trailing_comment(f, self.trailing_comments.get(&i).map(String::as_str))?;
+            }
         }
         Ok(())
     }

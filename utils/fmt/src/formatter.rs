@@ -80,7 +80,9 @@ impl<'a> Formatter<'a> {
             Statement::Directive(d) => self.format_directive(d, output, trailing_comments, idx),
             Statement::HostBlock(h) => self.format_host_block(h, output, trailing_comments, idx),
             Statement::MatchBlock(m) => self.format_match_block(m, output, trailing_comments, idx),
-            Statement::GlobalBlock(b) => self.format_global_block(b, output),
+            Statement::GlobalBlock(b) => {
+                self.format_global_block(b, output, trailing_comments, idx);
+            }
             Statement::SnippetBlock(s) => {
                 self.format_snippet_block(s, output, trailing_comments, idx);
             }
@@ -188,14 +190,22 @@ impl<'a> Formatter<'a> {
         output.push('\n');
     }
 
-    fn format_global_block(&mut self, block: &Block, output: &mut String) {
+    fn format_global_block(
+        &mut self,
+        block: &Block,
+        output: &mut String,
+        trailing_comments: &std::collections::HashMap<usize, String>,
+        idx: usize,
+    ) {
         output.push_str(&self.indent());
         output.push_str("{\n");
         self.depth += 1;
         self.format_block_contents(block, output);
         self.depth -= 1;
         output.push_str(&self.indent());
-        output.push_str("}\n");
+        output.push('}');
+        Self::format_trailing_comment(trailing_comments, idx, output);
+        output.push('\n');
     }
 
     fn format_snippet_block(
@@ -753,6 +763,13 @@ mod tests {
         let config = Config::from_str(input).unwrap();
         let output = format_config(&config, &default_config());
         assert_eq!(output, "a 1\n\nb 2\n");
+    }
+
+    #[test]
+    fn comments_and_the_blank_lines_around_them_are_kept() {
+        let input = "{\n    a 1\n\n    # Comment\n\n    b 2\n} # Global\n\n# Hosts\n\n* {\n}\n";
+        let config = Config::from_str(input).unwrap();
+        assert_eq!(format_config(&config, &default_config()), input);
     }
 
     #[test]

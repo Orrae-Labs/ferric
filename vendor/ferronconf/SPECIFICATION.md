@@ -427,7 +427,7 @@ The reference parser reports errors with:
 - Host patterns can be comma-separated in host blocks.
 - `;` is an optional delimiter that can appear between statements (at top level or inside blocks). It ends a directive without a block, so in `a; b { }`, `b` is a host.
 - Interpolation syntax uses double braces `{{ }}`. Raw strings (`r"..."`) do **not** support interpolation — `{{...}}` inside a raw string is literal text.
-- Match expressions are evaluated sequentially within a match block.
+- Match expressions are evaluated sequentially within a match block. Comments between them become comments before the block.
 - Host pattern protocol detection uses lookahead: if a single label precedes a non-dotted bare string, it becomes the protocol.
 - Dotted paths in identifiers and interpolation split on `.` to produce path segments.
 - Number literals that include a `.` are split into a `Number` token and a `StringBare` continuation (e.g., `3.14` → `Number("3")` + `StringBare(".14")`).

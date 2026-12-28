@@ -11,6 +11,7 @@
 //! The parser is an internal implementation detail. Users should parse
 //! configuration via [`Config::from_str`](crate::Config).
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::ast::{
@@ -69,8 +70,14 @@ pub(crate) struct Parser {
     blank_line_counts: Vec<usize>,
     /// No host block starts before this token, as an earlier lookahead showed.
     first_possible_host_block: usize,
-    /// Comments between the hosts of the block that is read.
-    host_comments: Vec<Statement>,
+}
+
+/// The statements of a file or a block.
+#[derive(Default)]
+struct StatementList {
+    statements: Vec<Statement>,
+    trailing_comments: HashMap<usize, String>,
+    blank_lines_before: HashMap<usize, usize>,
 }
 
 /// Internal enum for tracking parsed number types.
@@ -93,7 +100,6 @@ impl Parser {
             depth: 0,
             blank_line_counts,
             first_possible_host_block: 0,
-            host_comments: Vec::new(),
         }
     }
 
@@ -122,23 +128,24 @@ impl Parser {
         token
     }
 
-    fn skip_ignorable_tokens(&mut self) {
-        while matches!(self.peek().kind, TokenKind::Comment | TokenKind::Semicolon) {
+    fn skip_semicolons(&mut self) {
+        while self.check(TokenKind::Semicolon) {
             self.advance();
         }
     }
 
-    /// Collects standalone comment tokens as `Statement::Comment` nodes.
-    ///
-    /// Returns the collected comment statements. Does not consume `TrailingComment` tokens.
-    fn collect_comment_statements(&mut self) -> Vec<Statement> {
-        let mut comments = Vec::new();
-        while self.peek().kind == TokenKind::Comment {
+    /// Takes the comments at the current position.
+    fn take_comments(&mut self, comments: &mut Vec<Statement>) {
+        while matches!(
+            self.peek().kind,
+            TokenKind::Comment | TokenKind::TrailingComment
+        ) {
             let token = self.advance_owned();
-            let text = token.lexeme.unwrap_or_default();
-            comments.push(Statement::Comment(text, token.span));
+            comments.push(Statement::Comment(
+                token.lexeme.unwrap_or_default(),
+                token.span,
+            ));
         }
-        comments
     }
 
     /// Checks if the next token is a `TrailingComment` and consumes it.
@@ -336,8 +343,6 @@ impl Parser {
     }
 
     fn parse_match_expression(&mut self) -> Result<MatcherExpression, ParseError> {
-        self.skip_ignorable_tokens();
-
         let left = self.parse_operand()?;
         let op = self.parse_operator()?;
         let right = self.parse_operand()?;
@@ -351,7 +356,12 @@ impl Parser {
         })
     }
 
-    fn parse_match_block(&mut self) -> Result<MatchBlock, ParseError> {
+    /// Comments between the expressions go to `comments`, as a [`MatchBlock`] has no place
+    /// for them.
+    fn parse_match_block(
+        &mut self,
+        comments: &mut Vec<Statement>,
+    ) -> Result<MatchBlock, ParseError> {
         let start_span = self.peek().span; // Span of the 'match' keyword
         self.expect(TokenKind::Match)?;
 
@@ -360,8 +370,14 @@ impl Parser {
 
         self.expect(TokenKind::LBrace)?;
 
-        while !self.check(TokenKind::RBrace) {
-            expr.push(self.parse_match_expression()?);
+        loop {
+            self.skip_semicolons();
+            self.take_comments(comments);
+            match self.peek().kind {
+                TokenKind::RBrace => break,
+                TokenKind::Semicolon => {}
+                _ => expr.push(self.parse_match_expression()?),
+            }
         }
 
         self.expect(TokenKind::RBrace)?;
@@ -400,46 +416,23 @@ impl Parser {
         }
         self.depth += 1;
 
-        let mut statements = Vec::new();
-        let mut trailing_comments = std::collections::HashMap::new();
-        let mut blank_lines_before = std::collections::HashMap::new();
-
-        while !self.check(TokenKind::RBrace) {
-            let blank = self.blank_lines_before_current();
-            let stmts = self.parse_statement(false)?;
-            for (i, stmt) in stmts.into_iter().enumerate() {
-                let idx = statements.len();
-                if blank > 0 && i == 0 {
-                    blank_lines_before.insert(idx, blank);
-                }
-                // Extract trailing comment before pushing
-                if let Some(tc) = Self::get_trailing_comment(&stmt) {
-                    trailing_comments.insert(idx, tc.to_string());
-                }
-                statements.push(stmt);
+        let mut list = StatementList::default();
+        loop {
+            self.skip_semicolons();
+            if self.check(TokenKind::RBrace) {
+                break;
             }
+            self.parse_statement(false, &mut list)?;
         }
-
         self.expect(TokenKind::RBrace)?;
         self.depth -= 1;
 
         Ok(Block {
-            statements,
+            statements: list.statements,
             span: start_span,
-            trailing_comments,
-            blank_lines_before,
+            trailing_comments: list.trailing_comments,
+            blank_lines_before: list.blank_lines_before,
         })
-    }
-
-    fn get_trailing_comment(stmt: &Statement) -> Option<&str> {
-        match stmt {
-            Statement::Directive(d) => d.trailing_comment.as_deref(),
-            Statement::HostBlock(h) => h.trailing_comment.as_deref(),
-            Statement::MatchBlock(m) => m.trailing_comment.as_deref(),
-            Statement::GlobalBlock(_) => None,
-            Statement::SnippetBlock(s) => s.trailing_comment.as_deref(),
-            Statement::Comment(_, _) => None,
-        }
     }
 
     fn parse_string_with_interpolation(input: &str, span: Span) -> Result<Value, ParseError> {
@@ -930,13 +923,14 @@ impl Parser {
         })
     }
 
-    fn parse_host_block(&mut self) -> Result<HostBlock, ParseError> {
+    /// Comments between the hosts go to `comments`, as a [`HostBlock`] has no place for them.
+    fn parse_host_block(&mut self, comments: &mut Vec<Statement>) -> Result<HostBlock, ParseError> {
         let start_span = self.peek().span;
         let mut hosts = Vec::new();
         loop {
             let host = self.parse_host_pattern()?;
             hosts.push(host);
-            self.collect_host_comments();
+            self.take_comments(comments);
 
             if matches!(
                 self.peek().kind,
@@ -957,20 +951,6 @@ impl Parser {
             span: start_span,
             trailing_comment: None,
         })
-    }
-
-    /// Takes the comments after a host. They come after its comma, or before it.
-    fn collect_host_comments(&mut self) {
-        while matches!(
-            self.peek().kind,
-            TokenKind::Comment | TokenKind::TrailingComment
-        ) {
-            let token = self.advance_owned();
-            self.host_comments.push(Statement::Comment(
-                token.lexeme.unwrap_or_default(),
-                token.span,
-            ));
-        }
     }
 
     /// The first token from `index` on that is not a comment.
@@ -1081,57 +1061,39 @@ impl Parser {
         end.is_none()
     }
 
-    /// Parses a single statement at the current position, including any
-    /// leading comments and trailing comment.
+    /// Parses a statement or a comment and adds it to `list`.
     ///
-    /// # Arguments
-    ///
-    /// * `top_level` - If `true`, host blocks are allowed; if `false`, only
-    ///   directives, match blocks, snippet blocks, and nested blocks are allowed
-    ///
-    /// # Returns
-    ///
-    /// A vector of [`Statement`]s (leading comments + the statement) on success,
-    /// or a [`ParseError`] if parsing fails. The trailing comment is stored
-    /// in the last statement of the returned vector.
-    fn parse_statement(&mut self, top_level: bool) -> Result<Vec<Statement>, ParseError> {
-        // Skip leading semicolon delimiters (`;`) and collect any comments
-        // that precede this statement as leading `Statement::Comment` nodes.
-        let mut leading_comments = Vec::new();
-        loop {
-            match self.peek().kind {
-                TokenKind::Comment => {
-                    let token = self.advance_owned();
-                    leading_comments.push(Statement::Comment(
-                        token.lexeme.unwrap_or_default(),
-                        token.span,
-                    ));
-                }
-                TokenKind::Semicolon => {
-                    self.advance();
-                }
-                _ => break,
-            }
+    /// Only the top level can have host blocks.
+    fn parse_statement(
+        &mut self,
+        top_level: bool,
+        list: &mut StatementList,
+    ) -> Result<(), ParseError> {
+        let blank_lines = self.blank_lines_before_current();
+        if blank_lines > 0 {
+            list.blank_lines_before
+                .insert(list.statements.len(), blank_lines);
         }
 
-        // After collecting comments, check what's next
-        if self.check(TokenKind::EOF) {
-            if top_level {
-                return Ok(leading_comments);
-            }
-            // Inside a block, EOF means unclosed block
-            return Err(ParseError {
-                message: "Unexpected end of file, expected '}'".into(),
-                span: self.peek().span,
-            });
-        }
-
-        if self.check(TokenKind::RBrace) && !top_level {
-            return Ok(leading_comments);
-        }
-
+        let mut comments = Vec::new();
         let kind = self.peek().kind;
-        let mut stmt = match kind {
+        let mut statement = match kind {
+            TokenKind::Comment | TokenKind::TrailingComment => {
+                let token = self.advance_owned();
+                list.statements.push(Statement::Comment(
+                    token.lexeme.unwrap_or_default(),
+                    token.span,
+                ));
+                return Ok(());
+            }
+
+            TokenKind::EOF => {
+                return Err(ParseError {
+                    message: "Unexpected end of file, expected '}'".into(),
+                    span: self.peek().span,
+                });
+            }
+
             TokenKind::Number
             | TokenKind::StringBare
             | TokenKind::Identifier
@@ -1139,10 +1101,10 @@ impl Parser {
             | TokenKind::LBracket
                 if top_level && self.looks_like_host() =>
             {
-                Statement::HostBlock(self.parse_host_block()?)
+                Statement::HostBlock(self.parse_host_block(&mut comments)?)
             }
 
-            TokenKind::Match => Statement::MatchBlock(self.parse_match_block()?),
+            TokenKind::Match => Statement::MatchBlock(self.parse_match_block(&mut comments)?),
 
             TokenKind::Identifier => Statement::Directive(self.parse_directive()?),
 
@@ -1154,78 +1116,49 @@ impl Parser {
                 return Err(ParseError {
                     message: format!(
                         "Unexpected token {:?}, expected 'match', 'identifier', '[', '@', 'number' or '*'",
-                        self.peek().kind
+                        kind
                     ),
                     span: self.peek().span,
                 });
             }
         };
+        list.statements.append(&mut comments);
 
-        // Check for trailing comment
-        if let Some(trailing) = self.consume_trailing_comment() {
-            self.set_trailing_comment(&mut stmt, trailing);
+        self.skip_semicolons();
+        if let Some(comment) = self.consume_trailing_comment() {
+            Self::set_trailing_comment(&mut statement, comment.clone());
+            list.trailing_comments
+                .insert(list.statements.len(), comment);
         }
-
-        let mut result = leading_comments;
-        result.append(&mut self.host_comments);
-        result.push(stmt);
-        Ok(result)
+        list.statements.push(statement);
+        Ok(())
     }
 
-    /// Sets the trailing comment on a statement.
-    fn set_trailing_comment(&self, stmt: &mut Statement, comment: String) {
-        match stmt {
-            Statement::Directive(d) => d.trailing_comment = Some(comment),
-            Statement::HostBlock(h) => h.trailing_comment = Some(comment),
-            Statement::MatchBlock(m) => m.trailing_comment = Some(comment),
-            Statement::GlobalBlock(_) => {} // Global blocks don't support trailing comments
-            Statement::SnippetBlock(s) => s.trailing_comment = Some(comment),
-            Statement::Comment(_, _) => {}
+    fn set_trailing_comment(statement: &mut Statement, comment: String) {
+        match statement {
+            Statement::Directive(directive) => directive.trailing_comment = Some(comment),
+            Statement::HostBlock(block) => block.trailing_comment = Some(comment),
+            Statement::MatchBlock(block) => block.trailing_comment = Some(comment),
+            Statement::SnippetBlock(block) => block.trailing_comment = Some(comment),
+            // Only the list that has the statement keeps it.
+            Statement::GlobalBlock(_) | Statement::Comment(..) => {}
         }
     }
 
-    /// Parses a complete configuration file into a [`Config`] AST.
-    ///
-    /// This is the main entry point for parsing. It handles:
-    /// - Leading comments
-    /// - Multiple top-level statements
-    /// - EOF validation
-    ///
-    /// # Returns
-    ///
-    /// A [`Config`] containing all parsed statements, or a [`ParseError`]
-    /// if parsing fails.
     pub fn parse_config(&mut self) -> Result<Config, ParseError> {
-        let mut statements = Vec::new();
-        let mut trailing_comments = std::collections::HashMap::new();
-        let mut blank_lines_before = std::collections::HashMap::new();
-
-        // Skip leading comments (they become Statement::Comment nodes)
-        let leading = self.collect_comment_statements();
-        for stmt in leading {
-            statements.push(stmt);
-        }
-
-        while !self.check(TokenKind::EOF) {
-            let blank = self.blank_lines_before_current();
-            let stmts = self.parse_statement(true)?;
-            for (i, stmt) in stmts.into_iter().enumerate() {
-                let idx = statements.len();
-                if blank > 0 && i == 0 {
-                    blank_lines_before.insert(idx, blank);
-                }
-                // Extract trailing comment before pushing
-                if let Some(tc) = Self::get_trailing_comment(&stmt) {
-                    trailing_comments.insert(idx, tc.to_string());
-                }
-                statements.push(stmt);
+        let mut list = StatementList::default();
+        loop {
+            self.skip_semicolons();
+            if self.check(TokenKind::EOF) {
+                break;
             }
+            self.parse_statement(true, &mut list)?;
         }
 
         Ok(Config {
-            statements,
-            trailing_comments,
-            blank_lines_before,
+            statements: list.statements,
+            trailing_comments: list.trailing_comments,
+            blank_lines_before: list.blank_lines_before,
         })
     }
 }

@@ -17,7 +17,7 @@ description: "Using ferron-fmt to format, check, and style Ferron configuration 
 - Blank lines: normalization with a configurable maximum.
 - Trailing newline: optional.
 - Directive sorting: optional alphabetical order within blocks.
-- Comments: inline and trailing comments are preserved.
+- Comments: inline and trailing comments are preserved. A comment on the line of a `{` moves to the next line, and one between hosts or inside a `match` block moves before the block.
 - Quoting: bare strings when possible, double-quoted when necessary.
 - Raw strings: `r"..."` syntax is preserved for strings that were originally raw.
 - Line continuations: `\` at end of line stays at the same position.

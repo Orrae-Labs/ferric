@@ -2297,3 +2297,60 @@ fn a_semicolon_ends_the_directive_before_a_host() {
         );
     }
 }
+
+#[test]
+fn comments_can_stand_after_any_brace_or_semicolon() {
+    let text = "{ # 1
+    a 1; # 2
+
+    # 3
+
+    b { # 4
+        c 1
+    }
+} # 5
+# 6
+
+example.com, # 7
+example.org { # 8
+}
+match x { # 9
+    a == 1; # 10
+    # 11
+}
+";
+    let expected = "{
+    # 1
+    a 1 # 2
+    # 3
+    b {
+        # 4
+        c 1
+    }
+} # 5
+
+# 6
+
+# 7
+
+example.com, example.org {
+    # 8
+}
+
+# 9
+
+# 10
+
+# 11
+
+match x {
+    a == 1
+}";
+    let config = Config::from_str(text).unwrap();
+    assert_eq!(config.to_string(), expected);
+    assert_eq!(config.blank_lines_before.get(&2), Some(&1));
+    let Statement::GlobalBlock(block) = &config.statements[0] else {
+        panic!("no global block");
+    };
+    assert_eq!(block.blank_lines_before, [(2, 1), (3, 1)].into());
+}
