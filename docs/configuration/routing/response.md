@@ -88,7 +88,7 @@ The content of a `status` also comes after [`abuse_protection`](/docs/configurat
 
 ## Abort a connection
 
-`abort [bool: boolean]` closes the connection immediately without sending a response. When the directive is true or has no argument, Ferron terminates the connection. Default: `false`.
+`abort [bool: boolean]` closes the connection immediately without sending a response. When the directive is true or has no argument, Ferron terminates the connection. `abort false` in a `location` or `if` block turns off an `abort` of the host. Default: `false`.
 
 ```ferron
 example.com {

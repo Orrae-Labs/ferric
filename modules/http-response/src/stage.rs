@@ -618,6 +618,37 @@ mod tests {
         assert!(ctx.res.is_none());
     }
 
+    // Requirement: the innermost and last `abort` counts, so `abort false` turns it off.
+    #[tokio::test]
+    async fn abort_false_overrides_an_earlier_abort() {
+        let entry = |on| ServerConfigurationDirectiveEntry {
+            args: vec![make_value_bool(on)],
+            children: None,
+            span: None,
+        };
+        let layer = |values: &[bool]| {
+            let entries = values.iter().copied().map(entry).collect();
+            Arc::new(make_child_block(vec![("abort", entries)]))
+        };
+        for (layers, outcome) in [
+            (vec![layer(&[true, false])], StageOutcome::Continue),
+            (vec![layer(&[false, true])], StageOutcome::Stop),
+            (
+                vec![layer(&[true]), layer(&[false])],
+                StageOutcome::Continue,
+            ),
+            (vec![layer(&[false]), layer(&[true])], StageOutcome::Stop),
+        ] {
+            let stage = HttpResponseStage::new(Arc::new(ResponseEngine::new()));
+            let mut ctx = make_test_context_with_request("/");
+            ctx.configuration = LayeredConfiguration::new();
+            for layer in layers {
+                ctx.configuration.add_layer(layer);
+            }
+            assert_eq!(stage.run(&mut ctx).await.unwrap(), outcome);
+        }
+    }
+
     #[tokio::test]
     async fn blocked_ip_gets_403() {
         let engine = Arc::new(ResponseEngine::new());

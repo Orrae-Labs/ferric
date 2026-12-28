@@ -116,18 +116,11 @@ pub(crate) struct EarlyHintsConfig {
 
 impl AbortConfig {
     pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
-        let abort_directive = config.get_entries("abort", true);
-        for entry in &abort_directive {
-            if entry.get_flag() {
-                return Self { abort: true };
-            }
-            if let Some(children) = &entry.children
-                && children.get_flag("abort")
-            {
-                return Self { abort: true };
-            }
-        }
-        Self::default()
+        let abort = config.get_entry("abort", true).is_some_and(|entry| {
+            let children = entry.children.as_ref();
+            entry.get_flag() || children.is_some_and(|children| children.get_flag("abort"))
+        });
+        Self { abort }
     }
 }
 
