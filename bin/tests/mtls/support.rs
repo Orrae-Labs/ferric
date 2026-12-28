@@ -234,6 +234,14 @@ impl Ferron {
         std::fs::read_to_string(&self.log).unwrap()
     }
 
+    /// The number of files and sockets that the process has open.
+    #[cfg(target_os = "linux")]
+    pub fn open_files(&self) -> usize {
+        std::fs::read_dir(format!("/proc/{}/fd", self.child.id()))
+            .unwrap()
+            .count()
+    }
+
     /// Tells the process to load its configuration again.
     pub fn reload(&self) {
         let sent = Command::new("kill")

@@ -2,6 +2,7 @@
 
 use std::io::{BufRead as _, BufReader};
 use std::net::TcpListener;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -167,4 +168,47 @@ fn a_refused_reload_keeps_the_unix_listener() {
     ferron.reload_with(&unix_config(&socket, "unix"));
     wait_until("the Unix listener replaces the TCP one", || on_unix("unix"));
     wait_until("the port is closed", || get_path(port, "/").is_err());
+}
+
+#[test]
+fn a_reload_replaces_a_unix_listener_only_if_it_has_to() {
+    let lab = Lab::new();
+    let socket = lab.path().join("ferron.sock");
+    let page = || get_unix(&socket, "localhost").map(|response| response.text);
+    let ferron = Ferron::start_unix(lab.path(), "edge", &socket, &unix_config(&socket, "start"));
+    let reload = |config: &str, text: &str| {
+        ferron.reload_with(config);
+        wait_until(&format!("the reload to {text} is done"), || {
+            page().is_ok_and(|page| page.contains(text))
+        });
+    };
+    let inode = || std::fs::metadata(&socket).unwrap().ino();
+
+    let first = inode();
+    reload(&unix_config(&socket, "first"), "first");
+    #[cfg(target_os = "linux")]
+    let open_files = ferron.open_files();
+    for index in 0..10 {
+        let page = format!("again-{index}");
+        reload(&unix_config(&socket, &page), &page);
+    }
+    assert_eq!(inode(), first);
+    #[cfg(target_os = "linux")]
+    wait_until("no reload leaves files open", || {
+        ferron.open_files() <= open_files
+    });
+
+    let private = |page| {
+        let global = format!("unix \"{}\"", socket.display());
+        unix_config(&socket, page).replacen(&global, &format!("{global} {{\nmode \"0600\"\n}}"), 1)
+    };
+    reload(&private("private"), "private");
+    wait_until("the socket has the new mode", || {
+        std::fs::metadata(&socket).is_ok_and(|file| file.mode() & 0o777 == 0o600)
+    });
+    reload(&private("still-private"), "still-private");
+    assert!(page().is_ok());
+
+    std::fs::remove_file(&socket).unwrap();
+    reload(&private("restored"), "restored");
 }

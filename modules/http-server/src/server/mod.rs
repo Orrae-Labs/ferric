@@ -1664,28 +1664,33 @@ impl Module for UnixHttpModule {
     }
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         let config = self.config.load_full();
-        let unix_options = unix::resolve_unix_listener_options(&config.global_config)?;
-        for opt in unix_options {
-            let path = &opt.path;
-            let handle = unix::UnixListenerHandle::new(&opt, false, &self.config, runtime)
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "Failed to start HTTP server on unix:{}: {e}",
-                        path.display()
-                    )
-                })?;
-            self.listeners.lock().push(handle);
+        let options = unix::resolve_unix_listener_options(&config.global_config)?;
+        let mut listeners = self.listeners.lock();
+        for options in &options {
+            if listeners.iter().any(|listener| listener.serves(options)) {
+                continue;
+            }
+            let path = &options.path;
+            let previous = listeners.iter().position(|l| l.path() == path);
+            let listener = unix::BoundUnixListener::bind(
+                options.clone(),
+                previous.and_then(|index| listeners.get(index)),
+            )
+            .and_then(|bound| unix::UnixListenerHandle::start(bound, false, &self.config, runtime))
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to start HTTP server on unix:{}: {e}",
+                    path.display()
+                )
+            })?;
+            if let Some(index) = previous {
+                listeners.swap_remove(index);
+            }
+            listeners.push(listener);
         }
+        listeners.retain(|listener| options.iter().any(|o| o.path == listener.path()));
+        drop(listeners);
         Ok(())
-    }
-}
-
-#[cfg(unix)]
-impl Drop for UnixHttpModule {
-    fn drop(&mut self) {
-        for ul in &*self.listeners.lock() {
-            ul.cancel();
-        }
     }
 }
 

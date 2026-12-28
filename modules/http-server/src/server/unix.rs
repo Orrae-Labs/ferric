@@ -1,9 +1,11 @@
 //! Unix domain socket listener and connection handling (Unix only)
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,7 +32,7 @@ use super::native_sockets::{
     report_handshake_failure,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::server) struct UnixListenerOptions {
     pub path: PathBuf,
     pub backlog: Option<i32>,
@@ -39,27 +41,115 @@ pub(in crate::server) struct UnixListenerOptions {
     pub group: Option<nix::unistd::Gid>,
 }
 
-pub(super) struct UnixListenerHandle {
-    cancel_token: Arc<CancellationToken>,
+/// A socket file that Ferron created, removed on drop unless another file has
+/// taken its place.
+struct SocketFile {
     path: PathBuf,
+    /// The device and inode of the file.
+    id: (u64, u64),
 }
 
-impl UnixListenerHandle {
-    /// Binds the Unix socket and starts an accept loop for it on every
-    /// primary runtime thread.
+impl SocketFile {
+    fn id_at(path: &Path) -> io::Result<(u64, u64)> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+
+    fn is_in_place(&self) -> bool {
+        Self::id_at(&self.path).is_ok_and(|id| id == self.id)
+    }
+}
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        if self.is_in_place() {
+            // Nothing is left to do about a file that cannot be removed.
+            let _removed = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// A Unix socket that is ready to accept connections.
+pub(super) struct BoundUnixListener {
+    options: UnixListenerOptions,
+    listener: std::os::unix::net::UnixListener,
+    /// At a temporary path if a running listener has the configured one.
+    file: SocketFile,
+}
+
+impl BoundUnixListener {
+    /// Binds the socket of `options`. The file of `running`, which has the same
+    /// path, stays until [`UnixListenerHandle::start`].
     ///
     /// # Errors
     ///
     /// Returns an error when the path exists and is not a socket, or when
     /// creating, binding, setting the permissions of or listening on the
     /// socket fails.
-    pub(super) fn new(
-        options: &UnixListenerOptions,
+    pub(super) fn bind(
+        options: UnixListenerOptions,
+        running: Option<&UnixListenerHandle>,
+    ) -> io::Result<Self> {
+        let path = match running {
+            Some(running) if running.file.is_in_place() => temporary_path(&options.path),
+            Some(_) | None => options.path.clone(),
+        };
+        let listener = build_unix_listener(&options, &path)?;
+        let id = SocketFile::id_at(&path)?;
+        Ok(Self {
+            options,
+            listener,
+            file: SocketFile { path, id },
+        })
+    }
+
+    /// Gives the socket file its configured path. This replaces the file of the
+    /// previous listener at once, so that clients always find a socket there.
+    fn publish(&mut self) -> io::Result<()> {
+        if self.file.path != self.options.path {
+            std::fs::rename(&self.file.path, &self.options.path)?;
+            self.file.path.clone_from(&self.options.path);
+        }
+        Ok(())
+    }
+}
+
+/// A path in the same directory that is as long as `path`, since a socket path
+/// has a maximum length.
+fn temporary_path(path: &Path) -> PathBuf {
+    let mut bytes = path.as_os_str().as_bytes().to_vec();
+    if let Some(last) = bytes.last_mut() {
+        *last = if *last == b'~' { b'-' } else { b'~' };
+    }
+    PathBuf::from(OsString::from_vec(bytes))
+}
+
+/// A running Unix socket listener. Dropping it closes the listener.
+pub(super) struct UnixListenerHandle {
+    options: UnixListenerOptions,
+    cancel_token: Arc<CancellationToken>,
+    file: SocketFile,
+}
+
+impl UnixListenerHandle {
+    /// Starts an accept loop for `bound` on every primary runtime thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the socket file cannot replace the one of the
+    /// previous listener.
+    pub(super) fn start(
+        mut bound: BoundUnixListener,
         http3_alt_svc: bool,
         config: &ConfigArcSwap,
         runtime: &mut Runtime,
     ) -> Result<Self, io::Error> {
-        let std_listener = build_unix_listener(options)?;
+        bound.publish()?;
+        let BoundUnixListener {
+            options,
+            listener,
+            file,
+        } = bound;
 
         if config.load().tls_resolver.is_some() {
             log_info!("HTTPS server listening on unix:{}", options.path.display());
@@ -74,7 +164,7 @@ impl UnixListenerHandle {
 
         runtime.spawn_primary_task(move || {
             Box::pin(accept_loop(
-                std_listener.try_clone(),
+                listener.try_clone(),
                 task_cancel_token.clone(),
                 config.clone(),
                 path.clone(),
@@ -83,21 +173,26 @@ impl UnixListenerHandle {
         });
 
         Ok(Self {
+            options,
             cancel_token,
-            path: options.path.clone(),
+            file,
         })
     }
 
-    pub(super) fn cancel(&self) {
-        self.cancel_token.cancel();
+    pub(super) fn path(&self) -> &Path {
+        &self.options.path
+    }
+
+    /// Whether this listener is what `options` ask for, and clients can still
+    /// reach it.
+    pub(super) fn serves(&self, options: &UnixListenerOptions) -> bool {
+        self.options == *options && self.file.is_in_place()
     }
 }
 
 impl Drop for UnixListenerHandle {
     fn drop(&mut self) {
-        // Best-effort removal is done in the spawned task on cancel; also try here.
-        // The file may already be gone, so a failure is expected and ignored.
-        let _removed = std::fs::remove_file(&self.path);
+        self.cancel_token.cancel();
     }
 }
 
@@ -118,7 +213,7 @@ fn report_listener_error(
 }
 
 /// Accepts connections on one primary thread until the listener is
-/// cancelled, then removes the socket file.
+/// cancelled.
 #[expect(
     clippy::future_not_send,
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -143,11 +238,7 @@ async fn accept_loop(
     loop {
         let accept_result = tokio::select! {
             res = listener.accept() => res,
-            () = cancel_token.cancelled() => {
-                // Another primary thread may have removed the file first.
-                let _removed = std::fs::remove_file(&unix_path);
-                return;
-            }
+            () = cancel_token.cancelled() => return,
         };
         let socket = match accept_result {
             Ok((socket, _addr)) => {
@@ -657,10 +748,11 @@ fn parse_mode_str(s: &str) -> anyhow::Result<u32> {
     Ok(mode)
 }
 
+/// Creates the socket of `options` with its file at `path`.
 fn build_unix_listener(
     options: &UnixListenerOptions,
+    path: &Path,
 ) -> io::Result<std::os::unix::net::UnixListener> {
-    let path = &options.path;
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         #[cfg(unix)]
         {
@@ -689,7 +781,7 @@ fn build_unix_listener(
     socket.bind(&addr)?;
     // Clients cannot connect before `listen`, so none gets in with the wrong
     // permissions.
-    if let Err(error) = apply_permissions(options) {
+    if let Err(error) = apply_permissions(options, path) {
         // The permission error is the one to report.
         let _removed = std::fs::remove_file(path);
         return Err(error);
@@ -699,9 +791,8 @@ fn build_unix_listener(
     Ok(socket.into())
 }
 
-/// Sets the mode, the owner and the group of the socket file.
-fn apply_permissions(options: &UnixListenerOptions) -> io::Result<()> {
-    let path = &options.path;
+/// Sets the mode, the owner and the group of the socket file at `path`.
+fn apply_permissions(options: &UnixListenerOptions, path: &Path) -> io::Result<()> {
     if let Some(mode) = options.mode {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
             .map_err(|e| io::Error::new(e.kind(), format!("cannot set `mode` {mode:04o}: {e}")))?;
@@ -769,7 +860,6 @@ fn resolve_gid(value: &ServerConfigurationValue) -> anyhow::Result<nix::unistd::
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::MetadataExt as _;
 
     use super::*;
 
@@ -842,10 +932,10 @@ mod tests {
                 owner,
                 ..options.clone()
             };
-            assert!(apply_permissions(&options).is_err());
+            assert!(apply_permissions(&options, &options.path).is_err());
         }
 
-        let _listener = build_unix_listener(&options).unwrap();
+        let _listener = build_unix_listener(&options, &options.path).unwrap();
         let metadata = std::fs::metadata(&options.path).unwrap();
         assert_eq!(metadata.mode() & 0o777, 0o600);
         assert_eq!(metadata.uid(), nix::unistd::getuid().as_raw());
