@@ -970,8 +970,16 @@ fn merged_blocks_that_disagree_on_client_auth_are_refused() {
         "{{\n default_https_port false\n}}\nm.test {{\n {open}\n}}\nm.test:443 {{\n {mtls}\n}}\n"
     ));
     assert_eq!(error, None);
-    // Two directives in one block.
-    assert!(validation_error(&format!("m.test {{\n {}\n {mtls}\n}}\n", tls(""))).is_some());
+    // Two directives in one block, or in the global block.
+    for block in ["m.test", ""] {
+        let config = |first: &str, second: &str| {
+            format!("{block} {{\n {first}\n {second}\n}}\n other.test {{\n}}")
+        };
+        let mtls = tls(REQUIRED);
+        assert!(validation_error(&config(&tls(""), &mtls)).is_some());
+        assert!(validation_error(&config(&mtls, &tls(""))).is_some());
+        assert_eq!(validation_error(&config(&mtls, &mtls)), None);
+    }
 }
 
 /// The `tls` directives of a block that can give other hosts their TLS, with
@@ -1940,6 +1948,47 @@ fn tls_in_a_nested_block_is_refused() {
         &["`location` (", "`if` ("],
     );
     check_directives(&format!("{mtls}\n location /a {{\n root x\n}}"), &[]);
+}
+
+// Requirement: settings for client certificates that ask for none are refused,
+// unless `client_auth false` says so.
+#[test]
+fn client_auth_that_is_not_turned_on_is_refused() {
+    let ca = "client_auth_ca \"/ca.pem\"";
+    for (directives, texts) in [
+        (
+            tls(ca),
+            ["`client_auth_ca`", "without `client_auth`"].as_slice(),
+        ),
+        (
+            tls("client_auth_required true"),
+            &["`client_auth_required`", "without `client_auth`"],
+        ),
+        (tls("client_auth_required"), &["without `client_auth`"]),
+        (
+            format!("tls false {{\n client_auth\n {ca}\n}}"),
+            &["`client_auth`", "`tls false`"],
+        ),
+        (
+            tls("client_auth false\n client_auth"),
+            &["after `client_auth false`"],
+        ),
+        (
+            tls("client_auth\n client_auth_required false\n client_auth_required true"),
+            &["after `client_auth_required false`"],
+        ),
+        (
+            tls(&format!("client_auth false\n client_auth_required\n {ca}")),
+            &[],
+        ),
+        (tls("client_auth_required false"), &[]),
+        (tls(&format!("client_auth true\n {ca}")), &[]),
+        (tls(OPTIONAL), &[]),
+        (format!("tls false {{\n client_auth false\n {ca}\n}}"), &[]),
+        ("tls false".to_owned(), &[]),
+    ] {
+        check_directives(&directives, texts);
+    }
 }
 
 // Requirement: only a `tls` directive of a block itself is one for its host. A

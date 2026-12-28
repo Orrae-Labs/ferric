@@ -98,7 +98,7 @@ Ferron negotiates TLS 1.3 only, because the post-quantum key exchange groups exi
 
 | Directive              | Value                          | Default  | Description                                                  |
 | ---------------------- | ------------------------------ | -------- | ------------------------------------------------------------ |
-| `client_auth`          | `[bool]`                       | `false`  | Turn client certificate authentication on or off.            |
+| `client_auth`          | `[bool]`                       | `false`  | Turn client certificate authentication on or off. The other two settings need it. |
 | `client_auth_required` | `[bool]`                       | `true`   | Require a valid client certificate when mTLS is enabled.      |
 | `client_auth_ca`       | path, `system`, or `webpki`    | `webpki` | Source of trusted CA certificates for client verification.   |
 
@@ -215,6 +215,8 @@ Ferron also refuses a configuration if `client_auth` in it would silently not pr
 - **The global block has `client_auth`, and a block with a port has no `tls` directive**: the global directive doesn't apply to `app.example.com:443`, `*:80` or `*:8080`, so their content would be open. The error names each such block. Give it `tls { ... client_auth }`, or state that it is public, with `tls false` for plain HTTP or for example `tls { provider acme }`. A block with a port is accepted without a `tls` directive if less specific blocks on that port already give it the same `client_auth`. If Ferron was built without ACME, it can refuse a block for the HTTPS port only when it loads the configuration, and `ferron validate` doesn't report it. This happens if the host also has a block without a port, because that block is not served over HTTPS then.
 - **A block without a port and without a `tls` directive has different `client_auth` settings on the two default ports**: with `app.example.com { root /srv/app }` and `app.example.com:80 { tls { ... client_auth } }`, `/srv/app` would need a certificate on port 80, but not on port 443, where the host has an automatic certificate. The error names the blocks. Put the `tls` directive in the block without a port.
 - **A `tls` directive is in a `location`, `if`, `if_not` or `handle_error` block**: TLS starts before Ferron knows the path and the rest of the request, so the directive has no effect there, at any depth. Give the content that needs a client certificate a host block of its own, such as `admin.example.com { tls { ... client_auth } }`. This applies to any `tls` directive, also in the global block.
+- **`client_auth_ca` or `client_auth_required true` is set without `client_auth`, or `client_auth` is in a `tls false` block**: Ferron would ask for no certificate. Add `client_auth`, or remove `false`. To turn client certificates off for a while and keep the other settings, write `client_auth false`. `client_auth` after `client_auth false` in the same block is refused too, and so is the same with `client_auth_required`, because only the first one counts.
+- **The global block has several `tls` directives with different `client_auth` settings**: only the last one applies.
 
 The `system` trust store includes every OS-trusted root CA. Use it only when you want to accept client certificates from any publicly trusted CA, which is rarely right for mTLS. For internal mTLS, use a private CA and point `client_auth_ca` at the CA bundle file.
 

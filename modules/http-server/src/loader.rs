@@ -447,7 +447,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
             .chain(hosts.map(|(_, block)| block))
             .try_for_each(check_tls_is_used)?;
         let port_configs = with_normalized_hostnames(port_configs);
-        check_merged_client_auth(&port_configs, block_merging(config))?;
+        check_merged_client_auth(&port_configs, &config.global_config, block_merging(config))?;
         check_client_auth_suppliers(None, config, &port_configs)
     }
 

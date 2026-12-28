@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ferron_core::config::validator::ConfigurationValidationError;
+use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
     ServerConfigurationSpan,
@@ -73,16 +73,19 @@ type BlockStatements = (Option<u16>, Vec<Statement>);
 ///
 /// # Errors
 ///
-/// Returns an error that names both blocks.
+/// Returns an error that names both blocks, or both directives of the global
+/// block.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn check_merged_client_auth(
     port_configs: &[ServerConfigurationPort],
+    global_config: &ServerConfigurationBlock,
     merging: BlockMerging,
 ) -> Result<(), ConfigurationValidationError> {
     let mut policy_reader = PolicyReader::default();
+    check_global_directives(global_config, &mut policy_reader)?;
     let mut hosts: BTreeMap<Host, Vec<BlockStatements>> = BTreeMap::new();
     for port_config in port_configs {
         for (filters, block) in &port_config.hosts {
@@ -120,6 +123,31 @@ pub(crate) fn check_merged_client_auth(
                     return Err(conflict(first, &statement));
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Only the last `tls` directive of the global block applies.
+fn check_global_directives(
+    global_config: &ServerConfigurationBlock,
+    policy_reader: &mut PolicyReader,
+) -> Result<(), ConfigurationValidationError> {
+    let mut entries = global_config.directives.get("tls").into_iter().flatten();
+    let Some(first) = entries.next() else {
+        return Ok(());
+    };
+    let first_policy = client_auth_of(first, None, policy_reader);
+    for entry in entries {
+        let policy = client_auth_of(entry, None, policy_reader);
+        if policy != first_policy {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `client_auth` - only the last `tls` directive of the global block \
+                 applies, but {} asks for {first_policy} and {} for {policy}. Keep one of them",
+                located_block("tls", first.span.as_ref()),
+                located_block("tls", entry.span.as_ref()),
+            ))
+            .with_span(entry_span(entry)));
         }
     }
     Ok(())
