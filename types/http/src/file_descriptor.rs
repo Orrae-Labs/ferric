@@ -100,10 +100,34 @@ struct FdPoolItem {
     error: Option<PooledError>,
 }
 
+/// A path together with what was checked before it was opened. The result of a
+/// check for one root says nothing about another root, which can have a symlink
+/// between it and the first one.
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct PoolKey {
+    path: PathBuf,
+    /// Empty with [`SymlinkMode::Off`], which checks nothing.
+    root: PathBuf,
+    symlink_mode: SymlinkMode,
+}
+
+impl PoolKey {
+    fn new(path: &Path, root: &Path, symlink_mode: SymlinkMode) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            root: match symlink_mode {
+                SymlinkMode::Off => PathBuf::new(),
+                SymlinkMode::On | SymlinkMode::IfNotOwner => root.to_path_buf(),
+            },
+            symlink_mode,
+        }
+    }
+}
+
 /// Per-thread file descriptor reuse pool with expired eviction.
 struct FdPool {
-    /// Maps file paths to a stack of pooled handles.
-    entries: BTreeMap<(PathBuf, SymlinkMode), FdPoolItem>,
+    /// The pooled handles, or a recent error, of each file.
+    entries: BTreeMap<PoolKey, FdPoolItem>,
 }
 
 impl FdPool {
@@ -145,12 +169,12 @@ impl FdPool {
     /// Caches the error of opening a file, unless the pool is full of recent
     /// entries. Clients choose the paths, so their number has to be bounded.
     #[inline]
-    fn cache_error(&mut self, path_key: (PathBuf, SymlinkMode), error: io::Error) {
+    fn cache_error(&mut self, key: PoolKey, error: io::Error) {
         self.evict_if_full();
         if self.is_full() {
             return;
         }
-        self.entries.entry(path_key).or_default().error = Some(PooledError {
+        self.entries.entry(key).or_default().error = Some(PooledError {
             error,
             pooled_at: Instant::now(),
         });
@@ -183,9 +207,8 @@ thread_local! {
 /// while maintaining correctness (the cursor is always reset to the beginning).
 pub struct ReusedFile {
     inner: Option<zincio::fs::File>,
-    symlink_mode: SymlinkMode,
     metadata: Result<zincio::fs::Metadata, std::io::Error>,
-    path: PathBuf,
+    key: PoolKey,
     dont_rewind: bool,
 }
 
@@ -209,7 +232,8 @@ impl ReusedFile {
     /// # Errors
     ///
     /// Returns the error from opening the file, or a forbidden symlink. A
-    /// recent failure for the same path is returned from the cache.
+    /// recent failure for the same path, root and mode is returned from the
+    /// cache.
     #[inline]
     #[expect(
         clippy::future_not_send,
@@ -220,10 +244,10 @@ impl ReusedFile {
         root_path: impl AsRef<Path>,
         symlink_mode: SymlinkMode,
     ) -> io::Result<Self> {
-        let path_key = (path.as_ref().to_path_buf(), symlink_mode);
+        let key = PoolKey::new(path.as_ref(), root_path.as_ref(), symlink_mode);
         let cached_error = FD_REUSE_CACHE.with(|c| {
             let mut cache = c.borrow_mut();
-            let ent = cache.entries.get_mut(&path_key)?;
+            let ent = cache.entries.get_mut(&key)?;
             let err = ent.error.as_ref()?;
             if err.pooled_at.elapsed() < FD_CACHE_TTL {
                 Some(clone_io_error(&err.error))
@@ -238,11 +262,11 @@ impl ReusedFile {
 
         let pooled = FD_REUSE_CACHE.with(|c| {
             let mut cache = c.borrow_mut();
-            let item = cache.entries.get_mut(&path_key)?;
+            let item = cache.entries.get_mut(&key)?;
             let recent = std::iter::from_fn(|| item.handles.pop())
                 .find(|handle| handle.pooled_at.elapsed() < FD_CACHE_TTL);
             if item.handles.is_empty() {
-                cache.entries.remove(&path_key);
+                cache.entries.remove(&key);
             }
             recent
         });
@@ -253,8 +277,7 @@ impl ReusedFile {
             return Ok(Self {
                 inner: Some(file),
                 metadata,
-                path: path_key.0,
-                symlink_mode,
+                key,
                 dont_rewind: false,
             });
         }
@@ -269,7 +292,7 @@ impl ReusedFile {
             Ok(file) => file,
             Err(e) => {
                 let e2 = clone_io_error(&e);
-                FD_REUSE_CACHE.with(|c| c.borrow_mut().cache_error(path_key, e2));
+                FD_REUSE_CACHE.with(|c| c.borrow_mut().cache_error(key, e2));
                 return Err(e);
             }
         };
@@ -277,8 +300,7 @@ impl ReusedFile {
         Ok(Self {
             inner: Some(file),
             metadata,
-            path: path_key.0,
-            symlink_mode,
+            key,
             dont_rewind: false,
         })
     }
@@ -302,17 +324,13 @@ impl ReusedFile {
     }
 
     #[inline]
-    fn return_handle_to_pool(
-        inner: zincio::fs::File,
-        path_buf: PathBuf,
-        symlink_mode: SymlinkMode,
-    ) {
+    fn return_handle_to_pool(inner: zincio::fs::File, key: PoolKey) {
         FD_REUSE_CACHE.with(move |c| {
             let mut cache = c.borrow_mut();
             cache.evict_if_full();
             cache
                 .entries
-                .entry((path_buf, symlink_mode))
+                .entry(key)
                 .or_default()
                 .handles
                 .push(PooledHandle {
@@ -345,7 +363,7 @@ impl ReusedFile {
     #[inline]
     #[must_use]
     pub const fn symlink_mode(&self) -> SymlinkMode {
-        self.symlink_mode
+        self.key.symlink_mode
     }
 
     /// Marks the file as not needing to be rewound after reading.
@@ -437,7 +455,7 @@ impl Drop for ReusedFile {
                 }
             }
 
-            Self::return_handle_to_pool(inner, std::mem::take(&mut self.path), self.symlink_mode);
+            Self::return_handle_to_pool(inner, std::mem::take(&mut self.key));
         }
     }
 }
@@ -552,7 +570,10 @@ mod tests {
     #[test]
     fn cached_errors_are_bounded_and_expire() {
         let mut pool = FdPool::new();
-        let key = |i: usize| (PathBuf::from(format!("/missing/{i}")), SymlinkMode::Off);
+        let key = |i: usize| {
+            let path = PathBuf::from(format!("/missing/{i}"));
+            PoolKey::new(&path, Path::new(""), SymlinkMode::Off)
+        };
         let not_found = || io::Error::from(io::ErrorKind::NotFound);
 
         for i in 0..FD_CACHE_MAX_ENTRIES_PREEMPTIVE * 2 {
@@ -577,7 +598,7 @@ mod tests {
         let mut add = |name: String, pooled_at: Instant| {
             let path = dir.path().join(name);
             let file = std::fs::File::create_new(&path).unwrap();
-            let key = (path, SymlinkMode::default());
+            let key = PoolKey::new(&path, dir.path(), SymlinkMode::default());
             pool.entries
                 .entry(key.clone())
                 .or_default()
@@ -602,5 +623,47 @@ mod tests {
 
         assert_eq!(pool.total_handles(), FD_CACHE_MAX_ENTRIES_PREEMPTIVE);
         assert!(!pool.entries.contains_key(&expired_key));
+    }
+
+    fn block_on<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
+        zincio::RuntimeBuilder::new()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    #[cfg(unix)]
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio files belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn open_kind(path: &Path, root: &Path, mode: SymlinkMode) -> Result<(), io::ErrorKind> {
+        ReusedFile::open_with_symlink_mode(path, root, mode)
+            .await
+            .map(drop)
+            .map_err(|error| error.kind())
+    }
+
+    // Requirement: what was checked for one root does not count for another one,
+    // in both directions.
+    #[cfg(unix)]
+    #[test]
+    fn pooled_files_and_errors_belong_to_one_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        std::fs::create_dir_all(outer.join("real")).unwrap();
+        std::fs::write(outer.join("real/f"), "content").unwrap();
+        std::os::unix::fs::symlink("real", outer.join("link")).unwrap();
+        let inner = outer.join("link");
+        let file = inner.join("f");
+        block_on(async move {
+            for _ in 0..2 {
+                assert_eq!(open_kind(&file, &inner, SymlinkMode::On).await, Ok(()));
+                assert_eq!(
+                    open_kind(&file, &outer, SymlinkMode::On).await,
+                    Err(io::ErrorKind::PermissionDenied)
+                );
+            }
+        });
     }
 }
