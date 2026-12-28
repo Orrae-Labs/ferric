@@ -108,9 +108,9 @@ async fn test_admin_status_and_config() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let j: serde_json::Value = resp.json().await.unwrap();
+    let reload_response: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(
-        j.get("status").and_then(|v| v.as_str()),
+        reload_response.get("status").and_then(|v| v.as_str()),
         Some("reload_initiated")
     );
 
