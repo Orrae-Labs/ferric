@@ -79,7 +79,10 @@ pub(crate) async fn endpoint_listener_fn(
     endpoint_state: EndpointState,
     listener_mutex: ListenerMutexGuard,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (_held_port, listener) = listen_when_released(listen).await?;
+    let Some((_held_port, listener)) = listen_when_released(listen, &configuration_token).await?
+    else {
+        return Ok(());
+    };
     let listener = tokio::net::TcpListener::from_std(listener)?;
     ferron_core::log_info!("Prometheus endpoint listening on {}", listen);
     let server = async {
@@ -224,9 +227,49 @@ async fn endpoint_inner_fn(
 
 #[cfg(test)]
 mod tests {
+    use ferron_core::listeners::HeldPort;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    fn endpoint_state() -> EndpointState {
+        EndpointState {
+            registry: Arc::default(),
+            format: "text".to_string(),
+            scrape_duration: Histogram::new([1.0]),
+            scrape_total: Counter::default(),
+            scrape_errors: Counter::default(),
+        }
+    }
+
+    // Requirement: an endpoint that still waits for its port gives up once
+    // another configuration has replaced its own, so the next one can start.
+    #[tokio::test]
+    async fn a_reload_ends_the_wait_for_a_port() {
+        let previous_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = previous_listener.local_addr().unwrap();
+        let _held_port = HeldPort::new(address.port());
+        let configuration_token = Arc::new(CancellationToken::new());
+        let token = Arc::clone(&configuration_token);
+        let endpoint = async move {
+            endpoint_listener_fn(
+                address,
+                None,
+                token,
+                endpoint_state(),
+                ListenerMutexGuard::acquire().await,
+            )
+            .await
+            .unwrap();
+        };
+        let reload = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            configuration_token.cancel();
+        };
+        let both = async { tokio::join!(endpoint, reload) };
+        let ended = tokio::time::timeout(Duration::from_secs(2), both).await;
+        ended.expect("the endpoint still waits");
+    }
 
     // Requirement: a connection does not outlive the configuration whose token
     // it was opened with.
@@ -236,19 +279,18 @@ mod tests {
         let address = free_port.local_addr().unwrap();
         drop(free_port);
         let configuration_token = Arc::new(CancellationToken::new());
-        let state = EndpointState {
-            registry: Arc::default(),
-            format: "text".to_string(),
-            scrape_duration: Histogram::new([1.0]),
-            scrape_total: Counter::default(),
-            scrape_errors: Counter::default(),
-        };
         let listener_mutex = ListenerMutexGuard::acquire().await;
         let token = Arc::clone(&configuration_token);
         let endpoint = async move {
-            endpoint_listener_fn(address, Some("old".into()), token, state, listener_mutex)
-                .await
-                .unwrap();
+            endpoint_listener_fn(
+                address,
+                Some("old".into()),
+                token,
+                endpoint_state(),
+                listener_mutex,
+            )
+            .await
+            .unwrap();
         };
         let client = async move {
             let mut stream = loop {

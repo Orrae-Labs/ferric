@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 /// How long a port counts as held after its last listener has ended. With
 /// `io_uring`, the kernel closes the socket a little later.
@@ -107,14 +108,23 @@ pub async fn bind_when_released<T>(
 /// Listens on the TCP port of `address` once the previous listener of Ferron on
 /// that port has ended. Drop the [`HeldPort`] after the listener.
 ///
+/// Returns `None` once `replaced` is cancelled, so that a configuration that
+/// another one has replaced does not delay the listener of its successor.
+///
 /// # Errors
 ///
 /// Returns the error of binding the port.
-pub async fn listen_when_released(address: SocketAddr) -> io::Result<(HeldPort, TcpListener)> {
+pub async fn listen_when_released(
+    address: SocketAddr,
+    replaced: &CancellationToken,
+) -> io::Result<Option<(HeldPort, TcpListener)>> {
     let port = address.port();
-    let listener = bind_when_released(port, || TcpListener::bind(address)).await?;
+    let bind = bind_when_released(port, || TcpListener::bind(address));
+    let Some(listener) = replaced.run_until_cancelled(bind).await.transpose()? else {
+        return Ok(None);
+    };
     listener.set_nonblocking(true)?;
-    Ok((HeldPort::new(port), listener))
+    Ok(Some((HeldPort::new(port), listener)))
 }
 
 #[cfg(test)]

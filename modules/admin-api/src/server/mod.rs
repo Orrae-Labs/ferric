@@ -112,11 +112,18 @@ impl Module for AdminApiModule {
                 events,
             };
 
-            let bound = listen_when_released(config.listen)
+            let bound = listen_when_released(config.listen, &reload_token)
                 .await
-                .and_then(|(port, socket)| Ok((port, tokio::net::TcpListener::from_std(socket)?)));
+                .and_then(|bound| {
+                    bound
+                        .map(|(port, socket)| {
+                            Ok((port, tokio::net::TcpListener::from_std(socket)?))
+                        })
+                        .transpose()
+                });
             match bound {
-                Ok((held_port, listener)) => {
+                Ok(None) => {}
+                Ok(Some((held_port, listener))) => {
                     ferron_core::log_info!("Admin API listening on {}", config.listen);
                     let accept_loop_reload_token = reload_token.clone();
                     let mut server = Box::pin(async move {
@@ -206,5 +213,63 @@ impl Module for AdminApiModule {
 impl Drop for AdminApiModule {
     fn drop(&mut self) {
         self.generation.load().reload_token.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::time::Instant;
+
+    use ferron_core::listeners::HeldPort;
+    use ferron_core::registry::RegistryBuilder;
+    use ferron_core::runtime::RuntimeSettings;
+
+    use super::*;
+
+    fn admin_config(listen: SocketAddr) -> AdminConfig {
+        AdminConfig {
+            listen,
+            auth_token: None,
+            health: true,
+            status: false,
+            config: false,
+            reload_post: false,
+            reload_get: false,
+            runtime: false,
+        }
+    }
+
+    // Requirement: a listener that still waits for its port gives up once
+    // another configuration has replaced its own, so the next one can start.
+    #[test]
+    fn a_reload_ends_the_wait_for_a_port() {
+        let previous_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = previous_listener.local_addr().unwrap();
+        let _held_port = HeldPort::new(taken.port());
+        let free_port = TcpListener::bind("127.0.0.1:0").unwrap();
+        let free = free_port.local_addr().unwrap();
+        drop(free_port);
+
+        let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
+        let registry = RegistryBuilder::new().build();
+        let config = Arc::new(ServerConfiguration::default());
+        let module =
+            AdminApiModule::new(&registry, admin_config(taken), Arc::clone(&config)).unwrap();
+        module.start(&mut runtime).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        module
+            .reload(&registry, admin_config(free), config)
+            .unwrap();
+        module.start(&mut runtime).unwrap();
+        let reload = Instant::now();
+        while TcpStream::connect(free).is_err() {
+            assert!(
+                reload.elapsed() < Duration::from_secs(2),
+                "the replaced listener still blocks the new one"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
