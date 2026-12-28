@@ -141,6 +141,21 @@ impl AsyncWrite for ConnectedSocket {
     }
 }
 
+/// Runs the upload of a request next to its response.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ScgiRuntime;
+
+impl cegla_scgi::client::Runtime for ScgiRuntime {
+    fn spawn(&self, future: impl Future + 'static) {
+        zincio::spawn_detached(async move {
+            future.await;
+        });
+    }
+}
+
 /// Lets a `!Send` response body satisfy the `Send` bound of `HttpResponse::Custom`.
 ///
 /// # Panics

@@ -1,0 +1,27 @@
+[package]
+name = "cegla-cgi"
+version = "0.2.3"
+edition = "2021"
+authors = ["Dorian Niemiec <dorian@ferron.sh>"]
+description = "High-level CGI implementation for Rust"
+license = "MIT"
+keywords = ["http", "cgi", "web"]
+categories = ["web-programming", "network-programming"]
+documentation = "https://docs.rs/cegla-cgi"
+repository = "https://github.com/ferronweb/cegla"
+publish = false
+
+[dependencies]
+cegla = { path = "../cegla" }
+http = "1.4.0"
+http-body = "1.0.1"
+tokio = "1.49.0"
+tokio-util = { version = "0.7.18", features = ["io"] }
+
+[features]
+client = ["cegla/client"]
+server = ["cegla/server"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

@@ -11,10 +11,9 @@ use ferron_observability::{
 };
 use http::Response;
 use http_body_util::BodyExt;
-use zincio_cegla::ZincioScgiRuntime;
 
 use crate::config::ScgiConfiguration;
-use crate::util::{ConnectedSocket, SendWrapBody};
+use crate::util::{ConnectedSocket, ScgiRuntime, SendWrapBody};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -125,7 +124,7 @@ impl Stage<HttpContext> for ScgiStage {
         // The SCGI client future is large, so it lives on the heap instead of in this stage's future.
         let response = Box::pin(cegla_scgi::client::client_handle_scgi(
             request,
-            ZincioScgiRuntime,
+            ScgiRuntime,
             connected_socket,
             env_builder,
         ))

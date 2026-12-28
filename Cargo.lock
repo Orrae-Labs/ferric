@@ -496,8 +496,6 @@ dependencies = [
 [[package]]
 name = "cegla"
 version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10c8cc8e64f46d9c4a9ce216b9a8fdd90af900ea7567b3fd5b19fc8f47856cbd"
 dependencies = [
  "bytes",
  "futures-util",
@@ -515,8 +513,6 @@ dependencies = [
 [[package]]
 name = "cegla-cgi"
 version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "405ee83137a1c2745b91b095b751e8ff36600121e889ac2e3d8ebb1edcfa0c14"
 dependencies = [
  "cegla",
  "http",
@@ -528,8 +524,6 @@ dependencies = [
 [[package]]
 name = "cegla-fcgi"
 version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d4f2f3d932eaacc6785c97e1372346dfc6b50ac7c5e3da0ae2ec260f35a3919"
 dependencies = [
  "async-channel",
  "cegla",
@@ -548,8 +542,6 @@ dependencies = [
 [[package]]
 name = "cegla-scgi"
 version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "712fb2865241c0afad2ace738608fce3fb360480cc369f6f63e2fcbb6e22dcd1"
 dependencies = [
  "cegla",
  "hashlink",
@@ -1731,7 +1723,6 @@ dependencies = [
  "send_wrapper",
  "tokio",
  "zincio",
- "zincio-cegla",
 ]
 
 [[package]]
@@ -6092,16 +6083,6 @@ dependencies = [
  "smallvec",
  "tokio",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "zincio-cegla"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8f25c5c4e33bb5ff9248f43d9354cf7cbaaa520316556f41273ebc8ecd1e4d4"
-dependencies = [
- "cegla-scgi",
- "zincio",
 ]
 
 [[package]]

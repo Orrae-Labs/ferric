@@ -14,7 +14,7 @@ bytes = "1"
 zincio = { path = "../../vendor/zincio", features = ["fs", "process", "time"] }
 anyhow = "1.0.102"
 memchr = "2.8.0"
-cegla-cgi = { version = "0.2.1", features = ["client"] }
+cegla-cgi = { path = "../../vendor/cegla-cgi", features = ["client"] }
 http-body = "1.0.1"
 pin-project-lite = "0.2"
 send_wrapper = "0.6.0"
