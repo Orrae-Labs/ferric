@@ -27,7 +27,7 @@ use rustls::server::ProducesTickets;
 use rustls_pki_types::UnixTime;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fmt, fs};
 
@@ -322,8 +322,30 @@ pub fn persist_ticket_keys(filename: &str, keys: &[TicketKey]) -> std::io::Resul
     write_key_file(Path::new(filename), &data)
 }
 
-/// Replaces `path` with a file that holds `data`.
+/// The file that `path` stands for, which is `path` itself unless it is a
+/// symbolic link. The file does not have to exist.
+fn link_target(path: &Path) -> std::io::Result<PathBuf> {
+    // As many as Linux follows.
+    const MAX_LINKS: usize = 40;
+
+    let mut path = path.to_path_buf();
+    for _ in 0..=MAX_LINKS {
+        let Ok(target) = fs::read_link(&path) else {
+            return Ok(path);
+        };
+        // A relative target starts at the directory of the link.
+        path.pop();
+        path.push(target);
+    }
+    Err(std::io::Error::other(
+        "the TLS ticket key file has too many levels of symbolic links",
+    ))
+}
+
+/// Replaces the file that `path` stands for with one that holds `data`. A
+/// symbolic link stays, so that others who use its target get the keys too.
 fn write_key_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let path = &link_target(path)?;
     let directory = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         Some(_) | None => Path::new("."),

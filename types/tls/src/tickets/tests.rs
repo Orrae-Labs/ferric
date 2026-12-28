@@ -653,6 +653,40 @@ fn writing_a_key_file_leaves_other_files_alone() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
+// Requirement: other servers and tools that use the target of a symbolic link
+// get the new keys, and the link stays.
+#[cfg(unix)]
+#[test]
+fn a_linked_key_file_is_replaced_behind_the_link() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    std::fs::create_dir(path("shared")).unwrap();
+    symlink("shared/keys", path("second")).unwrap();
+    symlink(path("second"), path("first")).unwrap();
+    let link = path("first");
+    let link = link.to_str().unwrap();
+
+    // First while the target does not exist yet.
+    generate_initial_ticket_keys(link, 1).unwrap();
+    let keys = load_ticket_keys(link).unwrap();
+    let rotator =
+        TicketKeyRotator::new(&keys, Some(Duration::from_hours(1)), link.to_owned(), 3).unwrap();
+    std::assert_matches!(rotator.rotate(1), Some(Rotation::Saved));
+
+    let target = path("shared/keys");
+    assert_eq!(load_ticket_keys(target.to_str().unwrap()).unwrap().len(), 2);
+    for name in ["first", "second"] {
+        assert!(path(name).is_symlink(), "{name}");
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+
+    symlink("loop", path("loop")).unwrap();
+    generate_initial_ticket_keys(path("loop").to_str().unwrap(), 1).unwrap_err();
+    assert!(path("loop").is_symlink());
+}
+
 // Requirement: threads that find the interval expired at the same time rotate
 // once, and the key file holds the key that encrypts.
 #[test]
