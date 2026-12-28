@@ -127,8 +127,9 @@ mod tests {
                 build_proxy_protocol_header(ProxyHeader::V2, ip(client), ip(local), 1000, 443)
                     .unwrap();
             let parsed = ppp::v2::Header::try_from(header.as_slice()).unwrap();
-            assert!(
-                matches!(parsed.addresses, ppp::v2::Addresses::IPv6(_)),
+            std::assert_matches!(
+                parsed.addresses,
+                ppp::v2::Addresses::IPv6(_),
                 "{client} {local}"
             );
         }
@@ -145,6 +146,6 @@ mod tests {
         )
         .unwrap();
         let parsed = ppp::v2::Header::try_from(header.as_slice()).unwrap();
-        assert!(matches!(parsed.addresses, ppp::v2::Addresses::IPv4(_)));
+        std::assert_matches!(parsed.addresses, ppp::v2::Addresses::IPv4(_));
     }
 }

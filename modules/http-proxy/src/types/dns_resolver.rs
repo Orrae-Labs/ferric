@@ -391,10 +391,10 @@ mod tests {
         let name = "_http._tcp.backend.test.";
         let broken = resolver(vec![(name, SRV, BROKEN)]).await;
         let answer = broken.look_up("_http._tcp.backend.test", TARGETS).await;
-        assert!(matches!(answer, Answer::Failed(_)), "{answer:?}");
+        std::assert_matches!(answer, Answer::Failed(_));
         let gone = resolver(vec![]).await;
         let answer = gone.look_up("_http._tcp.backend.test", TARGETS).await;
-        assert!(matches!(answer, Answer::NoRecords(_)), "{answer:?}");
+        std::assert_matches!(answer, Answer::NoRecords(_));
     }
 
     #[tokio::test]

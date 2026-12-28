@@ -857,15 +857,16 @@ mod tests {
     #[test]
     fn certificates_are_checked_for_names_and_addresses() {
         for host in ["192.0.2.1", "[2001:db8::1]"] {
-            assert!(
-                matches!(server_name(host).unwrap(), ServerName::IpAddress(_)),
+            std::assert_matches!(
+                server_name(host).unwrap(),
+                ServerName::IpAddress(_),
                 "{host}"
             );
         }
-        assert!(matches!(
+        std::assert_matches!(
             server_name("backend.example").unwrap(),
             ServerName::DnsName(_)
-        ));
+        );
         std::assert_matches!(
             server_name("[backend]:1"),
             Err(ProxyError::TlsHandshakeFailed(_))
