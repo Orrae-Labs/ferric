@@ -126,7 +126,7 @@ fuzz_target!(|input: &[u8]| {
         1 => {
             // Weighted round robin
             let state = WeightedRoundRobinState::new();
-            let weights: Vec<u32> = backends.iter().map(|b| b.weight.max(1)).collect();
+            let weights: Vec<u32> = backends.iter().map(|b| b.inner.weight.max(1)).collect();
 
             for _ in 0..20.min(weights.len().saturating_mul(3)) {
                 let idx = state.next(&weights);
