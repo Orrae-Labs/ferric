@@ -345,12 +345,17 @@ impl TransportErrorKind {
     }
 }
 
+/// How long a client has after a reload to send the first request of a
+/// connection that it opened before.
+const FIRST_REQUEST_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// What drives a connection once its request handler state is built.
 pub(super) struct ConnectionDriver {
     pub(super) conn_addr: ConnectionAddr,
     pub(super) connection_options: HttpConnectionOptions,
     shutdown_token: CancellationToken,
     reload_token: CancellationToken,
+    request_received: CancellationToken,
 }
 
 impl HttpConnection {
@@ -392,6 +397,7 @@ impl HttpConnection {
             hinted_hostname.as_deref(),
         );
         let connection_trace_sampler = connection_observability.trace_sampler().cloned();
+        let request_received = CancellationToken::new();
         let state = std::rc::Rc::new(RequestHandlerState {
             pipeline: Arc::clone(&server_config.pipeline),
             file_pipeline: Arc::clone(&server_config.file_pipeline),
@@ -413,12 +419,14 @@ impl HttpConnection {
             timeout_duration: connection_options.timeout,
             host_control_plane_metadata,
             host_control_plane_span_links,
+            request_received: request_received.clone(),
         });
         let driver = ConnectionDriver {
             conn_addr,
             connection_options,
             shutdown_token,
             reload_token: server_config.reload_token.clone(),
+            request_received,
         };
         (state, driver)
     }
@@ -429,6 +437,10 @@ impl ConnectionDriver {
     /// configuration reloads, the connection is shut down gracefully and
     /// still awaited. A connection error is logged with `protocol` (such as
     /// `"HTTP/1"`) in the message.
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+    )]
     pub(super) async fn run<F, E>(
         &self,
         connection_future: F,
@@ -446,11 +458,7 @@ impl ConnectionDriver {
             // and then gets the shutdown, in one poll.
             biased;
             result = &mut connection_future => result,
-            () = self.shutdown_token.cancelled() => {
-                graceful_shutdown.cancel();
-                connection_future.await
-            }
-            () = self.reload_token.cancelled() => {
+            () = self.closing() => {
                 graceful_shutdown.cancel();
                 connection_future.await
             }
@@ -464,6 +472,25 @@ impl ConnectionDriver {
                 protocol,
                 TransportErrorKind::Connection,
             );
+        }
+    }
+
+    /// Waits until the connection has to end after its requests in progress.
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn closing(&self) {
+        tokio::select! {
+            () = self.shutdown_token.cancelled() => return,
+            () = self.reload_token.cancelled() => {}
+        }
+        // The first request can be on its way. Its client would get a reset
+        // connection, and could not tell this from a server that is down.
+        tokio::select! {
+            () = self.shutdown_token.cancelled() => {}
+            () = self.request_received.cancelled() => {}
+            () = zincio::time::sleep(FIRST_REQUEST_GRACE) => {}
         }
     }
 }
@@ -684,6 +711,7 @@ mod tests {
                 connection_options: HttpConnectionOptions::default(),
                 shutdown_token: CancellationToken::new(),
                 reload_token: CancellationToken::new(),
+                request_received: CancellationToken::new(),
             };
             driver.shutdown_token.cancel();
             let graceful_shutdown = CancellationToken::new();

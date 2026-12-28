@@ -210,6 +210,12 @@ ferron run --config-params 'watch=1;file=ferron.conf' --config-adapter ferroncon
 
 On Unix, a `SIGHUP` signal also reloads it.
 
+Ferron accepts connections without a break during a reload. The ports and sockets that the new configuration still has stay open. Existing connections go on with the previous configuration, but only for a short time:
+
+- A request that is in progress runs to its end. Then Ferron closes the connection.
+- A connection without a request yet gets up to 5 seconds, so that a client that has just connected gets a response. The previous configuration serves this request too, including its access rules.
+- Ferron closes an idle connection at once. A client that reuses its connections has to open a new one.
+
 If Ferron cannot use the new configuration, for example because a certificate file is missing, it refuses the whole reload and keeps the previous configuration for every host. It logs an error that starts with `The configuration reload was refused`.
 
 This includes a new HTTP, HTTPS or HTTP/3 port or a new `unix` socket that Ferron cannot listen on, for example because another program uses the port. In these cases, a problem with a listener does not refuse the reload:

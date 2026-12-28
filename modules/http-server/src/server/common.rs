@@ -65,6 +65,8 @@ pub(super) struct RequestHandlerState {
     /// Host-level control plane span links (used for pre-resolution events).
     pub host_control_plane_span_links:
         Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
+    /// Cancelled once the connection has received a request.
+    pub request_received: CancellationToken,
 }
 
 pub(super) type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
@@ -406,6 +408,7 @@ pub(super) fn build_request_handler(
     state: std::rc::Rc<RequestHandlerState>,
 ) -> impl Fn(Request<zincio_http::Incoming>) -> RequestHandlerFuture {
     move |request: Request<zincio_http::Incoming>| {
+        state.request_received.cancel();
         let state = std::rc::Rc::clone(&state);
         Box::pin(async move {
             let (parts, body) = request.into_parts();

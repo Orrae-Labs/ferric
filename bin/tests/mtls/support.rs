@@ -308,8 +308,6 @@ fn request_text(host: &str, path: &str, headers: &[(&str, &str)]) -> String {
     request
 }
 
-const NO_RESPONSE: &str = "no response";
-
 fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result<Response> {
     stream.write_all(request.as_bytes())?;
     stream.flush()?;
@@ -327,7 +325,7 @@ fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result<Res
         .and_then(|status| status.parse().ok())
         .ok_or_else(|| {
             if text.is_empty() {
-                std::io::Error::other(NO_RESPONSE)
+                std::io::Error::other("no response")
             } else {
                 std::io::Error::other(format!("not a response: {text:?}"))
             }
@@ -344,13 +342,7 @@ fn connect(port: u16) -> std::io::Result<TcpStream> {
 /// Sends a request over cleartext HTTP.
 pub fn get(port: u16, host: &str, headers: &[(&str, &str)]) -> Response {
     let request = request_text(host, "/", headers);
-    let mut response = exchange(connect(port).unwrap(), &request);
-    // FIXME: a reload closes a connection that was accepted just before it,
-    // without reading its request.
-    if response.as_ref().is_err_and(is_closed_unanswered) {
-        response = exchange(connect(port).unwrap(), &request);
-    }
-    response.unwrap()
+    exchange(connect(port).unwrap(), &request).unwrap()
 }
 
 /// Requests `path` over cleartext HTTP.
@@ -370,11 +362,6 @@ pub fn get_unix(socket: &Path, host: &str) -> std::io::Result<Response> {
     let stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(DEADLINE))?;
     exchange(stream, &request_text(host, "/", &[]))
-}
-
-/// Whether the server closed the connection before it sent anything.
-fn is_closed_unanswered(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::ConnectionReset || error.to_string() == NO_RESPONSE
 }
 
 /// A request whose body stays incomplete until [`Self::finish`].

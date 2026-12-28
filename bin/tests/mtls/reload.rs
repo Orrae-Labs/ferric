@@ -216,6 +216,54 @@ fn a_reload_replaces_a_unix_listener_only_if_it_has_to() {
     reload(&private("restored"), "restored");
 }
 
+// Requirement: a reload does not lose the first request of a connection that a
+// client has just opened. It closes a connection whose client stays silent.
+#[test]
+fn a_reload_waits_for_the_first_request_of_a_connection() {
+    fn check(
+        [mut waiting, mut silent]: [impl std::io::Read + std::io::Write; 2],
+        ferron: &Ferron,
+        config: &str,
+        is_loaded: impl FnMut() -> bool,
+    ) {
+        ferron.reload_with(config);
+        wait_until("the new configuration is loaded", is_loaded);
+        waiting
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        waiting.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response:?}");
+        assert_eq!(silent.read(&mut [0]).unwrap(), 0);
+    }
+
+    let lab = Lab::new();
+    let port = free_port();
+    let ferron = Ferron::start(lab.path(), "tcp", port, &tcp_config(port, "page-0"));
+    let connections = [(); 2].map(|()| TcpStream::connect(("127.0.0.1", port)).unwrap());
+    // The connections before this one are accepted once it has a response.
+    assert_ok(&get(port, "localhost", &[]), "page-0");
+    check(connections, &ferron, &tcp_config(port, "page-1"), || {
+        get(port, "localhost", &[]).text.contains("page-1")
+    });
+
+    let socket = lab.path().join("edge.sock");
+    let ferron = Ferron::start_unix(lab.path(), "unix", &socket, &unix_config(&socket, "page-0"));
+    let connections = [(); 2].map(|()| UnixStream::connect(&socket).unwrap());
+    assert_ok(&get_unix(&socket, "localhost").unwrap(), "page-0");
+    check(
+        connections,
+        &ferron,
+        &unix_config(&socket, "page-1"),
+        || {
+            get_unix(&socket, "localhost")
+                .unwrap()
+                .text
+                .contains("page-1")
+        },
+    );
+}
+
 #[test]
 fn a_port_that_cannot_be_bound_refuses_the_reload() {
     let lab = Lab::new();
