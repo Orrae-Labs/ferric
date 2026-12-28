@@ -858,6 +858,7 @@ mod tests {
             ("cookie", "name", "sticky; Secure", "`name`"),
             ("cookie", "name", "__Host-sticky", "requires `secure`"),
             ("cookie", "path", "/; Domain=example.com", "`path`"),
+            ("cookie", "ttl", "1 day", "`ttl`"),
             ("cookie", "domain", "example.com\n", "`domain`"),
             ("header", "nam", "x-user-id", "'name'"),
             ("header", "name", "x user", "header name"),
@@ -872,7 +873,13 @@ mod tests {
     // Requirement: a cookie setting that would have no effect is refused.
     #[test]
     fn affinity_cookie_settings_cannot_have_variables() {
-        for directive in ["name", "path", "domain", "samesite"] {
+        for (directive, kind) in [
+            ("name", "string"),
+            ("path", "string"),
+            ("domain", "string"),
+            ("samesite", "string"),
+            ("ttl", "duration"),
+        ] {
             let variable = ServerConfigurationInterpolatedStringPart::Variable("env.X".to_owned());
             let entry = |args, children| ServerConfigurationDirectiveEntry {
                 args,
@@ -888,7 +895,7 @@ mod tests {
             let keyword = ServerConfigurationValue::String("cookie".to_owned(), None);
             let affinity = block("affinity", entry(vec![keyword], Some(cookie)));
             let error = validate_proxy_block(&affinity, &mut context()).unwrap_err();
-            let expected = format!("Invalid `{directive}`: the value must be a string");
+            let expected = format!("Invalid `{directive}`: the value must be a {kind}");
             assert!(error.to_string().contains(&expected), "{error}");
         }
     }

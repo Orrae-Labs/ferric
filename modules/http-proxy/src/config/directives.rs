@@ -89,9 +89,9 @@ fn parse_cookie_affinity(
                 cookie_cfg.name = cookie_name.to_string();
             }
             "ttl" => {
-                if let Some(ttl) = first_duration(entries) {
-                    cookie_cfg.ttl = Some(ttl);
-                }
+                let ttl = first_duration(entries)
+                    .ok_or("Invalid `ttl`: the value must be a duration without variables")?;
+                cookie_cfg.ttl = Some(ttl);
             }
             "path" => {
                 let path = cookie_string(name, entries)?;

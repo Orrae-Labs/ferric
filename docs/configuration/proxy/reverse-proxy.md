@@ -295,7 +295,7 @@ example.com {
 | `httponly`       | `[bool]`     | Prevent JavaScript access to the cookie.                                  | `true`                   |
 | `samesite`       | `<mode>`     | SameSite attribute: `strict`, `lax`, or `none`. `none` requires `secure`. | `lax`                    |
 
-The values of `name`, `path`, `domain`, and `samesite` cannot have variables such as `{{env.NAME}}`. Browsers accept a cookie with the name prefix `__Secure-` or `__Host-` only with `secure`, and one with `__Host-` only with the path `/` and without a domain. Ferron refuses other combinations when the configuration loads.
+The values of `name`, `ttl`, `path`, `domain`, and `samesite` cannot have variables such as `{{env.NAME}}`. Browsers accept a cookie with the name prefix `__Secure-` or `__Host-` only with `secure`, and one with `__Host-` only with the path `/` and without a domain. Ferron refuses other combinations when the configuration loads.
 
 > [!important]
 > With HTTP caching (caching reverse proxy), set the cache `vary_cookies` setting to the same cookie name configured in the `proxy` block. Otherwise cookie-based affinity does not work correctly.
