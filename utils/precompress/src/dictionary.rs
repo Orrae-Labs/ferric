@@ -134,12 +134,12 @@ pub fn build_deltas(
     let Some(file_name) = asset.file_name().and_then(|name| name.to_str()) else {
         return Ok(Vec::new());
     };
-    if VersionedName::parse(file_name).is_none() {
+    let Some(versioned_name) = VersionedName::parse(file_name) else {
         return Ok(Vec::new());
-    }
+    };
     let content = fs::read(asset).map_err(|source| PathError::new(asset, source))?;
     let content_hash = DictionaryHash::of_content(&content);
-    let dictionaries = load_dictionaries(asset, file_name, sources, indexes)?;
+    let dictionaries = load_dictionaries(asset, &versioned_name, sources, indexes)?;
 
     let mut reports = Vec::new();
     for dictionary in dictionaries
@@ -199,9 +199,9 @@ pub fn check_deltas(
     let Some(file_name) = asset.file_name().and_then(|name| name.to_str()) else {
         return Ok(Vec::new());
     };
-    if VersionedName::parse(file_name).is_none() {
+    let Some(versioned_name) = VersionedName::parse(file_name) else {
         return Ok(Vec::new());
-    }
+    };
     let asset_modified = modified(asset)?;
     let deltas = indexes
         .get(asset_directory(asset))?
@@ -209,7 +209,9 @@ pub fn check_deltas(
         .get(file_name)
         .map_or(&[][..], Vec::as_slice);
     let mut findings = Vec::new();
-    if deltas.is_empty() && !find_earlier_versions(asset, file_name, sources, indexes)?.is_empty() {
+    if deltas.is_empty()
+        && !find_earlier_versions(asset, &versioned_name, sources, indexes)?.is_empty()
+    {
         findings.push(CheckFinding::NoDeltas {
             asset: asset.to_path_buf(),
         });
@@ -435,12 +437,12 @@ fn parse_delta_name(name: &str) -> Option<(&str, DictionaryHash, DictionaryCodin
 /// `sources.max_dictionaries`, with duplicate content dropped.
 fn load_dictionaries(
     asset: &Path,
-    file_name: &str,
+    versioned_name: &VersionedName<'_>,
     sources: &DictionarySources,
     indexes: &DirectoryIndexes,
 ) -> Result<Vec<Dictionary>, DeltaError> {
     let mut dictionaries: Vec<Dictionary> = Vec::new();
-    for path in find_earlier_versions(asset, file_name, sources, indexes)? {
+    for path in find_earlier_versions(asset, versioned_name, sources, indexes)? {
         if dictionaries.len() == sources.max_dictionaries {
             break;
         }
@@ -470,22 +472,19 @@ fn load_dictionaries(
 /// artifact store can give it a later time than the current one.
 fn find_earlier_versions(
     asset: &Path,
-    file_name: &str,
+    versioned_name: &VersionedName<'_>,
     sources: &DictionarySources,
     indexes: &DirectoryIndexes,
 ) -> Result<Vec<PathBuf>, DeltaError> {
-    let Some(current) = VersionedName::parse(file_name) else {
-        return Ok(Vec::new());
-    };
     let asset_modified = modified(asset)?;
-    let same_asset = current.asset_key();
+    let same_asset = versioned_name.asset_key();
     let mut candidates = Vec::new();
     for (directory, role) in version_directories(asset, sources) {
         let Some(versions) = indexes.get(&directory)?.versions.get(&same_asset) else {
             continue;
         };
         for other in versions {
-            if other.version == current.version() {
+            if other.version == versioned_name.version() {
                 continue;
             }
             let candidate_modified = modified(&other.path)?;
