@@ -179,14 +179,11 @@ impl ServerAccess {
                 .iter()
                 .any(|port| inherited(directive, *port) != found)
             {
-                report(
-                    diagnostics,
-                    &format!(
-                        "The hosts `{name}` get different `{directive}` settings from `*` in \
+                diagnostics.report(&format!(
+                    "The hosts `{name}` get different `{directive}` settings from `*` in \
                          Ferron 2. All of them now have those of the first one. Review the access \
                          to these hosts."
-                    ),
-                );
+                ));
             }
             // Ferron 3 uses any other `status` of `*` for named hosts.
             nodes.extend(found.into_iter().filter(|node| {
@@ -236,13 +233,10 @@ impl Access {
                 } else {
                     continue;
                 };
-                report(
-                    diagnostics,
-                    &format!(
-                        "{what} of the blocks {scope} and {other_scope} is accepted for a request \
+                diagnostics.report(&format!(
+                    "{what} of the blocks {scope} and {other_scope} is accepted for a request \
                          that both are for, as Ferron 3 adds them up."
-                    ),
-                );
+                ));
             }
         }
     }
@@ -281,14 +275,11 @@ impl Access {
         };
         let lost = inner.logins.iter().find(|login| replaces(login.kind));
         if let Some(lost) = lost.filter(|_| own_logins.is_empty()) {
-            report(
-                diagnostics,
-                &format!(
-                    "Ferron 3 asks for the login of `{}` in all inner blocks, also in one that has \
+            diagnostics.report(&format!(
+                "Ferron 3 asks for the login of `{}` in all inner blocks, also in one that has \
                      no login in Ferron 2.",
-                    lost.source()
-                ),
-            );
+                lost.source()
+            ));
         }
         inner.logins.retain(|login| !replaces(login.kind));
         inner.logins.extend(own_logins.iter().cloned());
@@ -300,8 +291,7 @@ impl Access {
             accepted.users = accepted_users(&logins, &users);
         } else if has_own_users && !has_login(nodes) {
             // Ferron 2 did not use these users. Whoever wrote them expects a login.
-            report(
-                diagnostics,
+            diagnostics.report(
                 "There is no `status 401` for the `user` directives of a block. Ferron 3 asks for \
                  a login for everything in this block. Remove the `basic_auth` if this is wrong.",
             );
@@ -322,8 +312,7 @@ impl Access {
                 .iter()
                 .any(|address| !own_allowed.contains(address))
             {
-                report(
-                    diagnostics,
+                diagnostics.report(
                     "The addresses in an `allow` directive of an outer block are accepted in an \
                      inner block with an `allow` of its own, too. In Ferron 2, only those of the \
                      inner block were.",
@@ -414,11 +403,6 @@ impl Login {
         let users = users.map(|names| format!(" users=\"{}\"", names.join(",")));
         format!("{name}{}", users.unwrap_or_default())
     }
-}
-
-fn report(diagnostics: &mut MigrationDiagnostics, message: &str) {
-    diagnostics.warn(message);
-    diagnostics.todo(message);
 }
 
 /// The port of `*` or `*:port`, or `None` for another host.
@@ -650,14 +634,11 @@ fn login_statements(
         LoginKind::Status => "Ferron 3 refuses all these requests with the status 401",
         LoginKind::ForwardProxy => "The forward proxy is off",
     };
-    report(
-        diagnostics,
-        &format!(
-            "Nobody can log in for `{}`: there is no `user` directive for it in the \
+    diagnostics.report(&format!(
+        "Nobody can log in for `{}`: there is no `user` directive for it in the \
              configuration. {consequence}.",
-            login.source()
-        ),
-    );
+        login.source()
+    ));
     // Without this, the forward proxy could answer before the `status`.
     let off = vec![Value::Boolean(false, NOWHERE)];
     let mut statements = vec![directive("forward_proxy", off, None)];
@@ -716,14 +697,11 @@ fn write_logins(
             .iter()
             .filter(|login| login.kind == LoginKind::ForwardProxy);
         for login in for_proxy.filter(|_| !for_all.is_empty()) {
-            report(
-                diagnostics,
-                &format!(
-                    "`{}` became `basic_auth`, which asks for a login for ordinary requests, too, \
+            diagnostics.report(&format!(
+                "`{}` became `basic_auth`, which asks for a login for ordinary requests, too, \
                      not only for those to the forward proxy.",
-                    login.source()
-                ),
-            );
+                login.source()
+            ));
         }
         let content = login_statements(strictest, &for_all, diagnostics);
         // Ferron 3 adds up the users of all blocks for a request.
@@ -774,27 +752,21 @@ fn report_public_content(nodes: &[Node<'static>], diagnostics: &mut MigrationDia
         };
         let has_content = property(node, "body").is_some() || property(node, "location").is_some();
         if *code != 401 && (*code < 400 || has_content) {
-            report(
-                diagnostics,
-                &format!(
-                    "Ferron 3 answers with `status {code}` before it asks for the login of `{}`. In \
+            diagnostics.report(&format!(
+                "Ferron 3 answers with `status {code}` before it asks for the login of `{}`. In \
                      Ferron 2, only clients that had logged in got it.",
-                    login.source()
-                ),
-            );
+                login.source()
+            ));
         }
     }
 }
 
 fn report_extra_users(login: &Login, place: &str, diagnostics: &mut MigrationDiagnostics) {
-    report(
-        diagnostics,
-        &format!(
-            "Every configured user of {place} is accepted for `{}`, too, as Ferron 3 adds up the \
+    diagnostics.report(&format!(
+        "Every configured user of {place} is accepted for `{}`, too, as Ferron 3 adds up the \
              users of all `basic_auth` blocks for a request.",
-            login.source()
-        ),
-    );
+        login.source()
+    ));
 }
 
 /// The addresses of `allow` directives, and of `status 403 allowed=` ones that
@@ -873,8 +845,7 @@ pub(crate) fn translate_address_status(
         _ => String::new(),
     };
     if code == "401" {
-        report(
-            diagnostics,
+        diagnostics.report(
             "`allowed` and `not_allowed` of `status 401` were left out: Ferron 3 asks clients from \
              all addresses for a login.",
         );
@@ -884,28 +855,22 @@ pub(crate) fn translate_address_status(
         ("allow", address_list(node, "allowed"))
     } else if is_403(node) && property(node, "not_allowed").is_some() {
         if property(node, "allowed").is_some() {
-            report(
-                diagnostics,
-                "`status 403` with `allowed` and `not_allowed` became `block`: Ferron 3 refuses all \
+            diagnostics.report("`status 403` with `allowed` and `not_allowed` became `block`: Ferron 3 refuses all \
                  addresses in `not_allowed`, also those in `allowed`.",
             );
         }
         ("block", address_list(node, "not_allowed"))
     } else {
-        report(
-            diagnostics,
-            &format!(
-                "`allowed` and `not_allowed` of `status {code}` were left out: Ferron 3 sends this \
+        diagnostics.report(&format!(
+            "`allowed` and `not_allowed` of `status {code}` were left out: Ferron 3 sends this \
                  status to clients from all addresses."
-            ),
-        );
+        ));
         return false;
     };
     if property(node, "body").is_some() {
-        report(
-            diagnostics,
-            &format!("The `body` of a `status 403` that became `{name}` was left out."),
-        );
+        diagnostics.report(&format!(
+            "The `body` of a `status 403` that became `{name}` was left out."
+        ));
     }
     let addresses: Vec<Value> = addresses.iter().flatten().map(|a| string(a)).collect();
     if addresses.is_empty() {

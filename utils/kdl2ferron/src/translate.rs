@@ -31,6 +31,12 @@ impl MigrationDiagnostics {
     pub(crate) fn todo(&mut self, msg: impl Into<String>) {
         self.todos.push(msg.into());
     }
+
+    /// Adds `message` to the warnings and to the converted file.
+    pub(crate) fn report(&mut self, message: &str) {
+        self.warn(message);
+        self.todo(message);
+    }
 }
 
 #[expect(
@@ -44,7 +50,7 @@ pub(crate) fn translate(
 ) -> Result<ferronconf::Config, anyhow::Error> {
     let mut sources = Sources::default();
     sources.open_files.push(canonical(file));
-    sources.collect_blocks(doc)?;
+    sources.collect_blocks(doc, diagnostics)?;
     let blocks = sources.blocks;
     let mut server = ServerAccess::default();
     for (name, children) in &blocks {
@@ -86,6 +92,7 @@ impl Sources {
     fn collect_blocks(
         &mut self,
         doc: &kdlite::dom::Document<'static>,
+        diagnostics: &mut MigrationDiagnostics,
     ) -> Result<(), anyhow::Error> {
         for node in &doc.nodes {
             match node.name() {
@@ -95,11 +102,20 @@ impl Sources {
                         .first()
                         .and_then(|e| kdl_str(&e.value))
                         .ok_or_else(|| anyhow::anyhow!("include node must have a value"))?;
-                    let glob_found = glob::glob(value)
+                    let mut has_file = false;
+                    let pattern = self.include_pattern(value);
+                    let glob_found = glob::glob(&pattern)
                         .map_err(|e| anyhow::anyhow!("can't parse glob pattern: {e}"))?;
                     for path in glob_found {
                         let path = path.map_err(|e| anyhow::anyhow!("can't read file: {e}"))?;
-                        self.include(&path)?;
+                        self.include(&path, diagnostics)?;
+                        has_file = true;
+                    }
+                    if !has_file {
+                        diagnostics.report(&format!(
+                            "`include \"{value}\"` matches no file, so its settings are missing here. \
+                             Look for access rules in them."
+                        ));
                     }
                 }
                 "snippet" => {
@@ -114,7 +130,7 @@ impl Sources {
                 }
                 "use" => {
                     let snippet = self.open_snippet(node)?;
-                    self.collect_blocks(&snippet)?;
+                    self.collect_blocks(&snippet, diagnostics)?;
                     self.open_snippets.pop();
                 }
                 block_scope => {
@@ -130,7 +146,25 @@ impl Sources {
         Ok(())
     }
 
-    fn include(&mut self, path: &Path) -> Result<(), anyhow::Error> {
+    /// The pattern of an `include`, which is relative to the file that has it.
+    fn include_pattern(&self, value: &str) -> String {
+        let directory = self.open_files.last().and_then(|file| file.parent());
+        directory
+            .filter(|_| !Path::new(value).is_absolute())
+            .map_or_else(
+                || value.to_owned(),
+                |directory| {
+                    let directory = glob::Pattern::escape(&directory.to_string_lossy());
+                    format!("{directory}/{value}")
+                },
+            )
+    }
+
+    fn include(
+        &mut self,
+        path: &Path,
+        diagnostics: &mut MigrationDiagnostics,
+    ) -> Result<(), anyhow::Error> {
         let file = canonical(path);
         if self.open_files.contains(&file) {
             return Err(anyhow::anyhow!(
@@ -141,7 +175,7 @@ impl Sources {
         let kdl_document =
             read_kdl_file(path).map_err(|e| anyhow::anyhow!("can't parse kdl file: {e}"))?;
         self.open_files.push(file);
-        self.collect_blocks(&kdl_document)?;
+        self.collect_blocks(&kdl_document, diagnostics)?;
         self.open_files.pop();
         Ok(())
     }

@@ -385,6 +385,7 @@
 - **A forward proxy that is off stays off**: `ferron-kdl2ferron` wrote `forward_proxy #false` as `forward_proxy`, which turns it on in Ferron 3, although for no destination. It now writes `forward_proxy false`.
 - **Conditions that cannot be converted never hold**: `ferron-kdl2ferron` left out `is_rego` and unknown subconditions, so the condition held for more requests than in Ferron 2. Such a condition now never holds, and a warning names it.
 - **A snippet or file that uses itself is an error**: `ferron-kdl2ferron` ended with a stack overflow for a snippet that uses itself, and for a file that includes itself, directly or through others. It now prints an error that names the snippet or the file.
+- **Included files are found**: `ferron-kdl2ferron` looked for relative `include` paths in the current directory, not next to the file that has the `include`, as Ferron 2 did. It left out the files without a word, with any access rules in them. It now looks in the right place, and prints a warning if an `include` matches no file.
 
 #### Configuration formatter
 

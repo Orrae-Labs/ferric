@@ -535,3 +535,28 @@ fn a_loop_of_snippets_or_files_is_an_error() {
     let Conversion { config, .. } = convert(&lab, &kdl);
     assert_eq!(config.matches("status 200").count(), 4, "{config}");
 }
+
+// Requirement: `include` finds files next to the one that has it, wherever the
+// tool runs, and a warning names one that finds none.
+#[test]
+fn includes_are_relative_to_their_file_in_a_migration() {
+    let lab = Lab::new();
+    let directory = lab.path().join("sites[1]");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(directory.join("a.kdl"), "include \"b.kdl\"\n").unwrap();
+    std::fs::write(
+        directory.join("b.kdl"),
+        "app.test {\nblock \"192.0.2.1\"\n}\n",
+    )
+    .unwrap();
+    let input = directory.join("ferron.kdl");
+    std::fs::write(&input, "include \"a*.kdl\"\n").unwrap();
+    let Conversion { config, warnings } = convert_file(&input).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(config.contains("block \"192.0.2.1\""), "{config}");
+
+    let Conversion { config, warnings } = convert(&lab, "include \"none/*.kdl\"\n");
+    let message = "`include \"none/*.kdl\"` matches no file";
+    assert!(warnings[0].starts_with(message), "{warnings:?}");
+    assert!(config.contains(message), "{config}");
+}
