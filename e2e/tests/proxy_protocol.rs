@@ -312,7 +312,7 @@ async fn test_proxy_protocol_malformed_rejected() {
     match result {
         Ok(Ok(0)) => {}  // clean close, expected
         Ok(Err(_)) => {} // connection reset, also expected
-        Err(_) => {}     // timeout means connection was NOT dropped, fail!
+        Err(elapsed) => panic!("Expected connection to be dropped, but it stayed open: {elapsed}"),
         Ok(Ok(n)) => {
             let resp = String::from_utf8_lossy(&buf[..n]);
             panic!(

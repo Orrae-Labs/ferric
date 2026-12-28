@@ -110,13 +110,19 @@ async fn test_cors_preflight_wildcard_origin() {
         Some("*"),
         "Access-Control-Allow-Origin should be *"
     );
-    assert!(
-        headers.contains_key("access-control-allow-methods"),
-        "Should have Access-Control-Allow-Methods header"
+    assert_eq!(
+        headers
+            .get("access-control-allow-methods")
+            .and_then(|v| v.to_str().ok()),
+        Some("GET, POST"),
+        "Access-Control-Allow-Methods should list the configured methods"
     );
-    assert!(
-        headers.contains_key("access-control-allow-headers"),
-        "Should have Access-Control-Allow-Headers header"
+    assert_eq!(
+        headers
+            .get("access-control-allow-headers")
+            .and_then(|v| v.to_str().ok()),
+        Some("Content-Type"),
+        "Access-Control-Allow-Headers should list the configured headers"
     );
     assert_eq!(
         headers

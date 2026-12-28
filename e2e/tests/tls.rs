@@ -13,6 +13,7 @@ use sha2::Sha256;
 use h3::error::StreamError;
 
 use parking_lot::Mutex;
+use rustls::AlertDescription;
 use rustls::DigitallySignedStruct;
 use rustls::NamedGroup;
 use rustls::SignatureScheme::{self, *};
@@ -399,6 +400,30 @@ async fn http_1_status_with(
         .unwrap())
 }
 
+/// The TLS error that ends a connection naming `sni` from a client without a
+/// certificate.
+///
+/// A TLS 1.3 client finishes its handshake before the server checks the
+/// certificate, so the alert can arrive on the first read. No request is sent:
+/// unread bytes make the server reset the connection, which can lose the alert.
+async fn refusal_without_certificate(port: u16, sni: &str) -> rustls::Error {
+    let tls_config = rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let connected = TlsConnector::from(Arc::new(tls_config))
+        .connect(ServerName::try_from(sni.to_string()).unwrap(), tcp)
+        .await;
+    let error = match connected {
+        Ok(mut stream) => stream.read_u8().await.unwrap_err(),
+        Err(error) => error,
+    };
+    error.downcast::<rustls::Error>().unwrap()
+}
+
 /// The statuses of HTTP/3 requests for `hosts`, all on one connection that
 /// names `sni`.
 async fn http_3_statuses(port: u16, sni: &str, hosts: &[&str]) -> Vec<u16> {
@@ -514,9 +539,10 @@ mtls.test:443 {
             "{sni} {host}"
         );
     }
-    http_1_status(tcp_port, "mtls.test", "mtls.test")
-        .await
-        .unwrap_err();
+    assert_eq!(
+        refusal_without_certificate(tcp_port, "mtls.test").await,
+        rustls::Error::AlertReceived(AlertDescription::CertificateRequired)
+    );
 
     let hosts = ["public.test", "mtls.test", "public2.test", "mtls.test"];
     assert_eq!(
@@ -706,13 +732,14 @@ public.test {
             rustls::pki_types::PrivateKeyDer::try_from(cert.signing_key.serialize_der()).unwrap(),
         )
         .unwrap();
+    assert_eq!(
+        refusal_without_certificate(https_port, "backend.internal").await,
+        rustls::Error::AlertReceived(AlertDescription::CertificateRequired)
+    );
     for host in ["app.test", "backend.internal", "127.0.0.1"] {
         let status =
             http_1_status_with(load_balancer.clone(), https_port, "backend.internal", host);
         assert_eq!(status.await.unwrap(), 200, "{host}");
-        http_1_status(https_port, "backend.internal", host)
-            .await
-            .unwrap_err();
         let status = http_1_status(https_port, "public.test", host);
         assert_eq!(status.await.unwrap(), 421, "{host}");
     }
@@ -1160,10 +1187,13 @@ async fn test_tls_uses_post_quantum_key_exchange_only() {
         NamedGroup::X25519MLKEM768
     );
     // A client without ML-KEM is refused.
-    assert!(
+    assert_eq!(
         negotiated_group(port, vec![X25519, SECP256R1, SECP384R1])
             .await
-            .is_err()
+            .unwrap_err()
+            .downcast::<rustls::Error>()
+            .unwrap(),
+        rustls::Error::AlertReceived(AlertDescription::HandshakeFailure)
     );
 
     container.stop().await.unwrap();
