@@ -10,7 +10,7 @@ use std::sync::Arc;
 use ferron_core::config::ServerConfigurationBlock;
 
 use crate::config::{
-    TlsCipherSuite, TlsClientAuthConfig, TlsCryptoConfig, TlsKxGroup, TlsVersion,
+    ClientCaError, TlsCipherSuite, TlsClientAuthConfig, TlsCryptoConfig, TlsKxGroup, TlsVersion,
     build_root_cert_store,
 };
 
@@ -28,7 +28,7 @@ use rustls::crypto::aws_lc_rs::kx_group::{
 };
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::server::danger::ClientCertVerifier;
-use rustls::server::{ProducesTickets, WebPkiClientVerifier};
+use rustls::server::{ProducesTickets, VerifierBuilderError, WebPkiClientVerifier};
 use rustls::version::TLS13;
 
 /// The protocol versions Ferron negotiates, as a client and as a server.
@@ -93,6 +93,46 @@ pub fn server_config_builder()
         .with_protocol_versions(PROTOCOL_VERSIONS)
 }
 
+/// Why the TLS settings of a server cannot be used.
+#[derive(Debug)]
+pub enum TlsBuildError {
+    /// None of the configured cipher suites is FIPS-approved.
+    NoUsableCipherSuites,
+    /// None of the configured key exchange groups is FIPS-approved.
+    NoUsableKxGroups,
+    /// rustls refused the combination of cipher suites, groups and versions.
+    CryptoProvider(rustls::Error),
+    ClientCa(ClientCaError),
+    ClientVerifier(VerifierBuilderError),
+}
+
+impl std::fmt::Display for TlsBuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoUsableCipherSuites => {
+                f.write_str("No valid cipher suites could be resolved from config")
+            }
+            Self::NoUsableKxGroups => {
+                f.write_str("No valid key exchange groups could be resolved from config")
+            }
+            Self::CryptoProvider(error) => error.fmt(f),
+            Self::ClientCa(error) => error.fmt(f),
+            Self::ClientVerifier(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for TlsBuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NoUsableCipherSuites | Self::NoUsableKxGroups => None,
+            Self::CryptoProvider(error) => error.source(),
+            Self::ClientCa(error) => error.source(),
+            Self::ClientVerifier(error) => error.source(),
+        }
+    }
+}
+
 /// Build a `CryptoProvider` with cipher suites and key exchange groups
 /// from the given [`TlsCryptoConfig`].
 ///
@@ -104,9 +144,7 @@ pub fn server_config_builder()
 ///
 /// Returns an error if none of the configured cipher suites or key exchange
 /// groups can be used (for example, all are filtered out under `fips`).
-pub fn build_crypto_provider(
-    crypto: &TlsCryptoConfig,
-) -> Result<CryptoProvider, Box<dyn std::error::Error>> {
+pub fn build_crypto_provider(crypto: &TlsCryptoConfig) -> Result<CryptoProvider, TlsBuildError> {
     let mut provider = post_quantum_provider();
 
     if !crypto.cipher_suites.is_empty() {
@@ -124,7 +162,7 @@ pub fn build_crypto_provider(
             .map(|cs| cipher_suite_to_rustls(*cs))
             .collect::<Vec<_>>();
         if cipher_suites.is_empty() {
-            return Err("No valid cipher suites could be resolved from config".into());
+            return Err(TlsBuildError::NoUsableCipherSuites);
         }
         provider.cipher_suites = cipher_suites;
     }
@@ -144,7 +182,7 @@ pub fn build_crypto_provider(
             .map(|kg| kx_group_to_rustls(*kg))
             .collect::<Vec<_>>();
         if kx_groups.is_empty() {
-            return Err("No valid key exchange groups could be resolved from config".into());
+            return Err(TlsBuildError::NoUsableKxGroups);
         }
         provider.kx_groups = kx_groups;
     }
@@ -300,7 +338,7 @@ fn build_unbound_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn P
 pub fn build_client_cert_verifier(
     client_auth: &TlsClientAuthConfig,
     provider: &Arc<CryptoProvider>,
-) -> Result<Arc<dyn ClientCertVerifier>, Box<dyn std::error::Error>> {
+) -> Result<Arc<dyn ClientCertVerifier>, TlsBuildError> {
     let (required, ca_source) = match client_auth {
         TlsClientAuthConfig::Disabled => return Ok(WebPkiClientVerifier::no_client_auth()),
         TlsClientAuthConfig::Enabled {
@@ -309,7 +347,7 @@ pub fn build_client_cert_verifier(
         } => (*required, ca_source),
     };
 
-    let root_store = build_root_cert_store(ca_source)?;
+    let root_store = build_root_cert_store(ca_source).map_err(TlsBuildError::ClientCa)?;
 
     let mut builder = WebPkiClientVerifier::builder_with_provider(root_store, provider.clone());
 
@@ -317,7 +355,7 @@ pub fn build_client_cert_verifier(
         builder = builder.allow_unauthenticated();
     }
 
-    Ok(builder.build()?)
+    builder.build().map_err(TlsBuildError::ClientVerifier)
 }
 
 /// Build a `rustls::ConfigBuilder` for a server, pre-configured with
@@ -332,21 +370,24 @@ pub fn build_server_config_builder(
     client_auth: &TlsClientAuthConfig,
 ) -> Result<
     rustls::ConfigBuilder<rustls::ServerConfig, rustls::server::WantsServerCert>,
-    Box<dyn std::error::Error>,
+    TlsBuildError,
 > {
     let provider = Arc::new(build_crypto_provider(crypto)?);
     let protocol_versions = resolve_protocol_versions(crypto);
     let client_verifier = build_client_cert_verifier(client_auth, &provider)?;
 
     Ok(rustls::ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(protocol_versions)?
+        .with_protocol_versions(protocol_versions)
+        .map_err(TlsBuildError::CryptoProvider)?
         .with_client_cert_verifier(client_verifier))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::TlsClientAuthCaSource;
     use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, X25519};
+    use rustls::pki_types::pem;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 
     /// A self-signed certificate for `localhost` and a root store that trusts it.
@@ -520,6 +561,73 @@ mod tests {
         assert_eq!(resolve_protocol_versions(&crypto), PROTOCOL_VERSIONS);
         let defaults = resolve_protocol_versions(&TlsCryptoConfig::default());
         assert_eq!(defaults, PROTOCOL_VERSIONS);
+    }
+
+    // Requirement: each failure keeps its own class, and a message that already
+    // contains the wrapped error is not repeated by the error chain.
+    #[test]
+    fn client_ca_failures_are_told_apart() {
+        let directory = tempfile::tempdir().unwrap();
+        let ca_file = |name: &str, content: &str| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            path.display().to_string()
+        };
+        let verifier = |path: String| {
+            let client_auth = TlsClientAuthConfig::Enabled {
+                required: true,
+                ca_source: TlsClientAuthCaSource::SingleCaCert(path),
+            };
+            build_client_cert_verifier(&client_auth, &Arc::new(post_quantum_provider()))
+                .unwrap_err()
+        };
+
+        let missing = directory.path().join("missing.pem").display().to_string();
+        let error = verifier(missing.clone());
+        let TlsBuildError::ClientCa(ClientCaError::Unreadable(io_error)) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(io_error.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(
+            error.to_string(),
+            std::fs::read(missing).unwrap_err().to_string()
+        );
+        assert!(std::error::Error::source(&error).is_none());
+
+        let error = verifier(ca_file(
+            "truncated.pem",
+            "-----BEGIN CERTIFICATE-----\nAAAA\n",
+        ));
+        std::assert_matches!(
+            error,
+            TlsBuildError::ClientCa(ClientCaError::MalformedPem(
+                pem::Error::MissingSectionEnd { .. }
+            ))
+        );
+        assert!(
+            error.to_string().starts_with("missing section end marker:"),
+            "{error}"
+        );
+        assert!(std::error::Error::source(&error).is_none());
+        std::assert_matches!(
+            verifier(ca_file(
+                "base64.pem",
+                "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n"
+            )),
+            TlsBuildError::ClientCa(ClientCaError::MalformedPem(pem::Error::Base64Decode(_)))
+        );
+
+        let not_a_certificate = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        std::assert_matches!(
+            verifier(ca_file("invalid.pem", not_a_certificate)),
+            TlsBuildError::ClientCa(ClientCaError::InvalidCertificate(
+                rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
+            ))
+        );
+        std::assert_matches!(
+            verifier(ca_file("empty.pem", "")),
+            TlsBuildError::ClientVerifier(VerifierBuilderError::NoRootAnchors)
+        );
     }
 
     #[test]

@@ -255,20 +255,50 @@ fn collect_first_string(config: &ServerConfigurationBlock, name: &str) -> Option
     })
 }
 
+/// Why the certificates of a [`TlsClientAuthCaSource`] cannot be used.
+#[derive(Debug)]
+pub enum ClientCaError {
+    Unreadable(std::io::Error),
+    MalformedPem(rustls_pki_types::pem::Error),
+    InvalidCertificate(rustls::Error),
+}
+
+impl std::fmt::Display for ClientCaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable(error) => error.fmt(f),
+            Self::MalformedPem(error) => error.fmt(f),
+            Self::InvalidCertificate(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ClientCaError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unreadable(error) => error.source(),
+            Self::MalformedPem(error) => error.source(),
+            Self::InvalidCertificate(error) => error.source(),
+        }
+    }
+}
+
 /// # Errors
 ///
 /// Returns an error if the CA source cannot be loaded or holds an invalid
 /// certificate.
 pub fn build_root_cert_store(
     ca_source: &TlsClientAuthCaSource,
-) -> Result<Arc<rustls::RootCertStore>, Box<dyn std::error::Error>> {
+) -> Result<Arc<rustls::RootCertStore>, ClientCaError> {
     let mut root_store = rustls::RootCertStore::empty();
 
     match ca_source {
         TlsClientAuthCaSource::SingleCaCert(path) => {
             let certs = load_ca_cert_file(path)?;
             for cert in certs {
-                root_store.add(cert)?;
+                root_store
+                    .add(cert)
+                    .map_err(ClientCaError::InvalidCertificate)?;
             }
         }
         TlsClientAuthCaSource::SystemRoots => {
@@ -294,18 +324,18 @@ pub fn build_root_cert_store(
 
 fn load_ca_cert_file(
     path: &str,
-) -> Result<Vec<rustls_pki_types::CertificateDer<'static>>, std::io::Error> {
-    let mut file = std::fs::File::open(path)?;
+) -> Result<Vec<rustls_pki_types::CertificateDer<'static>>, ClientCaError> {
+    let mut file = std::fs::File::open(path).map_err(ClientCaError::Unreadable)?;
     rustls_pki_types::CertificateDer::pem_reader_iter(&mut file)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| match e {
-            rustls_pki_types::pem::Error::Io(err) => err,
+            rustls_pki_types::pem::Error::Io(err) => ClientCaError::Unreadable(err),
             err @ (rustls_pki_types::pem::Error::MissingSectionEnd { .. }
             | rustls_pki_types::pem::Error::IllegalSectionStart { .. }
             | rustls_pki_types::pem::Error::Base64Decode(_)
             | rustls_pki_types::pem::Error::NoItemsFound
             | rustls_pki_types::pem::Error::SectionTooLarge
-            | _) => std::io::Error::other(err),
+            | _) => ClientCaError::MalformedPem(err),
         })
 }
 

@@ -380,8 +380,8 @@ pub struct TicketKey {
 }
 
 impl TicketKey {
-    /// Tells whether two sets of keys are the same. Only for comparisons within
-    /// one process.
+    /// The same value for the same keys. Only for comparisons within one
+    /// process.
     fn hash_all(keys: &[Self]) -> u64 {
         let mut hasher = std::hash::DefaultHasher::default();
         keys.hash(&mut hasher);
@@ -466,6 +466,32 @@ struct TicketRotatorState {
     stek_hash: u64,
 }
 
+/// Why a [`TicketKeyRotator`] cannot be created.
+#[derive(Debug)]
+pub enum TicketKeyError {
+    NoKeys,
+    /// The cryptography library refused a key.
+    UnusableKey(aws_lc_rs::error::Unspecified),
+}
+
+impl fmt::Display for TicketKeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoKeys => f.write_str("At least one ticket key is required"),
+            Self::UnusableKey(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for TicketKeyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NoKeys => None,
+            Self::UnusableKey(error) => error.source(),
+        }
+    }
+}
+
 /// A ticketer whose keys are in a file that several instances can share, and
 /// are rotated at a fixed interval.
 ///
@@ -500,22 +526,23 @@ impl TicketKeyRotator {
         rotation_interval: Option<std::time::Duration>,
         key_file: String,
         max_keys: usize,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Self, TicketKeyError> {
         let max_keys = max_keys.max(2);
         let [first_key, other_keys @ ..] = keys else {
-            return Err("At least one ticket key is required".into());
+            return Err(TicketKeyError::NoKeys);
         };
 
         let lifetime = rotation_interval.map(|d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
 
-        let current = CustomTicketEncryptor::new(first_key)?;
+        let current = CustomTicketEncryptor::new(first_key).map_err(TicketKeyError::UnusableKey)?;
 
         // The keys after the first decrypt older tickets.
         let previous = other_keys
             .iter()
             .take(max_keys.saturating_sub(1))
             .map(CustomTicketEncryptor::new)
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(TicketKeyError::UnusableKey)?;
 
         let state = TicketRotatorState {
             current,
