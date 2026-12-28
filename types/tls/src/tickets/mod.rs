@@ -838,12 +838,18 @@ impl TicketKeyRotator {
                     .map(CustomTicketEncryptor::new)
                     .collect::<Result<Vec<_>, _>>()
                     .ok()?;
-                *self.state.write() = TicketRotatorState {
+                let mut state = TicketRotatorState {
                     current,
                     previous,
                     current_since: written_at(&self.key_file, now),
                     stek_hash,
                 };
+                // Another instance rotates these keys, so if they look overdue,
+                // the clock of the file server is likely behind.
+                if self.is_rotation_due(&state, now) {
+                    state.current_since = now;
+                }
+                *self.state.write() = state;
                 return Some(Rotation::Reloaded);
             }
         }

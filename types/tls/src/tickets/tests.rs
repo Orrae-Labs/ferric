@@ -692,7 +692,15 @@ fn the_rotation_interval_starts_when_the_file_was_written() {
     let age = UnixTime::now().as_secs() - running.state.read().current_since;
     assert!((1790..1900).contains(&age), "{age}");
 
-    // The clock of the file server can be wrong.
+    // The clock of the file server can be wrong. The keys that another server
+    // has just written are not rotated again at once.
+    persist_ticket_keys(path, &[create_test_ticket_key()]).unwrap();
+    write_at(now - hour * 24);
+    std::assert_matches!(
+        running.rotate(UnixTime::now().as_secs()),
+        Some(Rotation::Reloaded)
+    );
+    assert_eq!(keys_after_use(&running), 1);
     write_at(now + hour * 24 * 365);
     assert!(start().state.read().current_since <= UnixTime::now().as_secs());
 }
