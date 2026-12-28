@@ -44,6 +44,16 @@ const WRITE_BUF_BATCH_THRESHOLD: usize = 16384;
 /// How much of a request body that nobody wants is dropped to keep the connection.
 const MAX_DISCARDED_BODY: usize = 1 << 16;
 
+/// What [`Http1`] needs from a stream at its end ([`Http1::stream_control`]).
+#[derive(Clone, Copy, Debug)]
+pub struct StreamControl<Io> {
+    /// Makes the stream end with a reset once it is dropped, and not like a complete one.
+    ///
+    /// A response to an HTTP/1.0 client can end with the connection. This is the only way to tell
+    /// the client that it broke off.
+    pub reset_on_drop: fn(&Io),
+}
+
 /// How a connection ends.
 enum ConnectionEnd {
     /// After a complete response, or without a request.
@@ -115,6 +125,9 @@ pub struct Http1<Io> {
     read_buf: BytesMut,
     write_buf: WriteBuf,
     connection_idle: bool,
+    /// Whether the end of the connection says that the last response is complete.
+    is_ended_by_close: bool,
+    control: Option<StreamControl<Io>>,
 }
 
 #[cfg(all(
@@ -166,7 +179,19 @@ where
             read_buf,
             write_buf: WriteBuf::new(),
             connection_idle: false,
+            is_ended_by_close: false,
+            control: None,
         }
+    }
+
+    /// Tells how to handle the ends of the stream that need more than [`AsyncWrite`]
+    /// (see [`StreamControl`]).
+    ///
+    /// [`AsyncWrite`]: tokio::io::AsyncWrite
+    #[inline]
+    pub fn stream_control(mut self, control: StreamControl<Io>) -> Self {
+        self.control = Some(control);
+        self
     }
 
     /// Attaches a [`CancellationToken`] for graceful shutdown.
@@ -390,7 +415,14 @@ where
                 self.close(true).await;
                 result
             }
-            ConnectionEnd::Broken(error) => Err(error),
+            ConnectionEnd::Broken(error) => {
+                if self.is_ended_by_close
+                    && let Some(control) = &self.control
+                {
+                    (control.reset_on_drop)(&self.io);
+                }
+                Err(error)
+            }
             ConnectionEnd::Upgraded(upgrade_tx) => {
                 let leftover = (!self.read_buf.is_empty()).then(|| self.read_buf.freeze());
                 // Nobody waits for the upgrade if the handler dropped it.
@@ -681,8 +713,9 @@ where
                             Ok(framing) => framing,
                             Err(error) => break 'written Some(Err(error)),
                         };
+                        self.is_ended_by_close = framing == Framing::UntilClose;
                         if is_shutting_down
-                            || framing == Framing::UntilClose
+                            || self.is_ended_by_close
                             || !is_body_complete
                             || has_connection_option(response.headers(), "close")
                         {

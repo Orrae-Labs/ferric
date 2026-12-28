@@ -32,6 +32,9 @@ pub(super) trait Socket {
     /// task is ready. A task that just wakes itself is always ready, so that
     /// alone would leave the other connections waiting.
     fn watch(&self, cx: &mut Context<'_>, direction: Direction);
+
+    /// Makes the socket send a reset when it is closed.
+    fn reset_on_drop(&self);
 }
 
 macro_rules! impl_socket {
@@ -52,6 +55,12 @@ macro_rules! impl_socket {
                     }
                 }
             }
+
+            fn reset_on_drop(&self) {
+                // Without it, the client sees a normal end.
+                let _best_effort =
+                    socket2::SockRef::from(self).set_linger(Some(std::time::Duration::ZERO));
+            }
         }
     };
 }
@@ -68,6 +77,14 @@ impl Socket for TlsStream<TlsInnerSocket> {
             TlsInnerSocket::Unix(socket) => socket.watch(cx, direction),
         }
     }
+
+    fn reset_on_drop(&self) {
+        match self.get_ref().0 {
+            TlsInnerSocket::Tcp(socket) => socket.reset_on_drop(),
+            #[cfg(unix)]
+            TlsInnerSocket::Unix(socket) => socket.reset_on_drop(),
+        }
+    }
 }
 
 /// A stream whose task waits after [`TURN`] reads and writes in a row.
@@ -82,6 +99,13 @@ impl<S: Socket + Unpin> FairIo<S> {
         Self {
             stream,
             remaining: TURN,
+        }
+    }
+
+    /// What HTTP/1 needs to end the connection properly.
+    pub(super) fn control() -> zincio_http::StreamControl<Self> {
+        zincio_http::StreamControl {
+            reset_on_drop: |io| io.stream.reset_on_drop(),
         }
     }
 
@@ -207,6 +231,8 @@ mod tests {
         fn watch(&self, _: &mut Context<'_>, direction: Direction) {
             self.watched.borrow_mut().push(direction);
         }
+
+        fn reset_on_drop(&self) {}
     }
 
     impl AsyncRead for Fixed {

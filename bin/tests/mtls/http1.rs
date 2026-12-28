@@ -456,3 +456,57 @@ fn an_http_1_0_client_never_gets_a_transfer_coding() {
         }
     }
 }
+
+// Requirement: RFC 9112 section 8. The end of the connection ends the body for an HTTP/1.0 client,
+// so a body that breaks off must end differently.
+#[test]
+fn an_http_1_0_client_notices_a_body_that_breaks_off() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let backend = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = [0; 1024];
+            // Ferron can also open a connection without a request.
+            if let Ok(read) = stream.read(&mut head)
+                && read > 0
+            {
+                let end = if head.starts_with(b"GET /whole") {
+                    "0\r\n\r\n"
+                } else {
+                    ""
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n{end}"
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        }
+    });
+    let lab = Lab::new();
+    let (port, tls_port) = (free_port(), free_port());
+    let proxy = format!("proxy \"http://127.0.0.1:{backend}\"");
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\n{proxy}\n}}\n\
+         *:{tls_port} {{\ntls \"{}\" \"{}\"\n{proxy}\n}}\n",
+        lab.server.cert.display(),
+        lab.server.key.display()
+    );
+    let _server = Ferron::start(lab.path(), "http1", port, &config);
+    for (path, is_whole) in [("/whole", true), ("/broken", false)] {
+        let request = format!("GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        let mut stream = connect(port).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = Vec::new();
+        let result = stream.read_to_end(&mut response);
+        assert_eq!(result.is_ok(), is_whole, "{path}: {result:?}");
+        if is_whole {
+            assert!(response.ends_with(b"\r\n\r\nhello"), "{response:?}");
+        }
+
+        let mut stream = tls_client(connect(tls_port).unwrap(), &lab.ca.roots(), None);
+        stream.write_all(request.as_bytes()).unwrap();
+        let result = stream.read_to_end(&mut Vec::new());
+        assert_eq!(result.is_ok(), is_whole, "TLS {path}: {result:?}");
+    }
+}

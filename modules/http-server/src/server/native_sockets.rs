@@ -665,6 +665,7 @@ where
     let graceful_shutdown = handler_state.graceful_shutdown.clone();
     let socket = FairIo::new(socket);
     let connection_future = Http1::new(socket, build_http1_options(&driver.connection_options))
+        .stream_control(FairIo::control())
         .graceful_shutdown_token(graceful_shutdown.clone())
         .last_response_token(driver.last_response_token())
         .handle_with_error_fn(
@@ -717,6 +718,7 @@ where
     let graceful_shutdown = handler_state.graceful_shutdown.clone();
     let socket = FairIo::new(socket);
     let connection_future = Http1::new(socket, build_http1_options(&driver.connection_options))
+        .stream_control(FairIo::control())
         .graceful_shutdown_token(graceful_shutdown.clone())
         .last_response_token(driver.last_response_token())
         .zerocopy_by_io()
