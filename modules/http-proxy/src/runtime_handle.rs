@@ -104,14 +104,46 @@ pub(crate) fn get_or_create_resolver(dns_servers: &[std::net::IpAddr]) -> Option
     }
 
     // Slow path: build resolver and insert into cache
-    let resolver = DnsResolver::new(dns_servers).ok()?;
-    let resolver = Arc::new(resolver);
+    let resolver = Arc::new(DnsResolver::new(dns_servers).ok()?);
 
+    // Another thread may have cached a resolver for this key meanwhile.
     let cache = RESOLVER_CACHE.get_or_init(Default::default);
-    cache
-        .write()
-        .entry(key)
-        .or_insert_with(|| Arc::clone(&resolver));
+    Some(Arc::clone(cache.write().entry(key).or_insert(resolver)))
+}
 
-    Some(resolver)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: one list of DNS servers has one resolver, also when several
+    // threads ask for it at once.
+    #[test]
+    fn concurrent_callers_share_the_cached_resolver() {
+        const THREADS: usize = 8;
+        for host in 1..=50 {
+            let servers = [std::net::IpAddr::from([192, 0, 2, host])];
+            let start = std::sync::Barrier::new(THREADS);
+            let resolvers: Vec<_> = std::thread::scope(|scope| {
+                let callers: Vec<_> = (0..THREADS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            get_or_create_resolver(&servers).unwrap()
+                        })
+                    })
+                    .collect();
+                callers
+                    .into_iter()
+                    .map(|caller| caller.join().unwrap())
+                    .collect()
+            });
+            let cached = get_or_create_resolver(&servers).unwrap();
+            assert_eq!(resolvers.len(), THREADS);
+            assert!(
+                resolvers
+                    .iter()
+                    .all(|resolver| Arc::ptr_eq(resolver, &cached))
+            );
+        }
+    }
 }
