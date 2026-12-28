@@ -132,7 +132,7 @@ An application may close an idle connection at any time. PHP-FPM does it when a 
 
 Otherwise, the client gets `500 Internal Server Error`. This is on purpose for methods such as `POST` and `PATCH`: the application may have processed the request before it closed the connection, and must not process it twice ([RFC 9110, section 9.2.2](https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2)). An application that does something on `GET` that must not happen twice should run without `keepalive`.
 
-The requests on a connection have the IDs 1 and 2 in turn, so that late output for one request can't become a part of the next response. PHP-FPM and applications with libfcgi support this. Your own application must answer with the ID of the request that it got.
+The requests on a connection have the IDs 1 and 2 in turn, so that late output for one request can't become a part of the next response. PHP-FPM and applications with libfcgi support this. Your own application must answer with the ID of the request that it got. If it always answers with 1, every second request on a connection gets a `500`, and Ferron logs `the application answered with the ID of another request`. Correct the application, or turn `keepalive` off.
 
 ### `request_buffer`
 

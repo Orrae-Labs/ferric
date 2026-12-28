@@ -590,6 +590,15 @@ where
                     Error::other(format!("the application refused the request: {reason}")).into(),
                 );
             }
+            // No other request is open, so the application does not look at the IDs. Waiting for
+            // the right one would take forever.
+            Received::EndOtherRequest => {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "the application answered with the ID of another request",
+                )
+                .into());
+            }
             Received::Other => {}
         }
     }

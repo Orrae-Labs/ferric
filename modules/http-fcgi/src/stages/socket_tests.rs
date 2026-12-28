@@ -515,7 +515,6 @@ fn late_output_does_not_reach_the_next_request() {
             application.read_body();
             if previous != [0; 2] {
                 application.send_for(previous, STDOUT, b"Status: 200\n\nlate");
-                application.send_for(previous, END_REQUEST, &[0; 8]);
             }
             application.send(STDOUT, format!("Status: 200\n\n{body}").as_bytes());
             application.end_request();
@@ -528,6 +527,36 @@ fn late_output_does_not_reach_the_next_request() {
             assert_eq!(body, expected);
             zincio::time::sleep(Duration::from_millis(200)).await;
         }
+    });
+    application.join().unwrap();
+}
+
+// Requirement: an application that does not answer with the ID of the request gets a clear error
+// instead of a request that never ends.
+#[test]
+fn an_answer_with_a_wrong_id_is_an_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server::new(&listener);
+    let application = std::thread::spawn(move || {
+        let mut application = Application::accept(&listener);
+        for _ in 0..2 {
+            application.read_params().unwrap();
+            application.read_body();
+            application.request_id = [0, 1];
+            application.send(STDOUT, b"Status: 200\n\n");
+            application.end_request();
+        }
+        assert_eq!(application.read(), None);
+    });
+    run(async move {
+        let response = server.answer(upload(Vec::new())).await.unwrap();
+        response.into_body().collect().await.unwrap();
+        zincio::time::sleep(Duration::from_millis(200)).await;
+        let error = server.answer(upload(Vec::new())).await.unwrap_err();
+        assert!(
+            error.to_string().contains("ID of another request"),
+            "{error}"
+        );
     });
     application.join().unwrap();
 }

@@ -114,7 +114,9 @@ pub(crate) enum Received {
     Stdout(Bytes),
     Stderr(Bytes),
     EndRequest(ProtocolStatus),
-    /// A type that a client has no use for, or another request.
+    /// The end of a request that is not the current one.
+    EndOtherRequest,
+    /// A type that a client has no use for, or output for another request.
     Other,
 }
 
@@ -181,7 +183,10 @@ impl Decoder for RecordDecoder {
         content.truncate(length);
 
         if u16::from_be_bytes([id_1, id_0]) != self.request_id.number() {
-            return Ok(Some(Received::Other));
+            return Ok(Some(match code {
+                3 => Received::EndOtherRequest,
+                _ => Received::Other,
+            }));
         }
         Ok(Some(match code {
             3 => {
@@ -312,6 +317,7 @@ mod tests {
             // Another request, and a type that does not exist.
             &[1, 6, 0, 2, 0, 1, 0, 0],
             b"x",
+            &[1, 3, 0, 2, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             &[1, 99, 0, 1, 0, 0, 0, 0],
             &[1, 6, 0, 1, 0, 0, 0, 0],
             &[1, 3, 0, 1, 0, 8, 0, 0, 9, 9, 9, 9, 0, 0, 0, 0],
@@ -324,6 +330,7 @@ mod tests {
                     Received::Stdout(Bytes::from_static(b"Hello")),
                     Received::Stderr(Bytes::from_static(b"!")),
                     Received::Other,
+                    Received::EndOtherRequest,
                     Received::Other,
                     Received::Stdout(Bytes::new()),
                     Received::EndRequest(ProtocolStatus::Complete),
