@@ -1944,3 +1944,67 @@ fn test_jammed_ip_addresses() {
     assert_eq!(directive.args[1].as_str(), Some("::1"));
     assert_eq!(directive.args[2].as_str(), Some("192.168.1.0/24"));
 }
+
+// Requirement: every host of a list is read as if it was alone.
+#[test]
+fn hosts_in_a_list_are_read_like_single_hosts() {
+    let names = [
+        "localhost",
+        "app.test",
+        "1.example",
+        "*",
+        "*.app.test",
+        "127.0.0.1",
+        "[::1]",
+        "[2001:db8::1]",
+        "[fe80::a]",
+    ];
+    let hosts: Vec<String> = names
+        .iter()
+        .flat_map(|name| [name.to_string(), format!("{name}:82")])
+        .collect();
+    let read = |text: &str| {
+        let config = Config::from_str(&format!("{text} {{\n}}\n"));
+        let config = config.unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(config.statements.len(), 1, "{text}");
+        config.find_host_blocks()[0].hosts.clone()
+    };
+    for host in &hosts {
+        let alone = read(host);
+        assert_eq!(alone.len(), 1, "{host}");
+        assert_eq!(
+            alone[0].as_full_str(),
+            host.replace(['[', ']'], ""),
+            "{host}"
+        );
+    }
+    for first in &hosts {
+        for second in &hosts {
+            for third in &hosts {
+                for separator in [", ", ",", ",\n", " , "] {
+                    let text = [first.as_str(), second, third].join(separator);
+                    let expected: Vec<_> = [first, second, third]
+                        .into_iter()
+                        .flat_map(|host| read(host))
+                        .collect();
+                    assert_eq!(read(&text), expected, "{text}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_protocol_is_for_one_host_of_a_list() {
+    let config = Config::from_str("http localhost:80, tcp 127.0.0.1, http [::1]:80, a {\n}\n");
+    let config = config.unwrap();
+    let hosts: Vec<_> = config.find_host_blocks()[0]
+        .hosts
+        .iter()
+        .map(|host| host.as_full_str())
+        .collect();
+    assert_eq!(
+        hosts,
+        ["http localhost:80", "tcp 127.0.0.1", "http ::1:80", "a"]
+    );
+}

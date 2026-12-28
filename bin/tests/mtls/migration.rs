@@ -1083,17 +1083,11 @@ fn blocks_for_the_same_host_are_one_block_in_a_migration() {
         );
     }
 
-    // Ferron 3 reads such names in a list in another way.
     let kdl = "\"[::1]:8080,::1,127.0.0.1:81,localhost,*:82,x:83,a.test,*.a.test,b.test:84\" {\nallow \"192.0.2.1\"\n}\n";
     let config = convert(&lab, kdl).config;
     for host in [
-        "[::1]:8080 {",
-        "[::1] {",
-        "127.0.0.1:81 {",
-        "localhost {",
+        "[::1]:8080, [::1], 127.0.0.1:81, localhost, x:83, a.test, *.a.test, b.test:84 {",
         "*:82 {",
-        "x:83 {",
-        "a.test, *.a.test, b.test:84 {",
     ] {
         assert!(config.contains(host), "{config}");
     }

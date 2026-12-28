@@ -89,6 +89,7 @@ impl Parser {
                 lexeme: None,
                 span,
                 had_whitespace: false,
+                had_comma: false,
             },
         );
         self.pos += 1;
@@ -724,8 +725,10 @@ impl Parser {
 
                 TokenKind::RBracket if is_ipv6 => {
                     labels = vec![labels.join("")];
-                    is_ipv6 = false;
-                    if self.check(TokenKind::Number) {
+                    if self.check(TokenKind::Number)
+                        && !self.peek().had_whitespace
+                        && !self.peek().had_comma
+                    {
                         let port_token = self.advance_owned();
                         port =
                             Some(Self::token_text(&port_token)?.parse::<u16>().map_err(|_| {
@@ -734,8 +737,8 @@ impl Parser {
                                     span: port_token.span,
                                 }
                             })?);
-                        break;
                     }
+                    break;
                 }
 
                 TokenKind::Identifier
@@ -820,24 +823,6 @@ impl Parser {
                                 labels.push(part.to_string());
                             }
                         }
-
-                        // Protocol detection: if next StringBare doesn't start with '.',
-                        // it's a protocol transition
-                        if !labels.is_empty()
-                            && labels.len() <= 1
-                            && protocol.is_none()
-                            && self.check(TokenKind::StringBare)
-                            && self
-                                .peek()
-                                .lexeme
-                                .as_deref()
-                                .is_some_and(|l| !l.starts_with('.') && !l.starts_with(':'))
-                        {
-                            protocol = Some(labels.pop().ok_or_else(|| ParseError {
-                                message: "Invalid host label".into(),
-                                span: self.peek().span,
-                            })?);
-                        }
                     }
                 }
 
@@ -851,6 +836,11 @@ impl Parser {
 
             if is_ipv6 {
                 continue;
+            }
+
+            // Only a host without a port can go on, and only up to a comma.
+            if port.is_some() || self.peek().had_comma {
+                break;
             }
 
             if self.check(TokenKind::StringBare) || self.check(TokenKind::Number) {

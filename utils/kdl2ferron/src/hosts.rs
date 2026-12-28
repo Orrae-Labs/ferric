@@ -8,9 +8,8 @@ use kdlite::dom::{Document, Node};
 use crate::access::{first_value, is_location_without_base, text};
 use crate::translate::MigrationDiagnostics;
 
-/// Returns one entry for each host in `blocks`. Names with the same blocks stay
-/// together, separated by commas. Those without a dot, such as `localhost`, and IP
-/// addresses do not, as Ferron 3 can read them in a list as a protocol or a port.
+/// Returns one entry for each host in `blocks`. Hosts with the same blocks stay
+/// together, separated by commas, apart from `globals` and `*`.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -30,7 +29,7 @@ pub(crate) fn merge(
             }
         }
     }
-    let is_single = |host: &str| !host.contains('.') || is_address(host);
+    let is_single = |host: &str| host == "globals" || host == "*" || host.starts_with("*:");
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (host, indexes) in hosts {
         let same = groups
@@ -79,12 +78,6 @@ fn canonical_host(name: &str) -> String {
         None => host.trim_matches('.').to_owned(),
     };
     port.map_or_else(|| host.clone(), |port| format!("{host}:{port}"))
-}
-
-/// Whether the canonical `host` is an IP address, with or without a port.
-fn is_address(host: &str) -> bool {
-    let address = host.split_once(':').map_or(host, |(address, _)| address);
-    host.starts_with('[') || address.parse::<IpAddr>().is_ok()
 }
 
 /// Merges the `location`, `if`, `if_not` and `error_config` blocks for the same

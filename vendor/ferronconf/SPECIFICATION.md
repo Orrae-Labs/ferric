@@ -120,7 +120,7 @@ http api.example.com {
 - Host blocks are only allowed at the top level.
 - The `*` wildcard matches any hostname or host label.
 - IPv6 addresses must be enclosed in square brackets.
-- Commas between host patterns are lexer-transparent (they are stripped by the lexer, not tokenized).
+- Commas between host patterns are not tokens. The token after one is marked, because a comma ends a host pattern: `a, b` are two hosts, and `a b` is the host `b` with the protocol `a`.
 - Semicolons (`;`) may also appear between host patterns as optional delimiters.
 
 ### 4.3 Global blocks

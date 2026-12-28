@@ -99,6 +99,10 @@ pub(crate) struct Token {
     /// when two tokens are jammed together without separation (e.g.
     /// `34[::1]34`), which is invalid bare-string syntax.
     pub had_whitespace: bool,
+    /// Whether a comma separates this token from the one before it.
+    ///
+    /// The lexer skips commas, but a host after one starts a new pattern.
+    pub had_comma: bool,
 }
 
 impl Token {
@@ -109,6 +113,7 @@ impl Token {
             lexeme: None,
             span,
             had_whitespace: false,
+            had_comma: false,
         }
     }
 
@@ -119,6 +124,7 @@ impl Token {
             lexeme: Some(lexeme),
             span,
             had_whitespace: false,
+            had_comma: false,
         }
     }
 }
@@ -165,6 +171,8 @@ pub(crate) struct Lexer<'a> {
     column: usize,
     prev_token: Option<TokenKind>,
     last_non_comment_line: usize,
+    /// Whether there was a comma since the last token that is not a comment.
+    has_pending_comma: bool,
     /// Blank line counts collected during lexing, one per token produced.
     blank_line_counts: Vec<usize>,
 }
@@ -188,6 +196,7 @@ impl<'a> Lexer<'a> {
             column: 1,
             prev_token: None,
             last_non_comment_line: 0,
+            has_pending_comma: false,
             blank_line_counts: Vec::new(),
         }
     }
@@ -590,13 +599,15 @@ impl<'a> Lexer<'a> {
 
                 None => Ok(Token::bare(TokenKind::EOF, span)),
 
-                _ => {
+                skipped => {
+                    self.has_pending_comma |= skipped == Some(',');
                     self.advance();
                     continue;
                 }
             }?;
 
             token.had_whitespace = had_whitespace;
+            token.had_comma = std::mem::take(&mut self.has_pending_comma);
             self.prev_token = Some(token.kind);
             self.last_non_comment_line = span.line;
             return Ok(token);
