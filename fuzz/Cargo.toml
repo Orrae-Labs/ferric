@@ -32,6 +32,10 @@ serde_json = "1"
 prost = "0.14.4"
 http-body-util = "0.1"
 
+# For the crates from crates.io that use zincio
+[patch.crates-io]
+zincio = { path = "../vendor/zincio" }
+
 [[bin]]
 name = "fuzz_http_pipeline"
 path = "fuzz_targets/fuzz_http_pipeline.rs"

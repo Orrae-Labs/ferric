@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 async-trait = "0.1"
-zincio = { version = "0.2.22", default-features = false, features = ["fs"] }
+zincio = { path = "../../vendor/zincio", default-features = false, features = ["fs"] }
 ferron-core = { path = "../../core" }
 ferron-compression-dictionary = { path = "../../types/compression-dictionary" }
 ferron-http = { path = "../../types/http", features = ["util"] }

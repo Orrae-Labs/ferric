@@ -15,7 +15,7 @@ http-body-util = "0.1"
 bytes = "1"
 connpool = "0.2.0"
 hyper = { version = "1", features = ["client", "http1", "http2"] }
-zincio = { version = "0.2.22", default-features = false, features = ["time"] }
+zincio = { path = "../../vendor/zincio", default-features = false, features = ["time"] }
 zincio-hyper = { version = "0.2.22" }
 rustls = { version = "0.23", default-features = false, features = [
     "std",

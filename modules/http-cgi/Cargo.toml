@@ -11,7 +11,7 @@ ferron-observability = { path = "../../types/observability" }
 http = "1"
 http-body-util = "0.1"
 bytes = "1"
-zincio = { version = "0.2.22", features = ["fs", "process", "time"] }
+zincio = { path = "../../vendor/zincio", features = ["fs", "process", "time"] }
 anyhow = "1.0.102"
 memchr = "2.8.0"
 cegla-cgi = { version = "0.2.1", features = ["client"] }

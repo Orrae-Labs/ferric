@@ -6091,8 +6091,6 @@ dependencies = [
 [[package]]
 name = "zincio"
 version = "0.2.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "748d62d2c390bdb70801cc9b1b020ad5933e73a5d2e536ca6e4ee9aad72787b9"
 dependencies = [
  "async-channel",
  "crossbeam-queue",

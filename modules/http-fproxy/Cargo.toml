@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 async-trait = "0.1"
-zincio = { version = "0.2.22", default-features = false, features = ["time"] }
+zincio = { path = "../../vendor/zincio", default-features = false, features = ["time"] }
 zincio-hyper = { version = "0.2.22" }
 zincio-http = { path = "../../vendor/zincio-http", default-features = false, features = ["h1"] }
 hyper = { version = "1", features = ["client", "http1", "http2"] }

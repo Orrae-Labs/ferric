@@ -12,7 +12,7 @@ arc-swap = "1.9.0"
 tokio-util = "0.7.18"
 anyhow = "1.0"
 chrono = "0.4"
-zincio = { version = "0.2.22", default-features = false, features = [
+zincio = { path = "../vendor/zincio", default-features = false, features = [
     "time",
     "blocking-default",
 ] }

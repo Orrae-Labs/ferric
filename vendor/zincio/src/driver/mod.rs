@@ -1,0 +1,559 @@
+#[cfg(windows)]
+mod iocp;
+#[cfg(unix)]
+mod mio;
+mod mock;
+#[cfg(target_os = "linux")]
+mod uring;
+
+use std::task::Waker;
+use std::{io, time::Duration};
+
+use ::mio::{Interest, Token};
+
+#[cfg(windows)]
+use crate::driver::iocp::{IocpDriver, IocpInterruptor};
+#[cfg(unix)]
+use crate::driver::mio::{MioDriver, MioInterruptor};
+use crate::driver::mock::MockInterruptor;
+#[cfg(target_os = "linux")]
+use crate::driver::uring::{UringDriver, UringInterruptor};
+use crate::op::Op;
+use crate::{driver::mock::MockDriver, fd_inner::InnerRawHandle};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegistrationMode {
+    Poll,
+    Completion,
+}
+
+#[derive(Debug)]
+pub enum CompletionIoResult {
+    #[allow(dead_code)]
+    Ok(i32),
+    Retry(usize), // usize -> token
+    SubmitErr(std::io::Error),
+}
+
+#[inline]
+fn unsupported_completion_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "driver does not support completion-based I/O submission",
+    )
+}
+
+#[inline]
+fn unsupported_poll_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "driver does not support poll-based I/O submission",
+    )
+}
+
+pub trait Interruptor {
+    /// Interrupts a waiting I/O operation.
+    fn interrupt(&self);
+}
+
+pub enum AnyInterruptor {
+    Mock(MockInterruptor),
+    #[cfg(windows)]
+    Iocp(IocpInterruptor),
+    #[cfg(unix)]
+    Mio(MioInterruptor),
+    #[cfg(target_os = "linux")]
+    IoUring(UringInterruptor),
+}
+
+impl AnyInterruptor {
+    pub(crate) fn interrupt(&self) {
+        match self {
+            AnyInterruptor::Mock(interruptor) => interruptor.interrupt(),
+            #[cfg(windows)]
+            AnyInterruptor::Iocp(interruptor) => interruptor.interrupt(),
+            #[cfg(unix)]
+            AnyInterruptor::Mio(interruptor) => interruptor.interrupt(),
+            #[cfg(target_os = "linux")]
+            AnyInterruptor::IoUring(interruptor) => interruptor.interrupt(),
+        }
+    }
+}
+
+pub trait Driver {
+    type Interruptor: Interruptor;
+
+    /// Flushes the driver's I/O.
+    #[inline]
+    fn flush(&self) {}
+
+    /// Returns whether the executor should call `flush` after polling a task batch.
+    #[inline]
+    fn should_flush(&self) -> bool {
+        true
+    }
+
+    /// Waits for the I/O.
+    fn wait(&self, timeout: Option<Duration>);
+
+    /// Registers an I/O source with the requested mode.
+    fn register_handle_with_mode(
+        &self,
+        handle: &InnerRawHandle,
+        interest: Interest,
+        mode: RegistrationMode,
+    ) -> Result<Token, io::Error>;
+
+    /// Updates the interest set for a registered I/O source.
+    fn reregister_handle(
+        &self,
+        handle: &InnerRawHandle,
+        interest: Interest,
+    ) -> Result<(), std::io::Error>;
+
+    /// Removes an I/O source from the poller.
+    fn deregister_handle(&self, handle: &InnerRawHandle) -> Result<(), std::io::Error>;
+
+    /// Returns whether the driver supports completion-based I/O operations.
+    #[inline]
+    fn supports_completion(&self) -> bool {
+        false
+    }
+
+    /// Submits a completion-based I/O operation.
+    #[inline]
+    fn submit_completion<O>(&self, _op: &mut O, _waker: Waker) -> CompletionIoResult
+    where
+        O: Op,
+    {
+        CompletionIoResult::SubmitErr(unsupported_completion_error())
+    }
+
+    /// Re-registers interest and submits a waker for poll-based I/O.
+    #[inline]
+    fn submit_poll(
+        &self,
+        _handle: &InnerRawHandle,
+        _waker: Waker,
+        _interest: Interest,
+    ) -> Result<(), io::Error> {
+        Err(unsupported_poll_error())
+    }
+
+    /// Obtains the result for a completion-based I/O operation.
+    #[inline]
+    fn get_completion_result(&self, _token: usize) -> Option<i32> {
+        None
+    }
+
+    /// Sets the waker for a completion-based I/O operation.
+    #[inline]
+    fn set_completion_waker(&self, _token: usize, _waker: Waker) {}
+
+    /// Cancels a completion-based I/O operation.
+    #[inline]
+    fn ignore_completion(&self, _token: usize, _data: Box<dyn std::any::Any>) {}
+
+    /// Interrupts a waiting I/O operation.
+    fn get_interruptor(&self) -> Self::Interruptor;
+}
+
+#[allow(clippy::large_enum_variant)]
+pub enum AnyDriver {
+    Mock(MockDriver),
+    #[cfg(windows)]
+    Iocp(IocpDriver),
+    #[cfg(unix)]
+    Mio(MioDriver),
+    #[cfg(target_os = "linux")]
+    IoUring(UringDriver),
+}
+
+impl AnyDriver {
+    #[cfg(unix)]
+    #[inline]
+    pub(crate) fn new_mio() -> Result<Self, std::io::Error> {
+        Ok(AnyDriver::Mio(MioDriver::new()?))
+    }
+
+    #[inline]
+    pub(crate) fn new_mock() -> Self {
+        AnyDriver::Mock(MockDriver::new())
+    }
+
+    #[cfg(windows)]
+    #[inline]
+    pub(crate) fn new_iocp() -> Result<Self, io::Error> {
+        Ok(AnyDriver::Iocp(IocpDriver::new()?))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[inline]
+    pub(crate) fn new_uring_custom(builder: &io_uring::Builder) -> Result<Self, io::Error> {
+        Self::new_uring_custom_with_entries(4096, builder)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[inline]
+    pub(crate) fn new_uring_custom_with_entries(
+        entries: u32,
+        builder: &io_uring::Builder,
+    ) -> Result<Self, io::Error> {
+        Ok(AnyDriver::IoUring(UringDriver::new(entries, builder)?))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[inline]
+    pub(crate) fn new_uring() -> Result<Self, io::Error> {
+        Self::new_uring_with_entries(4096)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[inline]
+    pub(crate) fn new_uring_with_entries(entries: u32) -> Result<Self, io::Error> {
+        let mut builder = io_uring::IoUring::builder();
+        builder
+            .setup_single_issuer()
+            .setup_coop_taskrun()
+            .setup_taskrun_flag()
+            .setup_submit_all();
+        if let Ok(driver) = Self::new_uring_custom_with_entries(entries, &builder) {
+            return Ok(driver);
+        }
+
+        // Fallback for older kernels: retry without the newer flags
+        Self::new_uring_custom_with_entries(entries, &io_uring::IoUring::builder())
+    }
+
+    #[inline]
+    pub(crate) fn new_best() -> Result<Self, io::Error> {
+        #[cfg(target_os = "linux")]
+        if let Ok(driver) = Self::new_uring() {
+            return Ok(driver);
+        }
+
+        #[cfg(unix)]
+        let driver = Self::new_mio()?;
+        #[cfg(windows)]
+        let driver = Self::new_iocp()?;
+
+        Ok(driver)
+    }
+
+    #[inline]
+    pub(crate) fn flush(&self) {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.flush(),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.flush(),
+            AnyDriver::Mock(driver) => driver.flush(),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.flush(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn should_flush(&self) -> bool {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.should_flush(),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.should_flush(),
+            AnyDriver::Mock(driver) => driver.should_flush(),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.should_flush(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn wait(&self, timeout: Option<Duration>) {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.wait(timeout),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.wait(timeout),
+            AnyDriver::Mock(driver) => driver.wait(timeout),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.wait(timeout),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn register_handle_with_mode(
+        &self,
+        handle: &InnerRawHandle,
+        interest: Interest,
+        mode: RegistrationMode,
+    ) -> Result<Token, io::Error> {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.register_handle_with_mode(handle, interest, mode),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.register_handle_with_mode(handle, interest, mode),
+            AnyDriver::Mock(driver) => driver.register_handle_with_mode(handle, interest, mode),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.register_handle_with_mode(handle, interest, mode),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn reregister_handle(
+        &self,
+        handle: &InnerRawHandle,
+        interest: Interest,
+    ) -> Result<(), std::io::Error> {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.reregister_handle(handle, interest),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.reregister_handle(handle, interest),
+            AnyDriver::Mock(driver) => driver.reregister_handle(handle, interest),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.reregister_handle(handle, interest),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn deregister_handle(&self, handle: &InnerRawHandle) -> Result<(), std::io::Error> {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.deregister_handle(handle),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.deregister_handle(handle),
+            AnyDriver::Mock(driver) => driver.deregister_handle(handle),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.deregister_handle(handle),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn supports_completion(&self) -> bool {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.supports_completion(),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.supports_completion(),
+            AnyDriver::Mock(driver) => driver.supports_completion(),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.supports_completion(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn submit_completion<O>(&self, op: &mut O, waker: Waker) -> CompletionIoResult
+    where
+        O: Op,
+    {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.submit_completion(op, waker),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.submit_completion(op, waker),
+            AnyDriver::Mock(driver) => driver.submit_completion(op, waker),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.submit_completion(op, waker),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn submit_poll(
+        &self,
+        handle: &InnerRawHandle,
+        waker: Waker,
+        interest: Interest,
+    ) -> Result<(), io::Error> {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.submit_poll(handle, waker, interest),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.submit_poll(handle, waker, interest),
+            AnyDriver::Mock(driver) => driver.submit_poll(handle, waker, interest),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.submit_poll(handle, waker, interest),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn get_completion_result(&self, token: usize) -> Option<i32> {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.get_completion_result(token),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.get_completion_result(token),
+            AnyDriver::Mock(driver) => driver.get_completion_result(token),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.get_completion_result(token),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_completion_waker(&self, token: usize, waker: Waker) {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.set_completion_waker(token, waker),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.set_completion_waker(token, waker),
+            AnyDriver::Mock(driver) => driver.set_completion_waker(token, waker),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.set_completion_waker(token, waker),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn ignore_completion(&self, token: usize, data: Box<dyn std::any::Any>) {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => driver.ignore_completion(token, data),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => driver.ignore_completion(token, data),
+            AnyDriver::Mock(driver) => driver.ignore_completion(token, data),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => driver.ignore_completion(token, data),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn get_interruptor(&self) -> AnyInterruptor {
+        match self {
+            #[cfg(windows)]
+            AnyDriver::Iocp(driver) => AnyInterruptor::Iocp(driver.get_interruptor()),
+            #[cfg(unix)]
+            AnyDriver::Mio(driver) => AnyInterruptor::Mio(driver.get_interruptor()),
+            AnyDriver::Mock(driver) => AnyInterruptor::Mock(driver.get_interruptor()),
+            #[cfg(target_os = "linux")]
+            AnyDriver::IoUring(driver) => AnyInterruptor::IoUring(driver.get_interruptor()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AnyDriver;
+    use std::{
+        future::poll_fn,
+        task::{Poll, Waker},
+    };
+
+    /// Microseconds this process's cgroup has spent with a task waiting on I/O ("some"),
+    /// or `None` without cgroup v2 pressure files.
+    #[cfg(target_os = "linux")]
+    fn cgroup_io_wait_us() -> Option<u64> {
+        let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        let path = cgroup.lines().find_map(|line| line.strip_prefix("0::"))?;
+        let pressure =
+            std::fs::read_to_string(format!("/sys/fs/cgroup{}/io.pressure", path.trim())).ok()?;
+        pressure
+            .lines()
+            .find(|line| line.starts_with("some"))?
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix("total="))?
+            .parse()
+            .ok()
+    }
+
+    /// A ring waiting with a request in flight (here the interrupt eventfd's read) is
+    /// idle, not waiting on I/O: on kernels with `IORING_FEAT_NO_IOWAIT` the wait must
+    /// not show as I/O pressure.
+    #[cfg(io_uring_no_iowait)]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn test_uring_driver_idle_wait_is_not_io_wait() {
+        let Ok(ring) = io_uring::IoUring::new(8) else {
+            return;
+        };
+        if !ring.params().is_feature_no_iowait() {
+            return;
+        }
+        drop(ring);
+        let Some(before) = cgroup_io_wait_us() else {
+            return;
+        };
+        let driver = AnyDriver::new_uring().expect("Failed to create UringDriver");
+        let idle = std::time::Duration::from_millis(500);
+        driver.wait(Some(idle));
+        let after = cgroup_io_wait_us().expect("io.pressure was readable before");
+        // Other processes in the cgroup may wait on I/O meanwhile; this wait alone
+        // would add the whole 500 ms.
+        assert!(
+            after - before < 250_000,
+            "an idle wait counted {} ms of I/O wait",
+            (after - before) / 1000
+        );
+    }
+
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn test_interrupt_mio() {
+        let runtime = crate::executor::Runtime::new(
+            AnyDriver::new_mio().expect("Failed to create MioDriver"),
+        );
+
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            let waker: Waker = rx.recv().unwrap();
+            drop(rx); // Drop the receiver before waking the task
+            waker.wake();
+        });
+
+        runtime.block_on(poll_fn(move |cx| {
+            if tx.send(cx.waker().clone()).is_ok() {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        }));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn test_interruptor_uring() {
+        let runtime = crate::executor::Runtime::new(
+            AnyDriver::new_uring().expect("Failed to create UringDriver"),
+        );
+
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            let waker: Waker = rx.recv().unwrap();
+            drop(rx); // Drop the receiver before waking the task
+            waker.wake();
+        });
+
+        runtime.block_on(poll_fn(move |cx| {
+            if tx.send(cx.waker().clone()).is_ok() {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        }));
+    }
+
+    #[cfg(windows)]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn test_interrupt_iocp() {
+        let runtime = crate::executor::Runtime::new(
+            AnyDriver::new_iocp().expect("Failed to create IocpDriver"),
+        );
+
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            let waker: Waker = rx.recv().unwrap();
+            drop(rx); // Drop the receiver before waking the task
+            waker.wake();
+        });
+
+        runtime.block_on(poll_fn(move |cx| {
+            if tx.send(cx.waker().clone()).is_ok() {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        }));
+    }
+}

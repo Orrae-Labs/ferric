@@ -15,6 +15,10 @@ exclude = [
     "fuzz",
 ]
 
+# For the crates from crates.io that use zincio
+[patch.crates-io]
+zincio = { path = "vendor/zincio" }
+
 [profile.release]
 strip = true
 lto = true
