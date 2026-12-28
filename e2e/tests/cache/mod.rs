@@ -718,11 +718,11 @@ async fn test_cache_is_separate_per_listener() {
         .start()
         .await
         .unwrap();
-    let open = container
+    let open_port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    let protected = container
+    let protected_port = container
         .get_host_port_ipv4(ContainerPort::Tcp(8080))
         .await
         .unwrap();
@@ -736,7 +736,7 @@ async fn test_cache_is_separate_per_listener() {
             )
             .header("Host", "a.test:8080")
     };
-    let get_protected = || request("GET", protected).basic_auth("alice", Some("secret123"));
+    let get_protected = || request("GET", protected_port).basic_auth("alice", Some("secret123"));
     let is_hit = |response: &reqwest::Response| {
         response.headers()["Cache-Status"]
             .to_str()
@@ -748,11 +748,11 @@ async fn test_cache_is_separate_per_listener() {
     assert_eq!(response.text().await.unwrap(), "protected page");
     assert!(is_hit(&get_protected().send().await.unwrap()));
 
-    let response = request("GET", open).send().await.unwrap();
+    let response = request("GET", open_port).send().await.unwrap();
     assert!(!is_hit(&response));
     assert_eq!(response.text().await.unwrap(), "open page");
 
-    let response = request("PURGE", open).send().await.unwrap();
+    let response = request("PURGE", open_port).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert!(!is_hit(&get_protected().send().await.unwrap()));
 
@@ -1275,7 +1275,7 @@ async fn create_backend_container(
 }
 
 struct CacheRevalidationTestContext {
-    _backend: ContainerAsync<GenericImage>,
+    backend: ContainerAsync<GenericImage>,
     _ferron: ContainerAsync<GenericImage>,
     base_url: String,
     client: reqwest::Client,
@@ -1330,7 +1330,7 @@ impl CacheRevalidationTestContext {
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
         Self {
-            _backend: backend,
+            backend,
             _ferron: ferron,
             base_url: format!("http://localhost:{}", port),
             client: reqwest::Client::new(),
@@ -1365,7 +1365,7 @@ impl CacheRevalidationTestContext {
         // Access the backend container directly (not through Ferron) to update
         // the stored version counter. Both containers are on the same network.
         let backend_port = self
-            ._backend
+            .backend
             .get_host_port_ipv4(ContainerPort::Tcp(3000))
             .await
             .unwrap();
@@ -1487,7 +1487,7 @@ async fn test_cache_no_cache_triggers_revalidation() {
         )
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let cache_status_old = resp
+    let cache_status = resp
         .headers()
         .get("Cache-Status")
         .unwrap()
@@ -1495,9 +1495,9 @@ async fn test_cache_no_cache_triggers_revalidation() {
         .unwrap()
         .to_string();
     assert!(
-        cache_status_old.contains("revalidated"),
+        cache_status.contains("revalidated"),
         "Expected revalidated Cache-Status for no-cache, got: {}",
-        cache_status_old
+        cache_status
     );
     assert_eq!(
         resp.text().await.unwrap(),
@@ -1510,7 +1510,7 @@ async fn test_cache_no_cache_triggers_revalidation() {
 async fn test_cache_stale_while_revalidate() {
     let ctx = CacheRevalidationTestContext::new("swr").await;
     let backend_port = ctx
-        ._backend
+        .backend
         .get_host_port_ipv4(ContainerPort::Tcp(3000))
         .await
         .unwrap();
@@ -1638,7 +1638,7 @@ async fn test_cache_stale_if_error() {
     assert_eq!(resp.text().await.unwrap(), "sie-v1");
 
     let backend_port = ctx
-        ._backend
+        .backend
         .get_host_port_ipv4(ContainerPort::Tcp(3000))
         .await
         .unwrap();
