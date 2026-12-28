@@ -133,7 +133,7 @@ async fn test_fcgiwrap_cgi_hello_world() {
     let mut config_file = common::create_temp_file();
 
     common::create_dir(wwwroot_dir.path().join("cgi-bin")).unwrap();
-    common::write_file(
+    common::write_executable(
         wwwroot_dir.path().join("cgi-bin/index.cgi"),
         br#"#!/bin/sh
 echo "Content-Type: text/plain"
@@ -142,12 +142,6 @@ echo "Hello, World!"
 "#,
     )
     .unwrap();
-    #[cfg(unix)]
-    nix::sys::stat::fchmod(
-        std::fs::File::open(wwwroot_dir.path().join("cgi-bin/index.cgi")).unwrap(),
-        nix::sys::stat::Mode::from_bits(0o777).unwrap(),
-    )
-    .unwrap(); // CGI must be executable
 
     config_file
         .as_file_mut()

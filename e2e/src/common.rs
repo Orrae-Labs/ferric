@@ -7,12 +7,6 @@ use testcontainers::{
 };
 use tokio::sync::OnceCell;
 
-#[cfg(unix)]
-use std::{
-    io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-};
-
 static FERRON_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
 static BACKEND_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
 static BACKEND_GRPC_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
@@ -77,64 +71,42 @@ fn log_text(log: Result<Vec<u8>, TestcontainersError>) -> String {
     }
 }
 
+/// Containers run as other users than the test, so they need permissions for everyone. The mode is
+/// set after the creation, because the umask of the test process applies to the creation itself.
+fn allow_everyone(path: impl AsRef<Path>, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+    #[cfg(not(unix))]
+    let _unused = (path, mode);
+    Ok(())
+}
+
 /// # Panics
 ///
 /// Panics when the directory cannot be created.
-#[cfg(unix)]
 #[must_use]
 #[expect(
     clippy::unwrap_used,
     reason = "a test without its fixture cannot run, and every caller is a test"
 )]
 pub fn create_temp_dir() -> tempfile::TempDir {
-    nix::sys::stat::umask(nix::sys::stat::Mode::empty());
-    tempfile::Builder::new()
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o777))
-        .tempdir()
-        .unwrap()
-}
-
-/// # Panics
-///
-/// Panics when the directory cannot be created.
-#[cfg(not(unix))]
-#[must_use]
-#[expect(
-    clippy::unwrap_used,
-    reason = "a test without its fixture cannot run, and every caller is a test"
-)]
-pub fn create_temp_dir() -> tempfile::TempDir {
-    tempfile::tempdir().unwrap()
+    let dir = tempfile::tempdir().unwrap();
+    allow_everyone(dir.path(), 0o777).unwrap();
+    dir
 }
 
 /// # Panics
 ///
 /// Panics when the file cannot be created.
-#[cfg(unix)]
 #[must_use]
 #[expect(
     clippy::unwrap_used,
     reason = "a test without its fixture cannot run, and every caller is a test"
 )]
 pub fn create_temp_file() -> tempfile::NamedTempFile {
-    nix::sys::stat::umask(nix::sys::stat::Mode::empty());
-    tempfile::Builder::new()
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))
-        .tempfile()
-        .unwrap()
-}
-
-/// # Panics
-///
-/// Panics when the file cannot be created.
-#[cfg(not(unix))]
-#[must_use]
-#[expect(
-    clippy::unwrap_used,
-    reason = "a test without its fixture cannot run, and every caller is a test"
-)]
-pub fn create_temp_file() -> tempfile::NamedTempFile {
-    tempfile::NamedTempFile::new().unwrap()
+    let file = tempfile::NamedTempFile::new().unwrap();
+    allow_everyone(file.path(), 0o666).unwrap();
+    file
 }
 
 /// # Errors
@@ -340,33 +312,26 @@ pub async fn build_mock_control_plane_image() -> Result<GenericImage, Testcontai
 
 /// # Errors
 ///
-/// Returns the error of a failed open or write.
+/// Returns the error of a failed write or change of the permissions.
 pub fn write_file(path: PathBuf, content: &[u8]) -> Result<(), std::io::Error> {
-    #[cfg(unix)]
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o666)
-        .open(path);
-    #[cfg(unix)]
-    let result = file.and_then(|mut file| file.write_all(content));
-    #[cfg(not(unix))]
-    let result = std::fs::write(path, content);
-
-    result
+    std::fs::write(&path, content)?;
+    allow_everyone(path, 0o666)
 }
 
 /// # Errors
 ///
-/// Returns the error of a failed directory creation.
-pub fn create_dir(path: PathBuf) -> Result<(), std::io::Error> {
-    #[cfg(unix)]
-    let result = std::fs::DirBuilder::new().mode(0o777).create(path);
-    #[cfg(not(unix))]
-    let result = std::fs::create_dir(path);
+/// Returns the error of a failed write or change of the permissions.
+pub fn write_executable(path: PathBuf, content: &[u8]) -> Result<(), std::io::Error> {
+    std::fs::write(&path, content)?;
+    allow_everyone(path, 0o777)
+}
 
-    result
+/// # Errors
+///
+/// Returns the error of a failed directory creation or change of the permissions.
+pub fn create_dir(path: PathBuf) -> Result<(), std::io::Error> {
+    std::fs::create_dir(&path)?;
+    allow_everyone(path, 0o777)
 }
 
 #[cfg(test)]
@@ -384,5 +349,28 @@ mod tests {
     fn log_text_reports_a_read_error() {
         let text = log_text(Err(TestcontainersError::other("docker is gone")));
         assert!(text.contains("docker is gone"), "{text}");
+    }
+
+    // Requirement: containers that run as another user can use every fixture, whatever the umask is.
+    #[cfg(unix)]
+    #[test]
+    fn fixtures_are_open_to_every_user() {
+        let mode = |path: &Path| {
+            let permissions = std::fs::metadata(path).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::mode(&permissions) & 0o777
+        };
+        let dir = create_temp_dir();
+        let subdir = dir.path().join("subdir");
+        let page = dir.path().join("page");
+        let script = dir.path().join("script");
+        create_dir(subdir.clone()).unwrap();
+        write_file(page.clone(), b"page").unwrap();
+        write_executable(script.clone(), b"script").unwrap();
+
+        assert_eq!(mode(dir.path()), 0o777);
+        assert_eq!(mode(create_temp_file().path()), 0o666);
+        assert_eq!(mode(&subdir), 0o777);
+        assert_eq!(mode(&page), 0o666);
+        assert_eq!(mode(&script), 0o777);
     }
 }
