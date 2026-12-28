@@ -314,6 +314,7 @@ pub(crate) async fn apply_rewrite_rules(
             }
         }
 
+        let is_last = rule.options.last && rule.regex.is_match(&rewritten);
         let old = rewritten.clone();
         rewritten = rule
             .regex
@@ -326,8 +327,7 @@ pub(crate) async fn apply_rewrite_rules(
             return RewriteResult::InvalidRewrite { rule_index };
         }
 
-        let matched_this_rule = old != rewritten;
-        if matched_this_rule {
+        if old != rewritten {
             steps.push(RewriteStep {
                 rule_index,
                 from: old,
@@ -335,7 +335,7 @@ pub(crate) async fn apply_rewrite_rules(
             });
         }
 
-        if rule.options.last && matched_this_rule {
+        if is_last {
             break;
         }
     }

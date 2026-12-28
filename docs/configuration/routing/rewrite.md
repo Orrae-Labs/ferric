@@ -50,6 +50,8 @@ example.com {
 
 Ferron rewrites `/api/v1/users` to `/api/v2/users` and stops. The second rule never sees the `/api/v2/` path.
 
+`last` also stops if the rule matches and leaves the URL as it is. Rules of a longer `location` run before those of a shorter one and of the host, so `rewrite r"^/" "/" { last }` in a `location` keeps the rules outside of it away from its requests.
+
 ### Chain rules
 
 Without `last`, the next rule can rewrite the result again:

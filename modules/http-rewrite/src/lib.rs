@@ -617,6 +617,22 @@ mod tests {
         assert_eq!(ctx.req.as_ref().unwrap().uri().path(), "/b/test");
     }
 
+    // Requirement: `last` stops when the rule matches, also if it changes nothing, so
+    // that a `location` can keep the rules of its host away.
+    #[tokio::test]
+    async fn last_stops_after_a_match_without_a_change() {
+        for (path, expected) in [("/a/test", "/a/test"), ("/b/test", "/index")] {
+            let config = make_rewrite_config(vec![
+                ("^/a/", "/a/", Some(make_options_block(&[("last", true)]))),
+                ("^/.*", "/index", None),
+            ]);
+            let mut ctx = make_test_context(path, Some(config));
+            let stage = RewriteStage::new(Arc::default());
+            assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
+            assert_eq!(ctx.req.as_ref().unwrap().uri().path(), expected);
+        }
+    }
+
     #[tokio::test]
     async fn sets_original_uri() {
         let config = make_rewrite_config(vec![("^/x/(.*)", "/y/$1", None)]);
