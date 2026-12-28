@@ -35,8 +35,13 @@ pub(crate) enum ProxyError {
     InvalidRequestHeader(http::header::InvalidHeaderValue),
     /// The pooled item holds no connection.
     NoConnectionToSendOn,
-    /// The task that drives the connection can hold the same error.
-    SendRequestFailed(Arc<hyper::Error>),
+    SendRequestFailed {
+        /// The task that drives the connection can hold the same error.
+        error: Arc<hyper::Error>,
+        /// Whether the backend cannot have acted on the request, so that any
+        /// request can be sent again.
+        is_unsent: bool,
+    },
     /// The client did not send the whole body of the request.
     RequestBodyBrokenOff(Arc<hyper::Error>),
     /// Other requests used every connection that the limits allow, for this
@@ -127,7 +132,7 @@ impl fmt::Display for ProxyError {
             Self::NoConnectionToSendOn => {
                 f.write_str("Send request failed: send_request wrapper empty")
             }
-            Self::SendRequestFailed(error) | Self::RequestBodyBrokenOff(error) => {
+            Self::SendRequestFailed { error, .. } | Self::RequestBodyBrokenOff(error) => {
                 write!(f, "Send request failed: {}", with_causes(&**error))
             }
             Self::NoFreeConnection(waited) => write!(
@@ -159,7 +164,7 @@ impl StdError for ProxyError {
             | Self::ConnectionTimeoutElapsed
             | Self::NoRequest
             | Self::NoConnectionToSendOn
-            | Self::SendRequestFailed(_)
+            | Self::SendRequestFailed { .. }
             | Self::RequestBodyBrokenOff(_)
             | Self::NoFreeConnection(_) => None,
         }
@@ -211,7 +216,7 @@ impl ProxyError {
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
             | Self::NoConnectionToSendOn
-            | Self::SendRequestFailed(_)
+            | Self::SendRequestFailed { .. }
             | Self::RequestBodyBrokenOff(_) => false,
         }
     }
@@ -239,7 +244,7 @@ impl ProxyError {
             | Self::WriteProxyHeader(_)
             | Self::HttpHandshakeFailed(_)
             | Self::NoConnectionToSendOn
-            | Self::SendRequestFailed(_)
+            | Self::SendRequestFailed { .. }
             | Self::NoFreeConnection(_) => false,
         }
     }
@@ -250,7 +255,7 @@ impl ProxyError {
     #[must_use]
     pub(crate) const fn is_send_failure(&self) -> bool {
         match self {
-            Self::NoConnectionToSendOn | Self::SendRequestFailed(_) => true,
+            Self::NoConnectionToSendOn | Self::SendRequestFailed { .. } => true,
             Self::InvalidUpstreamUrl { .. }
             | Self::UpstreamUrlWithoutHost
             | Self::ConnectFailed(_)
@@ -271,6 +276,19 @@ impl ProxyError {
         }
     }
 
+    /// Whether the backend cannot have acted on the request.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn is_unsent(&self) -> bool {
+        matches!(
+            self,
+            Self::SendRequestFailed {
+                is_unsent: true,
+                ..
+            }
+        )
+    }
+
     /// The value of the `error.type` attribute.
     #[inline]
     #[must_use]
@@ -288,7 +306,7 @@ impl ProxyError {
             Self::NoRequest | Self::InvalidRequestUri(_) | Self::InvalidRequestHeader(_) => {
                 "request_construct_error"
             }
-            Self::NoConnectionToSendOn | Self::SendRequestFailed(_) => "send_request_error",
+            Self::NoConnectionToSendOn | Self::SendRequestFailed { .. } => "send_request_error",
             Self::RequestBodyBrokenOff(_) => "request_body_error",
             Self::NoFreeConnection(_) => "no_free_connection",
         }
@@ -313,7 +331,7 @@ impl ProxyError {
             Self::NoRequest | Self::InvalidRequestUri(_) | Self::InvalidRequestHeader(_) => {
                 "Reverse proxy: request construction failed"
             }
-            Self::NoConnectionToSendOn | Self::SendRequestFailed(_) => {
+            Self::NoConnectionToSendOn | Self::SendRequestFailed { .. } => {
                 "Reverse proxy: sending request failed"
             }
             Self::RequestBodyBrokenOff(_) => "Reverse proxy: client broke the request off",
@@ -346,7 +364,7 @@ impl ProxyError {
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
             | Self::NoConnectionToSendOn
-            | Self::SendRequestFailed(_) => StatusCode::BAD_GATEWAY,
+            | Self::SendRequestFailed { .. } => StatusCode::BAD_GATEWAY,
         }
     }
 }

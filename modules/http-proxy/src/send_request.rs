@@ -7,6 +7,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::combinators::UnsyncBoxBody;
 use hyper::body::Incoming;
+use hyper::client::conn::TrySendError;
 use hyper::{Request, Response};
 use tokio::io::{AsyncRead, AsyncWrite};
 use zincio_hyper::ZincioIo;
@@ -166,6 +167,21 @@ impl hyper::body::Body for ProxyBody {
     }
 }
 
+/// Whether an HTTP/2 backend refused the stream, which promises that it did
+/// nothing with the request (RFC 9113, section 8.7).
+///
+/// A GOAWAY frame makes the same promise for later streams, but the error does
+/// not tell whether it was one of them.
+fn is_refused_stream(error: &hyper::Error) -> bool {
+    std::error::Error::source(error)
+        .and_then(|cause| cause.downcast_ref::<h2::Error>())
+        .is_some_and(|cause| {
+            cause.is_reset()
+                && cause.is_remote()
+                && cause.reason() == Some(h2::Reason::REFUSED_STREAM)
+        })
+}
+
 enum SendRequestInner {
     Http1(hyper::client::conn::http1::SendRequest<ProxyBody>),
     Http2(hyper::client::conn::http2::SendRequest<ProxyBody>),
@@ -295,32 +311,31 @@ impl SendRequestWrapper {
         &mut self,
         req: Request<ProxyBody>,
     ) -> Result<Response<Incoming>, ProxyError> {
-        match self.inner.take() {
-            Some(SendRequestInner::Http1(mut inner)) => {
-                let resp = inner
-                    .send_request(req)
-                    .await
-                    .map_err(|e| self.send_error(e))?;
-                self.inner = Some(SendRequestInner::Http1(inner));
-                self.last_used = std::time::Instant::now();
-                Ok(resp)
-            }
-            Some(SendRequestInner::Http2(mut inner)) => {
-                let resp = inner
-                    .send_request(req)
-                    .await
-                    .map_err(|e| self.send_error(e))?;
-                self.inner = Some(SendRequestInner::Http2(inner));
-                self.last_used = std::time::Instant::now();
-                Ok(resp)
-            }
-            None => Err(ProxyError::NoConnectionToSendOn),
-        }
+        let (result, inner) = match self.inner.take() {
+            Some(SendRequestInner::Http1(mut inner)) => (
+                inner.try_send_request(req).await,
+                SendRequestInner::Http1(inner),
+            ),
+            Some(SendRequestInner::Http2(mut inner)) => (
+                inner.try_send_request(req).await,
+                SendRequestInner::Http2(inner),
+            ),
+            None => return Err(ProxyError::NoConnectionToSendOn),
+        };
+        let response = result.map_err(|e| self.send_error(e))?;
+        self.inner = Some(inner);
+        self.last_used = std::time::Instant::now();
+        Ok(response)
     }
 
-    fn send_error(&self, error: hyper::Error) -> ProxyError {
+    fn send_error(&self, error: TrySendError<Request<ProxyBody>>) -> ProxyError {
+        // Hyper gives the request back if it wrote nothing of it.
+        let is_unsent = error.message().is_some() || is_refused_stream(error.error());
         let reason = self.failure.get().cloned();
-        ProxyError::SendRequestFailed(reason.unwrap_or_else(|| Arc::new(error)))
+        ProxyError::SendRequestFailed {
+            error: reason.unwrap_or_else(|| Arc::new(error.into_error())),
+            is_unsent,
+        }
     }
 
     #[inline]
@@ -1068,12 +1083,7 @@ mod tests {
         let mut wrapper = if let Some(wrapper) = pooled {
             wrapper
         } else {
-            let stream = zincio::net::PollTcpStream::connect(address).await.unwrap();
-            let mut stream = crate::send_net_io::SendTcpStreamPoll::new(stream);
-            #[expect(unsafe_code, reason = "the drop guard API is unsafe")]
-            // SAFETY: this is the only guard, and the connection task gets it.
-            let guard = unsafe { stream.get_drop_guard() };
-            http1_handshake(stream, guard).await.unwrap()
+            connect(address, false).await
         };
         let request = Request::builder()
             .method("POST")
@@ -1309,5 +1319,103 @@ mod tests {
             assert_eq!(sent_at.is_some(), is_sent, "{length:?} {polls}");
             assert_eq!(sent_at == Some(start), polls == 0, "{length:?} {polls}");
         }
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "the connection belongs to the thread of the test"
+    )]
+    async fn connect(address: std::net::SocketAddr, is_http2: bool) -> SendRequestWrapper {
+        let stream = zincio::net::PollTcpStream::connect(address).await.unwrap();
+        let mut stream = crate::send_net_io::SendTcpStreamPoll::new(stream);
+        #[expect(unsafe_code, reason = "the drop guard API is unsafe")]
+        // SAFETY: this is the only guard, and the connection task gets it.
+        let guard = unsafe { stream.get_drop_guard() };
+        if is_http2 {
+            http2_handshake(stream, guard).await.unwrap()
+        } else {
+            http1_handshake(stream, guard).await.unwrap()
+        }
+    }
+
+    /// Runs `future` like a request to a backend.
+    fn run(future: impl Future<Output = ()> + 'static) {
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                zincio::time::timeout(Duration::from_secs(10), future)
+                    .await
+                    .unwrap();
+            });
+    }
+
+    /// A POST, and the body that is left after a failure.
+    fn post() -> (Request<ProxyBody>, ProxyBody) {
+        use http_body_util::BodyExt as _;
+        let body = http_body_util::Full::new(Bytes::from_static(b"hello"));
+        let body = ProxyBody::new(body.map_err(std::io::Error::other).boxed_unsync());
+        let request = Request::post("http://backend/").body(body.clone()).unwrap();
+        (request, body)
+    }
+
+    // Requirement: any request can be sent again, with its whole body, if the
+    // backend closed the connection before it, but not if the backend got it.
+    #[test]
+    fn a_request_on_a_closed_connection_is_unsent() {
+        let closing = backend("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true);
+        let silent = backend("", true);
+        run(async move {
+            let mut wrapper = connect(closing, false).await;
+            wrapper.send_request(post().0).await.unwrap();
+            // Nothing else runs on this thread, so the connection task does not
+            // see the end before the next request.
+            std::thread::sleep(Duration::from_millis(100));
+            let (request, body) = post();
+            let error = wrapper.send_request(request).await.unwrap_err();
+            assert!(error.is_unsent(), "{error}");
+            assert!(body.recycle().is_some());
+
+            let error = connect(silent, false)
+                .await
+                .send_request(post().0)
+                .await
+                .unwrap_err();
+            assert!(!error.is_unsent(), "{error}");
+        });
+    }
+
+    // Requirement: an HTTP/2 backend that refuses a stream did nothing with the
+    // request. For another reset, that is unknown.
+    #[test]
+    fn a_refused_stream_is_unsent() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                for reason in [h2::Reason::REFUSED_STREAM, h2::Reason::CANCEL] {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut connection = h2::server::handshake(stream).await.unwrap();
+                    while let Some(Ok((_request, mut respond))) = connection.accept().await {
+                        respond.send_reset(reason);
+                    }
+                }
+            });
+        });
+        run(async move {
+            for is_unsent in [true, false] {
+                // The wrapper gives up its connection after an error.
+                let mut wrapper = connect(address, true).await;
+                let error = wrapper.send_request(post().0).await.unwrap_err();
+                assert_eq!(error.is_unsent(), is_unsent, "{error}");
+            }
+        });
     }
 }

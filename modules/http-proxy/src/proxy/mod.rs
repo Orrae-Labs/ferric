@@ -17,6 +17,7 @@ use http::StatusCode;
 use crate::ProxyMetrics;
 use crate::config::ProxyConfig;
 use crate::connections::ConnectionManager;
+use crate::metrics::ConnectionOrigin;
 use crate::proxy::affinity::extract_affinity_key;
 use crate::types::ConnectionsTrackState;
 use crate::types::circuit::{Admission, CircuitBreakerStateMap};
@@ -32,6 +33,7 @@ use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
 use crate::upstream::{BackendSet, SelectionOutcome};
 
 use self::affinity::maybe_set_affinity_cookie;
+use self::pool::ConnectionChoice;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -353,15 +355,7 @@ impl BackendAttempts<'_, '_> {
     }
 
     /// Records a failed attempt and decides what follows it.
-    ///
-    /// `reused_before` is whether an earlier attempt of the request had
-    /// already used a pooled connection.
-    fn handle_failure(
-        &mut self,
-        ctx: &HttpContext,
-        e: &ProxyError,
-        reused_before: bool,
-    ) -> AfterFailure {
+    fn handle_failure(&mut self, ctx: &HttpContext, e: &ProxyError) -> AfterFailure {
         if e.is_request_at_fault() {
             return AfterFailure::Respond(failure_response(ctx, self.upstream, e));
         }
@@ -372,19 +366,16 @@ impl BackendAttempts<'_, '_> {
             ..
         } = *self;
         let config = scope.config;
-        // Stale pooled connections (e.g. Apache graceful reload or
-        // Compose recreate closing idle keepalives) fail once with
-        // a send failure and succeed on a fresh connection. Don't
-        // count that first reused failure toward the breaker when a
-        // same-upstream retry will be attempted; it is forgiven if
-        // the retry succeeds. Subsequent failures are recorded.
-        let reused_this_attempt = self.metrics.connection_reused && !reused_before;
         // The backend was not asked, and has just been waited for.
         let is_pool_full = e.is_connection_limit_reached();
         let can_retry_same = !is_pool_full
             && self.retry_count < config.max_retries_per_upstream
             && ctx.req.is_some();
-        let is_stale_reuse = reused_this_attempt && can_retry_same && e.is_send_failure();
+        // A healthy backend may close an idle connection at any time, also
+        // while a request is on its way. Only the failure of a new connection
+        // says something about the backend.
+        let is_stale_reuse =
+            self.metrics.last_connection == ConnectionOrigin::Pooled && e.is_send_failure();
         if !is_stale_reuse && !is_pool_full {
             let changed = circuit_breaker(config, scope.shared, ctx, &ctx.events)
                 .record_failure(upstream, admission);
@@ -541,12 +532,29 @@ async fn send_to_backend(
         metrics,
         retry_count: 0,
     };
+    let mut choice = ConnectionChoice::Any;
     let response = loop {
         let tracker_for_attempt = selected.tracker.clone();
-        let reused_before = attempts.metrics.connection_reused;
-        match pool::try_send_with_pool(ctx, &target, tracker_for_attempt, attempts.metrics).await {
+        let result = pool::try_send_with_pool(
+            ctx,
+            &target,
+            tracker_for_attempt,
+            std::mem::replace(&mut choice, ConnectionChoice::Any),
+            attempts.metrics,
+        )
+        .await;
+        match result {
             Ok(resp) => break attempts.finish_success(ctx, resp),
-            Err(e) => match attempts.handle_failure(ctx, &e, reused_before) {
+            // The backend had closed the pooled connection. This is no retry,
+            // as the backend did not get the request.
+            Err(e)
+                if e.is_unsent()
+                    && attempts.metrics.last_connection == ConnectionOrigin::Pooled
+                    && ctx.req.is_some() =>
+            {
+                choice = ConnectionChoice::New;
+            }
+            Err(e) => match attempts.handle_failure(ctx, &e) {
                 AfterFailure::RetrySameBackend => {
                     sleep_retry_interval(config.retry_interval).await;
                 }

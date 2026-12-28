@@ -1585,6 +1585,7 @@ dependencies = [
  "ferron-observability",
  "ferron-tls",
  "futures-util",
+ "h2",
  "hickory-proto",
  "hickory-resolver",
  "http",

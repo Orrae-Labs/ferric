@@ -57,6 +57,8 @@ pub struct ProxyMetrics {
     pub final_selected_backend: Option<Arc<types::upstream::ResolvedUpstream>>,
     pub circuit_breaker_metrics: CircuitBreakerMetrics,
     pub connection_reused: bool,
+    /// The connection of the last attempt.
+    pub last_connection: ConnectionOrigin,
     pub tls_handshake_failures: u64,
     pub tls_handshake_time_secs: f64,
     pub pool_waits: u64,
@@ -81,6 +83,13 @@ pub struct ProxyMetrics {
     pub selected_score: Option<f64>,
 }
 
+/// Where the connection of an attempt came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionOrigin {
+    New,
+    Pooled,
+}
+
 impl Default for ProxyMetrics {
     #[inline]
     fn default() -> Self {
@@ -97,6 +106,7 @@ impl ProxyMetrics {
             final_selected_backend: None,
             circuit_breaker_metrics: CircuitBreakerMetrics::default(),
             connection_reused: false,
+            last_connection: ConnectionOrigin::New,
             tls_handshake_failures: 0,
             tls_handshake_time_secs: 0.0,
             pool_waits: 0,

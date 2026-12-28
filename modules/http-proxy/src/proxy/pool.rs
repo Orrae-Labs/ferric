@@ -16,6 +16,7 @@ use zincio_hyper::ZincioIo;
 use crate::ProxyMetrics;
 use crate::config::ProxyConfig;
 use crate::connections::{ConnectionManager, PoolKey, PooledConnection, Readiness};
+use crate::metrics::ConnectionOrigin;
 use crate::proxy::cached_tls_config;
 use crate::proxy::connect::build_proxy_protocol_header;
 use crate::send_net_io::SendTcpStreamPoll;
@@ -61,6 +62,13 @@ impl PoolTarget<'_> {
             generation: self.config.generation,
         }
     }
+}
+
+/// Which connections an attempt can use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ConnectionChoice {
+    Any,
+    New,
 }
 
 /// Pulls a pool item for the target, recording pool wait metrics.
@@ -118,6 +126,7 @@ async fn with_wait_time<F: Future>(future: F) -> (F::Output, Option<Duration>) {
 ///    or for a new connection to be established (raced).
 ///    If the item doesn't contain a connection, step 2 also involves
 ///    waiting until an item with an existing connection is returned.
+///    With [`ConnectionChoice::New`], it always establishes a new connection.
 /// 3. Uses that connection to send the request.
 ///
 /// # Errors
@@ -134,9 +143,14 @@ pub(super) async fn try_send_with_pool(
     ctx: &mut HttpContext,
     target: &PoolTarget<'_>,
     tracked_connection: Option<Arc<()>>,
+    choice: ConnectionChoice,
     metrics: &mut ProxyMetrics,
 ) -> Result<ferron_http::HttpResponse, ProxyError> {
+    metrics.last_connection = ConnectionOrigin::New;
     let mut item = pull_item(target, metrics).await?;
+    if choice == ConnectionChoice::New {
+        *item.inner_mut() = None;
+    }
 
     let readiness = item
         .inner()
@@ -150,6 +164,7 @@ pub(super) async fn try_send_with_pool(
     };
     if reuse && let Some(wrapper) = item.inner_mut().take() {
         metrics.connection_reused = true;
+        metrics.last_connection = ConnectionOrigin::Pooled;
         return send_via_wrapper(
             ctx,
             target,
@@ -173,11 +188,12 @@ pub(super) async fn try_send_with_pool(
     tokio::select! {
         biased;
 
-        (mut pooled_item, wrapper) = wait_for_returned(target) => {
+        (mut pooled_item, wrapper) = wait_for_returned(target), if choice == ConnectionChoice::Any => {
             // Use the returned pooled connection
             pooled_item.take_over_limit(&mut item);
             drop(item);
             metrics.connection_reused = true;
+            metrics.last_connection = ConnectionOrigin::Pooled;
             send_via_wrapper(ctx, target, wrapper, pooled_item, tracked_connection, true, metrics)
                 .await
         },
@@ -539,19 +555,15 @@ async fn establish_wrapper(
     }
 }
 
-/// Clones the request head when the method is idempotent, so a failed send
-/// can put the request back for a retry. Returns `None` otherwise.
-fn clone_idempotent_parts(ctx: &mut HttpContext) -> Option<http::request::Parts> {
-    let req = ctx.req.take()?;
-    if req.method().is_idempotent() {
-        let (oparts, body) = req.into_parts();
-        let parts = oparts.clone();
-        ctx.req.replace(http::Request::from_parts(oparts, body));
-        Some(parts)
-    } else {
-        ctx.req.replace(req);
-        None
-    }
+/// Clones the request head, so that a failed send can put the request back.
+fn clone_parts<B>(request: &http::Request<B>) -> http::request::Parts {
+    let mut head = http::Request::new(());
+    *head.method_mut() = request.method().clone();
+    *head.uri_mut() = request.uri().clone();
+    *head.version_mut() = request.version();
+    *head.headers_mut() = request.headers().clone();
+    *head.extensions_mut() = request.extensions().clone();
+    head.into_parts().0
 }
 
 /// Reads a body that nobody needs up to its end, so that its connection can be
@@ -685,7 +697,7 @@ async fn send_via_wrapper(
 ) -> Result<ferron_http::HttpResponse, ProxyError> {
     let config = target.config;
     let extended_connect = wrapper.extended_connect();
-    let parts_cloned = clone_idempotent_parts(ctx);
+    let parts = ctx.req.as_ref().map(clone_parts);
     let mut request = crate::proxy::request::construct_proxy_request(
         ctx,
         config,
@@ -716,18 +728,19 @@ async fn send_via_wrapper(
             metrics.ttfb_secs = elapsed;
             resp
         }
-        Err(ProxyError::SendRequestFailed(error)) if body_cloned.is_broken_off() => {
+        Err(ProxyError::SendRequestFailed { error, .. }) if body_cloned.is_broken_off() => {
             return Err(ProxyError::RequestBodyBrokenOff(error));
         }
         Err(e) => {
-            if let Some(parts) = parts_cloned {
-                // parts_cloned = None if request method is not idempotent
-                // (meaning there could be different effects for same request)
-                if let Some(inner_body) = body_cloned.recycle() {
-                    // Recycle request body so to allow retries later on
-                    ctx.req
-                        .replace(http::Request::from_parts(parts, inner_body));
-                }
+            // Sending a request with another method twice could have another
+            // effect than sending it once.
+            if let Some(parts) = parts
+                && (e.is_unsent() || parts.method.is_idempotent())
+                && let Some(inner_body) = body_cloned.recycle()
+            {
+                // Recycle request body so to allow retries later on
+                ctx.req
+                    .replace(http::Request::from_parts(parts, inner_body));
             }
             return Err(e);
         }

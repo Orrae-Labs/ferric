@@ -1,9 +1,13 @@
 //! When a connection to a backend serves more than one request.
 
-use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::TcpListener;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::time::Duration;
 
-use super::support::{Ferron, RawBackend, free_port, get, get_path, wait_until};
+use parking_lot::Mutex;
+
+use super::support::{Ferron, RawBackend, connect, exchange, free_port, get, get_path, wait_until};
 use super::{ECHO, Lab, assert_ok, edge_config, upstream};
 
 const CHUNKED: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
@@ -93,5 +97,115 @@ fn the_pool_metrics_count_one_idle_connection_after_the_requests() {
             has(&text, "ferron_proxy_pool_idle", " 1")
                 && has(&text, "ferron_proxy_pool_outstanding", " 0")
         });
+    }
+}
+
+/// When a [`HastyBackend`] closes a connection.
+#[derive(Clone, Copy)]
+enum Closes {
+    /// This long after the first response, whatever comes.
+    After(Duration),
+    /// When no request came for this long.
+    WhenIdle(Duration),
+}
+
+/// A cleartext backend that does not keep its connections for long.
+struct HastyBackend {
+    address: SocketAddr,
+    /// The bodies of the requests that it read.
+    bodies: Arc<Mutex<Vec<String>>>,
+}
+
+impl HastyBackend {
+    fn start(closes: Closes) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&bodies);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || Self::serve(&stream.unwrap(), closes, &log));
+            }
+        });
+        Self { address, bodies }
+    }
+
+    fn serve(
+        stream: &TcpStream,
+        closes: Closes,
+        bodies: &Mutex<Vec<String>>,
+    ) -> std::io::Result<()> {
+        let mut reader = BufReader::new(stream);
+        loop {
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line)? == 0 {
+                    return Ok(());
+                }
+                let line = line.to_ascii_lowercase();
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body)?;
+            bodies.lock().push(String::from_utf8(body).unwrap());
+            (&*stream).write_all(CHUNKED.as_bytes())?;
+            match closes {
+                Closes::After(time) => {
+                    std::thread::sleep(time);
+                    return Ok(());
+                }
+                Closes::WhenIdle(time) => stream.set_read_timeout(Some(time))?,
+            }
+        }
+    }
+}
+
+// Requirement: a backend may close its idle connections. That is no failure of
+// the backend, and it gets each POST at most once and as a whole.
+#[test]
+fn a_backend_that_closes_idle_connections_stays_available() {
+    let lab = Lab::new();
+    let ms = Duration::from_millis;
+    for (closes, pauses) in [
+        (Closes::After(ms(1)), [0, 1, 2, 3].map(ms)),
+        (Closes::WhenIdle(ms(20)), [16, 18, 20, 22].map(ms)),
+    ] {
+        let backend = HastyBackend::start(closes);
+        let (port, edge) = lab.edge(&format!(
+            "circuit_breaker {{\nmax_fails 1\nopen_duration \"1h\"\n}}\n\
+             upstream \"http://{}\"",
+            backend.address
+        ));
+        let mut answered = Vec::new();
+        for index in 0..200 {
+            let body = format!("{index:04}{}", "x".repeat(20_000));
+            let request = format!(
+                "POST / HTTP/1.1\r\nHost: app.example\r\nConnection: close\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let response = exchange(connect(port).unwrap(), &request).unwrap();
+            // A request that was on its way when the backend closed the
+            // connection cannot be sent again.
+            match response.status {
+                200 => answered.push(body),
+                502 => {}
+                status => panic!("{status}"),
+            }
+            std::thread::sleep(pauses[index % pauses.len()]);
+        }
+        assert!(answered.len() > 100, "{}", answered.len());
+        let mut received = backend.bodies.lock().clone();
+        received.sort_unstable();
+        assert!(received.is_sorted_by(|a, b| a < b), "a POST came twice");
+        assert!(answered.iter().all(|body| received.contains(body)));
+        assert!(!edge.log().contains("circuit opened"));
     }
 }

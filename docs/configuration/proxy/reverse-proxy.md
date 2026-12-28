@@ -127,7 +127,7 @@ Multiple domains can share one Apache backend IP, with Apache selecting the vhos
 - Set `idle_timeout` at or below Apache `KeepAliveTimeout`, often `5s`.
 - Point `active_check.uri` at a real per-vhost path. The default probe can hit the Apache default vhost instead of your domain.
 - For `https` backends, TLS SNI uses the upstream URL host, not the client `Host`. Use per-vhost upstream hostnames when Apache uses SNI-based vhosts.
-- Tolerate graceful reloads. Apache closes idle keepalives, so the first reused connection can return `502` and then succeed on retry.
+- Tolerate graceful reloads. Apache closes idle keepalives. A request that Ferron had not sent by then goes out on a new connection. One that was already on its way can return `502`, unless its method is idempotent and Ferron can retry it.
 - To tell a stale-pool `502` from a real outage, check `ferron.proxy.connection_reused=true` with `retry_count>0` and `ferron.proxy.circuit.state` in metrics or logs.
 
 ```ferron
@@ -634,6 +634,8 @@ Circuit breaking is passive health checking. Ferron records request-time failure
 6. When the half-open trial has no result after `open_duration` (at least one second), the next request becomes the trial. The earlier one still counts if it succeeds before the circuit opens or closes, so a slow backend can recover, but not if it fails.
 
 A result counts only in the state that Ferron sent the request in. For example, a slow request from before the circuit opened neither passes nor fails a trial, and does not extend `open_duration`.
+
+A request that fails on a reused connection does not count either, because a healthy backend may close an idle connection at any time. If Ferron had not sent the request yet, or an HTTP/2 backend refused the stream, Ferron sends it on a new connection, whatever its method. If that connection fails too, the failure counts. Ferron never repeats a request with a non-idempotent method, such as `POST`, if the backend might have received it.
 
 A request that fails because of the client, for example because the client breaks off an upload, does not count, and Ferron does not retry it. The client gets a `400 Bad Request` if it still listens.
 
