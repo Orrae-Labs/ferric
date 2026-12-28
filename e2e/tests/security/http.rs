@@ -1,6 +1,5 @@
 use std::io::Write;
 
-use crate::create_ferron_container;
 use e2e::common;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -66,7 +65,7 @@ async fn test_url_canonicalization_rejects_null_bytes() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -123,7 +122,7 @@ async fn test_url_canonicalization_rejects_triple_encoding() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -185,7 +184,7 @@ async fn test_url_canonicalization_rejects_literal_control_chars() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -258,7 +257,7 @@ async fn test_multiple_host_headers_rejected() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -307,7 +306,7 @@ async fn test_host_header_trailing_dot_normalized() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 

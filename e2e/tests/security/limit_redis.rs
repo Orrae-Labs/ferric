@@ -128,7 +128,7 @@ async fn test_rate_limiting_redis_fail_open() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = crate::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create ferron");
 

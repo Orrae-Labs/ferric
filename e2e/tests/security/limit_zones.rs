@@ -2,7 +2,6 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use crate::create_ferron_container;
 use e2e::common;
 
 async fn allowed_requests(client: &reqwest::Client, port: u16, host: &str, sent: usize) -> usize {
@@ -51,7 +50,7 @@ async fn test_ratelimit_zone_global_shared() {
 
     common::write_file(webroot_dir.path().join("test.txt"), b"content").unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -113,7 +112,7 @@ host-b.example.com:80 {
 
     common::write_file(webroot_dir.path().join("test.txt"), b"content").unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -180,7 +179,7 @@ host-b.example.com:80 {
 
     common::write_file(webroot_dir.path().join("test.txt"), b"content").unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -239,7 +238,7 @@ host-b.example.com:80 {
 
     common::write_file(webroot_dir.path().join("test.txt"), b"content").unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 

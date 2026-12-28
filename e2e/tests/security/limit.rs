@@ -4,8 +4,6 @@ use testcontainers::core::ContainerPort;
 
 use e2e::common;
 
-use crate::create_ferron_container;
-
 #[tokio::test]
 async fn test_rate_limiting_basic() {
     common::ensure_crypto_provider();
@@ -32,7 +30,7 @@ async fn test_rate_limiting_basic() {
     common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
     common::write_file(webroot_dir.path().join("basic.txt"), b"basic content").unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -93,7 +91,7 @@ async fn test_rate_limiting_basic_throttle() {
     common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
     common::write_file(webroot_dir.path().join("basic.txt"), b"basic content").unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
