@@ -1,4 +1,4 @@
-use std::{io::Write, path::Path, time::Duration};
+use std::{io::Write, path::Path};
 
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt, TestcontainersError,
@@ -88,8 +88,6 @@ impl FAuthTestContext {
         let client = reqwest::Client::new();
         let base_url = format!("http://localhost:{port}");
 
-        tokio::time::sleep(Duration::from_millis(150)).await;
-
         Self {
             _auth_backend: auth_backend,
             _ferron: ferron,
@@ -123,7 +121,7 @@ async fn test_fauth_success() {
 #[tokio::test]
 async fn test_fauth_success_post() {
     let ctx = FAuthTestContext::new(
-        "success",
+        "success-post",
         r#"
 *:80 {
     auth_to http://auth-backend:9090/auth/ok-get
@@ -226,8 +224,8 @@ async fn test_fauth_header_copy() {
         "header-copy",
         r"
 *:80 {
-    auth_to http://auth-backend:9090/auth/check-header-added {
-        copy X-Custom-Header
+    auth_to http://auth-backend:9090/auth/ok {
+        copy X-Auth-User X-Auth-Roles
     }
 
     proxy http://auth-backend:9090
@@ -238,14 +236,16 @@ async fn test_fauth_header_copy() {
 
     let response = ctx
         .client
-        .get(&ctx.base_url)
-        .header("X-Custom-Header", "added-value")
+        .get(format!("{}/echo-headers", ctx.base_url))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    let body = response.text().await.unwrap();
-    assert!(body.contains("Hello from auth backend!"));
+    let headers: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(headers["x-auth-user"], "dorian");
+    assert_eq!(headers["x-auth-roles"], "admin,user");
+    // The authentication server also sends X-Auth-Email, which `copy` does not name.
+    assert!(headers.get("x-auth-email").is_none(), "{headers}");
 }
 
 #[tokio::test]
@@ -429,19 +429,39 @@ async fn test_fauth_malformed_response() {
         "malformed-response",
         r#"
 *:80 {
-    auth_to http://auth-backend:9090/auth/malformed
+    location /malformed {
+        auth_to http://auth-backend:9090/auth/malformed
+        root "/var/www/ferron"
+    }
 
-    root "/var/www/ferron"
+    location /valid {
+        auth_to http://auth-backend:9090/auth/ok
+        root "/var/www/ferron"
+    }
 }
 "#,
     )
     .await;
 
-    let response = ctx.client.get(&ctx.base_url).send().await.unwrap();
+    let response = ctx
+        .client
+        .get(format!("{}/malformed/", ctx.base_url))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
         response.status(),
         reqwest::StatusCode::INTERNAL_SERVER_ERROR
     );
+
+    let response = ctx
+        .client
+        .get(format!("{}/valid/", ctx.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "Authenticated!");
 }
 
 #[tokio::test]
