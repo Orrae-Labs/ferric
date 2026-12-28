@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use crate::access::{Access, ServerAccess, translate_address_status};
 use crate::client_certificates;
@@ -38,11 +39,13 @@ impl MigrationDiagnostics {
 )]
 pub(crate) fn translate(
     doc: &kdlite::dom::Document<'static>,
-    snippets: &mut HashMap<String, kdlite::dom::Document<'static>>,
+    file: &Path,
     diagnostics: &mut MigrationDiagnostics,
 ) -> Result<ferronconf::Config, anyhow::Error> {
-    let mut blocks = Vec::new();
-    collect_blocks(doc, snippets, &mut blocks)?;
+    let mut sources = Sources::default();
+    sources.open_files.push(canonical(file));
+    sources.collect_blocks(doc)?;
+    let blocks = sources.blocks;
     let mut server = ServerAccess::default();
     for (name, children) in &blocks {
         server.add(name, children);
@@ -61,93 +64,132 @@ pub(crate) fn translate(
     Ok(config)
 }
 
-/// Adds the blocks of `doc`, and of the files and snippets that it uses, to
-/// `blocks`, with the snippets in them expanded.
-fn collect_blocks(
-    doc: &kdlite::dom::Document<'static>,
-    snippets: &mut HashMap<String, kdlite::dom::Document<'static>>,
-    blocks: &mut Vec<(String, kdlite::dom::Document<'static>)>,
-) -> Result<(), anyhow::Error> {
-    for node in &doc.nodes {
-        match node.name() {
-            "include" => {
-                let value = node
-                    .entries
-                    .first()
-                    .and_then(|e| kdl_str(&e.value))
-                    .ok_or_else(|| anyhow::anyhow!("include node must have a value"))?;
-                let glob_found = glob::glob(value)
-                    .map_err(|e| anyhow::anyhow!("can't parse glob pattern: {e}"))?;
-                for path in glob_found {
-                    let kdl_document = read_kdl_file(
-                        path.map_err(|e| anyhow::anyhow!("can't read file: {e}"))?
-                            .as_path(),
-                    )
-                    .map_err(|e| anyhow::anyhow!("can't parse kdl file: {e}"))?;
-                    collect_blocks(&kdl_document, snippets, blocks)?;
-                }
-            }
-            "snippet" => {
-                let value = node
-                    .entries
-                    .first()
-                    .and_then(|e| kdl_str(&e.value))
-                    .ok_or_else(|| anyhow::anyhow!("snippet node must have a value"))?;
-                if let Some(kdl_document) = node.children.clone() {
-                    snippets.insert(value.to_string(), kdl_document);
-                }
-            }
-            "use" => {
-                let value = node
-                    .entries
-                    .first()
-                    .and_then(|e| kdl_str(&e.value))
-                    .ok_or_else(|| anyhow::anyhow!("snippet node must have a value"))?;
-                if let Some(snippet) = snippets.get(value).cloned() {
-                    collect_blocks(&snippet, snippets, blocks)?;
-                } else {
-                    return Err(anyhow::anyhow!("snippet not found: {value}"));
-                }
-            }
-            block_scope => {
-                let children = node
-                    .children
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("block node must have children"))?;
-                let children = expand_uses(children, snippets)?;
-                blocks.push((block_scope.to_owned(), children));
-            }
-        }
-    }
-    Ok(())
+/// The path that is the same for every way to write the name of a file.
+fn canonical(file: &Path) -> PathBuf {
+    std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf())
 }
 
-/// Puts the content of the snippets in place of the `use` directives.
-fn expand_uses(
-    doc: &kdlite::dom::Document<'static>,
-    snippets: &HashMap<String, kdlite::dom::Document<'static>>,
-) -> Result<kdlite::dom::Document<'static>, anyhow::Error> {
-    let mut expanded = kdlite::dom::Document::default();
-    for node in &doc.nodes {
-        if node.name() == "use" {
-            let value = node
-                .entries
-                .first()
-                .and_then(|e| kdl_str(&e.value))
-                .ok_or_else(|| anyhow::anyhow!("use directive must have a snippet name"))?;
-            let snippet = snippets
-                .get(value)
-                .ok_or_else(|| anyhow::anyhow!("snippet not found: {value}"))?;
-            expanded.nodes.extend(expand_uses(snippet, snippets)?.nodes);
-        } else {
-            let mut node = node.clone();
-            if let Some(children) = &node.children {
-                node.children = Some(expand_uses(children, snippets)?);
+/// What the files of a Ferron 2 configuration contain.
+#[derive(Default)]
+struct Sources {
+    snippets: HashMap<String, kdlite::dom::Document<'static>>,
+    /// The blocks, with the snippets in them expanded.
+    blocks: Vec<(String, kdlite::dom::Document<'static>)>,
+    /// The file being read, after the ones that include it.
+    open_files: Vec<PathBuf>,
+    /// The snippet being expanded, after the ones that use it.
+    open_snippets: Vec<String>,
+}
+
+impl Sources {
+    /// Adds the blocks of `doc`, and of the files and snippets that it uses.
+    fn collect_blocks(
+        &mut self,
+        doc: &kdlite::dom::Document<'static>,
+    ) -> Result<(), anyhow::Error> {
+        for node in &doc.nodes {
+            match node.name() {
+                "include" => {
+                    let value = node
+                        .entries
+                        .first()
+                        .and_then(|e| kdl_str(&e.value))
+                        .ok_or_else(|| anyhow::anyhow!("include node must have a value"))?;
+                    let glob_found = glob::glob(value)
+                        .map_err(|e| anyhow::anyhow!("can't parse glob pattern: {e}"))?;
+                    for path in glob_found {
+                        let path = path.map_err(|e| anyhow::anyhow!("can't read file: {e}"))?;
+                        self.include(&path)?;
+                    }
+                }
+                "snippet" => {
+                    let value = node
+                        .entries
+                        .first()
+                        .and_then(|e| kdl_str(&e.value))
+                        .ok_or_else(|| anyhow::anyhow!("snippet node must have a value"))?;
+                    if let Some(kdl_document) = node.children.clone() {
+                        self.snippets.insert(value.to_string(), kdl_document);
+                    }
+                }
+                "use" => {
+                    let snippet = self.open_snippet(node)?;
+                    self.collect_blocks(&snippet)?;
+                    self.open_snippets.pop();
+                }
+                block_scope => {
+                    let children = node
+                        .children
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("block node must have children"))?;
+                    let children = self.expand_uses(children)?;
+                    self.blocks.push((block_scope.to_owned(), children));
+                }
             }
-            expanded.nodes.push(node);
         }
+        Ok(())
     }
-    Ok(expanded)
+
+    fn include(&mut self, path: &Path) -> Result<(), anyhow::Error> {
+        let file = canonical(path);
+        if self.open_files.contains(&file) {
+            return Err(anyhow::anyhow!(
+                "the file {} includes itself",
+                file.display()
+            ));
+        }
+        let kdl_document =
+            read_kdl_file(path).map_err(|e| anyhow::anyhow!("can't parse kdl file: {e}"))?;
+        self.open_files.push(file);
+        self.collect_blocks(&kdl_document)?;
+        self.open_files.pop();
+        Ok(())
+    }
+
+    /// The content of the snippet that `node` uses. The caller removes the snippet
+    /// from `open_snippets` after its use.
+    fn open_snippet(
+        &mut self,
+        node: &kdlite::dom::Node<'static>,
+    ) -> Result<kdlite::dom::Document<'static>, anyhow::Error> {
+        let name = node
+            .entries
+            .first()
+            .and_then(|e| kdl_str(&e.value))
+            .ok_or_else(|| anyhow::anyhow!("use directive must have a snippet name"))?;
+        if self.open_snippets.iter().any(|open| open == name) {
+            return Err(anyhow::anyhow!("the snippet {name:?} uses itself"));
+        }
+        let snippet = self
+            .snippets
+            .get(name)
+            .ok_or_else(|| anyhow::anyhow!("snippet not found: {name}"))?
+            .clone();
+        self.open_snippets.push(name.to_owned());
+        Ok(snippet)
+    }
+
+    /// Puts the content of the snippets in place of the `use` directives.
+    fn expand_uses(
+        &mut self,
+        doc: &kdlite::dom::Document<'static>,
+    ) -> Result<kdlite::dom::Document<'static>, anyhow::Error> {
+        let mut expanded = kdlite::dom::Document::default();
+        for node in &doc.nodes {
+            if node.name() == "use" {
+                let snippet = self.open_snippet(node)?;
+                expanded.nodes.extend(self.expand_uses(&snippet)?.nodes);
+                self.open_snippets.pop();
+            } else {
+                let mut node = node.clone();
+                if let Some(children) = &node.children {
+                    node.children = Some(self.expand_uses(children)?);
+                }
+                expanded.nodes.push(node);
+            }
+        }
+        Ok(expanded)
+    }
 }
 
 fn server_block(block_scope: &str, block: ferronconf::Block) -> ferronconf::Statement {
@@ -4646,7 +4688,7 @@ mod tests {
     fn translate_source(source: &str) -> String {
         let document = kdlite::dom::Document::parse(source).unwrap().into_owned();
         let mut diagnostics = MigrationDiagnostics::new();
-        translate(&document, &mut HashMap::new(), &mut diagnostics)
+        translate(&document, Path::new("ferron.kdl"), &mut diagnostics)
             .unwrap()
             .to_string()
     }
@@ -4695,7 +4737,7 @@ mod tests {
             let source = format!("globals {{\n  {name} 0\n}}\n");
             let document = kdlite::dom::Document::parse(&source).unwrap().into_owned();
             let mut diagnostics = MigrationDiagnostics::new();
-            let output = translate(&document, &mut HashMap::new(), &mut diagnostics)
+            let output = translate(&document, Path::new("ferron.kdl"), &mut diagnostics)
                 .unwrap()
                 .to_string();
             assert!(!output.contains(name), "{output}");
@@ -4717,7 +4759,7 @@ mod tests {
             let source = format!("globals {{\n  {name} #null\n}}\n");
             let document = kdlite::dom::Document::parse(&source).unwrap().into_owned();
             let mut diagnostics = MigrationDiagnostics::new();
-            let output = translate(&document, &mut HashMap::new(), &mut diagnostics)
+            let output = translate(&document, Path::new("ferron.kdl"), &mut diagnostics)
                 .unwrap()
                 .to_string();
             assert!(output.contains(&format!("{name} {expected}")), "{output}");

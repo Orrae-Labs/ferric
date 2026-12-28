@@ -8,7 +8,6 @@ mod host_tls;
 mod read_kdl;
 mod translate;
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use crate::read_kdl::read_kdl_file;
@@ -33,7 +32,7 @@ pub fn convert_file(input: &Path) -> anyhow::Result<Conversion> {
     let document = read_kdl_file(input)
         .map_err(|error| anyhow::anyhow!("Error reading the input KDL configuration: {error}"))?;
     let mut diagnostics = MigrationDiagnostics::new();
-    let mut converted = translate(&document, &mut HashMap::new(), &mut diagnostics)
+    let mut converted = translate(&document, input, &mut diagnostics)
         .map_err(|error| anyhow::anyhow!("Error converting the server configuration: {error}"))?;
     host_tls::apply_to_hosts(&mut converted, &mut diagnostics);
 

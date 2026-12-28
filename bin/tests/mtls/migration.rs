@@ -499,3 +499,39 @@ fn unsupported_conditions_never_hold_after_a_migration() {
         );
     }
 }
+
+// Requirement: a snippet or file that uses itself gives an error that names it.
+#[test]
+fn a_loop_of_snippets_or_files_is_an_error() {
+    let lab = Lab::new();
+    let input = lab.path().join("ferron.kdl");
+    let included = lab.path().join("included.kdl");
+    let include = |path: &std::path::Path| format!("include \"{}\"\n", path.display());
+    std::fs::write(&included, include(&input)).unwrap();
+    for (kdl, message) in [
+        (
+            "snippet \"a\" {\nuse \"b\"\n}\nsnippet \"b\" {\nuse \"a\"\n}\napp.test {\nuse \"a\"\n}\n"
+                .to_owned(),
+            "the snippet \"a\" uses itself",
+        ),
+        (
+            "snippet \"a\" {\nuse \"a\"\n}\nuse \"a\"\n".to_owned(),
+            "the snippet \"a\" uses itself",
+        ),
+        (include(&input), "ferron.kdl includes itself"),
+        (include(&included), "ferron.kdl includes itself"),
+    ] {
+        std::fs::write(&input, kdl).unwrap();
+        let error = convert_file(&input).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+
+    // The same snippet and file can be used several times.
+    std::fs::write(&included, "other.test {\nstatus 200\n}\n").unwrap();
+    let kdl = format!(
+        "snippet \"a\" {{\nstatus 200\n}}\none.test {{\nuse \"a\"\n}}\ntwo.test {{\nuse \"a\"\n}}\n{0}{0}",
+        include(&included)
+    );
+    let Conversion { config, .. } = convert(&lab, &kdl);
+    assert_eq!(config.matches("status 200").count(), 4, "{config}");
+}

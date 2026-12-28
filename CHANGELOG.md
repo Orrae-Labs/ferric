@@ -384,6 +384,7 @@
 - **Address lists of `status` are migrated**: `ferron-kdl2ferron` left out `allowed` and `not_allowed` without a warning. For `status 403`, they now become `allow` and `block`. For other statuses, a warning names the directive.
 - **A forward proxy that is off stays off**: `ferron-kdl2ferron` wrote `forward_proxy #false` as `forward_proxy`, which turns it on in Ferron 3, although for no destination. It now writes `forward_proxy false`.
 - **Conditions that cannot be converted never hold**: `ferron-kdl2ferron` left out `is_rego` and unknown subconditions, so the condition held for more requests than in Ferron 2. Such a condition now never holds, and a warning names it.
+- **A snippet or file that uses itself is an error**: `ferron-kdl2ferron` ended with a stack overflow for a snippet that uses itself, and for a file that includes itself, directly or through others. It now prints an error that names the snippet or the file.
 
 #### Configuration formatter
 
