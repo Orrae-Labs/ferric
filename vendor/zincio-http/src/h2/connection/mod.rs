@@ -66,7 +66,7 @@ const STALL_CHECKS: u32 = 10;
 /// How long a closing connection reads on for the peer's close ([`Connection::linger`]).
 const LINGER: Duration = Duration::from_secs(2);
 use super::stream::recv::{Credits, body_channel, octets};
-use super::stream::{H2Body, ParsedRequest, StreamDriver, StreamEntry, StreamMsg};
+use super::stream::{H2Body, Outgoing, ParsedRequest, StreamDriver, StreamEntry, StreamMsg};
 use crate::Incoming;
 use crate::early_hints::EarlyHints;
 
@@ -265,7 +265,7 @@ pub struct Connection<Io> {
     /// Maximum number of frames a single header field block may span before
     /// it is treated as a CONTINUATION flood (CVE-2024-27919).
     max_continuation_frames: usize,
-    /// Scratch buffer reused by [`Connection::drain_pending_data`] to
+    /// Scratch buffer reused by [`Connection::drain_pending`] to
     /// snapshot stream ids before pumping (avoids a per-call
     /// allocation).
     drain_ids: Vec<u32>,
@@ -793,7 +793,7 @@ where
                         // DATA queued on the smaller windows may go now, after the
                         // ACK (the peer counts the new window from it); no
                         // WINDOW_UPDATE need follow to release it.
-                        self.drain_pending_data();
+                        self.drain_pending();
                     }
                 }
                 Frame::Settings { ack: true, .. } => self.handle_settings_ack(),

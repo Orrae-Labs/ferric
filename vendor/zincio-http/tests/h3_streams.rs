@@ -338,6 +338,44 @@ async fn a_large_response_arrives_whole() {
     .await;
 }
 
+// Requirement: trailers come after all data (RFC 9114 Section 4.1), also when
+// the data waits for the flow-control window of the client.
+#[tokio::test(flavor = "multi_thread")]
+async fn trailers_follow_data_that_waited_for_the_client() {
+    const LENGTH: usize = 4 * 1024 * 1024;
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |_| {
+            Box::pin(async {
+                let trailers = http::HeaderMap::from_iter([(
+                    http::HeaderName::from_static("x-sum"),
+                    http::HeaderValue::from_static("1"),
+                )]);
+                let body = Full::new(Bytes::from(vec![0; LENGTH]))
+                    .with_trailers(async move { Some(Ok(trailers)) });
+                Ok(Response::new(body.boxed()))
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let (_send, mut reply) = pair.open(&GET).await;
+        assert_eq!(reply.status().await.unwrap(), "200");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut length = 0;
+        let mut trailers = false;
+        while let Some(frame) = reply.frame().await.unwrap() {
+            assert!(!trailers, "{frame:?} after the trailers");
+            match frame {
+                Frame::Data(data) => length += data.len(),
+                Frame::Headers(_) => trailers = true,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!((length, trailers), (LENGTH, true));
+        pair.stop().await;
+    })
+    .await;
+}
+
 // Requirement: content that is longer or shorter than `content-length` makes
 // the request malformed (RFC 9114 Section 4.1.2). The application gets an
 // error, never the end of a body, and no byte beyond the declared length.

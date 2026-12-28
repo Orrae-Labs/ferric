@@ -1630,3 +1630,111 @@ fn a_flood_of_stream_errors_is_reported_in_few_lines() {
     assert!(reports[0].contains("stream 0 "), "{}", reports[0]);
     assert!(reports[20].contains("480 more"), "{}", reports[20]);
 }
+
+/// A connection with an open request on stream 1, on which the peer accepts
+/// `window` octets of DATA.
+fn responding_connection(window: i64) -> Connection<tokio::io::DuplexStream> {
+    let (_client, server) = tokio::io::duplex(1);
+    let mut conn = Connection::new(server, None);
+    inject_responded_stream(&mut conn, 1);
+    if let Some(entry) = conn.streams.get_mut(&1) {
+        entry.send_window = window;
+        entry.remote_ended = true;
+    }
+    conn
+}
+
+/// Takes what the connection has written: the octets of DATA, and whether the
+/// stream was ended.
+fn sent(conn: &mut Connection<tokio::io::DuplexStream>) -> (usize, bool) {
+    let frames = decode_frames(&std::mem::take(&mut conn.out));
+    let mut octets = 0;
+    let mut ended = false;
+    for frame in frames {
+        assert!(!ended, "a frame after the end: {frame:?}");
+        ended = match frame {
+            Frame::Data {
+                data, end_stream, ..
+            } => {
+                octets += data.len();
+                end_stream
+            }
+            Frame::Headers { end_stream, .. } => {
+                assert!(end_stream, "trailers end the stream");
+                true
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+    }
+    (octets, ended)
+}
+
+fn response_data(length: usize, end_stream: bool) -> StreamMsg {
+    StreamMsg::Data {
+        data: Bytes::from(vec![0; length]),
+        end_stream,
+    }
+}
+
+fn response_trailers() -> StreamMsg {
+    StreamMsg::Trailers {
+        trailers: http::HeaderMap::from_iter([(
+            http::HeaderName::from_static("x-sum"),
+            http::HeaderValue::from_static("1"),
+        )]),
+    }
+}
+
+// Requirement: whatever ends a response goes out after all of its data
+// (RFC 9113 Section 8.1), and as soon as the data is gone, since only DATA is
+// flow controlled (Section 6.9).
+#[test]
+fn a_response_ends_after_the_data_that_waits_for_a_window() {
+    let ends: [fn() -> StreamMsg; 3] = [
+        response_trailers,
+        || response_data(0, true),
+        || response_data(3, true),
+    ];
+    for (case, end) in ends.into_iter().enumerate() {
+        let total = if case == 2 { 13 } else { 10 };
+        // The stream waits for its own window.
+        let mut conn = responding_connection(4);
+        conn.handle_stream_msg(1, response_data(10, false));
+        conn.handle_stream_msg(1, end());
+        conn.handle_stream_msg(1, StreamMsg::Closed);
+        assert_eq!(sent(&mut conn), (4, false), "case {case}");
+        conn.handle_window_update(1, 2);
+        assert_eq!(sent(&mut conn), (2, false), "case {case}");
+        conn.handle_window_update(1, total - 6);
+        assert!(sent(&mut conn).1, "case {case}");
+        assert!(conn.streams.is_empty(), "case {case}");
+
+        // It waits for the window of the connection, which the data uses up.
+        let mut conn = responding_connection(100);
+        conn.conn_window = 0;
+        conn.handle_stream_msg(1, response_data(10, false));
+        conn.handle_stream_msg(1, end());
+        conn.handle_stream_msg(1, StreamMsg::Closed);
+        assert_eq!(sent(&mut conn), (0, false), "case {case}");
+        conn.handle_window_update(0, total);
+        assert_eq!(sent(&mut conn), (total as usize, true), "case {case}");
+        assert!(conn.streams.is_empty(), "case {case}");
+    }
+}
+
+// Requirement: a failed response is cut off at once, and never looks complete.
+#[test]
+fn a_failed_response_is_reset_without_its_waiting_data() {
+    let mut conn = responding_connection(4);
+    conn.handle_stream_msg(1, response_data(10, false));
+    assert_eq!(sent(&mut conn), (4, false));
+    let error_code = Reason::InternalError.code();
+    conn.handle_stream_msg(1, StreamMsg::Reset { error_code });
+    conn.handle_stream_msg(1, StreamMsg::Closed);
+    conn.handle_window_update(0, 100);
+    let frames = decode_frames(&conn.out);
+    assert!(
+        matches!(frames[..], [Frame::Reset { stream_id: 1, error_code: code }] if code == error_code),
+        "{frames:?}"
+    );
+}

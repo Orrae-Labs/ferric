@@ -744,7 +744,7 @@ where
         let mut stalled = Vec::new();
         for (id, entry) in &mut self.streams {
             match entry.kind {
-                StreamKind::Request | StreamKind::Connect if !entry.pending_data.is_empty() => {
+                StreamKind::Request | StreamKind::Connect if !entry.pending.is_empty() => {
                     entry.stalled_checks += 1;
                     if entry.stalled_checks > STALL_CHECKS {
                         stalled.push(*id);
@@ -775,7 +775,7 @@ where
                 return;
             }
             self.conn_window += inc;
-            self.drain_pending_data();
+            self.drain_pending();
         } else {
             let Some(entry) = self.streams.get_mut(&stream_id) else {
                 // WINDOW_UPDATE on an idle stream is a connection
@@ -791,7 +791,7 @@ where
                 return;
             }
             entry.send_window += inc;
-            self.pump_stream_data(stream_id);
+            self.pump_stream(stream_id);
         }
     }
 
@@ -805,8 +805,16 @@ where
         if entry.local_ended {
             return false;
         }
-        let Some((data, end_stream)) = entry.pending_data.front_mut() else {
-            return false;
+        let (data, end_stream) = match entry.pending.front_mut() {
+            Some(Outgoing::Data { data, end_stream }) => (data, end_stream),
+            Some(Outgoing::Trailers(trailers)) => {
+                let trailers = std::mem::take(trailers);
+                entry.pending.pop_front();
+                self.write_trailers(stream_id, &trailers);
+                self.end_response(stream_id);
+                return false;
+            }
+            None => return false,
         };
         // An empty frame is not flow controlled (RFC 9113 Section 6.9.1).
         let window = if data.is_empty() {
@@ -830,21 +838,46 @@ where
             entry.stalled_checks = 0;
         }
         if sent_all {
-            entry.pending_data.pop_front();
+            entry.pending.pop_front();
         }
         if end {
-            entry.local_ended = true;
-            if entry.task_done {
-                self.retire_stream(stream_id);
-            }
+            self.end_response(stream_id);
         }
         !end
+    }
+
+    /// The last frame of a response was sent.
+    fn end_response(&mut self, stream_id: u32) {
+        let Some(entry) = self.streams.get_mut(&stream_id) else {
+            return;
+        };
+        entry.local_ended = true;
+        if entry.task_done {
+            self.retire_stream(stream_id);
+        }
+    }
+
+    /// Sends a trailer section, which ends the stream.
+    fn write_trailers(&mut self, stream_id: u32, trailers: &http::HeaderMap) {
+        let fields: SmallVec<[HpackHeader; 8]> = trailers
+            .iter()
+            .map(|(name, value)| {
+                HpackHeader::new(
+                    Bytes::copy_from_slice(name.as_str().as_bytes()),
+                    Bytes::copy_from_slice(value.as_bytes()),
+                )
+            })
+            .collect();
+        self.frame_buffer.clear();
+        self.encoder.encode(&fields, &mut self.frame_buffer);
+        self.writer
+            .write_field_block(&mut self.out, stream_id, true, &self.frame_buffer);
     }
 
     /// Sends what is queued for one stream, until the window is used up or the
     /// queue is empty.
     #[inline]
-    pub(crate) fn pump_stream_data(&mut self, stream_id: u32) {
+    pub(crate) fn pump_stream(&mut self, stream_id: u32) {
         while self.send_queued_frame(stream_id) {}
     }
 
@@ -852,13 +885,13 @@ where
     /// or of all streams opened up. They take turns with one frame each, so a
     /// large response doesn't hold up the small ones.
     #[inline]
-    pub(crate) fn drain_pending_data(&mut self) {
+    pub(crate) fn drain_pending(&mut self) {
         let mut ids = std::mem::take(&mut self.drain_ids);
         ids.clear();
         ids.extend(
             self.streams
                 .iter()
-                .filter(|(_, entry)| !entry.pending_data.is_empty())
+                .filter(|(_, entry)| !entry.pending.is_empty())
                 .map(|(id, _)| *id),
         );
         while !ids.is_empty() {
@@ -875,13 +908,13 @@ where
     ///
     /// Flow-control backpressure (RFC 9113 Section 6.9): when a stream
     /// still has queued DATA that the peer's window could not absorb
-    /// (`pending_data` non-empty), its channel is left alone. The stream
+    /// (`pending` non-empty), its channel is left alone. The stream
     /// task then parks on the bounded channel (capacity 8) instead of
     /// the connection buffering an unbounded response and eventually
     /// resetting a slow consumer (notably hyper clients fetching large
     /// static files through a proxy, where WINDOW_UPDATEs arrive later
     /// than the file chunks). The queued DATA is flushed by a later
-    /// WINDOW_UPDATE via `drain_pending_data`; only then is the channel
+    /// WINDOW_UPDATE via `drain_pending`; only then is the channel
     /// drained again.
     #[inline]
     pub(crate) fn drain_outbound(&mut self) {
@@ -897,11 +930,11 @@ where
         for stream_id in ids.iter() {
             // Leave flow-control-blocked streams in their channels so the
             // producer blocks (backpressure) instead of growing
-            // `pending_data` without bound.
+            // `pending` without bound.
             if self
                 .streams
                 .get(stream_id)
-                .is_some_and(|e| !e.pending_data.is_empty())
+                .is_some_and(|e| !e.pending.is_empty())
             {
                 continue;
             }
@@ -982,7 +1015,7 @@ where
                     return;
                 }
                 // No queue-depth reset here: when the peer's window is
-                // exhausted the chunk stays in `pending_data` and the
+                // exhausted the chunk stays in `pending` and the
                 // channel is left undrained (see `drain_outbound`), so
                 // the stream task parks on backpressure until a
                 // WINDOW_UPDATE reopens the window. Resetting a slow
@@ -990,31 +1023,19 @@ where
                 // static files behind hyper clients, whose WINDOW_UPDATEs
                 // legitimately lag the file chunks.
                 entry.response_started = true;
-                entry.pending_data.push_back((data, end_stream));
-                self.pump_stream_data(stream_id);
+                entry.pending.push_back(Outgoing::Data { data, end_stream });
+                self.pump_stream(stream_id);
             }
-            StreamMsg::Trailers { trailers, .. } => {
-                let entry = match self.streams.get_mut(&stream_id) {
-                    Some(entry) => entry,
-                    None => return,
+            StreamMsg::Trailers { trailers } => {
+                let Some(entry) = self.streams.get_mut(&stream_id) else {
+                    return;
                 };
                 if entry.local_ended {
                     return;
                 }
-                entry.local_ended = true;
                 entry.response_started = true;
-                self.frame_buffer.clear();
-                let mut headers: SmallVec<[HpackHeader; 8]> =
-                    SmallVec::with_capacity(trailers.len());
-                for (name, value) in trailers.iter() {
-                    headers.push(HpackHeader::new(
-                        Bytes::copy_from_slice(name.as_str().as_bytes()),
-                        Bytes::copy_from_slice(value.as_bytes()),
-                    ));
-                }
-                self.encoder.encode(&headers, &mut self.frame_buffer);
-                self.writer
-                    .write_field_block(&mut self.out, stream_id, true, &self.frame_buffer);
+                entry.pending.push_back(Outgoing::Trailers(trailers));
+                self.pump_stream(stream_id);
             }
             StreamMsg::Reset { error_code, .. } => {
                 let reason_name = Reason::from_code(error_code)
@@ -1032,8 +1053,8 @@ where
                 // The task ended for good. If the whole response was
                 // already sent (END_STREAM flushed), tear down now.
                 // Otherwise flow control left DATA queued in
-                // `pending_data`; keep the stream alive so a later
-                // WINDOW_UPDATE (via `drain_pending_data`) can flush it.
+                // `pending`; keep the stream alive so a later
+                // WINDOW_UPDATE (via `drain_pending`) can flush it.
                 let entry = match self.streams.get_mut(&stream_id) {
                     Some(entry) => entry,
                     None => return,

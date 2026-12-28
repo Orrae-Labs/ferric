@@ -18,7 +18,7 @@
 //!   [`StreamEntry`]: on RST_STREAM, and when the connection ends.
 //!
 //! Flow control lives on the connection side (C2): this module queues
-//! DATA via `StreamEntry::pending_data` and the connection drains it
+//! DATA via `StreamEntry::pending` and the connection drains it
 //! under the flow-control windows.
 
 use std::{
@@ -87,6 +87,18 @@ pub(crate) enum StreamMsg {
     Closed,
 }
 
+/// Response content that waits for its turn, or for the windows of the peer.
+#[derive(Debug)]
+pub(crate) enum Outgoing {
+    Data {
+        data: Bytes,
+        end_stream: bool,
+    },
+    /// End the stream. They are not flow controlled, but wait for the data
+    /// before them (RFC 9113 Section 8.1).
+    Trailers(HeaderMap),
+}
+
 /// What a stream is used for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StreamKind {
@@ -126,7 +138,7 @@ pub(crate) struct StreamEntry {
     pub(crate) data_sum: u64,
     /// The stream task has finished and signalled `StreamMsg::Closed`
     /// (its message channel is now empty). The stream itself lives on
-    /// until `local_ended` so any flow-controlled `pending_data` can
+    /// until `local_ended` so any flow-controlled `pending` can
     /// still be drained by WINDOW_UPDATE.
     pub(crate) task_done: bool,
     /// Server-side flow-control window for this stream (RFC 9113
@@ -135,12 +147,12 @@ pub(crate) struct StreamEntry {
     /// DATA octets that the peer may still send on this stream (RFC 9113
     /// Section 6.9). Negative after a SETTINGS that made it smaller.
     pub(crate) recv_window: i64,
-    /// DATA chunks queued because the peer's flow-control window ran
-    /// out; each entry is `(bytes, end_stream)`. Drained as the window
-    /// opens up (WINDOW_UPDATE or SETTINGS_INITIAL_WINDOW_SIZE).
-    pub(crate) pending_data: VecDeque<(Bytes, bool)>,
+    /// Content of the response that is not sent yet, mostly because the
+    /// flow-control window of the peer ran out. Sent as the window opens up
+    /// (WINDOW_UPDATE or SETTINGS_INITIAL_WINDOW_SIZE).
+    pub(crate) pending: VecDeque<Outgoing>,
     pub(crate) kind: StreamKind,
-    /// At how many checks in a row `pending_data` waited, with nothing sent in
+    /// At how many checks in a row `pending` waited, with nothing sent in
     /// the meantime.
     pub(crate) stalled_checks: u32,
 }
@@ -160,7 +172,7 @@ impl StreamEntry {
             task_done: false,
             send_window: 65535,
             recv_window: 65535,
-            pending_data: VecDeque::new(),
+            pending: VecDeque::new(),
             kind: StreamKind::Request,
             stalled_checks: 0,
         }

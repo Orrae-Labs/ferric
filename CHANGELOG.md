@@ -463,6 +463,7 @@
 - **HTTP/2 clients can finish after the backend**: when a backend ended its side of a WebSocket first, Ferron reset the stream of an HTTP/2 client, and what the client still sent was lost. It now arrives, as over HTTP/1.1, until the client ends its side too or the tunnel is silent for too long.
 - **Several stalled HTTP/2 uploads no longer hold up the others**: with three uploads on a connection that a backend didn't read, a fourth one could stop for good, although there was room for it. Ferron held back the credit that lets the client go on. The connection now also has room for 16 such uploads instead of four.
 - **HTTP/3 requests with several `Content-Length` lines are refused**: Ferron answers them with `400`, also if the values are the same, as over HTTP/1.1 and HTTP/2.
+- **HTTP/2 responses with trailers arrive whole**: when a client read a response with trailers slower than Ferron sent it, for example a gRPC or proxied response, Ferron sent the trailers before the data that still waited. The response ended early but looked complete. Trailers now follow the data.
 
 #### HTTP basic authentication
 
