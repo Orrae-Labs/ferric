@@ -219,6 +219,7 @@
 - **WebSocket works with HTTP/2 backends**: with `http2` or `http2_only`, an HTTP/1.1 client that asked for a WebSocket got `200` instead of `101`, and no data passed through in either direction. Upgrades to HTTP/2 backends now work for HTTP/1.1 and HTTP/2 clients, including `Sec-WebSocket-Accept`, large messages and the end of one direction. If the backend does not offer extended CONNECT (RFC 8441), Ferron uses HTTP/1.1 for the upgrade if it can, and otherwise answers `502` and logs the reason
 - **WebSocket over HTTP/2 works with HTTP/1.1 backends**: with `h2_enable_connect_protocol`, a backend got the upgrade of an HTTP/2 client without a `Sec-WebSocket-Key` and refused it, the client got `101` instead of `200`, and the end of a long message could stay in Ferron. Ferron now sends a key of its own, checks the answer of the backend, and passes on every message in full
 - **The backend gets the body length that Ferron counted**: Ferron passed the `Content-Length` of a request on as text, whether it could read the number or not. It now sends the number that it checks the body against, and answers `400` if there is none. A body over HTTP/3 that is longer than its `Content-Length` also gets `400`.
+- **A request without its body does not affect the next one**: if a request declared a body that was not there, Ferron sent only its header and used the connection to the backend again. Ferron now ends that connection, and answers with `400`.
 
 #### Forward proxy
 

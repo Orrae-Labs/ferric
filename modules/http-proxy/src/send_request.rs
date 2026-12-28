@@ -181,18 +181,20 @@ impl hyper::body::Body for ProxyBody {
 
     #[inline]
     fn size_hint(&self) -> hyper::body::SizeHint {
-        self.inner
-            .lock()
-            .as_ref()
-            .map_or_default(|i| i.inner.size_hint())
+        self.inner.lock().as_ref().map_or_default(|i| {
+            i.missing
+                .map_or_else(|| i.inner.size_hint(), hyper::body::SizeHint::with_exact)
+        })
     }
 
+    /// A body that lacks a part of its declared length has not ended, even if
+    /// nothing more will come. `hyper` then asks for it, and closes the
+    /// connection instead of leaving the backend to wait for the rest.
     #[inline]
     fn is_end_stream(&self) -> bool {
-        self.inner
-            .lock()
-            .as_ref()
-            .is_some_and(|i| i.inner.is_end_stream())
+        self.inner.lock().as_ref().is_some_and(|i| {
+            i.missing.is_none_or(|missing| missing == 0) && i.inner.is_end_stream()
+        })
     }
 }
 
@@ -1380,6 +1382,50 @@ mod tests {
             assert_eq!(sent_at.is_some(), is_sent, "{length:?} {polls}");
             assert_eq!(sent_at == Some(start), polls == 0, "{length:?} {polls}");
         }
+    }
+
+    // Requirement: a connection is not used again if the backend still waits for
+    // a part of the declared body, also if it answers at once.
+    #[test]
+    fn a_body_that_lacks_a_part_ends_the_connection() {
+        use hyper::body::Body as _;
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0; 1024];
+                while stream.read(&mut request).is_ok_and(|length| length > 0) {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .unwrap();
+                }
+            }
+        });
+        let runtime = zincio::RuntimeBuilder::new().build().unwrap();
+        runtime.block_on(async move {
+            for (length, is_reusable) in [(None, true), (Some(0), true), (Some(80), false)] {
+                let stream = zincio::net::PollTcpStream::connect(address).await.unwrap();
+                let stream = crate::send_net_io::SendTcpStreamPoll::new(stream);
+                let mut wrapper = http1_handshake(stream, ()).await.unwrap();
+                assert!(wrapper.wait_ready(None).await);
+
+                let body = ProxyBody::with_length(empty_body(), length);
+                assert_eq!(body.is_end_stream(), is_reusable, "{length:?}");
+                let mut request = Request::new(body.clone());
+                *request.method_mut() = http::Method::POST;
+                if let Some(length) = length {
+                    request
+                        .headers_mut()
+                        .insert("content-length", length.into());
+                }
+                let result = wrapper.send_request(request).await;
+                assert_eq!(body.is_broken_off(), !is_reusable, "{length:?}");
+                let is_ready = result.is_ok() && wrapper.wait_ready(None).await;
+                assert_eq!(is_ready, is_reusable, "{length:?}");
+            }
+        });
     }
 
     // Requirement: a request can be sent again as long as nothing of its body
