@@ -83,7 +83,7 @@ impl PoolStatsCollector {
     }
 
     #[inline]
-    pub(super) fn record_local_limit(&self, upstream: &Arc<ResolvedUpstream>, local_limit: usize) {
+    pub(crate) fn record_local_limit(&self, upstream: &Arc<ResolvedUpstream>, local_limit: usize) {
         let entry = self.local_limits.get(upstream).unwrap_or_else(|| {
             self.local_limits
                 .entry(upstream.clone())

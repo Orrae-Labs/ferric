@@ -11,8 +11,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread::ThreadId;
 
-use rustc_hash::FxHashMap;
-
 mod pool;
 mod stats;
 
@@ -249,8 +247,6 @@ impl Drop for PooledConnection {
 pub(crate) struct ConnectionManager {
     /// Pre-thread global limit. Uses `AtomicUsize` for thread-safe interior mutability.
     global_limit_per_thread: AtomicUsize,
-    /// Per-upstream limits as configured. Each thread applies them on its own.
-    local_limits: parking_lot::RwLock<FxHashMap<Arc<ResolvedUpstream>, usize>>,
     /// Available parallelism for thread-local pool sizing.
     available_parallelism: usize,
 }
@@ -270,23 +266,8 @@ impl ConnectionManager {
         };
         Self {
             global_limit_per_thread: AtomicUsize::new(per_thread),
-            local_limits: parking_lot::RwLock::new(FxHashMap::default()),
             available_parallelism,
         }
-    }
-
-    /// Set or update a per-upstream local connection limit.
-    #[inline]
-    pub(crate) fn set_local_limit(&self, upstream: Arc<ResolvedUpstream>, limit: usize) -> usize {
-        POOL_STATS.record_local_limit(&upstream, limit);
-        self.local_limits.write().insert(upstream, limit);
-        limit
-    }
-
-    /// Get the local limit value for an upstream.
-    #[inline]
-    pub(crate) fn get_local_limit(&self, upstream: &Arc<ResolvedUpstream>) -> Option<usize> {
-        self.local_limits.read().get(upstream).copied()
     }
 
     /// Updates the global concurrent connections limit.
@@ -320,14 +301,15 @@ impl ConnectionManager {
     /// Pulls a slot from the pool, with an idle connection if there is one.
     ///
     /// Waits while other requests use every connection that the global limit or
-    /// `local_limit` allows.
+    /// the limit of the upstream allows. Each thread applies the limit of the
+    /// upstream on its own.
     #[expect(
         clippy::future_not_send,
         reason = "the pools belong to one thread, and so do the requests that use them"
     )]
-    pub(crate) async fn pull(&self, key: PoolKey, local_limit: Option<usize>) -> PooledConnection {
+    pub(crate) async fn pull(&self, key: PoolKey) -> PooledConnection {
         let upstream = Arc::clone(&key.upstream);
-        let local_limit = local_limit.map(|limit| (Arc::clone(&upstream), limit));
+        let local_limit = upstream.limit.map(|limit| (Arc::clone(&upstream), limit));
         let (item, evicted) = self
             .pool(&upstream)
             .wait_and_pull(key, local_limit, check_ready)
@@ -455,7 +437,7 @@ mod tests {
 
     /// Pulls from a pool that has a free slot.
     fn pull_now(cm: &ConnectionManager, key: PoolKey) -> PooledConnection {
-        let pull = std::pin::pin!(cm.pull(key, None));
+        let pull = std::pin::pin!(cm.pull(key));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         match pull.poll(&mut cx) {
             std::task::Poll::Ready(connection) => connection,
@@ -463,8 +445,8 @@ mod tests {
         }
     }
 
-    fn obtain_test_connection() -> (PooledConnection, ConnectionManager, Arc<ResolvedUpstream>) {
-        let upstream = Arc::new(crate::types::upstream::ResolvedUpstream {
+    fn upstream_with_limit(limit: Option<usize>) -> Arc<ResolvedUpstream> {
+        Arc::new(ResolvedUpstream {
             proxy_to: "http://backend".to_string(),
             connect_to: None,
             proxy_unix: None,
@@ -474,11 +456,31 @@ mod tests {
                 priority: 0,
                 connection_timeout: None,
                 idle_timeout: std::time::Duration::from_secs(60),
-                limit: None,
+                limit,
                 settings: Arc::default(),
             },
             dns_status: crate::types::upstream::DnsResolutionStatus::default(),
-        });
+        })
+    }
+
+    #[test]
+    fn a_request_waits_at_the_limit_of_its_upstream() {
+        let cm = ConnectionManager::with_global_limit(usize::MAX);
+        let limited = upstream_with_limit(Some(1));
+        let held = pull_now(&cm, key(&limited));
+
+        let mut waiting = Box::pin(cm.pull(key(&limited)));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        // Another upstream is not held back.
+        drop(pull_now(&cm, key(&upstream_with_limit(None))));
+
+        drop(held);
+        assert!(waiting.as_mut().poll(&mut cx).is_ready());
+    }
+
+    fn obtain_test_connection() -> (PooledConnection, ConnectionManager, Arc<ResolvedUpstream>) {
+        let upstream = upstream_with_limit(None);
         let item = crate::send_request::SendRequestWrapper::empty();
 
         let cm = ConnectionManager::with_global_limit(2);

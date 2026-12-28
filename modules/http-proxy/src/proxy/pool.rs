@@ -42,8 +42,6 @@ pub(super) struct PoolTarget<'a> {
     pub proxy_url: &'a http::Uri,
     /// Client IP for the PROXY protocol header, if one is sent.
     pub client_ip: Option<IpAddr>,
-    /// Per-upstream connection limit, if any.
-    pub local_limit: Option<usize>,
     /// Idle timeout of pooled connections to this backend.
     pub idle_timeout: Duration,
     /// Whether the backend is reached over TLS.
@@ -82,7 +80,7 @@ async fn pull_item(
 ) -> Result<PooledConnection, ProxyError> {
     let mut pull_start = None;
     let item_fut = async {
-        let pull = target.cm.pull(target.key(), target.local_limit);
+        let pull = target.cm.pull(target.key());
         let Some(limit) = target.upstream.connection_timeout else {
             return Ok(pull.await);
         };
