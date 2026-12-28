@@ -516,6 +516,7 @@
 - **`scgi` and `fcgi_pass` come after the access checks in every build**: in a custom build without the forward proxy module, `scgi` and `fcgi_pass` could answer before `basic_auth`, `auth_to`, `block` and `abort`. The default build was not affected.
 - **Broken response headers are an error, not a page**: when a CGI program or a FastCGI or SCGI backend sent more than 16 KB before the end of its headers, or ended before that, Ferron sent the headers, `Set-Cookie` included, as the text of a page with status 200, and left a part of the output out. A program that sent nothing gave an empty page with status 200. The client now gets a `500`. The headers can still take up to 16 KB, and output that arrives together with the headers no longer counts.
 - **`Location` no longer replaces the status of the application**: an answer such as `Status: 201 Created` with a `Location` header reached the client as a `302` when `Status` came first, as PHP sends it. The status of a CGI program or a FastCGI or SCGI backend now stays. `Location` without `Status` is still a `302`.
+- **Applications can't change the connection to the client**: a CGI program or a FastCGI or SCGI backend that sent a header such as `Transfer-Encoding: gzip`, or a status below 200, gave the client a response without a clear end. Ferron now drops `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding` and `Upgrade` from the response of an application, and answers with a `500` when the status is below 200.
 
 #### FastCGI
 

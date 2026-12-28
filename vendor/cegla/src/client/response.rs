@@ -15,6 +15,18 @@ const READ_LENGTH: usize = 4096;
 
 const MAX_HEADERS: usize = 128;
 
+/// Headers about the connection to the client, which belongs to the server. A program cannot
+/// send them (RFC 3875 section 6.3.4).
+const CONNECTION_HEADERS: [&str; 7] = [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
 /// Converts the output of a program into an HTTP response
 ///
 /// # Errors
@@ -46,14 +58,25 @@ where
             status_code = parse_status(header.value).or(status_code);
             continue;
         }
+        if CONNECTION_HEADERS
+            .iter()
+            .any(|name| header.name.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
         is_redirect |= header.name.eq_ignore_ascii_case("location");
         response_builder = response_builder.header(header.name, header.value);
     }
 
     // `Location` without a `Status` is a redirect (RFC 3875 section 6.2.3).
     let default_status_code = if is_redirect { 302 } else { 200 };
+    let status_code = status_code.unwrap_or(default_status_code);
+    if status_code < 200 {
+        // The client would wait for a final response.
+        return Err(invalid_response("its status is not a final one"));
+    }
     response_builder
-        .status(status_code.unwrap_or(default_status_code))
+        .status(status_code)
         .body(CgiIncoming::new(CgiResponseInner { received, stream }))
         .map_err(|error| invalid_response(&error.to_string()))
 }
@@ -233,6 +256,27 @@ mod tests {
             let (parts, _) = convert(&[head.as_bytes(), b"\n\n"]).await.unwrap();
             assert_eq!(parts.status, code, "{head}");
             assert_eq!(parts.headers["location"], "/a");
+        }
+    }
+
+    // Requirement: a program cannot change how the client finds the end of the response.
+    #[tokio::test]
+    async fn a_program_does_not_control_the_connection() {
+        let output = "Transfer-Encoding: gzip\nCONNECTION: close\nTrailer: x\nX-Foo: 1\n\nbody";
+        let (head, body) = convert(&[output.as_bytes()]).await.unwrap();
+        let names: Vec<_> = head.headers.keys().collect();
+        assert_eq!(names, ["x-foo"]);
+        assert_eq!(body, b"body");
+
+        for (status, is_final) in [
+            ("100", false),
+            ("101", false),
+            ("199", false),
+            ("200", true),
+        ] {
+            let output = format!("Status: {status}\n\n");
+            let result = convert(&[output.as_bytes()]).await;
+            assert_eq!(result.is_ok(), is_final, "{status}");
         }
     }
 
