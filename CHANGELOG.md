@@ -576,6 +576,7 @@
 - **A more specific `canary` wins**: a `canary` block in the global or host scope was used instead of the one in a location or host block below it, and the last of several blocks in one scope instead of the first. Ferron now uses the first block of the most specific scope that has one. If a scope has several `canary` blocks, check that the one that should apply comes first.
 
 - **The affinity cookie is checked when the configuration loads**: a `;` in the `path` or `domain` of the `cookie` block, or in the cookie name with `set_cookie`, added other attributes to the cookie. With a control character or a character that is not ASCII, Ferron never set the cookie, and browsers refuse `samesite none` without `secure`, so clients got another variant with each request. All of these are now configuration errors. So is a name with the prefix `__Secure-` or `__Host-` without what browsers require for it. If you use `samesite none`, add `secure`.
+- **Names with variables are refused**: Ferron ignored a `canary` block whose name has a variable, and used the client IP address instead of an `affinity` whose cookie, header or variable name has one. Both are now configuration errors.
 
 ## Ferron 3.0.0-rc.11
 

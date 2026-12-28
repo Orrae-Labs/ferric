@@ -1,7 +1,7 @@
+use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ferron_http::cookie::{self, InvalidCookie};
 
 use crate::config::{CanaryAffinity, SameSiteMode, UnknownSameSite, parse_affinity};
@@ -104,15 +104,9 @@ impl CanaryValidator {
             .with_span(entry_span(entry)));
         };
 
-        // FIXME: the parser reads the name with `as_str`, so an interpolated name
-        // passes here and the whole `canary` block is then ignored.
-        if !matches!(
-            name,
-            ServerConfigurationValue::String(_, _)
-                | ServerConfigurationValue::InterpolatedString(_, _)
-        ) {
+        if name.as_str().is_none() {
             return Err(ConfigurationValidationError::from(
-                "Invalid `canary` — the canary name must be a string",
+                "Invalid `canary`: the canary name must be a string without variables",
             )
             .with_span(entry_span(entry)));
         }
@@ -333,15 +327,9 @@ impl CanaryValidator {
                     ))
                     .with_span(entry_span(entry)));
                 };
-                // FIXME: the parser reads the name with `as_str`, so an interpolated
-                // name passes here and the affinity then falls back to `ip`.
-                if !matches!(
-                    name,
-                    ServerConfigurationValue::String(_, _)
-                        | ServerConfigurationValue::InterpolatedString(_, _)
-                ) {
+                if name.as_str().is_none() {
                     return Err(ConfigurationValidationError::from(format!(
-                        "Invalid `affinity` — the `{keyword}` name must be a string"
+                        "Invalid `affinity`: the `{keyword}` name must be a string without variables"
                     ))
                     .with_span(entry_span(entry)));
                 }
@@ -390,7 +378,10 @@ impl CanaryValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::ServerConfigurationDirectiveEntry;
+    use ferron_core::config::{
+        ServerConfigurationDirectiveEntry, ServerConfigurationInterpolatedStringPart,
+        ServerConfigurationValue,
+    };
     use rustc_hash::FxHashMap;
     use std::sync::Arc;
 
@@ -431,6 +422,28 @@ mod tests {
 
     fn validate_cookie(name: &str, value: &str) -> Result<(), String> {
         validate_cookie_directive(name, string_entry(&[value]))
+    }
+
+    // Requirement: a name that would have no effect is refused. Neither the name
+    // of a canary nor the one of its affinity can have variables.
+    #[test]
+    fn names_cannot_have_variables() {
+        let variable = ServerConfigurationInterpolatedStringPart::Variable("env.X".to_owned());
+        let variable = ServerConfigurationValue::InterpolatedString(vec![variable], None);
+        for keyword in ["cookie", "header", "hash"] {
+            let mut entry = string_entry(&[keyword, "x"]);
+            assert!(CanaryValidator::validate_affinity_entry(&entry).is_ok());
+            entry.args[1] = variable.clone();
+            let error = CanaryValidator::validate_affinity_entry(&entry).unwrap_err();
+            let expected = format!("the `{keyword}` name must be a string without variables");
+            assert!(error.to_string().contains(&expected), "{error}");
+        }
+
+        let mut entry = string_entry(&["x"]);
+        entry.args[0] = variable;
+        let error = CanaryValidator::validate_canary_entry(&entry).unwrap_err();
+        let expected = "the canary name must be a string without variables";
+        assert!(error.to_string().contains(expected), "{error}");
     }
 
     #[test]
