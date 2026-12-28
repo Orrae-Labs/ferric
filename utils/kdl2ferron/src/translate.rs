@@ -2954,7 +2954,34 @@ fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut Block
         diagnostics,
         ..
     } = ctx;
-    let value = node.entries.first().and_then(|e| kdl_i64(&e.value));
+    let argument = node.entries.first().map(|entry| &entry.value);
+    // Ferron 2 had no limit then.
+    let is_unlimited = argument.is_some_and(|value| matches!(value, kdlite::dom::Value::Null));
+    if is_unlimited && node.name() == "auth_to_concurrent_conns" {
+        diagnostics.warn(
+            "Directive 'auth_to_concurrent_conns #null' became 'auth_to_concurrent_conns false', which means no limit. Ferron 3 recommends a limit.",
+        );
+        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
+            trailing_comment: None,
+            name: node.name().to_string(),
+            args: vec![ferronconf::Value::Boolean(
+                false,
+                ferronconf::Span { line: 0, column: 0 },
+            )],
+            block: None,
+            span: ferronconf::Span { line: 0, column: 0 },
+        }));
+        return;
+    }
+    let value = if is_unlimited {
+        diagnostics.warn(format!(
+            "Directive '{} #null' became the highest limit, because Ferron 3 always has one. Set a limit that the server can handle, or remove the directive for the default.",
+            node.name()
+        ));
+        Some(i64::MAX)
+    } else {
+        argument.and_then(kdl_i64)
+    };
     if let Some(value) = value {
         if value < 1 {
             diagnostics.warn(format!(
@@ -4719,6 +4746,25 @@ mod tests {
 
             let output = translate_source(&format!("globals {{\n  {name} 1\n}}\n"));
             assert!(output.contains(&format!("{name} 1")), "{output}");
+        }
+    }
+
+    // Requirement: no limit does not become the default limit unnoticed.
+    #[test]
+    fn a_missing_connection_limit_stays_out_of_the_way() {
+        for (name, expected) in [
+            ("proxy_concurrent_conns", "9223372036854775807"),
+            ("auth_to_concurrent_conns", "false"),
+        ] {
+            let source = format!("globals {{\n  {name} #null\n}}\n");
+            let document = kdlite::dom::Document::parse(&source).unwrap().into_owned();
+            let mut diagnostics = MigrationDiagnostics::new();
+            let output = translate(&document, &mut HashMap::new(), &mut diagnostics)
+                .unwrap()
+                .to_string();
+            assert!(output.contains(&format!("{name} {expected}")), "{output}");
+            assert_eq!(diagnostics.warnings.len(), 1);
+            assert!(diagnostics.warnings[0].contains(name));
         }
     }
 
