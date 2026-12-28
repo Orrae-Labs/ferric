@@ -480,30 +480,42 @@ fn collect_first_string(config: &ServerConfigurationBlock, name: &str) -> Option
     config.get_value(name).and_then(string_value)
 }
 
-/// Why the certificates of a [`TlsClientAuthCaSource`] cannot be used.
+/// A `client_auth_ca` file that cannot be used.
 #[derive(Debug)]
-pub enum ClientCaError {
+pub struct ClientCaError {
+    pub file: String,
+    pub reason: UnusableCaFile,
+}
+
+/// Why the certificates of a CA file cannot be used.
+#[derive(Debug)]
+pub enum UnusableCaFile {
     Unreadable(std::io::Error),
     MalformedPem(rustls_pki_types::pem::Error),
     InvalidCertificate(rustls::Error),
+    NoCertificates,
 }
 
 impl std::fmt::Display for ClientCaError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unreadable(error) => error.fmt(f),
-            Self::MalformedPem(error) => error.fmt(f),
-            Self::InvalidCertificate(error) => error.fmt(f),
+        write!(f, "Cannot use the `client_auth_ca` file {:?}: ", self.file)?;
+        match &self.reason {
+            UnusableCaFile::Unreadable(error) => error.fmt(f),
+            UnusableCaFile::MalformedPem(error) => error.fmt(f),
+            UnusableCaFile::InvalidCertificate(error) => error.fmt(f),
+            UnusableCaFile::NoCertificates => f.write_str("it has no PEM certificate"),
         }
     }
 }
 
 impl std::error::Error for ClientCaError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Unreadable(error) => error.source(),
-            Self::MalformedPem(error) => error.source(),
-            Self::InvalidCertificate(error) => error.source(),
+        match &self.reason {
+            // `Display` already prints these errors.
+            UnusableCaFile::Unreadable(error) => error.source(),
+            UnusableCaFile::MalformedPem(error) => error.source(),
+            UnusableCaFile::InvalidCertificate(error) => error.source(),
+            UnusableCaFile::NoCertificates => None,
         }
     }
 }
@@ -519,12 +531,10 @@ pub fn build_root_cert_store(
 
     match ca_source {
         TlsClientAuthCaSource::SingleCaCert(path) => {
-            let certs = load_ca_cert_file(path)?;
-            for cert in certs {
-                root_store
-                    .add(cert)
-                    .map_err(ClientCaError::InvalidCertificate)?;
-            }
+            root_store = load_ca_file(path).map_err(|reason| ClientCaError {
+                file: path.clone(),
+                reason,
+            })?;
         }
         TlsClientAuthCaSource::SystemRoots => {
             let native_certs = rustls_native_certs::load_native_certs();
@@ -547,21 +557,27 @@ pub fn build_root_cert_store(
     Ok(Arc::new(root_store))
 }
 
-fn load_ca_cert_file(
-    path: &str,
-) -> Result<Vec<rustls_pki_types::CertificateDer<'static>>, ClientCaError> {
-    let mut file = std::fs::File::open(path).map_err(ClientCaError::Unreadable)?;
-    rustls_pki_types::CertificateDer::pem_reader_iter(&mut file)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| match e {
-            rustls_pki_types::pem::Error::Io(err) => ClientCaError::Unreadable(err),
+fn load_ca_file(path: &str) -> Result<rustls::RootCertStore, UnusableCaFile> {
+    let mut file = std::fs::File::open(path).map_err(UnusableCaFile::Unreadable)?;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pki_types::CertificateDer::pem_reader_iter(&mut file) {
+        let cert = cert.map_err(|e| match e {
+            rustls_pki_types::pem::Error::Io(err) => UnusableCaFile::Unreadable(err),
             err @ (rustls_pki_types::pem::Error::MissingSectionEnd { .. }
             | rustls_pki_types::pem::Error::IllegalSectionStart { .. }
             | rustls_pki_types::pem::Error::Base64Decode(_)
             | rustls_pki_types::pem::Error::NoItemsFound
             | rustls_pki_types::pem::Error::SectionTooLarge
-            | _) => ClientCaError::MalformedPem(err),
-        })
+            | _) => UnusableCaFile::MalformedPem(err),
+        })?;
+        roots
+            .add(cert)
+            .map_err(UnusableCaFile::InvalidCertificate)?;
+    }
+    if roots.is_empty() {
+        return Err(UnusableCaFile::NoCertificates);
+    }
+    Ok(roots)
 }
 
 fn directive_value<'a>(

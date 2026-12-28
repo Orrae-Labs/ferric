@@ -925,7 +925,7 @@ fn a_client_ca_without_a_value_stops_the_load() {
 
 /// Files that hold no usable CA certificate, and the error for each.
 fn unusable_ca_files(dir: &Path) -> Vec<(std::path::PathBuf, &'static str)> {
-    let no_ca = "no root trust anchors";
+    let no_ca = "no PEM certificate";
     let mut files = vec![
         (dir.join("absent.pem"), "No such file"),
         (dir.to_path_buf(), "Is a directory"),
@@ -957,7 +957,8 @@ fn a_client_ca_file_that_cannot_be_used_stops_the_load() {
         for (unusable, error) in unusable_ca_files(lab.path()) {
             let unusable = unusable.display().to_string();
             let log = Ferron::refused(lab.path(), "backend", &config.replace(&ca, &unusable));
-            assert!(log.contains(error), "{unusable}: {log}");
+            let names_the_file = log.contains(&format!("`client_auth_ca` file {unusable:?}"));
+            assert!(names_the_file && log.contains(error), "{unusable}: {log}");
         }
     }
 }
@@ -971,11 +972,18 @@ fn a_reload_with_an_unusable_client_ca_file_keeps_the_old_one() {
     let identity = lab.ca.client("edge");
     let other = Ca::new(lab.path(), "other-ca").client("other");
     let ca = lab.ca.cert.display().to_string();
-    for (index, (unusable, _)) in unusable_ca_files(lab.path()).iter().enumerate() {
+    for (index, (unusable, error)) in unusable_ca_files(lab.path()).iter().enumerate() {
         backend.reload_with(&config.replace(&ca, &unusable.display().to_string()));
         wait_until("the reload is refused", || {
             backend.log().matches("reload was refused").count() == index + 1
         });
+        let log = backend.log();
+        let names_the_file = |line: &str| line.contains(&format!("{unusable:?}"));
+        assert!(
+            log.lines()
+                .any(|line| names_the_file(line) && line.contains(error)),
+            "{log}"
+        );
         let get = |identity| get_tls(port, &lab.ca.roots(), identity, "app.example", &[]);
         assert_ok(&get(Some(&identity)).unwrap(), "cn=<edge>");
         for refused in [None, Some(&other)] {

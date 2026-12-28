@@ -408,7 +408,7 @@ pub fn build_server_config_builder(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::TlsClientAuthCaSource;
+    use crate::config::{TlsClientAuthCaSource, UnusableCaFile};
     use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, X25519};
     use rustls::pki_types::pem;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
@@ -610,55 +610,51 @@ mod tests {
                 required: true,
                 ca_source: TlsClientAuthCaSource::SingleCaCert(path),
             };
-            build_client_cert_verifier(&client_auth, &Arc::new(post_quantum_provider()))
-                .unwrap_err()
+            let provider = Arc::new(post_quantum_provider());
+            let error = build_client_cert_verifier(&client_auth, &provider).unwrap_err();
+            let text = error.to_string();
+            assert!(std::error::Error::source(&error).is_none());
+            let TlsBuildError::ClientCa(ClientCaError { file, reason }) = error else {
+                panic!("{error:?}");
+            };
+            assert!(text.contains(&format!("{file:?}")), "{text}");
+            (text, reason)
         };
 
         let missing = directory.path().join("missing.pem").display().to_string();
-        let error = verifier(missing.clone());
-        let TlsBuildError::ClientCa(ClientCaError::Unreadable(io_error)) = &error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(io_error.kind(), std::io::ErrorKind::NotFound);
-        assert_eq!(
-            error.to_string(),
-            std::fs::read(missing).unwrap_err().to_string()
+        let (text, reason) = verifier(missing.clone());
+        std::assert_matches!(
+            reason,
+            UnusableCaFile::Unreadable(error) if error.kind() == std::io::ErrorKind::NotFound
         );
-        assert!(std::error::Error::source(&error).is_none());
+        let cause = std::fs::read(missing).unwrap_err().to_string();
+        assert!(text.ends_with(&cause), "{text}");
 
-        let error = verifier(ca_file(
+        let (text, reason) = verifier(ca_file(
             "truncated.pem",
             "-----BEGIN CERTIFICATE-----\nAAAA\n",
         ));
         std::assert_matches!(
-            error,
-            TlsBuildError::ClientCa(ClientCaError::MalformedPem(
-                pem::Error::MissingSectionEnd { .. }
-            ))
+            reason,
+            UnusableCaFile::MalformedPem(pem::Error::MissingSectionEnd { .. })
         );
-        assert!(
-            error.to_string().starts_with("missing section end marker:"),
-            "{error}"
-        );
-        assert!(std::error::Error::source(&error).is_none());
+        assert!(text.contains("missing section end marker:"), "{text}");
+        let not_base64 = "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
         std::assert_matches!(
-            verifier(ca_file(
-                "base64.pem",
-                "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n"
-            )),
-            TlsBuildError::ClientCa(ClientCaError::MalformedPem(pem::Error::Base64Decode(_)))
+            verifier(ca_file("base64.pem", not_base64)).1,
+            UnusableCaFile::MalformedPem(pem::Error::Base64Decode(_))
         );
 
         let not_a_certificate = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
         std::assert_matches!(
-            verifier(ca_file("invalid.pem", not_a_certificate)),
-            TlsBuildError::ClientCa(ClientCaError::InvalidCertificate(
-                rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
+            verifier(ca_file("invalid.pem", not_a_certificate)).1,
+            UnusableCaFile::InvalidCertificate(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::BadEncoding
             ))
         );
         std::assert_matches!(
-            verifier(ca_file("empty.pem", "")),
-            TlsBuildError::ClientVerifier(VerifierBuilderError::NoRootAnchors)
+            verifier(ca_file("empty.pem", "")).1,
+            UnusableCaFile::NoCertificates
         );
     }
 

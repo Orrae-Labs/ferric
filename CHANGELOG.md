@@ -389,6 +389,7 @@
 - **A symbolic link to the session ticket key file stays**: when `file` in `ticket_keys` was a symbolic link, a key rotation replaced the link with a new file. Servers and tools that used the target of the link kept the old keys, so sessions couldn't be resumed between them. Ferron now replaces the target.
 - **Servers and hosts that share a session ticket key file don't lose a new key**: when two of them rotated the keys at the same time, each wrote its own new key, and the file kept only one. Sessions with the other key couldn't be resumed elsewhere or after a restart. A rotation now holds a lock on `<file>.lock`, a new file next to the key file. Handshakes don't wait for the lock.
 - **Reloads don't put off the rotation of session ticket keys**: the `rotation_interval` started again at each start and reload, so a server that was reloaded more often than that never rotated its keys. The interval now starts when the `ticket_keys` file was last written. If the file is older than the interval, Ferron rotates the keys at the first ticket after the start.
+- **Errors about an unusable client CA file name the file**: when Ferron couldn't read the `client_auth_ca` file at startup or on reload, or when it held no valid certificate, the message was only, for example, `No such file or directory (os error 2)`. It now has the path of the file.
 
 #### Admin API and Prometheus endpoint
 
