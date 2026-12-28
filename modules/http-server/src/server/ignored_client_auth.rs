@@ -1,14 +1,40 @@
 //! `tls` settings that Ferron would ignore, although they state a protection.
 
+use std::collections::HashMap;
+
 use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
 
 use super::client_auth_conflicts::located_block;
 use super::is_tls_disabled;
 use crate::config::BlockDirective;
 
+/// The settings in `tls` that protect something and of which only the first one
+/// counts.
+const SINGLE_VALUES: [&str; 13] = [
+    "provider",
+    "cert",
+    "key",
+    "client_auth",
+    "client_auth_required",
+    "client_auth_ca",
+    "ocsp",
+    "ticket_keys",
+    "no_verification",
+    "on_demand",
+    "on_demand_ask",
+    "on_demand_ask_auth",
+    "on_demand_ask_no_verification",
+];
+
+/// The same for the settings in `ticket_keys`.
+const SINGLE_TICKET_VALUES: [&str; 4] = ["file", "auto_rotate", "rotation_interval", "max_keys"];
+
 /// Refuses `tls` directives that are ignored or that state client authentication
-/// without turning it on, in `block` and the blocks nested in it.
+/// without turning it on, in `block` and the blocks nested in it. Also refuses
+/// settings in them that an earlier one of the same name hides.
 ///
 /// # Errors
 ///
@@ -42,7 +68,10 @@ pub(crate) fn check_tls_is_used(
         .get("tls")
         .into_iter()
         .flatten()
-        .try_for_each(check_client_auth_is_on)
+        .try_for_each(|tls| {
+            check_client_auth_is_on(tls)?;
+            check_single_values(tls)
+        })
 }
 
 /// Collects the `tls` directives in nested blocks, with the innermost block.
@@ -84,20 +113,6 @@ fn check_client_auth_is_on(
                 .to_owned(),
         );
     }
-    for name in ["client_auth", "client_auth_required"] {
-        // Only the first one counts.
-        if let Some(entry) = turns_on(name)
-            && !children.get_flag(name)
-        {
-            return refuse(
-                entry,
-                format!(
-                    "`{name}` has no effect after `{name} false` in the same `tls` block. Keep \
-                     only one of them"
-                ),
-            );
-        }
-    }
     if children.directives.contains_key("client_auth") {
         return Ok(());
     }
@@ -118,4 +133,111 @@ fn check_client_auth_is_on(
             ),
         )
     })
+}
+
+/// Refuses settings of which only the first one counts, if another one differs.
+fn check_single_values(
+    tls: &ServerConfigurationDirectiveEntry,
+) -> Result<(), ConfigurationValidationError> {
+    let Some(children) = tls.children.as_ref().filter(|_| !is_tls_disabled(tls)) else {
+        return Ok(());
+    };
+    let asks_for_certificate = children.get_flag("client_auth");
+    SINGLE_VALUES
+        .into_iter()
+        // Without `client_auth`, these do nothing.
+        .filter(|name| {
+            asks_for_certificate || !["client_auth_required", "client_auth_ca"].contains(name)
+        })
+        .try_for_each(|name| check_single_value(children, name))?;
+
+    let ticket_keys = children.directives.get("ticket_keys").into_iter().flatten();
+    for block in ticket_keys.filter_map(|entry| entry.children.as_ref()) {
+        SINGLE_TICKET_VALUES
+            .into_iter()
+            .try_for_each(|name| check_single_value(block, name))?;
+    }
+    Ok(())
+}
+
+fn check_single_value(
+    block: &ServerConfigurationBlock,
+    name: &str,
+) -> Result<(), ConfigurationValidationError> {
+    let Some([first, others @ ..]) = block.directives.get(name).map(Vec::as_slice) else {
+        return Ok(());
+    };
+    let hidden = if has_different_arguments(first) {
+        first
+    } else if let Some(other) = others.iter().find(|other| !is_same_entry(first, other)) {
+        other
+    } else {
+        return Ok(());
+    };
+    let advice = if name == "client_auth_ca" {
+        "Put all CA certificates that you trust in one file, and name only this file"
+    } else {
+        "Keep only one of them"
+    };
+    // Without the values, as some are secret.
+    Err(ConfigurationValidationError::from(format!(
+        "`{name}` has several different values in one block, {} and {}, but only the first one \
+         counts. {advice}",
+        located_block(name, first.span.as_ref()),
+        located_block(name, hidden.span.as_ref()),
+    ))
+    .with_span(entry_span(hidden)))
+}
+
+/// Whether a value after the first one would be ignored.
+fn has_different_arguments(entry: &ServerConfigurationDirectiveEntry) -> bool {
+    let mut arguments = entry.args.iter().map(argument_text);
+    let first = arguments.next();
+    arguments.any(|argument| Some(argument) != first)
+}
+
+/// Whether two directives of one name state the same, wherever they are.
+fn is_same_entry(
+    first: &ServerConfigurationDirectiveEntry,
+    second: &ServerConfigurationDirectiveEntry,
+) -> bool {
+    // Without a value, a directive turns something on.
+    let argument = |entry: &ServerConfigurationDirectiveEntry| {
+        entry
+            .args
+            .first()
+            .map_or_else(|| true.to_string(), argument_text)
+    };
+    let is_same_block = match (&first.children, &second.children) {
+        (Some(first), Some(second)) => is_same_block(first, second),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    };
+    argument(first) == argument(second) && is_same_block
+}
+
+fn is_same_block(first: &ServerConfigurationBlock, second: &ServerConfigurationBlock) -> bool {
+    first.directives.len() == second.directives.len()
+        && first.directives.iter().all(|(name, entries)| {
+            second.directives.get(name).is_some_and(|others| {
+                entries.len() == others.len()
+                    && entries
+                        .iter()
+                        .zip(others)
+                        .all(|(first, second)| is_same_entry(first, second))
+            })
+        })
+}
+
+fn argument_text(value: &ServerConfigurationValue) -> String {
+    match value {
+        ServerConfigurationValue::String(..) | ServerConfigurationValue::InterpolatedString(..) => {
+            value
+                .as_string_with_interpolations(&HashMap::<String, String>::new())
+                .unwrap_or_default()
+        }
+        ServerConfigurationValue::Number(number, _) => number.to_string(),
+        ServerConfigurationValue::Float(number, _) => number.to_string(),
+        ServerConfigurationValue::Boolean(value, _) => value.to_string(),
+    }
 }

@@ -2294,11 +2294,11 @@ fn client_auth_that_is_not_turned_on_is_refused() {
         ),
         (
             tls("client_auth false\n client_auth"),
-            &["after `client_auth false`"],
+            &["`client_auth`", "only the first one counts"],
         ),
         (
             tls("client_auth\n client_auth_required false\n client_auth_required true"),
-            &["after `client_auth_required false`"],
+            &["`client_auth_required`", "only the first one counts"],
         ),
         (
             tls(&format!("client_auth false\n client_auth_required\n {ca}")),
@@ -2312,6 +2312,89 @@ fn client_auth_that_is_not_turned_on_is_refused() {
     ] {
         check_directives(&directives, texts);
     }
+}
+
+// Requirement: of a directive that takes one value, a second one that differs is
+// refused, because the protection that it states would be ignored.
+#[test]
+fn a_second_value_that_would_be_ignored_is_refused() {
+    let ca = |values: &str| tls(&format!("client_auth\n {values}"));
+    for values in [
+        "client_auth_ca webpki\n client_auth_ca \"/ca.pem\"",
+        "client_auth_ca \"/ca.pem\"\n client_auth_ca system",
+        "client_auth_ca webpki \"/ca.pem\"",
+        "client_auth_ca webpki webpki \"/ca.pem\"",
+    ] {
+        check_directives(
+            &ca(values),
+            &["`client_auth_ca`", "only the first one counts", "one file"],
+        );
+    }
+    for values in [
+        "client_auth_ca \"/ca.pem\"\n client_auth_ca \"/ca.pem\"",
+        "client_auth_ca \"/ca.pem\" \"/ca.pem\"",
+        "client_auth true\n client_auth_ca \"/ca.pem\"",
+    ] {
+        check_directives(&ca(values), &[]);
+    }
+    // Leftover settings of what is turned off.
+    let two = "client_auth_ca webpki\n client_auth_ca \"/ca.pem\"";
+    check_directives(&tls(&format!("client_auth false\n {two}")), &[]);
+
+    for (name, first, second) in [
+        ("provider", "provider test", "provider manual"),
+        ("cert", "cert \"/a.pem\"", "cert \"/b.pem\""),
+        ("key", "key \"/a.pem\"", "key \"/b.pem\""),
+        ("client_auth", "client_auth", "client_auth false"),
+        ("ocsp", "ocsp false", "ocsp"),
+        (
+            "no_verification",
+            "no_verification",
+            "no_verification false",
+        ),
+        ("on_demand", "on_demand", "on_demand false"),
+        (
+            "on_demand_ask",
+            "on_demand_ask \"http://a\"",
+            "on_demand_ask \"http://b\"",
+        ),
+        (
+            "on_demand_ask_auth",
+            "on_demand_ask_auth \"s3cret\"",
+            "on_demand_ask_auth \"b\"",
+        ),
+        (
+            "on_demand_ask_no_verification",
+            "on_demand_ask_no_verification",
+            "on_demand_ask_no_verification false",
+        ),
+        (
+            "ticket_keys",
+            "ticket_keys {\n file \"/a\"\n}",
+            "ticket_keys false",
+        ),
+        (
+            "ticket_keys",
+            "ticket_keys {\n file \"/a\"\n}",
+            "ticket_keys {\n file \"/a\"\n auto_rotate\n}",
+        ),
+    ] {
+        let both = |second: &str| format!("tls {{\n {first}\n {second}\n provider test\n}}");
+        let texts = [&*format!("`{name}`"), "only the first one counts"];
+        check_directives(&both(second), &texts);
+        check_directives(&both(first), &[]);
+        assert!(
+            !validation_error(&both(second))
+                .unwrap_or_default()
+                .contains("s3cret")
+        );
+    }
+    let keys = |settings: &str| tls(&format!("ticket_keys {{\n file \"/a\"\n {settings}\n}}"));
+    check_directives(
+        &keys("auto_rotate false\n auto_rotate"),
+        &["`auto_rotate`", "only the first one counts"],
+    );
+    check_directives(&keys("auto_rotate\n auto_rotate true"), &[]);
 }
 
 // Requirement: only a `tls` directive of a block itself is one for its host. A
