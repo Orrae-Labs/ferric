@@ -81,6 +81,8 @@ example.com {
 }
 ```
 
+An IPv4-mapped IPv6 address or range such as `::ffff:192.0.2.0/120` counts as the IPv4 one, here `192.0.2.0/24`.
+
 ### `block` and `allow` together
 
 When both `allow` and `block` are set:

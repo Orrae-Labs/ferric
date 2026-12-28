@@ -122,13 +122,19 @@ impl AbortConfig {
     }
 }
 
+/// The network in `value`, as an IPv4 one if it is written as `::ffff:192.0.2.0/120`,
+/// because the address of a client is compared in its IPv4 form.
 fn parse_ip_from_value(value: &ServerConfigurationValue) -> Option<IpCidr> {
-    if let Some(s) = value.as_str()
-        && let Ok(cidr) = s.parse::<IpCidr>()
+    let network = value.as_str()?.parse::<IpCidr>().ok()?;
+    if let IpAddr::V6(address) = network.first_address()
+        && let (Some(address), Some(length)) = (
+            address.to_ipv4_mapped(),
+            network.network_length().checked_sub(96),
+        )
     {
-        return Some(cidr);
+        return IpCidr::new(IpAddr::V4(address), length).ok();
     }
-    None
+    Some(network)
 }
 
 impl IpAccessConfig {
@@ -236,5 +242,26 @@ impl EarlyHintsConfig {
         }
 
         Self { links }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a network in its IPv6 form is for the IPv4 clients in it.
+    #[test]
+    fn mapped_networks_are_ipv4_networks() {
+        for (text, network) in [
+            ("::ffff:192.0.2.1", "192.0.2.1"),
+            ("::ffff:192.0.2.0/120", "192.0.2.0/24"),
+            ("::ffff:0:0/96", "0.0.0.0/0"),
+            ("::/0", "::/0"),
+            ("2001:db8::/32", "2001:db8::/32"),
+            ("192.0.2.0/24", "192.0.2.0/24"),
+        ] {
+            let value = ServerConfigurationValue::String(text.to_owned(), None);
+            assert_eq!(parse_ip_from_value(&value), network.parse().ok(), "{text}");
+        }
     }
 }
