@@ -1015,22 +1015,11 @@ fn test_select_backend_index_p2c_ewma_prefers_lower_latency() {
     crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &backends[0], 0.01, &params);
     crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &backends[1], 2.0, &params);
 
-    // With equal connection counts, the lower-latency backend should win
-    let mut backend1_wins = 0;
-    let mut backend2_wins = 0;
+    // Both backends are candidates in every round.
     for _ in 0..200 {
         let idx = select_among_all(&algorithm, &backends, Some(&conn_state), Some(&ewma_state));
-        if idx == 0 {
-            backend1_wins += 1;
-        } else {
-            backend2_wins += 1;
-        }
+        assert_eq!(idx, 0);
     }
-    // Backend1 (lower latency) should win significantly more often
-    assert!(
-        backend1_wins > backend2_wins,
-        "expected backend1 (low latency) to be preferred, got {backend1_wins} vs {backend2_wins}"
-    );
 }
 
 #[test]
@@ -1061,21 +1050,11 @@ fn test_select_backend_index_p2c_ewma_prefers_fewer_connections() {
     let tracker2 = Arc::new(());
     conn_state.insert(backends[1].clone(), tracker2);
 
-    let mut backend1_wins = 0;
-    let mut backend2_wins = 0;
+    // Both backends are candidates in every round.
     for _ in 0..200 {
         let idx = select_among_all(&algorithm, &backends, Some(&conn_state), Some(&ewma_state));
-        if idx == 0 {
-            backend1_wins += 1;
-        } else {
-            backend2_wins += 1;
-        }
+        assert_eq!(idx, 1);
     }
-    // Backend2 (fewer connections) should win significantly more often
-    assert!(
-        backend2_wins > backend1_wins,
-        "expected backend2 (fewer active connections) to be preferred, got {backend2_wins} vs {backend1_wins}"
-    );
     assert_eq!(held_refs.len(), 10);
 }
 

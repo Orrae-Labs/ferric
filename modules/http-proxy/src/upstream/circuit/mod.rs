@@ -242,6 +242,7 @@ impl<'a> CircuitBreaker<'a> {
             self.flapping_state,
             self.config,
             upstream,
+            Instant::now(),
             self.event_sink,
             self.event_trace_context.clone(),
         );
@@ -306,6 +307,7 @@ impl<'a> CircuitBreaker<'a> {
             self.flapping_state,
             self.config,
             upstream,
+            Instant::now(),
             self.event_sink,
             self.event_trace_context.clone(),
         );
@@ -494,6 +496,7 @@ impl<'a> CircuitBreaker<'a> {
                 self.flapping_state,
                 self.config,
                 upstream,
+                Instant::now(),
                 self.event_sink,
                 self.event_trace_context.clone(),
             );

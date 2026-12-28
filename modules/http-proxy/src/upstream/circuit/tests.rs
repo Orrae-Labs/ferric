@@ -253,6 +253,10 @@ fn test_circuit_breaker_transitions_to_half_open_and_closes_after_success() {
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
     assert!(cb.is_available(&upstream));
+    let status = circuit_breaker_state
+        .get(&upstream)
+        .map(|state| state.status.load());
+    assert_eq!(status, Some(CircuitStatus::Closed));
 }
 
 #[test]
@@ -288,6 +292,19 @@ fn test_circuit_breaker_reopens_after_half_open_failure() {
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
     assert!(!cb.is_available(&upstream));
+    let (status, has_opening_time, is_trial_in_flight) = circuit_breaker_state
+        .get(&upstream)
+        .map(|state| {
+            (
+                state.status.load(),
+                state.opened_at.read().is_some(),
+                state.half_open_in_flight.load(Ordering::Relaxed),
+            )
+        })
+        .unwrap();
+    assert_eq!(status, CircuitStatus::Open);
+    assert!(has_opening_time);
+    assert!(!is_trial_in_flight);
 }
 
 #[test]

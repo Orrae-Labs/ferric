@@ -84,14 +84,13 @@ impl FlappingState {
 
     /// Record a state transition and return whether the upstream is now flapping.
     ///
-    /// A transition is recorded as the current instant. Timestamps older than
+    /// The transition is recorded as `now`. Timestamps older than
     /// `window` are evicted. If the count of recent transitions exceeds
     /// configured threshold, the upstream is marked as flapping.
     #[inline]
     #[must_use]
-    pub(crate) fn record_transition(&self, window: std::time::Duration) -> bool {
+    pub(crate) fn record_transition(&self, window: std::time::Duration, now: Instant) -> bool {
         let flapping = self.transitions.as_ref().is_none_or(|transitions| {
-            let now = Instant::now();
             let evicted = transitions.force_push(now);
             evicted.is_some_and(|t| now.duration_since(t) <= window)
         });

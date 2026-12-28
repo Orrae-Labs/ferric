@@ -4,6 +4,8 @@
 //! individual transition logs are suppressed and a single flapping notification
 //! is emitted instead.
 
+use std::time::Instant;
+
 use crate::config::CircuitBreakerConfig;
 use crate::types::flapping::{FlappingState, FlappingStateMap};
 
@@ -11,7 +13,7 @@ use crate::types::flapping::{FlappingState, FlappingStateMap};
 /// the upstream is currently flapping.
 ///
 /// This function should be called on every circuit breaker or health check
-/// state transition. It pushes the current timestamp into the per-upstream
+/// state transition. It pushes `now` into the per-upstream
 /// ring buffer, evicts stale entries, and updates the flapping flag.
 ///
 /// Returns `true` if the upstream is now considered flapping (callers
@@ -20,6 +22,7 @@ pub(super) fn record_circuit_transition(
     flapping_state_map: Option<&FlappingStateMap>,
     circuit_breaker: &CircuitBreakerConfig,
     upstream: &std::sync::Arc<crate::types::upstream::ResolvedUpstream>,
+    now: Instant,
     event_sink: &ferron_observability::CompositeEventSink,
     event_trace_context: Option<ferron_observability::EventTraceContext>,
 ) -> bool {
@@ -58,7 +61,7 @@ pub(super) fn record_circuit_transition(
     );
 
     let was_flapping = state.is_flapping();
-    let is_flapping = state.record_transition(window);
+    let is_flapping = state.record_transition(window, now);
     drop(state);
 
     if is_flapping && !was_flapping {
@@ -156,11 +159,13 @@ mod tests {
             ..Default::default()
         };
         let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let now = Instant::now();
 
         assert!(!record_circuit_transition(
             Some(&state_map),
             &cb,
             &make_upstream("http://localhost:8080"),
+            now,
             &event_sink,
             None,
         ));
@@ -168,6 +173,7 @@ mod tests {
             Some(&state_map),
             &cb,
             &make_upstream("http://localhost:8080"),
+            now,
             &event_sink,
             None,
         ));
@@ -183,11 +189,13 @@ mod tests {
             ..Default::default()
         };
         let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let now = Instant::now();
 
         record_circuit_transition(
             Some(&state_map),
             &cb,
             &make_upstream("http://localhost:8080"),
+            now,
             &event_sink,
             None,
         );
@@ -195,6 +203,7 @@ mod tests {
             Some(&state_map),
             &cb,
             &make_upstream("http://localhost:8080"),
+            now,
             &event_sink,
             None,
         );
@@ -203,6 +212,7 @@ mod tests {
             Some(&state_map),
             &cb,
             &make_upstream("http://localhost:8080"),
+            now,
             &event_sink,
             None,
         ));
@@ -217,12 +227,14 @@ mod tests {
             ..Default::default()
         };
         let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let now = Instant::now();
 
         // Trigger flapping
         record_circuit_transition(
             Some(&state_map),
             &cb,
             &make_upstream("http://localhost:8080"),
+            now,
             &event_sink,
             None,
         );
@@ -230,18 +242,17 @@ mod tests {
             Some(&state_map),
             &cb,
             &make_upstream("http://localhost:8080"),
+            now,
             &event_sink,
             None,
         ));
 
-        // Wait for window to expire
-        std::thread::sleep(Duration::from_millis(60));
-
-        // New transition after window -> transitions evicted -? not flapping
+        // The last transition is outside the window by then.
         assert!(!record_circuit_transition(
             Some(&state_map),
             &cb,
             &make_upstream("http://localhost:8080"),
+            now + Duration::from_millis(60),
             &event_sink,
             None,
         ));
@@ -256,11 +267,13 @@ mod tests {
             ..Default::default()
         };
         let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let now = Instant::now();
 
         assert!(!record_circuit_transition(
             Some(&state_map),
             &cb,
             &make_upstream("http://localhost:8080"),
+            now,
             &event_sink,
             None,
         ));
@@ -270,11 +283,13 @@ mod tests {
     fn test_none_map_returns_false() {
         let cb = CircuitBreakerConfig::default();
         let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let now = Instant::now();
 
         assert!(!record_circuit_transition(
             None,
             &cb,
             &make_upstream("http://localhost:8080"),
+            now,
             &event_sink,
             None,
         ));
