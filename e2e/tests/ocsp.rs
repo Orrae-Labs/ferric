@@ -4,6 +4,7 @@ use std::path::Path;
 use std::{io::Write, sync::Arc};
 
 use http::StatusCode;
+use parking_lot::Mutex;
 use rustls::DigitallySignedStruct;
 use rustls::SignatureScheme::{self, *};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -27,18 +28,18 @@ use x509_parser::prelude::*;
 /// A server certificate verifier that records the OCSP response passed by the server.
 #[derive(Debug)]
 pub struct OcspRecorder {
-    pub recorded: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    pub recorded: Arc<Mutex<Option<Vec<u8>>>>,
 }
 
 impl OcspRecorder {
-    pub fn new(buf: Arc<std::sync::Mutex<Option<Vec<u8>>>>) -> Self {
+    pub fn new(buf: Arc<Mutex<Option<Vec<u8>>>>) -> Self {
         Self { recorded: buf }
     }
 }
 
 impl Default for OcspRecorder {
     fn default() -> Self {
-        Self::new(Arc::new(std::sync::Mutex::new(None)))
+        Self::new(Arc::new(Mutex::new(None)))
     }
 }
 
@@ -52,7 +53,7 @@ impl ServerCertVerifier for OcspRecorder {
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         if !ocsp_response.is_empty() {
-            let mut lock = self.recorded.lock().unwrap();
+            let mut lock = self.recorded.lock();
             *lock = Some(ocsp_response.to_vec());
         }
         Ok(ServerCertVerified::assertion())
@@ -209,7 +210,7 @@ async fn test_ocsp_stapling_quic() {
         .await
         .unwrap();
 
-    let recorder = Arc::new(std::sync::Mutex::new(None));
+    let recorder = Arc::new(Mutex::new(None));
 
     // Try multiple times, because the first handshake may trigger the background fetch.
     let mut saw_staple = false;
@@ -249,7 +250,7 @@ async fn test_ocsp_stapling_quic() {
         // Give verifier a moment to run and record OCSP bytes
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-        if let Some(bytes) = recorder.lock().unwrap().clone()
+        if let Some(bytes) = recorder.lock().clone()
             && !bytes.is_empty()
         {
             saw_staple = true;
@@ -265,7 +266,7 @@ async fn test_ocsp_stapling_quic() {
         "Expected to see an OCSP stapled response after retries"
     );
 
-    if let Some(bytes) = recorder.lock().unwrap().clone() {
+    if let Some(bytes) = recorder.lock().clone() {
         verify_ocsp_response(&bytes, &server_cert, &cert_dir.path().join("ca.crt"))
             .expect("OCSP response verification failed");
     } else {
@@ -397,7 +398,7 @@ async fn test_ocsp_stapling_tcp() {
     let ca_file = cert_dir.path().join("ca.crt");
     assert!(ca_file.exists(), "ca.crt should exist for verification");
 
-    let recorder = Arc::new(std::sync::Mutex::new(None));
+    let recorder = Arc::new(Mutex::new(None));
     let verifier = Arc::new(OcspRecorder::new(recorder.clone()));
     let client_config = Arc::new(
         rustls::ClientConfig::builder()
@@ -446,7 +447,7 @@ async fn test_ocsp_stapling_tcp() {
         .await
         .expect("spawn_blocking failed");
 
-        if let Some(bytes) = recorder.lock().unwrap().clone()
+        if let Some(bytes) = recorder.lock().clone()
             && !bytes.is_empty()
         {
             saw_staple = true;
@@ -461,7 +462,7 @@ async fn test_ocsp_stapling_tcp() {
         "Expected OCSP stapled response visible via rustls client"
     );
 
-    if let Some(bytes) = recorder.lock().unwrap().clone() {
+    if let Some(bytes) = recorder.lock().clone() {
         verify_ocsp_response(&bytes, &server_cert, &cert_dir.path().join("ca.crt"))
             .expect("OCSP response verification failed");
     } else {
@@ -530,7 +531,7 @@ async fn test_ocsp_stapling_down() {
     // Simulate "taking the OCSP stapler down"
     ocsp.stop().await.unwrap();
 
-    let recorder = Arc::new(std::sync::Mutex::new(None));
+    let recorder = Arc::new(Mutex::new(None));
     let verifier = Arc::new(OcspRecorder::new(recorder.clone()));
     let client_config = Arc::new(
         rustls::ClientConfig::builder()
@@ -642,7 +643,7 @@ async fn test_ocsp_stapling_signature_forgery() {
     let ca_file = cert_dir.path().join("ca.crt");
     assert!(ca_file.exists(), "ca.crt should exist for verification");
 
-    let recorder = Arc::new(std::sync::Mutex::new(None));
+    let recorder = Arc::new(Mutex::new(None));
     let verifier = Arc::new(OcspRecorder::new(recorder.clone()));
     let client_config = Arc::new(
         rustls::ClientConfig::builder()
@@ -691,7 +692,7 @@ async fn test_ocsp_stapling_signature_forgery() {
         .await
         .expect("spawn_blocking failed");
 
-        if let Some(bytes) = recorder.lock().unwrap().clone()
+        if let Some(bytes) = recorder.lock().clone()
             && !bytes.is_empty()
         {
             saw_staple = true;
@@ -767,7 +768,7 @@ async fn test_ocsp_stapling_intermediate_signer() {
     let ca_file = cert_dir.path().join("ca.crt");
     assert!(ca_file.exists(), "ca.crt should exist for verification");
 
-    let recorder = Arc::new(std::sync::Mutex::new(None));
+    let recorder = Arc::new(Mutex::new(None));
     let verifier = Arc::new(OcspRecorder::new(recorder.clone()));
     let client_config = Arc::new(
         rustls::ClientConfig::builder()
@@ -816,7 +817,7 @@ async fn test_ocsp_stapling_intermediate_signer() {
         .await
         .expect("spawn_blocking failed");
 
-        if let Some(bytes) = recorder.lock().unwrap().clone()
+        if let Some(bytes) = recorder.lock().clone()
             && !bytes.is_empty()
         {
             saw_staple = true;
@@ -831,7 +832,7 @@ async fn test_ocsp_stapling_intermediate_signer() {
         "Expected OCSP stapled response visible via rustls client"
     );
 
-    if let Some(bytes) = recorder.lock().unwrap().clone() {
+    if let Some(bytes) = recorder.lock().clone() {
         verify_ocsp_response(&bytes, &server_cert, &cert_dir.path().join("ca.crt"))
             .expect("OCSP response verification failed");
     } else {

@@ -843,6 +843,7 @@ dependencies = [
  "hmac",
  "http",
  "nix",
+ "parking_lot",
  "password-auth",
  "prost",
  "prost-build",

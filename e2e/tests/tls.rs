@@ -1,11 +1,7 @@
 mod common;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::{
-    io::Write,
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::{io::Write, path::Path, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_rustls::TlsConnector;
 
@@ -16,6 +12,7 @@ use sha2::Sha256;
 
 use h3::error::StreamError;
 
+use parking_lot::Mutex;
 use rustls::DigitallySignedStruct;
 use rustls::NamedGroup;
 use rustls::SignatureScheme::{self, *};
@@ -790,10 +787,10 @@ impl rustls::client::ClientSessionStore for CapturingSessionStore {
     fn remove_tls12_session(&self, _: &ServerName<'static>) {}
 
     fn insert_tls13_ticket(&self, key: ServerName<'static>, value: Tls13ClientSessionValue) {
-        self.sessions.lock().unwrap().insert(key, value);
+        self.sessions.lock().insert(key, value);
     }
     fn take_tls13_ticket(&self, key: &ServerName<'static>) -> Option<Tls13ClientSessionValue> {
-        self.sessions.lock().unwrap().remove(key)
+        self.sessions.lock().remove(key)
     }
 }
 
@@ -908,7 +905,7 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
     {
-        let captured_sessions = sessions.lock().unwrap();
+        let captured_sessions = sessions.lock();
         assert!(!captured_sessions.is_empty(), "No session was captured");
 
         // Hack: use Debug output to extract the ticket bytes since the field is private
