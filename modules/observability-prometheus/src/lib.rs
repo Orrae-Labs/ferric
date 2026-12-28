@@ -23,7 +23,7 @@ use ferron_core::shutdown::CONFIGURATION_TOKEN;
 use ferron_core::{Module, config_validator_scoped_key};
 use ferron_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
 use ferron_observability::module::{
-    ConfiguredEvent, InitAccessEvent, SharedEventChannel, config_uses_provider, try_send_event,
+    ConfiguredEvent, SharedEventChannel, provider_blocks, try_send_event,
 };
 use ferron_observability::{
     Event, EventSink, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
@@ -188,6 +188,8 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
 
 struct PrometheusObservabilityModule {
     inner: async_channel::Receiver<ConfiguredEvent>,
+    /// The endpoints of this configuration.
+    configs: Arc<[PrometheusBackendConfig]>,
     /// Cancelled once another configuration has replaced this one.
     configuration_token: Arc<tokio_util::sync::CancellationToken>,
 }
@@ -203,14 +205,24 @@ impl Module for PrometheusObservabilityModule {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let configuration_token = self.configuration_token.clone();
         let rx = self.inner.clone();
+        let configs = Arc::clone(&self.configs);
 
         runtime.spawn_secondary_task(async move {
             let mut providers: HashMap<String, PrometheusProviderCache> = HashMap::new();
             let listener_mutex = ListenerMutexGuard::acquire().await;
+            for config in &*configs {
+                providers
+                    .entry(config_cache_key(config))
+                    .or_insert_with(|| {
+                        init_provider(config, configuration_token.clone(), &listener_mutex)
+                    });
+            }
 
             while let Some(msg) = tokio::select! {
-                result = rx.recv() => result.ok(),
+                // The events that are left are for the next configuration.
+                biased;
                 () = configuration_token.cancelled() => None,
+                result = rx.recv() => result.ok(),
             } {
                 ferron_core::admin::ADMIN_METRICS
                     .observability_event_queue_len
@@ -221,15 +233,11 @@ impl Module for PrometheusObservabilityModule {
                     continue;
                 };
 
-                let cache_key = config_cache_key(&config);
-                let entry = providers.entry(cache_key).or_insert_with(|| {
-                    init_provider(
-                        &config,
-                        configuration_token.clone(),
-                        msg.control_plane_metadata.clone(),
-                        &listener_mutex,
-                    )
-                });
+                // A request that a replaced configuration still serves reports to
+                // the endpoint of that one, which must not open again.
+                let Some(entry) = providers.get_mut(&config_cache_key(&config)) else {
+                    continue;
+                };
 
                 if let Event::Metric(metric_event) = &*msg.event {
                     emit_metric(
@@ -238,7 +246,7 @@ impl Module for PrometheusObservabilityModule {
                         &mut entry.metrics_cache,
                         &entry.baggage_promotions,
                         &mut entry.baggage_tracker,
-                        entry.control_plane_metadata.as_ref(),
+                        msg.control_plane_metadata.as_ref(),
                         entry.native_histograms,
                     )
                     .await;
@@ -255,7 +263,6 @@ struct PrometheusProviderCache {
     metrics_cache: MetricCache,
     baggage_promotions: Vec<BaggageKeyPromotion>,
     baggage_tracker: DistinctValueTracker,
-    control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     native_histograms: bool,
 }
 
@@ -285,7 +292,6 @@ fn config_cache_key(config: &PrometheusBackendConfig) -> String {
 fn init_provider(
     config: &PrometheusBackendConfig,
     configuration_token: Arc<CancellationToken>,
-    control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     listener_mutex: &ListenerMutexGuard,
 ) -> PrometheusProviderCache {
     let mut registry = prometheus_client::registry::Registry::default();
@@ -344,7 +350,6 @@ fn init_provider(
         metrics_cache: HashMap::new(),
         baggage_promotions,
         baggage_tracker: DistinctValueTracker::new(),
-        control_plane_metadata,
         native_histograms,
     }
 }
@@ -673,16 +678,8 @@ impl Provider<ObservabilityContext> for PrometheusObservabilityProvider {
     }
 
     fn execute(&self, ctx: &mut ObservabilityContext) -> Result<(), Box<dyn Error>> {
-        let sender = self.shared.get_or_init().0.clone();
-        try_send_event(
-            &sender,
-            Arc::new(Event::Access(Arc::new(InitAccessEvent))),
-            &ctx.log_config,
-            &ctx.control_plane_metadata,
-            "prometheus",
-        );
         ctx.sink = Some(Arc::new(PrometheusEventSink {
-            inner: sender,
+            inner: self.shared.get_or_init().0.clone(),
             log_config: ctx.log_config.clone(),
             control_plane_metadata: ctx.control_plane_metadata.clone(),
         }));
@@ -721,12 +718,17 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn Error>> {
-        if !config_uses_provider(&config, "prometheus") {
+        let configs = provider_blocks(&config, "prometheus")
+            .iter()
+            .map(parse_prometheus_config)
+            .collect::<Result<Arc<[_]>, _>>()?;
+        if configs.is_empty() {
             return Ok(());
         }
 
         modules.push(Arc::new(PrometheusObservabilityModule {
             inner: self.shared.get_or_init().1.clone(),
+            configs,
             configuration_token: CONFIGURATION_TOKEN.load_full(),
         }));
 
@@ -820,7 +822,107 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+
+    use ferron_core::config::{ServerConfiguration, ServerConfigurationValue};
+    use ferron_core::runtime::{Runtime, RuntimeSettings};
+
     use super::*;
+
+    fn free_address() -> SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    }
+
+    fn endpoint_block(listen: SocketAddr, token: &str) -> ServerConfigurationBlock {
+        let directives = [
+            ("provider", "prometheus"),
+            ("endpoint_listen", &listen.to_string()),
+            ("endpoint_auth_token", token),
+        ]
+        .map(|(name, value)| {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String(value.to_string(), None)],
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            (name.to_string(), vec![entry])
+        });
+        ServerConfigurationBlock {
+            directives: Arc::new(directives.into_iter().collect()),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    fn scrape(address: SocketAddr, token: &str) -> std::io::Result<String> {
+        let mut stream = TcpStream::connect(address)?;
+        write!(
+            stream,
+            "GET /metrics HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\
+             Authorization: Bearer {token}\r\n\r\n"
+        )?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        Ok(response)
+    }
+
+    // Requirement: only the endpoints of the configuration in use are open, with
+    // its tokens, whatever the requests of a replaced configuration report.
+    #[test]
+    fn an_event_does_not_open_an_endpoint() {
+        let [listen, old_listen] = [(); 2].map(|()| free_address());
+        let shared = Arc::new(SharedEventChannel::new());
+        let report = |listen, token, name| {
+            let provider = PrometheusObservabilityProvider {
+                shared: Arc::clone(&shared),
+            };
+            let block = Arc::new(endpoint_block(listen, token));
+            let mut context = ObservabilityContext::new(block);
+            provider.execute(&mut context).unwrap();
+            let metric = event(name, MetricType::Counter, MetricValue::U64(1), vec![]);
+            context.sink.unwrap().emit(Event::Metric(metric));
+        };
+        report(old_listen, "old", "old.address");
+        report(listen, "old", "old.token");
+
+        let global_config = ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    "observability".to_string(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        children: Some(endpoint_block(listen, "new")),
+                        ..ServerConfigurationDirectiveEntry::default()
+                    }],
+                ))
+                .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        let config = Arc::new(ServerConfiguration {
+            global_config: Arc::new(global_config),
+            ..ServerConfiguration::default()
+        });
+        let mut loader = PrometheusObservabilityModuleLoader { shared };
+        let mut modules = Vec::new();
+        loader
+            .register_modules(RegistryBuilder::new().build(), &mut modules, config)
+            .unwrap();
+        let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
+        for module in &modules {
+            module.start(&mut runtime).unwrap();
+        }
+
+        let start = Instant::now();
+        // The events are handled in order, so the other one was handled as well.
+        while !scrape(listen, "new").is_ok_and(|text| text.contains("old_token_total 1")) {
+            assert!(start.elapsed() < Duration::from_secs(5), "no metrics");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let refused = scrape(listen, "old").unwrap();
+        assert!(refused.starts_with("HTTP/1.1 401 "), "{refused}");
+        assert!(TcpStream::connect(old_listen).is_err());
+    }
 
     fn event(
         name: &'static str,

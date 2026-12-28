@@ -32,6 +32,10 @@ Several `observability` blocks can use the same `endpoint_listen`, for example o
 
 A configuration reload closes the open connections of the endpoint, after at most 5 seconds if a response is in progress. A scraper with an old token therefore loses access at the reload.
 
+The metrics start again at zero after a reload. Requests that are still running at the reload are counted in the new metrics if the new configuration has an endpoint with the same `endpoint_listen` and `endpoint_format`. Otherwise they are not counted.
+
+Ferron opens the endpoints when the configuration starts, before the first request.
+
 If Ferron cannot listen on the address, it logs a warning and runs without the endpoint.
 
 ### Socket address format

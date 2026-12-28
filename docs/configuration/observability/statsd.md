@@ -30,6 +30,8 @@ example.com {
 
 Ferron sends each metric as a separate UDP datagram and does not wait for acknowledgments. A missing or slow StatsD server does not slow down Ferron.
 
+After a configuration reload, Ferron sends metrics only to the servers in the new configuration. Requests that are still running at the reload are counted if their server is one of them, and not counted otherwise.
+
 > [!note]
 > UDP is a best-effort protocol. An unreachable StatsD server drops metric datagrams silently. Monitor the StatsD server health separately.
 

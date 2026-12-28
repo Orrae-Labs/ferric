@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
 
-use crate::{AccessEvent, Event};
+use crate::Event;
 
 /// An event bundled with its configuration for channel transport.
 ///
@@ -19,20 +19,6 @@ pub struct ConfiguredEvent {
     pub log_config: Arc<ferron_core::config::ServerConfigurationBlock>,
     /// Control plane metadata to include as attributes.
     pub control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
-}
-
-/// A no-op [`AccessEvent`] used during provider initialization.
-///
-/// Prometheus and `StatsD` providers send this fake event to capture the
-/// initial log configuration without requiring a real access event.
-pub struct InitAccessEvent;
-
-impl AccessEvent for InitAccessEvent {
-    fn protocol(&self) -> &'static str {
-        "init"
-    }
-
-    fn visit(&self, _visitor: &mut dyn crate::AccessVisitor) {}
 }
 
 /// Capacity of the bounded event channel for observability backends.
@@ -83,44 +69,46 @@ impl Default for SharedEventChannel {
     }
 }
 
-/// Returns true if any observability block in the global config or any
-/// per-host port block selects `provider_name`.
+/// Returns the observability blocks of the global configuration and of the
+/// hosts that select `provider_name`.
 ///
 /// This covers both explicit `observability { provider <name>; ... }` blocks
 /// and alias directives (`log`/`error_log` map to `file`, `console_log`
 /// maps to `console`).
+///
+/// A backend takes its endpoints from here, not from the events it receives.
+/// Those can come from a request that a replaced configuration still serves.
+#[must_use]
+pub fn provider_blocks(
+    config: &ferron_core::config::ServerConfiguration,
+    provider_name: &str,
+) -> Vec<ferron_core::config::ServerConfigurationBlock> {
+    use crate::config::ObservabilityConfigExtractor;
+
+    let hosts = config
+        .ports
+        .values()
+        .flatten()
+        .flat_map(|port| port.hosts.iter().map(|(_, host_block)| host_block));
+    std::iter::once(config.global_config.as_ref())
+        .chain(hosts)
+        .filter_map(|block| {
+            ObservabilityConfigExtractor::new(block)
+                .extract_observability_blocks()
+                .ok()
+        })
+        .flatten()
+        .filter(|block| block.get_value("provider").and_then(|v| v.as_str()) == Some(provider_name))
+        .collect()
+}
+
+/// Returns true if any of the [`provider_blocks`] selects `provider_name`.
 #[must_use]
 pub fn config_uses_provider(
     config: &ferron_core::config::ServerConfiguration,
     provider_name: &str,
 ) -> bool {
-    use crate::config::ObservabilityConfigExtractor;
-
-    if let Ok(blocks) =
-        ObservabilityConfigExtractor::new(&config.global_config).extract_observability_blocks()
-        && blocks.iter().any(|block| {
-            block.get_value("provider").and_then(|v| v.as_str()) == Some(provider_name)
-        })
-    {
-        return true;
-    }
-
-    for ports in config.ports.values() {
-        for port in ports {
-            for (_, host_block) in &port.hosts {
-                if let Ok(blocks) =
-                    ObservabilityConfigExtractor::new(host_block).extract_observability_blocks()
-                    && blocks.iter().any(|block| {
-                        block.get_value("provider").and_then(|v| v.as_str()) == Some(provider_name)
-                    })
-                {
-                    return true;
-                }
-            }
-        }
-    }
-
-    false
+    !provider_blocks(config, provider_name).is_empty()
 }
 
 /// Once guard shared by all observability backends for warn-once dropped-event

@@ -358,6 +358,13 @@ pub fn get_path(port: u16, path: &str) -> std::io::Result<Response> {
     exchange(connect(port)?, &request_text("localhost", path, &[]))
 }
 
+/// Requests `path` over cleartext HTTP with a bearer token.
+pub fn get_with_token(port: u16, path: &str, token: &str) -> std::io::Result<Response> {
+    let authorization = format!("Bearer {token}");
+    let headers = [("Authorization", authorization.as_str())];
+    exchange(connect(port)?, &request_text("localhost", path, &headers))
+}
+
 /// Sends a request over cleartext HTTP on a Unix socket.
 pub fn get_unix(socket: &Path, host: &str) -> std::io::Result<Response> {
     let stream = UnixStream::connect(socket)?;

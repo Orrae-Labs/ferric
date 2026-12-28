@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use crate::support::{Ferron, free_port, get, get_path, get_unix, wait_until};
+use crate::support::{Ferron, free_port, get, get_path, get_unix, get_with_token, wait_until};
 use crate::{GLOBAL, Lab, assert_ok, hosts_config};
 
 /// A host that Ferron can only refuse, after it has set up all other hosts.
@@ -262,7 +262,6 @@ fn a_port_that_cannot_be_bound_refuses_the_reload() {
 fn a_port_can_move_between_modules() {
     let lab = Lab::new();
     let [port, first, second, third] = [(); 4].map(|()| free_port());
-    // The metrics endpoint starts with the first request.
     let config = |page: &str, http: u16, admin: u16, metrics: u16| {
         format!(
             "{}\n{}\n{}",
@@ -307,6 +306,49 @@ fn a_port_can_move_between_modules() {
         });
     }
     assert!(!ferron.log().contains("ERROR"), "{}", ferron.log());
+}
+
+#[test]
+fn a_reload_replaces_the_prometheus_endpoint() {
+    let lab = Lab::new();
+    let [port, first, second] = [(); 3].map(|()| free_port());
+    let config = |page, metrics: u16, token| {
+        let observability = format!(
+            "observability {{\nprovider prometheus\n\
+             endpoint_listen \"127.0.0.1:{metrics}\"\nendpoint_auth_token {token}\n}}\ntcp {{"
+        );
+        GLOBAL.replacen("tcp {", &observability, 1) + &page_config(port, page)
+    };
+    // The collector of process metrics runs on after a reload.
+    let has_process_metrics = |port, token| {
+        get_with_token(port, "/metrics", token).is_ok_and(|r| r.text.contains("process_cpu_time"))
+    };
+    let ferron = Ferron::start(
+        lab.path(),
+        "edge",
+        port,
+        &config("page-0", first, "old-token"),
+    );
+    wait_until("the endpoint has process metrics", || {
+        has_process_metrics(first, "old-token")
+    });
+
+    ferron.reload_with(&config("page-1", first, "new-token"));
+    wait_until("the new token gives access to process metrics", || {
+        has_process_metrics(first, "new-token")
+    });
+    assert_eq!(
+        get_with_token(first, "/metrics", "old-token")
+            .unwrap()
+            .status,
+        401
+    );
+
+    ferron.reload_with(&config("page-2", second, "new-token"));
+    wait_until("the new address has process metrics", || {
+        has_process_metrics(second, "new-token")
+    });
+    assert!(TcpStream::connect(("127.0.0.1", first)).is_err());
 }
 
 #[test]
