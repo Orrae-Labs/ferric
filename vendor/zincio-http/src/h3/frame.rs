@@ -13,9 +13,8 @@
 //!
 //! Parse-level validation follows RFC 9114 Section 7.1: a frame payload
 //! must contain exactly the fields identified for its type — extra bytes
-//! and truncated fields are `H3_FRAME_ERROR`, as are redundant
-//! (non-minimal) variable-length integer encodings (Section 10.8, RFC 9000
-//! Section 16). HTTP/2 frame types without an HTTP/3 equivalent
+//! and truncated fields are `H3_FRAME_ERROR`. A variable-length integer may
+//! use more bytes than it needs (RFC 9000 Section 16). HTTP/2 frame types without an HTTP/3 equivalent
 //! (PRIORITY, PING, WINDOW_UPDATE, CONTINUATION) are `H3_FRAME_UNEXPECTED`
 //! (Section 7.2.8).
 //!
@@ -292,8 +291,7 @@ impl Frame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
     /// `H3_FRAME_ERROR` (0x0106): the frame payload does not exactly match
-    /// the fields identified for its type, or a variable-length integer is
-    /// encoded non-minimally (RFC 9114 Sections 7.1 and 10.8).
+    /// the fields identified for its type (RFC 9114 Sections 7.1 and 10.8).
     Frame,
     /// `H3_FRAME_UNEXPECTED` (0x0105): an HTTP/2 frame type with no
     /// HTTP/3 equivalent (PRIORITY, PING, WINDOW_UPDATE, CONTINUATION;
@@ -404,7 +402,7 @@ impl FrameDecoder {
             let Some((ty, type_len)) = self.next_known_type()? else {
                 return Ok(None);
             };
-            let Some((len, len_len)) = self.parse_varint_at(type_len)? else {
+            let Some((len, len_len)) = self.parse_varint_at(type_len) else {
                 return Ok(None);
             };
             let header_len = type_len + len_len;
@@ -451,7 +449,7 @@ impl FrameDecoder {
                 FRAME_CANCEL_PUSH => Frame::CancelPush(take_varint(&payload)?),
                 FRAME_SETTINGS => Frame::Settings(parse_settings(&payload)?),
                 FRAME_PUSH_PROMISE => {
-                    let Some((push_id, id_len)) = parse_varint(&payload)? else {
+                    let Some((push_id, id_len)) = parse_varint(&payload) else {
                         return Err(FrameError::Frame);
                     };
                     Frame::PushPromise {
@@ -478,7 +476,7 @@ impl FrameDecoder {
                 };
                 self.skip_left -= skipped.len() as u64;
             }
-            let Some((ty, type_len)) = self.parse_varint_at(0)? else {
+            let Some((ty, type_len)) = self.parse_varint_at(0) else {
                 return Ok(None);
             };
             if matches!(ty, 0x02 | 0x06 | 0x08 | 0x09) {
@@ -487,7 +485,7 @@ impl FrameDecoder {
             if is_known_frame_type(ty) {
                 return Ok(Some((ty, type_len)));
             }
-            let Some((len, len_len)) = self.parse_varint_at(type_len)? else {
+            let Some((len, len_len)) = self.parse_varint_at(type_len) else {
                 return Ok(None);
             };
             self.advance(type_len + len_len);
@@ -522,24 +520,15 @@ impl FrameDecoder {
     }
 
     #[inline]
-    fn parse_varint_at(&self, offset: usize) -> Result<Option<(u64, usize)>, FrameError> {
-        if offset >= self.len {
-            return Ok(None);
-        }
-        let first = self.byte_at(offset).expect("offset < len");
+    fn parse_varint_at(&self, offset: usize) -> Option<(u64, usize)> {
+        let first = self.byte_at(offset)?;
         let len = 1usize << (first >> 6);
-        if self.len < offset + len {
-            return Ok(None);
-        }
         let mut value = u64::from(first & 0x3f);
         for i in 1..len {
-            let b = self.byte_at(offset + i).expect("offset + offest_len < len");
+            let b = self.byte_at(offset + i)?;
             value = (value << 8) | u64::from(b);
         }
-        if len > 1 && value < MIN_VARINT[usize::from(first >> 6)] {
-            return Err(FrameError::Frame);
-        }
-        Ok(Some((value, len)))
+        Some((value, len))
     }
 
     #[inline]
@@ -658,11 +647,11 @@ fn parse_settings(payload: &[u8]) -> Result<Settings, FrameError> {
     // repeated setting identifier as an error whatever its value").
     let mut grease = Vec::new();
     while !rest.is_empty() {
-        let Some((id, id_len)) = parse_varint(rest)? else {
+        let Some((id, id_len)) = parse_varint(rest) else {
             return Err(FrameError::Frame);
         };
         rest = &rest[id_len..];
-        let Some((value, value_len)) = parse_varint(rest)? else {
+        let Some((value, value_len)) = parse_varint(rest) else {
             return Err(FrameError::Frame);
         };
         rest = &rest[value_len..];
@@ -687,11 +676,11 @@ fn parse_settings(payload: &[u8]) -> Result<Settings, FrameError> {
 
 /// Parses the single variable-length integer that must fill `buf` exactly
 /// (used for CANCEL_PUSH, GOAWAY, MAX_PUSH_ID, and the PUSH_PROMISE push
-/// ID). A truncated or non-minimal integer, or trailing bytes, is
+/// ID). A truncated integer, or trailing bytes, is
 /// `H3_FRAME_ERROR` (RFC 9114 Sections 7.1 and 10.8).
 #[inline]
 fn take_varint(buf: &[u8]) -> Result<u64, FrameError> {
-    let Some((value, n)) = parse_varint(buf)? else {
+    let Some((value, n)) = parse_varint(buf) else {
         return Err(FrameError::Frame);
     };
     if n != buf.len() {
@@ -700,40 +689,23 @@ fn take_varint(buf: &[u8]) -> Result<u64, FrameError> {
     Ok(value)
 }
 
-/// The minimum value each variable-length integer encoding width can carry
-/// (indexed by the prefix bits `first >> 6`). A value below it in that width
-/// is a non-minimal encoding (RFC 9000 Section 16).
-const MIN_VARINT: [u64; 4] = [0, 1 << 6, 1 << 14, 1 << 30];
-
 /// Parses a QUIC variable-length integer (RFC 9000 Section 16) from the
 /// front of `buf`.
 ///
-/// Returns `Ok(None)` when `buf` is shorter than the encoding; `Err` when
-/// the encoding is non-minimal (a protocol violation, per RFC 9000 Section
-/// 16, surfaced as `H3_FRAME_ERROR`).
+/// Returns `None` when `buf` is shorter than the encoding. A value may use
+/// more bytes than it needs.
 ///
 /// The control plane uses this to read uni stream type varints before a
 /// stream is assigned its role.
 #[inline]
-pub(crate) fn parse_varint(buf: &[u8]) -> Result<Option<(u64, usize)>, FrameError> {
-    let Some(&first) = buf.first() else {
-        return Ok(None);
-    };
+pub(crate) fn parse_varint(buf: &[u8]) -> Option<(u64, usize)> {
+    let &first = buf.first()?;
     let len = 1usize << (first >> 6);
-    if buf.len() < len {
-        return Ok(None);
-    }
     let mut value = u64::from(first & 0x3f);
-    for &byte in &buf[1..len] {
+    for &byte in buf.get(1..len)? {
         value = (value << 8) | u64::from(byte);
     }
-    // Minimal encoding: the value must not fit in the next-smaller
-    // encoding. 2-byte values must be >= 2^6, 4-byte >= 2^14, 8-byte >=
-    // 2^30 (RFC 9000 Section 16).
-    if len > 1 && value < MIN_VARINT[usize::from(first >> 6)] {
-        return Err(FrameError::Frame);
-    }
-    Ok(Some((value, len)))
+    Some((value, len))
 }
 
 /// The encoded length of `value` as a QUIC variable-length integer.
@@ -1200,25 +1172,22 @@ mod tests {
         decoder.extend(Bytes::from_static(&[0x03, 0x02, 0x01, 0x00]));
         assert_eq!(decoder.next_frame().unwrap_err(), FrameError::Frame);
 
-        // CANCEL_PUSH with a redundant 2-byte encoding of 5 -> H3_FRAME_ERROR.
-        let mut decoder = FrameDecoder::new();
-        decoder.extend(Bytes::from_static(&[0x03, 0x02, 0x40, 0x05]));
-        assert_eq!(decoder.next_frame().unwrap_err(), FrameError::Frame);
-
         // GOAWAY with a minimal 1-byte value parses.
         let mut decoder = FrameDecoder::new();
         decoder.extend(Bytes::from_static(&[0x07, 0x01, 0x05]));
         assert_eq!(decode_all(&mut decoder).unwrap(), vec![Frame::Goaway(5)]);
 
-        // Non-minimal type encoding (0 encoded in 2 bytes) -> error.
-        let mut decoder = FrameDecoder::new();
-        decoder.extend(Bytes::from_static(&[0x40, 0x00, 0x00]));
-        assert_eq!(decoder.next_frame().unwrap_err(), FrameError::Frame);
-
-        // Non-minimal length encoding -> error.
-        let mut decoder = FrameDecoder::new();
-        decoder.extend(Bytes::from_static(&[0x00, 0x40, 0x00]));
-        assert_eq!(decoder.next_frame().unwrap_err(), FrameError::Frame);
+        // Longer encodings than necessary of the ID, the type and the length
+        // are valid (RFC 9000 Section 16).
+        for wire in [
+            &[0x07, 0x02, 0x40, 0x05][..],
+            &[0x40, 0x07, 0x01, 0x05],
+            &[0x07, 0xc0, 0, 0, 0, 0, 0, 0, 0x01, 0x05],
+        ] {
+            let mut decoder = FrameDecoder::new();
+            decoder.extend(Bytes::copy_from_slice(wire));
+            assert_eq!(decode_all(&mut decoder).unwrap(), vec![Frame::Goaway(5)]);
+        }
     }
 
     #[test]
@@ -1267,21 +1236,18 @@ mod tests {
             let mut wire = BytesMut::new();
             write_varint(value, &mut wire);
             assert_eq!(wire.len(), varint_size(value));
-            let (got, n) = parse_varint(&wire).unwrap().unwrap();
+            let (got, n) = parse_varint(&wire).unwrap();
             assert_eq!(got, value);
             assert_eq!(n, wire.len());
         }
 
-        // Non-minimal encodings are rejected.
-        assert_eq!(parse_varint(&[0x40, 0x00]), Err(FrameError::Frame)); // 0 in 2 bytes
-        assert_eq!(
-            parse_varint(&[0x80, 0x00, 0x00, 0x40]),
-            Err(FrameError::Frame)
-        ); // 64 in 4 bytes
-        assert_eq!(parse_varint(&[0x40, 0x40]), Ok(Some((64, 2))));
+        // Longer encodings than necessary.
+        assert_eq!(parse_varint(&[0x40, 0x00]), Some((0, 2)));
+        assert_eq!(parse_varint(&[0x80, 0x00, 0x00, 0x40]), Some((64, 4)));
+        assert_eq!(parse_varint(&[0x40, 0x40]), Some((64, 2)));
         // Truncated.
-        assert_eq!(parse_varint(&[0x40]), Ok(None));
-        assert_eq!(parse_varint(&[]), Ok(None));
+        assert_eq!(parse_varint(&[0x40]), None);
+        assert_eq!(parse_varint(&[]), None);
     }
 
     #[test]
