@@ -6113,7 +6113,6 @@ name = "zincio-http"
 version = "0.4.17"
 dependencies = [
  "bytes",
- "futures-executor",
  "futures-util",
  "h2",
  "h3",
