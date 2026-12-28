@@ -434,6 +434,7 @@
 
 #### HTTP canary
 
+- **The affinity cookie no longer removes cookies of the application**: with `set_cookie`, each response that set the affinity cookie lost its other `Set-Cookie` headers, such as a session cookie.
 - **A more specific `canary` wins**: a `canary` block in the global or host scope was used instead of the one in a location or host block below it, and the last of several blocks in one scope instead of the first. Ferron now uses the first block of the most specific scope that has one. If a scope has several `canary` blocks, check that the one that should apply comes first.
 
 ## Ferron 3.0.0-rc.11

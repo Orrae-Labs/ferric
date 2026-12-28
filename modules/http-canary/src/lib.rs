@@ -342,17 +342,15 @@ impl Stage<HttpContext> for CanaryStage {
         };
 
         match ctx.res.get_or_insert(HttpResponse::BuiltinError(404, None)) {
-            // FIXME: `insert` drops every `Set-Cookie` header that the
-            // application put on the response. The affinity cookie must be
-            // appended.
+            // The application can set cookies of its own.
             HttpResponse::Custom(resp) => {
                 resp.headers_mut()
-                    .insert(http::header::SET_COOKIE, header_value);
+                    .append(http::header::SET_COOKIE, header_value);
             }
             HttpResponse::BuiltinError(_, headers) => {
                 headers
                     .get_or_insert(http::HeaderMap::default())
-                    .insert(http::header::SET_COOKIE, header_value);
+                    .append(http::header::SET_COOKIE, header_value);
             }
             HttpResponse::Abort => {}
         }
@@ -1057,6 +1055,47 @@ mod tests {
             Some(&"192.0.2.1".to_string())
         );
         assert!(ctx.res.as_ref().is_none());
+    }
+
+    // Requirement: the affinity cookie does not replace cookies of the
+    // application, also on an error response.
+    #[tokio::test]
+    async fn set_cookie_keeps_the_cookies_of_the_application() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(http::header::SET_COOKIE, "session=1".parse().unwrap());
+        headers.append(http::header::SET_COOKIE, "language=en".parse().unwrap());
+        let mut custom = http::Response::new(
+            http_body_util::Empty::new()
+                .map_err(|never| match never {})
+                .boxed_unsync(),
+        );
+        *custom.headers_mut() = headers.clone();
+        for response in [
+            HttpResponse::Custom(custom),
+            HttpResponse::BuiltinError(500, Some(headers)),
+        ] {
+            let config = make_canary_config_with_set_cookie(
+                &["cookie", "ab_variant"],
+                &[("stable", 1), ("new", 1)],
+                true,
+            );
+            let mut ctx = make_test_context("/any", Some(config));
+            let stage = CanaryStage {
+                state: Arc::new(CanaryState::default()),
+            };
+            stage.run(&mut ctx).await.unwrap();
+            ctx.res = Some(response);
+            stage.run_inverse(&mut ctx).await.unwrap();
+
+            let headers = match ctx.res.unwrap() {
+                HttpResponse::Custom(response) => response.headers().clone(),
+                HttpResponse::BuiltinError(_, headers) => headers.unwrap(),
+                HttpResponse::Abort => panic!("the response must stay"),
+            };
+            let cookies: Vec<_> = headers.get_all(http::header::SET_COOKIE).iter().collect();
+            assert_eq!(cookies.len(), 3);
+            assert_eq!(cookies[..2], ["session=1", "language=en"]);
+        }
     }
 
     #[tokio::test]
