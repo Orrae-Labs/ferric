@@ -55,6 +55,8 @@ Without `log_rejections`, Ferron logs only the first rejection for a key, then a
 
 Every value of a header has its own bucket, also an empty one and one that is not valid text. In logs, bytes outside printable ASCII appear as escapes such as `\xff`.
 
+If a request has the header several times, it needs a token from the bucket of each different value, because the backend may use any of them. Requests with more than 8 different values share one bucket.
+
 A request without the header skips the rule. Clients decide which headers they send, so add a second `rate_limit` block with `key remote_address` to limit requests without the header too:
 
 ```ferron

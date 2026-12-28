@@ -20,6 +20,12 @@ pub(crate) enum KeyExtractor {
     Header(HeaderName),
 }
 
+/// Most values of a header that have their own keys in one request.
+const MAX_HEADER_KEYS: usize = 8;
+
+/// The key of all requests with more different values. It is no escaped value.
+const TOO_MANY_VALUES_KEY: &str = r"\* (too many values)";
+
 impl KeyExtractor {
     /// Supported formats:
     /// - `"remote_address"` -> `RemoteAddress`
@@ -37,25 +43,51 @@ impl KeyExtractor {
         }
     }
 
-    /// Extract a rate limit key from the given HTTP context.
+    /// Extract the rate limit keys from the given HTTP context. The request
+    /// needs a token for each of them.
     ///
-    /// Returns `None` if the request has no key, because the header is absent or the
+    /// Returns nothing if the request has no key, because the header is absent or the
     /// client address is unknown.
-    pub(crate) fn extract(&self, ctx: &HttpContext) -> Option<String> {
+    pub(crate) fn extract(&self, ctx: &HttpContext) -> Vec<String> {
         match self {
-            Self::RemoteAddress => ctx.remote_address.map(|a| a.ip().to_string()),
-            Self::Uri => ctx.routing_uri.as_ref().map_or_else(
-                || ctx.req.as_ref().map(|r| r.uri().path().to_string()),
-                |uri| Some(uri.path().to_string()),
-            ),
-            // Escaped, because a value that is not text would otherwise have no key,
-            // and any client can send one.
-            Self::Header(name) => {
-                let value = ctx.req.as_ref()?.headers().get(name)?;
-                Some(value.as_bytes().escape_ascii().to_string())
-            }
+            Self::RemoteAddress => ctx
+                .remote_address
+                .iter()
+                .map(|a| a.ip().to_string())
+                .collect(),
+            Self::Uri => ctx
+                .routing_uri
+                .as_ref()
+                .or_else(|| ctx.req.as_ref().map(http::Request::uri))
+                .iter()
+                .map(|uri| uri.path().to_string())
+                .collect(),
+            Self::Header(name) => ctx
+                .req
+                .as_ref()
+                .map_or_else(Vec::new, |request| header_keys(request.headers(), name)),
         }
     }
+}
+
+/// A key for each value of the header, because the backend can use any of them.
+/// With one key for all values together, a client could get a new bucket for each
+/// request with a random value next to the one that counts.
+fn header_keys(headers: &http::HeaderMap, name: &HeaderName) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for value in headers.get_all(name) {
+        // Escaped, because a value that is not text would otherwise have no key,
+        // and any client can send one.
+        let key = value.as_bytes().escape_ascii().to_string();
+        if keys.contains(&key) {
+            continue;
+        }
+        if keys.len() >= MAX_HEADER_KEYS {
+            return vec![TOO_MANY_VALUES_KEY.to_string()];
+        }
+        keys.push(key);
+    }
+    keys
 }
 
 #[cfg(test)]
@@ -66,7 +98,7 @@ mod tests {
 
     use super::*;
 
-    fn header_key(value: Option<&[u8]>) -> Option<String> {
+    fn header_keys(value: Option<&[u8]>) -> Vec<String> {
         let mut request = http::Request::new(
             Empty::<Bytes>::new()
                 .map_err(|never| match never {})
@@ -90,10 +122,11 @@ mod tests {
         let values: [&[u8]; 6] = [b"", b"a", b"\xff", b"\xfe", b"\\xff", "\u{fc}".as_bytes()];
         let keys: std::collections::HashSet<_> = values
             .iter()
-            .map(|value| header_key(Some(value)).unwrap())
+            .map(|value| header_keys(Some(value)))
             .collect();
         assert_eq!(keys.len(), values.len(), "{keys:?}");
-        assert_eq!(header_key(None), None);
+        assert!(keys.iter().all(|keys| keys.len() == 1), "{keys:?}");
+        assert_eq!(header_keys(None), Vec::<String>::new());
     }
 
     #[test]

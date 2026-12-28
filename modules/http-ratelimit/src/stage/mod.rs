@@ -259,16 +259,17 @@ impl RateLimitEngine {
                 config,
                 backend_label,
             };
-            match self.check_rule(ctx, &scope, &backend_config).await {
-                RuleOutcome::Passed => {}
-                RuleOutcome::Denied(response) => return Some(response),
+            let response = self.check_rule(ctx, &scope, &backend_config).await;
+            if response.is_some() {
+                return response;
             }
         }
 
         None
     }
 
-    /// Checks one rule: consumes a token (throttling if configured) and records the result.
+    /// Checks one rule: consumes a token of each key (throttling if configured) and records
+    /// the result. Returns the response if the rule denies the request.
     #[expect(
         clippy::future_not_send,
         reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
@@ -278,18 +279,30 @@ impl RateLimitEngine {
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
         backend_config: &BackendConfig,
-    ) -> RuleOutcome {
-        let Some(key) = scope.config.key.extract(ctx) else {
-            return RuleOutcome::Passed;
-        };
+    ) -> Option<HttpResponse> {
+        let keys = scope.config.key.extract(ctx);
+        if keys.is_empty() {
+            return None;
+        }
         let fingerprint = Self::rule_fingerprint(scope.config);
-        match backend_config {
-            BackendConfig::Memory => self.check_memory_rule(ctx, scope, &fingerprint, &key).await,
-            BackendConfig::Redis(redis_config) => {
-                self.check_redis_rule(ctx, scope, redis_config, &fingerprint, &key)
-                    .await
+        let mut was_throttled = false;
+        for key in &keys {
+            let outcome = match backend_config {
+                BackendConfig::Memory => {
+                    self.check_memory_rule(ctx, scope, &fingerprint, key).await
+                }
+                BackendConfig::Redis(redis_config) => {
+                    self.check_redis_rule(ctx, scope, redis_config, &fingerprint, key)
+                        .await
+                }
+            };
+            match outcome {
+                RuleOutcome::Passed { throttled } => was_throttled |= throttled,
+                RuleOutcome::Denied(response) => return Some(response),
             }
         }
+        Self::emit_passed(ctx, scope, was_throttled);
+        None
     }
 
     /// A throttled rule waits in the bucket's blocking consume until a token is available.
@@ -363,8 +376,7 @@ impl RateLimitEngine {
             Err(error) => {
                 Self::emit_backend_error(ctx, scope, &error.to_string());
                 if fail_open {
-                    Self::emit_allowed(ctx, scope, false);
-                    return RuleOutcome::Passed;
+                    return RuleOutcome::Passed { throttled: false };
                 }
                 // Fail-closed: deny. Documented for high-security endpoints.
                 Self::emit_rejected_for_backend_error(ctx, scope);
@@ -393,7 +405,7 @@ impl RateLimitEngine {
         self.record_outcome(ctx, scope, key, fingerprint, &lookup_key, outcome)
     }
 
-    /// Records whether the rule took a token, and turns a refusal into the deny response.
+    /// Turns a refusal into the deny response, and records it.
     fn record_outcome(
         &self,
         ctx: &mut HttpContext,
@@ -404,10 +416,7 @@ impl RateLimitEngine {
         outcome: TokenOutcome,
     ) -> RuleOutcome {
         match outcome {
-            TokenOutcome::Taken { throttled } => {
-                Self::emit_passed(ctx, scope, throttled);
-                RuleOutcome::Passed
-            }
+            TokenOutcome::Taken { throttled } => RuleOutcome::Passed { throttled },
             TokenOutcome::Refused { retry_after_secs } => {
                 self.emit_rejection(ctx, scope, key, fingerprint, lookup_key, retry_after_secs);
                 RuleOutcome::Denied(Self::make_response(
@@ -428,8 +437,7 @@ impl RateLimitEngine {
     ) -> RuleOutcome {
         Self::emit_backend_error(ctx, scope, &error.to_string());
         if fail_open {
-            Self::emit_allowed(ctx, scope, throttled);
-            return RuleOutcome::Passed;
+            return RuleOutcome::Passed { throttled };
         }
         RuleOutcome::Denied(Self::make_response(scope.config.deny_status, 1.0))
     }
@@ -664,47 +672,6 @@ impl RateLimitEngine {
         );
     }
 
-    /// Emit an `allowed` decision after a fail-open backend error.
-    fn emit_allowed(ctx: &mut HttpContext, scope: &RuleScope<'_>, throttled: bool) {
-        let zone_id = scope.zone_id;
-        let backend_label = scope.backend_label;
-        ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.ratelimit.allowed",
-            attributes: scope.metric_attributes(),
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
-            unit: Some("{request}"),
-            description: Some("Requests that passed rate limiting."),
-            trace_context: current_event_trace_context(ctx),
-        }));
-        let sa = ctx.get_span_attributes();
-        sa.insert(
-            "ferron.ratelimit.result",
-            TraceAttributeValue::String(if throttled {
-                "throttled".to_string()
-            } else {
-                "allowed".to_string()
-            }),
-        );
-        sa.insert(
-            "ferron.ratelimit.zone",
-            TraceAttributeValue::String(zone_id.label().to_string()),
-        );
-        sa.insert(
-            "ferron.ratelimit.backend",
-            TraceAttributeValue::String(backend_label.to_string()),
-        );
-        let log_fields = custom_access_log_fields(ctx);
-        log_fields.insert(
-            "ferron.ratelimit.result".into(),
-            CustomAccessLogField::String("allowed".into()),
-        );
-        log_fields.insert(
-            "ferron.ratelimit.zone".into(),
-            CustomAccessLogField::String(zone_id.label().to_string()),
-        );
-    }
-
     /// Emit a `rejected` span/metrics for fail-closed backend errors.
     fn emit_rejected_for_backend_error(ctx: &mut HttpContext, scope: &RuleScope<'_>) {
         let zone_id = scope.zone_id;
@@ -762,8 +729,8 @@ const ERROR_UNIT: &str = "{error}";
 
 /// Result of checking one rule.
 enum RuleOutcome {
-    /// The rule let the request through (or failed open).
-    Passed,
+    /// The key has a token (or the backend failed open), after a throttle wait when `throttled`.
+    Passed { throttled: bool },
     /// The rule denied the request with this response.
     Denied(HttpResponse),
 }

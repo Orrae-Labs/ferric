@@ -287,6 +287,105 @@ async fn different_ips_get_separate_buckets() {
     assert_eq!(stage.run(&mut ctx1).await.unwrap(), StageOutcome::Stop);
 }
 
+/// A `rate_limit` block with the rate and key.
+fn make_config_with_key(rate: i64, key: &str) -> LayeredConfiguration {
+    let block = |directives: Vec<(&str, Option<_>, Option<_>)>| ServerConfigurationBlock {
+        directives: Arc::new(
+            directives
+                .into_iter()
+                .map(|(name, arg, children)| {
+                    let entry = ServerConfigurationDirectiveEntry {
+                        args: Vec::from_iter(arg),
+                        children,
+                        span: None,
+                    };
+                    (name.to_string(), vec![entry])
+                })
+                .collect(),
+        ),
+        matchers: FxHashMap::default(),
+        span: None,
+    };
+    let rule = block(vec![
+        (
+            "rate",
+            Some(ServerConfigurationValue::Number(rate, None)),
+            None,
+        ),
+        (
+            "key",
+            Some(ServerConfigurationValue::String(key.to_string(), None)),
+            None,
+        ),
+    ]);
+    let mut config = LayeredConfiguration::new();
+    config.add_layer(Arc::new(block(vec![("rate_limit", None, Some(rule))])));
+    config
+}
+
+// Requirement: every value of a repeated header counts, because the backend can
+// use any of them. A client can't get past the limit of its key with a random
+// value next to it, in whatever order, nor with a great many of them. Such a
+// request counts once in the metrics.
+#[tokio::test]
+async fn a_repeated_header_uses_the_limit_of_every_value() {
+    for (values_per_request, key_position) in [(2, 1), (2, 0), (8, 7), (9, 8), (50, 25)] {
+        let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
+        let config = make_config_with_key(2, "request.header.X-Api-Key");
+        let recorder = Arc::new(RecordingSink::default());
+        let mut passed = 0;
+        for request in 0..6 {
+            let mut ctx = make_test_context("192.0.2.1:12345", Some(config.clone()));
+            ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
+            let headers = ctx.req.as_mut().unwrap().headers_mut();
+            for position in 0..values_per_request {
+                let value = if position == key_position {
+                    "key".to_string()
+                } else {
+                    format!("random {request} {position}")
+                };
+                headers.append("x-api-key", value.parse().unwrap());
+            }
+            if stage.run(&mut ctx).await.unwrap() == StageOutcome::Continue {
+                passed += 1;
+            }
+        }
+        assert_eq!(
+            passed, 2,
+            "{values_per_request} values, key at {key_position}"
+        );
+        let allowed = recorder
+            .events
+            .lock()
+            .iter()
+            .filter(|event| {
+                matches!(event, ferron_observability::Event::Metric(metric)
+                    if metric.name == "ferron.ratelimit.allowed")
+            })
+            .count();
+        assert_eq!(allowed, 2, "{values_per_request} values");
+    }
+}
+
+// Requirement: the same value twice is one value, and uses one token.
+#[tokio::test]
+async fn a_repeated_value_uses_one_token() {
+    let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
+    let config = make_config_with_key(2, "request.header.X-Api-Key");
+    for expected in [
+        StageOutcome::Continue,
+        StageOutcome::Continue,
+        StageOutcome::Stop,
+    ] {
+        let mut ctx = make_test_context("192.0.2.1:12345", Some(config.clone()));
+        let headers = ctx.req.as_mut().unwrap().headers_mut();
+        for _ in 0..20 {
+            headers.append("x-api-key", HeaderValue::from_static("key"));
+        }
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), expected);
+    }
+}
+
 #[tokio::test]
 async fn sets_retry_after_header() {
     let engine = Arc::new(RateLimitEngine::new());
