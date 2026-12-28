@@ -228,6 +228,8 @@ impl<'a> Lexer<'a> {
                 had_whitespace = true;
                 if matches!(self.current, Some('\n') | Some('\r')) {
                     had_newlines = true;
+                }
+                if self.current == Some('\n') {
                     consecutive_newlines += 1;
                 }
                 self.advance();
@@ -414,6 +416,9 @@ impl<'a> Lexer<'a> {
             s.push(c);
             self.advance();
         }
+        if s.ends_with('\r') {
+            s.pop();
+        }
         s
     }
 
@@ -473,8 +478,6 @@ impl<'a> Lexer<'a> {
     pub fn next_token(&mut self) -> Result<Token, LexerError> {
         loop {
             let (had_newlines, had_whitespace, blank_lines) = self.skip_whitespace();
-            self.blank_line_counts.push(blank_lines);
-
             let span = Span {
                 line: self.line,
                 column: self.column,
@@ -541,6 +544,7 @@ impl<'a> Lexer<'a> {
                     };
                     let mut t = Token::with_lexeme(kind, comment_text, span);
                     t.had_whitespace = had_whitespace;
+                    self.blank_line_counts.push(blank_lines);
                     return Ok(t);
                 }
 
@@ -637,6 +641,7 @@ impl<'a> Lexer<'a> {
             token.had_comma = std::mem::take(&mut self.has_pending_comma);
             self.prev_token = Some(token.kind);
             self.last_non_comment_line = span.line;
+            self.blank_line_counts.push(blank_lines);
             return Ok(token);
         }
     }

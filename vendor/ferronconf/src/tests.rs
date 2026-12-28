@@ -2208,3 +2208,19 @@ fn values_of(config: &Config) -> String {
         text + part.split_once('}').map_or(part, |(_, rest)| rest)
     })
 }
+
+// Requirement: blank lines are counted for the statement after them, with each kind of line end.
+#[test]
+fn blank_lines_are_counted() {
+    for (text, expected) in [
+        ("a\n\n\nb\nc", [Some(2), None]),
+        ("a\r\n\r\nb\r\nc", [Some(1), None]),
+        ("a.test, b.test, c.test {\n}\n\nb\nc", [Some(1), None]),
+    ] {
+        let config = Config::from_str(text).unwrap();
+        let blank_lines = [1, 2].map(|index| config.blank_lines_before.get(&index).copied());
+        assert_eq!(blank_lines, expected, "{text:?}");
+    }
+    let config = Config::from_str("# a\r\nb # c\r\n").unwrap();
+    assert_eq!(config.to_string(), "# a\n\nb # c");
+}
