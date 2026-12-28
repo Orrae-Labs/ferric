@@ -285,14 +285,9 @@ impl ForwardedAuthenticationStage {
 
         let pool_key = ConnpoolKey::new(config);
 
-        if let Some(limit) = config.connection_limit {
-            self.client.set_local_limit(&pool_key.url, limit).await;
-        }
-        let local_limit_index = self.client.local_limit_index(&pool_key.url).await;
-
         let mut conn_item = match self
             .client
-            .get_connection(&pool_key, local_limit_index)
+            .get_connection(&pool_key, config.connection_limit)
             .await
         {
             Ok(conn) => conn,
@@ -593,7 +588,7 @@ mod tests {
         registry.register(|| Arc::new(NamedStage("cache")));
         registry.register(|| {
             Arc::new(ForwardedAuthenticationStage::new(Arc::new(
-                ForwardedAuthClient::new(1),
+                ForwardedAuthClient::new(Some(1)),
             )))
         });
         let order: Vec<String> = registry
@@ -610,7 +605,7 @@ mod tests {
         let registry = StageRegistry::<HttpContext>::new();
         registry.register(|| {
             Arc::new(ForwardedAuthenticationStage::new(Arc::new(
-                ForwardedAuthClient::new(1),
+                ForwardedAuthClient::new(Some(1)),
             )))
         });
         registry.register(|| Arc::new(NamedStage("client_ip_from_header")));
@@ -772,7 +767,7 @@ mod tests {
             ServerConfigurationValue::Boolean(false, None),
             "X-Unused",
         ));
-        let stage = ForwardedAuthenticationStage::new(Arc::new(ForwardedAuthClient::new(1)));
+        let stage = ForwardedAuthenticationStage::new(Arc::new(ForwardedAuthClient::new(Some(1))));
         let runtime = zincio::RuntimeBuilder::new()
             .driver(zincio::DriverKind::Mock)
             .build()

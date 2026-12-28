@@ -197,6 +197,8 @@ example.com {
 }
 ```
 
+When all connections are in use, further requests wait for a free one. Idle connections that Ferron keeps for reuse don't count. A configuration reload applies a new limit, and starts with new connections.
+
 ## Authentication flow
 
 1. The stage parses the `auth_to` configuration for the request.

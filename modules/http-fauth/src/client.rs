@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use hyper::body::Incoming;
 use hyper::{Request, Response, Uri};
+use parking_lot::Mutex;
 use rustls::ClientConfig;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use tokio::sync::RwLock;
+use tokio::sync::Semaphore;
 use zincio_hyper::ZincioIo;
 
 use crate::{ConnpoolItem, ConnpoolItemInner, ConnpoolKey, DEFAULT_IDLE_TIMEOUT, ProxyBody};
@@ -254,6 +255,37 @@ async fn establish_connection(
     })
 }
 
+/// The connections of one configuration, with its limits.
+struct AuthPool {
+    connections: connpool::Pool<ConnpoolKey, ConnpoolItemInner>,
+    local_limit_index_by_upstream: Mutex<HashMap<String, usize>>,
+}
+
+impl AuthPool {
+    /// `None` means no limit for all backends together.
+    fn new(global_limit: Option<usize>) -> Self {
+        Self {
+            connections: global_limit.map_or_else(connpool::Pool::new_unbounded, |limit| {
+                connpool::Pool::new(limit.min(Semaphore::MAX_PERMITS))
+            }),
+            local_limit_index_by_upstream: Mutex::default(),
+        }
+    }
+
+    /// The pool's index of the limit for a backend. The first limit given for a URL counts,
+    /// also for requests that have none.
+    fn local_limit_index(&self, upstream_url: &str, limit: Option<usize>) -> Option<usize> {
+        let mut indices = self.local_limit_index_by_upstream.lock();
+        if let Some(index) = indices.get(upstream_url) {
+            return Some(*index);
+        }
+        let index = self.connections.set_local_limit(limit?);
+        indices.insert(upstream_url.to_string(), index);
+        drop(indices);
+        Some(index)
+    }
+}
+
 /// Shared state for the forwarded authentication client.
 #[derive(Clone)]
 #[expect(
@@ -261,10 +293,11 @@ async fn establish_connection(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ForwardedAuthClient {
-    pool: Arc<connpool::Pool<ConnpoolKey, ConnpoolItemInner>>,
+    /// Replaced when a configuration is loaded, because the limits of a pool cannot change.
+    /// Clones of the client share it.
+    pool: Arc<Mutex<Arc<AuthPool>>>,
     tls_config: Arc<ClientConfig>,
     idle_timeout: Option<Duration>,
-    local_limit_index_by_upstream: Arc<RwLock<HashMap<String, usize>>>,
 }
 
 impl ForwardedAuthClient {
@@ -272,7 +305,7 @@ impl ForwardedAuthClient {
         clippy::expect_used,
         reason = "the aws-lc-rs default provider supports TLS 1.2 and 1.3, so selecting the safe default protocol versions cannot fail"
     )]
-    pub(crate) fn new(global_limit: usize) -> Self {
+    pub(crate) fn new(global_limit: Option<usize>) -> Self {
         let mut root_store = rustls::RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let tls_config = Arc::new(
@@ -283,11 +316,30 @@ impl ForwardedAuthClient {
         );
 
         Self {
-            pool: Arc::new(connpool::Pool::new(global_limit)),
+            pool: Arc::new(Mutex::new(Arc::new(AuthPool::new(global_limit)))),
             tls_config,
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
-            local_limit_index_by_upstream: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Starts a new pool. Requests that use a connection of the old one keep it.
+    pub(crate) fn set_global_limit(&self, global_limit: Option<usize>) {
+        *self.pool.lock() = Arc::new(AuthPool::new(global_limit));
+    }
+
+    /// Takes up to `max` connections for different backends, as many as are free.
+    #[cfg(test)]
+    pub(crate) fn take_connections(&self, max: usize) -> Vec<ConnpoolItem> {
+        let pool = Arc::clone(&self.pool.lock());
+        (0..max)
+            .map_while(|index| {
+                pool.connections.try_pull(ConnpoolKey {
+                    url: format!("http://backend-{index}/"),
+                    unix_socket: None,
+                    no_verification: false,
+                })
+            })
+            .collect()
     }
 
     #[expect(
@@ -345,10 +397,12 @@ impl ForwardedAuthClient {
     pub(crate) async fn get_connection(
         &self,
         key: &ConnpoolKey,
-        local_limit_index: Option<usize>,
+        local_limit: Option<usize>,
     ) -> Result<ConnpoolItem, Box<dyn std::error::Error + Send + Sync>> {
-        let mut item = self
-            .pool
+        let pool = Arc::clone(&self.pool.lock());
+        let local_limit_index = pool.local_limit_index(&key.url, local_limit);
+        let mut item = pool
+            .connections
             .pull_with_wait_local_limit(key.clone(), local_limit_index)
             .await;
         if let Some(inner) = item.inner_mut()
@@ -362,27 +416,6 @@ impl ForwardedAuthClient {
         *item.inner_mut() = Some(established);
 
         Ok(item)
-    }
-
-    pub(crate) async fn set_local_limit(&self, upstream_url: &str, limit: usize) {
-        if self
-            .local_limit_index_by_upstream
-            .read()
-            .await
-            .contains_key(upstream_url)
-        {
-            return;
-        }
-        let mut limits = self.local_limit_index_by_upstream.write().await;
-        if let std::collections::hash_map::Entry::Vacant(e) = limits.entry(upstream_url.to_string())
-        {
-            e.insert(self.pool.set_local_limit(limit));
-        }
-    }
-
-    pub(crate) async fn local_limit_index(&self, upstream_url: &str) -> Option<usize> {
-        let limits = self.local_limit_index_by_upstream.read().await;
-        limits.get(upstream_url).copied()
     }
 }
 

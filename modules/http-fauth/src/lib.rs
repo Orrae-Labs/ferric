@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ferron_http::HttpContext;
 use http_body_util::combinators::UnsyncBoxBody;
 
@@ -54,10 +55,23 @@ pub struct ForwardedAuthenticationModuleLoader {
 impl Default for ForwardedAuthenticationModuleLoader {
     fn default() -> Self {
         Self {
-            // FIXME: `auth_to_concurrent_conns` is validated but never applied. The pool takes its
-            // global capacity only in `connpool::Pool::new`, so it is always this default.
-            client: ForwardedAuthClient::new(DEFAULT_CONCURRENT_CONNECTIONS),
+            client: ForwardedAuthClient::new(Some(DEFAULT_CONCURRENT_CONNECTIONS)),
         }
+    }
+}
+
+/// The value of `auth_to_concurrent_conns`. `None`, for `false`, means no limit.
+fn concurrent_connections(global_config: &ServerConfigurationBlock) -> Option<usize> {
+    match global_config.get_value("auth_to_concurrent_conns") {
+        Some(ServerConfigurationValue::Boolean(false, _)) => None,
+        value => Some(
+            value
+                .and_then(ServerConfigurationValue::as_number)
+                .filter(|&limit| limit > 0)
+                .map_or(DEFAULT_CONCURRENT_CONNECTIONS, |limit| {
+                    usize::try_from(limit).unwrap_or(usize::MAX)
+                }),
+        ),
     }
 }
 
@@ -118,6 +132,17 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
         registry.with_stage::<HttpContext, _>(move || {
             Arc::new(stage::ForwardedAuthenticationStage::new(client.clone()))
         })
+    }
+
+    fn register_modules(
+        &mut self,
+        _registry: Arc<ferron_core::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
+        config: Arc<ferron_core::config::ServerConfiguration>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.client
+            .set_global_limit(concurrent_connections(&config.global_config));
+        Ok(())
     }
 }
 
@@ -254,4 +279,54 @@ fn register_request_directives(registry: &mut ferron_core::directives::Directive
             },
             DirectiveSubblock::custom("http_auth_to"),
         );
+}
+
+#[cfg(test)]
+mod tests {
+    use ferron_core::config::{ServerConfiguration, ServerConfigurationDirectiveEntry};
+    use ferron_core::loader::ModuleLoader;
+
+    use super::*;
+
+    fn config(limit: ServerConfigurationValue) -> Arc<ServerConfiguration> {
+        let entry = ServerConfigurationDirectiveEntry {
+            args: vec![limit],
+            children: None,
+            span: None,
+        };
+        Arc::new(ServerConfiguration {
+            global_config: Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(
+                    std::iter::once(("auth_to_concurrent_conns".to_string(), vec![entry]))
+                        .collect(),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
+
+    // Requirement: `auth_to_concurrent_conns` limits the connections to all
+    // backends together, for stages that exist already as well.
+    #[test]
+    fn the_global_limit_is_applied_at_each_load() {
+        let mut loader = ForwardedAuthenticationModuleLoader::default();
+        let registry = ferron_core::registry::RegistryBuilder::new().build();
+        let client = loader.client.clone();
+        let mut load = |config| {
+            loader
+                .register_modules(Arc::clone(&registry), &mut Vec::new(), config)
+                .unwrap();
+            client.take_connections(3).len()
+        };
+        assert_eq!(load(config(ServerConfigurationValue::Number(2, None))), 2);
+        assert_eq!(load(config(ServerConfigurationValue::Number(1, None))), 1);
+        for unlimited in [
+            ServerConfigurationValue::Boolean(false, None),
+            ServerConfigurationValue::Number(i64::MAX, None),
+        ] {
+            assert_eq!(load(config(unlimited)), 3);
+        }
+        assert_eq!(load(Arc::default()), 3);
+    }
 }
