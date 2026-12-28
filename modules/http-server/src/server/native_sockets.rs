@@ -647,9 +647,10 @@ where
         .await;
 }
 
-/// Serves an HTTP/1.x connection. Zero-copy sending is not available on
-/// this platform, so this is [`handle_http1_connection`].
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+/// Serves an HTTP/1.x connection. This is [`handle_http1_connection`], as only
+/// Linux gets zero-copy sending: on FreeBSD, each `sendfile` of `zincio` 0.2.30
+/// starts at the beginning of the file, whatever was sent before.
+#[cfg(not(target_os = "linux"))]
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
@@ -663,7 +664,7 @@ where
 }
 
 /// Serves an HTTP/1.x connection with zero-copy sending of file bodies.
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(target_os = "linux")]
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"

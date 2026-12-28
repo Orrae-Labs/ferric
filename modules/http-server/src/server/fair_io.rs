@@ -21,7 +21,7 @@ const TURN: u8 = 16;
 /// The most bytes that `sendfile` may send as one of the operations of a
 /// [`TURN`]. A turn is then 4 MiB, so that a fast client leaves the thread to
 /// others within milliseconds, and a large download is hardly slower.
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(target_os = "linux")]
 const SENDFILE_OPERATION: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,7 +105,7 @@ impl<S: Socket + Unpin> FairIo<S> {
 
     /// Sends `len` bytes with `send`, which gets the number of bytes to send and
     /// returns how many there were.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(target_os = "linux")]
     async fn send_in_turns(
         &mut self,
         len: u64,
@@ -192,7 +192,7 @@ impl<S: Socket + AsyncWrite + Unpin> AsyncWrite for FairIo<S> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(target_os = "linux")]
 impl<S> zincio_http::ZerocopyWrite for FairIo<S>
 where
     for<'a> S: Socket + Unpin + zincio::io::AsInnerRawHandle<'a>,
@@ -381,7 +381,7 @@ mod tests {
 
     // Requirement: a download that the client takes as fast as Ferron sends it
     // lets the other connections of the thread run in between.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_large_file_is_sent_in_turns() {
         let turn = u64::from(TURN) * SENDFILE_OPERATION;
@@ -414,7 +414,7 @@ mod tests {
     // Requirement: the client gets exactly the bytes that were announced. The
     // connection ends if a file became shorter, as the client would take the
     // next response for the rest of the file.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_file_is_sent_whole_or_the_connection_ends() {
         use std::os::fd::AsFd as _;
