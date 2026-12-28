@@ -52,23 +52,24 @@ async fn create_ferron_container(
         .await
 }
 
-async fn scrape_counter(ferron: &ContainerAsync<GenericImage>, family: &str) -> Option<f64> {
-    let port = ferron
-        .get_host_port_ipv4(ContainerPort::Tcp(8889))
-        .await
-        .ok()?;
+async fn scrape_counter(
+    ferron: &ContainerAsync<GenericImage>,
+    family: &str,
+) -> Result<f64, Box<dyn std::error::Error>> {
+    let port = ferron.get_host_port_ipv4(ContainerPort::Tcp(8889)).await?;
     let body = reqwest::get(format!("http://localhost:{port}/metrics"))
-        .await
-        .ok()?
+        .await?
+        .error_for_status()?
         .text()
-        .await
-        .ok()?;
+        .await?;
     body.lines()
-        .filter(|line| line.starts_with(family) && !line.starts_with('#'))
-        .filter_map(|line| line.rsplit_once(' '))
-        .filter_map(|(_, value)| value.trim().parse::<f64>().ok())
-        .sum::<f64>()
-        .into()
+        .filter(|line| line.starts_with(family))
+        .map(|line| {
+            line.rsplit_once(' ')
+                .and_then(|(_, sample)| sample.parse::<f64>().ok())
+                .ok_or_else(|| format!("malformed sample line: {line}").into())
+        })
+        .sum()
 }
 
 async fn poll_for_ok_body(client: &reqwest::Client, url: &str) -> Option<String> {
@@ -176,10 +177,12 @@ async fn test_half_open_trial_timeout_releases_slot() {
 
     // The guard also counts the abandoned trial so operators can see how often
     // upstreams hang past the pipeline timeout.
-    let timeouts = scrape_counter(&ferron, "ferron_proxy_circuit_half_open_timeouts_total").await;
+    let timeouts = scrape_counter(&ferron, "ferron_proxy_circuit_half_open_timeouts_total")
+        .await
+        .unwrap();
     assert!(
-        timeouts.unwrap_or(0.0) >= 1.0,
-        "expected at least one `ferron.proxy.circuit.half_open_timeouts` sample, got {timeouts:?}"
+        timeouts >= 1.0,
+        "expected at least one `ferron.proxy.circuit.half_open_timeouts` sample, got {timeouts}"
     );
 
     ferron.stop().await.unwrap();

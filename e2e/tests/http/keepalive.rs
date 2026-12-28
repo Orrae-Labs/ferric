@@ -125,8 +125,11 @@ fn proxied_request_count(metrics_body: &str) -> f64 {
     metrics_body
         .lines()
         .filter(|line| line.starts_with("ferron_proxy_requests_total{"))
-        .filter_map(|line| line.split_once("} "))
-        .filter_map(|(_, sample)| sample.split_whitespace().next()?.parse::<f64>().ok())
+        .map(|line| {
+            line.split_once("} ")
+                .and_then(|(_, sample)| sample.split_whitespace().next()?.parse::<f64>().ok())
+                .unwrap_or_else(|| panic!("malformed sample line: {line}"))
+        })
         .sum()
 }
 
