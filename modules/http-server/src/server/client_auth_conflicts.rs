@@ -58,7 +58,7 @@ pub(super) fn located_block(name: &str, span: Option<&ServerConfigurationSpan>) 
     format!("`{name}` ({})", format_location(None, span).trim_end())
 }
 
-type Host = (Option<IpAddr>, Option<String>);
+type Host<'a> = (Option<IpAddr>, Option<&'a str>);
 
 struct BlockStatements {
     port: Option<u16>,
@@ -86,13 +86,13 @@ pub(crate) fn check_merged_client_auth(
 ) -> Result<(), ConfigurationValidationError> {
     let mut policy_reader = PolicyReader::default();
     check_global_directives(global_config, &mut policy_reader)?;
-    let mut hosts: BTreeMap<Host, Vec<BlockStatements>> = BTreeMap::new();
+    let mut hosts: BTreeMap<Host<'_>, Vec<BlockStatements>> = BTreeMap::new();
     for port_config in port_configs {
         for (filters, block) in &port_config.hosts {
             let statements =
                 statements(filters, port_config.port, block, &mut policy_reader).collect();
             hosts
-                .entry((filters.ip.map(ip_key), filters.host.clone()))
+                .entry((filters.ip.map(ip_key), filters.host.as_deref()))
                 .or_default()
                 .push(BlockStatements {
                     port: port_config.port,
