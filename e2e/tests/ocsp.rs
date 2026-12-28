@@ -17,7 +17,7 @@ use testcontainers::{
 use e2e::common::{self, build_ocsp_image};
 
 use rasn::der;
-use rasn_ocsp::{BasicOcspResponse, OcspResponse};
+use rasn_ocsp::{BasicOcspResponse, CertStatus, OcspResponse};
 use sha1::Sha1;
 use sha2::{Digest as Sha2Digest, Sha256};
 use x509_parser::prelude::*;
@@ -174,513 +174,294 @@ fn client_config_with_verifier(verifier: OcspRecorder) -> rustls::ClientConfig {
         .with_no_client_auth()
 }
 
-async fn https_request(port: u16, client_config: Arc<rustls::ClientConfig>) -> std::io::Result<()> {
-    tokio::task::spawn_blocking(move || {
-        use rustls::StreamOwned;
-        use rustls::client::ClientConnection;
-        use std::io::Read;
-        use std::net::TcpStream;
+struct OcspTest {
+    ferron: ContainerAsync<GenericImage>,
+    responder: ContainerAsync<GenericImage>,
+    cert_dir: tempfile::TempDir,
+    _config_file: tempfile::NamedTempFile,
+}
 
-        let server_name = ServerName::try_from("localhost").map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("invalid dnsname: {e}"),
-            )
-        })?;
+impl OcspTest {
+    async fn start(
+        test_name: &str,
+        protocols: &str,
+        signature: OcspSignature,
+        signer: OcspSigner,
+    ) -> Self {
+        common::ensure_crypto_provider();
 
-        let tcp = TcpStream::connect(("127.0.0.1", port))?;
-        tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-        tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
+        let cert_dir = common::create_temp_dir();
+        let mut config_file = common::create_temp_file();
+        write!(
+            config_file,
+            r#"
+{{
+  observability {{
+    provider console
+  }}
+}}
 
-        let conn = ClientConnection::new(client_config, server_name)
-            .map_err(|e| std::io::Error::other(format!("tls conn error: {e}")))?;
-        let mut stream = StreamOwned::new(conn, tcp);
+*:80 {{
+  root "/var/www/ferron"
+}}
 
-        stream.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+*:443 {{
+  tls {{
+    provider manual
+    cert "/etc/cert.pem"
+    key "/etc/key.pem"
+  }}
+  http {{
+    protocols {protocols}
+  }}
+  root "/var/www/ferron"
+}}
+"#
+        )
+        .unwrap();
 
-        let mut response = Vec::new();
-        let read_result = stream.read_to_end(&mut response);
-        if response.is_empty() {
-            read_result?;
+        let network = format!("e2e-test-ocsp-{test_name}");
+        let responder = create_ocsp_container(&network, cert_dir.path(), signature, signer)
+            .await
+            .unwrap();
+        let ferron = create_ferron_container(
+            &network,
+            config_file.path(),
+            &cert_dir.path().join("server.crt"),
+            &cert_dir.path().join("server.key"),
+        )
+        .await
+        .unwrap();
+
+        Self {
+            ferron,
+            responder,
+            cert_dir,
+            _config_file: config_file,
         }
-        Ok(())
+    }
+
+    async fn https_port(&self) -> u16 {
+        self.ferron
+            .get_host_port_ipv4(ContainerPort::Tcp(443))
+            .await
+            .unwrap()
+    }
+
+    /// Requires that `staple` says that the server certificate is good, and that the key of the
+    /// certificate in `signer_file` signed it.
+    fn assert_good_staple(&self, staple: &[u8], signer_file: &str) {
+        let response: OcspResponse = der::decode(staple).unwrap();
+        let response_bytes = response.bytes.expect("no response bytes");
+        assert_eq!(
+            response_bytes.r#type,
+            rasn::types::ObjectIdentifier::new(vec![1, 3, 6, 1, 5, 5, 7, 48, 1, 1]).unwrap(),
+            "not a BasicOCSPResponse"
+        );
+        let basic: BasicOcspResponse = der::decode(&response_bytes.response).unwrap();
+
+        let server_der = self.certificate("server.crt");
+        let (_, server_cert) = parse_x509_certificate(&server_der).unwrap();
+        let ca_der = self.certificate("ca.crt");
+        let (_, ca_cert) = parse_x509_certificate(&ca_der).unwrap();
+        let signer_der = self.certificate(signer_file);
+        let (_, signer_cert) = parse_x509_certificate(&signer_der).unwrap();
+
+        let [single] = basic.tbs_response_data.responses.as_slice() else {
+            panic!("not exactly one certificate status");
+        };
+        assert_eq!(single.cert_status, CertStatus::Good);
+        assert_eq!(
+            single.cert_id.serial_number.to_string(),
+            server_cert.tbs_certificate.serial.to_string()
+        );
+        let ca_key = &ca_cert.public_key().subject_public_key.data;
+        let issuer_key_hash = &*single.cert_id.issuer_key_hash;
+        assert!(
+            issuer_key_hash == Sha256::digest(ca_key).as_slice()
+                || issuer_key_hash == Sha1::digest(ca_key).as_slice(),
+            "the issuer is not the test CA"
+        );
+
+        let algorithms =
+            rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms;
+        let (_, rsa_sha256) = algorithms
+            .mapping
+            .iter()
+            .find(|(scheme, _)| *scheme == RSA_PKCS1_SHA256)
+            .unwrap();
+        rsa_sha256[0]
+            .verify_signature(
+                &signer_cert.public_key().subject_public_key.data,
+                &der::encode(&basic.tbs_response_data).unwrap(),
+                basic.signature.as_raw_slice(),
+            )
+            .unwrap_or_else(|_| panic!("{signer_file} did not sign the OCSP response"));
+    }
+
+    fn certificate(&self, file_name: &str) -> Vec<u8> {
+        let pem = std::fs::read(self.cert_dir.path().join(file_name)).unwrap();
+        let (_, pem) = x509_parser::pem::parse_x509_pem(&pem).unwrap();
+        pem.contents
+    }
+}
+
+/// Requests `/` in a new TLS session and returns the OCSP response that the server stapled.
+async fn request_staple(port: u16) -> Option<Vec<u8>> {
+    let recorder = Arc::new(Mutex::new(None));
+    let client_config = client_config_with_verifier(OcspRecorder::new(recorder.clone()));
+
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+
+        let tcp = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+
+        let conn = rustls::ClientConnection::new(
+            Arc::new(client_config),
+            ServerName::try_from("localhost").unwrap(),
+        )
+        .unwrap();
+        let mut stream = rustls::StreamOwned::new(conn, tcp);
+        stream
+            .write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut response = Vec::new();
+        // The response has a length, so a connection closed without close_notify is fine.
+        if let Err(error) = stream.read_to_end(&mut response) {
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof, "{error}");
+        }
+        let response = String::from_utf8_lossy(&response);
+        assert!(
+            response.starts_with("HTTP/1.") && response.contains(" 200 "),
+            "{response}"
+        );
     })
     .await
-    .expect("spawn_blocking failed")
+    .unwrap();
+
+    recorder.lock().take()
 }
 
-async fn poll_tcp_staple(port: u16, attempts: usize) -> Option<Vec<u8>> {
+async fn quic_handshake_staple(port: u16) -> Option<Vec<u8>> {
     let recorder = Arc::new(Mutex::new(None));
-    let client_config = Arc::new(client_config_with_verifier(OcspRecorder::new(
-        recorder.clone(),
+    let mut tls_config = client_config_with_verifier(OcspRecorder::new(recorder.clone()));
+    tls_config.enable_early_data = true;
+    tls_config.alpn_protocols = vec![b"h3".to_vec()];
+
+    let mut client_endpoint =
+        h3_quinn::quinn::Endpoint::client("0.0.0.0:0".parse().unwrap()).unwrap();
+    client_endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(
+        quinn::crypto::rustls::QuicClientConfig::try_from(tls_config).unwrap(),
     )));
 
-    for _ in 0..attempts {
-        let _retried_on_error = https_request(port, client_config.clone()).await;
+    let connection = client_endpoint
+        .connect(
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
+            "localhost",
+        )
+        .unwrap()
+        .await
+        .expect("the QUIC handshake failed");
+    connection.close(0u32.into(), b"");
 
-        let staple = recorder.lock().take();
-        if staple.is_some() {
-            return staple;
-        }
-
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-
-    None
-}
-
-async fn poll_quic_staple(port: u16) -> Option<Vec<u8>> {
-    let recorder = Arc::new(Mutex::new(None));
-
-    // The first handshake may only trigger the server's background OCSP fetch.
-    for _ in 0..10 {
-        let mut tls_config = client_config_with_verifier(OcspRecorder::new(recorder.clone()));
-        tls_config.enable_early_data = true;
-        tls_config.alpn_protocols = vec![b"h3".to_vec()];
-
-        let mut client_endpoint =
-            h3_quinn::quinn::Endpoint::client("0.0.0.0:0".parse().unwrap()).unwrap();
-
-        let client_config = quinn::ClientConfig::new(Arc::new(
-            quinn::crypto::rustls::QuicClientConfig::try_from(tls_config).unwrap(),
-        ));
-        client_endpoint.set_default_client_config(client_config);
-
-        let Ok(_connection) = client_endpoint
-            .connect(
-                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
-                "localhost",
-            )
-            .unwrap()
-            .await
-        else {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            continue;
-        };
-
-        let staple = recorder.lock().take();
-        if staple.is_some() {
-            return staple;
-        }
-
-        client_endpoint.wait_idle().await;
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-
-    None
+    recorder.lock().take()
 }
 
 #[tokio::test]
 async fn test_ocsp_stapling_quic() {
-    common::ensure_crypto_provider();
-
-    let cert_dir = common::create_temp_dir();
-
-    let mut config_file = common::create_temp_file();
-
-    config_file
-        .as_file_mut()
-        .write_all(
-            br#"
-*:80 {
-  root "/var/www/ferron"
-}
-
-*:443 {
-  tls {
-    provider manual
-    cert "/etc/cert.pem"
-    key "/etc/key.pem"
-  }
-  http {
-    protocols "h1" "h2" "h3"
-  }
-  root "/var/www/ferron"
-}
-"#,
-        )
-        .unwrap();
-
-    let network = "e2e-test-ocsp-quic".to_string();
-
-    let _ocsp = create_ocsp_container(
-        &network,
-        cert_dir.path(),
+    let test = OcspTest::start(
+        "quic",
+        r#""h1" "h2" "h3""#,
         OcspSignature::Valid,
         OcspSigner::Ca,
     )
-    .await
-    .unwrap();
-
-    // Wait to make sure files are generated by the responder
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-
-    let server_cert = cert_dir.path().join("server.crt");
-    let server_key = cert_dir.path().join("server.key");
-
-    assert!(server_cert.exists(), "server.crt should exist");
-    assert!(server_key.exists(), "server.key should exist");
-
-    let ferron = create_ferron_container(&network, config_file.path(), &server_cert, &server_key)
-        .await
-        .unwrap();
-
-    let port = ferron
+    .await;
+    let port = test
+        .ferron
         .get_host_port_ipv4(ContainerPort::Udp(443))
         .await
         .unwrap();
 
-    let staple = poll_quic_staple(port)
+    let staple = common::poll_until(async || quic_handshake_staple(port).await)
         .await
-        .expect("Expected to see an OCSP stapled response after retries");
-    verify_ocsp_response(&staple, &server_cert, &cert_dir.path().join("ca.crt"))
-        .expect("OCSP response verification failed");
+        .expect("Ferron stapled no OCSP response");
+    test.assert_good_staple(&staple, "ca.crt");
 
-    ferron.stop().await.unwrap();
-}
-
-fn verify_ocsp_response(
-    response_der: &[u8],
-    server_cert_path: &Path,
-    ca_cert_path: &Path,
-) -> Result<(), String> {
-    let ocsp_resp: OcspResponse =
-        der::decode(response_der).map_err(|e| format!("Failed to decode OCSP response: {e:?}"))?;
-
-    let response_bytes = ocsp_resp
-        .bytes
-        .ok_or_else(|| "OCSP response missing response bytes".to_string())?;
-
-    let basic_oid = rasn::types::ObjectIdentifier::new(vec![1, 3, 6, 1, 5, 5, 7, 48, 1, 1])
-        .ok_or_else(|| "Invalid OID for basic OCSP response".to_string())?;
-    if response_bytes.r#type != basic_oid {
-        return Err("OCSP response not a BasicOCSPResponse".to_string());
-    }
-
-    let basic: BasicOcspResponse = der::decode(&response_bytes.response)
-        .map_err(|e| format!("Failed to decode BasicOcspResponse: {e:?}"))?;
-
-    let single = basic
-        .tbs_response_data
-        .responses
-        .into_iter()
-        .next()
-        .ok_or_else(|| "No SingleResponse in OCSP response".to_string())?;
-
-    let server_pem = std::fs::read(server_cert_path)
-        .map_err(|e| format!("Failed to read server cert: {e:?}"))?;
-    let (_, server_pem) =
-        x509_parser::pem::parse_x509_pem(&server_pem).map_err(|e| format!("Parse PEM: {e:?}"))?;
-    let (_, server_cert) = parse_x509_certificate(&server_pem.contents)
-        .map_err(|e| format!("parse server cert DER: {e:?}"))?;
-
-    let ca_pem =
-        std::fs::read(ca_cert_path).map_err(|e| format!("Failed to read CA cert: {e:?}"))?;
-    let (_, ca_pem) =
-        x509_parser::pem::parse_x509_pem(&ca_pem).map_err(|e| format!("Parse PEM: {e:?}"))?;
-    let (_, ca_cert) = parse_x509_certificate(&ca_pem.contents)
-        .map_err(|e| format!("parse CA cert DER: {e:?}"))?;
-
-    let ocsp_serial = single.cert_id.serial_number.to_string();
-    let server_serial = server_cert.tbs_certificate.serial.to_string();
-    if ocsp_serial != server_serial {
-        return Err(format!(
-            "Serial mismatch: ocsp={ocsp_serial} cert={server_serial}"
-        ));
-    }
-
-    let pub_key = &ca_cert.public_key().subject_public_key.data;
-    let sha256 = Sha256::digest(pub_key).to_vec();
-    let sha1 = Sha1::digest(pub_key).to_vec();
-
-    let issuer_key_hash = &*single.cert_id.issuer_key_hash;
-
-    if issuer_key_hash != sha256 && issuer_key_hash != sha1 {
-        return Err("Issuer key hash does not match CA public key (sha1/sha256)".to_string());
-    }
-
-    Ok(())
+    test.ferron.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn test_ocsp_stapling_tcp() {
-    common::ensure_crypto_provider();
+    let test = OcspTest::start("tcp", r#""h1" "h2""#, OcspSignature::Valid, OcspSigner::Ca).await;
+    let port = test.https_port().await;
 
-    let cert_dir = common::create_temp_dir();
-
-    let mut config_file = common::create_temp_file();
-
-    config_file
-        .as_file_mut()
-        .write_all(
-            br#"
-*:80 {
-  root "/var/www/ferron"
-}
-
-*:443 {
-  tls {
-    provider manual
-    cert "/etc/cert.pem"
-    key "/etc/key.pem"
-  }
-  http { protocols "h1" "h2" }
-  root "/var/www/ferron"
-}
-"#,
-        )
-        .unwrap();
-
-    let network = "e2e-test-ocsp-tcp".to_string();
-
-    let _ocsp = create_ocsp_container(
-        &network,
-        cert_dir.path(),
-        OcspSignature::Valid,
-        OcspSigner::Ca,
-    )
-    .await
-    .unwrap();
-
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-
-    let server_cert = cert_dir.path().join("server.crt");
-    let server_key = cert_dir.path().join("server.key");
-    assert!(server_cert.exists());
-    assert!(server_key.exists());
-
-    let ferron = create_ferron_container(&network, config_file.path(), &server_cert, &server_key)
+    let staple = common::poll_until(async || request_staple(port).await)
         .await
-        .unwrap();
+        .expect("Ferron stapled no OCSP response");
+    test.assert_good_staple(&staple, "ca.crt");
 
-    let port = ferron
-        .get_host_port_ipv4(ContainerPort::Tcp(443))
-        .await
-        .unwrap();
-
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-
-    let ca_file = cert_dir.path().join("ca.crt");
-    assert!(ca_file.exists(), "ca.crt should exist for verification");
-
-    let staple = poll_tcp_staple(port, 25)
-        .await
-        .expect("Expected OCSP stapled response visible via rustls client");
-    verify_ocsp_response(&staple, &server_cert, &cert_dir.path().join("ca.crt"))
-        .expect("OCSP response verification failed");
-
-    ferron.stop().await.unwrap();
+    test.ferron.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn test_ocsp_stapling_down() {
-    common::ensure_crypto_provider();
+    let test = OcspTest::start("down", r#""h1" "h2""#, OcspSignature::Valid, OcspSigner::Ca).await;
+    let port = test.https_port().await;
 
-    let cert_dir = common::create_temp_dir();
+    test.responder.stop_with_timeout(Some(0)).await.unwrap();
 
-    let mut config_file = common::create_temp_file();
+    // Requirement: HTTPS works without the responder. A response that Ferron fetched before the
+    // responder stopped may still be stapled.
+    request_staple(port).await;
 
-    config_file
-        .as_file_mut()
-        .write_all(
-            br#"
-*:80 {
-  root "/var/www/ferron"
-}
-
-*:443 {
-  tls {
-    provider manual
-    cert "/etc/cert.pem"
-    key "/etc/key.pem"
-  }
-  http { protocols "h1" "h2" }
-  root "/var/www/ferron"
-}
-"#,
-        )
-        .unwrap();
-
-    let network = "e2e-test-ocsp-down".to_string();
-
-    let ocsp = create_ocsp_container(
-        &network,
-        cert_dir.path(),
-        OcspSignature::Valid,
-        OcspSigner::Ca,
-    )
-    .await
-    .unwrap();
-
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-
-    let server_cert = cert_dir.path().join("server.crt");
-    let server_key = cert_dir.path().join("server.key");
-    assert!(server_cert.exists());
-    assert!(server_key.exists());
-
-    let ferron = create_ferron_container(&network, config_file.path(), &server_cert, &server_key)
-        .await
-        .unwrap();
-
-    let port = ferron
-        .get_host_port_ipv4(ContainerPort::Tcp(443))
-        .await
-        .unwrap();
-
-    let ca_file = cert_dir.path().join("ca.crt");
-    assert!(ca_file.exists(), "ca.crt should exist for verification");
-
-    // Simulate "taking the OCSP stapler down"
-    ocsp.stop().await.unwrap();
-
-    let client_config = client_config_with_verifier(OcspRecorder::default());
-    https_request(port, Arc::new(client_config))
-        .await
-        .expect("HTTPS request failed");
-
-    // TLS should still work even if OCSP stapling is down
-
-    ferron.stop().await.unwrap();
+    test.ferron.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn test_ocsp_stapling_signature_forgery() {
-    common::ensure_crypto_provider();
-
-    let cert_dir = common::create_temp_dir();
-
-    let mut config_file = common::create_temp_file();
-
-    config_file
-        .as_file_mut()
-        .write_all(
-            br#"
-*:80 {
-  root "/var/www/ferron"
-}
-
-*:443 {
-  tls {
-    provider manual
-    cert "/etc/cert.pem"
-    key "/etc/key.pem"
-  }
-  http { protocols "h1" "h2" }
-  root "/var/www/ferron"
-}
-"#,
-        )
-        .unwrap();
-
-    let network = "e2e-test-ocsp-forgery".to_string();
-
-    let _ocsp = create_ocsp_container(
-        &network,
-        cert_dir.path(),
+    let test = OcspTest::start(
+        "forgery",
+        r#""h1" "h2""#,
         OcspSignature::Forged,
         OcspSigner::Ca,
     )
+    .await;
+    let port = test.https_port().await;
+
+    // The first handshake may be what makes Ferron fetch the OCSP response.
+    assert_eq!(request_staple(port).await, None);
+    common::poll_until(async || {
+        common::stdout_text(&test.ferron)
+            .await
+            .contains("Signature verification failed")
+            .then_some(())
+    })
     .await
-    .unwrap();
+    .expect("Ferron did not reject the forged OCSP response");
+    assert_eq!(request_staple(port).await, None);
 
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-
-    let server_cert = cert_dir.path().join("server.crt");
-    let server_key = cert_dir.path().join("server.key");
-    assert!(server_cert.exists());
-    assert!(server_key.exists());
-
-    let ferron = create_ferron_container(&network, config_file.path(), &server_cert, &server_key)
-        .await
-        .unwrap();
-
-    let port = ferron
-        .get_host_port_ipv4(ContainerPort::Tcp(443))
-        .await
-        .unwrap();
-
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-
-    let ca_file = cert_dir.path().join("ca.crt");
-    assert!(ca_file.exists(), "ca.crt should exist for verification");
-
-    // FIXME: this also passes when every handshake fails, because `poll_tcp_staple` drops the errors.
-    let staple = poll_tcp_staple(port, 4).await;
-    assert!(
-        staple.is_none(),
-        "Expected OCSP stapled response rejected due to forgery"
-    );
-
-    ferron.stop().await.unwrap();
+    test.ferron.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn test_ocsp_stapling_intermediate_signer() {
-    common::ensure_crypto_provider();
-
-    let cert_dir = common::create_temp_dir();
-
-    let mut config_file = common::create_temp_file();
-
-    config_file
-        .as_file_mut()
-        .write_all(
-            br#"
-*:80 {
-  root "/var/www/ferron"
-}
-
-*:443 {
-  tls {
-    provider manual
-    cert "/etc/cert.pem"
-    key "/etc/key.pem"
-  }
-  http { protocols "h1" "h2" }
-  root "/var/www/ferron"
-}
-"#,
-        )
-        .unwrap();
-
-    let network = "e2e-test-ocsp-intermediate".to_string();
-
-    let _ocsp = create_ocsp_container(
-        &network,
-        cert_dir.path(),
+    let test = OcspTest::start(
+        "intermediate",
+        r#""h1" "h2""#,
         OcspSignature::Valid,
         OcspSigner::Separate,
     )
-    .await
-    .unwrap();
+    .await;
+    let port = test.https_port().await;
 
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-
-    let server_cert = cert_dir.path().join("server.crt");
-    let server_key = cert_dir.path().join("server.key");
-    assert!(server_cert.exists());
-    assert!(server_key.exists());
-
-    let ferron = create_ferron_container(&network, config_file.path(), &server_cert, &server_key)
+    let staple = common::poll_until(async || request_staple(port).await)
         .await
-        .unwrap();
+        .expect("Ferron stapled no OCSP response");
+    test.assert_good_staple(&staple, "ocsp.crt");
 
-    let port = ferron
-        .get_host_port_ipv4(ContainerPort::Tcp(443))
-        .await
-        .unwrap();
-
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-
-    let ca_file = cert_dir.path().join("ca.crt");
-    assert!(ca_file.exists(), "ca.crt should exist for verification");
-
-    let staple = poll_tcp_staple(port, 25)
-        .await
-        .expect("Expected OCSP stapled response visible via rustls client");
-    verify_ocsp_response(&staple, &server_cert, &cert_dir.path().join("ca.crt"))
-        .expect("OCSP response verification failed");
-
-    ferron.stop().await.unwrap();
+    test.ferron.stop().await.unwrap();
 }
