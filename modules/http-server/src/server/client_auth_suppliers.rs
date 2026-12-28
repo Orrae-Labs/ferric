@@ -812,8 +812,8 @@ fn find_conflict(
     is_plain_http: bool,
 ) -> Option<String> {
     let is_same_everywhere = effective
-        .windows(2)
-        .all(|pair| matches!(pair, [first, second] if first.policy == second.policy));
+        .array_windows()
+        .all(|[first, second]| first.policy == second.policy);
     suppliers
         .iter()
         .filter(|supplier| supplier.statement.policy.is_enabled())
