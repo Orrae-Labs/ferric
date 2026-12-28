@@ -25,7 +25,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes, BytesMut};
-use futures_util::FutureExt as _;
+use futures_util::{FutureExt as _, future::FusedFuture as _};
 use http::{HeaderMap, HeaderValue, Request, Response, Version, header};
 use http_body::Body;
 use http_body_util::Empty;
@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     EarlyHints, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
     h1::{
-        body::{BodyError, BodyReader, ReadRequest},
+        body::{BodyError, BodyMessage, BodyReader, ReadRequest},
         head::{RequestError, find_end_of_fields, has_connection_option, is_request_line_complete},
         io::{SharedIo, fill_buf, within, write_100_continue, write_early_hints},
         write::{ResponseWriter, send_file},
@@ -540,17 +540,16 @@ where
                         Err(BodyError::Unwanted) => BodyState::Unwanted,
                         Err(BodyError::Failed(error)) => BodyState::Failed(error),
                     };
-                    let error = match &state {
-                        BodyState::Failed(error) => Some(error.to_io_error()),
-                        BodyState::Reading | BodyState::Complete | BodyState::Unwanted => None,
+                    let last_message = match &state {
+                        BodyState::Complete => Some(BodyMessage::End),
+                        BodyState::Failed(error) => Some(BodyMessage::Failed(error.to_io_error())),
+                        BodyState::Reading | BodyState::Unwanted => None,
                     };
                     body_state.replace(state);
-                    if let Some(error) = error {
+                    if let Some(message) = last_message {
                         // The handler may have dropped the body.
-                        let _unwanted = reader.body_tx.send(Err(error)).await;
+                        let _unwanted = reader.body_tx.send(message).await;
                     }
-                    // The handler sees the end of the body once the sender is gone.
-                    drop(reader);
                 };
                 let mut body = pin!(body.fuse());
                 let mut handler = pin!(request_fn(request));
@@ -558,7 +557,9 @@ where
                 let handled = poll_fn(|cx| {
                     // This ends once the state is known.
                     let _reading = body.as_mut().poll(cx);
-                    if matches!(*body_state.borrow(), BodyState::Failed(_)) {
+                    if let BodyState::Failed(error) = &*body_state.borrow()
+                        && !error.is_end_of_stream()
+                    {
                         return Poll::Ready(None);
                     }
                     // This never ends.
@@ -569,7 +570,13 @@ where
                 match handled {
                     None => None,
                     Some(Err(error)) => {
-                        return ConnectionEnd::Broken(std::io::Error::other(error.to_string()));
+                        return ConnectionEnd::Broken(match &*body_state.borrow() {
+                            // This is why the handler failed.
+                            BodyState::Failed(cause) => cause.to_io_error(),
+                            BodyState::Reading | BodyState::Complete | BodyState::Unwanted => {
+                                std::io::Error::other(error.to_string())
+                            }
+                        });
                     }
                     Some(Ok(mut response)) => {
                         let is_upgrade = upgraded.load(std::sync::atomic::Ordering::Relaxed);
@@ -648,7 +655,14 @@ where
                         })
                         .await;
                         match written {
-                            Ok(written) => Some((written, is_upgrade)),
+                            Ok(written) => {
+                                // Another task may still read the body. A file goes first, since
+                                // the client may wait for the response.
+                                if written.zerocopy.is_none() && !body.is_terminated() {
+                                    body.as_mut().await;
+                                }
+                                Some((written, is_upgrade))
+                            }
                             Err(error) => return ConnectionEnd::Broken(error),
                         }
                     }

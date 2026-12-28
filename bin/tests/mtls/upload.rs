@@ -305,18 +305,13 @@ fn uploads_that_clients_break_off_do_not_open_the_circuit() {
     for proxy in [cleartext, http2] {
         let (http1_port, http2_port, edge) = edge(&lab, &format!("{BREAKER}{proxy}"));
         assert_ok(&get(http1_port, "app.example", &[]), "ok");
-        for _ in 0..4 {
-            uploads += 1;
-            let response = break_off_http1(http1_port, POST, || backend.wait_for_uploads(uploads));
-            assert_eq!(response.unwrap().status, 400);
-        }
-        for _ in 0..4 {
-            uploads += 1;
-            // The server ends the connection, as the request is malformed.
-            break_off_http1(http1_port, CHUNKED_POST, || {
-                backend.wait_for_uploads(uploads);
-            })
-            .unwrap_err();
+        for request in [POST, CHUNKED_POST] {
+            for _ in 0..4 {
+                uploads += 1;
+                let response =
+                    break_off_http1(http1_port, request, || backend.wait_for_uploads(uploads));
+                assert_eq!(response.unwrap().status, 400);
+            }
         }
         assert_ok(&get(http1_port, "app.example", &[]), "ok");
         let _connections: Vec<TcpStream> = (0..4)

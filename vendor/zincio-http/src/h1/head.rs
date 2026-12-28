@@ -16,6 +16,11 @@ pub(super) enum RequestError {
 }
 
 impl RequestError {
+    /// Whether the client stopped sending. It may still wait for a response.
+    pub(super) fn is_end_of_stream(&self) -> bool {
+        matches!(self, Self::Io(error) if error.kind() == std::io::ErrorKind::UnexpectedEof)
+    }
+
     /// The error for the handler or the server, which can only take an [`std::io::Error`].
     pub(super) fn to_io_error(&self) -> std::io::Error {
         match self {

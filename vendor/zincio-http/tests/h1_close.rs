@@ -130,6 +130,73 @@ async fn a_response_can_use_a_body_that_is_still_arriving() {
         .await;
 }
 
+/// Answers `ok` to each request while another task reads the body, and returns what that task got.
+async fn read_in_another_task(parts: &[&str]) -> (String, io::Result<Bytes>) {
+    LocalSet::new()
+        .run_until(async {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let (body_tx, mut body_rx) = tokio::sync::mpsc::unbounded_channel();
+            let connection = Http1::new(server, options()).handle(move |request| {
+                let body_tx = body_tx.clone();
+                async move {
+                    tokio::task::spawn_local(async move {
+                        let body = request.into_body().collect().await;
+                        body_tx.send(body.map(|body| body.to_bytes())).unwrap();
+                    });
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"ok"))))
+                }
+            });
+            let _served = tokio::task::spawn_local(connection);
+            for part in parts {
+                client.write_all(part.as_bytes()).await.unwrap();
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            client.shutdown().await.unwrap();
+            let response = read_all(&mut client).await;
+            (response, within(body_rx.recv()).await.unwrap())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_body_arrives_after_the_answer_if_a_task_reads_it() {
+    for parts in [
+        ["Content-Length: 6\r\n\r\n", "abc", "def"],
+        [
+            "Transfer-Encoding: chunked\r\n\r\n",
+            "6\r\nabc",
+            "def\r\n0\r\n\r\n",
+        ],
+    ] {
+        let [fields, rest @ ..] = parts;
+        let head = format!("POST / HTTP/1.1\r\nHost: a\r\n{fields}");
+        let (response, body) = read_in_another_task(&[&head, rest[0], rest[1]]).await;
+        assert!(response.ends_with("\r\n\r\nok"), "{response}");
+        assert_eq!(body.unwrap(), "abcdef");
+    }
+}
+
+// Requirement: RFC 9112 section 8. A request that breaks off is incomplete, and whoever reads its
+// body must be able to tell.
+#[tokio::test]
+async fn a_body_that_breaks_off_is_an_error() {
+    for rest in [
+        "Content-Length: 6\r\n\r\n",
+        "Content-Length: 6\r\n\r\nabc",
+        "Transfer-Encoding: chunked\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n6\r\nabc",
+        "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n",
+    ] {
+        let request = format!("POST / HTTP/1.1\r\nHost: a\r\n{rest}");
+        let (_response, body) = read_in_another_task(&[&request]).await;
+        let kind = body.map_err(|error| error.kind());
+        assert_eq!(kind, Err(io::ErrorKind::UnexpectedEof), "{rest:?}");
+    }
+}
+
 /// Counts how often the stream is shut down.
 struct Counted {
     stream: DuplexStream,
@@ -207,6 +274,38 @@ async fn only_an_orderly_end_shuts_the_stream_down() {
                 let _response = read_all(&mut client).await;
                 let result = within(served).await.unwrap();
                 assert_eq!(shutdowns.get(), expected, "{request:?}: {result:?}");
+            })
+            .await;
+    }
+}
+
+// Requirement: RFC 9112 section 8. The handler may answer a request that broke off, since the client
+// can wait for that after it has stopped sending.
+#[tokio::test]
+async fn a_handler_can_answer_a_request_that_broke_off() {
+    for rest in [
+        "Content-Length: 6\r\n\r\nabc",
+        "Transfer-Encoding: chunked\r\n\r\n6\r\nabc",
+    ] {
+        LocalSet::new()
+            .run_until(async {
+                let (mut client, server) = tokio::io::duplex(1 << 16);
+                let connection = Http1::new(server, options()).handle(|request| async {
+                    let error = request.into_body().collect().await.unwrap_err();
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(error.to_string()))))
+                });
+                let served = tokio::task::spawn_local(connection);
+                let request = format!("POST / HTTP/1.1\r\nHost: a\r\n{rest}");
+                client.write_all(request.as_bytes()).await.unwrap();
+                client.shutdown().await.unwrap();
+                let response = read_all(&mut client).await;
+                assert!(response.contains("\r\nconnection: close\r\n"), "{response}");
+                assert!(
+                    response.ends_with("\r\n\r\nunexpected end of file"),
+                    "{response}"
+                );
+                let error = within(served).await.unwrap().unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
             })
             .await;
     }

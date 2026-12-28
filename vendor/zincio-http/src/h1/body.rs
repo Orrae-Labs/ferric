@@ -74,8 +74,18 @@ pub(super) struct ReadRequest {
     pub(super) send_continue_body: Option<Arc<ContinueSignal>>,
 }
 
-pub(super) type BodySender =
-    kanal::AsyncSender<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>;
+/// What the reader of a request body tells its consumer.
+pub(super) enum BodyMessage {
+    Frame(http_body::Frame<bytes::Bytes>),
+    Failed(std::io::Error),
+    /// The body is complete. Without this message, it broke off.
+    End,
+}
+
+pub(super) type BodySender = kanal::AsyncSender<BodyMessage>;
+
+/// How many messages wait for the consumer. A small body needs up to three.
+const BODY_CHANNEL_CAPACITY: usize = 3;
 
 /// Reads a request body from the stream and what has been read past the request head.
 pub(super) struct BodyReader<'a, Io> {
@@ -113,9 +123,6 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     pub(super) async fn read_body(&mut self, length: BodyLength) -> Result<(), BodyError> {
         match length {
             BodyLength::Fixed(length) => {
-                if length > 0 {
-                    self.send_wanted_continue().await?;
-                }
                 self.read_data(length).await?;
             }
             BodyLength::Chunked => {
@@ -124,9 +131,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
                     if size == 0 {
                         break;
                     }
-                    if self.read_data(size).await? > 0 {
-                        return Err(unexpected_eof());
-                    }
+                    self.read_data(size).await?;
                     self.read_chunk_end().await?;
                 }
                 if let Some(trailers) = self.read_trailers().await? {
@@ -139,17 +144,16 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
 
     async fn pass_on(&self, frame: http_body::Frame<bytes::Bytes>) {
         // A handler that does not want the body has dropped the receiver.
-        let _unwanted = self.body_tx.send(Ok(frame)).await;
+        let _unwanted = self.body_tx.send(BodyMessage::Frame(frame)).await;
     }
 
-    /// Passes on the next `length` bytes. Returns how many of them are missing, because the
-    /// stream has ended.
+    /// Passes on the next `length` bytes.
     #[inline]
-    async fn read_data(&mut self, length: u64) -> Result<u64, BodyError> {
+    async fn read_data(&mut self, length: u64) -> Result<(), BodyError> {
         let mut missing = length;
         while missing > 0 {
-            if self.read_buf.is_empty() && self.fill().await? == 0 {
-                break;
+            if self.read_buf.is_empty() {
+                self.fill().await?;
             }
             let available = self.read_buf.len();
             let wanted =
@@ -158,7 +162,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
             missing = missing.saturating_sub(wanted as u64);
             self.pass_on(http_body::Frame::data(data)).await;
         }
-        Ok(missing)
+        Ok(())
     }
 
     /// Reads the line before the data of a chunk.
@@ -169,7 +173,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
                 self.read_buf.advance(line_length);
                 return Ok(size);
             }
-            self.fill_or_fail().await?;
+            self.fill().await?;
         }
     }
 
@@ -178,7 +182,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     async fn read_chunk_end(&mut self) -> Result<(), BodyError> {
         const CRLF: &[u8] = b"\r\n";
         while self.read_buf.len() < CRLF.len() {
-            self.fill_or_fail().await?;
+            self.fill().await?;
         }
         if !self.read_buf.starts_with(CRLF) {
             return Err(FramingError::InvalidChunk.into());
@@ -206,7 +210,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
             if searched == self.options.max_header_size {
                 return Err(FramingError::InvalidTrailers.into());
             }
-            self.fill_or_fail().await?;
+            self.fill().await?;
         };
         if section.len() == 2 {
             return Ok(None);
@@ -231,11 +235,11 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
         Ok((!trailers.is_empty()).then_some(trailers))
     }
 
-    /// Reads more into the buffer. Returns how many bytes, with 0 for the end of the stream.
+    /// Reads more into the buffer.
     ///
     /// Sends `100 Continue` before, or while it waits, once the handler asks for the body.
     #[inline]
-    async fn fill(&mut self) -> Result<usize, BodyError> {
+    async fn fill(&mut self) -> Result<(), BodyError> {
         loop {
             self.send_wanted_continue().await?;
             let is_unwanted = || self.is_optional.get() && self.body_tx.is_disconnected();
@@ -262,22 +266,17 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
                     None => filled.await?,
                 },
             };
+            if filled == 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+            }
             if is_unwanted() {
                 self.discard_budget = self
                     .discard_budget
                     .checked_sub(filled)
                     .ok_or(BodyError::Unwanted)?;
             }
-            return Ok(filled);
+            return Ok(());
         }
-    }
-
-    #[inline]
-    async fn fill_or_fail(&mut self) -> Result<(), BodyError> {
-        if self.fill().await? == 0 {
-            return Err(unexpected_eof());
-        }
-        Ok(())
     }
 
     #[inline]
@@ -327,10 +326,6 @@ fn parse_chunk_size(digits: &[u8]) -> Option<u64> {
     i64::try_from(size).is_ok().then_some(size)
 }
 
-fn unexpected_eof() -> BodyError {
-    std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()
-}
-
 impl<Io> Http1<Io>
 where
     Io: AsyncRead + AsyncWrite + Unpin + 'static,
@@ -363,7 +358,7 @@ where
             }
 
             // Convert httparse HTTP request to `http` one
-            let (body_tx, body_rx) = kanal::bounded_async(2);
+            let (body_tx, body_rx) = kanal::bounded_async(BODY_CHANNEL_CAPACITY);
 
             // Detect 100-continue and create flag before building the body
             let is_100_continue = self.options.send_continue_response
@@ -373,15 +368,10 @@ where
                 });
             let send_continue_body = is_100_continue.then(|| Arc::new(ContinueSignal::default()));
 
-            let request_body = Http1Body {
-                frames: PollReceiver::Idle(body_rx),
-                send_continue_body: send_continue_body.clone(),
-            };
-            let mut request = Request::new(Incoming::H1(request_body));
-            match req.version {
-                Some(0) => *request.version_mut() = http::Version::HTTP_10,
-                Some(1) => *request.version_mut() = http::Version::HTTP_11,
-                _ => *request.version_mut() = http::Version::HTTP_11,
+            let mut request = Request::new(());
+            *request.version_mut() = match req.version {
+                Some(0) => Version::HTTP_10,
+                _ => Version::HTTP_11,
             };
             if let Some(method) = req.method {
                 *request.method_mut() = Method::from_bytes(method.as_bytes())
@@ -419,6 +409,13 @@ where
             check_host(request.version(), &header_map)
                 .map_err(|error| RequestError::Rejected(RequestRejection::Host(error)))?;
             *request.headers_mut() = header_map;
+            let request = request.map(|()| {
+                Incoming::H1(Http1Body {
+                    messages: PollReceiver::Idle(body_rx),
+                    is_finished: matches!(body_length, BodyLength::Fixed(0)),
+                    send_continue_body: send_continue_body.clone(),
+                })
+            });
 
             ReadRequest {
                 request,
@@ -432,7 +429,8 @@ where
 }
 
 pub(crate) struct Http1Body {
-    frames: PollReceiver<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>,
+    messages: PollReceiver<BodyMessage>,
+    is_finished: bool,
     send_continue_body: Option<Arc<ContinueSignal>>,
 }
 
@@ -446,13 +444,29 @@ impl Body for Http1Body {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
-        let frame = this.frames.poll_recv(cx);
-        if frame.is_pending()
-            && let Some(signal) = this.send_continue_body.as_ref()
-        {
-            signal.request();
+        if this.is_finished {
+            return Poll::Ready(None);
         }
-        frame
+        let Poll::Ready(message) = this.messages.poll_recv(cx) else {
+            if let Some(signal) = &this.send_continue_body {
+                signal.request();
+            }
+            return Poll::Pending;
+        };
+        let last = match message {
+            Some(BodyMessage::Frame(frame)) => return Poll::Ready(Some(Ok(frame))),
+            Some(BodyMessage::Failed(error)) => Some(Err(error)),
+            Some(BodyMessage::End) => None,
+            // The connection ended before the body did.
+            None => Some(Err(std::io::ErrorKind::UnexpectedEof.into())),
+        };
+        this.is_finished = true;
+        Poll::Ready(last)
+    }
+
+    #[inline]
+    fn is_end_stream(&self) -> bool {
+        self.is_finished
     }
 }
 
