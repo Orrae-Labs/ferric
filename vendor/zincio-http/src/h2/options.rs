@@ -245,8 +245,8 @@ impl Http2Options {
     /// connection is closed with `COMPRESSION_ERROR`.
     ///
     /// `None` (the default) computes a safe bound automatically: the
-    /// configured `max_header_list_size` divided by `max_frame_size`,
-    /// plus a ~20% packing buffer and a fixed slack of 10 frames. This is
+    /// longest field block that is decoded (`max_header_list_size` and 256 KiB)
+    /// in frames of 16 KiB, plus a ~20% packing buffer and 10 frames. This is
     /// enough for any honestly-packed header block while catching floods
     /// that never close the block.
     ///

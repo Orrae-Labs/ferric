@@ -16,10 +16,10 @@ pub(super) const ENCODER_TABLE_SIZE: usize = 4096;
 impl ConnectionOptions {
     /// The most octets of an encoded field block that are kept. A literal is
     /// never longer than what it counts in the header list, so any list within
-    /// its limit fits. The room above that lets a somewhat larger list be
-    /// decoded and refused on its own stream.
+    /// its limit fits. The room above that lets a larger list be decoded and
+    /// refused on its own stream.
     const fn max_field_block_len(&self) -> usize {
-        (self.max_header_list_size as usize).saturating_add(DEFAULT_MAX_FRAME_SIZE)
+        (self.max_header_list_size as usize).saturating_add(FIELD_BLOCK_ROOM)
     }
 }
 
@@ -184,17 +184,34 @@ where
             self.mark_closed(stream_id, closed);
             return;
         }
-        let parsed = fields.and_then(|fields| {
-            crate::h2::stream::parse_request(&fields, self.opts.enable_connect_protocol).ok()
-        });
-        match parsed {
+        let Some(fields) = fields else {
+            self.refuse_large_headers(stream_id, closed);
+            return;
+        };
+        match crate::h2::stream::parse_request(&fields, self.opts.enable_connect_protocol) {
             // A request that ends without the body it declares is malformed
             // (RFC 9113 Section 8.1.1).
-            Some(parsed) if !end_stream || parsed.content_length.unwrap_or(0) == 0 => {
+            Ok(parsed) if !end_stream || parsed.content_length.unwrap_or(0) == 0 => {
                 self.open_request_stream(stream_id, end_stream, parsed, request_fn);
             }
-            Some(_) | None => self.stream_error(stream_id, Reason::ProtocolError),
+            Ok(_) | Err(_) => self.stream_error(stream_id, Reason::ProtocolError),
         }
+    }
+
+    /// Answers a request whose header list is over the limit with 431 (RFC 9113
+    /// Section 10.5.1), and tells the peer not to send its body (Section 8.1).
+    fn refuse_large_headers(&mut self, stream_id: u32, closed: ClosedStream) {
+        self.report_stream_error(stream_id, "the header list is too large".to_owned());
+        if !self.count_local_reset() {
+            return;
+        }
+        let status = StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE;
+        self.encode_field_block(stream_id, true, status, &http::HeaderMap::new());
+        if closed == ClosedStream::PeerMaySend {
+            self.writer
+                .write_reset(&mut self.out, stream_id, Reason::NoError.code());
+        }
+        self.mark_closed(stream_id, closed);
     }
 
     /// The trailer section of a request body. `fields` is `None` when the list

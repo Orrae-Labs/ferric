@@ -876,15 +876,16 @@ fn a_frame_over_our_max_frame_size_is_refused_whatever_the_peer_announces() {
 fn an_oversized_field_block_closes_the_connection() {
     // RFC 9113 Section 4.3: a field block that is not decoded ends the
     // connection with COMPRESSION_ERROR. The limit is the header list limit
-    // (1000 here) plus 16384, over HEADERS and CONTINUATION together.
+    // (1000 here) plus 256 KiB, over HEADERS and CONTINUATION together.
     let options = ConnectionOptions {
         max_header_list_size: 1000,
+        max_continuation_frames: 20,
         ..Default::default()
     };
-    let block = vec![0x82; 17_385];
+    let block = vec![0x82; 263_145];
     for (length, expected) in [
-        (17_384, None),
-        (17_385, Some(Reason::CompressionError.code())),
+        (263_144, None),
+        (263_145, Some(Reason::CompressionError.code())),
     ] {
         let script = client_script(|writer, out| {
             writer.write_field_block(out, 1, true, &block[..length]);
@@ -897,6 +898,53 @@ fn an_oversized_field_block_closes_the_connection() {
         );
         assert_eq!(goaway_code(&decode_frames(&reply)), expected, "{length}");
     }
+}
+
+// Requirement: a request whose header list is over the limit is answered with
+// 431 (RFC 9113 Section 10.5.1), and told to keep its body. Other streams, the
+// HPACK state and the connection are not affected.
+#[test]
+fn a_large_header_list_gets_431() {
+    let large = get_block(&[0x82; 200_000]);
+    let script = client_script(|writer, out| {
+        writer.write_field_block(out, 1, false, &get_block(&[]));
+        writer.write_field_block(out, 3, true, &large);
+        writer.write_field_block(out, 5, false, &large);
+        writer.write_field_block(out, 7, true, &get_block(PROBE_LITERAL));
+        writer.write_field_block(out, 9, true, &get_block(PROBE_INDEXED));
+    });
+    let opts = ConnectionOptions {
+        max_continuation_frames: 20,
+        ..Default::default()
+    };
+    let (frames, seen) = run_probe(&script, opts);
+    assert_eq!(goaway_code(&frames), None);
+    let probe = Some("yes".to_owned());
+    assert_eq!(seen, [None, probe.clone(), probe]);
+
+    let mut decoder = crate::h2::hpack::Decoder::default();
+    let answers: Vec<_> = frames
+        .into_iter()
+        .filter_map(|frame| match frame {
+            Frame::Headers {
+                stream_id,
+                end_stream,
+                block,
+                ..
+            } => {
+                let fields = decoder.decode(&block, &mut 0).unwrap();
+                assert!(end_stream && fields[0].value() == b"431", "{fields:?}");
+                Some((stream_id, None))
+            }
+            Frame::Reset {
+                stream_id,
+                error_code,
+            } => Some((stream_id, Some(error_code))),
+            _ => None,
+        })
+        .collect();
+    let no_error = Some(Reason::NoError.code());
+    assert_eq!(answers, [(3, None), (5, None), (5, no_error)]);
 }
 
 #[test]

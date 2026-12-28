@@ -227,9 +227,9 @@ The `early_hints` block sets the links. See [Response control](/docs/configurati
 | `h3_max_field_section_size`    | `<size: integer>` | `65536` | Maximum field section size in bytes. A high value enables QPACK memory exhaustion attacks.  |
 | `h3_enable_connect_protocol`   | `[bool]`          | `false` | No effect for now. Ferron answers every tunnel over HTTP/3 with `501`.                      |
 
-`h2_max_header_list_size` counts the name and the value of each header, plus 32 bytes per header, as RFC 9113 defines it. Ferron announces the limit to the client. A request with a larger list, or with more than 1,000 headers, is reset. If the compressed headers are more than 16 KiB larger than the limit, Ferron closes the connection.
+`h2_max_header_list_size` counts the name and the value of each header, plus 32 bytes per header, as RFC 9113 defines it. Ferron announces the limit to the client. Ferron answers a request with a larger list, or with more than 1,000 headers, with `431 Request Header Fields Too Large`. If the trailers of a request exceed the limit, its stream is reset. Other requests on the connection go on, unless the compressed headers are more than 256 KiB larger than the limit: then Ferron closes the connection.
 
-`h3_max_field_section_size` counts the same way. Ferron answers a request over HTTP/3 with a larger list, or with more than 8,192 headers, with `431 Request Header Fields Too Large`. If the trailers of a request exceed the limit, its stream is reset. Other requests on the connection go on.
+`h3_max_field_section_size` counts the same way, and Ferron answers with `431` too. Over HTTP/3, a request can have up to 8,192 headers, and other requests on the connection always go on.
 
 Ferron closes an HTTP/2 connection that has had no open request for 60 seconds, and one whose client takes none of the data that Ferron has to send for 60 seconds. A client has 30 seconds to complete the headers of a request once it has started to send them. Requests that take longer, such as uploads, event streams and WebSockets, keep their connection open. These limits can't be changed.
 

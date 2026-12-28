@@ -191,6 +191,11 @@ struct FieldBlock {
     bytes: Bytes,
 }
 
+/// By how many octets an encoded field block may exceed the header list limit
+/// and still be decoded, to refuse only its request. A longer one ends the
+/// connection.
+pub(crate) const FIELD_BLOCK_ROOM: usize = 256 * 1024;
+
 /// What may still arrive on a stream that this endpoint is done with
 /// (RFC 9113 Section 5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
