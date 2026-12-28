@@ -18,6 +18,9 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use crate::types::upstream::{CaBundle, MtlsCredentials};
 
 /// The files in use, replaced as a whole on each configuration load.
+// FIXME: this has no owner, so all loads and tests share it. The proxy state of
+// a load could own it, but then requests of the previous load would keep using
+// their old files after a reload.
 static TLS_FILES: LazyLock<RwLock<TlsFiles>> = LazyLock::new(RwLock::default);
 
 /// Why the certificate files of an upstream cannot be used.

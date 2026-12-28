@@ -17,6 +17,8 @@ struct TlsClientCache {
     default_roots: OnceLock<Arc<RootCertStore>>,
 }
 
+// FIXME: this has no owner, for the same reason as `TLS_FILES` in
+// `config::tls_files`.
 static TLS_CLIENT_CACHE: LazyLock<arc_swap::ArcSwap<TlsClientCache>> =
     LazyLock::new(arc_swap::ArcSwap::default);
 
