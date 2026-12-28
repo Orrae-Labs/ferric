@@ -269,13 +269,13 @@ async fn test_priority_failover_circuit_breaker() {
     }
 
     algorithm round_robin
-    retry_connection true
+    retry_connection false
+    max_retries_per_upstream 0
 
     circuit_breaker {
-      window_size 1
-      min_requests 1
-      failure_rate_threshold 1.0
-      half_open_max_connections 1
+      max_fails 1
+      window "30s"
+      open_duration "30s"
     }
   }
 }
@@ -294,15 +294,15 @@ async fn test_priority_failover_circuit_breaker() {
 
     let client = reqwest::Client::new();
 
-    for _ in 0..5 {
-        let response = client
-            .get(format!("http://localhost:{port}/whoami"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::OK);
-        assert_eq!(response.text().await.unwrap(), "backend-secondary");
-    }
+    let first = client
+        .get(format!("http://localhost:{port}/whoami"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), reqwest::StatusCode::BAD_GATEWAY);
+
+    // Requests are not retried here, so only the open circuit moves them to the second tier.
+    super::assert_only_backend_serves(&client, port, "backend-secondary").await;
 
     ferron.stop().await.unwrap();
 }
