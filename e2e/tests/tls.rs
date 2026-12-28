@@ -818,6 +818,29 @@ fn decrypt_ticket(ticket: &[u8], aes_key: &[u8; 32], hmac_key: &[u8; 32]) -> Opt
     Some(decrypted.to_vec())
 }
 
+/// The ticket field is private, so the ticket is read from the `ticket: <hex>` part of the `Debug`
+/// output.
+fn session_ticket_decrypts(
+    session: &impl std::fmt::Debug,
+    aes_key: &[u8; 32],
+    hmac_key: &[u8; 32],
+) -> bool {
+    let session_debug = format!("{session:?}");
+    let Some((_, ticket_onwards)) = session_debug.split_once("ticket: ") else {
+        return false;
+    };
+    let ticket_hex = ticket_onwards
+        .split(|c: char| !c.is_ascii_hexdigit())
+        .next()
+        .unwrap_or(ticket_onwards);
+
+    (0..ticket_hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&ticket_hex[i..i + 2], 16).ok())
+        .collect::<Option<Vec<u8>>>()
+        .is_some_and(|ticket| decrypt_ticket(&ticket, aes_key, hmac_key).is_some())
+}
+
 #[tokio::test]
 async fn test_tls_session_ticket_decryption_and_resumption() {
     common::ensure_crypto_provider();
@@ -912,32 +935,10 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
         let captured_sessions = sessions.lock();
         assert!(!captured_sessions.is_empty(), "No session was captured");
 
-        // Hack: use Debug output to extract the ticket bytes since the field is private
-        let mut decrypted_successfully = false;
-        for session_value in captured_sessions.values() {
-            let debug_str = format!("{:?}", session_value);
-            // Look for "ticket: <hex>" in debug output
-            if let Some(pos) = debug_str.find("ticket: ") {
-                let ticket_hex_start = pos + 8;
-                let ticket_hex_end = debug_str[ticket_hex_start..]
-                    .find(|c: char| !c.is_ascii_hexdigit())
-                    .map(|i| ticket_hex_start + i)
-                    .unwrap_or(debug_str.len());
-                let ticket_hex = &debug_str[ticket_hex_start..ticket_hex_end];
-
-                if let Some(ticket_bytes) = (0..ticket_hex.len())
-                    .step_by(2)
-                    .map(|i| u8::from_str_radix(&ticket_hex[i..i + 2], 16).ok())
-                    .collect::<Option<Vec<u8>>>()
-                    && let Some(_decrypted) = decrypt_ticket(&ticket_bytes, &aes_key, &hmac_key)
-                {
-                    decrypted_successfully = true;
-                    break;
-                }
-            }
-        }
         assert!(
-            decrypted_successfully,
+            captured_sessions
+                .values()
+                .any(|session| session_ticket_decrypts(session, &aes_key, &hmac_key)),
             "Could not decrypt any captured session ticket with the provided keys"
         );
     }

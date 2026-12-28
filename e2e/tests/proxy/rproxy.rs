@@ -316,16 +316,15 @@ async fn test_websocket() {
         .send(Message::Text("WEBSOCKET TEST".into()))
         .await
         .expect("Failed to send");
-    if let Some(msg) = ws_stream.next().await {
-        let msg = msg.expect("Failed to receive");
-        if let Message::Text(text) = msg {
-            assert_eq!(text, "WEBSOCKET TEST");
-        } else {
-            panic!("Received non-text message");
-        }
-    } else {
-        panic!("Stream ended");
-    }
+    let message = ws_stream
+        .next()
+        .await
+        .expect("Stream ended")
+        .expect("Failed to receive");
+    let Message::Text(text) = message else {
+        panic!("Received non-text message");
+    };
+    assert_eq!(text, "WEBSOCKET TEST");
 }
 
 #[tokio::test]
@@ -658,6 +657,31 @@ async fn test_proxy_http2_only() {
     assert_eq!(response.text().await.unwrap(), "2.0");
 }
 
+/// # Errors
+///
+/// Returns the last metrics body read when no sample reports a reused connection in time.
+async fn poll_for_reused_connection(
+    client: &reqwest::Client,
+    metrics_url: &str,
+) -> Result<(), String> {
+    let mut last_body = String::new();
+    for _ in 0..60 {
+        if let Ok(response) = client.get(metrics_url).send().await
+            && response.status().is_success()
+            && let Ok(body) = response.text().await
+        {
+            if body.contains("ferron_proxy_requests")
+                && body.contains("ferron_proxy_connection_reused=\"1\"")
+            {
+                return Ok(());
+            }
+            last_body = body;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err(last_body)
+}
+
 #[tokio::test]
 async fn test_proxy_keepalive_metrics() {
     e2e::common::ensure_crypto_provider();
@@ -722,29 +746,9 @@ async fn test_proxy_keepalive_metrics() {
     }
 
     let metrics_url = format!("http://localhost:{}/metrics", metrics_port);
-    let mut found_reused = false;
-    let mut last_body = String::new();
-    for _ in 0..60 {
-        if let Ok(resp) = client.get(&metrics_url).send().await
-            && resp.status().is_success()
-            && let Ok(body) = resp.text().await
-        {
-            last_body = body.clone();
-            if body.contains("ferron_proxy_requests")
-                && body.contains("ferron_proxy_connection_reused=\"1\"")
-            {
-                found_reused = true;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    if let Err(last_body) = poll_for_reused_connection(&client, &metrics_url).await {
+        panic!("Connection was not reused according to metrics. Metrics body: {last_body}");
     }
-
-    assert!(
-        found_reused,
-        "Connection was not reused according to metrics. Metrics body: {}",
-        last_body
-    );
 
     ferron.stop().await.unwrap();
     otlp.stop().await.unwrap();

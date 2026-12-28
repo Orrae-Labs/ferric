@@ -189,24 +189,10 @@ backend.backend.test. IN A {backend_ip}
         .unwrap();
     let client = reqwest::Client::new();
 
-    let mut success = false;
-    for _ in 0..10 {
-        if let Ok(resp) = client
-            .get(format!("http://localhost:{port}/whoami"))
-            .send()
-            .await
-            && resp.status().is_success()
-        {
-            let body = resp.text().await.unwrap();
-            if body.trim() == "srv-backend" {
-                success = true;
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-
-    assert!(success, "Failed to proxy request via SRV resolution");
+    assert!(
+        super::poll_for_backend(&client, port, "srv-backend").await,
+        "Failed to proxy request via SRV resolution"
+    );
 
     ferron.stop().await.unwrap();
 }

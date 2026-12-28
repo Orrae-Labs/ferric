@@ -75,6 +75,17 @@ async fn ferron_logs(ferron: &ContainerAsync<GenericImage>) -> String {
     String::from_utf8(ferron.stdout_to_vec().await.unwrap_or_default()).unwrap_or_default()
 }
 
+async fn poll_for_ok_body(client: &reqwest::Client, url: &str) -> Option<String> {
+    for _ in 0..10 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let response = client.get(url).send().await.unwrap();
+        if response.status() == reqwest::StatusCode::OK {
+            return Some(response.text().await.unwrap());
+        }
+    }
+    None
+}
+
 #[tokio::test]
 async fn test_half_open_trial_timeout_releases_slot() {
     common::ensure_crypto_provider();
@@ -159,21 +170,13 @@ async fn test_half_open_trial_timeout_releases_slot() {
 
     // The backend is healthy, so this request recovers the circuit. Without the
     // trial slot being released it would keep answering 503 instead.
-    let mut recovered = false;
-    for _ in 0..10 {
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let response = client.get(format!("{base}/unstable")).send().await.unwrap();
-        if response.status() == reqwest::StatusCode::OK {
-            assert_eq!(response.text().await.unwrap(), "backend");
-            recovered = true;
-            break;
-        }
-    }
-    assert!(
-        recovered,
-        "backend stayed stuck in half-open after its trial request timed out; ferron logs:\n{}",
-        ferron_logs(&ferron).await
-    );
+    let Some(recovered_body) = poll_for_ok_body(&client, &format!("{base}/unstable")).await else {
+        panic!(
+            "backend stayed stuck in half-open after its trial request timed out; ferron logs:\n{}",
+            ferron_logs(&ferron).await
+        );
+    };
+    assert_eq!(recovered_body, "backend");
 
     // The guard also counts the abandoned trial so operators can see how often
     // upstreams hang past the pipeline timeout.

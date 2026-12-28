@@ -173,24 +173,10 @@ backend.dns.test. IN A {backend_ip}
         .unwrap();
     let client = reqwest::Client::new();
 
-    let mut success = false;
-    for _ in 0..10 {
-        if let Ok(resp) = client
-            .get(format!("http://localhost:{port}/whoami"))
-            .send()
-            .await
-            && resp.status().is_success()
-        {
-            let body = resp.text().await.unwrap();
-            if body.trim() == "strict-dns-backend" {
-                success = true;
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-
-    assert!(success, "Failed to proxy request via strict DNS resolution");
+    assert!(
+        super::poll_for_backend(&client, port, "strict-dns-backend").await,
+        "Failed to proxy request via strict DNS resolution"
+    );
 
     ferron.stop().await.unwrap();
 }
@@ -294,24 +280,10 @@ backend.dns.test. IN A {backend_ip}
         .unwrap();
     let client = reqwest::Client::new();
 
-    let mut success = false;
-    for _ in 0..10 {
-        if let Ok(resp) = client
-            .get(format!("http://localhost:{port}/whoami"))
-            .send()
-            .await
-            && resp.status().is_success()
-        {
-            let body = resp.text().await.unwrap();
-            if body.trim() == "logical-dns-backend" {
-                success = true;
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-
-    assert!(success, "Failed to proxy request with logical_dns opt-out");
+    assert!(
+        super::poll_for_backend(&client, port, "logical-dns-backend").await,
+        "Failed to proxy request with logical_dns opt-out"
+    );
 
     ferron.stop().await.unwrap();
 }
