@@ -61,7 +61,25 @@ Operators available inside `match` blocks:
 > [!note]
 > Ferron compiles regex patterns when it loads the configuration. If the matcher of an `if` or `if_not` block contains a pattern that does not compile, validation, startup and reload fail with an error that names the matcher.
 >
-> A pattern taken from a variable compiles during the request. If it does not compile, it matches nothing.
+> A pattern taken from a variable compiles during the request. If the variable is unset or its value does not compile, the condition can't be evaluated and is not met, for `!~` as well as for `~`. See [Guard content with a matcher](#guard-content-with-a-matcher).
+
+### Guard content with a matcher
+
+A matcher that can't be evaluated is not met: an `if` block doesn't apply, and an `if_not` block does. To protect content, describe what is allowed, and refuse everything else with `if_not`. A matcher that fails then denies access:
+
+```ferron
+match allowed_network {
+    remote.ip ~ r"^10\."
+}
+
+example.com {
+    if_not allowed_network {
+        status 403
+    }
+}
+```
+
+With `if` and a matcher for what is denied, a matcher that can't be evaluated lets the request through. Don't take a pattern from a value that the client chooses, such as a request header.
 
 ## Built-in variables
 

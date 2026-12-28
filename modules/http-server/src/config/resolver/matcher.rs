@@ -83,13 +83,15 @@ impl RegexPattern {
         }
     }
 
-    /// A dynamic pattern that is unset or does not compile matches nothing.
-    fn is_match(&self, text: &str, ctx: &HttpContext) -> bool {
+    /// The pattern for the request. `None` for a dynamic pattern that is unset
+    /// or does not compile.
+    fn resolve(&self, ctx: &HttpContext) -> Option<Cow<'_, Regex>> {
         match self {
-            Self::Static(regex) => regex.is_match(text),
-            Self::Dynamic { variable } => resolve_variable(variable, ctx)
-                .and_then(|pattern| Regex::new(&pattern).ok())
-                .is_some_and(|regex| regex.is_match(text)),
+            Self::Static(regex) => Some(Cow::Borrowed(regex)),
+            Self::Dynamic { variable } => {
+                let pattern = resolve_variable(variable, ctx)?;
+                Regex::new(&pattern).ok().map(Cow::Owned)
+            }
         }
     }
 }
@@ -158,8 +160,11 @@ fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> 
         CompiledTest::Eq(right) => left_val == resolve_matcher_operand(right, ctx),
         CompiledTest::NotEq(right) => left_val != resolve_matcher_operand(right, ctx),
         CompiledTest::Regex { negated, pattern } => {
-            let matched = left_val.is_some_and(|left| pattern.is_match(&left, ctx));
-            matched != *negated
+            // A client can choose a pattern that comes from the request. If it
+            // could meet `!~` with a broken one, it could pass any such guard.
+            pattern.resolve(ctx).is_some_and(|pattern| {
+                left_val.is_some_and(|left| pattern.is_match(&left)) != *negated
+            })
         }
         CompiledTest::In(right) => {
             if let (Some(left), Some(right)) = (left_val, resolve_matcher_operand(right, ctx)) {
@@ -254,8 +259,9 @@ mod tests {
         );
     }
 
-    // Requirement: `!~` is the negation of `~`, also when an operand is unset
-    // or a dynamic pattern does not compile.
+    // Requirement: `!~` is the negation of `~`, also when the left operand is
+    // unset. Neither matches without a usable pattern, which a client could
+    // otherwise send to meet the condition.
     #[test]
     fn not_regex_negates_regex_for_every_operand() {
         let mut ctx = make_test_context();
@@ -266,22 +272,28 @@ mod tests {
         let variable = |s: &str| ServerConfigurationMatcherOperand::Identifier(s.to_string());
 
         for (left, right, matches) in [
-            (variable("path"), text(r"\d+"), true),
-            (variable("path"), text("^x"), false),
+            (variable("path"), text(r"\d+"), Some(true)),
+            (variable("path"), text("^x"), Some(false)),
             (
                 variable("path"),
                 ServerConfigurationMatcherOperand::Integer(12),
-                true,
+                Some(true),
             ),
-            (variable("path"), variable("digits"), true),
-            (text("abc"), variable("digits"), false),
-            (variable("path"), variable("broken"), false),
-            (variable("path"), variable("unset"), false),
-            (variable("unset"), text(".*"), false),
+            (variable("path"), variable("digits"), Some(true)),
+            (text("abc"), variable("digits"), Some(false)),
+            (variable("path"), variable("broken"), None),
+            (variable("path"), variable("unset"), None),
+            (variable("unset"), text(".*"), Some(false)),
         ] {
             for (op, expected) in [
-                (ServerConfigurationMatcherOperator::Regex, matches),
-                (ServerConfigurationMatcherOperator::NotRegex, !matches),
+                (
+                    ServerConfigurationMatcherOperator::Regex,
+                    matches == Some(true),
+                ),
+                (
+                    ServerConfigurationMatcherOperator::NotRegex,
+                    matches == Some(false),
+                ),
             ] {
                 let expr = ServerConfigurationMatcherExpr {
                     left: left.clone(),
