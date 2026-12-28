@@ -34,6 +34,10 @@ struct Holders {
 
 static HELD_PORTS: LazyLock<Mutex<HashMap<u16, Holders>>> = LazyLock::new(Mutex::default);
 
+/// Locked while a port is bound and its [`HeldPort`] is created, so that no
+/// module sees a port of Ferron in use without the mark.
+static BINDING: Mutex<()> = Mutex::new(());
+
 /// Marks a port as one that Ferron listens on, until it is dropped.
 ///
 /// Drop it after the socket.
@@ -71,12 +75,14 @@ fn is_held(port: u16) -> bool {
 
 /// Runs `bind` for `port`, and returns `None` if another listener of Ferron
 /// has the port. Use [`bind_when_released`] once that one was told to end.
+/// `bind` creates the [`HeldPort`] as well.
 ///
 /// # Errors
 ///
 /// Returns the error of `bind`, for example because another program has the
 /// port.
 pub fn try_bind<T>(port: u16, bind: impl FnOnce() -> io::Result<T>) -> io::Result<Option<T>> {
+    let _binding = BINDING.lock();
     // Asked first, since the port could be released right after `bind` failed.
     let held = is_held(port);
     match bind() {
@@ -102,6 +108,7 @@ pub async fn bind_when_released<T>(
         }
         tokio::time::sleep(RETRY_DELAY).await;
     }
+    let _binding = BINDING.lock();
     bind()
 }
 
@@ -119,16 +126,18 @@ pub async fn listen_when_released(
     replaced: &CancellationToken,
 ) -> io::Result<Option<(HeldPort, TcpListener)>> {
     let port = address.port();
-    let bind = bind_when_released(port, || TcpListener::bind(address));
-    let Some(listener) = replaced.run_until_cancelled(bind).await.transpose()? else {
-        return Ok(None);
-    };
-    listener.set_nonblocking(true)?;
-    Ok(Some((HeldPort::new(port), listener)))
+    let listen = bind_when_released(port, || {
+        let listener = TcpListener::bind(address)?;
+        listener.set_nonblocking(true)?;
+        Ok((HeldPort::new(port), listener))
+    });
+    replaced.run_until_cancelled(listen).await.transpose()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Barrier};
+
     use super::*;
 
     /// A listener on a port of its own, and what binds that port.
@@ -161,6 +170,30 @@ mod tests {
             drop(old);
         });
         assert_eq!(bound.unwrap().local_addr().unwrap().port(), port);
+    }
+
+    // Requirement: a listener that starts at the same time is told apart from
+    // another program too. This depends on timing, so it takes many rounds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_port_that_ferron_takes_at_the_same_time_is_held() {
+        for _ in 0..1000 {
+            let (free_port, port, bind) = listener();
+            let address = free_port.local_addr().unwrap();
+            drop(free_port);
+            let start = Arc::new(Barrier::new(2));
+            let other_module = tokio::spawn({
+                let start = Arc::clone(&start);
+                async move {
+                    start.wait();
+                    listen_when_released(address, &CancellationToken::new()).await
+                }
+            });
+            start.wait();
+            let bound = try_bind(port, bind);
+            assert!(bound.is_ok(), "{bound:?}");
+            drop(bound);
+            let _listener_unless_it_came_second = other_module.await.unwrap();
+        }
     }
 
     #[tokio::test(start_paused = true)]
