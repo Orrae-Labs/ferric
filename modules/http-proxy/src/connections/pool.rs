@@ -1271,7 +1271,7 @@ mod tests {
     }
 
     #[test]
-    fn test_idle_eviction_stats_recorded() {
+    fn a_returned_connection_is_reused_and_a_dead_one_is_evicted() {
         let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
 
         {
