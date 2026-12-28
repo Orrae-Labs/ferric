@@ -11,26 +11,142 @@ use super::client_auth_conflicts::located_block;
 use super::is_tls_disabled;
 use crate::config::BlockDirective;
 
-/// The settings in `tls` that protect something and of which only the first one
-/// counts.
-const SINGLE_VALUES: [&str; 13] = [
-    "provider",
-    "cert",
-    "key",
-    "client_auth",
-    "client_auth_required",
-    "client_auth_ca",
-    "ocsp",
-    "ticket_keys",
-    "no_verification",
-    "on_demand",
-    "on_demand_ask",
-    "on_demand_ask_auth",
-    "on_demand_ask_no_verification",
-];
+/// A setting that protects something and of which only the first one counts.
+#[derive(Clone, Copy)]
+enum SingleSetting {
+    Provider,
+    Cert,
+    Key,
+    ClientAuth,
+    ClientAuthRequired,
+    ClientAuthCa,
+    Ocsp,
+    TicketKeys,
+    NoVerification,
+    OnDemand,
+    OnDemandAsk,
+    OnDemandAskAuth,
+    OnDemandAskNoVerification,
+    TicketFile,
+    AutoRotate,
+    RotationInterval,
+    MaxKeys,
+}
 
-/// The same for the settings in `ticket_keys`.
-const SINGLE_TICKET_VALUES: [&str; 4] = ["file", "auto_rotate", "rotation_interval", "max_keys"];
+impl SingleSetting {
+    const IN_TLS: [Self; 13] = [
+        Self::Provider,
+        Self::Cert,
+        Self::Key,
+        Self::ClientAuth,
+        Self::ClientAuthRequired,
+        Self::ClientAuthCa,
+        Self::Ocsp,
+        Self::TicketKeys,
+        Self::NoVerification,
+        Self::OnDemand,
+        Self::OnDemandAsk,
+        Self::OnDemandAskAuth,
+        Self::OnDemandAskNoVerification,
+    ];
+
+    const IN_TICKET_KEYS: [Self; 4] = [
+        Self::TicketFile,
+        Self::AutoRotate,
+        Self::RotationInterval,
+        Self::MaxKeys,
+    ];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::Cert => "cert",
+            Self::Key => "key",
+            Self::ClientAuth => "client_auth",
+            Self::ClientAuthRequired => "client_auth_required",
+            Self::ClientAuthCa => "client_auth_ca",
+            Self::Ocsp => "ocsp",
+            Self::TicketKeys => "ticket_keys",
+            Self::NoVerification => "no_verification",
+            Self::OnDemand => "on_demand",
+            Self::OnDemandAsk => "on_demand_ask",
+            Self::OnDemandAskAuth => "on_demand_ask_auth",
+            Self::OnDemandAskNoVerification => "on_demand_ask_no_verification",
+            Self::TicketFile => "file",
+            Self::AutoRotate => "auto_rotate",
+            Self::RotationInterval => "rotation_interval",
+            Self::MaxKeys => "max_keys",
+        }
+    }
+
+    const fn needs_client_auth(self) -> bool {
+        match self {
+            Self::ClientAuthRequired | Self::ClientAuthCa => true,
+            Self::Provider
+            | Self::Cert
+            | Self::Key
+            | Self::ClientAuth
+            | Self::Ocsp
+            | Self::TicketKeys
+            | Self::NoVerification
+            | Self::OnDemand
+            | Self::OnDemandAsk
+            | Self::OnDemandAskAuth
+            | Self::OnDemandAskNoVerification
+            | Self::TicketFile
+            | Self::AutoRotate
+            | Self::RotationInterval
+            | Self::MaxKeys => false,
+        }
+    }
+
+    /// Whether the block of `entry` states something that its argument does not.
+    fn has_settings(self, entry: &ServerConfigurationDirectiveEntry) -> bool {
+        match self {
+            Self::Ocsp => entry.children.is_some() && !only_says_enabled(entry),
+            Self::Provider
+            | Self::Cert
+            | Self::Key
+            | Self::ClientAuth
+            | Self::ClientAuthRequired
+            | Self::ClientAuthCa
+            | Self::TicketKeys
+            | Self::NoVerification
+            | Self::OnDemand
+            | Self::OnDemandAsk
+            | Self::OnDemandAskAuth
+            | Self::OnDemandAskNoVerification
+            | Self::TicketFile
+            | Self::AutoRotate
+            | Self::RotationInterval
+            | Self::MaxKeys => entry.children.is_some(),
+        }
+    }
+
+    const fn advice(self) -> &'static str {
+        match self {
+            Self::ClientAuthCa => {
+                "Put all CA certificates that you trust in one file, and name only this file"
+            }
+            Self::Provider
+            | Self::Cert
+            | Self::Key
+            | Self::ClientAuth
+            | Self::ClientAuthRequired
+            | Self::Ocsp
+            | Self::TicketKeys
+            | Self::NoVerification
+            | Self::OnDemand
+            | Self::OnDemandAsk
+            | Self::OnDemandAskAuth
+            | Self::OnDemandAskNoVerification
+            | Self::TicketFile
+            | Self::AutoRotate
+            | Self::RotationInterval
+            | Self::MaxKeys => "Keep only one of them",
+        }
+    }
+}
 
 /// Refuses `tls` directives that are ignored or that state client authentication
 /// without turning it on, in `block` and the blocks nested in it. Also refuses
@@ -97,13 +213,19 @@ fn check_client_auth_is_on(
     let Some(children) = &tls.children else {
         return Ok(());
     };
-    let entries = |name: &str| children.directives.get(name).into_iter().flatten();
-    let turns_on = |name: &str| entries(name).find(|entry| entry.get_flag());
+    let entries = |setting: SingleSetting| {
+        children
+            .directives
+            .get(setting.name())
+            .into_iter()
+            .flatten()
+    };
+    let turns_on = |setting: SingleSetting| entries(setting).find(|entry| entry.get_flag());
     let refuse = |entry: &ServerConfigurationDirectiveEntry, message: String| {
         Err(ConfigurationValidationError::from(message).with_span(entry_span(entry)))
     };
 
-    if let Some(client_auth) = turns_on("client_auth")
+    if let Some(client_auth) = turns_on(SingleSetting::ClientAuth)
         && is_tls_disabled(tls)
     {
         return refuse(
@@ -113,17 +235,21 @@ fn check_client_auth_is_on(
                 .to_owned(),
         );
     }
-    if children.directives.contains_key("client_auth") {
+    if children
+        .directives
+        .contains_key(SingleSetting::ClientAuth.name())
+    {
         return Ok(());
     }
-    let ignored = entries("client_auth_ca")
+    let ignored = entries(SingleSetting::ClientAuthCa)
         .next()
-        .map(|entry| ("client_auth_ca", entry))
+        .map(|entry| (SingleSetting::ClientAuthCa, entry))
         .or_else(|| {
-            let entry = turns_on("client_auth_required")?;
-            Some(("client_auth_required", entry))
+            let entry = turns_on(SingleSetting::ClientAuthRequired)?;
+            Some((SingleSetting::ClientAuthRequired, entry))
         });
-    ignored.map_or(Ok(()), |(name, entry)| {
+    ignored.map_or(Ok(()), |(setting, entry)| {
+        let name = setting.name();
         refuse(
             entry,
             format!(
@@ -142,51 +268,48 @@ fn check_single_values(
     let Some(children) = tls.children.as_ref().filter(|_| !is_tls_disabled(tls)) else {
         return Ok(());
     };
-    let asks_for_certificate = children.get_flag("client_auth");
-    SINGLE_VALUES
+    let asks_for_certificate = children.get_flag(SingleSetting::ClientAuth.name());
+    SingleSetting::IN_TLS
         .into_iter()
-        // Without `client_auth`, these do nothing.
-        .filter(|name| {
-            asks_for_certificate || !["client_auth_required", "client_auth_ca"].contains(name)
-        })
-        .try_for_each(|name| check_single_value(children, name))?;
+        .filter(|setting| asks_for_certificate || !setting.needs_client_auth())
+        .try_for_each(|setting| check_single_value(children, setting))?;
 
-    let ticket_keys = children.directives.get("ticket_keys").into_iter().flatten();
+    let ticket_keys = children
+        .directives
+        .get(SingleSetting::TicketKeys.name())
+        .into_iter()
+        .flatten();
     for block in ticket_keys.filter_map(|entry| entry.children.as_ref()) {
-        SINGLE_TICKET_VALUES
+        SingleSetting::IN_TICKET_KEYS
             .into_iter()
-            .try_for_each(|name| check_single_value(block, name))?;
+            .try_for_each(|setting| check_single_value(block, setting))?;
     }
     Ok(())
 }
 
 fn check_single_value(
     block: &ServerConfigurationBlock,
-    name: &str,
+    setting: SingleSetting,
 ) -> Result<(), ConfigurationValidationError> {
+    let name = setting.name();
     let Some(entries) = block.directives.get(name) else {
         return Ok(());
     };
     let Some(first) = entries.first() else {
         return Ok(());
     };
-    let has_settings = |entry: &ServerConfigurationDirectiveEntry| {
-        entry.children.is_some() && !(name == "ocsp" && only_says_enabled(entry))
-    };
     let is_same = |other: &ServerConfigurationDirectiveEntry| {
         !has_different_arguments(other)
             && (is_same_entry(first, other)
                 || (is_same_argument(first, other)
-                    && ![first, other].into_iter().any(has_settings)))
+                    && ![first, other]
+                        .into_iter()
+                        .any(|entry| setting.has_settings(entry))))
     };
     let Some(hidden) = entries.iter().find(|entry| !is_same(entry)) else {
         return Ok(());
     };
-    let advice = if name == "client_auth_ca" {
-        "Put all CA certificates that you trust in one file, and name only this file"
-    } else {
-        "Keep only one of them"
-    };
+    let advice = setting.advice();
     // Without the values, as some are secret.
     Err(ConfigurationValidationError::from(format!(
         "`{name}` has several different values in one block, {} and {}, but only the first one \

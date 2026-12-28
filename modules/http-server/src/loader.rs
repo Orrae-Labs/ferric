@@ -13,13 +13,13 @@ use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
 use ferron_http::HttpContext;
 
-use crate::client_auth::HttpsPolicies;
+use crate::client_auth::{HttpsPolicies, PolicyReader};
 #[cfg(unix)]
 use crate::server::UnixHttpModule;
 use crate::server::{
-    BasicHttpModule, BlockMerging, CheckedListener, Listener, PendingReload, SupplierCheck,
-    TcpPort, add_hosts_with_tls, check_merged_client_auth, check_tls_is_used, https_policies,
-    turns_tls_off,
+    BasicHttpModule, BlockMerging, CheckedListener, ConfiguredBlocks, Listener, PendingReload,
+    SupplierCheck, TcpPort, add_hosts_with_tls, check_merged_client_auth, check_tls_is_used,
+    https_policies, turns_tls_off,
 };
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::validator::HttpConfigurationValidator;
@@ -380,11 +380,16 @@ fn check_client_auth_suppliers(
     port_configs: &[ServerConfigurationPort],
 ) -> Result<Vec<ConfigurationValidatorDiagnostic>, ConfigurationValidationError> {
     let default_https = resolve_default_https_port(config);
-    let Some(mut check) =
-        SupplierCheck::new(registry, port_configs, &config.global_config, default_https)
-    else {
+    let mut policy_reader = PolicyReader::default();
+    let Some(blocks) = ConfiguredBlocks::new(
+        port_configs,
+        &config.global_config,
+        default_https,
+        &mut policy_reader,
+    ) else {
         return Ok(Vec::new());
     };
+    let mut check = SupplierCheck::new(registry, &blocks, &mut policy_reader);
     let https_policies =
         default_https_policies(registry, port_configs, &config.global_config, default_https);
     #[cfg(unix)]
