@@ -1,14 +1,11 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::LazyLock,
-};
+use std::path::{Path, PathBuf};
 
 use testcontainers::{
     ContainerAsync, GenericBuildableImage, GenericImage, ImageExt, TestcontainersError,
     core::{BuildImageOptions, ContainerPort, Mount, WaitFor, wait::HttpWaitStrategy},
     runners::{AsyncBuilder, AsyncRunner},
 };
-use tokio::sync::Mutex;
+use tokio::sync::OnceCell;
 
 #[cfg(unix)]
 use std::{
@@ -16,30 +13,18 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
 };
 
-static FERRON_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static BACKEND_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static BACKEND_GRPC_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static CGI_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static FCGIWRAP_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static OTLP_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static STATSD_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static OCSP_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static BIND9_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static AUTH_BACKEND_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static LSCACHE_BACKEND_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
-static MOCK_CONTROL_PLANE_IMAGE: std::sync::LazyLock<Mutex<Option<GenericImage>>> =
-    LazyLock::new(|| Mutex::new(None));
+static FERRON_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static BACKEND_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static BACKEND_GRPC_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static CGI_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static FCGIWRAP_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static OTLP_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static STATSD_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static OCSP_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static BIND9_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static AUTH_BACKEND_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static LSCACHE_BACKEND_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static MOCK_CONTROL_PLANE_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
 
 pub fn ensure_crypto_provider() {
     // Installing fails only when another test in this binary did it first.
@@ -102,51 +87,50 @@ pub fn create_temp_file() -> tempfile::NamedTempFile {
 }
 
 pub async fn build_ferron_image() -> Result<GenericImage, TestcontainersError> {
-    let mut ferron_image = FERRON_IMAGE.lock().await;
-    if let Some(image) = ferron_image.as_ref() {
-        return Ok(image.clone());
-    }
-    let mut builder = GenericBuildableImage::new("e2e-test-ferron", "latest")
-        .with_dockerfile(concat!(env!("CARGO_MANIFEST_DIR"), "/Dockerfile.test"));
-    for entry in glob::glob(concat!(env!("CARGO_MANIFEST_DIR"), "/../*")).unwrap() {
-        let entry = entry.unwrap();
-        let dest = entry.file_name().unwrap().to_str().unwrap().to_string();
-        if dest != "target"
-            && dest != "fuzz"
-            && dest != "e2e"
-            && dest != ".git"
-            && dest != "Dockerfile"
-            && dest != "cross-build"
-            && !dest.starts_with("Dockerfile.")
-        {
-            builder = builder.with_file(entry, format!("./{dest}"));
-        }
-    }
-    let ferron_image_built = builder
-        .build_image_with(BuildImageOptions::new().with_skip_if_exists(true))
-        .await?;
-    ferron_image.replace(ferron_image_built.clone());
-    Ok(ferron_image_built)
+    FERRON_IMAGE
+        .get_or_try_init(|| async {
+            let mut builder = GenericBuildableImage::new("e2e-test-ferron", "latest")
+                .with_dockerfile(concat!(env!("CARGO_MANIFEST_DIR"), "/Dockerfile.test"));
+            for entry in glob::glob(concat!(env!("CARGO_MANIFEST_DIR"), "/../*")).unwrap() {
+                let entry = entry.unwrap();
+                let dest = entry.file_name().unwrap().to_str().unwrap().to_string();
+                if dest != "target"
+                    && dest != "fuzz"
+                    && dest != "e2e"
+                    && dest != ".git"
+                    && dest != "Dockerfile"
+                    && dest != "cross-build"
+                    && !dest.starts_with("Dockerfile.")
+                {
+                    builder = builder.with_file(entry, format!("./{dest}"));
+                }
+            }
+            builder
+                .build_image_with(BuildImageOptions::new().with_skip_if_exists(true))
+                .await
+        })
+        .await
+        .cloned()
 }
 
 async fn build_cached_image(
-    cache: &std::sync::LazyLock<Mutex<Option<GenericImage>>>,
+    cache: &OnceCell<GenericImage>,
     image_name: &str,
     dockerfile: &str,
     files: &[(&str, &str)],
 ) -> Result<GenericImage, TestcontainersError> {
-    let mut cached = cache.lock().await;
-    if let Some(image) = cached.as_ref() {
-        return Ok(image.clone());
-    }
-    let mut builder = GenericBuildableImage::new(image_name, "latest")
-        .with_dockerfile(format!("{}{dockerfile}", env!("CARGO_MANIFEST_DIR")));
-    for (local, dest) in files {
-        builder = builder.with_file(format!("{}{local}", env!("CARGO_MANIFEST_DIR")), *dest);
-    }
-    let built = builder.build_image().await?;
-    cached.replace(built.clone());
-    Ok(built)
+    cache
+        .get_or_try_init(|| async {
+            let mut builder = GenericBuildableImage::new(image_name, "latest")
+                .with_dockerfile(format!("{}{dockerfile}", env!("CARGO_MANIFEST_DIR")));
+            for (local, dest) in files {
+                builder =
+                    builder.with_file(format!("{}{local}", env!("CARGO_MANIFEST_DIR")), *dest);
+            }
+            builder.build_image().await
+        })
+        .await
+        .cloned()
 }
 
 pub async fn build_backend_image() -> Result<GenericImage, TestcontainersError> {
