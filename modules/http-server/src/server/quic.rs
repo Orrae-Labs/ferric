@@ -98,26 +98,42 @@ fn quic_server_config(
     )))
 }
 
+/// The UDP sockets of one port, which do not serve connections yet.
+pub(super) struct BoundQuicListeners(Vec<(SocketAddr, std::net::UdpSocket)>);
+
+impl BoundQuicListeners {
+    /// Binds a UDP socket on each address.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of creating or binding a socket.
+    pub(super) fn bind(addresses: &[SocketAddr]) -> io::Result<Self> {
+        addresses
+            .iter()
+            .map(|address| Ok((*address, bind_udp_socket(*address)?)))
+            .collect::<io::Result<_>>()
+            .map(Self)
+    }
+}
+
 pub(super) struct QuicListenerHandle {
     cancel_token: Arc<CancellationToken>,
 }
 
 impl QuicListenerHandle {
-    /// Binds a UDP socket on each address and starts one quinn endpoint for
-    /// it on every primary runtime thread.
+    /// Starts one quinn endpoint for each socket on every primary runtime
+    /// thread.
     ///
     /// # Errors
     ///
-    /// Returns the error of binding a UDP socket, or the first error of
-    /// setting up an endpoint on a primary thread.
-    pub(super) fn new(
-        address: &[SocketAddr],
+    /// Returns the first error of setting up an endpoint on a primary thread.
+    pub(super) fn start(
+        bound: BoundQuicListeners,
         config: &ConfigArcSwap,
         runtime: &ferron_core::runtime::Runtime,
     ) -> Result<Self, std::io::Error> {
         let cancel_token = Arc::new(CancellationToken::new());
-        for address in address {
-            let udp_socket = bind_udp_socket(*address)?;
+        for (address, udp_socket) in bound.0 {
             ferron_core::log_info!("HTTP/3 server listening on {address}");
             // Fan a single UDP socket out to one independent quinn endpoint per
             // primary (per-CPU) thread. QuinnMTRuntime routes each datagram to the
@@ -148,7 +164,6 @@ impl QuicListenerHandle {
                 let config = config.clone();
                 let cancel_token = cancel_token.clone();
                 let listen_error_tx = listen_error_tx.clone();
-                let address = *address;
 
                 primary_thread.spawn(move || {
                     let config = config.clone();

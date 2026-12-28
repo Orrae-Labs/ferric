@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ferron_core::listeners::listen_when_released;
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
@@ -75,7 +76,8 @@ pub(crate) async fn endpoint_listener_fn(
     endpoint_state: EndpointState,
     listener_mutex: ListenerMutexGuard,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let (_held_port, listener) = listen_when_released(listen).await?;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
     ferron_core::log_info!("Prometheus endpoint listening on {}", listen);
     let server = async {
         let mut accept_backoff = ACCEPT_BACKOFF_MIN;

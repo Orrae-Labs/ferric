@@ -71,6 +71,8 @@ Trait: `ferron_core::Module` (`core/src/lib.rs`).
 - `runtime.spawn_secondary_task(async { ... })` for tokio tasks.
 - `runtime.spawn_primary_task_on(idx, ...)` to pin a task to a specific CPU.
 
+An error from `start` ends the process when the server starts. After a reload, the new configuration is in use already, so Ferron logs the error and keeps running. Do everything that can fail in `register_modules`, where an error refuses the reload. To listen on a TCP port, use the functions in `core/src/listeners.rs`, so that a port can move from one module to another.
+
 Read `SHUTDOWN_TOKEN` (from `core/src/shutdown.rs`) to handle a graceful stop. For a task that belongs to one configuration, call `CONFIGURATION_TOKEN.load_full()` in `register_modules` or `start` and end the task when that token is cancelled. This happens once another configuration has replaced the one of the task. `RELOAD_TOKEN` only requests a reload, which Ferron can still refuse, so don't stop work because of it.
 
 ## `ConfigurationAdapter` and `ConfigurationWatcher`

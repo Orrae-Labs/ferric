@@ -138,7 +138,9 @@ pub fn free_port() -> u16 {
     let offset = u16::try_from(std::process::id() % 100).unwrap() * 100;
     loop {
         let port = 20_000 + offset + USED.fetch_add(1, Ordering::Relaxed) % 2_000;
-        if TcpListener::bind(("0.0.0.0", port)).is_ok() {
+        // A listener would do too, but a process that another test starts at that
+        // moment inherits it, and then the port looks ready before it is.
+        if TcpStream::connect(("127.0.0.1", port)).is_err() {
             return port;
         }
     }

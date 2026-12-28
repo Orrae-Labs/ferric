@@ -30,6 +30,8 @@ example.com {
 
 Several `observability` blocks can use the same `endpoint_listen`, for example one block per host. They share one listener, so all of them must have the same `endpoint_auth_token`, or all must have none. Anything else is a configuration error.
 
+If Ferron cannot listen on the address, it logs a warning and runs without the endpoint.
+
 ### Socket address format
 
 `endpoint_listen` accepts standard Rust socket address syntax:

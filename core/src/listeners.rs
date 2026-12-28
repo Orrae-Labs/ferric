@@ -1,0 +1,163 @@
+//! The ports that Ferron itself listens on.
+//!
+//! A reload binds the ports that are new before it applies anything, so that a
+//! port that cannot be bound refuses the reload. A port can also move from one
+//! module to another, for example from the admin API to an HTTP host. It is then
+//! in use until the old listener ends, which is not an error. Every listener on
+//! a TCP or UDP port holds a [`HeldPort`], so that this can be told apart from
+//! another program on the port.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{SocketAddr, TcpListener};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use tokio::time::Instant;
+
+/// How long a port counts as held after its last listener has ended. With
+/// `io_uring`, the kernel closes the socket a little later.
+const RELEASE_GRACE: Duration = Duration::from_secs(1);
+/// How long to wait for the old listener of a port to end.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait before the next try to bind a port.
+const RETRY_DELAY: Duration = Duration::from_millis(20);
+
+/// The listeners on one port.
+#[derive(Default)]
+struct Holders {
+    count: usize,
+    released_at: Option<Instant>,
+}
+
+static HELD_PORTS: LazyLock<Mutex<HashMap<u16, Holders>>> = LazyLock::new(Mutex::default);
+
+/// Marks a port as one that Ferron listens on, until it is dropped.
+///
+/// Drop it after the socket.
+#[derive(Debug)]
+pub struct HeldPort(u16);
+
+impl HeldPort {
+    #[must_use]
+    pub fn new(port: u16) -> Self {
+        HELD_PORTS.lock().entry(port).or_default().count += 1;
+        Self(port)
+    }
+}
+
+impl Drop for HeldPort {
+    fn drop(&mut self) {
+        if let Some(holders) = HELD_PORTS.lock().get_mut(&self.0) {
+            holders.count = holders.count.saturating_sub(1);
+            holders.released_at = Some(Instant::now());
+        }
+    }
+}
+
+/// Whether Ferron listens on `port`, or did a moment ago.
+fn is_held(port: u16) -> bool {
+    let mut ports = HELD_PORTS.lock();
+    ports.retain(|_, holders| {
+        holders.count > 0
+            || holders
+                .released_at
+                .is_some_and(|at| at.elapsed() < RELEASE_GRACE)
+    });
+    ports.contains_key(&port)
+}
+
+/// Runs `bind` for `port`, and returns `None` if another listener of Ferron
+/// has the port. Use [`bind_when_released`] once that one was told to end.
+///
+/// # Errors
+///
+/// Returns the error of `bind`, for example because another program has the
+/// port.
+pub fn try_bind<T>(port: u16, bind: impl FnOnce() -> io::Result<T>) -> io::Result<Option<T>> {
+    // Asked first, since the port could be released right after `bind` failed.
+    let held = is_held(port);
+    match bind() {
+        Err(error) if held && error.kind() == io::ErrorKind::AddrInUse => Ok(None),
+        bound => bound.map(Some),
+    }
+}
+
+/// Runs `bind` for `port` until the previous listener of Ferron on that port has
+/// ended, for at most 5 seconds.
+///
+/// # Errors
+///
+/// Returns the error of `bind`.
+pub async fn bind_when_released<T>(
+    port: u16,
+    mut bind: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let deadline = Instant::now() + RELEASE_TIMEOUT;
+    while Instant::now() < deadline {
+        if let Some(bound) = try_bind(port, &mut bind)? {
+            return Ok(bound);
+        }
+        tokio::time::sleep(RETRY_DELAY).await;
+    }
+    bind()
+}
+
+/// Listens on the TCP port of `address` once the previous listener of Ferron on
+/// that port has ended. Drop the [`HeldPort`] after the listener.
+///
+/// # Errors
+///
+/// Returns the error of binding the port.
+pub async fn listen_when_released(address: SocketAddr) -> io::Result<(HeldPort, TcpListener)> {
+    let port = address.port();
+    let listener = bind_when_released(port, || TcpListener::bind(address)).await?;
+    listener.set_nonblocking(true)?;
+    Ok((HeldPort::new(port), listener))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A listener on a port of its own, and what binds that port.
+    fn listener() -> (TcpListener, u16, impl Fn() -> io::Result<TcpListener>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        (listener, address.port(), move || TcpListener::bind(address))
+    }
+
+    #[tokio::test]
+    async fn a_port_of_another_program_is_an_error() {
+        let (_other_program, port, bind) = listener();
+        let error = try_bind(port, &bind).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        let start = Instant::now();
+        let error = bind_when_released(port, &bind).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn a_port_that_ferron_releases_is_bound() {
+        let (old, port, bind) = listener();
+        let held = HeldPort::new(port);
+        assert!(try_bind(port, &bind).unwrap().is_none());
+        let (bound, ()) = tokio::join!(bind_when_released(port, &bind), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(held);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(old);
+        });
+        assert_eq!(bound.unwrap().local_addr().unwrap().port(), port);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_port_that_is_never_released_is_an_error() {
+        let (_old, port, bind) = listener();
+        let _held = HeldPort::new(port);
+        let error = bind_when_released(port, &bind).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    }
+}

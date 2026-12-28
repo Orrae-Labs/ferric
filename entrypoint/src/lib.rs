@@ -884,16 +884,45 @@ fn runtime_settings(config: &ferron_core::config::ServerConfiguration) -> Runtim
     settings
 }
 
+/// Starts the modules of an accepted configuration. After a reload, the server
+/// is already running with that configuration, so a module that does not start
+/// is logged and the last such error is returned.
+///
+/// # Errors
+///
+/// Returns the first error when the server starts.
+fn start_modules(
+    modules: Vec<Arc<dyn ferron_core::Module>>,
+    runtime: &mut Runtime,
+    first_time: bool,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let mut start_error = None;
+    for module in modules {
+        log_debug!("Starting module: {}", module.name());
+        if let Err(error) = module.start(runtime) {
+            if first_time {
+                return Err(error);
+            }
+            ferron_core::log_error!(
+                "A part of the new configuration does not work, but the rest is in use: {error}"
+            );
+            start_error = Some(error.to_string());
+        }
+    }
+    Ok(start_error)
+}
+
 /// Record a successful configuration load in the admin metrics: reload
 /// counters (except on the first load) and the drift-detection metadata.
 fn record_successful_load(
     metadata: ferron_core::config::adapter::ConfigurationMetadata,
     first_time: bool,
+    start_error: Option<String>,
 ) {
     let metrics = &ferron_core::admin::ADMIN_METRICS;
     if !first_time {
         let mut reload_metrics = metrics.reload_metrics.write();
-        reload_metrics.last_reload_error = None;
+        reload_metrics.last_reload_error = start_error;
         reload_metrics.active_generation = reload_metrics.active_generation.saturating_add(1);
     }
 
@@ -947,13 +976,9 @@ fn load_modules(
                     runtime.insert(Runtime::new(&runtime_settings(&config))?)
                 };
 
-                for module in modules {
-                    log_debug!("Starting module: {}", module.name());
-                    module.start(runtime)?;
-                }
-
-                record_successful_load(metadata, first_time);
-                reload_state.1.set_state(None);
+                let start_error = start_modules(modules, runtime, first_time)?;
+                record_successful_load(metadata, first_time, start_error.clone());
+                reload_state.1.set_state(start_error);
 
                 (runtime, new_watcher, watcher.take())
             }

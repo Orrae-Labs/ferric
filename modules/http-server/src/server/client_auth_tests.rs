@@ -116,22 +116,17 @@ fn listeners(registry: &Arc<Registry>, config: &str) -> Listeners {
 }
 
 fn load(registry: &Arc<Registry>, config: &str) -> Result<Listeners, String> {
-    let mut loader = BasicHttpModuleLoader::default();
-    loader
-        .register_modules(
-            Arc::clone(registry),
-            &mut Vec::new(),
-            Arc::new(crate::config::testing::parse(config)),
-        )
+    let listeners = BasicHttpModuleLoader::default()
+        .build_listeners(registry, &crate::config::testing::parse(config))
         .map_err(|error| error.to_string())?;
-    let tcp = loader
-        .cache
+    let tcp = listeners
+        .tcp
         .iter()
         .map(|(port, module)| (Some(*port), module.config.load_full()));
     #[cfg(unix)]
     let tcp = tcp.chain(
-        loader
-            .unix_cache
+        listeners
+            .unix
             .iter()
             .map(|module| (None, module.config.load_full())),
     );

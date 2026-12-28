@@ -219,6 +219,8 @@ The `admin` block configures the built-in administration endpoints. Use only one
 
 `auth_token` accepts `{{env.NAME}}`, for example `auth_token "{{env.ADMIN_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error. Set the variable for `ferron validate` and `ferron doctor` too.
 
+If Ferron cannot listen on the address, it logs an error and runs without the admin API, both at startup and after a reload.
+
 `/health` returns `200 OK`, or `503 Service Unavailable` during shutdown. It is always exempt from authentication, because load balancers and orchestrators require it.
 
 `/status` returns JSON with uptime, active connections, request count, and reload count.
@@ -358,7 +360,7 @@ Returns the current reload status as JSON:
 | Field               | Description                                                  |
 | ------------------- | ------------------------------------------------------------ |
 | `last_reload_time`  | ISO 8601 timestamp of the last reload attempt.               |
-| `last_reload_error` | Error message from the last reload, or `null` if successful. |
+| `last_reload_error` | Error message from the last reload, or `null` if successful. Also set if the new configuration is in use but a part of it could not start. |
 | `active_generation` | The configuration generation number currently in effect.     |
 
 ### `POST /reload`

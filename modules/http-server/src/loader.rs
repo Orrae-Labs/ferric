@@ -17,8 +17,8 @@ use crate::client_auth::HttpsPolicies;
 #[cfg(unix)]
 use crate::server::UnixHttpModule;
 use crate::server::{
-    BasicHttpModule, BlockMerging, CheckedListener, Listener, SupplierCheck, TcpPort,
-    check_merged_client_auth, https_policies,
+    BasicHttpModule, BlockMerging, CheckedListener, Listener, PendingReload, SupplierCheck,
+    TcpPort, check_merged_client_auth, https_policies,
 };
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::validator::HttpConfigurationValidator;
@@ -471,40 +471,90 @@ impl ModuleLoader for BasicHttpModuleLoader {
         modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut new_cache = HashMap::new();
+        let new = self.build_listeners(&registry, &config)?;
+        for module in &new.added {
+            module.bind()?;
+        }
+        #[cfg(unix)]
+        if let Some(module) = &new.unix {
+            module.bind(&config.global_config)?;
+        }
+
+        // Nothing below can fail, so a refused reload changes nothing.
+        for reload in new.reloads {
+            reload.apply();
+        }
+        for module in new.added {
+            modules.push(module);
+        }
+        self.cache = new.tcp;
+        #[cfg(unix)]
+        {
+            if let Some(module) = &new.unix {
+                modules.push(module.clone());
+            }
+            self.unix_cache = new.unix;
+        }
+        Ok(())
+    }
+}
+
+/// The listeners of a configuration that is not in use yet.
+#[derive(Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct NewListeners {
+    /// All TCP ports, including the ones that already run.
+    pub(crate) tcp: HashMap<u16, Arc<BasicHttpModule>>,
+    /// The TCP ports to start.
+    added: Vec<Arc<BasicHttpModule>>,
+    #[cfg(unix)]
+    pub(crate) unix: Option<Arc<UnixHttpModule>>,
+    /// The new configurations of the listeners that already run.
+    reloads: Vec<PendingReload>,
+}
+
+impl BasicHttpModuleLoader {
+    /// Builds what `config` needs, without a change to what runs.
+    pub(crate) fn build_listeners(
+        &self,
+        registry: &Arc<ferron_core::registry::Registry>,
+        config: &ferron_core::config::ServerConfiguration,
+    ) -> Result<NewListeners, Box<dyn std::error::Error>> {
+        let mut new = NewListeners::default();
         if let Some(port_configs) = config.ports.get("http") {
             let port_configs = &with_normalized_hostnames(port_configs);
             // Validation assumes that automatic certificates are available. In
             // a build without their provider, the block for an IP address
             // supplies TLS instead. The warnings are known from validation.
-            check_client_auth_suppliers(Some(&registry), &config, port_configs)?;
-            let default_https = resolve_default_https_port(&config);
+            check_client_auth_suppliers(Some(registry), config, port_configs)?;
+            let default_https = resolve_default_https_port(config);
             let https_policies = default_https_policies(
-                Some(&registry),
+                Some(registry),
                 port_configs,
                 &config.global_config,
                 default_https,
             );
             #[cfg(unix)]
             {
-                if uses_unix_sockets(&config) {
-                    self.register_unix_module(
-                        &registry,
-                        modules,
-                        &config,
+                if uses_unix_sockets(config) {
+                    self.build_unix_module(
+                        registry,
+                        config,
                         port_configs,
                         &https_policies,
+                        &mut new,
                     )?;
-                    self.cache.clear();
-                    return Ok(());
+                    return Ok(new);
                 }
             }
 
-            let default_port = resolve_default_http_port(&config);
+            let default_port = resolve_default_http_port(config);
 
-            let mut reloads = Vec::new();
             for listener in
-                merged_listeners(Some(&registry), port_configs, default_port, default_https)
+                merged_listeners(Some(registry), port_configs, default_port, default_https)
             {
                 let MergedListener {
                     port: tcp_port,
@@ -513,70 +563,63 @@ impl ModuleLoader for BasicHttpModuleLoader {
                 } = listener;
                 let port = tcp_port.number();
 
-                if let Some(cached) = self.cache.get(&port) {
-                    reloads.push(cached.reload(
-                        &registry,
+                // A listener that could not be started is built anew.
+                if let Some(cached) = self.cache.get(&port).filter(|m| m.is_started()) {
+                    new.reloads.push(cached.reload(
+                        registry,
                         &hosts,
                         &config.global_config,
                         tcp_port,
                         &explicit_hosts,
                         &https_policies,
                     )?);
-                    new_cache.insert(port, cached.clone());
+                    new.tcp.insert(port, cached.clone());
                 } else {
                     let http_module = Arc::new(BasicHttpModule::new(
-                        &registry,
+                        registry,
                         &hosts,
                         &config.global_config,
                         tcp_port,
                         &explicit_hosts,
                         &https_policies,
                     )?);
-                    modules.push(http_module.clone());
-                    new_cache.insert(port, http_module);
+                    new.added.push(http_module.clone());
+                    new.tcp.insert(port, http_module);
                 }
             }
-            for reload in reloads {
-                reload.apply();
-            }
         }
-        self.cache = new_cache;
-        #[cfg(unix)]
-        {
-            self.unix_cache = None;
-        }
-
-        Ok(())
+        Ok(new)
     }
-}
 
-#[cfg(unix)]
-impl BasicHttpModuleLoader {
-    /// Creates or reloads the global Unix socket module, which serves the
-    /// hosts of every `http` port.
-    fn register_unix_module(
-        &mut self,
+    /// Builds the global Unix socket module, or its new configuration. It
+    /// serves the hosts of every `http` port.
+    #[cfg(unix)]
+    fn build_unix_module(
+        &self,
         registry: &Arc<ferron_core::registry::Registry>,
-        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: &ferron_core::config::ServerConfiguration,
         port_configs: &[ServerConfigurationPort],
         https_policies: &Arc<HttpsPolicies>,
+        new: &mut NewListeners,
     ) -> Result<(), Box<dyn std::error::Error>> {
         UnixHttpModule::validate_listeners(&config.global_config)?;
         let all_hosts = hosts_of_all_ports(port_configs);
-        if let Some(cached) = &self.unix_cache {
-            cached.reload(registry, &config.global_config, &all_hosts, https_policies)?;
-            modules.push(cached.clone());
-        } else {
-            let unix_module = Arc::new(UnixHttpModule::new(
+        new.unix = Some(if let Some(cached) = &self.unix_cache {
+            new.reloads.push(cached.reload(
                 registry,
                 &config.global_config,
                 &all_hosts,
                 https_policies,
             )?);
-            modules.push(unix_module.clone());
-            self.unix_cache = Some(unix_module);
-        }
+            cached.clone()
+        } else {
+            Arc::new(UnixHttpModule::new(
+                registry,
+                &config.global_config,
+                &all_hosts,
+                https_policies,
+            )?)
+        });
         Ok(())
     }
 }

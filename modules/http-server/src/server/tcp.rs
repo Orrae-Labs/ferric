@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ferron_core::listeners::HeldPort;
 use ferron_core::runtime::Runtime;
 use ferron_core::{log_error, log_info, log_warn};
 use ferron_observability::sampler::TraceSampler;
@@ -38,6 +39,34 @@ pub(super) struct TcpListenerOptions {
     pub multipath: bool,
 }
 
+/// The listener sockets of one port, which do not serve connections yet.
+pub(super) struct BoundTcpListeners(Vec<(SocketAddr, std::net::TcpListener)>);
+
+impl BoundTcpListeners {
+    /// Binds a listener on each address.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of creating, configuring, binding or listening on a
+    /// listener socket.
+    pub(super) fn bind(options: &TcpListenerOptions) -> io::Result<Self> {
+        options
+            .address
+            .iter()
+            .map(|address| {
+                let listener = build_tcp_listener(
+                    *address,
+                    (options.send_buffer_size, options.recv_buffer_size),
+                    options.backlog,
+                    options.multipath,
+                )?;
+                Ok((*address, listener))
+            })
+            .collect::<io::Result<_>>()
+            .map(Self)
+    }
+}
+
 pub(super) struct TcpListenerHandle {
     cancel_token: Arc<CancellationToken>,
 }
@@ -50,32 +79,23 @@ struct SocketBufferSizes {
 }
 
 impl TcpListenerHandle {
-    /// Binds a listener on each address and starts an accept loop for it on
-    /// every primary runtime thread.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of creating, configuring, binding or listening on a
-    /// listener socket.
-    pub(super) fn new(
+    /// Starts an accept loop for each listener on every primary runtime
+    /// thread.
+    pub(super) fn start(
+        bound: BoundTcpListeners,
+        held_port: HeldPort,
         options: &TcpListenerOptions,
         http3_alt_svc: bool,
         config: &ConfigArcSwap,
         runtime: &mut Runtime,
-    ) -> Result<Self, std::io::Error> {
+    ) -> Self {
+        let held_port = Arc::new(held_port);
         let cancel_token = Arc::new(CancellationToken::new());
         let buffer_sizes = SocketBufferSizes {
             send: options.send_buffer_size,
             recv: options.recv_buffer_size,
         };
-        for address in &options.address {
-            let listener = build_tcp_listener(
-                *address,
-                (options.send_buffer_size, options.recv_buffer_size),
-                options.backlog,
-                options.multipath,
-            )?;
-
+        for (address, listener) in bound.0 {
             if config.load().tls_resolver.is_some() {
                 log_info!("HTTPS server listening on {}", address);
             } else {
@@ -84,8 +104,10 @@ impl TcpListenerHandle {
 
             let config = config.clone();
             let cancel_token = cancel_token.clone();
+            let held_port = held_port.clone();
             runtime.spawn_primary_task(move || {
                 Box::pin(accept_loop(
+                    held_port.clone(),
                     listener.try_clone(),
                     cancel_token.clone(),
                     config.clone(),
@@ -95,7 +117,7 @@ impl TcpListenerHandle {
             });
         }
 
-        Ok(Self { cancel_token })
+        Self { cancel_token }
     }
 
     pub(super) fn cancel(&self) {
@@ -130,12 +152,14 @@ fn report_listener_error(
 }
 
 /// Accepts connections on one primary thread until the listener is cancelled,
-/// and serves each on its own task.
+/// and serves each on its own task. Parameters are dropped in reverse order, so
+/// `_held_port` outlives the socket.
 #[expect(
     clippy::future_not_send,
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
 )]
 async fn accept_loop(
+    _held_port: Arc<HeldPort>,
     listener: io::Result<std::net::TcpListener>,
     cancel_token: Arc<CancellationToken>,
     config: ConfigArcSwap,

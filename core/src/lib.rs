@@ -39,6 +39,7 @@ pub mod builtin;
 pub mod cast;
 pub mod config;
 pub mod directives;
+pub mod listeners;
 pub mod loader;
 pub mod logging;
 pub mod pipeline;
@@ -98,7 +99,7 @@ pub trait Module: Send + Sync {
     /// # Errors
     ///
     /// An error from `start` is a fatal initialization error and aborts
-    /// startup.
+    /// startup. After a reload it is logged, and the server keeps running.
     fn start(
         &self,
         runtime: &mut crate::runtime::Runtime,

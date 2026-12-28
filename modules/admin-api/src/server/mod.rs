@@ -7,6 +7,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use ferron_core::Module;
 use ferron_core::config::ServerConfiguration;
+use ferron_core::listeners::listen_when_released;
 use ferron_core::registry::Registry;
 use ferron_core::runtime::Runtime;
 use ferron_observability::CompositeEventSink;
@@ -111,8 +112,11 @@ impl Module for AdminApiModule {
                 events,
             };
 
-            match tokio::net::TcpListener::bind(config.listen).await {
-                Ok(listener) => {
+            let bound = listen_when_released(config.listen)
+                .await
+                .and_then(|(port, socket)| Ok((port, tokio::net::TcpListener::from_std(socket)?)));
+            match bound {
+                Ok((held_port, listener)) => {
                     ferron_core::log_info!("Admin API listening on {}", config.listen);
                     let accept_loop_reload_token = reload_token.clone();
                     let mut server = Box::pin(async move {
@@ -181,6 +185,7 @@ impl Module for AdminApiModule {
                         }
                         () = &mut server => {}
                     }
+                    drop(held_port);
                 }
                 Err(e) => {
                     ferron_core::log_error!(

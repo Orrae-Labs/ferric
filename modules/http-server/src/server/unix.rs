@@ -103,6 +103,10 @@ impl BoundUnixListener {
         })
     }
 
+    pub(super) fn path(&self) -> &Path {
+        &self.options.path
+    }
+
     /// Gives the socket file its configured path. This replaces the file of the
     /// previous listener at once, so that clients always find a socket there.
     fn publish(&mut self) -> io::Result<()> {

@@ -23,6 +23,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
@@ -32,6 +33,7 @@ use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
     ServerConfigurationValue,
 };
+use ferron_core::listeners::{HeldPort, bind_when_released, try_bind};
 use ferron_core::pipeline::Pipeline;
 use ferron_core::runtime::Runtime;
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
@@ -1220,9 +1222,34 @@ fn trace_sampling_config(global_config: &ServerConfigurationBlock) -> TraceSampl
 )]
 pub(crate) struct BasicHttpModule {
     config: ConfigArcSwap,
+    /// The sockets for `start`, if the port was free.
+    bound: Mutex<Option<BoundPort>>,
     listeners: Mutex<Vec<tcp::TcpListenerHandle>>,
     quic_listeners: Mutex<Vec<quic::QuicListenerHandle>>,
     port: u16,
+}
+
+/// The sockets of one port, which do not serve connections yet.
+struct BoundPort {
+    tcp: tcp::BoundTcpListeners,
+    /// Set if a host of the port serves HTTP/3.
+    quic: Option<quic::BoundQuicListeners>,
+    held_port: HeldPort,
+}
+
+impl BoundPort {
+    fn bind(options: &tcp::TcpListenerOptions, port: u16, has_http3: bool) -> io::Result<Self> {
+        let tcp = tcp::BoundTcpListeners::bind(options)?;
+        let quic = has_http3
+            .then(|| quic::BoundQuicListeners::bind(&options.address))
+            .transpose()
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot serve HTTP/3: {e}")))?;
+        Ok(Self {
+            tcp,
+            quic,
+            held_port: HeldPort::new(port),
+        })
+    }
 }
 
 impl BasicHttpModule {
@@ -1473,10 +1500,39 @@ impl BasicHttpModule {
         )?;
         Ok(Self {
             config: Arc::new(ArcSwap::new(Arc::new(config))),
+            bound: Mutex::new(None),
             listeners: Mutex::new(Vec::new()),
             quic_listeners: Mutex::new(Vec::new()),
             port: port.number(),
         })
+    }
+
+    /// Binds the sockets for `start`, so that a port that cannot be used
+    /// refuses the configuration. Leaves this to `start` if another listener of
+    /// Ferron still has the port.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error that names the port when a socket cannot be bound, or
+    /// when the `tcp` directive is invalid.
+    pub(crate) fn bind(&self) -> anyhow::Result<()> {
+        let (options, port, has_http3) = self.listener_options()?;
+        *self.bound.lock() = try_bind(port, || BoundPort::bind(&options, port, has_http3))
+            .map_err(|e| start_error(port, &e))?;
+        Ok(())
+    }
+
+    /// The options and the number of the port, and whether it serves HTTP/3.
+    fn listener_options(&self) -> anyhow::Result<(tcp::TcpListenerOptions, u16, bool)> {
+        let port = if self.port != 0 { self.port } else { 80 };
+        let config = self.config.load();
+        let options = resolve_tcp_listener_options(&config.global_config, port)?;
+        Ok((options, port, config.quic_tls_resolver.is_some()))
+    }
+
+    /// Whether `start` succeeded for the TCP port.
+    pub(crate) fn is_started(&self) -> bool {
+        !self.listeners.lock().is_empty()
     }
 
     /// Rebuilds the configuration from host blocks. The running configuration
@@ -1489,7 +1545,7 @@ impl BasicHttpModule {
     /// provider, no HTTP stage registry, or host blocks that cannot be
     /// prepared for routing.
     pub(crate) fn reload(
-        self: &Arc<Self>,
+        &self,
         registry: &Arc<ferron_core::registry::Registry>,
         hosts: &[HostBlock],
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
@@ -1506,13 +1562,13 @@ impl BasicHttpModule {
             https_policies,
         )?;
         Ok(PendingReload {
-            module: Arc::clone(self),
+            running: Arc::clone(&self.config),
             config: Arc::new(new_config),
         })
     }
 }
 
-/// The new configuration of one port. A reload builds the ones of all ports
+/// The new configuration of a running module. A reload builds all of them
 /// before it applies any, so that one that cannot be used changes none.
 #[must_use]
 #[expect(
@@ -1520,7 +1576,7 @@ impl BasicHttpModule {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct PendingReload {
-    module: Arc<BasicHttpModule>,
+    running: ConfigArcSwap,
     config: Arc<HttpServerConfig>,
 }
 
@@ -1528,9 +1584,13 @@ impl PendingReload {
     /// Replaces the running configuration and gracefully shuts down the
     /// connections that use it.
     pub(crate) fn apply(self) {
-        let replaced_config = self.module.config.swap(self.config);
+        let replaced_config = self.running.swap(self.config);
         replaced_config.reload_token.cancel();
     }
+}
+
+fn start_error(port: u16, error: &io::Error) -> anyhow::Error {
+    anyhow::anyhow!("Failed to start HTTP server on port {port}: {error}")
 }
 
 impl Module for BasicHttpModule {
@@ -1539,22 +1599,36 @@ impl Module for BasicHttpModule {
     }
 
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
-        let port = if self.port != 0 { self.port } else { 80 };
-
-        let config = self.config.load_full();
-        let has_http3 = config.quic_tls_resolver.is_some();
-        let listener_options = resolve_tcp_listener_options(&config.global_config, port)?;
-        let listener =
-            tcp::TcpListenerHandle::new(&listener_options, has_http3, &self.config, runtime)
-                .map_err(|e| anyhow::anyhow!("Failed to start HTTP server on port {port}: {e}"))?;
+        let (options, port, has_http3) = self.listener_options()?;
+        let bound = self.bound.lock().take();
+        let BoundPort {
+            tcp,
+            quic,
+            held_port,
+        } = match bound {
+            Some(bound) => bound,
+            None => runtime
+                .block_on({
+                    let options = options.clone();
+                    bind_when_released(port, move || BoundPort::bind(&options, port, has_http3))
+                })
+                .map_err(|e| start_error(port, &e))?,
+        };
+        let listener = tcp::TcpListenerHandle::start(
+            tcp,
+            held_port,
+            &options,
+            has_http3,
+            &self.config,
+            runtime,
+        );
         self.listeners.lock().push(listener);
 
-        if has_http3 {
-            let quic_listener =
-                quic::QuicListenerHandle::new(&listener_options.address, &self.config, runtime)
-                    .map_err(|e| {
-                        anyhow::anyhow!("Failed to start HTTP/3 server on port {port}: {e}")
-                    })?;
+        if let Some(quic) = quic {
+            let quic_listener = quic::QuicListenerHandle::start(quic, &self.config, runtime)
+                .map_err(|e| {
+                    anyhow::anyhow!("Failed to start HTTP/3 server on port {port}: {e}")
+                })?;
             self.quic_listeners.lock().push(quic_listener);
         }
 
@@ -1583,6 +1657,8 @@ impl Drop for BasicHttpModule {
 )]
 pub(crate) struct UnixHttpModule {
     config: ConfigArcSwap,
+    /// The sockets for `start`: new ones, and ones with other options.
+    bound: Mutex<Vec<unix::BoundUnixListener>>,
     listeners: Mutex<Vec<unix::UnixListenerHandle>>,
 }
 
@@ -1623,12 +1699,38 @@ impl UnixHttpModule {
         )?;
         Ok(Self {
             config: Arc::new(ArcSwap::new(Arc::new(cfg))),
+            bound: Mutex::new(Vec::new()),
             listeners: Mutex::new(Vec::new()),
         })
     }
 
-    /// Rebuilds the configuration from the hosts of every `http` port and
-    /// gracefully shuts down the connections that use the replaced one.
+    /// Binds the sockets of the `unix` directives that no running listener
+    /// serves, so that one that cannot be used refuses the configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error that names the socket that cannot be bound.
+    pub(crate) fn bind(&self, global_config: &ServerConfigurationBlock) -> anyhow::Result<()> {
+        // Left over if a later module refused the previous reload.
+        self.bound.lock().clear();
+        let listeners = self.listeners.lock();
+        let bound = unix::resolve_unix_listener_options(global_config)?
+            .into_iter()
+            .filter(|options| !listeners.iter().any(|listener| listener.serves(options)))
+            .map(|options| {
+                let running = listeners.iter().find(|l| l.path() == options.path);
+                let path = options.path.clone();
+                unix::BoundUnixListener::bind(options, running)
+                    .map_err(|e| start_unix_error(&path, &e))
+            })
+            .collect::<Result<_, _>>()?;
+        drop(listeners);
+        *self.bound.lock() = bound;
+        Ok(())
+    }
+
+    /// Rebuilds the configuration from the hosts of every `http` port. The
+    /// running configuration stays until [`PendingReload::apply`].
     ///
     /// # Errors
     ///
@@ -1642,7 +1744,7 @@ impl UnixHttpModule {
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: &[HostBlock],
         https_policies: &Arc<HttpsPolicies>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<PendingReload, Box<dyn std::error::Error>> {
         let new_cfg = BasicHttpModule::build_server_config(
             registry,
             all_hosts,
@@ -1651,10 +1753,19 @@ impl UnixHttpModule {
             &[],
             https_policies,
         )?;
-        let replaced_config = self.config.swap(Arc::new(new_cfg));
-        replaced_config.reload_token.cancel();
-        Ok(())
+        Ok(PendingReload {
+            running: Arc::clone(&self.config),
+            config: Arc::new(new_cfg),
+        })
     }
+}
+
+#[cfg(unix)]
+fn start_unix_error(path: &std::path::Path, error: &io::Error) -> anyhow::Error {
+    anyhow::anyhow!(
+        "Failed to start HTTP server on unix:{}: {error}",
+        path.display()
+    )
 }
 
 #[cfg(unix)]
@@ -1665,30 +1776,16 @@ impl Module for UnixHttpModule {
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         let config = self.config.load_full();
         let options = unix::resolve_unix_listener_options(&config.global_config)?;
+        let bound = std::mem::take(&mut *self.bound.lock());
         let mut listeners = self.listeners.lock();
-        for options in &options {
-            if listeners.iter().any(|listener| listener.serves(options)) {
-                continue;
-            }
-            let path = &options.path;
-            let previous = listeners.iter().position(|l| l.path() == path);
-            let listener = unix::BoundUnixListener::bind(
-                options.clone(),
-                previous.and_then(|index| listeners.get(index)),
-            )
-            .and_then(|bound| unix::UnixListenerHandle::start(bound, false, &self.config, runtime))
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "Failed to start HTTP server on unix:{}: {e}",
-                    path.display()
-                )
-            })?;
-            if let Some(index) = previous {
-                listeners.swap_remove(index);
-            }
+        listeners.retain(|listener| options.iter().any(|o| o.path == listener.path()));
+        for bound in bound {
+            let path = bound.path().to_path_buf();
+            let listener = unix::UnixListenerHandle::start(bound, false, &self.config, runtime)
+                .map_err(|e| start_unix_error(&path, &e))?;
+            listeners.retain(|previous| previous.path() != path);
             listeners.push(listener);
         }
-        listeners.retain(|listener| options.iter().any(|o| o.path == listener.path()));
         drop(listeners);
         Ok(())
     }
@@ -2076,7 +2173,8 @@ explicit.example:80 {
                         &hosts,
                         &Arc::default(),
                     )
-                    .unwrap();
+                    .unwrap()
+                    .apply();
             }
             let https_port = module
                 .config

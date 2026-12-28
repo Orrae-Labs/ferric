@@ -212,6 +212,13 @@ On Unix, a `SIGHUP` signal also reloads it.
 
 If Ferron cannot use the new configuration, for example because a certificate file is missing, it refuses the whole reload and keeps the previous configuration for every host. It logs an error that starts with `The configuration reload was refused`.
 
+This includes a new HTTP, HTTPS or HTTP/3 port or a new `unix` socket that Ferron cannot listen on, for example because another program uses the port. In these cases, a problem with a listener does not refuse the reload:
+
+- If the port still belongs to another listener of Ferron, such as the admin API that moves to a new address in the same reload, Ferron waits up to 5 seconds for that listener to end. If it cannot use the port after that, it logs an error that starts with `A part of the new configuration does not work`. The rest of the new configuration is in use, and the next reload tries the port again.
+- If the admin API or the Prometheus endpoint cannot listen on its address, Ferron logs that and runs without it.
+
+When Ferron starts, an HTTP, HTTPS or HTTP/3 port or a `unix` socket that it cannot listen on is an error that ends the process.
+
 `ferron validate` does not report a missing certificate or dictionary file, so that you can check a configuration on another machine. On the server itself, use `ferron doctor`, which reports the files that `cert`, `key` and `ca` of a reverse proxy and `compression_dictionary` name.
 
 ## Configuration drift hints

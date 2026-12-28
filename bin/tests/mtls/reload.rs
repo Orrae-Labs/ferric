@@ -1,7 +1,7 @@
 //! What stays in use when a reload is refused.
 
 use std::io::{BufRead as _, BufReader};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -211,4 +211,142 @@ fn a_reload_replaces_a_unix_listener_only_if_it_has_to() {
 
     std::fs::remove_file(&socket).unwrap();
     reload(&private("restored"), "restored");
+}
+
+#[test]
+fn a_port_that_cannot_be_bound_refuses_the_reload() {
+    let lab = Lab::new();
+    let identity = lab.ca.server();
+    let port = free_port();
+    let new_port = free_port();
+    let page = |page: &str| get_path(port, "/").is_ok_and(|r| r.text.contains(page));
+    let with_https = |page| {
+        tcp_config(port, page)
+            + &format!(
+                "secure.example:{new_port} {{\ntls \"{}\" \"{}\"\n}}\n",
+                identity.cert.display(),
+                identity.key.display()
+            )
+    };
+
+    let tcp_owner = TcpListener::bind(("0.0.0.0", new_port)).unwrap();
+    let log = Ferron::refused(lab.path(), "first-start", &with_https("never"));
+    assert!(log.contains(&new_port.to_string()), "{log}");
+
+    let ferron = Ferron::start(lab.path(), "edge", port, &tcp_config(port, "first"));
+    refuse_reload(&ferron, &with_https("refused"), 1);
+    assert!(page("first"));
+    drop(tcp_owner);
+
+    // HTTP/3 needs the UDP port with the same number.
+    let udp_owner = UdpSocket::bind(("0.0.0.0", new_port)).unwrap();
+    refuse_reload(&ferron, &with_https("refused"), 2);
+    assert!(page("first"));
+    assert!(TcpStream::connect(("127.0.0.1", new_port)).is_err());
+    drop(udp_owner);
+
+    let not_a_socket = lab.path().join("file");
+    std::fs::write(&not_a_socket, "").unwrap();
+    refuse_reload(&ferron, &unix_config(&not_a_socket, "refused"), 3);
+    assert!(page("first"));
+
+    ferron.reload_with(&with_https("second"));
+    wait_until("the free port is used", || page("second"));
+    assert!(TcpStream::connect(("127.0.0.1", new_port)).is_ok());
+}
+
+#[test]
+fn a_port_can_move_between_modules() {
+    let lab = Lab::new();
+    let [port, first, second, third] = [(); 4].map(|()| free_port());
+    // The metrics endpoint starts with the first request.
+    let config = |page: &str, http: u16, admin: u16, metrics: u16| {
+        format!(
+            "{}\n{}\n{}",
+            GLOBAL.replacen(
+                "tcp {",
+                &format!("admin {{\nlisten \"127.0.0.1:{admin}\"\n}}\ntcp {{"),
+                1
+            ),
+            page_config(port, page).replacen(
+                "status",
+                &format!(
+                    "observability {{\nprovider prometheus\nendpoint_listen \"127.0.0.1:{metrics}\"\n}}\nstatus"
+                ),
+                1
+            ),
+            page_config(http, page)
+        )
+    };
+    let status = |port, path| get_path(port, path).map(|response| response.status).ok();
+    let ferron = Ferron::start(
+        lab.path(),
+        "edge",
+        port,
+        &config("page-0", first, second, third),
+    );
+    for (index, [http, admin, metrics]) in [
+        [second, third, first],
+        [third, first, second],
+        [third, second, first],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let page = format!("page-{}", index + 1);
+        ferron.reload_with(&config(&page, http, admin, metrics));
+        wait_until(&format!("every module has its port of {page}"), || {
+            let is_new = |port| get_path(port, "/").is_ok_and(|r| r.text.contains(&page));
+            is_new(port)
+                && is_new(http)
+                && status(admin, "/health") == Some(200)
+                && status(metrics, "/metrics") == Some(200)
+        });
+    }
+    assert!(!ferron.log().contains("ERROR"), "{}", ferron.log());
+}
+
+#[test]
+fn a_port_that_is_lost_after_the_check_does_not_stop_the_server() {
+    let lab = Lab::new();
+    let identity = lab.ca.server();
+    let [port, moved, admin] = [(); 3].map(|()| free_port());
+    let config = |page, admin| {
+        tcp_config(port, page).replacen(
+            "tcp {",
+            &format!("admin {{\nlisten \"127.0.0.1:{admin}\"\n}}\ntcp {{"),
+            1,
+        )
+    };
+    let ferron = Ferron::start(lab.path(), "edge", port, &config("first", moved));
+    wait_until("the admin API listens", || {
+        get_path(moved, "/health").is_ok()
+    });
+
+    // The admin API has the TCP port, so the UDP port is not checked before the
+    // new configuration is in use.
+    let udp_owner = UdpSocket::bind(("0.0.0.0", moved)).unwrap();
+    let with_https = |page| {
+        config(page, admin)
+            + &format!(
+                "secure.example:{moved} {{\ntls \"{}\" \"{}\"\n}}\n",
+                identity.cert.display(),
+                identity.key.display()
+            )
+    };
+    ferron.reload_with(&with_https("second"));
+    wait_until("the failure is logged", || {
+        ferron
+            .log()
+            .contains("A part of the new configuration does not work")
+    });
+    assert!(get_path(port, "/").unwrap().text.contains("second"));
+    wait_until("the admin API moved", || get_path(admin, "/reload").is_ok());
+    assert!(ferron.log().contains(&format!("port {moved}")));
+
+    drop(udp_owner);
+    ferron.reload_with(&with_https("third"));
+    wait_until("the next reload uses the port", || {
+        TcpStream::connect(("127.0.0.1", moved)).is_ok()
+    });
 }
