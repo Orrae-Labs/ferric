@@ -1,7 +1,8 @@
 //! Display implementations for formatting AST nodes as `ferron.conf` source code.
 //!
 //! This module provides [`fmt::Display`](std::fmt::Display) implementations for all
-//! AST types, allowing configuration to be serialized back to text format.
+//! AST types, allowing configuration to be serialized back to text format. Parsing
+//! that text gives an equal configuration.
 //!
 //! # Example
 //!
@@ -12,22 +13,151 @@
 //! println!("{}", config); // Prints the formatted configuration
 //! ```
 
-use indenter::indented;
-
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use super::*;
 
+/// The spaces before a line that is in `depth` blocks.
+struct Indentation {
+    depth: usize,
+}
+
+impl fmt::Display for Indentation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for _ in 0..self.depth {
+            f.write_str("    ")?;
+        }
+        Ok(())
+    }
+}
+
+impl Statement {
+    /// Writes the statement without a line break at its end. Further lines of it are
+    /// indented for `depth` blocks.
+    fn write_indented(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
+        match self {
+            Statement::Directive(directive) => directive.write_indented(f, depth),
+            Statement::HostBlock(host_block) => host_block.write_indented(f, depth),
+            Statement::MatchBlock(match_block) => match_block.write_indented(f, depth),
+            Statement::GlobalBlock(block) => block.write_in_braces(f, depth),
+            Statement::SnippetBlock(snippet) => snippet.write_indented(f, depth),
+            // A comment that was read has its `#`.
+            Statement::Comment(text, _) if text.starts_with('#') => f.write_str(text),
+            Statement::Comment(text, _) => write!(f, "# {text}"),
+        }
+    }
+}
+
+impl Block {
+    fn write_statements(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
+        for statement in &self.statements {
+            write!(f, "{}", Indentation { depth })?;
+            statement.write_indented(f, depth)?;
+            f.write_char('\n')?;
+        }
+        Ok(())
+    }
+
+    fn write_in_braces(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
+        f.write_str("{\n")?;
+        self.write_statements(f, depth + 1)?;
+        write!(f, "{}}}", Indentation { depth })
+    }
+}
+
+impl Directive {
+    fn write_indented(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
+        f.write_str(&self.name)?;
+        for arg in &self.args {
+            write!(f, " {arg}")?;
+        }
+        if let Some(block) = &self.block {
+            f.write_char(' ')?;
+            block.write_in_braces(f, depth)?;
+        }
+        write_trailing_comment(f, self.trailing_comment.as_deref())
+    }
+}
+
+impl HostBlock {
+    fn write_indented(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
+        for (i, host) in self.hosts.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{host}")?;
+        }
+        f.write_char(' ')?;
+        self.block.write_in_braces(f, depth)?;
+        write_trailing_comment(f, self.trailing_comment.as_deref())
+    }
+}
+
+impl MatchBlock {
+    fn write_indented(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
+        writeln!(f, "match {} {{", self.matcher)?;
+        for expression in &self.expr {
+            writeln!(f, "{}{expression}", Indentation { depth: depth + 1 })?;
+        }
+        write!(f, "{}}}", Indentation { depth })?;
+        write_trailing_comment(f, self.trailing_comment.as_deref())
+    }
+}
+
+impl SnippetBlock {
+    fn write_indented(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
+        write!(f, "snippet {} ", self.name)?;
+        self.block.write_in_braces(f, depth)?;
+        write_trailing_comment(f, self.trailing_comment.as_deref())
+    }
+}
+
+fn write_trailing_comment(f: &mut fmt::Formatter<'_>, comment: Option<&str>) -> fmt::Result {
+    match comment {
+        Some(comment) => write!(f, " {comment}"),
+        None => Ok(()),
+    }
+}
+
+/// Writes text for a place between double quotes.
+fn write_escaped(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    for character in text.chars() {
+        match character {
+            '\n' => f.write_str("\\n")?,
+            '\r' => f.write_str("\\r")?,
+            '\t' => f.write_str("\\t")?,
+            '\\' => f.write_str("\\\\")?,
+            '"' => f.write_str("\\\"")?,
+            other => f.write_char(other)?,
+        }
+    }
+    Ok(())
+}
+
+fn write_quoted(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    f.write_char('"')?;
+    write_escaped(f, text)?;
+    f.write_char('"')
+}
+
+/// Writes a number that is read as a float again, also if it is a whole one.
+fn write_float(f: &mut fmt::Formatter<'_>, number: f64) -> fmt::Result {
+    let text = number.to_string();
+    f.write_str(&text)?;
+    if text.contains('.') {
+        Ok(())
+    } else {
+        f.write_str(".0")
+    }
+}
+
 impl fmt::Display for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut first = true;
-        for stmt in &self.statements {
-            if first {
-                first = false;
-            } else {
-                write!(f, "\n\n")?;
+        for (i, statement) in self.statements.iter().enumerate() {
+            if i > 0 {
+                f.write_str("\n\n")?;
             }
-            write!(f, "{}", stmt)?;
+            write!(f, "{statement}")?;
         }
         Ok(())
     }
@@ -35,111 +165,60 @@ impl fmt::Display for Config {
 
 impl fmt::Display for Statement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Statement::Directive(d) => write!(f, "{}", d),
-            Statement::HostBlock(h) => write!(f, "{}", h),
-            Statement::MatchBlock(m) => write!(f, "{}", m),
-            Statement::GlobalBlock(g) => write!(f, "{{\n{}}}", g),
-            Statement::SnippetBlock(s) => write!(f, "{}", s),
-            Statement::Comment(text, _) => write!(f, "# {}", text),
-        }
+        self.write_indented(f, 0)
     }
 }
 
 impl fmt::Display for Directive {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.name)?;
-        for arg in &self.args {
-            write!(f, " {}", arg)?;
-        }
-        if let Some(block) = &self.block {
-            write!(f, " {{\n{}}}", block)?;
-        }
-        if let Some(comment) = &self.trailing_comment {
-            write!(f, " {}", comment)?;
-        }
-        Ok(())
+        self.write_indented(f, 0)
     }
 }
 
 impl fmt::Display for HostBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, host) in self.hosts.iter().enumerate() {
-            if i > 0 {
-                write!(f, ", ")?;
-            }
-            write!(f, "{}", host)?;
-        }
-        write!(f, " {{\n{}}}", self.block)?;
-        if let Some(comment) = &self.trailing_comment {
-            write!(f, " {}", comment)?;
-        }
-        Ok(())
+        self.write_indented(f, 0)
     }
 }
 
 impl fmt::Display for MatchBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "match {} {{", self.matcher)?;
-        let mut indented = indented(f).with_format(indenter::Format::Uniform {
-            indentation: "    ",
-        });
-        for expr in &self.expr {
-            writeln!(indented, "{}", expr)?;
-        }
-        write!(f, "}}")?;
-        if let Some(comment) = &self.trailing_comment {
-            write!(f, " {}", comment)?;
-        }
-        Ok(())
+        self.write_indented(f, 0)
     }
 }
 
 impl fmt::Display for SnippetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "snippet {} {}", self.name, self.block)?;
-        if let Some(comment) = &self.trailing_comment {
-            write!(f, " {}", comment)?;
-        }
-        Ok(())
+        self.write_indented(f, 0)
     }
 }
 
+/// The statements of the block, without its braces.
 impl fmt::Display for Block {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut indented = indented(f).with_format(indenter::Format::Uniform {
-            indentation: "    ",
-        });
-        for stmt in &self.statements {
-            writeln!(indented, "{}", stmt)?;
-        }
-        Ok(())
+        self.write_statements(f, 1)
     }
 }
 
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Value::String(s, _) => write!(f, "{:?}", s),
-            Value::Integer(i, _) => write!(f, "{}", i),
-            Value::Float(fl, _) => write!(f, "{}", fl),
-            Value::Boolean(b, _) => write!(f, "{}", b),
-            Value::InterpolatedString(is, _) => {
-                write!(f, "\"")?;
-                for part in is {
+            // Only a raw string can have braces that are not a variable. It can't
+            // have quotes, so text with both can't be written.
+            Value::String(s, _) if s.contains("{{") && !s.contains('"') => write!(f, "r\"{s}\""),
+            Value::String(s, _) => write_quoted(f, s),
+            Value::Integer(i, _) => write!(f, "{i}"),
+            Value::Float(number, _) => write_float(f, *number),
+            Value::Boolean(b, _) => write!(f, "{b}"),
+            Value::InterpolatedString(parts, _) => {
+                f.write_char('"')?;
+                for part in parts {
                     match part {
-                        StringPart::Literal(s) => write!(f, "{}", s.escape_debug())?,
-                        StringPart::Expression(v) => {
-                            let mut expr = String::new();
-                            expr.push_str("{{");
-                            expr.push_str(&v.join("."));
-                            expr.push_str("}}");
-                            write!(f, "{}", expr)?;
-                        }
+                        StringPart::Literal(literal) => write_escaped(f, literal)?,
+                        StringPart::Expression(path) => write!(f, "{{{{{}}}}}", path.join("."))?,
                     }
                 }
-                write!(f, "\"")?;
-                Ok(())
+                f.write_char('"')
             }
         }
     }
@@ -148,10 +227,10 @@ impl fmt::Display for Value {
 impl fmt::Display for HostLabels {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Hostname(hostname) => write!(f, "{}", hostname.join(".")),
-            Self::IpAddr(IpAddr::V4(v4)) => write!(f, "{}", v4),
-            Self::IpAddr(IpAddr::V6(v6)) => write!(f, "[{}]", v6),
-            Self::Wildcard => write!(f, "*"),
+            Self::Hostname(hostname) => f.write_str(&hostname.join(".")),
+            Self::IpAddr(IpAddr::V4(v4)) => write!(f, "{v4}"),
+            Self::IpAddr(IpAddr::V6(v6)) => write!(f, "[{v6}]"),
+            Self::Wildcard => f.write_char('*'),
         }
     }
 }
@@ -159,11 +238,11 @@ impl fmt::Display for HostLabels {
 impl fmt::Display for HostPattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(protocol) = &self.protocol {
-            write!(f, "{} ", protocol)?;
+            write!(f, "{protocol} ")?;
         }
         write!(f, "{}", self.labels)?;
         if let Some(port) = self.port {
-            write!(f, ":{}", port)?;
+            write!(f, ":{port}")?;
         }
         Ok(())
     }
@@ -178,10 +257,10 @@ impl fmt::Display for MatcherExpression {
 impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Operand::Identifier(parts, _) => write!(f, "{}", parts.join(".")),
-            Operand::String(s, _) => write!(f, "{:?}", s),
-            Operand::Integer(i, _) => write!(f, "{}", i),
-            Operand::Float(fl, _) => write!(f, "{}", fl),
+            Operand::Identifier(parts, _) => f.write_str(&parts.join(".")),
+            Operand::String(s, _) => write_quoted(f, s),
+            Operand::Integer(i, _) => write!(f, "{i}"),
+            Operand::Float(number, _) => write_float(f, *number),
         }
     }
 }

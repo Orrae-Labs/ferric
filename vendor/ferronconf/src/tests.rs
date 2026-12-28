@@ -2158,3 +2158,53 @@ fn deeply_nested_blocks_are_refused() {
         }
     }
 }
+
+// Requirement: a configuration that is written as text and read again is the same.
+#[test]
+fn written_text_reads_back_equal() {
+    let texts = [
+        "# one\na 1 -2 1.0 -0.5 true # two\n# three",
+        "a \"it's\" \"line\\nnext\\ttab\\r\" \"quote \\\" \\\\\" \"\u{7f}\u{0}\u{ad}\"",
+        "a \"it's {{b.c}} \\\" \\\\ \\n\" {{d}}",
+        "a r\"{{not.a.variable}}\" r\"\\d+\" r\"{{two\n  lines\"",
+        "snippet a {\n b\n snippet c {\n d {\n e r\"{{x\n y\"\n }\n }\n}",
+        "{\n a {\n # b\n c 1 # d\n }\n}",
+        "match a {\n b.c == \"it's\"\n b ~ r\"^\\d{{2}}\"\n 1.0 != 2\n \"en\" in d\n} # e",
+        "http a.test:80, *.b.test, [::1]:81, 127.0.0.1, * {\n a\n} # b",
+    ];
+    for text in texts {
+        let config = Config::from_str(text).unwrap();
+        let written = config.to_string();
+        let again = Config::from_str(&written).unwrap_or_else(|error| panic!("{error}: {written}"));
+        assert_eq!(again.statements.len(), config.statements.len(), "{written}");
+        assert_eq!(again.to_string(), written);
+        assert_eq!(values_of(&again), values_of(&config), "{written}");
+    }
+}
+
+/// Everything in a configuration except for its blank lines and positions.
+fn values_of(config: &Config) -> String {
+    fn clear_blank_lines(statements: &mut [Statement]) {
+        for statement in statements {
+            let block = match statement {
+                Statement::Directive(directive) => directive.block.as_mut(),
+                Statement::HostBlock(host_block) => Some(&mut host_block.block),
+                Statement::GlobalBlock(block) => Some(block),
+                Statement::SnippetBlock(snippet) => Some(&mut snippet.block),
+                Statement::MatchBlock(_) | Statement::Comment(..) => None,
+            };
+            if let Some(block) = block {
+                block.blank_lines_before.clear();
+                clear_blank_lines(&mut block.statements);
+            }
+        }
+    }
+    let mut config = config.clone();
+    clear_blank_lines(&mut config.statements);
+    let debug = format!("{:?}", config.statements);
+    let mut parts = debug.split("Span { ");
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |text, part| {
+        text + part.split_once('}').map_or(part, |(_, rest)| rest)
+    })
+}

@@ -493,6 +493,7 @@
 - **More `status` rules that move are reported**: `ferron-kdl2ferron` compared a `status` only with the first `status 401` next to it. It now looks at every one that can be for the same request, at a redirect around a block with a login, and at content next to `auth_to`. A `body` that is not a string no longer counts as one, because the conversion leaves it out.
 - **Only the longest location counts**: Ferron 2 used the settings of only the longest `location` for a request. Ferron 3 also uses those of the shorter ones, and `ferron-kdl2ferron` converted a `location` without `remove_base=#true` to a condition that comes before every other location. With `/api` and `/` proxied to two backends, `/api` went to that of `/`, and a login or address list of `/api` could be replaced. The converted blocks now exclude the requests for longer locations, also if their paths are escaped. A warning says so if Ferron 3 removes a path from the URL that Ferron 2 kept.
 - **Conditions of other hosts are copied**: in Ferron 2, a host could use a `condition` of `*` or another host before it in the file. `ferron-kdl2ferron` converted this to a file that Ferron 3 refuses. It now copies the condition to the host, and prints a warning if it has several definitions.
+- **Converted configurations can be read by Ferron**: `ferron-kdl2ferron` wrote a value with a variable and an apostrophe, such as `"{{request.uri.path}}'s"`, and characters that cannot be shown, with escapes that Ferron refuses.
 
 #### Configuration formatter
 

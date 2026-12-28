@@ -22,7 +22,6 @@ mod display;
 
 use crate::lexer::Span;
 use crate::{Lexer, ParseError, Parser};
-use std::fmt::Write;
 use std::net::IpAddr;
 use std::str::FromStr;
 
