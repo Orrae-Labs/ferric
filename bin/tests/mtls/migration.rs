@@ -337,24 +337,42 @@ fn only_the_listed_users_can_log_in_after_a_migration() {
     );
 }
 
-// Requirement: a warning names the content that needed a login in Ferron 2 and
-// does not need one in Ferron 3.
+// Requirement: a warning names each `status` that needs a login in only one of Ferron 2 and
+// Ferron 3.
 #[test]
-fn content_that_loses_its_login_in_a_migration_is_reported() {
+fn a_status_on_the_other_side_of_the_login_after_a_migration_is_reported() {
     let lab = Lab::new();
-    let kdl = "localhost:PORT {\nALICE\nstatus 401\nstatus 200 body=\"x\"\n}\n";
-    let warnings = check_requests(&lab, kdl, &[("/", None, 200)]);
-    assert!(
-        warnings[0].starts_with("Ferron 3 answers with `status 200` before it asks for the login"),
-        "{warnings:?}"
-    );
-    // Ferron 2 did not ask for a login first here, and a refusal needs none.
-    for statuses in [
-        "status 200 url=\"/x\"\nstatus 401",
-        "status 401\nstatus 403 url=\"/x\"",
+    let login = [("/", None, 401), ("/", ALICE, 404)];
+    for (statuses, without_login, warning) in [
+        (
+            "status 401\nstatus 302 url=\"/x\" location=\"/\"",
+            302,
+            "Ferron 3 answers with `status 302` before it asks for the login",
+        ),
+        (
+            "status 200 url=\"/x\"\nstatus 401",
+            401,
+            "Ferron 3 asks for the login of `status 401` before it answers with `status 200`",
+        ),
     ] {
         let kdl = format!("localhost:PORT {{\nALICE\n{statuses}\n}}\n");
-        let warnings = check_requests(&lab, &kdl, &[("/", None, 401), ("/", ALICE, 404)]);
+        let requests = [login[0], login[1], ("/x", None, without_login)];
+        let warnings = check_requests(&lab, &kdl, &requests);
+        assert!(warnings[0].starts_with(warning), "{warnings:?}");
+    }
+    // Content after the login stays there, and a refusal needs none.
+    for (status, without_login, with_login) in [
+        ("status 200 url=\"/x\" body=\"x\"", 401, 200),
+        ("status 403 url=\"/x\"", 403, 403),
+    ] {
+        let kdl = format!("localhost:PORT {{\nALICE\nstatus 401\n{status}\n}}\n");
+        let requests = [
+            login[0],
+            login[1],
+            ("/x", None, without_login),
+            ("/x", ALICE, with_login),
+        ];
+        let warnings = check_requests(&lab, &kdl, &requests);
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 }
