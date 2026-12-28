@@ -308,7 +308,7 @@ fn request_text(host: &str, path: &str, headers: &[(&str, &str)]) -> String {
     request
 }
 
-fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result<Response> {
+pub fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result<Response> {
     stream.write_all(request.as_bytes())?;
     stream.flush()?;
     let mut bytes = Vec::new();
@@ -333,7 +333,7 @@ fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result<Res
     Ok(Response { status, text })
 }
 
-fn connect(port: u16) -> std::io::Result<TcpStream> {
+pub fn connect(port: u16) -> std::io::Result<TcpStream> {
     let stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_read_timeout(Some(DEADLINE))?;
     Ok(stream)
@@ -391,6 +391,18 @@ pub fn get_tls(
     host: &str,
     headers: &[(&str, &str)],
 ) -> std::io::Result<Response> {
+    exchange(
+        tls_client(connect(port)?, roots, identity),
+        &request_text(host, "/", headers),
+    )
+}
+
+/// A TLS client on `stream`. The handshake starts with the first read or write.
+pub fn tls_client(
+    stream: TcpStream,
+    roots: &Arc<RootCertStore>,
+    identity: Option<&Identity>,
+) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     let builder = ferron_tls::builder::client_config_builder()
         .unwrap()
         .with_root_certificates(Arc::clone(roots));
@@ -402,11 +414,8 @@ pub fn get_tls(
     };
     let connection =
         rustls::ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
-            .map_err(std::io::Error::other)?;
-    exchange(
-        rustls::StreamOwned::new(connection, connect(port)?),
-        &request_text(host, "/", headers),
-    )
+            .unwrap();
+    rustls::StreamOwned::new(connection, stream)
 }
 
 /// What a [`RawBackend`] saw of one request.

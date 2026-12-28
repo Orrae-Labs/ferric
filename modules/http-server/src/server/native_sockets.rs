@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use ferron_observability::{
     CompositeEventSink, Event, LogAttributeValue, MetricAttributeValue, MetricEvent, MetricType,
@@ -349,12 +350,46 @@ impl TransportErrorKind {
 /// connection that it opened before.
 const FIRST_REQUEST_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Tells the connections of a configuration that a reload has replaced it.
+#[derive(Default)]
+pub(super) struct ReloadSignal {
+    token: CancellationToken,
+    /// When a connection without a request has to end. Set before `token` is
+    /// cancelled.
+    first_request_deadline: OnceLock<Instant>,
+}
+
+impl ReloadSignal {
+    pub(super) fn send(&self) {
+        self.first_request_deadline
+            .get_or_init(|| Instant::now() + FIRST_REQUEST_GRACE);
+        self.token.cancel();
+    }
+
+    pub(super) fn is_sent(&self) -> bool {
+        self.token.is_cancelled()
+    }
+
+    /// Whether the time for a first request is over.
+    fn is_grace_over(&self) -> bool {
+        self.first_request_deadline
+            .get()
+            .is_some_and(|deadline| *deadline <= Instant::now())
+    }
+
+    /// Waits for the reload and returns the deadline for a first request.
+    async fn received(&self) -> Instant {
+        self.token.cancelled().await;
+        *self.first_request_deadline.get_or_init(Instant::now)
+    }
+}
+
 /// What drives a connection once its request handler state is built.
 pub(super) struct ConnectionDriver {
     pub(super) conn_addr: ConnectionAddr,
     pub(super) connection_options: HttpConnectionOptions,
     shutdown_token: CancellationToken,
-    reload_token: CancellationToken,
+    reload: Arc<ReloadSignal>,
     request_received: CancellationToken,
 }
 
@@ -420,12 +455,13 @@ impl HttpConnection {
             host_control_plane_metadata,
             host_control_plane_span_links,
             request_received: request_received.clone(),
+            reload: Arc::clone(&server_config.reload),
         });
         let driver = ConnectionDriver {
             conn_addr,
             connection_options,
             shutdown_token,
-            reload_token: server_config.reload_token.clone(),
+            reload: Arc::clone(&server_config.reload),
             request_received,
         };
         (state, driver)
@@ -435,7 +471,8 @@ impl HttpConnection {
 impl ConnectionDriver {
     /// Runs the connection until it ends. When the listener shuts down or the
     /// configuration reloads, the connection is shut down gracefully and
-    /// still awaited. A connection error is logged with `protocol` (such as
+    /// still awaited. A connection that has its first turn too long after a
+    /// reload is not served at all. A connection error is logged with `protocol` (such as
     /// `"HTTP/1"`) in the message.
     #[expect(
         clippy::future_not_send,
@@ -451,6 +488,11 @@ impl ConnectionDriver {
         F: std::future::Future<Output = Result<(), E>>,
         E: std::fmt::Display,
     {
+        // A TLS handshake can end long after the reload. Its client must not get
+        // a response under the access rules of the previous configuration.
+        if self.reload.is_grace_over() {
+            return;
+        }
         let mut connection_future = std::pin::pin!(connection_future);
         let connection_result = tokio::select! {
             // An HTTP/2 connection never sends a response that becomes ready
@@ -481,16 +523,16 @@ impl ConnectionDriver {
         reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
     )]
     async fn closing(&self) {
-        tokio::select! {
+        let deadline = tokio::select! {
             () = self.shutdown_token.cancelled() => return,
-            () = self.reload_token.cancelled() => {}
-        }
+            deadline = self.reload.received() => deadline,
+        };
         // The first request can be on its way. Its client would get a reset
         // connection, and could not tell this from a server that is down.
         tokio::select! {
             () = self.shutdown_token.cancelled() => {}
             () = self.request_received.cancelled() => {}
-            () = zincio::time::sleep(FIRST_REQUEST_GRACE) => {}
+            () = zincio::time::sleep_until(deadline) => {}
         }
     }
 }
@@ -697,22 +739,55 @@ mod tests {
 
     use super::*;
 
+    fn driver() -> ConnectionDriver {
+        ConnectionDriver {
+            conn_addr: ConnectionAddr::Tcp {
+                remote_address: ([127, 0, 0, 1], 1).into(),
+                local_address: ([127, 0, 0, 1], 2).into(),
+            },
+            connection_options: HttpConnectionOptions::default(),
+            shutdown_token: CancellationToken::new(),
+            reload: Arc::default(),
+            request_received: CancellationToken::new(),
+        }
+    }
+
+    // Requirement: a connection that starts after the time for a first request,
+    // such as after a slow TLS handshake, is not served by the configuration
+    // that the reload has replaced.
+    #[test]
+    fn a_connection_that_starts_too_late_is_not_served() {
+        for is_late in [false, true] {
+            let driver = driver();
+            if is_late {
+                driver
+                    .reload
+                    .first_request_deadline
+                    .set(Instant::now())
+                    .unwrap();
+            }
+            driver.reload.send();
+            let mut is_served = false;
+            let connection = std::future::poll_fn(|_| {
+                is_served = true;
+                Poll::Ready(Ok::<_, std::io::Error>(()))
+            });
+            let events = CompositeEventSink::new(Vec::new());
+            let ended =
+                std::pin::pin!(driver.run(connection, &CancellationToken::new(), &events, "test"))
+                    .poll(&mut Context::from_waker(Waker::noop()));
+            assert!(ended.is_ready());
+            assert_eq!(is_served, !is_late);
+        }
+    }
+
     // Requirement: a response that is ready when the connection has to end is
     // still sent. An HTTP/2 connection loses it if it sees the end first.
     #[test]
     fn a_connection_handles_what_is_ready_before_it_ends() {
         // Without a fixed order, one try can succeed by chance.
         for _ in 0..64 {
-            let driver = ConnectionDriver {
-                conn_addr: ConnectionAddr::Tcp {
-                    remote_address: ([127, 0, 0, 1], 1).into(),
-                    local_address: ([127, 0, 0, 1], 2).into(),
-                },
-                connection_options: HttpConnectionOptions::default(),
-                shutdown_token: CancellationToken::new(),
-                reload_token: CancellationToken::new(),
-                request_received: CancellationToken::new(),
-            };
+            let driver = driver();
             driver.shutdown_token.cancel();
             let graceful_shutdown = CancellationToken::new();
             let mut is_response_sent = false;

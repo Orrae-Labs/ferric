@@ -42,6 +42,7 @@ use ferron_observability::{ObservabilityConfigExtractor, ObservabilityContext};
 use ferron_tls::TlsContext;
 use ferron_tls::config::TlsClientAuthConfig;
 use parking_lot::Mutex;
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
 use crate::client_auth::{
@@ -128,9 +129,9 @@ struct HttpServerConfig {
     /// until the client names it, so one host with `client_auth` counts for
     /// the whole listener.
     pub connection_setup_timeout: std::time::Duration,
-    /// Cancelled when a reload replaces this configuration, to shut down its
+    /// Sent when a reload replaces this configuration, to shut down its
     /// connections gracefully.
-    pub reload_token: CancellationToken,
+    pub reload: Arc<native_sockets::ReloadSignal>,
     /// The HTTPS port of each host, for HTTP-to-HTTPS redirects and URL
     /// generation.
     ///
@@ -1487,7 +1488,7 @@ impl BasicHttpModule {
                     .iter()
                     .any(|applied| applied.client_auth.is_enabled()),
             ),
-            reload_token: CancellationToken::new(),
+            reload: Arc::default(),
             https_redirects: Arc::new(https_redirects),
             port: listener.port(),
         })
@@ -1698,7 +1699,7 @@ impl PendingReload {
     /// connections that use it.
     pub(crate) fn apply(self) {
         let replaced_config = self.running.swap(self.config);
-        replaced_config.reload_token.cancel();
+        replaced_config.reload.send();
     }
 }
 

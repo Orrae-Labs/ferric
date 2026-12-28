@@ -67,6 +67,7 @@ pub(super) struct RequestHandlerState {
         Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
     /// Cancelled once the connection has received a request.
     pub request_received: CancellationToken,
+    pub reload: Arc<super::native_sockets::ReloadSignal>,
 }
 
 pub(super) type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
@@ -411,10 +412,28 @@ pub(super) fn build_request_handler(
         state.request_received.cancel();
         let state = std::rc::Rc::clone(&state);
         Box::pin(async move {
+            if state.reload.is_sent() {
+                // HTTP/1 reads the next request as soon as this one has its
+                // response. The connection has to notice the reload before.
+                yield_now().await;
+            }
             let (parts, body) = request.into_parts();
             handle_request(&state, Request::from_parts(parts, body.boxed_unsync())).await
         })
     }
+}
+
+/// Lets the task that polls this do its other work first.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+)]
+async fn yield_now() {
+    zincio::time::sleep_with_zero_behavior(
+        std::time::Duration::ZERO,
+        zincio::time::ZeroBehavior::Yield,
+    )
+    .await;
 }
 
 /// Handles one request of a connection, for the host that the request names.

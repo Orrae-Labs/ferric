@@ -8,11 +8,14 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use crate::support::{Ferron, free_port, get, get_path, get_unix, get_with_token, wait_until};
+use crate::support::{
+    Ferron, connect, exchange, free_port, get, get_path, get_tls, get_unix, get_with_token,
+    tls_client, wait_until,
+};
 use crate::{GLOBAL, Lab, assert_ok, hosts_config};
 
 /// A host that Ferron can only refuse, after it has set up all other hosts.
@@ -262,6 +265,84 @@ fn a_reload_waits_for_the_first_request_of_a_connection() {
                 .contains("page-1")
         },
     );
+}
+
+/// A TLS page on `port`, with `directives` in the host.
+fn tls_config(lab: &Lab, port: u16, page: &str, directives: &str) -> String {
+    format!(
+        "{GLOBAL}\n*:{port} {{\ntls \"{}\" \"{}\" {{\n{directives}\n}}\nstatus 200 {{\nbody \"<{page}>\"\n}}\n}}\n",
+        lab.server.cert.display(),
+        lab.server.key.display(),
+    )
+}
+
+// Requirement: the previous configuration, with its access rules, ends for a
+// connection without a request 5 seconds after the reload, no matter how long
+// the client takes for the TLS handshake.
+#[test]
+fn a_slow_handshake_does_not_keep_the_previous_access_rules() {
+    let lab = Lab::new();
+    let port = free_port();
+    let roots = lab.ca.roots();
+    let client = lab.ca.client("client");
+    let ferron = Ferron::start(
+        lab.path(),
+        "edge",
+        port,
+        &tls_config(&lab, port, "open", ""),
+    );
+    let [mut late_handshake, mut late_request] =
+        [(); 2].map(|()| tls_client(connect(port).unwrap(), &roots, None));
+    // The connections before this one are accepted once it has a response.
+    assert_ok(
+        &get_tls(port, &roots, None, "localhost", &[]).unwrap(),
+        "open",
+    );
+
+    let client_auth = format!("client_auth\nclient_auth_ca \"{}\"", lab.ca.cert.display());
+    ferron.reload_with(&tls_config(&lab, port, "private", &client_auth));
+    wait_until("the new configuration is loaded", || {
+        get_tls(port, &roots, Some(&client), "localhost", &[])
+            .is_ok_and(|response| response.text.contains("private"))
+    });
+    let is_loaded = Instant::now();
+    std::thread::sleep(Duration::from_secs(3));
+    // Another reload does not start the time again.
+    ferron.reload_with(&tls_config(&lab, port, "private-2", &client_auth));
+    while late_request.conn.is_handshaking() {
+        late_request
+            .conn
+            .complete_io(&mut late_request.sock)
+            .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(5_500).saturating_sub(is_loaded.elapsed()));
+
+    let request = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let responses =
+        [&mut late_request, &mut late_handshake].map(|stream| exchange(stream, request).ok());
+    assert!(matches!(responses, [None, None]), "{responses:?}");
+}
+
+// Requirement: after a reload, the previous configuration answers one request
+// of a connection, not all that the client has sent.
+#[test]
+fn a_reload_ends_a_connection_after_its_first_pipelined_request() {
+    let lab = Lab::new();
+    let port = free_port();
+    let ferron = Ferron::start(lab.path(), "edge", port, &tcp_config(port, "page-0"));
+    let mut client = connect(port).unwrap();
+    // The connection before this one is accepted once it has a response.
+    assert_ok(&get(port, "localhost", &[]), "page-0");
+    ferron.reload_with(&tcp_config(port, "page-1"));
+    wait_until("the new configuration is loaded", || {
+        get(port, "localhost", &[]).text.contains("page-1")
+    });
+    client
+        .write_all(&b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(100))
+        .unwrap();
+    let mut responses = String::new();
+    client.read_to_string(&mut responses).unwrap();
+    assert_eq!(responses.matches("page-0").count(), 1, "{responses}");
 }
 
 #[test]
