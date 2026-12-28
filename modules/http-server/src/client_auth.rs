@@ -86,6 +86,18 @@ impl ClientAuthPolicy {
         }
     }
 
+    /// Whether a client that a handshake with `other` refuses can pass one with
+    /// this policy.
+    pub(crate) fn admits_more_than(&self, other: &Self) -> bool {
+        match (self, other) {
+            (_, Self::Disabled) => false,
+            (Self::Disabled, Self::Enabled(_)) => true,
+            (Self::Enabled(own), Self::Enabled(other)) => {
+                own.authorities != other.authorities || (other.required && !own.required)
+            }
+        }
+    }
+
     /// Whether every client of a handshake with this policy has a certificate.
     pub(crate) const fn requires_certificate(&self) -> bool {
         match self {

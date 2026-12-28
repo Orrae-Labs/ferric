@@ -150,7 +150,7 @@ A host block with a `tls` directive uses the `client_auth` settings in it. For o
 - A block with a port, such as `app.example.com:8443`, uses those of a less specific block on the same port, such as `*:8443`, `192.0.2.2:8443` or, on a default port, `*`.
 - On a `unix` socket, which serves the blocks of all ports, a less specific block for any port counts.
 
-When several blocks could supply the TLS of a host without a `tls` directive, they must not take away its client authentication. If one of them has `client_auth`, and the host would get other settings on any address or port, Ferron refuses the configuration. The error names the host and the blocks that differ. For example, a block for an IP address without `client_auth` would replace the one of `*:443` for every named host on that address:
+When several blocks could supply the TLS of a host without a `tls` directive, they must not take away its client authentication. Ferron refuses the configuration if the host would lose the `client_auth` of a block that covers it on every address, such as `*`, `*:443`, a wildcard name or the global block, on any address or port. The error names all such hosts and the blocks that differ. For example, a block for an IP address without `client_auth` would replace the one of `*:443` for every named host on that address:
 
 ```ferron
 *:443 {
@@ -189,11 +189,18 @@ app.example.com {
 }
 ```
 
-The same applies to two IP addresses with different settings, to a block for an IP address with `client_auth` next to a host that would get an automatic certificate, to a wildcard name such as `*.example.com` that differs from `*`, and to the global block. The solution is always a `tls` directive in the host block itself. A more specific block that adds `client_auth`, such as `*.internal.example.com` next to a public `*`, is accepted, because the hosts under it need the certificate everywhere.
+The same applies to a wildcard name such as `*.example.com` that differs from `*`, and to the global block. The solution is a `tls` directive in the host block itself, with a `provider`: `tls { provider acme }` or `tls { provider local }` for a public host, or one with `client_auth` for a protected host. A more specific block that adds `client_auth`, such as `*.internal.example.com` next to a public `*`, is accepted, because the hosts under it need the certificate everywhere.
+
+The rule also covers the `*` block. With `*:443 { tls { ... client_auth } }`, `* { root /srv/www }` and the block for `192.0.2.2:443` above, plain HTTP on `192.0.2.2` would serve `/srv/www` without a certificate, so Ferron refuses this too. Put the `tls` directive with `client_auth` in the `*` block, without a port.
+
+`client_auth` in a block for an IP address protects that block. It covers other hosts only where they have no TLS of their own:
+
+- A host that is public on every address, such as `app.example.com` with an automatic certificate or `localhost` next to `127.0.0.1`, stays public on this address too. The same goes for a host that only has a block for a plain HTTP port, such as `app.example.com:80`, which is then public on the other addresses. Ferron accepts this, and warns that the `client_auth` of the address doesn't protect the host. A `tls` directive in the host block, or `tls false` for plain HTTP, states what you want and removes the warning.
+- If a host would need the certificate on one address but not on another, Ferron refuses the configuration. This happens with two IP addresses that have different settings, and for a host such as `app.example.com:8443` that has no certificate of its own.
 
 Ferron treats all loopback addresses as one, so blocks for `127.0.0.1` and `[::1]` on one port need the same `client_auth` settings.
 
-A `tls` directive in a block for an IP address, or in any other block, also decides for the directives that the block inherits from `*`. In the example, a `root` in the `*:443` block would be served without a client certificate on `192.0.2.2`.
+A `tls` directive in a block for an IP address, or in any other block, also decides for the directives that the block inherits from `*`. In the example, a `status` directive with a `body` in the `*:443` block would answer without a client certificate on `192.0.2.2`, for every hostname without a block. `proxy`, `root` and other [host-isolated directives](/docs/configuration/fundamentals/syntax#inheritance) are not inherited. Ferron accepts such a block for an IP address, but warns if it lets more clients in than a `*` block that has other directives. For a health check without a certificate, use a host block with its own hostname, and keep inherited directives that need the certificate out of `*`. Ferron reports these warnings on start, on reload, and in `ferron validate` and `ferron doctor`.
 
 To serve a host without a client certificate next to such a block, give it a `tls` directive of its own without `client_auth`. `tls false` does the same for plain HTTP.
 

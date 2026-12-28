@@ -2,6 +2,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use ferron_core::builtin::BuiltinConfigurationValidator;
+use ferron_core::config::validator::{
+    ConfigurationValidationError, ConfigurationValidatorDiagnostic,
+};
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
 };
@@ -300,38 +303,42 @@ fn block_merging(config: &ferron_core::config::ServerConfiguration) -> BlockMerg
     }
 }
 
-/// Checks on every listener that the blocks that can give a host its TLS agree on
-/// `client_auth`. `port_configs` have normalized hostnames.
+/// Checks on every listener that no host loses the `client_auth` of a block that
+/// covers it, and returns warnings. `port_configs` have normalized hostnames.
+/// Without a `registry`, every TLS provider counts as available.
 fn check_client_auth_suppliers(
+    registry: Option<&ferron_core::registry::Registry>,
     config: &ferron_core::config::ServerConfiguration,
     port_configs: &[ServerConfigurationPort],
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<Vec<ConfigurationValidatorDiagnostic>, ConfigurationValidationError> {
     let default_https = resolve_default_https_port(config);
-    let Some(mut check) = SupplierCheck::new(port_configs, &config.global_config, default_https)
+    let Some(mut check) =
+        SupplierCheck::new(registry, port_configs, &config.global_config, default_https)
     else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let https_policies =
-        default_https_policies(None, port_configs, &config.global_config, default_https);
+        default_https_policies(registry, port_configs, &config.global_config, default_https);
     #[cfg(unix)]
     if uses_unix_sockets(config) {
-        return check.check(&CheckedListener {
+        check.check(&CheckedListener {
             listener: Listener::Unix,
             hosts: &hosts_of_all_ports(port_configs),
             explicit_hosts: &[],
             https_policies: &https_policies,
         });
+        return check.finish();
     }
     let default_port = resolve_default_http_port(config);
-    for listener in merged_listeners(None, port_configs, default_port, default_https) {
+    for listener in merged_listeners(registry, port_configs, default_port, default_https) {
         check.check(&CheckedListener {
             listener: Listener::Tcp(listener.port),
             hosts: &listener.hosts,
             explicit_hosts: &listener.explicit_hosts,
             https_policies: &https_policies,
-        })?;
+        });
     }
-    Ok(())
+    check.finish()
 }
 
 fn queue_nested_blocks<'a>(
@@ -429,17 +436,13 @@ impl ModuleLoader for BasicHttpModuleLoader {
     fn validate_configuration(
         &self,
         config: &ferron_core::config::ServerConfiguration,
-    ) -> Result<
-        Vec<ferron_core::config::validator::ConfigurationValidatorDiagnostic>,
-        ferron_core::config::validator::ConfigurationValidationError,
-    > {
+    ) -> Result<Vec<ConfigurationValidatorDiagnostic>, ConfigurationValidationError> {
         let Some(port_configs) = config.ports.get("http") else {
             return Ok(Vec::new());
         };
         let port_configs = with_normalized_hostnames(port_configs);
         check_merged_client_auth(&port_configs, block_merging(config))?;
-        check_client_auth_suppliers(config, &port_configs)?;
-        Ok(Vec::new())
+        check_client_auth_suppliers(None, config, &port_configs)
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
@@ -471,6 +474,10 @@ impl ModuleLoader for BasicHttpModuleLoader {
         let mut new_cache = HashMap::new();
         if let Some(port_configs) = config.ports.get("http") {
             let port_configs = &with_normalized_hostnames(port_configs);
+            // Validation assumes that automatic certificates are available. In
+            // a build without their provider, the block for an IP address
+            // supplies TLS instead. The warnings are known from validation.
+            check_client_auth_suppliers(Some(&registry), &config, port_configs)?;
             let default_https = resolve_default_https_port(&config);
             let https_policies = default_https_policies(
                 Some(&registry),
