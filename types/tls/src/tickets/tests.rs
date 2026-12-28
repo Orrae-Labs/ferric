@@ -653,6 +653,65 @@ fn writing_a_key_file_leaves_other_files_alone() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
+// Requirement: when two hosts or servers rotate the keys of one file at once,
+// the file has the key that each of them uses.
+#[test]
+fn rotators_that_share_a_file_do_not_lose_a_key() {
+    for round in 0..100 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.keys");
+        let path = path.to_str().unwrap();
+        let keys = [create_test_ticket_key()];
+        persist_ticket_keys(path, &keys).unwrap();
+        let rotators = [(); 2].map(|()| {
+            let interval = Some(Duration::from_hours(1));
+            let rotator = TicketKeyRotator::new(&keys, interval, path.to_owned(), 5).unwrap();
+            rotator.state.write().current_since = 0;
+            rotator
+        });
+        let start = std::sync::Barrier::new(rotators.len());
+        let tickets = std::thread::scope(|scope| {
+            let threads = rotators.each_ref().map(|rotator| {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    rotator.encrypt(b"ticket").unwrap()
+                })
+            });
+            threads.map(|thread| thread.join().unwrap())
+        });
+
+        let stored = load_ticket_keys(path).unwrap();
+        for ticket in tickets {
+            let is_known = stored.iter().any(|key| {
+                let key = CustomTicketEncryptor::new(key).unwrap();
+                key.decrypt(&ticket).is_some()
+            });
+            assert!(is_known, "round {round}: the file lacks a key in use");
+        }
+    }
+}
+
+// Requirement: a handshake does not wait for the server that writes the file.
+#[test]
+fn a_rotation_is_put_off_while_the_key_file_is_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("locked.keys");
+    let path = path.to_str().unwrap();
+    let keys = [create_test_ticket_key()];
+    persist_ticket_keys(path, &keys).unwrap();
+    let rotator =
+        TicketKeyRotator::new(&keys, Some(Duration::from_hours(1)), path.to_owned(), 3).unwrap();
+    rotator.state.write().current_since = 0;
+
+    let lock = lock_key_file(path).unwrap();
+    assert!(rotator.encrypt(b"ticket").is_some());
+    assert_eq!(load_ticket_keys(path).unwrap().len(), 1);
+    drop(lock);
+    assert!(rotator.encrypt(b"ticket").is_some());
+    assert_eq!(load_ticket_keys(path).unwrap().len(), 2);
+}
+
 // Requirement: other servers and tools that use the target of a symbolic link
 // get the new keys, and the link stays.
 #[cfg(unix)]
@@ -673,7 +732,7 @@ fn a_linked_key_file_is_replaced_behind_the_link() {
     let keys = load_ticket_keys(link).unwrap();
     let rotator =
         TicketKeyRotator::new(&keys, Some(Duration::from_hours(1)), link.to_owned(), 3).unwrap();
-    std::assert_matches!(rotator.rotate(1), Some(Rotation::Saved));
+    std::assert_matches!(rotator.rotate(1), Some(Rotation::Saved { unlocked: None }));
 
     let target = path("shared/keys");
     assert_eq!(load_ticket_keys(target.to_str().unwrap()).unwrap().len(), 2);
@@ -681,6 +740,7 @@ fn a_linked_key_file_is_replaced_behind_the_link() {
         assert!(path(name).is_symlink(), "{name}");
     }
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    assert!(path("shared/keys.lock").exists());
 
     symlink("loop", path("loop")).unwrap();
     generate_initial_ticket_keys(path("loop").to_str().unwrap(), 1).unwrap_err();
@@ -980,7 +1040,10 @@ fn a_rotation_that_does_not_reach_the_file_is_reported() {
     let ticket = rotator.encrypt(b"old").unwrap();
     let now = UnixTime::now().as_secs();
 
-    std::assert_matches!(rotator.rotate(now), Some(Rotation::Saved));
+    std::assert_matches!(
+        rotator.rotate(now),
+        Some(Rotation::Saved { unlocked: None })
+    );
 
     // A file that someone else has to repair stays as it is.
     std::fs::write(&path, b"cut off").unwrap();
@@ -993,14 +1056,17 @@ fn a_rotation_that_does_not_reach_the_file_is_reported() {
 
     // A missing file is written again.
     std::fs::remove_file(&path).unwrap();
-    std::assert_matches!(rotator.rotate(now), Some(Rotation::Saved));
+    std::assert_matches!(
+        rotator.rotate(now),
+        Some(Rotation::Saved { unlocked: None })
+    );
     let stored = load_ticket_keys(path.to_str().unwrap()).unwrap();
     let newest = CustomTicketEncryptor::new(&stored[0]).unwrap();
     assert!(newest.decrypt(&rotator.encrypt(b"new").unwrap()).is_some());
 
     // The directory is missing, and a file is in its place.
     std::fs::remove_file(&path).unwrap();
-    std::fs::remove_dir(dir.path()).unwrap();
+    std::fs::remove_dir_all(dir.path()).unwrap();
     std::fs::write(dir.path(), b"").unwrap();
     std::assert_matches!(rotator.rotate(now), Some(Rotation::InMemoryOnly(_)));
     std::fs::remove_file(dir.path()).unwrap();

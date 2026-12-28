@@ -25,6 +25,7 @@ use aws_lc_rs::hmac::{self, Key as HmacKey};
 use aws_lc_rs::iv::FixedLength;
 use rustls::server::ProducesTickets;
 use rustls_pki_types::UnixTime;
+use std::fs::TryLockError;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -342,6 +343,26 @@ fn link_target(path: &Path) -> std::io::Result<PathBuf> {
     ))
 }
 
+/// Takes the lock that everyone who rotates the keys in `filename` holds from
+/// reading the file until it is replaced. Dropping the result releases it.
+///
+/// The lock is on a file of its own, as the key file is a new one after each
+/// rotation and network file systems cannot lock a directory.
+fn lock_key_file(filename: &str) -> Result<fs::File, TryLockError> {
+    let mut path = link_target(Path::new(filename))
+        .map_err(TryLockError::Error)?
+        .into_os_string();
+    path.push(".lock");
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    // Whoever can open the file can keep the keys from being rotated.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path).map_err(TryLockError::Error)?;
+    file.try_lock()?;
+    Ok(file)
+}
+
 /// Replaces the file that `path` stands for with one that holds `data`. A
 /// symbolic link stays, so that others who use its target get the keys too.
 fn write_key_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -646,8 +667,12 @@ impl std::error::Error for TicketKeyError {
 enum Rotation {
     /// Another instance had rotated the keys in the file.
     Reloaded,
-    /// The file has the new key.
-    Saved,
+    /// Another instance is changing the file. The next ticket operation tries
+    /// again.
+    PutOff,
+    /// The file has the new key. If it could not be locked, for the reason
+    /// given, another instance can have replaced it at the same time.
+    Saved { unlocked: Option<std::io::Error> },
     /// Only this instance has the new key, as the file cannot be read or
     /// written.
     InMemoryOnly(std::io::Error),
@@ -659,9 +684,17 @@ impl Rotation {
             Self::Reloaded => ferron_core::log_info!(
                 "TLS session ticket keys already rotated, keys reloaded successfully"
             ),
-            Self::Saved => {
+            Self::PutOff => {}
+            Self::Saved { unlocked: None } => {
                 ferron_core::log_info!("TLS session ticket keys rotated successfully");
             }
+            Self::Saved {
+                unlocked: Some(error),
+            } => ferron_core::log_warn!(
+                "Rotated the TLS session ticket keys without a lock on the key file {key_file}: \
+                 {error}. If another server rotates the keys in it at the same time, one of the \
+                 new keys is lost"
+            ),
             Self::InMemoryOnly(error) => ferron_core::log_warn!(
                 "Rotated the TLS session ticket keys only in memory, because the key file \
                  {key_file} cannot be updated: {error}. After a restart and on other servers that \
@@ -773,6 +806,14 @@ impl TicketKeyRotator {
     /// Takes the keys of the file if another instance has rotated them, or else
     /// adds a new one. The caller holds `rotating`.
     fn rotate(&self, now: u64) -> Option<Rotation> {
+        // Held until the file is replaced. To wait for it would hold up a
+        // handshake.
+        let (_lock, unlocked) = match lock_key_file(&self.key_file) {
+            Ok(lock) => (Some(lock), None),
+            Err(TryLockError::WouldBlock) => return Some(Rotation::PutOff),
+            // Not every file system has locks, and old keys are the greater risk.
+            Err(TryLockError::Error(error)) => (None, Some(error)),
+        };
         let existing_keys = load_ticket_keys(&self.key_file);
         if let Ok(existing_keys) = &existing_keys {
             let stek_hash = TicketKey::hash_all(existing_keys);
@@ -823,13 +864,15 @@ impl TicketKeyRotator {
         write.current_since = now;
         // Record the file as this instance wrote it, so the next rotation doesn't mistake its own
         // write for a rotation by another instance.
-        Some(match saved_hash {
+        let rotation = match saved_hash {
             Ok(hash) => {
                 write.stek_hash = hash;
-                Rotation::Saved
+                Rotation::Saved { unlocked }
             }
             Err(error) => Rotation::InMemoryOnly(error),
-        })
+        };
+        drop(write);
+        Some(rotation)
     }
 }
 
