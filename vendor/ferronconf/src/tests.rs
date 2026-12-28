@@ -1665,15 +1665,12 @@ fn test_invalid_bare_string_jammed_tokens_fails() {
     );
 }
 
+// Requirement: a port needs its colon, also after an IPv6 address.
 #[test]
-fn test_invalid_bare_string_jammed_tokens_separated_ok() {
-    // With whitespace separating the tokens, the input is valid:
-    // a number followed by a separate bracketed bare string.
-    let input = "directive 34 [::1]34";
-    let config = Config::from_str(input).expect("separated tokens should parse");
-    let d = config.find_directives("directive")[0];
-    assert_eq!(d.get_integer_arg(0), Some(34));
-    assert_eq!(d.get_string_arg(1), Some("[::1]:34"));
+fn an_address_with_a_number_and_no_colon_is_refused() {
+    for text in ["directive 34 [::1]34", "directive [::1]34", "[::1]34 {\n}"] {
+        assert!(Config::from_str(text).is_err(), "{text}");
+    }
 }
 
 #[test]
@@ -1729,7 +1726,7 @@ fn test_jammed_plus_float_parses_as_string_ok() {
     let input = "directive +3.5+3.5";
     let config = Config::from_str(input).expect("+3.5+3.5 should parse as a single string");
     let d = config.find_directives("directive")[0];
-    assert_eq!(d.get_string_arg(0), Some("3.5+3.5"));
+    assert_eq!(d.get_string_arg(0), Some("+3.5+3.5"));
 }
 
 #[test]
@@ -2057,4 +2054,63 @@ fn a_comment_after_a_directive_is_not_in_a_list_of_hosts() {
     assert_eq!(config.find_directives("log").len(), 1);
     let host_blocks = config.find_host_blocks();
     assert_eq!(host_blocks[0].get_host_patterns(), ["a.test"]);
+}
+
+fn values(text: &str) -> Vec<String> {
+    let config = Config::from_str(&format!("x {{\n{text}\n}}\n")).unwrap();
+    let statements = &config.find_host_blocks()[0].block.statements;
+    let [Statement::Directive(directive)] = statements.as_slice() else {
+        panic!("not one directive: {statements:?}");
+    };
+    directive.args.iter().map(ToString::to_string).collect()
+}
+
+// Requirement: whitespace ends a value, whatever the value ends with.
+#[test]
+fn whitespace_separates_values() {
+    for (text, expected) in [
+        ("allow [::1] 192.0.2.1", &["\"[::1]\"", "\"192.0.2.1\""][..]),
+        ("allow [::1] 5", &["\"[::1]\"", "5"]),
+        ("allow [::1] [::2]:80", &["\"[::1]\"", "\"[::2]:80\""]),
+        ("proxy http://[::1]:80 b", &["\"http://[::1]:80\"", "\"b\""]),
+        ("proxy a [b]", &["\"a\"", "\"[b]\""]),
+        ("proxy {{a.b}} c", &["\"{{a.b}}\"", "\"c\""]),
+        ("size 3 .5", &["3", "\".5\""]),
+        ("size 10 .5.x", &["10", "\".5.x\""]),
+    ] {
+        assert_eq!(values(text), expected, "{text}");
+    }
+}
+
+// Requirement: a value without whitespace in it is read as it is written.
+#[test]
+fn brackets_are_part_of_a_value() {
+    for value in [
+        "http://[::1]/path",
+        "http://[::1]:80/path",
+        "http://[2001:db8::1]:80/a[b]c[d]",
+        "[::1]/128",
+        "[1+5]",
+        "+1.2.3",
+    ] {
+        assert_eq!(values(&format!("x {value}")), [format!("{value:?}")]);
+    }
+}
+
+// Requirement: a value that is not complete or not separate from the next one is refused.
+#[test]
+fn values_that_are_not_clear_are_refused() {
+    for text in [
+        "x [::1",
+        "x [::1\n",
+        "x [::1 ::2]",
+        "x [::1, ::2]",
+        "x [::1 # comment\n]",
+        "x [a;b]",
+        "x [a[b]]",
+        "x {{a.b}}c",
+        "x {{a.b}}/c",
+    ] {
+        assert!(Config::from_str(text).is_err(), "{text}");
+    }
 }

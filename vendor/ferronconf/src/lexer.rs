@@ -443,6 +443,8 @@ impl<'a> Lexer<'a> {
                 | Some(TokenKind::OpNeq)
                 | Some(TokenKind::OpIn)
                 | Some(TokenKind::LBracket)
+                | Some(TokenKind::RBracket)
+                | Some(TokenKind::InterpEnd)
         )
     }
 
@@ -567,7 +569,7 @@ impl<'a> Lexer<'a> {
                 Some('+') if self.peek().is_some_and(|p| p.is_ascii_digit()) => {
                     self.advance();
                     let n = self.read_number();
-                    Ok(Token::with_lexeme(TokenKind::Number, n, span))
+                    Ok(Token::with_lexeme(TokenKind::Number, format!("+{n}"), span))
                 }
 
                 Some('*') if !self.allow_bare_string() || had_newlines => {

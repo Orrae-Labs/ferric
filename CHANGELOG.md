@@ -575,6 +575,7 @@
 - **Of a repeated directive, the last one counts**: for most directives with one value, such as `root` in a host block, `proxy`, `forward_proxy` or the settings in `proxy`, `tls`, `admin`, `cache` and `cors`, Ferron used the first one in a block. For others it already used the last. It is now always the last one, so a directive after `use <snippet-name>` overrides the one of the snippet. **Check your configuration** if it repeats such a directive, also in several files for the same host.
 - **A backslash at the start of a value is kept with what follows**: Ferron dropped the character after a backslash that starts a value without quotes, so `root \srv\www` was read as `\sv\www`. The value is now read as written.
 - **Comments in a list of hosts are accepted**: a comment after a host, as in `a.example, # main site` with the next host on its own line, was a syntax error. `ferron-fmt` puts such comments before the block.
+- **Values after brackets or a variable stay apart**: Ferron joined a value in brackets with the next one, so `allow [::1] 192.0.2.1` meant the text `[::1]:192.0.2.1`, and `http://[::1]:80 b` meant `http://[::1]:80b`. After `{{variable}}`, a value without quotes was read as a new directive, and a path after an address without a port, as in `http://[::1]/path`, was lost. Such values are now read as written. Text that directly follows `}}` without quotes, brackets without an end and `[::1]80` without a colon are syntax errors.
 
 #### Abuse protection
 

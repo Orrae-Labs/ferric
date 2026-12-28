@@ -407,12 +407,12 @@ The reference parser reports errors with:
 
 ### 9.1 Lexer behavior
 
-- Bare strings are only allowed after certain token types (identifiers, numbers, quoted strings, raw strings, operators) to avoid ambiguity.
+- Bare strings are only allowed after certain token types (identifiers, numbers, quoted strings, raw strings, operators, `[`, `]` and `}}`) to avoid ambiguity.
 - The lexer is case-sensitive for keywords (`match`, `snippet`) and boolean values.
 - Characters `.`, `:`, `*`, `-`, `+`, `/`, `%`, `&`, `?`, `@` are absorbed into bare strings or numbers; they no longer have dedicated tokens.
 - The `*` wildcard in host patterns produces a `StringBare("*")` token.
 - Commas (`,`) and semicolons (`;`) between tokens are discarded by the lexer.
-- IPv6 addresses use `[`/`]` as bracket tokens; `:8080` after `]` is parsed as a `Number` token for the port.
+- IPv6 addresses use `[`/`]` as bracket tokens. `:8080` after `]` is a `StringBare` token.
 - `[` and `]` are structural at line start (for IPv6 host patterns) but part of bare strings in directive arguments.
 - Each token records a `had_whitespace` flag indicating whether whitespace preceded it. This is used by the parser for adjacency validation.
 - Invalid escape sequences in quoted strings (e.g., `\z`, `\$`) are a lexer error.
@@ -429,6 +429,7 @@ The reference parser reports errors with:
 - Dotted paths in identifiers and interpolation split on `.` to produce path segments.
 - Number literals that include a `.` are split into a `Number` token and a `StringBare` continuation (e.g., `3.14` → `Number("3")` + `StringBare(".14")`).
 - A `Number` token immediately followed by `[` without whitespace is rejected as an error (e.g., `34[::1]34`), preventing silent token jamming.
+- Brackets in a value hold text without whitespace, and the text beside them is part of the value: `http://[::1]:8080/path` is one value. Whitespace always starts a new value. A bracket without an end is an error.
 - Two value tokens adjacent without whitespace are rejected as an error (e.g., `"a""a"`, `80-443`).
 
 ## 10. Backward compatibility

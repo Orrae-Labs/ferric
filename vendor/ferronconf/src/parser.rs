@@ -134,6 +134,23 @@ impl Parser {
         self.peek().kind == kind
     }
 
+    /// Whether the next token is of `kind` and belongs to the one before it,
+    /// with neither whitespace nor a comma between them.
+    fn check_adjacent(&self, kind: TokenKind) -> bool {
+        let next = self.peek();
+        next.kind == kind && !next.had_whitespace && !next.had_comma
+    }
+
+    /// Whether a bare string that starts with `.` belongs to the token before it.
+    fn check_dotted_rest(&self) -> bool {
+        self.check_adjacent(TokenKind::StringBare)
+            && self
+                .peek()
+                .lexeme
+                .as_deref()
+                .is_some_and(|lexeme| lexeme.starts_with('.'))
+    }
+
     fn blank_lines_before_current(&self) -> usize {
         self.blank_line_counts.get(self.pos).copied().unwrap_or(0)
     }
@@ -178,13 +195,7 @@ impl Parser {
         };
         let integer = Self::parse_integer(digits, span)?;
 
-        if self.check(TokenKind::StringBare)
-            && self
-                .peek()
-                .lexeme
-                .as_deref()
-                .is_some_and(|l| l.starts_with('.'))
-        {
+        if self.check_dotted_rest() {
             let rest = &self.peek().lexeme.as_deref().unwrap()[1..];
             if rest.chars().all(|c| c.is_ascii_digit()) {
                 let token = self.advance_owned();
@@ -284,13 +295,7 @@ impl Parser {
                     span,
                 })?);
 
-                while self.check(TokenKind::StringBare)
-                    && self
-                        .peek()
-                        .lexeme
-                        .as_deref()
-                        .is_some_and(|l| l.starts_with('.'))
-                {
+                while self.check_dotted_rest() {
                     let token = self.advance_owned();
                     let lexeme = token.lexeme.ok_or(ParseError {
                         message: "Missing token text for StringBare".into(),
@@ -489,6 +494,41 @@ impl Parser {
         Ok(Value::InterpolatedString(parts, span))
     }
 
+    /// Adds the brackets that follow `text` without whitespace, and the text around
+    /// them, for example the `[::1]:8080/path` of `http://[::1]:8080/path`.
+    fn parse_brackets(&mut self, mut text: String) -> Result<String, ParseError> {
+        while self.check_adjacent(TokenKind::LBracket) {
+            self.advance();
+            text = self.parse_bracket(text)?;
+        }
+        Ok(text)
+    }
+
+    /// Adds the content of the bracket that was just opened, and what follows it.
+    fn parse_bracket(&mut self, mut text: String) -> Result<String, ParseError> {
+        text.push('[');
+        while !self.check(TokenKind::RBracket) {
+            let next = self.peek();
+            let is_content = matches!(
+                next.kind,
+                TokenKind::StringBare | TokenKind::Number | TokenKind::Boolean
+            );
+            if !is_content || next.had_whitespace || next.had_comma {
+                return Err(ParseError {
+                    message: "Expected ']' after the text in brackets".into(),
+                    span: next.span,
+                });
+            }
+            text.push_str(Self::token_text(self.advance())?);
+        }
+        self.advance();
+        text.push(']');
+        if self.check_adjacent(TokenKind::StringBare) {
+            text.push_str(Self::token_text(self.advance())?);
+        }
+        Ok(text)
+    }
+
     fn parse_value(&mut self) -> Result<Value, ParseError> {
         let token = self.advance_owned();
         let span = token.span;
@@ -499,80 +539,23 @@ impl Parser {
                     message: format!("Missing token text for {:?}", token.kind),
                     span,
                 })?;
-                let mut value = if token.kind == TokenKind::StringRaw {
+                let value = if token.kind == TokenKind::StringRaw {
                     Value::String(text.to_string(), token.span)
                 } else {
                     Self::parse_string_with_interpolation(text, token.span)?
                 };
 
-                // Check for bracket continuation (e.g., http://[::1]:8080/path)
-                if self.check(TokenKind::LBracket) {
-                    if let Value::String(ref s, _) = value {
-                        let mut full_value = s.clone();
-                        full_value.push('[');
-                        self.advance(); // skip [
-                        while !self.check(TokenKind::RBracket) && !self.check(TokenKind::EOF) {
-                            if let Some(lexeme) = &self.peek().lexeme {
-                                full_value.push_str(lexeme);
-                            }
-                            self.advance();
-                        }
-                        if self.check(TokenKind::RBracket) {
-                            full_value.push(']');
-                            self.advance();
-                        }
-                        // Insert ':' before Number after ']' (port syntax)
-                        if full_value.ends_with(']') && self.check(TokenKind::Number) {
-                            full_value.push(':');
-                            if let Some(lexeme) = &self.peek().lexeme {
-                                full_value.push_str(lexeme);
-                            }
-                            self.advance();
-                        }
-                        // Continue reading trailing bare strings
-                        while self.check(TokenKind::StringBare) || self.check(TokenKind::Number) {
-                            if let Some(lexeme) = &self.peek().lexeme {
-                                full_value.push_str(lexeme);
-                            }
-                            self.advance();
-                        }
-                        value = Value::String(full_value, span);
+                match value {
+                    Value::String(text, span) => {
+                        Ok(Value::String(self.parse_brackets(text)?, span))
                     }
+                    other => Ok(other),
                 }
-
-                Ok(value)
             }
 
             TokenKind::LBracket => {
-                // Read [content] as a bare string value (e.g., [::1]:8080 as directive arg)
-                let mut s = String::new();
-                s.push('[');
-                while !self.check(TokenKind::RBracket) && !self.check(TokenKind::EOF) {
-                    if let Some(lexeme) = &self.peek().lexeme {
-                        s.push_str(lexeme);
-                    }
-                    self.advance();
-                }
-                if self.check(TokenKind::RBracket) {
-                    s.push(']');
-                    self.advance();
-                }
-                // Insert ':' before Number after ']' (port syntax)
-                if s.ends_with(']') && self.check(TokenKind::Number) {
-                    s.push(':');
-                    if let Some(lexeme) = &self.peek().lexeme {
-                        s.push_str(lexeme);
-                    }
-                    self.advance();
-                }
-                // Continue reading trailing bare strings
-                while self.check(TokenKind::StringBare) || self.check(TokenKind::Number) {
-                    if let Some(lexeme) = &self.peek().lexeme {
-                        s.push_str(lexeme);
-                    }
-                    self.advance();
-                }
-                Ok(Value::String(s, span))
+                let text = self.parse_bracket(String::new())?;
+                Ok(Value::String(self.parse_brackets(text)?, span))
             }
 
             TokenKind::InterpStart => {
@@ -625,12 +608,7 @@ impl Parser {
 
                 // Check if this number is the start of an IP address (e.g., 192.168.1.1)
                 // by looking for StringBare starting with '.' that's NOT a pure decimal
-                if self.check(TokenKind::StringBare)
-                    && self
-                        .peek()
-                        .lexeme
-                        .as_deref()
-                        .is_some_and(|l| l.starts_with('.'))
+                if self.check_dotted_rest()
                     && !self
                         .peek()
                         .lexeme
@@ -638,18 +616,8 @@ impl Parser {
                         .is_some_and(|l| l[1..].chars().all(|c| c.is_ascii_digit()))
                 {
                     let mut full = integer_text.to_string();
-                    while self.check(TokenKind::StringBare) {
-                        {
-                            let peeked = self.peek();
-                            if peeked.had_whitespace {
-                                // Don't jam other bare strings together
-                                break;
-                            }
-                            if let Some(lexeme) = &peeked.lexeme {
-                                full.push_str(lexeme);
-                            }
-                        }
-                        self.advance();
+                    while self.check_adjacent(TokenKind::StringBare) {
+                        full.push_str(Self::token_text(self.advance())?);
                     }
                     Ok(Value::String(full, span))
                 } else {
@@ -728,18 +696,17 @@ impl Parser {
 
                 TokenKind::RBracket if is_ipv6 => {
                     labels = vec![labels.join("")];
-                    if self.check(TokenKind::Number)
-                        && !self.peek().had_whitespace
-                        && !self.peek().had_comma
+                    if self.check_adjacent(TokenKind::StringBare)
+                        || self.check_adjacent(TokenKind::Number)
                     {
                         let port_token = self.advance_owned();
-                        port =
-                            Some(Self::token_text(&port_token)?.parse::<u16>().map_err(|_| {
-                                ParseError {
-                                    message: "Invalid port number".into(),
-                                    span: port_token.span,
-                                }
-                            })?);
+                        let port_number = Self::token_text(&port_token)?
+                            .strip_prefix(':')
+                            .and_then(|port| port.parse::<u16>().ok());
+                        port = Some(port_number.ok_or(ParseError {
+                            message: "Invalid port number".into(),
+                            span: port_token.span,
+                        })?);
                     }
                     break;
                 }
