@@ -150,7 +150,7 @@ pub(crate) fn register_upstream_connection_directives(
     register_directive(
         registry,
         "connection_timeout",
-        "connection_timeout <duration>",
+        "connection_timeout <duration|false>",
         "This directive sets the connection timeout for upstream backends.",
         subblock("http_proxy_upstream"),
     );
