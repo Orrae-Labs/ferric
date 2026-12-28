@@ -621,7 +621,7 @@ fn build_tracked_response(
         return_after_body,
     );
 
-    crate::proxy::response::remove_headers_rfc7230(&mut parts);
+    crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
 
     let mut response = http::Response::from_parts(parts, tracked_body.boxed_unsync());
     *response.version_mut() = http::Version::default();
@@ -699,7 +699,7 @@ async fn send_via_wrapper(
         Some(ext_req_data) => {
             handle_extended_connect(body, ext_req_data, extensions, ctx, item);
 
-            crate::proxy::response::remove_headers_rfc7230(&mut parts);
+            crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
 
             Ok(ferron_http::HttpResponse::Custom(
                 http::Response::from_parts(
@@ -715,7 +715,7 @@ async fn send_via_wrapper(
                 let response_upgrade = http::Response::from_parts(parts.clone(), ());
                 handle_upgrade(response_upgrade, extensions, ctx, item);
 
-                crate::proxy::response::remove_headers_rfc7230(&mut parts);
+                crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
 
                 Ok(ferron_http::HttpResponse::Custom(
                     http::Response::from_parts(

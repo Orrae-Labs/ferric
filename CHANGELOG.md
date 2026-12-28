@@ -183,6 +183,8 @@
 - **A stalled probe no longer stops the health checks**: `timeout` of `active_check` ended when the response headers arrived. With `body_match`, a backend that then stopped sending stopped the checks of all backends in the `proxy` block, so a failed backend stayed in rotation. The timeout now covers the whole probe.
 - **Health checks read at most 1 MiB of a response**: with `body_match`, Ferron kept the whole body in memory, however large. It now searches the first 1 MiB, so text after that no longer matches.
 - **Old health probes end with a reload**: a probe that was in progress during a reload kept running, and its result could mark a backend of the new configuration as unhealthy.
+- **`Connection` works as specified**: Ferron ignored the headers that a client names in `Connection`, so `Connection: X-Foo` still sent `X-Foo` to the backend. In a response, only the first `Connection` line counted, and headers of the backend that the second line named reached the client. Ferron now removes all named headers in both directions, before it adds its own. A client cannot remove `Host`, `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, or a header that `request_header` or `auth_to` sets.
+- **WebSocket upgrades with two `Connection` lines work**: `Connection: keep-alive` followed by `Connection: Upgrade` lost the upgrade, and a header such as `Connection: x-upgrade` was treated as one. An `Upgrade` header without `Connection: upgrade` is no longer forwarded.
 
 #### Forward proxy
 

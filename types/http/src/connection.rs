@@ -1,0 +1,156 @@
+//! The fields that belong to one connection only (RFC 9110 section 7.6.1).
+
+use http::header::{self, HeaderMap, HeaderName, HeaderValue};
+
+use crate::field_list::token_list_of_lines;
+
+/// Removes the header fields that the `Connection` header names, and their
+/// names from `Connection`.
+///
+/// Call this on a received message before Ferron adds fields of its own, so
+/// that the sender cannot name those. These stay in both places:
+///
+/// - options and fields that whoever handles the connection reads itself, such
+///   as `close`, `Upgrade` and `Proxy-Authorization`;
+/// - fields that are never meant for one connection, because removing them
+///   changes where the message ends, which host it is for, or which client it
+///   came from. A proxy in front of Ferron could pass on a `Connection` header
+///   that its client made up.
+pub fn remove_connection_fields(headers: &mut HeaderMap) {
+    let named: Vec<HeaderName> = token_list_of_lines(headers.get_all(header::CONNECTION).iter())
+        .into_iter()
+        .filter(|option| !is_kept(option))
+        .filter_map(|option| HeaderName::from_bytes(option).ok())
+        .collect();
+    if named.is_empty() {
+        return;
+    }
+
+    let kept = token_list_of_lines(headers.get_all(header::CONNECTION).iter())
+        .into_iter()
+        .filter(|option| is_kept(option))
+        .collect::<Vec<_>>()
+        .join(&b", "[..]);
+    match HeaderValue::from_bytes(&kept) {
+        Ok(kept) if !kept.is_empty() => {
+            headers.insert(header::CONNECTION, kept);
+        }
+        Ok(_) | Err(_) => {
+            headers.remove(header::CONNECTION);
+        }
+    }
+    for name in named {
+        headers.remove(name);
+    }
+}
+
+/// Whether the `Connection` header has `option`, on any of its lines.
+#[must_use]
+pub fn has_connection_option(headers: &HeaderMap, option: &str) -> bool {
+    token_list_of_lines(headers.get_all(header::CONNECTION).iter())
+        .into_iter()
+        .any(|token| token.eq_ignore_ascii_case(option.as_bytes()))
+}
+
+/// Whether [`remove_connection_fields`] leaves an option and its field alone.
+fn is_kept(option: &[u8]) -> bool {
+    const HANDLED_BY_THE_RECIPIENT: [&str; 10] = [
+        "close",
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ];
+    const NOT_FOR_ONE_CONNECTION: [&str; 4] = ["content-length", "forwarded", "host", "x-real-ip"];
+    const FORWARDED_PREFIX: &[u8] = b"x-forwarded-";
+
+    HANDLED_BY_THE_RECIPIENT
+        .iter()
+        .chain(&NOT_FOR_ONE_CONNECTION)
+        .any(|name| option.eq_ignore_ascii_case(name.as_bytes()))
+        || option
+            .get(..FORWARDED_PREFIX.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(FORWARDED_PREFIX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(lines: &[(&str, &[u8])]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in lines {
+            headers.append(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_bytes(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn named_fields_are_removed_whatever_the_case_line_or_neighbours() {
+        let mut headers = headers(&[
+            ("connection", b"X-One , keep-alive"),
+            ("connection", b"caf\xe9, not a token,, x-TWO, Upgrade"),
+            ("x-one", b"1"),
+            ("x-one", b"again"),
+            ("x-two", b"2"),
+            ("x-three", b"3"),
+            ("upgrade", b"websocket"),
+        ]);
+        remove_connection_fields(&mut headers);
+        assert_eq!(headers.len(), 3, "{headers:?}");
+        assert_eq!(headers["connection"], "keep-alive, Upgrade");
+        assert_eq!(headers["upgrade"], "websocket");
+        assert_eq!(headers["x-three"], "3");
+    }
+
+    #[test]
+    fn a_connection_header_without_other_options_is_dropped() {
+        let mut headers = headers(&[("connection", b"x-one"), ("x-one", b"1")]);
+        remove_connection_fields(&mut headers);
+        assert!(headers.is_empty(), "{headers:?}");
+    }
+
+    #[test]
+    fn fields_for_every_recipient_are_kept() {
+        let mut protected = headers(&[
+            ("host", b"app.example"),
+            ("content-length", b"5"),
+            ("transfer-encoding", b"chunked"),
+            ("forwarded", b"for=192.0.2.1"),
+            ("x-forwarded-for", b"192.0.2.1"),
+            ("x-forwarded-proto", b"https"),
+            ("x-forwarded-client-cert", b"Hash=1"),
+            ("x-real-ip", b"192.0.2.1"),
+            ("proxy-authorization", b"Basic eA=="),
+        ]);
+        let names: Vec<HeaderName> = protected.keys().cloned().collect();
+        for name in &names {
+            let option = HeaderValue::from_str(&name.as_str().to_uppercase()).unwrap();
+            protected.append(header::CONNECTION, option);
+        }
+        remove_connection_fields(&mut protected);
+        for name in names {
+            assert!(protected.contains_key(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_option_is_a_whole_token() {
+        let headers = headers(&[
+            ("connection", b"keep-alive, x-upgrade"),
+            ("connection", b"UPGRADE"),
+        ]);
+        assert!(has_connection_option(&headers, "upgrade"));
+        assert!(has_connection_option(&headers, "Keep-Alive"));
+        assert!(has_connection_option(&headers, "x-upgrade"));
+        assert!(!has_connection_option(&headers, "grade"));
+    }
+}

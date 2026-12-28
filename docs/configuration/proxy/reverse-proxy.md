@@ -591,6 +591,8 @@ example.com {
 
 ### Request headers
 
+Ferron does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferron removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferron ignores `Host`, `Content-Length`, `Transfer-Encoding`, `Forwarded`, `X-Real-IP` and `X-Forwarded-*` in `Connection`, because every server needs them.
+
 `request_header` changes request headers before Ferron forwards the request. It supports three forms:
 
 | Form                           | Effect                                                    |

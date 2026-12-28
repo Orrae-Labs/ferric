@@ -1,20 +1,37 @@
 //! Response processing logic.
 
-/// Remove headers from the response as indicated by the "Connection" header,
-/// per RFC 7230.
-#[inline]
-pub(super) fn remove_headers_rfc7230(parts: &mut http::response::Parts) {
-    // Clone the HeaderValue to break the borrow on parts.headers,
-    // allowing the mutable remove calls inside the loop.
-    let connection_value = parts.headers.get(http::header::CONNECTION).cloned();
+/// Removes the header fields that are only for the connection to the backend
+/// (RFC 9110 section 7.6.1), except `Upgrade`.
+pub(super) fn remove_hop_by_hop_headers(headers: &mut http::HeaderMap) {
+    ferron_http::connection::remove_connection_fields(headers);
+    headers.remove(http::header::CONNECTION);
+    headers.remove("keep-alive");
+    headers.remove("proxy-connection");
+}
 
-    if let Some(connection) = connection_value {
-        let connection_str = connection.to_str().unwrap_or("");
-        for header in connection_str.split(',').map(str::trim) {
-            if !header.eq_ignore_ascii_case("upgrade") {
-                parts.headers.remove(header);
-            }
+#[cfg(test)]
+mod tests {
+    use http::{HeaderMap, HeaderValue};
+
+    // Requirement: every field that any `Connection` line names stays on the
+    // connection to the backend, and the length of the body is kept.
+    #[test]
+    fn every_line_of_connection_is_applied() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("connection", &b"x-one, content-length"[..]),
+            ("connection", b"caf\xe9, X-Two, Upgrade"),
+            ("keep-alive", b"timeout=5"),
+            ("x-one", b"1"),
+            ("x-two", b"2"),
+            ("upgrade", b"websocket"),
+            ("content-length", b"5"),
+        ] {
+            headers.append(name, HeaderValue::from_bytes(value).unwrap());
         }
-        parts.headers.remove(http::header::CONNECTION);
+        super::remove_hop_by_hop_headers(&mut headers);
+        let mut names: Vec<&str> = headers.keys().map(http::HeaderName::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["content-length", "upgrade"]);
     }
 }

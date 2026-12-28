@@ -4,6 +4,7 @@ use std::fmt::Write;
 use arrayvec::ArrayString;
 use ferron_http::HttpContext;
 use ferron_http::client_ip::ClientIpFromHeaderConfig;
+use ferron_http::connection::has_connection_option;
 use ferron_http::field_list::append_list_element;
 use http::header::{HeaderName, HeaderValue};
 use http::{Request, Uri};
@@ -94,21 +95,23 @@ fn strip_aliases(headers: &mut http::HeaderMap, config: &ProxyConfig) {
     }
 }
 
-/// Strip hop-by-hop headers per RFC 7230 section 6.1; a proxy must not forward them.
+/// Removes the header fields that are only for the connection of the client
+/// (RFC 9110 section 7.6.1), except those of an upgrade.
+///
+/// The HTTP server has already removed the ones that `Connection` names.
 fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, extended_connect: bool) {
-    if let Some(c) = headers.remove(http::header::CONNECTION) {
-        // If the connection header contains "upgrade",
-        // preserve it to avoid breaking the upgrade connection.
-        if !extended_connect
-            && str::from_utf8(c.as_bytes()).is_ok_and(|s| s.to_lowercase().contains("upgrade"))
-        {
-            headers.insert(
-                http::header::CONNECTION,
-                HeaderValue::from_static("upgrade"),
-            );
-        }
+    let is_upgrade = has_connection_option(headers, "upgrade");
+    headers.remove(http::header::CONNECTION);
+    if !is_upgrade {
+        headers.remove(http::header::UPGRADE);
+    } else if !extended_connect {
+        headers.insert(
+            http::header::CONNECTION,
+            HeaderValue::from_static("upgrade"),
+        );
     }
     headers.remove(HeaderName::from_static("keep-alive"));
+    headers.remove(HeaderName::from_static("proxy-connection"));
     headers.remove(http::header::TE);
     headers.remove(http::header::TRAILER);
     headers.remove("proxy-authorization");
@@ -324,6 +327,32 @@ mod tests {
         ] {
             let upstream = Uri::from_static(upstream);
             assert_eq!(build_request_uri(path, query, &upstream), joined);
+        }
+    }
+
+    // Requirement: an upgrade works whichever line names it, and a token that
+    // only contains the word is not an upgrade.
+    #[test]
+    fn an_upgrade_is_forwarded_only_when_connection_names_it() {
+        for (lines, extended_connect, connection, upgrade) in [
+            (&["keep-alive, Upgrade"][..], false, Some("upgrade"), true),
+            (&["keep-alive", "UPGRADE"], false, Some("upgrade"), true),
+            (&["keep-alive", "upgrade"], true, None, true),
+            (&["x-upgrade"], false, None, false),
+            (&[], false, None, false),
+            (&[], true, None, false),
+        ] {
+            let mut headers = http::HeaderMap::new();
+            headers.insert("upgrade", HeaderValue::from_static("websocket"));
+            headers.insert("keep-alive", HeaderValue::from_static("timeout=5"));
+            for line in lines {
+                headers.append("connection", HeaderValue::from_static(line));
+            }
+            strip_hop_by_hop_headers(&mut headers, extended_connect);
+            let kept = headers.get("connection").map(|line| line.to_str().unwrap());
+            assert_eq!(kept, connection, "{lines:?}");
+            assert_eq!(headers.contains_key("upgrade"), upgrade, "{lines:?}");
+            assert!(!headers.contains_key("keep-alive"));
         }
     }
 

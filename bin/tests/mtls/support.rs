@@ -531,10 +531,16 @@ fn serve(
 
 /// Upgrades a connection to `port` and returns what comes back for `message`.
 pub fn upgrade_and_echo(port: u16, message: &str) -> String {
+    upgrade_with("Connection: upgrade\r\n", port, message)
+}
+
+/// Like [`upgrade_and_echo`], with the `Connection` lines in `connection`.
+pub fn upgrade_with(connection: &str, port: u16, message: &str) -> String {
     let mut stream = connect(port).unwrap();
     stream
         .write_all(
-            b"GET / HTTP/1.1\r\nHost: app.example\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n",
+            format!("GET / HTTP/1.1\r\nHost: app.example\r\n{connection}Upgrade: echo\r\n\r\n")
+                .as_bytes(),
         )
         .unwrap();
     let mut head = Vec::new();

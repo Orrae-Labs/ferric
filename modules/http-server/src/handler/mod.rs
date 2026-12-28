@@ -571,6 +571,9 @@ pub async fn request_handler(
     mut request: HttpRequest,
     input: RequestHandlerInput<'_>,
 ) -> Result<Response<ResponseBody>, io::Error> {
+    // First, so that a client cannot name a field that a stage adds, such as the
+    // user from forwarded authentication.
+    ferron_http::connection::remove_connection_fields(request.headers_mut());
     if matches!(
         request.version(),
         http::Version::HTTP_2 | http::Version::HTTP_3
