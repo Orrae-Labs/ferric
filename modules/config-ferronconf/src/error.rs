@@ -109,6 +109,15 @@ pub(crate) enum TranslationError {
         name: String,
         at: SourcePosition,
     },
+    /// A `use`, or an `include` inside a block, without exactly one name.
+    SnippetArgumentCount {
+        directive: String,
+        at: SourcePosition,
+    },
+    UnknownSnippet {
+        name: String,
+        at: SourcePosition,
+    },
     NestedHostBlock {
         at: SourcePosition,
     },
@@ -170,6 +179,14 @@ impl fmt::Display for TranslationError {
             }
             Self::DuplicateMatcher { name, at } => write!(f, "Duplicate matcher '{name}' ({at})"),
             Self::DuplicateSnippet { name, at } => write!(f, "Duplicate snippet '{name}' ({at})"),
+            Self::SnippetArgumentCount { directive, at } => write!(
+                f,
+                "`{directive}` requires exactly one snippet name and no block ({at})"
+            ),
+            Self::UnknownSnippet { name, at } => write!(
+                f,
+                "Unknown snippet '{name}' ({at}). Files can only be included at the top level"
+            ),
             Self::NestedHostBlock { at } => {
                 write!(f, "Host blocks are only supported at the top level ({at})")
             }
@@ -207,6 +224,8 @@ impl std::error::Error for TranslationError {
             | Self::NotPlainString { .. }
             | Self::DuplicateMatcher { .. }
             | Self::DuplicateSnippet { .. }
+            | Self::SnippetArgumentCount { .. }
+            | Self::UnknownSnippet { .. }
             | Self::NestedHostBlock { .. }
             | Self::SnippetCycle { .. }
             | Self::HostsInSeveralFiles { .. } => None,
@@ -232,6 +251,8 @@ impl From<TranslationError> for ConfigurationAdapterError {
             | TranslationError::NotPlainString { .. }
             | TranslationError::DuplicateMatcher { .. }
             | TranslationError::DuplicateSnippet { .. }
+            | TranslationError::SnippetArgumentCount { .. }
+            | TranslationError::UnknownSnippet { .. }
             | TranslationError::NestedHostBlock { .. }
             | TranslationError::SnippetCycle { .. }
             | TranslationError::HostsInSeveralFiles { .. } => None,

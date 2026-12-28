@@ -19,8 +19,7 @@ impl fmt::Display for UnusableName {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "the name {:?} has characters that a name cannot have in Ferron 3. Change it in the \
-             Ferron 2 configuration first",
+            "{:?} cannot be a name in Ferron 3. Change it in the Ferron 2 configuration first",
             self.0
         )
     }
@@ -51,6 +50,10 @@ pub(crate) fn check(statements: &[Statement]) -> Result<(), UnusableName> {
 
 fn check_directive(directive: &Directive) -> Result<(), UnusableName> {
     check_name(&directive.name)?;
+    // Ferron 3 looks for a snippet then.
+    if matches!(directive.name.as_str(), "use" | "include") {
+        return Err(UnusableName(directive.name.clone()));
+    }
     directive.args.iter().try_for_each(|value| match value {
         Value::InterpolatedString(parts, _) => parts.iter().try_for_each(|part| match part {
             StringPart::Expression(path) => check_path(path),

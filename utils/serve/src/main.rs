@@ -152,8 +152,8 @@ pub fn generate_config(cli: &Cli) -> Result<String, String> {
     Ok(config)
 }
 
-/// Words the configuration lexer reads as keywords, not as directive names.
-const RESERVED_WORDS: [&str; 5] = ["match", "snippet", "true", "false", "in"];
+/// Words that the configuration format reads as keywords, not as other directives.
+const RESERVED_WORDS: [&str; 7] = ["match", "snippet", "true", "false", "in", "use", "include"];
 
 /// Checks that a user name lexes as a directive name in the `users` block.
 fn is_valid_user_name(user: &str) -> bool {
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn invalid_user_names_are_rejected() {
-        let rejected_count = ["", "1abc", "a b", "a{b", "match", "true", "in"]
+        let rejected_count = ["", "1abc", "a b", "a{b", "match", "true", "in", "use"]
             .iter()
             .map(|user| {
                 let credential = format!("{user}:$argon2id$hash");
@@ -283,7 +283,7 @@ mod tests {
                 );
             })
             .count();
-        assert_eq!(rejected_count, 7);
+        assert_eq!(rejected_count, 8);
     }
 
     #[test]

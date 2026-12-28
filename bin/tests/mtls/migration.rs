@@ -616,9 +616,11 @@ fn names_that_ferron_3_cannot_have_are_an_error_in_a_migration() {
         ] {
             std::fs::write(&input, &kdl).unwrap();
             let error = convert_file(&input).unwrap_err().to_string();
-            assert!(error.contains("a name cannot have"), "{error}");
+            assert!(error.contains("cannot be a name"), "{error}");
         }
     }
+    std::fs::write(&input, "app.test {\nstatus 401\nuser \"use\" \"hash\"\n}\n").unwrap();
+    assert!(convert_file(&input).is_err());
     std::fs::write(&input, "\"a.test {\\n}\\nb.test\" {\nstatus 200\n}\n").unwrap();
     assert!(convert_file(&input).is_err());
 

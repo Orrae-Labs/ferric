@@ -700,21 +700,29 @@ fn resolve_snippet_directive<'a>(
     scope: &TranslationScope<'_, 'a>,
     file: &Path,
 ) -> Result<Option<SnippetDefinition<'a>>, TranslationError> {
-    if directive.block.is_some() {
-        return Ok(None);
-    }
-
     if directive.name != "include" && directive.name != "use" {
         return Ok(None);
     }
 
-    let [snippet_arg] = directive.args.as_slice() else {
-        return Ok(None);
+    let at = || position(file, directive.span.line, directive.span.column);
+    let ([snippet_arg], None) = (directive.args.as_slice(), &directive.block) else {
+        return Err(TranslationError::SnippetArgumentCount {
+            directive: directive.name.clone(),
+            at: at(),
+        });
     };
 
     let snippet_name = value_to_plain_string(snippet_arg, file, PlainStringUse::SnippetReference)?;
 
-    Ok(scope.snippet(&snippet_name))
+    scope.snippet(&snippet_name).map_or_else(
+        || {
+            Err(TranslationError::UnknownSnippet {
+                name: snippet_name.clone(),
+                at: at(),
+            })
+        },
+        |snippet| Ok(Some(snippet)),
+    )
 }
 
 fn translate_host_pattern(host_pattern: &ferronconf::HostPattern) -> HostMergeKey {

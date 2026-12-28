@@ -250,6 +250,8 @@ fn cross_file_hosts(error: &TranslationError) -> &[CrossFileHost] {
         | TranslationError::NotPlainString { .. }
         | TranslationError::DuplicateMatcher { .. }
         | TranslationError::DuplicateSnippet { .. }
+        | TranslationError::SnippetArgumentCount { .. }
+        | TranslationError::UnknownSnippet { .. }
         | TranslationError::NestedHostBlock { .. }
         | TranslationError::SnippetCycle { .. } => {
             panic!("expected a cross-file host error, got: {error}")
@@ -675,6 +677,39 @@ fn adapt_rejects_an_include_of_a_missing_file() {
 
     let main = dir.write("main.conf", "include \"conf.d/*.conf\"\n");
     assert!(adapt_file(&main).ports.is_empty());
+}
+
+// Requirement: a `use` that adds nothing is an error, as the snippet can hold
+// access rules.
+#[test]
+fn adapt_rejects_a_use_without_a_known_snippet() {
+    let dir = TestDir::new();
+    for (statement, message) in [
+        ("use privat", "Unknown snippet 'privat'"),
+        ("include private.conf", "Unknown snippet 'private.conf'"),
+        ("use", "`use` requires exactly one snippet name"),
+        (
+            "use private other",
+            "`use` requires exactly one snippet name",
+        ),
+        ("include", "`include` requires exactly one snippet name"),
+        (
+            "use private {\n    }",
+            "`use` requires exactly one snippet name",
+        ),
+    ] {
+        let config =
+            format!("snippet private {{\n    a\n}}\nexample.com {{\n    {statement}\n}}\n");
+        let main = dir.write("main.conf", &config);
+        let error = adapt_file_error(&main).to_string();
+        assert!(error.starts_with(message), "{statement}: {error}");
+        let at = SourcePosition {
+            file: canonical(&main),
+            line: 5,
+            column: 5,
+        };
+        assert!(error.contains(&at.to_string()), "{statement}: {error}");
+    }
 }
 
 #[test]

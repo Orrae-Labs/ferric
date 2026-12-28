@@ -166,7 +166,7 @@ Hostnames are case-insensitive. A hostname without an explicit port starts two l
 
 `include "path.conf"` at the top level loads another configuration file. The path is relative to the file that contains the directive. It can be a pattern, such as `conf.d/*.conf`. If a file has exactly this name, Ferron loads it instead, also with a `[` in the name. Ferron refuses to load the configuration when a file that is included by name does not exist. A pattern that matches no file is not an error.
 
-`snippet <name> { ... }` defines a reusable group of directives. `use <snippet-name>` expands the snippet in place.
+`snippet <name> { ... }` defines a reusable group of directives. `use <snippet-name>` expands the snippet in place. A name without a snippet is an error. So `use` and `include` cannot be names in a block, for example of a user in `users`.
 
 > [!note]
 > Includes and snippet expansion work differently.
