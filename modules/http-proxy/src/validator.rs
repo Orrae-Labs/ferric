@@ -732,13 +732,14 @@ fn block_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool>
 
 fn value_uses_request_header_interpolation(value: &ServerConfigurationValue) -> bool {
     match value {
-        ServerConfigurationValue::InterpolatedString(parts, _) => parts.iter().any(|part| {
-            matches!(
-                part,
-                ServerConfigurationInterpolatedStringPart::Variable(variable)
-                    if variable.starts_with("request.header.")
-            )
-        }),
+        ServerConfigurationValue::InterpolatedString(parts, _) => {
+            parts.iter().any(|part| match part {
+                ServerConfigurationInterpolatedStringPart::Variable(variable) => {
+                    variable.starts_with("request.header.")
+                }
+                ServerConfigurationInterpolatedStringPart::String(_) => false,
+            })
+        }
         ServerConfigurationValue::String(value, _) => value.contains("{{request.header."),
         ServerConfigurationValue::Number(..)
         | ServerConfigurationValue::Float(..)
