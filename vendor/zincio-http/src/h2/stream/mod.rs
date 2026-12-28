@@ -49,7 +49,10 @@ use recv::{BodyEvent, BodyReader, BodySender};
 #[derive(Debug)]
 pub(crate) enum BodyMsg {
     Data(Bytes),
-    Trailers(HeaderMap),
+    /// Not part of a tunnel, so what they say does not matter.
+    Trailers,
+    /// The end of what there is to read. A channel that closes without it
+    /// belongs to a stream that was reset or lost.
     EndStream,
 }
 

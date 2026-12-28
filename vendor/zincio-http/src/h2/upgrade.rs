@@ -32,6 +32,7 @@ pub(super) fn pair(
             writer,
             messages: PollReceiver::Idle(inner_rx),
             buf: Bytes::new(),
+            ended: false,
         },
         UpgradedSendStreamTask {
             outbound: Box::pin(SendSlot::new(inner_tx)),
@@ -48,6 +49,8 @@ pub(super) struct H2Upgraded {
     writer: UpgradeWriter,
     messages: PollReceiver<super::stream::BodyMsg>,
     buf: Bytes,
+    /// The client has sent everything.
+    ended: bool,
 }
 
 impl tokio::io::AsyncRead for H2Upgraded {
@@ -59,16 +62,26 @@ impl tokio::io::AsyncRead for H2Upgraded {
     ) -> Poll<Result<(), std::io::Error>> {
         // The request may not have been fully read when the upgrade happened;
         // drain whatever the stream still holds as raw bytes.
+        if self.ended {
+            return Poll::Ready(Ok(()));
+        }
         if self.buf.is_empty() {
             self.buf = loop {
                 match self.messages.poll_recv(cx) {
-                    Poll::Ready(None | Some(super::stream::BodyMsg::EndStream)) => {
+                    Poll::Ready(Some(super::stream::BodyMsg::EndStream)) => {
+                        self.ended = true;
                         return Poll::Ready(Ok(()));
+                    }
+                    Poll::Ready(None) => {
+                        return Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::ConnectionReset,
+                            "the stream was reset before its end",
+                        )));
                     }
                     Poll::Ready(Some(super::stream::BodyMsg::Data(buf)))
                         if !buf.has_remaining() => {}
                     Poll::Ready(Some(super::stream::BodyMsg::Data(buf))) => break buf,
-                    Poll::Ready(Some(super::stream::BodyMsg::Trailers(_))) => {
+                    Poll::Ready(Some(super::stream::BodyMsg::Trailers)) => {
                         return Poll::Ready(Err(std::io::Error::new(
                             std::io::ErrorKind::BrokenPipe,
                             "client sent unexpected trailers",

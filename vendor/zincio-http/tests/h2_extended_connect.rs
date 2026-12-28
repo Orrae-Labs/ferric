@@ -201,6 +201,113 @@ fn a_tunnel_carries_more_than_the_windows() {
         });
 }
 
+/// Opens a tunnel, and returns the client's side and the server's.
+async fn open_tunnel(
+    client_io: tokio::io::DuplexStream,
+    server_io: tokio::io::DuplexStream,
+) -> (h2::SendStream<Bytes>, h2::RecvStream, zincio_http::Upgraded) {
+    let (upgraded_tx, upgraded_rx) = oneshot::async_channel();
+    let upgraded_tx = std::cell::Cell::new(Some(upgraded_tx));
+    let options = Http2Options::default().enable_connect_protocol(true);
+    zincio::spawn_detached(async move {
+        let _ended = Http2::new(server_io, options)
+            .handle(move |mut request: Request<Incoming>| {
+                let upgrade = zincio_http::prepare_upgrade(&mut request).unwrap();
+                let upgraded_tx = upgraded_tx.take().unwrap();
+                zincio::spawn_detached(async move {
+                    assert!(upgraded_tx.send(upgrade.await.unwrap()).is_ok());
+                });
+                std::future::ready(Ok::<_, std::io::Error>(Response::new(
+                    http_body_util::Empty::new(),
+                )))
+            })
+            .await;
+    });
+    let (client, connection) = h2::client::handshake(client_io).await.unwrap();
+    zincio::spawn_detached(async move {
+        let _ended = connection.await;
+    });
+    let mut client = client.ready().await.unwrap();
+    while !client.is_extended_connect_protocol_enabled() {
+        zincio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut request = Request::builder()
+        .method(Method::CONNECT)
+        .uri("https://example.com/")
+        .body(())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(h2::ext::Protocol::from_static("websocket"));
+    let (response, up) = client.send_request(request, false).unwrap();
+    let down = response.await.unwrap().into_body();
+    (up, down, upgraded_rx.await.unwrap())
+}
+
+/// How a client can end its side of a tunnel.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Finish,
+    Reset,
+}
+
+// Requirement: the owner of a tunnel can tell a complete transfer from one that was cut off.
+#[test]
+fn a_reset_tunnel_is_not_a_clean_end() {
+    use tokio::io::AsyncReadExt as _;
+    for end in [End::Finish, End::Reset] {
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let (client_io, server_io) = tokio::io::duplex(1 << 14);
+                let (mut up, _down, mut tunnel) = open_tunnel(client_io, server_io).await;
+                up.send_data(Bytes::from_static(b"data"), false).unwrap();
+                let mut data = [0; 4];
+                tunnel.read_exact(&mut data).await.unwrap();
+                match end {
+                    End::Finish => up.send_data(Bytes::new(), true).unwrap(),
+                    End::Reset => up.send_reset(h2::Reason::CANCEL),
+                }
+                let read = zincio::time::timeout(Duration::from_secs(5), tunnel.read(&mut data))
+                    .await
+                    .expect("the read ends");
+                match end {
+                    End::Finish => {
+                        assert_eq!(read.unwrap(), 0);
+                        assert_eq!(tunnel.read(&mut data).await.unwrap(), 0, "it stays so");
+                    }
+                    End::Reset => {
+                        assert_eq!(
+                            read.unwrap_err().kind(),
+                            std::io::ErrorKind::ConnectionReset
+                        );
+                    }
+                }
+            });
+    }
+}
+
+// Requirement: a tunnel that its owner has ended is no broken one for the owner.
+#[test]
+fn an_owner_that_ends_the_tunnel_reads_its_end() {
+    use tokio::io::AsyncReadExt as _;
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (client_io, server_io) = tokio::io::duplex(1 << 14);
+            let (_up, _down, mut tunnel) = open_tunnel(client_io, server_io).await;
+            tunnel.write_all(b"bye").await.unwrap();
+            tunnel.shutdown().await.unwrap();
+            let mut data = [0; 4];
+            let read = zincio::time::timeout(Duration::from_secs(5), tunnel.read(&mut data));
+            assert_eq!(read.await.expect("the read ends").unwrap(), 0);
+        });
+}
+
 // Requirement: a tunnel delivers all that was written to it before its end, also if a write has
 // to wait for the client and nothing else happens on the connection.
 #[test]

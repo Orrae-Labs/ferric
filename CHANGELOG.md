@@ -455,6 +455,7 @@
 - **HTTP/2 frames without data are limited**: Ferron closes an HTTP/2 connection that sends more than 1,000 empty data frames at once, or more than 100 a second for longer, without ending the request.
 - **A client can't fill the log with HTTP/2 stream errors**: each refused or failed HTTP/2 request logged a line. Ferron now logs the first 20 errors of a connection and then one a second, and adds the number of errors that it left out.
 - **HTTP/2 responses after `100 Continue` or early hints can't fail on a busy connection**: when the connection was busy at the moment that a response was ready, Ferron asked the finished request handler for the response a second time, which is an internal error.
+- **WebSockets over HTTP/2 that are cut off are errors**: when a client reset the stream of a WebSocket or another tunnel over HTTP/2, the end looked like a regular one. Ferron now sees it as a broken connection.
 
 #### HTTP basic authentication
 
