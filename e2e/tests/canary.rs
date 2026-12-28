@@ -320,13 +320,10 @@ async fn test_canary_ferron_sets_sticky_cookie() {
             .send()
             .await
             .unwrap();
-        let has_set_cookie = response
-            .headers()
-            .get(reqwest::header::SET_COOKIE)
-            .is_none();
+        let set_cookie = response.headers().get(reqwest::header::SET_COOKIE).cloned();
         let body = response.text().await.unwrap();
         assert_eq!(body, first_body);
-        assert!(has_set_cookie);
+        assert_eq!(set_cookie, None);
     }
 
     container.stop().await.unwrap();

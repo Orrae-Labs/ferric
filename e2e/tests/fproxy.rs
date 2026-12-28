@@ -12,7 +12,7 @@ mod common;
 /// container on the same Docker network.
 struct ForwardProxyTestContext {
     _backend: ContainerAsync<GenericImage>,
-    _ferron: ContainerAsync<GenericImage>,
+    ferron: ContainerAsync<GenericImage>,
     ferron_port: u16,
     _network: String,
 }
@@ -68,7 +68,7 @@ impl ForwardProxyTestContext {
 
         Self {
             _backend: backend,
-            _ferron: ferron,
+            ferron,
             ferron_port,
             _network: network,
         }
@@ -105,10 +105,10 @@ async fn test_forward_proxy_connect_port_80() {
     buf.truncate(n);
     let response = String::from_utf8_lossy(&buf);
 
-    let stderr = String::from_utf8(ctx._ferron.stderr_to_vec().await.unwrap_or_default())
-        .unwrap_or_default();
-    let stdout = String::from_utf8(ctx._ferron.stdout_to_vec().await.unwrap_or_default())
-        .unwrap_or_default();
+    let stderr =
+        String::from_utf8(ctx.ferron.stderr_to_vec().await.unwrap_or_default()).unwrap_or_default();
+    let stdout =
+        String::from_utf8(ctx.ferron.stdout_to_vec().await.unwrap_or_default()).unwrap_or_default();
     eprintln!(
         "--- Ferron stdout:\n{}\n--- Ferron stderr:\n{}\n--- END",
         stdout, stderr
