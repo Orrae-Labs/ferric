@@ -187,6 +187,7 @@
 - **WebSocket upgrades with two `Connection` lines work**: `Connection: keep-alive` followed by `Connection: Upgrade` lost the upgrade, and a header such as `Connection: x-upgrade` was treated as one. An `Upgrade` header without `Connection: upgrade` is no longer forwarded.
 - **`intercept_errors` no longer keeps connections of a stalled backend**: Ferron read the body of a replaced error response to its end, however long that took. A backend that stalled or sent an endless body kept the connection and its place in `limit` and `proxy_concurrent_conns` for good. Ferron now closes the connection when the body has not ended after 1 second or 256 KiB.
 - **Pool statistics no longer grow with every backend URL**: with a request variable in an `upstream` URL, Ferron kept the pool counters and the limit of every URL that a client made it use, until it restarted. It now forgets a backend without connections after it has reported `ferron.proxy.pool.idle` and `ferron.proxy.pool.outstanding` as `0` once, and reports `ferron.proxy.pool.local_limit` only for backends that have connections.
+- **Certificate paths with a request variable no longer fill the memory**: with a variable such as `{{request.host}}` in `cert`, `key` or `ca` of a `proxy` block, Ferron kept every file that a client made it read until the next reload, once per spelling of the path. It now keeps the 1024 that requests used last. Files that the configuration names directly stay in memory as before.
 
 #### Forward proxy
 

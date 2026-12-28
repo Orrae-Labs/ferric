@@ -5,6 +5,8 @@
 //! a request. A path with a variable of the request is checked on first use.
 
 use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::{fmt, io};
 
@@ -22,6 +24,9 @@ use crate::types::upstream::{CaBundle, MtlsCredentials};
 // a load could own it, but then requests of the previous load would keep using
 // their old files after a reload.
 static TLS_FILES: LazyLock<RwLock<TlsFiles>> = LazyLock::new(RwLock::default);
+
+/// How many files of each kind are kept whose paths depend on the request.
+const MAX_RECENT_FILES: usize = 1024;
 
 /// Why the certificate files of an upstream cannot be used.
 #[derive(Debug)]
@@ -103,9 +108,68 @@ impl std::error::Error for TlsFileError {
 #[derive(Default)]
 pub(crate) struct TlsFiles {
     /// Client credentials by the paths of `cert` and `key`.
-    credentials: HashMap<String, HashMap<String, Arc<MtlsCredentials>>>,
+    credentials: FileCache<(String, String), MtlsCredentials>,
     /// Bundles of trusted certificate authorities by the path of `ca`.
-    ca_bundles: HashMap<String, Arc<CaBundle>>,
+    ca_bundles: FileCache<String, CaBundle>,
+}
+
+/// Parsed files of one kind.
+struct FileCache<K, V> {
+    /// The files that the configuration names. They stay until the next load.
+    fixed: HashMap<K, Arc<V>>,
+    /// The most recently used of the files that only a request names. A client
+    /// can spell one path in many ways, so their number has a limit.
+    recent: HashMap<K, RecentFile<V>>,
+    /// Counts the uses of `recent`.
+    uses: AtomicU64,
+}
+
+struct RecentFile<V> {
+    file: Arc<V>,
+    /// The value of [`FileCache::uses`] at the last use.
+    last_use: AtomicU64,
+}
+
+impl<K, V> Default for FileCache<K, V> {
+    fn default() -> Self {
+        Self {
+            fixed: HashMap::new(),
+            recent: HashMap::new(),
+            uses: AtomicU64::new(0),
+        }
+    }
+}
+
+impl<K: Eq + Hash + Clone, V> FileCache<K, V> {
+    fn get(&self, key: &K) -> Option<Arc<V>> {
+        if let Some(file) = self.fixed.get(key) {
+            return Some(Arc::clone(file));
+        }
+        let recent = self.recent.get(key)?;
+        recent.last_use.store(self.next_use(), Ordering::Relaxed);
+        Some(Arc::clone(&recent.file))
+    }
+
+    /// Keeps a file that a request named, in place of the least recently used
+    /// one if there are too many.
+    fn remember(&mut self, key: K, file: Arc<V>) {
+        if self.recent.len() >= MAX_RECENT_FILES
+            && !self.recent.contains_key(&key)
+            && let Some(unused) = self
+                .recent
+                .iter()
+                .min_by_key(|(_, recent)| recent.last_use.load(Ordering::Relaxed))
+                .map(|(key, _)| key.clone())
+        {
+            self.recent.remove(&unused);
+        }
+        let last_use = AtomicU64::new(self.next_use());
+        self.recent.insert(key, RecentFile { file, last_use });
+    }
+
+    fn next_use(&self) -> u64 {
+        self.uses.fetch_add(1, Ordering::Relaxed)
+    }
 }
 
 impl TlsFiles {
@@ -140,7 +204,7 @@ impl TlsFiles {
     fn load_proxy(&mut self, proxy: &ServerConfigurationBlock) -> Result<(), TlsFileError> {
         if let Some(path) = fixed_ca_path(proxy)? {
             let bundle = Arc::new(read_ca_bundle(&path)?);
-            self.ca_bundles.insert(path, bundle);
+            self.ca_bundles.fixed.insert(path, bundle);
         }
         for upstream in ["upstream", "srv"]
             .into_iter()
@@ -148,14 +212,11 @@ impl TlsFiles {
             .flatten()
             .filter_map(|entry| entry.children.as_ref())
         {
-            if let Some((cert, key)) =
+            if let Some(paths) =
                 CredentialEntries::of(upstream)?.and_then(CredentialEntries::fixed_paths)
             {
-                let credentials = Arc::new(read_credentials(&cert, &key)?);
-                self.credentials
-                    .entry(cert)
-                    .or_default()
-                    .insert(key, credentials);
+                let credentials = Arc::new(read_credentials(&paths.0, &paths.1)?);
+                self.credentials.fixed.insert(paths, credentials);
             }
         }
         Ok(())
@@ -221,26 +282,30 @@ pub(super) fn client_credentials(
     block: &ServerConfigurationBlock,
     variables: &impl Variables,
 ) -> Result<Option<Arc<MtlsCredentials>>, TlsFileError> {
+    client_credentials_from(&TLS_FILES, block, variables)
+}
+
+fn client_credentials_from(
+    files: &RwLock<TlsFiles>,
+    block: &ServerConfigurationBlock,
+    variables: &impl Variables,
+) -> Result<Option<Arc<MtlsCredentials>>, TlsFileError> {
     let Some(entries) = CredentialEntries::of(block)? else {
         return Ok(None);
     };
-    let cert = path(entries.cert, "cert", variables)?;
-    let key = path(entries.key, "key", variables)?;
-    if let Some(credentials) = TLS_FILES
-        .read()
-        .credentials
-        .get(&cert)
-        .and_then(|by_key| by_key.get(&key))
-    {
-        return Ok(Some(Arc::clone(credentials)));
+    let paths = (
+        path(entries.cert, "cert", variables)?,
+        path(entries.key, "key", variables)?,
+    );
+    let known = files.read().credentials.get(&paths);
+    if known.is_some() {
+        return Ok(known);
     }
-    let credentials = Arc::new(read_credentials(&cert, &key)?);
-    TLS_FILES
+    let credentials = Arc::new(read_credentials(&paths.0, &paths.1)?);
+    files
         .write()
         .credentials
-        .entry(cert)
-        .or_default()
-        .insert(key, Arc::clone(&credentials));
+        .remember(paths, Arc::clone(&credentials));
     Ok(Some(credentials))
 }
 
@@ -274,14 +339,15 @@ pub(super) fn ca_bundle(
         return Ok(None);
     };
     let path = path(entry, "ca", variables)?;
-    if let Some(bundle) = TLS_FILES.read().ca_bundles.get(&path) {
-        return Ok(Some(Arc::clone(bundle)));
+    let known = TLS_FILES.read().ca_bundles.get(&path);
+    if known.is_some() {
+        return Ok(known);
     }
     let bundle = Arc::new(read_ca_bundle(&path)?);
     TLS_FILES
         .write()
         .ca_bundles
-        .insert(path, Arc::clone(&bundle));
+        .remember(path, Arc::clone(&bundle));
     Ok(Some(bundle))
 }
 
@@ -627,6 +693,61 @@ mod tests {
             client_credentials(&upstream, &host("other")),
             Err(TlsFileError::Read { directive: "cert", path, .. })
                 if path == files.path("other.crt")
+        );
+    }
+
+    // Requirement: a client cannot fill the memory with spellings of a path,
+    // and neither those nor a changed file replace a credential in use.
+    #[test]
+    fn only_the_recently_used_files_of_requests_are_kept() {
+        let files = Files::new();
+        files.identity("app");
+        files.identity("fixed");
+        let interpolated = |extension: &str| {
+            ServerConfigurationValue::InterpolatedString(
+                vec![
+                    ServerConfigurationInterpolatedStringPart::String(files.path("")),
+                    ServerConfigurationInterpolatedStringPart::Variable("request.host".to_owned()),
+                    ServerConfigurationInterpolatedStringPart::String(extension.to_owned()),
+                ],
+                None,
+            )
+        };
+        let of_request = credentials(Some(interpolated(".crt")), Some(interpolated(".key")));
+        let fixed = credentials(
+            Some(text(&files.path("fixed.crt"))),
+            Some(text(&files.path("fixed.key"))),
+        );
+        let loaded = TlsFiles::load(&configuration("upstream", fixed.clone())).unwrap();
+        let loaded = RwLock::new(loaded);
+        let request = |host: String| {
+            let variables = HashMap::from([("request.host".to_owned(), host)]);
+            client_credentials_from(&loaded, &of_request, &variables)
+        };
+
+        let in_use = request("app".to_owned()).unwrap();
+        for depth in 1..=MAX_RECENT_FILES + 10 {
+            request(format!("{}app", "./".repeat(depth))).unwrap();
+            assert_eq!(request("app".to_owned()).unwrap(), in_use);
+        }
+        assert_eq!(loaded.read().credentials.recent.len(), MAX_RECENT_FILES);
+
+        for name in ["app.crt", "app.key", "fixed.crt", "fixed.key"] {
+            std::fs::remove_file(files.path(name)).unwrap();
+        }
+        assert_eq!(request("app".to_owned()).unwrap(), in_use);
+        assert!(
+            client_credentials_from(&loaded, &fixed, &HashMap::new())
+                .unwrap()
+                .is_some()
+        );
+        // The first spelling made way for the later ones.
+        std::assert_matches!(
+            request("./app".to_owned()),
+            Err(TlsFileError::Read {
+                directive: "cert",
+                ..
+            })
         );
     }
 }
