@@ -50,7 +50,7 @@ pub trait IoBuf: Send + 'static {
     fn buf_capacity(&self) -> usize;
 
     /// Returns whether the buffer would be heap-allocated if it were to be used as
-    /// a [`CompletionBuffer`].
+    /// a `CompletionBuffer`.
     #[inline]
     fn would_box(&self) -> bool {
         true

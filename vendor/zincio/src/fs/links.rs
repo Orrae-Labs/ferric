@@ -73,12 +73,12 @@ pub async fn hard_link(
 /// Creates a symbolic link to a directory.
 ///
 /// This is the async version of [`std::os::unix::fs::symlink`] (on Unix) or
-/// [`std::os::windows::fs::symlink_dir`] (on Windows).
+/// `std::os::windows::fs::symlink_dir` (on Windows).
 ///
 /// # Platform-specific behavior
 ///
 /// - On Linux with `io_uring` support, this uses the `symlinkat` syscall directly.
-/// - On Windows, this uses [`std::os::windows::fs::symlink_dir`].
+/// - On Windows, this uses `std::os::windows::fs::symlink_dir`.
 /// - On other Unix platforms, this either offloads to a blocking thread pool or falls back
 ///   to [`std::os::unix::fs::symlink`].
 ///
@@ -146,12 +146,12 @@ pub async fn symlink_dir(
 /// Creates a symbolic link to a file.
 ///
 /// This is the async version of [`std::os::unix::fs::symlink`] (on Unix) or
-/// [`std::os::windows::fs::symlink_file`] (on Windows).
+/// `std::os::windows::fs::symlink_file` (on Windows).
 ///
 /// # Platform-specific behavior
 ///
 /// - On Linux with `io_uring` support, this uses the `symlinkat` syscall directly.
-/// - On Windows, this uses [`std::os::windows::fs::symlink_file`].
+/// - On Windows, this uses `std::os::windows::fs::symlink_file`.
 /// - On other Unix platforms, this either offloads to a blocking thread pool or falls back
 ///   to [`std::os::unix::fs::symlink`].
 ///
