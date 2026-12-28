@@ -92,7 +92,6 @@ async fn pull_item(
         item_mock = pull_start_set_fut => item_mock,
     };
 
-    // Track pool wait metrics
     if let Some(pull_duration) = pull_start.map(|d| d.elapsed().as_secs_f64()) {
         metrics.pool_waits += 1;
         metrics.pool_wait_time_secs += pull_duration;
@@ -595,7 +594,6 @@ fn build_tracked_response(
 
     let tracking_state = BodyTrackingState::new(expected_length);
 
-    // Wrap body in ContentLengthTrackingBody for byte-level tracking
     let tracking_body = ContentLengthTrackingBody::new(body, tracking_state.clone());
 
     let truncated_tracker = TruncatedTracker::new(
@@ -799,8 +797,6 @@ fn handle_upgrade(
                                     },
                                 ));
                             }
-                            // Connection not returned to pool for upgrades
-                            // (upgrade connections are long-lived, not pooled)
                         }
                         None => {
                             events.emit(ferron_observability::Event::Log(

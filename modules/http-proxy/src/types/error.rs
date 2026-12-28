@@ -196,8 +196,7 @@ impl ProxyError {
 
     /// Optional HTTP status hint for mapping errors to builtin responses.
     ///
-    /// This is the single mapping from proxy errors to HTTP statuses; the
-    /// io-kind classification previously split across helpers lives here.
+    /// This is the single mapping from proxy errors to HTTP statuses.
     #[inline]
     #[must_use]
     pub(crate) fn http_status_hint(&self) -> Option<StatusCode> {

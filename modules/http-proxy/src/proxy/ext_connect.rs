@@ -100,7 +100,9 @@ pub(super) fn handle_extended_connect(
         }
     }
 
-    // Take the inner value to prevent Drop from returning the connection to pool earlier.
+    // FIXME: `send_via_wrapper` has already taken the connection out of `item`, so
+    // this is always `None`. An HTTP/2 connection is dropped after an extended
+    // CONNECT instead of going back to the pool.
     let wrapper = item.inner_mut().take();
 
     let upgrade_future = zincio_http::prepare_upgrade(&mut upgrade_request);
@@ -152,8 +154,6 @@ pub(super) fn handle_extended_connect(
                             },
                         ));
                     }
-                    // Connection may bereturned to pool for upgrades,
-                    // since it could be HTTP/2 not HTTP/1.x
                 }
                 None => {
                     events.emit(ferron_observability::Event::Log(
