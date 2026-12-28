@@ -285,21 +285,43 @@ impl<'a> Parser<'a> {
     /// not the start of a string, so it cannot hide the directives after
     /// it: in `x"y, no-store`, `no-store` is still read.
     fn skip_malformed_element(&mut self) -> bool {
-        let mut in_quotes = false;
-        let mut previous = None;
+        let mut position = MalformedPosition::Unquoted;
         while let Some(byte) = self.peek() {
             self.at += 1;
-            match byte {
-                b'\\' if in_quotes => self.at += 1,
-                b'"' if in_quotes => in_quotes = false,
-                b'"' if previous == Some(b'=') => in_quotes = true,
-                b',' if !in_quotes => return true,
-                _ => {}
-            }
-            previous = Some(byte);
+            position = match (position, byte) {
+                (MalformedPosition::Unquoted | MalformedPosition::AfterEquals, b',') => {
+                    return true;
+                }
+                (MalformedPosition::Unquoted | MalformedPosition::AfterEquals, b'=') => {
+                    MalformedPosition::AfterEquals
+                }
+                (MalformedPosition::AfterEquals, b'"') | (MalformedPosition::QuotedPair, _) => {
+                    MalformedPosition::Quoted
+                }
+                (MalformedPosition::Quoted, b'\\') => MalformedPosition::QuotedPair,
+                (MalformedPosition::Quoted, b'"')
+                | (MalformedPosition::Unquoted | MalformedPosition::AfterEquals, _) => {
+                    MalformedPosition::Unquoted
+                }
+                (MalformedPosition::Quoted, _) => MalformedPosition::Quoted,
+            };
         }
-        !in_quotes
+        match position {
+            MalformedPosition::Unquoted | MalformedPosition::AfterEquals => true,
+            MalformedPosition::Quoted | MalformedPosition::QuotedPair => false,
+        }
     }
+}
+
+/// Where [`Parser::skip_malformed_element`] is in an element.
+#[derive(Clone, Copy)]
+enum MalformedPosition {
+    Unquoted,
+    /// Unquoted, right after a `=`, where a quoted string can start.
+    AfterEquals,
+    Quoted,
+    /// Quoted, right after a `\`.
+    QuotedPair,
 }
 
 /// `VCHAR / obs-text` (RFC 5234 appendix B.1, RFC 9110 section 5.5).

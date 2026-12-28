@@ -255,23 +255,38 @@ fn forwarded_value(value: &[u8]) -> Option<&[u8]> {
     None
 }
 
+/// Where a byte of a field value stands with respect to quoted strings.
+#[derive(Clone, Copy)]
+enum Quoting {
+    Outside,
+    Inside,
+    /// Inside, right after a `\`.
+    Escaped,
+}
+
+impl Quoting {
+    const fn after(self, byte: u8) -> Self {
+        match (self, byte) {
+            (Self::Outside, b'"') | (Self::Escaped, _) => Self::Inside,
+            (Self::Inside, b'\\') => Self::Escaped,
+            (Self::Inside, b'"') | (Self::Outside, _) => Self::Outside,
+            (Self::Inside, _) => Self::Inside,
+        }
+    }
+}
+
 /// Splits `value` at each `separator` outside quoted strings, and trims the
 /// parts.
 fn split_unquoted(value: &[u8], separator: u8) -> Vec<&[u8]> {
-    let mut in_quotes = false;
-    let mut escaped = false;
+    let mut quoting = Quoting::Outside;
     value
         .split(|&byte| {
-            if escaped {
-                escaped = false;
-                return false;
-            }
-            match byte {
-                b'\\' => escaped = in_quotes,
-                b'"' => in_quotes = !in_quotes,
-                _ => return byte == separator && !in_quotes,
-            }
-            false
+            let is_separator = match quoting {
+                Quoting::Outside => byte == separator,
+                Quoting::Inside | Quoting::Escaped => false,
+            };
+            quoting = quoting.after(byte);
+            is_separator
         })
         .map(<[u8]>::trim_ascii)
         .collect()
