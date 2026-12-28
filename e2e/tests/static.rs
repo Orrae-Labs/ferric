@@ -434,6 +434,20 @@ async fn test_head_request() {
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert!(response.headers().get(header::CONTENT_LENGTH).is_some());
+
+    // The length of a response that is compressed on the fly is not known.
+    let response = ctx
+        .client
+        .head(format!("{}/basic.txt", ctx.base_url))
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers().get(header::CONTENT_ENCODING).unwrap(),
+        "gzip"
+    );
+    assert!(!response.headers().contains_key(header::CONTENT_LENGTH));
 }
 
 #[tokio::test]

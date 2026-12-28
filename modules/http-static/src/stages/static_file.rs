@@ -30,7 +30,7 @@ mod dictionary;
 use ferron_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
 
 use self::dictionary::{SelectedDelta, SkipReason, delta_request, open_delta};
-use super::reply::{Outcome, Reply, ResponseBody, empty_body, method_reply, respond};
+use super::reply::{Outcome, Reply, ResponseBody, empty_body, head_body, method_reply, respond};
 use crate::util::etag::{
     build_etag_header_map, build_last_modified_header_map, if_none_match_lists, not_modified_etag,
     split_etag_request, weak_etag,
@@ -273,7 +273,7 @@ async fn serve(
     let builder = full_response_builder(ctx, request, &rep, &variant);
 
     if is_head {
-        return Ok(Reply::custom(builder, empty_body(), Outcome::Head));
+        return Ok(Reply::custom(builder, head_body(), Outcome::Head));
     }
 
     full_body_reply(ctx, builder, file, variant, rep.length).await
@@ -684,7 +684,7 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: 
             let builder = with_cache_control(builder, rep.cache_control.as_deref())
                 .header(header::VARY, rep.vary);
             let body = if is_head {
-                empty_body()
+                head_body()
             } else {
                 MultipartByterangeBody::new(
                     multipart_boundary,
@@ -713,7 +713,7 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: 
             let builder = with_cache_control(builder, rep.cache_control.as_deref())
                 .header(header::VARY, rep.vary);
             let body = if is_head {
-                empty_body()
+                head_body()
             } else {
                 StreamBody::new(FileStream::new(file, start, Some(end + 1)).map_ok(Frame::data))
                     .boxed_unsync()

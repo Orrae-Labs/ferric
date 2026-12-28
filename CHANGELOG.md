@@ -72,6 +72,10 @@
 
 ### Fixed
 
+#### Static file serving
+
+- **`HEAD` for a compressed file has no `Content-Length: 0`**: for a file that Ferron compresses on the fly, and for several ranges, a `HEAD` response said that the body of a `GET` is empty. It now has no `Content-Length`, as the `GET` response doesn't have one either (RFC 9110 section 9.3.2).
+
 #### Dynamic compression
 
 - **Dynamic compression ETag fix**: the `-dynamic-<coding>` suffix was added after the closing quote, so a backend's `"v1"` became `"v1"-dynamic-gzip`, which is not a valid entity tag (Ferron 2 put it inside the quotes). The suffix now goes inside the quotes (`"v1-dynamic-gzip"`). A backend ETag that is not a valid entity tag, such as one without quotes or with a space inside them, is removed from the compressed response. Bytes from 0x80 up (`obs-text`), which RFC 9110 allows in an entity tag, are kept.

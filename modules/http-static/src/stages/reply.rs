@@ -14,7 +14,7 @@ use http::header::{self, HeaderValue};
 use http::response::Builder;
 use http::{HeaderMap, Method, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Empty, StreamBody};
 
 pub(super) type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
 
@@ -137,6 +137,12 @@ pub(super) fn empty_body() -> ResponseBody {
     Empty::new().map_err(|never| match never {}).boxed_unsync()
 }
 
+/// The body of a response to HEAD, which is not sent. Its length is unknown: a known length of
+/// zero would become the `Content-Length` of a response whose GET has no known length.
+pub(super) fn head_body() -> ResponseBody {
+    StreamBody::new(futures_util::stream::empty()).boxed_unsync()
+}
+
 fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome: Outcome) {
     ctx.http.events.emit(Event::Metric(MetricEvent {
         name: "ferron.static.responses",
@@ -159,9 +165,10 @@ fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome:
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, Reply, empty_body, method_reply};
+    use super::{Outcome, Reply, empty_body, head_body, method_reply};
     use ferron_http::HttpResponse;
     use http::{Method, Response, StatusCode, header};
+    use http_body::Body;
 
     /// The status the stored response sends, and whether it is the
     /// built-in error page.
@@ -180,6 +187,13 @@ mod tests {
             HttpResponse::Abort => None,
         };
         headers?.get(header::ALLOW)?.to_str().ok()
+    }
+
+    // Requirement: the server derives no `Content-Length: 0` for a HEAD response.
+    #[test]
+    fn a_head_body_has_no_known_length() {
+        assert_eq!(empty_body().size_hint().exact(), Some(0));
+        assert_eq!(head_body().size_hint().exact(), None);
     }
 
     // Requirement: OPTIONS gets 204 and any method other than GET, HEAD,

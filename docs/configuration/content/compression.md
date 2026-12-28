@@ -28,7 +28,7 @@ Static files and dynamic responses use separate directives. Do not mix them up.
 
 ### Static file compression
 
-`compressed [bool]` (`http-static`) enables on-the-fly compression for files served from `root`. Ferron compresses files larger than 256 bytes that have a compressible extension. Default: `compressed true`.
+`compressed [bool]` (`http-static`) enables on-the-fly compression for files served from `root`. Ferron compresses files larger than 256 bytes that have a compressible extension. Their responses have no `Content-Length`, also for `HEAD`. Default: `compressed true`.
 
 A named host does not inherit `compressed` from the wildcard `*` host. It still inherits from global defaults, and a `location` block inherits from its host.
 
