@@ -87,6 +87,18 @@ impl ControlPlane {
         assert_eq!(response.status(), reqwest::StatusCode::OK);
         response.json().await.unwrap()
     }
+
+    /// Ferron sends webhooks from a background task, so one can arrive after the purge is answered.
+    async fn wait_for_webhooks(&self) -> Vec<serde_json::Value> {
+        for _ in 0..100 {
+            let webhooks = self.received_webhooks().await;
+            if !webhooks.is_empty() {
+                return webhooks;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("the control plane received no webhook");
+    }
 }
 
 struct LSCacheTestContext {
@@ -120,8 +132,6 @@ impl LSCacheTestContext {
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
-
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
         Self {
             _backend: backend,
@@ -1567,13 +1577,7 @@ async fn test_lscache_purge_propagation_outbound_webhook() {
     let resp = ctx.purge("/webhook-test").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-
-    let webhooks = control_plane.received_webhooks().await;
-    assert!(
-        !webhooks.is_empty(),
-        "Expected at least one webhook to the control-plane"
-    );
+    let webhooks = control_plane.wait_for_webhooks().await;
     let webhook = &webhooks[0];
     assert_eq!(webhook["path"], "/webhook-test");
     assert_eq!(webhook["origin"], "edge-1");
