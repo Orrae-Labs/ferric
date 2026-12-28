@@ -2,7 +2,6 @@ use cidr::IpCidr;
 use ferron_core::config::parse_duration;
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
-    validate_single_entry,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -65,6 +64,7 @@ impl ConfigurationValidator for HttpCacheConfigurationValidator {
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
+        validate_single_purge_propagation(config)?;
         let used_directives = &mut ctx.used_directives;
         if is_global {
             if let Some(entries) = config.directives.get("cache") {
@@ -323,12 +323,29 @@ fn validate_cookie_names(
     Ok(())
 }
 
+/// Refuses a `purge_propagation` in another `cache` block of `config`, as only one of them would
+/// count and the `shared_secret` of the other one would be lost.
+fn validate_single_purge_propagation(
+    config: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    let cache_blocks = config.directives.get("cache").into_iter().flatten();
+    let mut propagations = cache_blocks
+        .filter_map(|cache| cache.children.as_ref())
+        .filter_map(|children| children.directives.get("purge_propagation"))
+        .flatten();
+    propagations.nth(1).map_or(Ok(()), |second| {
+        Err(ConfigurationValidationError::from(
+            "Invalid directive 'purge_propagation': only one `purge_propagation` block is allowed in all `cache` blocks here; put all settings in it",
+        )
+        .with_span(entry_span(second)))
+    })
+}
+
 fn validate_propagation_zone_and_persist_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     scope: CacheBlockScope,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-    validate_single_entry(block, "purge_propagation")?;
     if let Some(entries) = block.directives.get("purge_propagation") {
         for entry in entries {
             if let Some(children) = &entry.children {
@@ -721,6 +738,10 @@ mod tests {
 
     /// Validates a `cache` block with `children`. Returns the number of warnings.
     fn validate(children: ServerConfigurationBlock) -> Result<usize, String> {
+        validate_host(&block("cache", vec![], Some(children)))
+    }
+
+    fn validate_host(host: &ServerConfigurationBlock) -> Result<usize, String> {
         let mut ctx = ConfigurationValidatorContext {
             used_directives: std::collections::HashSet::new(),
             is_global: false,
@@ -729,7 +750,7 @@ mod tests {
             scope: None,
         };
         HttpCacheConfigurationValidator
-            .validate_block(&block("cache", vec![], Some(children)), &mut ctx)
+            .validate_block(host, &mut ctx)
             .map_err(|error| error.to_string())?;
         Ok(ctx.diagnostics.len())
     }
@@ -740,18 +761,37 @@ mod tests {
         let secret = block("shared_secret", vec![string("s3cret")], None);
         let single = block("purge_propagation", vec![], Some(secret));
         assert!(validate(single.clone()).is_ok());
-        let mut repeated = single;
         let node = block("node_id", vec![string("a")], None);
         let second = block("purge_propagation", vec![], Some(node));
-        Arc::make_mut(&mut repeated.directives)
-            .get_mut("purge_propagation")
-            .unwrap()
-            .extend(second.directives["purge_propagation"].iter().cloned());
-        let error = validate(repeated).unwrap_err();
-        assert!(
-            error.contains("only one `purge_propagation` block"),
-            "{error}"
+        let append = |config: &mut ServerConfigurationBlock,
+                      name: &str,
+                      added: &ServerConfigurationBlock| {
+            Arc::make_mut(&mut config.directives)
+                .get_mut(name)
+                .unwrap()
+                .extend(added.directives[name].iter().cloned());
+        };
+        let mut repeated = single.clone();
+        append(&mut repeated, "purge_propagation", &second);
+
+        let cache = |children| block("cache", vec![], Some(children));
+        let mut without_another = cache(single.clone());
+        append(
+            &mut without_another,
+            "cache",
+            &cache(block("purge_method", vec![], None)),
         );
+        assert!(validate_host(&without_another).is_ok());
+        let mut with_another = cache(single);
+        append(&mut with_another, "cache", &cache(second));
+
+        for error in [validate(repeated), validate_host(&with_another)] {
+            let error = error.unwrap_err();
+            assert!(
+                error.contains("only one `purge_propagation` block"),
+                "{error}"
+            );
+        }
     }
 
     // Requirement: every cookie name in `vary_cookies` becomes part of the

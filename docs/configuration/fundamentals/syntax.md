@@ -199,7 +199,7 @@ If a directive that takes one value, such as `root`, is in a block several times
 These directives have their settings in a block, and Ferron never merges two such blocks. Because the settings of one of them would be lost, a second one in the same block is a configuration error. This also applies if it comes from a snippet, an included file or another block for the same host.
 
 - `admin`, `tcp`, `http` and `abuse_protection`
-- `purge_propagation` in `cache`
+- `purge_propagation` in `cache`, also if each is in a `cache` block of its own
 - `forward_proxy` and `cors`, except that `forward_proxy false` or `cors false` may follow to turn the directive off
 
 ## Configuration model
