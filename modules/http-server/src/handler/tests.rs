@@ -527,8 +527,8 @@ async fn misdirected_requests_reach_no_stage() {
         params: None,
     };
     let server = TestServer::new(&format!(
-        "*:80 {{\n root {root}\n tls {{\n client_auth\n }}\n}}
-         localhost:80 {{\n root {root}\n tls {{\n client_auth\n }}\n}}"
+        "*:80 {{\n root {root}\n tls {{\n client_auth\n client_auth_ca webpki\n }}\n}}
+         localhost:80 {{\n root {root}\n tls {{\n client_auth\n client_auth_ca webpki\n }}\n}}"
     ));
     let certificate = vec![rustls::pki_types::CertificateDer::from(vec![1])];
     let matching = |peer_identity| ConnectionSecurity::Tls {
@@ -601,10 +601,10 @@ async fn hosts_with_client_auth_are_not_served_without_tls() {
     let (_dir, root) = web_root(&["s.txt"]);
     let trust = "client_ip_from_header x-forwarded-for {\n trusted_proxy 127.0.0.1\n}";
     let redirecting = TestServer::new(&format!(
-        "*:80 {{\n root {root}\n {trust}\n tls {{\n client_auth\n }}\n}}"
+        "*:80 {{\n root {root}\n {trust}\n tls {{\n client_auth\n client_auth_ca webpki\n }}\n}}"
     ));
     let not_redirecting = TestServer::new(&format!(
-        "*:80 {{\n root {root}\n {trust}\n https_redirect false\n tls {{\n client_auth\n }}\n}}"
+        "*:80 {{\n root {root}\n {trust}\n https_redirect false\n tls {{\n client_auth\n client_auth_ca webpki\n }}\n}}"
     ));
 
     let cases = [

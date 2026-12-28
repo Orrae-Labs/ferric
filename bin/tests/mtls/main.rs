@@ -913,6 +913,7 @@ fn a_client_ca_without_a_value_stops_the_load() {
     let named = format!("client_auth_ca \"{}\"", lab.ca.cert.display());
     assert!(config.contains(&named), "{config}");
     for unusable in [
+        "",
         "client_auth_ca",
         "client_auth_ca \"\"",
         "client_auth_ca true",

@@ -2358,6 +2358,46 @@ fn unusable_client_auth_values_are_refused() {
     check_directives(&tls("client_auth false\n client_auth_ca"), &[]);
 }
 
+// Requirement: `client_auth` needs a CA that the operator chose. The settings
+// of the block that supplies the TLS of a host count, so a host without a `tls`
+// directive uses the CA of that block, and one with its own needs its own.
+#[test]
+fn client_auth_without_a_ca_is_refused() {
+    for settings in [
+        "client_auth",
+        "client_auth true",
+        "client_auth\n client_auth_required",
+        "client_auth\n client_auth_required false",
+    ] {
+        check_directives(&tls(settings), &["`client_auth`", "needs `client_auth_ca`"]);
+    }
+    check_directives(&tls("client_auth false"), &[]);
+
+    let with_ca = tls(REQUIRED);
+    let without_ca = tls("client_auth");
+    for shared in ["", "*", "*:443"] {
+        let own = "own.test {\n root /own\n";
+        for (config, refused) in [
+            (format!("{shared} {{\n {with_ca}\n}}\n{own}}}\n"), false),
+            (
+                format!("{shared} {{\n {with_ca}\n}}\n{own} {with_ca}\n}}\n"),
+                false,
+            ),
+            (
+                format!("{shared} {{\n {with_ca}\n}}\n{own} {without_ca}\n}}\n"),
+                true,
+            ),
+            (format!("{shared} {{\n {without_ca}\n}}\n{own}}}\n"), true),
+        ] {
+            let error = validation_error(&config);
+            assert_eq!(error.is_some(), refused, "{error:?}\n{config}");
+            if let Some(error) = error {
+                assert!(error.contains("needs `client_auth_ca`"), "{error}");
+            }
+        }
+    }
+}
+
 // Requirement: of a directive that takes one value, a second one that differs is
 // refused, because the protection that it states would be ignored.
 #[test]
@@ -2424,7 +2464,12 @@ fn a_second_value_that_would_be_ignored_is_refused() {
             "ticket_keys {\n file \"/a\"\n auto_rotate\n}",
         ),
     ] {
-        let both = |second: &str| format!("tls {{\n {first}\n {second}\n provider test\n}}");
+        let ca = if name == "client_auth" {
+            "client_auth_ca \"/ca.pem\""
+        } else {
+            ""
+        };
+        let both = |second: &str| format!("tls {{\n {first}\n {second}\n {ca}\n provider test\n}}");
         let texts = [&*format!("`{name}`"), "only the first one counts"];
         check_directives(&both(second), &texts);
         check_directives(&both(first), &[]);

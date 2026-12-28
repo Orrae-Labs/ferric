@@ -237,6 +237,8 @@ pub enum UnusableClientAuth {
     NotBoolean {
         directive: &'static str,
     },
+    /// `client_auth` is on, but the block has no `client_auth_ca`.
+    NoCa,
     CaWithoutValue,
     EmptyCa,
     CaNotAString,
@@ -256,6 +258,11 @@ impl std::fmt::Display for UnusableClientAuth {
                     "`{directive}` takes `true` or `false`, or no value for `true`"
                 )
             }
+            Self::NoCa => write!(
+                f,
+                "`client_auth` needs `client_auth_ca` in the same `tls` block. Name the file with \
+                 the CA certificates that you trust. `system` and `webpki` trust every public CA"
+            ),
             Self::CaWithoutValue => write!(f, "`client_auth_ca` has no value. {CA_VALUES}"),
             Self::EmptyCa => write!(f, "`client_auth_ca` is empty. {CA_VALUES}"),
             Self::CaNotAString => {
@@ -291,8 +298,8 @@ impl TlsClientAuthConfig {
     ///   - `system`: native OS trust store
     ///   - `webpki`: Mozilla root bundle
     ///
-    /// If `client_auth_ca` is omitted, defaults to `webpki`. Without
-    /// `client_auth`, the other two are not looked at.
+    /// With `client_auth`, `client_auth_ca` is required. Without it, the other
+    /// two are not looked at.
     ///
     /// # Errors
     ///
@@ -305,15 +312,20 @@ impl TlsClientAuthConfig {
             return Ok(Self::Disabled);
         }
         let required = client_auth_flag(config, "client_auth_required")?.unwrap_or(true);
-        let ca_source = first_entry(config, "client_auth_ca").map_or(
-            Ok(TlsClientAuthCaSource::WebPkiRoots),
-            |entry| {
+        let ca_source = match first_entry(config, "client_auth_ca") {
+            Some(entry) => {
                 client_ca_source(entry).map_err(|error| ConfigurationValidationError {
                     inner: error.into(),
                     span: entry_span(entry),
-                })
-            },
-        )?;
+                })?
+            }
+            None => {
+                return Err(ConfigurationValidationError {
+                    inner: UnusableClientAuth::NoCa.into(),
+                    span: first_entry(config, "client_auth").and_then(entry_span),
+                });
+            }
+        };
 
         Ok(Self::Enabled {
             required,
@@ -631,23 +643,14 @@ pub fn add_tls_common_best_practice_diagnostics(
                 first_entry(config, "client_auth_required").and_then(entry_span),
             );
         }
-        match (first_entry(config, "client_auth_ca"), ca_source) {
-            (None, _) => {
-                validator_ctx.add_best_practice_violation(
-                    "`client_auth true` without `client_auth_ca` uses the default public webpki roots; prefer a private CA bundle file for mTLS",
-                    config.span.clone(),
-                );
-            }
-            (
-                Some(entry),
-                TlsClientAuthCaSource::SystemRoots | TlsClientAuthCaSource::WebPkiRoots,
-            ) => {
+        match ca_source {
+            TlsClientAuthCaSource::SystemRoots | TlsClientAuthCaSource::WebPkiRoots => {
                 validator_ctx.add_best_practice_violation(
                     "`client_auth_ca` uses a public trust store; for mTLS, prefer a private CA bundle file that only trusts your client certificates",
-                    entry_span(entry),
+                    first_entry(config, "client_auth_ca").and_then(entry_span),
                 );
             }
-            (Some(_), TlsClientAuthCaSource::SingleCaCert(_)) => {}
+            TlsClientAuthCaSource::SingleCaCert(_) => {}
         }
     }
 
@@ -1076,9 +1079,9 @@ mod client_auth_config_tests {
         }
     }
 
-    // Requirement: the other settings have no effect without `client_auth`,
-    // and with it a certificate is required and checked against the WebPKI
-    // roots unless they say otherwise.
+    // Requirement: the other settings have no effect without `client_auth`. With
+    // it, a certificate is required unless they say otherwise, and there is no
+    // default for the CA.
     #[test]
     fn client_auth_settings_count_only_when_it_is_on() {
         let flag = |value| ServerConfigurationValue::Boolean(value, None);
@@ -1092,11 +1095,20 @@ mod client_auth_config_tests {
             ]),
             TlsClientAuthConfig::Disabled
         );
+        for required in [true, false] {
+            let config = block(&[
+                ("client_auth", &[flag(true)]),
+                ("client_auth_required", &[flag(required)]),
+            ]);
+            let error = TlsClientAuthConfig::from_config(&config).unwrap_err();
+            let error = error.inner.downcast::<UnusableClientAuth>().unwrap();
+            assert_eq!(*error, UnusableClientAuth::NoCa);
+        }
         assert_eq!(
-            parse(&[("client_auth", flag(true))]),
+            parse(&[("client_auth", flag(true)), ("client_auth_ca", ca())]),
             TlsClientAuthConfig::Enabled {
                 required: true,
-                ca_source: TlsClientAuthCaSource::WebPkiRoots,
+                ca_source: TlsClientAuthCaSource::SingleCaCert("/ca.pem".to_owned()),
             }
         );
         assert_eq!(

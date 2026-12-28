@@ -100,7 +100,7 @@ Ferron negotiates TLS 1.3 only, because the post-quantum key exchange groups exi
 | ---------------------- | ------------------------------ | -------- | ------------------------------------------------------------ |
 | `client_auth`          | `[bool]`                       | `false`  | Turn client certificate authentication on or off. The other two settings need it. |
 | `client_auth_required` | `[bool]`                       | `true`   | Require a valid client certificate when mTLS is enabled.      |
-| `client_auth_ca`       | path, `system`, or `webpki`    | `webpki` | Source of trusted CA certificates for client verification.   |
+| `client_auth_ca`       | path, `system`, or `webpki`    | none     | Source of trusted CA certificates for client verification. Required with `client_auth`. |
 
 `client_auth_ca` accepts these values:
 
@@ -108,7 +108,9 @@ Ferron negotiates TLS 1.3 only, because the post-quantum key exchange groups exi
 - `system` uses the OS root store. It requires the `native-certs` feature.
 - `webpki` uses the Mozilla root bundle.
 
-When you omit `client_auth_ca`, Ferron uses `webpki`, so any holder of a client certificate from a public CA can connect. Name the file of your private CA instead.
+`client_auth_ca` has no default. When `client_auth` is on without it, `ferron validate`, startup and reload report an error. A host without a `tls` directive uses the settings, and so the CA, of the block that supplies its TLS. A host with its own `tls` directive and `client_auth` needs a `client_auth_ca` in it.
+
+With `system` and `webpki`, any holder of a client certificate from a public CA can connect. Use the file of your private CA unless you want that.
 
 ```ferron
 api.example.com {

@@ -2586,7 +2586,7 @@ no-tls-block.wild.example:443 {
             .build();
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
         let first = precedence_block("first", 1, "h2_max_header_list_size 1\n url_test first", "");
-        let second = precedence_block("second", 2, "", "client_auth");
+        let second = precedence_block("second", 2, "", "client_auth\n client_auth_ca webpki");
         for (blocks, winner) in [([&first, &second], "second"), ([&second, &first], "first")] {
             let hosts: Vec<_> = blocks
                 .iter()
@@ -2687,7 +2687,11 @@ no-tls-block.wild.example:443 {
             .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
             .build();
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
-        for (client_auth, seconds) in [("", 15), ("client_auth false", 15), ("client_auth", 60)] {
+        for (client_auth, seconds) in [
+            ("", 15),
+            ("client_auth false", 15),
+            ("client_auth\n client_auth_ca webpki", 60),
+        ] {
             let configuration = crate::config::testing::parse(&format!(
                 "public.test {{\n tls {{\n provider test\n }}\n}}
                  mtls.test {{\n tls {{\n provider test\n {client_auth}\n }}\n}}"

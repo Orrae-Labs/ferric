@@ -1066,6 +1066,8 @@ fn translate_tls_parameter(
     }
 }
 
+/// Ferron 2 checked client certificates against the certificate store of the
+/// system for `#true`. Ferron 3 wants that choice to be stated.
 fn translate_tls_client_certificate(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
         nested_directives, ..
@@ -1074,24 +1076,27 @@ fn translate_tls_client_certificate(node: &kdlite::dom::Node<'static>, ctx: &mut
     if let Some(e) = value {
         match &e.value {
             kdlite::dom::Value::Bool(b) => {
+                let span = ferronconf::Span { line: 0, column: 0 };
+                let client_auth = ("client_auth", ferronconf::Value::Boolean(*b, span));
+                let ca = ferronconf::Value::String("system".to_string(), span);
+                let ca = b.then_some(("client_auth_ca", ca));
                 nested_directives
                     .entry("tls".to_string())
                     .or_insert_with(|| ferronconf::Block {
                         trailing_comments: HashMap::new(),
                         blank_lines_before: HashMap::new(),
                         statements: vec![],
-                        span: ferronconf::Span { line: 0, column: 0 },
+                        span,
                     })
                     .statements
-                    .push(ferronconf::Statement::Directive(ferronconf::Directive {
-                        trailing_comment: None,
-                        name: "client_auth".to_string(),
-                        args: vec![ferronconf::Value::Boolean(
-                            *b,
-                            ferronconf::Span { line: 0, column: 0 },
-                        )],
-                        block: None,
-                        span: ferronconf::Span { line: 0, column: 0 },
+                    .extend(std::iter::once(client_auth).chain(ca).map(|(name, value)| {
+                        ferronconf::Statement::Directive(ferronconf::Directive {
+                            trailing_comment: None,
+                            name: name.to_string(),
+                            args: vec![value],
+                            block: None,
+                            span,
+                        })
                     }));
             }
             kdlite::dom::Value::String(s) => {
@@ -4733,6 +4738,18 @@ mod tests {
         assert!(output.contains("unix \"/run/a.sock\""), "{output}");
         assert!(output.contains("limit 5"), "{output}");
         assert!(output.contains("idle_timeout \"60000ms\""), "{output}");
+    }
+
+    #[test]
+    fn client_certificates_keep_the_system_trust_store() {
+        // Requirement: `client_auth` in the result has a CA, without which
+        // Ferron 3 refuses the configuration.
+        let output = translate_source("example.com {\n  tls_client_certificate #true\n}\n");
+        assert!(output.contains("client_auth true"), "{output}");
+        assert!(output.contains("client_auth_ca \"system\""), "{output}");
+        let output = translate_source("example.com {\n  tls_client_certificate #false\n}\n");
+        assert!(output.contains("client_auth false"), "{output}");
+        assert!(!output.contains("client_auth_ca"), "{output}");
     }
 
     #[test]
