@@ -1533,7 +1533,7 @@ async fn test_cache_stale_while_revalidate() {
     // Bump the version to v2 and make the next upstream fetch slow, so the
     // leader stays in flight while a concurrent follower observes the stale
     // entry.
-    backend
+    let resp = backend
         .post(format!(
             "http://localhost:{}/cache-swr/update?id=swr-test",
             backend_port
@@ -1541,7 +1541,8 @@ async fn test_cache_stale_while_revalidate() {
         .send()
         .await
         .unwrap();
-    backend
+    assert!(resp.status().is_success());
+    let resp = backend
         .post(format!(
             "http://localhost:{}/cache-swr/slow?id=swr-test",
             backend_port
@@ -1549,6 +1550,7 @@ async fn test_cache_stale_while_revalidate() {
         .send()
         .await
         .unwrap();
+    assert!(resp.status().is_success());
 
     // Fire two concurrent requests. One becomes the leader and revalidates
     // with the backend (v2), the other becomes a follower and is served the
