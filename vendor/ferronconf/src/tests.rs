@@ -245,9 +245,9 @@ tcp *:5432 {
 #[test]
 fn test_complex_values() {
     let input = r#"
-directive_float 3.14
+directive_float 3.25
 directive_neg -10
-directive_neg_float -3.14
+directive_neg_float -3.25
 directive_string "string with \"escape\""
 directive_interp {{ nested.var }}
 directive_interp_multi "prefix {{ nested.var }} suffix {{ other.value }}"
@@ -257,7 +257,7 @@ directive_bools true false
 
     // Float
     let d_float = config.find_directives("directive_float")[0];
-    assert_eq!(d_float.args[0].as_f64(), Some(3.14));
+    assert_eq!(d_float.args[0].as_f64(), Some(3.25));
 
     // Negative Number
     let d_neg = config.find_directives("directive_neg")[0];
@@ -265,7 +265,7 @@ directive_bools true false
 
     // Negative Float
     let d_neg_float = config.find_directives("directive_neg_float")[0];
-    assert_eq!(d_neg_float.args[0].as_f64(), Some(-3.14));
+    assert_eq!(d_neg_float.args[0].as_f64(), Some(-3.25));
 
     // String Escapes
     let d_str = config.find_directives("directive_string")[0];
@@ -657,7 +657,7 @@ fn test_ast_value_as_interpolated_string_on_plain_string() {
 
 #[test]
 fn test_ast_value_as_i64_on_float_value() {
-    let input = "directive 3.14";
+    let input = "directive 3.25";
     let config = Config::from_str(input).expect("parse");
     let d = config.find_directives("directive")[0];
     assert_eq!(d.args[0].as_i64(), None);
@@ -743,7 +743,6 @@ fn test_ast_stringpart_literal_as_str() {
     let config = Config::from_str(input).expect("parse");
     let d = config.find_directives("directive")[0];
     if let Value::String(s, _) = &d.args[0] {
-        let _parts = vec![StringPart::Literal(s.clone())];
         let sp = StringPart::Literal(s.clone());
         assert_eq!(sp.as_str(), "hello world");
     } else {
@@ -959,14 +958,14 @@ match foo {
 fn test_ast_operand_as_f64() {
     let input = r#"
 match foo {
-    3.14 == 3.14
+    3.25 == 3.25
 }
 "#;
     let config = Config::from_str(input).expect("parse");
     let match_blocks = config.find_match_blocks();
     let expr = &match_blocks[0].expr[0];
-    assert_eq!(expr.left.as_f64(), Some(3.14));
-    assert_eq!(expr.right.as_f64(), Some(3.14));
+    assert_eq!(expr.left.as_f64(), Some(3.25));
+    assert_eq!(expr.right.as_f64(), Some(3.25));
 }
 
 // ============================================================================
@@ -1351,7 +1350,7 @@ fn test_display_all_value_types() {
     let input = r#"
 str_val "hello"
 int_val 42
-float_val 3.14
+float_val 3.25
 bool_val true
 interp_val "{{app.root}}"
 "#;
