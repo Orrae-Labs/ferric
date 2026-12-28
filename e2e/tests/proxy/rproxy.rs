@@ -117,7 +117,7 @@ async fn wait_for_ferron_ready_route(port: u16, ferron: &ContainerAsync<GenericI
 
 struct RProxyTestContext {
     _backend: ContainerAsync<GenericImage>,
-    _ferron: ContainerAsync<GenericImage>,
+    ferron: ContainerAsync<GenericImage>,
     base_url: String,
     ws_url: String,
     client: reqwest::Client,
@@ -194,7 +194,7 @@ impl RProxyTestContext {
 
         Self {
             _backend: backend,
-            _ferron: ferron,
+            ferron,
             base_url,
             ws_url,
             client,
@@ -206,7 +206,7 @@ impl RProxyTestContext {
 
 struct CircuitBreakerTestContext {
     _backends: Vec<ContainerAsync<GenericImage>>,
-    _ferron: ContainerAsync<GenericImage>,
+    ferron: ContainerAsync<GenericImage>,
     base_url: String,
     client: reqwest::Client,
     _cert_dir: tempfile::TempDir,
@@ -260,7 +260,7 @@ impl CircuitBreakerTestContext {
 
         Self {
             _backends: backend_containers,
-            _ferron: ferron,
+            ferron,
             base_url: format!("http://localhost:{}", port),
             client: reqwest::Client::new(),
             _cert_dir: cert_dir,
@@ -269,9 +269,9 @@ impl CircuitBreakerTestContext {
     }
 
     async fn ferron_logs(&self) -> String {
-        let stdout = String::from_utf8(self._ferron.stdout_to_vec().await.unwrap_or_default())
+        let stdout = String::from_utf8(self.ferron.stdout_to_vec().await.unwrap_or_default())
             .unwrap_or_default();
-        let stderr = String::from_utf8(self._ferron.stderr_to_vec().await.unwrap_or_default())
+        let stderr = String::from_utf8(self.ferron.stderr_to_vec().await.unwrap_or_default())
             .unwrap_or_default();
 
         format!("stdout:\n{stdout}\n\nstderr:\n{stderr}")
@@ -347,7 +347,7 @@ async fn test_x_forwarded_for() {
     );
     assert_ne!(
         ip.parse::<std::net::IpAddr>().unwrap(),
-        ctx._ferron.get_bridge_ip_address().await.unwrap()
+        ctx.ferron.get_bridge_ip_address().await.unwrap()
     );
 }
 

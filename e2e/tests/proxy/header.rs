@@ -53,7 +53,7 @@ async fn test_proxy_header_end_to_end() {
         )
         .unwrap();
 
-    let _ferron_b = create_ferron_container_proxy(network, "ferron-b", config_b.path())
+    let ferron_b = create_ferron_container_proxy(network, "ferron-b", config_b.path())
         .await
         .unwrap();
 
@@ -111,9 +111,9 @@ async fn test_proxy_header_end_to_end() {
             stdout, stderr
         );
 
-        let stdout_b = String::from_utf8(_ferron_b.stdout_to_vec().await.unwrap_or_default())
+        let stdout_b = String::from_utf8(ferron_b.stdout_to_vec().await.unwrap_or_default())
             .unwrap_or_default();
-        let stderr_b = String::from_utf8(_ferron_b.stderr_to_vec().await.unwrap_or_default())
+        let stderr_b = String::from_utf8(ferron_b.stderr_to_vec().await.unwrap_or_default())
             .unwrap_or_default();
         println!(
             "--- Ferron B stdout ---\n{}\n--- Ferron B stderr ---\n{}\n---",
