@@ -41,8 +41,6 @@ async fn test_otlp_grpc_exported() {
         )
         .unwrap();
 
-    crate::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
-
     let network = "e2e-test-otlp-grpc";
     let otlp = create_otlp_container(network).await.unwrap();
     let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
@@ -60,8 +58,6 @@ async fn test_otlp_grpc_exported() {
 
     let client = reqwest::Client::new();
 
-    // The 404 produces an error log; the healthy request produces a span,
-    // metrics, and an access log.
     let _ = client
         .get(format!("http://localhost:{}/does-not-exist", http_port))
         .send()

@@ -110,13 +110,11 @@ async fn test_trace_id_custom_header_name() {
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
 
-    // Default header should NOT be present
     assert!(
         response.headers().get("x-ferron-trace-id").is_none(),
         "Default trace ID header should not be present"
     );
 
-    // Custom header should be present
     let trace_id = response
         .headers()
         .get("x-request-id")
@@ -172,7 +170,6 @@ async fn test_trace_id_reflect_request() {
 
     let client = reqwest::Client::new();
 
-    // Request WITHOUT the reflect header, trace ID should NOT be injected
     let response = client
         .get(format!("http://localhost:{}/test.txt", port))
         .send()
@@ -185,7 +182,6 @@ async fn test_trace_id_reflect_request() {
         "Trace ID should not be present without reflect header"
     );
 
-    // Request WITH the reflect header, trace ID SHOULD be injected
     let response = client
         .get(format!("http://localhost:{}/test.txt", port))
         .header("x-ferron-trace-reflect", "1")

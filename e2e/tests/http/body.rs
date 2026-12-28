@@ -312,7 +312,6 @@ async fn test_proxy_empty_body() {
         .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    // Empty body should result in empty response
     assert_eq!(response.text().await.unwrap(), "");
 
     ferron.stop().await.unwrap();

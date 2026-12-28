@@ -73,7 +73,6 @@ async fn test_admin_status_and_config() {
 
     let client = reqwest::Client::new();
 
-    // /health should return OK
     let resp = client
         .get(format!("http://localhost:{}/health", admin_port))
         .send()
@@ -81,7 +80,6 @@ async fn test_admin_status_and_config() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    // /status should return JSON with expected fields
     let resp = client
         .get(format!("http://localhost:{}/status", admin_port))
         .send()
@@ -94,7 +92,6 @@ async fn test_admin_status_and_config() {
     assert!(json.get("config_file_hash").is_some());
     assert!(json.get("config_file_mtime").is_some());
 
-    // /config should return sanitized JSON
     let resp = client
         .get(format!("http://localhost:{}/config", admin_port))
         .send()
@@ -105,7 +102,6 @@ async fn test_admin_status_and_config() {
     assert!(json.get("global_config").is_some());
     assert!(json.get("ports").is_some());
 
-    // POST /reload should initiate reload
     let resp = client
         .post(format!("http://localhost:{}/reload", admin_port))
         .send()

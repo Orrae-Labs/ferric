@@ -8,8 +8,6 @@ use tokio::net::TcpStream;
 
 use crate::common;
 
-/// Send a raw request and return the response bytes.
-///
 /// Raw TCP is required because `reqwest` normalizes URLs and cannot send the
 /// asterisk-form request target.
 async fn send_raw(port: u16, request: &str) -> Vec<u8> {
