@@ -664,3 +664,38 @@ fn writing_a_key_file_leaves_other_files_alone() {
     assert_eq!(std::fs::read(&other).unwrap(), b"of another writer");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+
+// Requirement: threads that find the interval expired at the same time rotate
+// once, and the key file holds the key that encrypts.
+#[test]
+fn concurrent_rotations_keep_the_file_and_the_memory_equal() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("race.keys");
+        let path = path.to_str().unwrap();
+        let keys = [create_test_ticket_key()];
+        persist_ticket_keys(path, &keys).unwrap();
+        let rotator =
+            TicketKeyRotator::new(&keys, Some(Duration::from_hours(1)), path.to_owned(), 5)
+                .unwrap();
+        rotator.state.write().current_since -= 2 * 60 * 60;
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert!(rotator.encrypt(b"ticket").is_some());
+                });
+            }
+        });
+
+        let stored = load_ticket_keys(path).unwrap();
+        assert_eq!(stored.len(), 2, "the keys were rotated more than once");
+        let newest = CustomTicketEncryptor::new(&stored[0]).unwrap();
+        let ticket = rotator.encrypt(b"ticket").unwrap();
+        assert!(
+            newest.decrypt(&ticket).is_some(),
+            "the file lacks the key in use"
+        );
+    }
+}

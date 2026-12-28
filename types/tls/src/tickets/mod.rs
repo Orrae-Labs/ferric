@@ -32,7 +32,7 @@ use std::path::Path;
 use std::time::Duration;
 use std::{fmt, fs};
 
-use parking_lot::{RwLock, RwLockReadGuard};
+use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 
 use ferron_core::config::ServerConfigurationBlock;
 
@@ -471,6 +471,9 @@ impl std::error::Error for TicketKeyError {
 ///   for `(max_keys - 1)` × `rotation_interval`
 pub struct TicketKeyRotator {
     state: RwLock<TicketRotatorState>,
+    /// Held by the thread that rotates, from the check of the interval until
+    /// the key file and `state` have the new key.
+    rotating: Mutex<()>,
     /// In seconds. `None`: the keys are not rotated.
     rotation_interval: Option<u32>,
     key_file: String,
@@ -519,6 +522,7 @@ impl TicketKeyRotator {
 
         Ok(Self {
             state: RwLock::new(state),
+            rotating: Mutex::new(()),
             rotation_interval: lifetime,
             key_file,
             max_keys,
@@ -542,43 +546,45 @@ impl TicketKeyRotator {
             }
         }
 
+        // Other threads go on with the current keys, rather than wait for the
+        // disk or replace the key that this one writes to the file.
+        if let Some(_rotating) = self.rotating.try_lock() {
+            let is_due = self.is_rotation_due(&self.state.read(), now);
+            if is_due {
+                self.rotate(now)?;
+            }
+        }
+        Some(self.state.read())
+    }
+
+    /// Takes the keys of the file if another instance has rotated them, or else
+    /// adds a new one. The caller holds `rotating`.
+    fn rotate(&self, now: u64) -> Option<()> {
         let existing_keys = load_ticket_keys(&self.key_file);
         if let Ok(existing_keys) = &existing_keys {
             let stek_hash = TicketKey::hash_all(existing_keys);
-            if let [first_key, older_keys @ ..] = existing_keys.as_slice() {
-                let state = self.state.read();
-                if state.stek_hash != stek_hash {
-                    // Seems already rotated, reload it...
-                    let new_encryptor = CustomTicketEncryptor::new(first_key).ok()?;
-                    let older_encryptors = older_keys
-                        .iter()
-                        .take(self.max_keys.saturating_sub(1))
-                        .map(CustomTicketEncryptor::new)
-                        .collect::<Result<Vec<_>, _>>()
-                        .ok()?;
-                    drop(state);
-                    let mut write = self.state.write();
+            if let [first_key, older_keys @ ..] = existing_keys.as_slice()
+                && self.state.read().stek_hash != stek_hash
+            {
+                let current = CustomTicketEncryptor::new(first_key).ok()?;
+                let previous = older_keys
+                    .iter()
+                    .take(self.max_keys.saturating_sub(1))
+                    .map(CustomTicketEncryptor::new)
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
+                *self.state.write() = TicketRotatorState {
+                    current,
+                    previous,
+                    current_since: now,
+                    stek_hash,
+                };
 
-                    // Double-check time (another thread might have rotated)
-                    if !self.is_rotation_due(&write, now) {
-                        drop(write);
-                        return Some(self.state.read());
-                    }
-
-                    // Take the keys as the other instance wrote them.
-                    write.current = new_encryptor;
-                    write.previous = older_encryptors;
-                    write.current_since = now;
-                    write.stek_hash = stek_hash;
-
-                    ferron_core::log_info!(
-                        "TLS session ticket keys already rotated, \
-                        keys reloaded successfully"
-                    );
-
-                    drop(write);
-                    return Some(self.state.read());
-                }
+                ferron_core::log_info!(
+                    "TLS session ticket keys already rotated, \
+                    keys reloaded successfully"
+                );
+                return Some(());
             }
         }
 
@@ -606,13 +612,6 @@ impl TicketKeyRotator {
         }
 
         let mut write = self.state.write();
-
-        // Double-check time (another thread might have rotated)
-        if !self.is_rotation_due(&write, now) {
-            drop(write);
-            return Some(self.state.read());
-        }
-
         let old_current = std::mem::replace(&mut write.current, new_encryptor);
         write.previous.insert(0, old_current);
         write.previous.truncate(self.max_keys.saturating_sub(1));
@@ -622,11 +621,10 @@ impl TicketKeyRotator {
         if let Some(hash) = persisted_hash {
             write.stek_hash = hash;
         }
+        drop(write);
 
         ferron_core::log_info!("TLS session ticket keys rotated successfully");
-
-        drop(write);
-        Some(self.state.read())
+        Some(())
     }
 }
 
