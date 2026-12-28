@@ -83,6 +83,10 @@ pub struct TokenBucketRegistry {
 /// later requests. With more than one, stale buckets go faster than new ones come.
 const MAX_EVICTIONS_PER_REQUEST: usize = 32;
 
+/// Most buckets that one request looks at when it finds no stale one. Other
+/// requests with a new key wait meanwhile, a few milliseconds at most.
+const MAX_LOOKS_PER_REQUEST: usize = 10_000;
+
 impl TokenBucketRegistry {
     #[must_use]
     #[cfg_attr(
@@ -152,7 +156,9 @@ impl TokenBucketRegistry {
     fn evict_stale(&self, expiry: &mut ExpiryQueue<Arc<str>, u64>, now: Instant) {
         let now_secs = secs_since_process_start(now);
         let mut looked_at = 0;
-        while looked_at < MAX_EVICTIONS_PER_REQUEST || expiry.len() >= self.max_buckets {
+        while looked_at < MAX_EVICTIONS_PER_REQUEST
+            || (looked_at < MAX_LOOKS_PER_REQUEST && expiry.len() >= self.max_buckets)
+        {
             looked_at += 1;
             let Some(key) = expiry.pop_due(&now_secs) else {
                 return;
@@ -321,6 +327,43 @@ mod tests {
                 .pop_due(&secs_since_process_start(later)),
             None
         );
+    }
+
+    // Requirement: one request does not hold the lock for long in a large table.
+    // The requests after it continue the search.
+    #[test]
+    fn a_search_for_a_stale_bucket_is_capped() {
+        const BUCKETS: usize = 25_000;
+
+        let start = *PROCESS_START;
+        let registry = TokenBucketRegistry::new(10, 0.0, 10, BUCKETS);
+        for index in 0..BUCKETS {
+            assert!(registry.get_or_create(&index.to_string(), start).is_some());
+        }
+        let used_again = start + Duration::from_secs(9);
+        for index in 0..BUCKETS {
+            assert!(
+                registry
+                    .get_or_create(&index.to_string(), used_again)
+                    .is_some()
+            );
+        }
+        let later = start + Duration::from_secs(12);
+        for _ in 0..2 {
+            let queued = registry.expiry.lock().len();
+            assert!(registry.get_or_create("new", later).is_none());
+            assert_eq!(registry.expiry.lock().len(), queued);
+        }
+        let mut left = 0;
+        while registry
+            .expiry
+            .lock()
+            .pop_due(&secs_since_process_start(later))
+            .is_some()
+        {
+            left += 1;
+        }
+        assert_eq!(left, BUCKETS - 2 * MAX_LOOKS_PER_REQUEST);
     }
 
     #[test]
