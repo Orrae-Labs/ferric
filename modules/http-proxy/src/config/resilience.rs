@@ -201,7 +201,8 @@ pub(super) fn parse_circuit_breaker(
                 }
             }
             "flapping_transitions" => {
-                if let Some(count) = first_positive_u64(entries) {
+                // Zero turns flapping detection off.
+                if let Some(count) = first_number(entries).and_then(|count| count.try_into().ok()) {
                     circuit_breaker_config.flapping_transitions = count;
                 }
             }
@@ -216,6 +217,32 @@ pub(super) fn parse_circuit_breaker(
                 }
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use std::sync::Arc;
+
+    // Requirement: `flapping_transitions 0` turns flapping detection off.
+    #[test]
+    fn flapping_transitions_can_be_zero() {
+        for count in [0, 7] {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::Number(count, None)],
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            let directives = std::iter::once(("flapping_transitions".to_owned(), vec![entry]));
+            let block = ServerConfigurationBlock {
+                directives: Arc::new(directives.collect()),
+                ..ServerConfigurationBlock::default()
+            };
+            let mut config = CircuitBreakerConfig::default();
+            parse_circuit_breaker(&block, &mut config);
+            assert_eq!(i64::try_from(config.flapping_transitions), Ok(count));
         }
     }
 }

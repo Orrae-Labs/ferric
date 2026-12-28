@@ -265,6 +265,16 @@ fn validate_positive_duration(
     block: &ServerConfigurationBlock,
     name: &str,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    validate_nonzero_duration(block, name, "")
+}
+
+/// Like [`validate_positive_duration`], for a duration where zero used to turn something off.
+/// `replacement` tells what does so now.
+fn validate_nonzero_duration(
+    block: &ServerConfigurationBlock,
+    name: &str,
+    replacement: &str,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     validate_duration(block, name)?;
     let zero = block
         .directives
@@ -280,7 +290,7 @@ fn validate_positive_duration(
         });
     zero.map_or(Ok(()), |entry| {
         Err(ConfigurationValidationError::from(format!(
-            "Invalid `{name}` duration: it must be longer than zero"
+            "Invalid `{name}` duration: it must be longer than zero{replacement}"
         ))
         .with_span(entry_span(entry)))
     })
@@ -644,7 +654,11 @@ fn validate_circuit_breaker_directives(
             if cb_block.directives.contains_key("window") {
                 sub.insert("window".to_string());
             }
-            validate_positive_duration(cb_block, "window")?;
+            validate_nonzero_duration(
+                cb_block,
+                "window",
+                "; use `circuit_breaker false` to turn the circuit breaker off",
+            )?;
             if cb_block.directives.contains_key("open_duration") {
                 sub.insert("open_duration".to_string());
             }
@@ -661,11 +675,15 @@ fn validate_circuit_breaker_directives(
             if cb_block.directives.contains_key("flapping_transitions") {
                 sub.insert("flapping_transitions".to_string());
             }
-            validate_number(cb_block, "flapping_transitions", 1)?;
+            validate_number(cb_block, "flapping_transitions", 0)?;
             if cb_block.directives.contains_key("flapping_window") {
                 sub.insert("flapping_window".to_string());
             }
-            validate_positive_duration(cb_block, "flapping_window")?;
+            validate_nonzero_duration(
+                cb_block,
+                "flapping_window",
+                "; use `flapping_transitions 0` to turn flapping detection off",
+            )?;
             if cb_block.directives.contains_key("slow_start") {
                 sub.insert("slow_start".to_string());
             }
@@ -1081,6 +1099,52 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    // Requirement: the error for a zero window names a directive that turns the check off, and
+    // that directive is valid.
+    #[test]
+    fn a_zero_window_error_names_what_to_use() {
+        fn block(name: &str, entry: ServerConfigurationDirectiveEntry) -> ServerConfigurationBlock {
+            ServerConfigurationBlock {
+                directives: Arc::new(std::iter::once((name.to_owned(), vec![entry])).collect()),
+                ..ServerConfigurationBlock::default()
+            }
+        }
+        let with_arg = |arg| ServerConfigurationDirectiveEntry {
+            args: vec![arg],
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        let in_breaker = |name, arg| {
+            let entry = ServerConfigurationDirectiveEntry {
+                children: Some(block(name, with_arg(arg))),
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            block("circuit_breaker", entry)
+        };
+        let off = ServerConfigurationValue::Boolean(false, None);
+        for (name, replacement, valid) in [
+            (
+                "window",
+                "circuit_breaker false",
+                block("circuit_breaker", with_arg(off)),
+            ),
+            (
+                "flapping_window",
+                "flapping_transitions 0",
+                in_breaker(
+                    "flapping_transitions",
+                    ServerConfigurationValue::Number(0, None),
+                ),
+            ),
+        ] {
+            let zero = ServerConfigurationValue::String("0s".to_owned(), None);
+            let error = validate_proxy_block(&in_breaker(name, zero), &mut context())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(replacement), "{error}");
+            validate_proxy_block(&valid, &mut context()).unwrap();
         }
     }
 

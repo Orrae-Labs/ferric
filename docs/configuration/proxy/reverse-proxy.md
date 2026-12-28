@@ -47,7 +47,7 @@ example.com {
 
 ### Circuit breaker nested directives
 
-`window`, `latency_threshold` and `flapping_window` have to be longer than zero.
+`window`, `latency_threshold` and `flapping_window` have to be longer than zero. Use `circuit_breaker false` to turn the circuit breaker off, and `flapping_transitions 0` to turn only flapping detection off.
 
 | Nested directive       | Arguments            | Description                                                                                                                                                                                                                                | Default  |
 | ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
