@@ -124,7 +124,7 @@ The tool handles these conversions automatically:
 - `status 403` with `allowed` or `not_allowed`, into `allow` or `block`
 - `limit`, into `rate_limit`
 - `status <code>`, into `status <code>`, with a block only when the Ferron 2 directive had `url`, `regex`, `body` or `location` options
-- `block` / `allow`, into preserved as-is
+- `block` / `allow`, kept, and copied from `*` into the named hosts, which do not get them from `*` in Ferron 3
 - `snippet` / `use`, into `snippet` / `use` preserved
 - `include`, into `include` preserved
 

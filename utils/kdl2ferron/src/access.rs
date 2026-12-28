@@ -17,9 +17,8 @@ use crate::translate::{MigrationDiagnostics, empty_block};
 
 const NOWHERE: Span = Span { line: 0, column: 0 };
 
-/// Directives that this module writes as others, which a named host does not get
-/// from `*` in Ferron 3.
-const LOST_IN_NAMED_HOSTS: [&str; 2] = ["forward_proxy_auth", "status"];
+/// Directives about access whose Ferron 3 form a named host does not get from `*`.
+const LOST_IN_NAMED_HOSTS: [&str; 4] = ["allow", "block", "forward_proxy_auth", "status"];
 
 #[derive(Clone)]
 struct User {

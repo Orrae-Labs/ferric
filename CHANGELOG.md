@@ -388,6 +388,7 @@
 - **Included files are found**: `ferron-kdl2ferron` looked for relative `include` paths in the current directory, not next to the file that has the `include`, as Ferron 2 did. It left out the files without a word, with any access rules in them. It now looks in the right place, and prints a warning if an `include` matches no file.
 - **A line break no longer ends a comment**: `ferron-kdl2ferron` copied names and paths into its `TODO` comments as they were. A line break in one of them ended the comment, and the rest of the text became directives of the converted configuration. Control characters are now escaped.
 - **Names can't become directives**: `ferron-kdl2ferron` wrote the names of users, conditions, hosts, header placeholders and `rewrite` options as they were. A name with a line break or a brace became other directives in the converted configuration, and a user name with a space became another user. Such a name is now an error.
+- **Address lists in `*` apply to named hosts**: a Ferron 2 `block` or `allow` in `*` also applied to hosts such as `example.com`. In Ferron 3 it doesn't, so the output of `ferron-kdl2ferron` let blocked clients into these hosts, without a warning. The tool now copies the lists into each host that has none of its own.
 
 #### Configuration formatter
 

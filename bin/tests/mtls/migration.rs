@@ -619,3 +619,68 @@ fn names_that_ferron_3_cannot_have_are_an_error_in_a_migration() {
     let Conversion { config, .. } = convert(&lab, kdl);
     assert!(config.contains("a@b.test \"hash\""), "{config}");
 }
+
+// Requirement: the address lists of `*` apply to named hosts after a migration,
+// unless the host, or `*` with its port, has a list of its own.
+#[test]
+fn address_lists_of_every_host_apply_to_named_hosts_after_a_migration() {
+    let lab = Lab::new();
+    for (blocks, expected) in [
+        (
+            "* {\nblock \"127.0.0.0/8\"\n}\nlocalhost:PORT {\nstatus 200\n}\n",
+            403,
+        ),
+        (
+            "* {\nallow \"192.0.2.1\"\n}\nlocalhost:PORT {\nstatus 200\n}\n",
+            403,
+        ),
+        (
+            "*:PORT {\nblock \"127.0.0.1\"\n}\nlocalhost:PORT {\nstatus 200\n}\n",
+            403,
+        ),
+        (
+            "* {\nblock \"127.0.0.1\"\n}\n*:PORT {\nstatus 200\n}\n",
+            403,
+        ),
+        (
+            "globals {\nblock \"127.0.0.1\"\n}\nlocalhost:PORT {\nstatus 200\n}\n",
+            403,
+        ),
+        // The nearest list counts, and each of the two directives for itself.
+        (
+            "* {\nblock \"127.0.0.1\"\n}\n*:PORT {\nblock \"192.0.2.1\"\n}\nlocalhost:PORT {\nstatus 200\n}\n",
+            200,
+        ),
+        (
+            "* {\nblock \"127.0.0.1\"\n}\nlocalhost:PORT {\nblock \"192.0.2.1\"\nstatus 200\n}\n",
+            200,
+        ),
+        (
+            "* {\nallow \"192.0.2.1\"\n}\nlocalhost:PORT {\nblock \"192.0.2.2\"\nstatus 200\n}\n",
+            403,
+        ),
+        (
+            "* {\nblock \"127.0.0.1\"\n}\nlocalhost:PORT {\nblock #null\nstatus 200\n}\n",
+            200,
+        ),
+    ] {
+        let warnings = check_requests(&lab, blocks, &[("/", None, expected)]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // Ferron 3 adds up the lists of `globals` and of a host.
+    let kdl = "globals {\nallow \"127.0.0.1\"\n}\n* {\nallow \"192.0.2.1\"\n}\nlocalhost:PORT {\nstatus 200\n}\n";
+    let warnings = check_requests(&lab, kdl, &[("/", None, 200)]);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.starts_with("The addresses in an `allow` directive of an outer")),
+        "{warnings:?}"
+    );
+    let kdl = "*:1 {\nblock \"192.0.2.1\"\n}\nlocalhost:PORT,localhost:1 {\nstatus 200\n}\n";
+    let Conversion { warnings, .. } = convert(&lab, &kdl.replace("PORT", "2"));
+    assert!(
+        warnings[0].contains("get different `block` settings from `*`"),
+        "{warnings:?}"
+    );
+}
