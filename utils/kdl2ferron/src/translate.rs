@@ -369,28 +369,37 @@ fn tls_directive_translator(name: &str) -> Option<DirectiveTranslator> {
         }
         "auto_tls_challenge" => DirectiveTranslator::Infallible(translate_auto_tls_challenge),
         "auto_tls_no_verification" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_auto_tls_flags(node, ctx, "no_verification");
+            translate_auto_tls_option(node, ctx, AutoTlsOption::NoVerification);
         }),
         "auto_tls_profile" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_auto_tls_flags(node, ctx, "profile");
+            translate_auto_tls_option(node, ctx, AutoTlsOption::Profile);
         }),
         "auto_tls_on_demand" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_auto_tls_flags(node, ctx, "on_demand");
+            translate_auto_tls_option(node, ctx, AutoTlsOption::OnDemand);
         }),
         "auto_tls_on_demand_ask" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_auto_tls_flags(node, ctx, "on_demand_ask");
+            translate_auto_tls_option(node, ctx, AutoTlsOption::OnDemandAsk);
         }),
         "auto_tls_on_demand_ask_no_verification" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_auto_tls_flags(node, ctx, "on_demand_ask_no_verification");
+            translate_auto_tls_option(node, ctx, AutoTlsOption::OnDemandAskNoVerification);
         }),
         "auto_tls_eab" => DirectiveTranslator::Infallible(translate_auto_tls_eab),
         "auto_tls_save_data" => DirectiveTranslator::Infallible(translate_auto_tls_save_data),
         "auto_tls_post_obtain_command" => {
             DirectiveTranslator::Infallible(translate_auto_tls_post_obtain_command)
         }
-        "tls_cipher_suite" | "tls_ecdh_curve" | "tls_min_version" | "tls_max_version" => {
-            DirectiveTranslator::Infallible(translate_tls_parameters)
-        }
+        "tls_cipher_suite" => DirectiveTranslator::Infallible(|node, ctx| {
+            translate_tls_parameter(node, ctx, TlsParameter::CipherSuite);
+        }),
+        "tls_ecdh_curve" => DirectiveTranslator::Infallible(|node, ctx| {
+            translate_tls_parameter(node, ctx, TlsParameter::EcdhCurve);
+        }),
+        "tls_min_version" => DirectiveTranslator::Infallible(|node, ctx| {
+            translate_tls_parameter(node, ctx, TlsParameter::MinVersion);
+        }),
+        "tls_max_version" => DirectiveTranslator::Infallible(|node, ctx| {
+            translate_tls_parameter(node, ctx, TlsParameter::MaxVersion);
+        }),
         "tls_client_certificate" => {
             DirectiveTranslator::Infallible(translate_tls_client_certificate)
         }
@@ -430,15 +439,23 @@ fn backend_directive_translator(name: &str) -> Option<DirectiveTranslator> {
         "log_format" => DirectiveTranslator::Infallible(translate_log_format),
         "log_json" => DirectiveTranslator::Infallible(translate_log_json),
         "otlp_service_name" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_otlp_options(node, ctx, "service_name");
+            translate_otlp_option(node, ctx, OtlpOption::ServiceName);
         }),
         "otlp_no_verification" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_otlp_options(node, ctx, "no_verification");
+            translate_otlp_option(node, ctx, OtlpOption::NoVerification);
         }),
-        "log_rotate_size"
-        | "log_rotate_keep"
-        | "error_log_rotate_size"
-        | "error_log_rotate_keep" => DirectiveTranslator::Infallible(translate_log_rotation),
+        "log_rotate_size" => DirectiveTranslator::Infallible(|node, ctx| {
+            translate_log_rotation(node, ctx, LogKind::Access, RotationLimit::Size);
+        }),
+        "log_rotate_keep" => DirectiveTranslator::Infallible(|node, ctx| {
+            translate_log_rotation(node, ctx, LogKind::Access, RotationLimit::Keep);
+        }),
+        "error_log_rotate_size" => DirectiveTranslator::Infallible(|node, ctx| {
+            translate_log_rotation(node, ctx, LogKind::Error, RotationLimit::Size);
+        }),
+        "error_log_rotate_keep" => DirectiveTranslator::Infallible(|node, ctx| {
+            translate_log_rotation(node, ctx, LogKind::Error, RotationLimit::Keep);
+        }),
         _ => return None,
     };
     Some(translator)
@@ -573,19 +590,19 @@ fn routing_directive_translator(name: &str) -> Option<DirectiveTranslator> {
         "error_page" => DirectiveTranslator::Infallible(translate_error_page),
         "wwwredirect" => DirectiveTranslator::Infallible(translate_wwwredirect),
         "allow_double_slashes" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_url_flags(node, ctx, "allow_double_slashes");
+            translate_url_flag(node, ctx, UrlFlag::AllowDoubleSlashes);
         }),
         "no_redirect_to_https" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_url_flags(node, ctx, "https_redirect");
+            translate_url_flag(node, ctx, UrlFlag::HttpsRedirect);
         }),
         "rewrite_log" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_url_flags(node, ctx, "rewrite_log");
+            translate_url_flag(node, ctx, UrlFlag::RewriteLog);
         }),
         "no_trailing_redirect" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_url_flags(node, ctx, "trailing_slash_redirect");
+            translate_url_flag(node, ctx, UrlFlag::TrailingSlashRedirect);
         }),
         "disable_url_sanitizer" => DirectiveTranslator::Infallible(|node, ctx| {
-            translate_url_flags(node, ctx, "url_sanitize");
+            translate_url_flag(node, ctx, UrlFlag::UrlSanitize);
         }),
         "rewrite" => DirectiveTranslator::Infallible(translate_rewrite),
         _ => return None,
@@ -825,13 +842,32 @@ fn translate_auto_tls_challenge(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
     }
 }
 
+#[derive(Clone, Copy)]
+enum AutoTlsOption {
+    NoVerification,
+    Profile,
+    OnDemand,
+    OnDemandAsk,
+    OnDemandAskNoVerification,
+}
+
+impl AutoTlsOption {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::NoVerification => "no_verification",
+            Self::Profile => "profile",
+            Self::OnDemand => "on_demand",
+            Self::OnDemandAsk => "on_demand_ask",
+            Self::OnDemandAskNoVerification => "on_demand_ask_no_verification",
+        }
+    }
+}
+
 /// Translates the `auto_tls_no_verification`, `auto_tls_profile`, `auto_tls_on_demand`, `auto_tls_on_demand_ask`, `auto_tls_on_demand_ask_no_verification` directives.
-///
-/// `name` is the Ferron 3 `tls` block option the directive maps to.
-fn translate_auto_tls_flags(
+fn translate_auto_tls_option(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
-    name: &str,
+    option: AutoTlsOption,
 ) {
     let BlockContext {
         nested_directives, ..
@@ -861,7 +897,7 @@ fn translate_auto_tls_flags(
             .statements
             .push(ferronconf::Statement::Directive(ferronconf::Directive {
                 trailing_comment: None,
-                name: name.to_string(),
+                name: option.name().to_string(),
                 args: vec![value],
                 block: None,
                 span: ferronconf::Span { line: 0, column: 0 },
@@ -976,13 +1012,57 @@ fn translate_auto_tls_post_obtain_command(
     }
 }
 
+#[derive(Clone, Copy)]
+enum TlsParameter {
+    CipherSuite,
+    EcdhCurve,
+    MinVersion,
+    MaxVersion,
+}
+
+impl TlsParameter {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::CipherSuite => "cipher_suite",
+            Self::EcdhCurve => "ecdh_curve",
+            Self::MinVersion => "min_version",
+            Self::MaxVersion => "max_version",
+        }
+    }
+
+    /// Whether Ferron 3 accepts `value` for this parameter.
+    fn accepts(self, value: &str) -> bool {
+        match self {
+            Self::EcdhCurve => matches!(
+                value,
+                "x25519mlkem768"
+                    | "secp256r1mlkem768"
+                    | "secp384r1mlkem1024"
+                    | "mlkem768"
+                    | "mlkem1024"
+            ),
+            Self::CipherSuite => matches!(
+                value,
+                "TLS_AES_128_GCM_SHA256"
+                    | "TLS_AES_256_GCM_SHA384"
+                    | "TLS_CHACHA20_POLY1305_SHA256"
+            ),
+            Self::MinVersion | Self::MaxVersion => value == "TLSv1.3",
+        }
+    }
+}
+
 /// Translates the `tls_cipher_suite`, `tls_ecdh_curve`, `tls_min_version`, `tls_max_version` directives.
 ///
 /// Ferron 3 negotiates TLS 1.3 with post-quantum key exchange only, so a
 /// classical curve, a TLS 1.2 cipher suite or `TLSv1.2` is left out with a
 /// warning instead of being written into a configuration that would fail
 /// validation.
-fn translate_tls_parameters(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
+fn translate_tls_parameter(
+    node: &kdlite::dom::Node<'static>,
+    ctx: &mut BlockContext<'_>,
+    parameter: TlsParameter,
+) {
     let BlockContext {
         nested_directives,
         diagnostics,
@@ -993,12 +1073,7 @@ fn translate_tls_parameters(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
         .first()
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(value) = value {
-        let name = node
-            .name()
-            .strip_prefix("tls_")
-            .unwrap_or_else(|| node.name())
-            .to_string();
-        if !tls_parameter_allowed(&name, &value) {
+        if !parameter.accepts(&value) {
             diagnostics.warn(format!(
                 "Directive '{} {value}' was dropped: Ferron 3 uses TLS 1.3 with post-quantum key exchange only.",
                 node.name()
@@ -1016,7 +1091,7 @@ fn translate_tls_parameters(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
             .statements
             .push(ferronconf::Statement::Directive(ferronconf::Directive {
                 trailing_comment: None,
-                name,
+                name: parameter.name().to_string(),
                 args: vec![ferronconf::Value::String(
                     value,
                     ferronconf::Span { line: 0, column: 0 },
@@ -1024,27 +1099,6 @@ fn translate_tls_parameters(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
                 block: None,
                 span: ferronconf::Span { line: 0, column: 0 },
             }));
-    }
-}
-
-/// Whether Ferron 3 accepts `value` for the TLS directive `name`
-/// (`cipher_suite`, `ecdh_curve`, `min_version` or `max_version`).
-fn tls_parameter_allowed(name: &str, value: &str) -> bool {
-    match name {
-        "ecdh_curve" => matches!(
-            value,
-            "x25519mlkem768"
-                | "secp256r1mlkem768"
-                | "secp384r1mlkem1024"
-                | "mlkem768"
-                | "mlkem1024"
-        ),
-        "cipher_suite" => matches!(
-            value,
-            "TLS_AES_128_GCM_SHA256" | "TLS_AES_256_GCM_SHA384" | "TLS_CHACHA20_POLY1305_SHA256"
-        ),
-        "min_version" | "max_version" => value == "TLSv1.3",
-        _ => true,
     }
 }
 
@@ -2310,13 +2364,26 @@ fn translate_log_json(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
     observability_otlp.statements.extend(log_block.statements);
 }
 
+#[derive(Clone, Copy)]
+enum OtlpOption {
+    ServiceName,
+    NoVerification,
+}
+
+impl OtlpOption {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::ServiceName => "service_name",
+            Self::NoVerification => "no_verification",
+        }
+    }
+}
+
 /// Translates the `otlp_service_name`, `otlp_no_verification` directives.
-///
-/// `name` is the Ferron 3 `observability` block option the directive maps to.
-fn translate_otlp_options(
+fn translate_otlp_option(
     node: &kdlite::dom::Node<'static>,
     ctx: &mut BlockContext<'_>,
-    name: &str,
+    option: OtlpOption,
 ) {
     let BlockContext {
         observability_otlp, ..
@@ -2339,7 +2406,7 @@ fn translate_otlp_options(
             .statements
             .push(ferronconf::Statement::Directive(ferronconf::Directive {
                 trailing_comment: None,
-                name: name.to_string(),
+                name: option.name().to_string(),
                 args: vec![value],
                 block: None,
                 span: ferronconf::Span { line: 0, column: 0 },
@@ -2347,8 +2414,25 @@ fn translate_otlp_options(
     }
 }
 
+#[derive(Clone, Copy)]
+enum LogKind {
+    Access,
+    Error,
+}
+
+#[derive(Clone, Copy)]
+enum RotationLimit {
+    Size,
+    Keep,
+}
+
 /// Translates the `log_rotate_size`, `log_rotate_keep`, `error_log_rotate_size`, `error_log_rotate_keep` directives.
-fn translate_log_rotation(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
+fn translate_log_rotation(
+    node: &kdlite::dom::Node<'static>,
+    ctx: &mut BlockContext<'_>,
+    log: LogKind,
+    limit: RotationLimit,
+) {
     let BlockContext {
         observability_log,
         observability_error_log,
@@ -2356,41 +2440,28 @@ fn translate_log_rotation(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCont
     } = ctx;
     let value = node.entries.first().and_then(|e| kdl_i64(&e.value));
     if let Some(value) = value {
-        let name = match (
-            node.name().strip_prefix("error_log_"),
-            node.name().strip_prefix("log_"),
-        ) {
-            (Some(option), _) => format!("error_log_{option}"),
-            (None, Some(option)) => format!("access_log_{option}"),
-            (None, None) => node.name().to_owned(),
+        let (log_block, name) = match (log, limit) {
+            (LogKind::Access, RotationLimit::Size) => (observability_log, "access_log_rotate_size"),
+            (LogKind::Access, RotationLimit::Keep) => (observability_log, "access_log_rotate_keep"),
+            (LogKind::Error, RotationLimit::Size) => {
+                (observability_error_log, "error_log_rotate_size")
+            }
+            (LogKind::Error, RotationLimit::Keep) => {
+                (observability_error_log, "error_log_rotate_keep")
+            }
         };
-        if node.name().starts_with("error_log") {
-            observability_error_log
-                .statements
-                .push(ferronconf::Statement::Directive(ferronconf::Directive {
-                    trailing_comment: None,
-                    name,
-                    args: vec![ferronconf::Value::Integer(
-                        value,
-                        ferronconf::Span { line: 0, column: 0 },
-                    )],
-                    block: None,
-                    span: ferronconf::Span { line: 0, column: 0 },
-                }));
-        } else {
-            observability_log
-                .statements
-                .push(ferronconf::Statement::Directive(ferronconf::Directive {
-                    trailing_comment: None,
-                    name,
-                    args: vec![ferronconf::Value::Integer(
-                        value,
-                        ferronconf::Span { line: 0, column: 0 },
-                    )],
-                    block: None,
-                    span: ferronconf::Span { line: 0, column: 0 },
-                }));
-        }
+        log_block
+            .statements
+            .push(ferronconf::Statement::Directive(ferronconf::Directive {
+                trailing_comment: None,
+                name: name.to_string(),
+                args: vec![ferronconf::Value::Integer(
+                    value,
+                    ferronconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferronconf::Span { line: 0, column: 0 },
+            }));
     }
 }
 
@@ -4490,22 +4561,34 @@ fn translate_wwwredirect(node: &kdlite::dom::Node<'static>, ctx: &mut BlockConte
     }
 }
 
+/// Named after the Ferron 3 directive. Ferron 2 spells the redirect and
+/// sanitizer flags as their negation, for example `no_redirect_to_https`.
+#[derive(Clone, Copy)]
+enum UrlFlag {
+    AllowDoubleSlashes,
+    HttpsRedirect,
+    RewriteLog,
+    TrailingSlashRedirect,
+    UrlSanitize,
+}
+
 /// Translates the `allow_double_slashes`, `no_redirect_to_https`, `rewrite_log`, `no_trailing_redirect`, `disable_url_sanitizer` directives.
-///
-/// `name` is the Ferron 3 directive the flag maps to.
-fn translate_url_flags(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>, name: &str) {
+fn translate_url_flag(
+    node: &kdlite::dom::Node<'static>,
+    ctx: &mut BlockContext<'_>,
+    flag: UrlFlag,
+) {
     let BlockContext { statements, .. } = ctx;
     let enabled = node
         .entries
         .first()
         .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
-    let value = if node.name() == "no_redirect_to_https"
-        || node.name() == "no_trailing_redirect"
-        || node.name() == "disable_url_sanitizer"
-    {
-        !enabled
-    } else {
-        enabled
+    let (name, value) = match flag {
+        UrlFlag::AllowDoubleSlashes => ("allow_double_slashes", enabled),
+        UrlFlag::HttpsRedirect => ("https_redirect", !enabled),
+        UrlFlag::RewriteLog => ("rewrite_log", enabled),
+        UrlFlag::TrailingSlashRedirect => ("trailing_slash_redirect", !enabled),
+        UrlFlag::UrlSanitize => ("url_sanitize", !enabled),
     };
     statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
         trailing_comment: None,
@@ -4839,6 +4922,58 @@ mod tests {
             output.contains("request.header.x_real_ip == \"a\""),
             "{output}"
         );
+    }
+
+    #[test]
+    fn negated_url_flags_are_inverted() {
+        // Requirement: the Ferron 3 directive has the opposite value of a
+        // negated Ferron 2 flag, and the same value of the other flags.
+        for (ferron2, ferron3, inverted) in [
+            ("allow_double_slashes", "allow_double_slashes", false),
+            ("no_redirect_to_https", "https_redirect", true),
+            ("rewrite_log", "rewrite_log", false),
+            ("no_trailing_redirect", "trailing_slash_redirect", true),
+            ("disable_url_sanitizer", "url_sanitize", true),
+        ] {
+            for (argument, enabled) in [("", true), (" #true", true), (" #false", false)] {
+                let output =
+                    translate_source(&format!("example.com {{\n  {ferron2}{argument}\n}}\n"));
+                let expected = format!("{ferron3} {}\n", enabled != inverted);
+                assert!(output.contains(&expected), "{ferron2}{argument}: {output}");
+            }
+        }
+    }
+
+    #[test]
+    fn log_rotation_limits_keep_their_log() {
+        let output = translate_source(
+            "example.com {\n  log \"/a.log\"\n  log_rotate_size 1\n  log_rotate_keep 2\n  error_log \"/e.log\"\n  error_log_rotate_size 3\n  error_log_rotate_keep 4\n}\n",
+        );
+        let (access, error) = output.split_once("error_log \"/e.log\"").unwrap();
+        assert!(access.contains("access_log_rotate_size 1"), "{output}");
+        assert!(access.contains("access_log_rotate_keep 2"), "{output}");
+        assert!(error.contains("error_log_rotate_size 3"), "{output}");
+        assert!(error.contains("error_log_rotate_keep 4"), "{output}");
+    }
+
+    #[test]
+    fn auto_tls_options_map_to_the_tls_block() {
+        for (ferron2, ferron3) in [
+            ("auto_tls_no_verification #true", "no_verification true"),
+            ("auto_tls_profile \"p\"", "profile \"p\""),
+            ("auto_tls_on_demand #true", "on_demand true"),
+            ("auto_tls_on_demand_ask \"u\"", "on_demand_ask \"u\""),
+            (
+                "auto_tls_on_demand_ask_no_verification #true",
+                "on_demand_ask_no_verification true",
+            ),
+        ] {
+            let output = translate_source(&format!("example.com {{\n  {ferron2}\n}}\n"));
+            assert!(
+                output.contains(&format!(" {ferron3}\n")),
+                "{ferron2}: {output}"
+            );
+        }
     }
 
     #[test]
