@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use ferron_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
+use tokio_util::sync::CancellationToken;
+
 use crate::sampler::TraceSampler;
 use crate::{Event, TraceEvent};
 
@@ -39,6 +42,9 @@ pub trait EventSink: Send + Sync {
     }
 }
 
+/// The sinks of the global configuration.
+static GLOBAL_SINK: PerConfiguration<Arc<CompositeEventSink>> = PerConfiguration::new();
+
 /// An event sink that dispatches events to multiple inner sinks.
 ///
 /// The composite sink is the per-host event hub. It evaluates trace sampling
@@ -53,9 +59,38 @@ pub struct CompositeEventSink {
     has_access_sinks: bool,
     /// Optional trace sampler applied before dispatching trace events.
     trace_sampler: Option<TraceSampler>,
+    /// Set for a sink of the global configuration, whose events go to the sink
+    /// of the configuration in use once this token is cancelled.
+    configuration_token: Option<Arc<CancellationToken>>,
 }
 
 impl CompositeEventSink {
+    /// Creates the sink of the global configuration that is being loaded.
+    ///
+    /// Many modules keep it for work that a reload does not stop. After a
+    /// reload, their events therefore go to the sinks of the new configuration.
+    pub(crate) fn for_global_configuration(
+        sinks: Vec<Arc<dyn EventSink>>,
+        sampler: Option<TraceSampler>,
+    ) -> Arc<Self> {
+        let sink = Arc::new(Self {
+            configuration_token: Some(CONFIGURATION_TOKEN.load_full()),
+            ..Self::with_sampler(sinks, sampler)
+        });
+        GLOBAL_SINK.set(Arc::clone(&sink));
+        sink
+    }
+
+    /// The sink that replaces this one, if a reload has replaced it.
+    #[inline]
+    fn successor(&self) -> Option<Arc<Self>> {
+        self.configuration_token
+            .as_ref()
+            .filter(|token| token.is_cancelled())
+            .and_then(|_| GLOBAL_SINK.get())
+            .map(|(_, sink)| sink)
+    }
+
     /// Create a new composite sink without a trace sampler.
     #[inline]
     #[must_use]
@@ -67,6 +102,7 @@ impl CompositeEventSink {
             has_trace_sinks,
             has_access_sinks,
             trace_sampler: None,
+            configuration_token: None,
         }
     }
 
@@ -85,6 +121,7 @@ impl CompositeEventSink {
             has_trace_sinks,
             has_access_sinks,
             trace_sampler: sampler,
+            configuration_token: None,
         }
     }
 
@@ -112,6 +149,7 @@ impl CompositeEventSink {
             has_trace_sinks: self.has_trace_sinks,
             has_access_sinks: self.has_access_sinks,
             trace_sampler: sampler,
+            configuration_token: self.configuration_token.clone(),
         }
     }
 
@@ -135,7 +173,8 @@ impl CompositeEventSink {
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.sinks.is_empty()
+        self.successor()
+            .map_or_else(|| self.sinks.is_empty(), |sink| sink.sinks.is_empty())
     }
 
     /// Returns a reference to the trace sampler, if one is configured.
@@ -181,7 +220,9 @@ impl CompositeEventSink {
             }
         }
 
-        match self.sinks.as_slice() {
+        let successor = self.successor();
+        let sinks = successor.as_ref().map_or(&self.sinks, |sink| &sink.sinks);
+        match sinks.as_slice() {
             [] => {}
             [sink] => {
                 sink.emit(event);
@@ -189,7 +230,7 @@ impl CompositeEventSink {
             _ => {
                 // For multiple sinks, wrap in Arc so each sink can choose to clone or consume
                 let event = Arc::new(event);
-                for sink in &self.sinks {
+                for sink in sinks {
                     sink.emit_arc(Arc::clone(&event));
                 }
             }

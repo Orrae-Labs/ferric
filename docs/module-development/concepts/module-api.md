@@ -115,6 +115,8 @@ Request processing uses `Event` values emitted through `ctx.events` (`CompositeE
 
 A `CompositeEventSink` wraps multiple `EventSink` implementations. It applies trace sampling before dispatch and optimizes the one-sink and zero-sink cases. Use `CompositeEventSink::default()` for tests and no-op sinks.
 
+For events that do not belong to a request, call `ferron_observability::build_composite_sink` in `register_modules`. A task that goes on after a reload can keep this sink: once another configuration is in use, its events go to the global `observability` blocks of that one.
+
 The `Event` enum has these variants:
 
 - `Event::Log`: a log event.

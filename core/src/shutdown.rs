@@ -90,6 +90,56 @@ impl Drop for ConfigurationLoad {
     }
 }
 
+/// A value that every configuration sets anew, for work that goes on when
+/// another configuration replaces the one it was started with.
+pub struct PerConfiguration<T> {
+    /// The oldest one belongs to the configuration in use.
+    values: parking_lot::Mutex<Vec<(Arc<CancellationToken>, T)>>,
+}
+
+impl<T: Clone> PerConfiguration<T> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            values: parking_lot::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Sets the value for the configuration that is being loaded. It has no
+    /// effect before Ferron uses this configuration, nor if Ferron refuses it.
+    pub fn set(&self, value: T) {
+        let token = CONFIGURATION_TOKEN.load_full();
+        let mut values = self.values.lock();
+        forget_ended(&mut values);
+        match values.last_mut() {
+            Some((last, last_value)) if Arc::ptr_eq(last, &token) => *last_value = value,
+            Some(_) | None => values.push((token, value)),
+        }
+    }
+
+    /// The value of the configuration in use, with its [`CONFIGURATION_TOKEN`].
+    #[must_use]
+    pub fn get(&self) -> Option<(Arc<CancellationToken>, T)> {
+        let mut values = self.values.lock();
+        forget_ended(&mut values);
+        values.first().cloned()
+    }
+}
+
+impl<T: Clone> Default for PerConfiguration<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Drops the values of replaced and refused configurations. With no other value
+/// they stay, so that there is always one after the first.
+fn forget_ended<T>(values: &mut Vec<(Arc<CancellationToken>, T)>) {
+    if values.iter().any(|(token, _)| !token.is_cancelled()) {
+        values.retain(|(token, _)| !token.is_cancelled());
+    }
+}
+
 /// Global state for coordinating configuration reload events.
 ///
 /// Contains the current reload token and a [`ReloadState`] that tracks
@@ -142,7 +192,7 @@ mod tests {
 
     #[test]
     fn only_a_replaced_or_refused_configuration_is_cancelled() {
-        // One test for both cases, since they share the global token.
+        // One test for all cases, since they share the global token.
         let load = || (ConfigurationLoad::begin(), CONFIGURATION_TOKEN.load_full());
         let (first_load, first) = load();
         first_load.accept();
@@ -159,5 +209,22 @@ mod tests {
         second_load.accept();
         assert!(first.is_cancelled());
         assert!(!second.is_cancelled());
+
+        let per_configuration = PerConfiguration::new();
+        let value = || per_configuration.get().map(|(_, value)| value);
+        assert_eq!(value(), None);
+        per_configuration.set("second");
+        let (refused_load, _) = load();
+        per_configuration.set("refused");
+        assert_eq!(value(), Some("second"));
+        drop(refused_load);
+        assert_eq!(value(), Some("second"));
+        let (third_load, third) = load();
+        per_configuration.set("overwritten");
+        per_configuration.set("third");
+        assert_eq!(value(), Some("second"));
+        third_load.accept();
+        assert_eq!(value(), Some("third"));
+        assert!(Arc::ptr_eq(&third, &per_configuration.get().unwrap().0));
     }
 }
