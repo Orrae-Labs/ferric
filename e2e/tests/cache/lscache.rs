@@ -89,19 +89,6 @@ impl LSCacheTestContext {
         }
     }
 
-    #[allow(dead_code)]
-    async fn get(&self, path: &str) -> reqwest::Response {
-        self.client
-            .get(format!(
-                "{}/{}",
-                self.base_url,
-                path.trim_start_matches('/')
-            ))
-            .send()
-            .await
-            .unwrap()
-    }
-
     async fn get_with_headers(&self, path: &str, headers: &[(&str, &str)]) -> reqwest::Response {
         let mut req = self.client.get(format!(
             "{}/{}",
