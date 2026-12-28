@@ -836,32 +836,33 @@ async fn resolve_probe_upstreams(
         Upstream::Static(cfg) => ("static", cfg.url.clone()),
         Upstream::Srv(cfg) => ("srv", cfg.srv_name.clone()),
     };
-    let timeout_result =
-        tokio::time::timeout(Duration::from_secs(5), upstream.clone().resolve()).await;
-    if timeout_result.is_err() {
-        event_sink.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Warn,
-                message: format!(
-                    "Timeout (5s) while resolving {upstream_type} upstream {upstream_address}"
-                ),
-                summary: "Timeout while resolving upstream".into(),
-                target: super::LOG_TARGET,
-                attributes: vec![
-                    (
-                        "ferron.proxy.health_upstream_address",
-                        ferron_observability::LogAttributeValue::String(upstream_address),
+    match tokio::time::timeout(Duration::from_secs(5), upstream.clone().resolve()).await {
+        Ok(backends) => backends,
+        Err(_elapsed) => {
+            event_sink.emit(ferron_observability::Event::Log(
+                ferron_observability::LogEvent {
+                    level: ferron_observability::LogLevel::Warn,
+                    message: format!(
+                        "Timeout (5s) while resolving {upstream_type} upstream {upstream_address}"
                     ),
-                    (
-                        "ferron.proxy.health_upstream_type",
-                        ferron_observability::LogAttributeValue::StaticStr(upstream_type),
-                    ),
-                ],
-                trace_context: None,
-            },
-        ));
+                    summary: "Timeout while resolving upstream".into(),
+                    target: super::LOG_TARGET,
+                    attributes: vec![
+                        (
+                            "ferron.proxy.health_upstream_address",
+                            ferron_observability::LogAttributeValue::String(upstream_address),
+                        ),
+                        (
+                            "ferron.proxy.health_upstream_type",
+                            ferron_observability::LogAttributeValue::StaticStr(upstream_type),
+                        ),
+                    ],
+                    trace_context: None,
+                },
+            ));
+            Vec::new()
+        }
     }
-    timeout_result.unwrap_or_default()
 }
 
 /// The configuration that a health check task belongs to.
