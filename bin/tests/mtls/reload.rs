@@ -192,8 +192,12 @@ fn a_reload_replaces_a_unix_listener_only_if_it_has_to() {
 
     let first = inode();
     reload(&unix_config(&socket, "first"), "first");
+    // The other threads take over the listener a little later than the first one that answers.
     #[cfg(target_os = "linux")]
-    let open_files = ferron.open_files();
+    let open_files = {
+        std::thread::sleep(Duration::from_millis(500));
+        ferron.open_files()
+    };
     for index in 0..10 {
         let page = format!("again-{index}");
         reload(&unix_config(&socket, &page), &page);
