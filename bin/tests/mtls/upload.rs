@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::support::{
-    Ferron, Response, block_on, connect, exchange, free_port, get, get_path, http3_client,
-    tls_client, wait_until,
+    Ferron, Response, block_on, connect, exchange, free_port, get, get_path, http2_frame,
+    http3_client, tls_client, wait_until,
 };
 use super::{GLOBAL, Lab, assert_ok, upstream};
 
@@ -139,13 +139,6 @@ fn start_http2(port: u16, start: &[u8]) -> TcpStream {
         stream.write_all(&frame).unwrap();
     }
     stream
-}
-
-fn http2_frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
-    let length = u8::try_from(payload.len()).unwrap();
-    let mut frame = vec![0, 0, length, kind, flags, 0, 0, 0, stream];
-    frame.extend(payload);
-    frame
 }
 
 /// Sends the start of an upload over HTTP/2, and cancels the stream. The

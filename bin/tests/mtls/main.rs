@@ -15,6 +15,7 @@ mod affinity;
 mod cgi;
 mod circuit_metrics;
 mod connection;
+mod cut_uploads;
 mod downloads;
 mod framing;
 mod http1;

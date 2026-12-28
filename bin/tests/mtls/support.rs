@@ -268,7 +268,7 @@ impl Ferron {
         self.child.try_wait().unwrap().is_some()
     }
 
-    fn signal(&self, name: &str) {
+    pub fn signal(&self, name: &str) {
         let sent = Command::new("kill")
             .args([name, &self.child.id().to_string()])
             .status()
@@ -569,7 +569,6 @@ pub fn upgrade_with(connection: &str, port: u16, message: &str) -> String {
     String::from_utf8(echo).unwrap()
 }
 
-/// Runs a client that has [`DEADLINE`] to finish.
 /// The answer to a WebSocket key (RFC 6455 section 1.3).
 pub fn websocket_accept(key: &str) -> String {
     let input = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
@@ -578,6 +577,14 @@ pub fn websocket_accept(key: &str) -> String {
         .encode(aws_lc_rs::digest::digest(algorithm, input.as_bytes()))
 }
 
+pub fn http2_frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
+    let length = u8::try_from(payload.len()).unwrap();
+    let mut frame = vec![0, 0, length, kind, flags, 0, 0, 0, stream];
+    frame.extend(payload);
+    frame
+}
+
+/// Runs a client that has [`DEADLINE`] to finish.
 pub fn block_on<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
