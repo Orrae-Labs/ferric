@@ -490,7 +490,7 @@ async fn serve_tls(
         .map(ToOwned::to_owned);
     let hinted_hostname = sni.as_deref().and_then(normalize_host_for_lookup);
     // A Unix socket has no local IP, so only the hostname selects the resolver.
-    let host_tls = tls_resolver.lookup(None, sni.as_deref());
+    let host_tls = tls_resolver.lookup(None, sni.as_deref()).cloned();
     let tls_observability = resolve_observability_sink(
         &accepted.server_config.observability_resolver,
         None,

@@ -205,6 +205,7 @@ pub(super) fn resolve_http_connection_options(
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
     resolver
         .lookup(ip, normalized_hostname.as_deref())
+        .cloned()
         .unwrap_or_default()
 }
 
@@ -236,7 +237,7 @@ pub(super) fn resolve_root_observability_sink(
 ) -> CompositeEventSink {
     let sinks = observability_resolver
         .root_data()
-        .map_or_default(|e| initialize_sinks_from_providers(&e));
+        .map_or_default(|entries| initialize_sinks_from_providers(entries));
     CompositeEventSink::with_sampler(sinks, trace_sampler.cloned())
 }
 
@@ -252,6 +253,7 @@ fn resolve_host_trace_settings(
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
     trace_settings_resolver
         .lookup(ip, normalized_hostname.as_deref())
+        .cloned()
         .unwrap_or_else(|| Arc::new(HttpTraceSettings::default()))
 }
 
@@ -330,7 +332,7 @@ fn resolve_observability_sink_normalized(
 ) -> CompositeEventSink {
     let sinks = observability_resolver
         .lookup(ip, normalized_hostname)
-        .map_or_default(|e| initialize_sinks_from_providers(&e));
+        .map_or_default(|entries| initialize_sinks_from_providers(entries));
     if sinks.is_empty() {
         fallback.clone()
     } else {

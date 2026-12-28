@@ -99,20 +99,18 @@ impl<T> RadixTree<T> {
             }
         }
     }
-}
 
-impl<T: Clone> RadixTree<T> {
     #[inline]
-    pub(crate) fn root_data(&self) -> Option<T> {
-        self.root_data.clone()
+    pub(crate) const fn root_data(&self) -> Option<&T> {
+        self.root_data.as_ref()
     }
 
     /// The most specific value for an address and a hostname.
     #[inline]
-    pub(crate) fn lookup(&self, ip: Option<IpAddr>, hostname: Option<&str>) -> Option<T> {
+    pub(crate) fn lookup(&self, ip: Option<IpAddr>, hostname: Option<&str>) -> Option<&T> {
         let mut last = None;
         self.for_each_match(ip, hostname, |value| last = Some(value));
-        last.cloned()
+        last
     }
 }
 
@@ -155,8 +153,8 @@ mod tests {
 
         for ip in ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"] {
             let ip = ip.parse().unwrap();
-            assert_eq!(tree.lookup(Some(ip), None), Some("loopback"));
-            assert_eq!(tree.lookup(Some(ip), Some("localhost")), Some("named"));
+            assert_eq!(tree.lookup(Some(ip), None), Some(&"loopback"));
+            assert_eq!(tree.lookup(Some(ip), Some("localhost")), Some(&"named"));
         }
         assert_eq!(tree.lookup(Some("192.0.2.1".parse().unwrap()), None), None);
     }
@@ -217,11 +215,11 @@ mod tests {
 
         assert_eq!(
             tree.lookup(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), None)
-                .as_deref(),
+                .map(String::as_str),
             Some("ip-127")
         );
         assert_eq!(
-            tree.lookup(None, Some("localhost")).as_deref(),
+            tree.lookup(None, Some("localhost")).map(String::as_str),
             Some("localhost")
         );
     }
@@ -235,15 +233,15 @@ mod tests {
         tree.insert(None, Some("m.com"), "m-resolver".to_string());
 
         assert_eq!(
-            tree.lookup(None, Some("z.com")).as_deref(),
+            tree.lookup(None, Some("z.com")).map(String::as_str),
             Some("z-resolver")
         );
         assert_eq!(
-            tree.lookup(None, Some("a.com")).as_deref(),
+            tree.lookup(None, Some("a.com")).map(String::as_str),
             Some("a-resolver")
         );
         assert_eq!(
-            tree.lookup(None, Some("m.com")).as_deref(),
+            tree.lookup(None, Some("m.com")).map(String::as_str),
             Some("m-resolver")
         );
     }
@@ -300,14 +298,14 @@ mod tests {
 
         // The hostname entry comes before the IP entry, as in routing.
         let found = tree.lookup(Some(ip), Some("example.com"));
-        assert_eq!(found.as_deref(), Some("hostname-only"));
+        assert_eq!(found.map(String::as_str), Some("hostname-only"));
         let found = tree.lookup(Some(ip), Some("other.example"));
-        assert_eq!(found.as_deref(), Some("ip-only"));
+        assert_eq!(found.map(String::as_str), Some("ip-only"));
 
         // Without an IP entry, the hostname entry applies.
         let other_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
         let found = tree.lookup(Some(other_ip), Some("example.com"));
-        assert_eq!(found.as_deref(), Some("hostname-only"));
+        assert_eq!(found.map(String::as_str), Some("hostname-only"));
     }
 
     #[test]
@@ -398,9 +396,9 @@ mod tests {
         tree.insert(None, Some("example.com"), "hostname");
         tree.insert(Some(ip), Some("example.com"), "both");
 
-        assert_eq!(tree.lookup(Some(ip), Some("example.com")), Some("both"));
-        assert_eq!(tree.lookup(Some(ip), None), Some("ip"));
-        assert_eq!(tree.lookup(None, Some("example.com")), Some("hostname"));
-        assert_eq!(tree.lookup(None, None), Some("root"));
+        assert_eq!(tree.lookup(Some(ip), Some("example.com")), Some(&"both"));
+        assert_eq!(tree.lookup(Some(ip), None), Some(&"ip"));
+        assert_eq!(tree.lookup(None, Some("example.com")), Some(&"hostname"));
+        assert_eq!(tree.lookup(None, None), Some(&"root"));
     }
 }

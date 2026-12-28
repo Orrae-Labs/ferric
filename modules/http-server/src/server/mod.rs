@@ -853,7 +853,7 @@ fn applied_tls<'a>(
         }
         let covered_by = applied_by_host
             .lookup(filters.ip, filters.host.as_deref())
-            .and_then(|index| applied.get(index));
+            .and_then(|&index| applied.get(index));
         let asks_for_certificate =
             covered_by.is_some_and(|applied: &AppliedTls<'_>| applied.client_auth.is_enabled());
         for entry in implicit_tls_entries(registry, global_config, filters, asks_for_certificate) {
@@ -1054,7 +1054,7 @@ impl HttpsRedirects {
 
     /// The HTTPS port for a request to `hostname` on a connection to `ip`.
     fn port_for(&self, ip: Option<IpAddr>, hostname: Option<&str>) -> Option<u16> {
-        match self.ports.lookup(ip, hostname)? {
+        match *self.ports.lookup(ip, hostname)? {
             RedirectPort::Always(port) => port,
             RedirectPort::IfServedOverTls(port) => {
                 port.filter(|_| self.https_policies.has_tls(ip, hostname))
@@ -1096,11 +1096,7 @@ fn enabled_tls_entries(
 
 /// Inserts `value` for the host filters: by IP and hostname, hostname, IP,
 /// or as the root value when the host block has neither.
-fn insert_by_host<T: Clone>(
-    tree: &mut RadixTree<T>,
-    filters: &ServerConfigurationHostFilters,
-    value: T,
-) {
+fn insert_by_host<T>(tree: &mut RadixTree<T>, filters: &ServerConfigurationHostFilters, value: T) {
     tree.insert(filters.ip, filters.host.as_deref(), value);
 }
 
@@ -2284,7 +2280,7 @@ explicit.example:80 {
             let app = settings_of("app.example.test").expect("the host has TLS");
             let explicit_name = explicit.replace('*', "unknown");
             let explicit = settings_of(&explicit_name).unwrap();
-            assert_eq!(Arc::ptr_eq(&app, &explicit), covered, "{explicit_name}");
+            assert_eq!(Arc::ptr_eq(app, explicit), covered, "{explicit_name}");
         }
     }
 

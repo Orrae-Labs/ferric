@@ -364,7 +364,7 @@ impl HostPolicies {
         let https = || {
             https
                 .get_or_init(|| self.https.hosts.lookup(ip, hostname))
-                .clone()
+                .cloned()
         };
         let mut has_block = false;
         let mut policy: Option<Arc<ClientAuthPolicy>> = None;

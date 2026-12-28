@@ -567,7 +567,9 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
         .server_name()
         .map(std::borrow::ToOwned::to_owned);
     let hinted_hostname = sni.as_deref().and_then(normalize_host_for_lookup);
-    let host_tls = tls_resolver.lookup(Some(accepted.local_addr.ip()), sni.as_deref());
+    let host_tls = tls_resolver
+        .lookup(Some(accepted.local_addr.ip()), sni.as_deref())
+        .cloned();
     let Some(host_tls) = host_tls else {
         reject_without_certificate(start_handshake, &accepted, hinted_hostname.as_deref()).await;
         return;
