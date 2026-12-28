@@ -1,5 +1,3 @@
-//! Priority-based failover E2E tests.
-
 use std::io::Write;
 
 use testcontainers::{

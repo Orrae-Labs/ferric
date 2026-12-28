@@ -1,5 +1,3 @@
-//! Retry-interval tests for Ferron reverse proxy.
-
 use std::io::Write;
 
 use testcontainers::{
