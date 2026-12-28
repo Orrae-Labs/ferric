@@ -84,17 +84,43 @@ pub type Targets<T> = Arc<HashSet<T>>;
 pub struct TargetEvents<T> {
     events: async_channel::Receiver<ConfiguredEvent>,
     targets: Arc<PerConfiguration<Targets<T>>>,
-    in_use: Option<Targets<T>>,
-    reload: Option<Reload<T>>,
-    /// An event for a target that only the configuration being loaded can have.
-    held: Option<ConfiguredEvent>,
+    phase: Phase<T>,
 }
 
-/// The targets around a reload, while events from before it are queued.
+/// Where a [`TargetEvents`] is in the life of a configuration.
+enum Phase<T> {
+    /// No configuration has been seen yet.
+    Start,
+    /// Events go to the targets of one configuration.
+    Steady {
+        targets: Targets<T>,
+        /// An event for a target that only the configuration being loaded can
+        /// have.
+        held: Option<ConfiguredEvent>,
+    },
+    /// A reload has replaced the targets, and events from before it are left.
+    Draining(Reload<T>),
+}
+
 struct Reload<T> {
     previous: Targets<T>,
     current: Targets<T>,
+    /// The held event of the phase before, which precedes the queued ones.
+    held: Option<ConfiguredEvent>,
     queued: usize,
+}
+
+impl<T> Reload<T> {
+    /// Takes the next event from before the reload.
+    fn next_event(
+        &mut self,
+        events: &async_channel::Receiver<ConfiguredEvent>,
+    ) -> Option<ConfiguredEvent> {
+        self.held.take().or_else(|| {
+            self.queued = self.queued.checked_sub(1)?;
+            events.try_recv().ok().map(count_received)
+        })
+    }
 }
 
 /// What [`TargetEvents::recv`] returns.
@@ -115,9 +141,7 @@ impl<T: Eq + Hash + Send + Sync> TargetEvents<T> {
         Self {
             events,
             targets,
-            in_use: None,
-            reload: None,
-            held: None,
+            phase: Phase::Start,
         }
     }
 
@@ -128,69 +152,82 @@ impl<T: Eq + Hash + Send + Sync> TargetEvents<T> {
         parse: impl Fn(&ServerConfigurationBlock) -> (C, T) + Send,
     ) -> Option<TargetEvent<C, T>> {
         loop {
-            if let Some(reload) = &mut self.reload {
-                let event = self.held.take().or_else(|| {
-                    reload.queued = reload.queued.checked_sub(1)?;
-                    self.events.try_recv().ok().map(count_received)
-                });
-                let Some(event) = event else {
-                    let current = Arc::clone(&reload.current);
-                    self.reload = None;
-                    return Some(TargetEvent::Reloaded(current));
-                };
-                let (config, target) = parse(&event.log_config);
-                if reload.current.contains(&target) || reload.previous.contains(&target) {
-                    return Some(TargetEvent::Event(event, config, target));
+            match &mut self.phase {
+                Phase::Start => {
+                    let (_, targets) = in_use(&self.targets)?;
+                    self.phase = Phase::Steady {
+                        targets,
+                        held: None,
+                    };
                 }
-                continue;
-            }
+                Phase::Draining(reload) => {
+                    let Some(event) = reload.next_event(&self.events) else {
+                        let current = Arc::clone(&reload.current);
+                        self.phase = Phase::Steady {
+                            targets: Arc::clone(&current),
+                            held: None,
+                        };
+                        return Some(TargetEvent::Reloaded(current));
+                    };
+                    let (config, target) = parse(&event.log_config);
+                    if reload.current.contains(&target) || reload.previous.contains(&target) {
+                        return Some(TargetEvent::Event(event, config, target));
+                    }
+                }
+                Phase::Steady { targets, held } => {
+                    let (configuration, latest) = in_use(&self.targets)?;
+                    if !Arc::ptr_eq(targets, &latest) {
+                        self.phase = Phase::Draining(Reload {
+                            previous: Arc::clone(targets),
+                            current: latest,
+                            held: held.take(),
+                            queued: self.events.len(),
+                        });
+                        continue;
+                    }
 
-            let (configuration, targets) = self.in_use()?;
-            let previous = self.in_use.replace(Arc::clone(&targets));
-            if let Some(previous) = previous.filter(|previous| !Arc::ptr_eq(previous, &targets)) {
-                self.reload = Some(Reload {
-                    previous,
-                    current: targets,
-                    queued: self.events.len(),
-                });
-                continue;
-            }
-
-            let event = match (self.held.take(), &configuration) {
-                (Some(event), _) => event,
-                (None, None) => count_received(self.events.recv().await.ok()?),
-                (None, Some(token)) => match token.run_until_cancelled(self.events.recv()).await {
-                    Some(event) => count_received(event.ok()?),
-                    None => continue,
-                },
-            };
-            let (config, target) = parse(&event.log_config);
-            if targets.contains(&target) {
-                return Some(TargetEvent::Event(event, config, target));
-            }
-            // A listener serves requests with a new configuration shortly before
-            // all of that configuration is accepted or refused.
-            let loading = CONFIGURATION_TOKEN.load_full();
-            if let Some(token) = configuration.filter(|token| !Arc::ptr_eq(token, &loading)) {
-                self.held = Some(event);
-                token.run_until_cancelled(loading.cancelled()).await;
+                    let event = match (held.take(), &configuration) {
+                        (Some(event), _) => event,
+                        (None, None) => count_received(self.events.recv().await.ok()?),
+                        (None, Some(token)) => {
+                            match token.run_until_cancelled(self.events.recv()).await {
+                                Some(event) => count_received(event.ok()?),
+                                None => continue,
+                            }
+                        }
+                    };
+                    let (config, target) = parse(&event.log_config);
+                    if targets.contains(&target) {
+                        return Some(TargetEvent::Event(event, config, target));
+                    }
+                    // A listener serves requests with a new configuration shortly
+                    // before all of that configuration is accepted or refused.
+                    let loading = CONFIGURATION_TOKEN.load_full();
+                    if let Some(token) = configuration.filter(|token| !Arc::ptr_eq(token, &loading))
+                    {
+                        *held = Some(event);
+                        token.run_until_cancelled(loading.cancelled()).await;
+                    }
+                }
             }
         }
     }
+}
 
-    /// The token and the targets of the configuration in use, without the token
-    /// if it is cancelled although no configuration has followed.
-    fn in_use(&self) -> Option<(Option<Arc<CancellationToken>>, Targets<T>)> {
-        let (mut token, mut targets) = self.targets.get()?;
-        while token.is_cancelled() {
-            let latest = self.targets.get()?;
-            if Arc::ptr_eq(&latest.0, &token) {
-                return Some((None, targets));
-            }
-            (token, targets) = latest;
+/// The token and the targets of the configuration in use, without the token if
+/// it is cancelled although no configuration has followed.
+fn in_use<T: Send + Sync>(
+    configurations: &PerConfiguration<Targets<T>>,
+) -> Option<(Option<Arc<CancellationToken>>, Targets<T>)> {
+    let (mut token, mut targets) = configurations.get()?;
+    while token.is_cancelled() {
+        let latest = configurations.get()?;
+        if Arc::ptr_eq(&latest.0, &token) {
+            return Some((None, targets));
         }
-        Some((Some(token), targets))
+        (token, targets) = latest;
     }
+    Some((Some(token), targets))
 }
 
 /// Counts an event that was taken from the channel of a backend.
