@@ -867,7 +867,8 @@ struct ProbeRun {
 
 impl ProbeRun {
     async fn probe_all(&self, probes_due: Vec<Arc<ResolvedUpstream>>) {
-        let mut probe_tasks = Vec::new();
+        // Aborts the probes if the health check task is aborted.
+        let mut probe_tasks = tokio::task::JoinSet::new();
         let aggregated_probe_results: Arc<AggregatedProbeResults> =
             Arc::new(dashmap::DashMap::default());
         let metrics_resolved_ip = self.metrics_resolved_ip;
@@ -876,7 +877,7 @@ impl ProbeRun {
             let state_map = Arc::clone(&self.state_map);
             let aggregated_probe_results = Arc::clone(&aggregated_probe_results);
             let event_sink = self.event_sink.clone();
-            probe_tasks.push(tokio::spawn(async move {
+            probe_tasks.spawn(async move {
                 let result = probe_upstream(&probe_target).await;
                 if metrics_resolved_ip {
                     process_probe_result(
@@ -897,13 +898,11 @@ impl ProbeRun {
                         .or_default()
                         .push((probe_target, result));
                 }
-            }));
+            });
         }
 
-        for task in probe_tasks {
-            // A probe task that panicked only loses its own result; the others still report.
-            let _probe_task_result = task.await;
-        }
+        // A probe task that panicked only loses its own result; the others still report.
+        while probe_tasks.join_next().await.is_some() {}
 
         for value in aggregated_probe_results.iter() {
             process_probe_result(
@@ -1244,6 +1243,30 @@ mod tests {
         assert_matches!(probe_verdict(config, &result), ProbeVerdict::Passed);
         let body = result.outcome.unwrap().body.unwrap();
         assert_eq!(body.len(), MAX_CHECKED_BODY);
+    }
+
+    // Requirement: a reload aborts the health check task, and its probes end
+    // with it.
+    #[tokio::test]
+    async fn aborting_the_task_aborts_its_probes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let upstream = backend_with_checked_body(address, Duration::from_hours(1));
+        let task = tokio::spawn(async move {
+            ProbeRun {
+                state_map: Arc::default(),
+                event_sink: Arc::new(ferron_observability::CompositeEventSink::new(vec![])),
+                metrics_resolved_ip: true,
+            }
+            .probe_all(vec![upstream])
+            .await;
+        });
+        let mut stream = accept_request(&listener).await;
+        task.abort();
+        let closed = tokio::time::timeout(Duration::from_secs(20), async {
+            stream.read_to_end(&mut Vec::new()).await
+        });
+        assert!(closed.await.is_ok(), "the probe is still connected");
     }
 
     #[test]

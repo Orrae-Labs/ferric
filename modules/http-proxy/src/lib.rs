@@ -86,7 +86,8 @@ pub struct ProxyState {
     ewma_state: EwmaStateMap,
     /// Round-robin counters must remain shared for a given config key.
     algorithms: ArcSwap<AlgorithmCache>,
-    active_health_check_state: types::health::HealthCheckStateMap,
+    /// The results of the active health checks of this configuration load.
+    active_health_check_state: ArcSwap<types::health::HealthCheckStates>,
     flapping_state: types::flapping::FlappingStateMap,
     health_check_tasks: TaskRegistry,
     retry_budget_states: PerConfigCache<SharedRetryBudget>,
@@ -102,7 +103,7 @@ impl ProxyState {
             conn_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
             ewma_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
             algorithms: ArcSwap::from_pointee(DashMap::with_hasher(FxBuildHasher)),
-            active_health_check_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
+            active_health_check_state: ArcSwap::default(),
             flapping_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
             health_check_tasks: TaskRegistry::new(),
             retry_budget_states: PerConfigCache::new(),
@@ -120,9 +121,9 @@ impl ProxyState {
     fn on_reload(&self) {
         self.health_check_tasks.abort_all();
         self.retry_budget_states.clear();
-        // Since active health check state is set on first (immediately),
-        // and later (after delays) health checks, let's just clear it all.
-        self.active_health_check_state.clear();
+        // An aborted probe can still be storing its result. It goes to the map
+        // that it started with, which the new configuration does not use.
+        self.active_health_check_state.store(Arc::default());
         self.algorithms.swap(Arc::default());
     }
 
@@ -167,7 +168,7 @@ impl ProxyState {
         self.health_check_tasks.ensure(config_keys, || {
             let task = health_check::spawn_health_check_task(
                 config.upstreams.clone(),
-                Arc::clone(&self.active_health_check_state),
+                self.active_health_check_state.load_full(),
                 Arc::clone(&self.dns_caches),
                 &runtime_handle,
                 Arc::new(ctx.events.clone()),
@@ -319,5 +320,21 @@ impl Module for ReverseProxyModule {
         )));
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a probe of the old configuration that ends during a reload
+    // does not decide about a backend of the new one.
+    #[test]
+    fn a_reload_separates_the_results_of_old_probes() {
+        let state = ProxyState::new(Arc::default());
+        let used_by_old_probe = state.active_health_check_state.load_full();
+        state.on_reload();
+        let used_by_new_requests = state.active_health_check_state.load_full();
+        assert!(!Arc::ptr_eq(&used_by_old_probe, &used_by_new_requests));
     }
 }

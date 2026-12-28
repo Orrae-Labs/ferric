@@ -290,13 +290,17 @@ pub(crate) struct HealthCheckState {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) type HealthCheckStateMap = std::sync::Arc<
-    dashmap::DashMap<
-        std::sync::Arc<super::upstream::ResolvedUpstream>,
-        HealthCheckState,
-        rustc_hash::FxBuildHasher,
-    >,
+pub(crate) type HealthCheckStates = dashmap::DashMap<
+    std::sync::Arc<super::upstream::ResolvedUpstream>,
+    HealthCheckState,
+    rustc_hash::FxBuildHasher,
 >;
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type HealthCheckStateMap = std::sync::Arc<HealthCheckStates>;
 
 #[cfg(test)]
 mod tests {

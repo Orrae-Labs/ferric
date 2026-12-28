@@ -97,6 +97,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
         });
 
         let conn_manager = self.state.get_conn_manager();
+        let health_check_state = self.state.active_health_check_state.load_full();
 
         let shared = crate::proxy::ProxyShared {
             cm: &conn_manager,
@@ -107,7 +108,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             affinity_map: &affinity_map,
             conn_state: Some(&self.state.conn_state),
             ewma_state: Some(&self.state.ewma_state),
-            health_check_state: Some(&self.state.active_health_check_state),
+            health_check_state: Some(&health_check_state),
             retry_budget: retry_budget.as_ref(),
         };
         let result = crate::proxy::execute_proxy(ctx, &mut config, &shared).await;
@@ -137,7 +138,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
                 backend,
                 &self.state.circuit_breaker_state,
                 &self.state.flapping_state,
-                &self.state.active_health_check_state,
+                &health_check_state,
                 &self.state.conn_state,
                 config.slow_start_duration(),
             );

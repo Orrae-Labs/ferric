@@ -182,6 +182,7 @@
 - **`ferron.proxy.circuit.open_total` and `partial_state` no longer drift**: `open_total` fell by one with each recovery and became negative, and `partial_state` went to `-1` for the `closed` state when a circuit opened. They now match the documentation, also when requests arrive together.
 - **A stalled probe no longer stops the health checks**: `timeout` of `active_check` ended when the response headers arrived. With `body_match`, a backend that then stopped sending stopped the checks of all backends in the `proxy` block, so a failed backend stayed in rotation. The timeout now covers the whole probe.
 - **Health checks read at most 1 MiB of a response**: with `body_match`, Ferron kept the whole body in memory, however large. It now searches the first 1 MiB, so text after that no longer matches.
+- **Old health probes end with a reload**: a probe that was in progress during a reload kept running, and its result could mark a backend of the new configuration as unhealthy.
 
 #### Forward proxy
 
