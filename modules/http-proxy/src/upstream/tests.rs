@@ -351,8 +351,8 @@ fn test_backend_set_reports_overloaded_exclusions() {
     circuit_breaker_state.insert(
         upstreams[0].clone(),
         crate::types::circuit::CircuitBreakerState {
-            status: Arc::new(std::sync::atomic::AtomicU8::new(
-                crate::types::circuit::CIRCUIT_BREAKER_STATUS_HALFOPEN,
+            status: Arc::new(crate::types::circuit::AtomicCircuitStatus::new(
+                crate::types::circuit::CircuitStatus::HalfOpen,
             )),
             half_open_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             ..Default::default()
@@ -411,8 +411,8 @@ fn test_backend_set_reoffers_circuit_refused_backend_on_next_round() {
     circuit_breaker_state.insert(
         upstreams[0].clone(),
         crate::types::circuit::CircuitBreakerState {
-            status: Arc::new(std::sync::atomic::AtomicU8::new(
-                crate::types::circuit::CIRCUIT_BREAKER_STATUS_HALFOPEN,
+            status: Arc::new(crate::types::circuit::AtomicCircuitStatus::new(
+                crate::types::circuit::CircuitStatus::HalfOpen,
             )),
             half_open_in_flight: Arc::clone(&in_flight),
             ..Default::default()

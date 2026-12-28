@@ -6,7 +6,6 @@ use ferron_observability::{
     CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
     TraceAttributeValue,
 };
-use types::circuit::circuit_breaker_state_label;
 
 use crate::types;
 use crate::types::ConnectionsTrackState;
@@ -47,7 +46,7 @@ pub(crate) static PROXY_TLS_BUCKETS: &[f64] = &[0.001, 0.01, 0.05, 0.1, 0.5, 1.0
 )]
 pub(crate) type CircuitBreakerMetrics = Vec<(
     Arc<types::upstream::ResolvedUpstream>,
-    Option<(u8, Option<bool>)>,
+    Option<types::circuit::CircuitReading>,
 )>;
 
 #[expect(
@@ -185,10 +184,9 @@ pub(crate) fn inject_upstream_state_span_attributes(
 
     // Circuit breaker state
     if let Some(cb) = circuit_breaker_state.get(backend) {
-        let status = cb.status.load(std::sync::atomic::Ordering::Relaxed);
         sa.insert(
             "ferron.proxy.upstream.circuit_state",
-            TraceAttributeValue::StaticStr(circuit_breaker_state_label(status)),
+            TraceAttributeValue::StaticStr(cb.status.load().label()),
         );
     }
 

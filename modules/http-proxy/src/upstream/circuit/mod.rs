@@ -8,8 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::CircuitBreakerConfig;
 use crate::types::circuit::{
-    CIRCUIT_BREAKER_STATUS_CLOSED, CIRCUIT_BREAKER_STATUS_HALFOPEN, CIRCUIT_BREAKER_STATUS_OPEN,
-    CircuitBreakerState, CircuitBreakerStateMap,
+    CircuitBreakerState, CircuitBreakerStateMap, CircuitReading, CircuitStatus,
 };
 use crate::types::flapping::FlappingStateMap;
 use crate::types::upstream::ResolvedUpstream;
@@ -78,39 +77,38 @@ impl<'a> CircuitBreaker<'a> {
             return true;
         };
 
-        match state.status.load(Ordering::Relaxed) {
-            CIRCUIT_BREAKER_STATUS_CLOSED => true,
-            CIRCUIT_BREAKER_STATUS_OPEN => state
+        match state.status.load() {
+            CircuitStatus::Closed => true,
+            CircuitStatus::Open => state
                 .opened_at
                 .read()
                 .is_some_and(|opened_at| opened_at.elapsed() >= self.config.open_duration),
-            CIRCUIT_BREAKER_STATUS_HALFOPEN => !state.half_open_in_flight.load(Ordering::Relaxed),
-            _ => false,
+            CircuitStatus::HalfOpen => !state.half_open_in_flight.load(Ordering::Relaxed),
         }
     }
 
-    /// The current circuit breaker state for a specific upstream, if enabled
-    /// (state and optional flapping state)
+    /// `None` if the circuit breaker is disabled or has no entry for the
+    /// upstream.
     #[inline]
     #[must_use]
     pub(super) fn upstream_state(
         &self,
         upstream: &Arc<ResolvedUpstream>,
-    ) -> Option<(u8, Option<bool>)> {
-        let circuit_breaker_state = self
+    ) -> Option<CircuitReading> {
+        let status = self
             .config
             .enabled
             .then_some(self.state)
             .flatten()
             .and_then(|s| s.get(upstream))
-            .map(|s| s.status.load(Ordering::Relaxed));
-        circuit_breaker_state.map(|s| {
-            let flapping_state = (self.config.flapping_transitions > 0)
+            .map(|s| s.status.load());
+        status.map(|status| CircuitReading {
+            status,
+            is_flapping: (self.config.flapping_transitions > 0)
                 .then_some(self.flapping_state)
                 .flatten()
                 .and_then(|s| s.get(upstream))
-                .map(|s| s.is_flapping());
-            (s, flapping_state)
+                .map(|s| s.is_flapping()),
         })
     }
 
@@ -123,7 +121,7 @@ impl<'a> CircuitBreaker<'a> {
             .then_some(self.state)
             .flatten()
             .and_then(|s| s.get(upstream))
-            .is_some_and(|s| s.status.load(Ordering::Relaxed) == CIRCUIT_BREAKER_STATUS_OPEN)
+            .is_some_and(|s| s.status.load() == CircuitStatus::Open)
     }
 
     /// Record a circuit breaker slot acquisition attempt.
@@ -161,20 +159,19 @@ impl<'a> CircuitBreaker<'a> {
             state.downgrade()
         });
 
-        match state.status.load(Ordering::Relaxed) {
-            CIRCUIT_BREAKER_STATUS_CLOSED => (true, new_state),
-            CIRCUIT_BREAKER_STATUS_OPEN => {
+        match state.status.load() {
+            CircuitStatus::Closed => (true, new_state),
+            CircuitStatus::Open => {
                 let Some(opened_at) = self.open_period_elapsed(&state) else {
                     return (false, new_state);
                 };
                 self.enter_half_open(&state, upstream, opened_at);
                 (true, true)
             }
-            CIRCUIT_BREAKER_STATUS_HALFOPEN => (
+            CircuitStatus::HalfOpen => (
                 !state.half_open_in_flight.swap(true, Ordering::Relaxed),
                 new_state,
             ),
-            _ => (false, new_state), // Possibly corrupted state
         }
     }
 
@@ -204,9 +201,7 @@ impl<'a> CircuitBreaker<'a> {
         upstream: &Arc<ResolvedUpstream>,
         opened_at: Instant,
     ) {
-        state
-            .status
-            .store(CIRCUIT_BREAKER_STATUS_HALFOPEN, Ordering::Relaxed);
+        state.status.store(CircuitStatus::HalfOpen);
         *state.opened_at.write() = None;
         state.half_open_in_flight.store(true, Ordering::Relaxed);
         state.half_open_pass_count.store(0, Ordering::Relaxed);
@@ -245,8 +240,8 @@ impl<'a> CircuitBreaker<'a> {
         emit_circuit_transition_metric(
             self.event_sink,
             upstream,
-            Some(CIRCUIT_BREAKER_STATUS_OPEN),
-            CIRCUIT_BREAKER_STATUS_HALFOPEN,
+            Some(CircuitStatus::Open),
+            CircuitStatus::HalfOpen,
             self.event_trace_context.clone(),
             self.metrics_resolved_ip,
         );
@@ -269,12 +264,10 @@ impl<'a> CircuitBreaker<'a> {
         state: &CircuitBreakerState,
         upstream: &Arc<ResolvedUpstream>,
         now: Instant,
-        old_status: Option<u8>,
+        old_status: Option<CircuitStatus>,
         (message, summary): (impl FnOnce(&str) -> String, &'static str),
     ) {
-        state
-            .status
-            .store(CIRCUIT_BREAKER_STATUS_OPEN, Ordering::Relaxed);
+        state.status.store(CircuitStatus::Open);
         state.half_open_in_flight.store(false, Ordering::Relaxed);
         state.half_open_pass_count.store(0, Ordering::Relaxed);
         if let Some(rf) = &state.recent_failures {
@@ -303,7 +296,7 @@ impl<'a> CircuitBreaker<'a> {
             self.event_sink,
             upstream,
             old_status,
-            CIRCUIT_BREAKER_STATUS_OPEN,
+            CircuitStatus::Open,
             self.event_trace_context.clone(),
             self.metrics_resolved_ip,
         );
@@ -469,8 +462,8 @@ pub(crate) fn emit_circuit_metric(
 fn emit_circuit_transition_metric(
     event_sink: &ferron_observability::CompositeEventSink,
     upstream: &Arc<ResolvedUpstream>,
-    old_state: Option<u8>,
-    new_state: u8,
+    old_state: Option<CircuitStatus>,
+    new_state: CircuitStatus,
     trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
@@ -506,9 +499,7 @@ fn emit_circuit_transition_metric(
         let mut old_attributes = attributes.clone();
         old_attributes.push((
             "ferron.proxy.upstream.circuit_state",
-            MetricAttributeValue::StaticStr(crate::types::circuit::circuit_breaker_state_label(
-                old_state,
-            )),
+            MetricAttributeValue::StaticStr(old_state.label()),
         ));
 
         event_sink.emit(Event::Metric(MetricEvent {
@@ -525,9 +516,7 @@ fn emit_circuit_transition_metric(
     let mut new_attributes = attributes;
     new_attributes.push((
         "ferron.proxy.upstream.circuit_state",
-        MetricAttributeValue::StaticStr(crate::types::circuit::circuit_breaker_state_label(
-            new_state,
-        )),
+        MetricAttributeValue::StaticStr(new_state.label()),
     ));
 
     event_sink.emit(Event::Metric(MetricEvent {
@@ -594,13 +583,13 @@ fn record_circuit_breaker_failure(
         metrics_resolved_ip,
     );
 
-    match state.status.load(Ordering::Relaxed) {
-        CIRCUIT_BREAKER_STATUS_HALFOPEN => {
+    match state.status.load() {
+        CircuitStatus::HalfOpen => {
             breaker.open_circuit(
                 &state,
                 upstream,
                 now,
-                Some(CIRCUIT_BREAKER_STATUS_HALFOPEN),
+                Some(CircuitStatus::HalfOpen),
                 (
                     |upstream_id| {
                         format!(
@@ -612,11 +601,11 @@ fn record_circuit_breaker_failure(
             );
             true
         }
-        CIRCUIT_BREAKER_STATUS_OPEN => {
+        CircuitStatus::Open => {
             *state.opened_at.write() = Some(now);
             new_state
         }
-        CIRCUIT_BREAKER_STATUS_CLOSED
+        CircuitStatus::Closed
             if state.recent_failures.as_ref().is_none_or(|rf| {
                 rf.force_push(now)
                     .is_some_and(|timestamp| now.duration_since(timestamp) < circuit_breaker.window)
@@ -626,7 +615,7 @@ fn record_circuit_breaker_failure(
                 &state,
                 upstream,
                 now,
-                (!new_state).then_some(CIRCUIT_BREAKER_STATUS_CLOSED),
+                (!new_state).then_some(CircuitStatus::Closed),
                 (
                     |upstream_id| {
                         format!(
@@ -639,7 +628,7 @@ fn record_circuit_breaker_failure(
             );
             true
         }
-        _ => new_state,
+        CircuitStatus::Closed => new_state,
     }
 }
 
@@ -664,7 +653,7 @@ fn record_circuit_breaker_success(
     // Fast path: bail if not in HALFOPEN state.
     if circuit_breaker_state
         .get(upstream)
-        .is_none_or(|s| s.status.load(Ordering::Relaxed) != CIRCUIT_BREAKER_STATUS_HALFOPEN)
+        .is_none_or(|s| s.status.load() != CircuitStatus::HalfOpen)
     {
         return false;
     }
@@ -677,9 +666,7 @@ fn record_circuit_breaker_success(
     let half_open_pass_count = state.half_open_pass_count.fetch_add(1, Ordering::Relaxed) + 1;
 
     if half_open_pass_count >= circuit_breaker.consecutive_passes {
-        state
-            .status
-            .store(CIRCUIT_BREAKER_STATUS_CLOSED, Ordering::Relaxed);
+        state.status.store(CircuitStatus::Closed);
         *state.opened_at.write() = None;
         state.half_open_pass_count.store(0, Ordering::Relaxed);
         if let Some(rf) = &state.recent_failures {
@@ -724,8 +711,8 @@ fn record_circuit_breaker_success(
         emit_circuit_transition_metric(
             event_sink,
             upstream,
-            Some(CIRCUIT_BREAKER_STATUS_HALFOPEN),
-            CIRCUIT_BREAKER_STATUS_CLOSED,
+            Some(CircuitStatus::HalfOpen),
+            CircuitStatus::Closed,
             event_trace_context.clone(),
             metrics_resolved_ip,
         );
@@ -786,7 +773,7 @@ impl Drop for CircuitBreakerHalfOpenTimeoutGuard<'_> {
     fn drop(&mut self) {
         if let Some(state_map) = self.state
             && let Some(state) = state_map.get(self.upstream)
-            && state.status.load(Ordering::Relaxed) == CIRCUIT_BREAKER_STATUS_HALFOPEN
+            && state.status.load() == CircuitStatus::HalfOpen
         {
             state.half_open_in_flight.store(false, Ordering::Relaxed);
             let (log_attributes, upstream_id) =

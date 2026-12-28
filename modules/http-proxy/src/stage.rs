@@ -14,7 +14,7 @@ use ferron_observability::{MetricAttributeValue, MetricEvent, MetricType, Metric
 use crate::ProxyState;
 use crate::config::ProxyConfig;
 use crate::metrics::ProxyMetrics;
-use crate::types::circuit::circuit_breaker_state_label;
+use crate::types::circuit::{CircuitReading, CircuitStatus};
 use crate::types::error::ProxyError;
 use crate::types::retry_budget::SharedRetryBudget;
 use crate::types::upstream::ResolvedUpstream;
@@ -320,39 +320,43 @@ fn upstream_attributes(metrics: &ProxyMetrics, resolved_ip: bool) -> MetricAttri
         })
 }
 
+/// Which status stands for a backend when several of its addresses are
+/// reported as one: the highest wins.
+const fn merge_rank(status: CircuitStatus) -> u8 {
+    match status {
+        CircuitStatus::Closed => 2,
+        CircuitStatus::HalfOpen => 1,
+        CircuitStatus::Open => 0,
+    }
+}
+
 /// Emit circuit breaker state gauges (and unhealthy events for open circuits).
 fn emit_circuit_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolved_ip: bool) {
     let mut circuit_state_metrics = metrics.circuit_breaker_metrics.clone();
     if !resolved_ip {
         let mut csm_duptrack: rustc_hash::FxHashSet<(String, Option<String>)> =
             rustc_hash::FxHashSet::default();
-        // closed > half-open > open > unspecified
-        circuit_state_metrics.sort_unstable_by_key(|(_, s)| {
-            // Reverse, so it's descending, not ascending
-            std::cmp::Reverse(s.and_then(|s| match s.0 {
-                crate::types::circuit::CIRCUIT_BREAKER_STATUS_CLOSED => Some(2),
-                crate::types::circuit::CIRCUIT_BREAKER_STATUS_OPEN => Some(0),
-                crate::types::circuit::CIRCUIT_BREAKER_STATUS_HALFOPEN => Some(1),
-                _ => None,
-            }))
+        circuit_state_metrics.sort_unstable_by_key(|(_, reading)| {
+            // Reverse, so it's descending, not ascending. No reading sorts last.
+            std::cmp::Reverse(reading.map(|reading| merge_rank(reading.status)))
         });
         circuit_state_metrics
             .retain(|(u, _)| csm_duptrack.insert((u.proxy_to.clone(), u.proxy_unix.clone())));
     }
-    for (backend, state) in circuit_state_metrics
+    for (backend, status) in circuit_state_metrics
         .into_iter()
-        .filter_map(|(u, s)| s.map(|s| (u, s.0)))
+        .filter_map(|(u, reading)| reading.map(|reading| (u, reading.status)))
     {
         emit_circuit_metric(
             &ctx.events,
             &backend,
             "ferron.proxy.circuit.state",
             ferron_observability::MetricType::Gauge,
-            ferron_observability::MetricValue::U64(u64::from(state)),
+            ferron_observability::MetricValue::U64(u64::from(status.code())),
             current_event_trace_context(ctx),
             resolved_ip,
         );
-        if state == crate::types::circuit::CIRCUIT_BREAKER_STATUS_OPEN {
+        if status == CircuitStatus::Open {
             // The metrics above are logged only when circuit breaker state changes.
             // Code below executes when the circuit breaker is opened.
             // Therefore, emit a backend unhealthy event here.
@@ -369,6 +373,8 @@ fn emit_circuit_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolve
 
 /// Emit circuit breaker flapping gauges.
 fn emit_flapping_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolved_ip: bool) {
+    let is_flapping =
+        |reading: Option<&CircuitReading>| reading.and_then(|reading| reading.is_flapping);
     let mut flapping_state_metrics = metrics.circuit_breaker_metrics.clone();
     if !resolved_ip {
         let mut fsm_duptrack: rustc_hash::FxHashSet<(String, Option<String>)> =
@@ -376,13 +382,13 @@ fn emit_flapping_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolv
         // Some(true) > Some(false) > None
         // Also, Reverse, so it's descending, not ascending
         flapping_state_metrics
-            .sort_unstable_by_key(|(_, s)| std::cmp::Reverse(s.and_then(|s| s.1)));
+            .sort_unstable_by_key(|(_, reading)| std::cmp::Reverse(is_flapping(reading.as_ref())));
         flapping_state_metrics
             .retain(|(u, _)| fsm_duptrack.insert((u.proxy_to.clone(), u.proxy_unix.clone())));
     }
     for (backend, flapping) in flapping_state_metrics
         .into_iter()
-        .filter_map(|(u, s)| s.and_then(|s| s.1).map(|s| (u, s)))
+        .filter_map(|(u, reading)| is_flapping(reading.as_ref()).map(|flapping| (u, flapping)))
     {
         emit_flapping_metric(
             &ctx.events,
@@ -837,10 +843,9 @@ impl ReverseProxyStage {
         );
         // Inject circuit breaker state for the selected backend
         if let Some(cb_state) = self.state.circuit_breaker_state.get(backend) {
-            let status = cb_state.status.load(std::sync::atomic::Ordering::Relaxed);
             log_fields.insert(
                 "ferron.proxy.circuit_breaker_state".into(),
-                CustomAccessLogField::String(circuit_breaker_state_label(status).to_string()),
+                CustomAccessLogField::String(cb_state.status.load().label().to_string()),
             );
         }
     }

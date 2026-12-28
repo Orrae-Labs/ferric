@@ -1,14 +1,14 @@
 #![cfg(test)]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use parking_lot::RwLock;
 use rustc_hash::FxBuildHasher;
 
-use crate::types::circuit::CircuitBreakerState;
+use crate::types::circuit::AtomicCircuitStatus;
 use crate::types::upstream::ResolvedUpstream;
 use crate::upstream::AffinityMap;
 use crate::upstream::BackendSet;
@@ -114,7 +114,7 @@ fn test_backend_set_skips_open_circuit_breaker_backend() {
     circuit_breaker_state.insert(
         upstreams[0].clone(),
         CircuitBreakerState {
-            status: Arc::new(AtomicU8::new(CIRCUIT_BREAKER_STATUS_OPEN)),
+            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Open)),
             opened_at: Arc::new(RwLock::new(Some(Instant::now()))),
             ..Default::default()
         },
@@ -165,7 +165,7 @@ fn test_try_acquire_delegates_decision_to_is_available() {
     circuit_breaker_state.insert(
         upstream.clone(),
         CircuitBreakerState {
-            status: Arc::new(AtomicU8::new(CIRCUIT_BREAKER_STATUS_HALFOPEN)),
+            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::HalfOpen)),
             half_open_in_flight: Arc::new(AtomicBool::new(true)),
             ..Default::default()
         },
@@ -173,17 +173,14 @@ fn test_try_acquire_delegates_decision_to_is_available() {
     assert!(!cb.is_available(&upstream));
     assert!(!cb.try_acquire(&upstream).0);
     let state = circuit_breaker_state.get(&upstream).unwrap();
-    assert_eq!(
-        state.status.load(Ordering::Relaxed),
-        CIRCUIT_BREAKER_STATUS_HALFOPEN
-    );
+    assert_eq!(state.status.load(), CircuitStatus::HalfOpen);
     drop(state);
 
     // Open within the cooldown window: unavailable and rejected without transition.
     circuit_breaker_state.insert(
         upstream.clone(),
         CircuitBreakerState {
-            status: Arc::new(AtomicU8::new(CIRCUIT_BREAKER_STATUS_OPEN)),
+            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Open)),
             opened_at: Arc::new(RwLock::new(Some(Instant::now()))),
             ..Default::default()
         },
@@ -193,7 +190,7 @@ fn test_try_acquire_delegates_decision_to_is_available() {
     circuit_breaker_state.insert(
         upstream.clone(),
         CircuitBreakerState {
-            status: Arc::new(AtomicU8::new(CIRCUIT_BREAKER_STATUS_OPEN)),
+            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Open)),
             opened_at: Arc::new(RwLock::new(Some(
                 Instant::now().checked_sub(Duration::from_secs(2)).unwrap(),
             ))),
@@ -206,12 +203,12 @@ fn test_try_acquire_delegates_decision_to_is_available() {
         .get(&upstream)
         .map(|state| {
             (
-                state.status.load(Ordering::Relaxed),
+                state.status.load(),
                 state.half_open_in_flight.load(Ordering::Relaxed),
             )
         })
         .unwrap();
-    assert_eq!(status, CIRCUIT_BREAKER_STATUS_HALFOPEN);
+    assert_eq!(status, CircuitStatus::HalfOpen);
     assert!(half_open_in_flight);
 }
 
@@ -236,7 +233,7 @@ fn test_circuit_breaker_transitions_to_half_open_and_closes_after_success() {
     circuit_breaker_state.insert(
         upstream.clone(),
         CircuitBreakerState {
-            status: Arc::new(AtomicU8::new(CIRCUIT_BREAKER_STATUS_OPEN)),
+            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Open)),
             opened_at: Arc::new(RwLock::new(Some(
                 Instant::now().checked_sub(Duration::from_secs(2)).unwrap(),
             ))),
@@ -289,7 +286,7 @@ fn test_circuit_breaker_reopens_after_half_open_failure() {
     circuit_breaker_state.insert(
         upstream.clone(),
         CircuitBreakerState {
-            status: Arc::new(AtomicU8::new(CIRCUIT_BREAKER_STATUS_HALFOPEN)),
+            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::HalfOpen)),
             half_open_in_flight: Arc::new(AtomicBool::new(true)),
             ..Default::default()
         },
