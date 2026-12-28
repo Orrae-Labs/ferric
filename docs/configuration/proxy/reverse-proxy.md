@@ -171,7 +171,7 @@ example.com {
 
 | Nested directive     | Arguments           | Description                                                                                                                                                 | Default   |
 | -------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `limit`              | `<number>`          | Maximum concurrent connections to this upstream.                                                                                                            | unlimited |
+| `limit`              | `<number>`          | Maximum concurrent connections to this upstream for each worker thread.                                                                                                            | unlimited |
 | `idle_timeout`       | `<duration>`        | Keep-alive idle timeout. Ferron evicts connections idle longer than this from the pool.                                                                     | `60s`     |
 | `connection_timeout` | `<duration\|false>` | Maximum time to connect, and before that to wait for a free connection if a limit is reached. Set to `false` to disable.                                                                                       | `2s`      |
 | `unix`               | `<path>`            | Connect through a Unix domain socket instead of TCP. The URL scheme is still required.                                                                      | TCP       |
@@ -203,7 +203,7 @@ A name that starts with `_https.`, such as `_https._tcp.example.com`, makes Ferr
 | Nested directive     | Arguments           | Description                                                                                                                                                            | Default   |
 | -------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
 | `dns_servers`        | `<string>`          | Comma-separated DNS server IPs. Uses the system resolver if empty.                                                                                                     | system    |
-| `limit`              | `<number>`          | Maximum concurrent connections per resolved backend.                                                                                                                   | unlimited |
+| `limit`              | `<number>`          | Maximum concurrent connections per resolved backend for each worker thread.                                                                                                                   | unlimited |
 | `idle_timeout`       | `<duration>`        | Keep-alive idle timeout per resolved backend.                                                                                                                          | `60s`     |
 | `connection_timeout` | `<duration\|false>` | Maximum time to connect, and before that to wait for a free connection if a limit is reached. Set to `false` to disable.                                                                                                  | `2s`      |
 | `weight`             | `<number>`          | Multiplier for DNS SRV weights. Effective weight is `dns_weight × config_weight`. `1` uses the DNS weights as-is. Supported by all algorithms and by session affinity. | 1         |
@@ -504,6 +504,8 @@ Ferron keeps a keep-alive connection pool for upstream backends:
 `proxy_concurrent_conns` sets the global maximum number of concurrent TCP connections in the keep-alive pool across all upstream backends. Unix socket connections are always unbounded.
 
 Ferron divides the limit evenly among the CPU threads and rounds up, so one thread can reach its share before the server reaches the limit. Idle connections count toward the limit, but they don't keep a request waiting: Ferron closes an idle connection to make room, a closed or expired one first, and else the least recently used one. A request waits only while other requests use every connection that the limit allows.
+
+The `limit` of an upstream applies to each worker thread on its own. Ferron runs one worker thread per CPU, or per core listed in [`cpu_affinity`](/docs/configuration/server/core-directives), so with `limit 100` on 4 CPUs, the backend can get up to 400 connections at once. To protect a backend that takes a fixed number of connections, divide that number by the number of worker threads.
 
 A request waits for a free connection for at most the `connection_timeout` of the upstream, whether `proxy_concurrent_conns` or the `limit` of the upstream is reached. Ferron then tries another backend if `retry_connection` allows it, and otherwise returns `503 Service Unavailable` and logs an error with the `error.type` `no_free_connection`. This doesn't count as a failure of the backend for the circuit breaker. If you use `limit` to queue requests for a slow backend, raise `connection_timeout` to the longest acceptable wait. With `connection_timeout false`, only the [`timeout`](/docs/configuration/server/host) of the request ends the wait.
 

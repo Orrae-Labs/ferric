@@ -249,7 +249,7 @@ impl Drop for PooledConnection {
 pub(crate) struct ConnectionManager {
     /// Pre-thread global limit. Uses `AtomicUsize` for thread-safe interior mutability.
     global_limit_per_thread: AtomicUsize,
-    /// Per-upstream local limits, already scaled to the per-thread capacity.
+    /// Per-upstream limits as configured. Each thread applies them on its own.
     local_limits: parking_lot::RwLock<FxHashMap<Arc<ResolvedUpstream>, usize>>,
     /// Available parallelism for thread-local pool sizing.
     available_parallelism: usize,
