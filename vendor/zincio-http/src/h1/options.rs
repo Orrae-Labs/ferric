@@ -150,6 +150,9 @@ impl Http1Options {
     /// stops, because the client could lose the response otherwise (RFC 9112 section 9.6). With
     /// `None`, it does not read that, and waits for the stream without a limit. Defaults to
     /// **10 seconds**.
+    ///
+    /// This also limits how long a task can go on reading the body of a request after the response.
+    /// Then the body breaks off, and the connection ends.
     pub fn close_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.close_timeout = timeout;
         self

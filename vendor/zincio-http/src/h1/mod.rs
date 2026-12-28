@@ -715,15 +715,16 @@ where
                                 // Another task may still read the body. A file goes first, since
                                 // the client may wait for the response.
                                 if written.zerocopy.is_none() {
-                                    poll_fn(|cx| {
+                                    let passed_on = poll_fn(|cx| {
                                         let _watching = body.as_mut().poll(cx);
                                         if is_body_passed_on.get() {
-                                            Poll::Ready(())
+                                            Poll::Ready(Ok(()))
                                         } else {
                                             Poll::Pending
                                         }
-                                    })
-                                    .await;
+                                    });
+                                    // After that, the body breaks off for the task.
+                                    let _late = within(self.options.close_timeout, passed_on).await;
                                 }
                                 Some((written, is_upgrade))
                             }

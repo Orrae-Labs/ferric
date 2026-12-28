@@ -1,8 +1,10 @@
 #![cfg(feature = "h1")]
 //! Clients that stop in the middle of a request or a response, or are slow.
 
+use std::cell::Cell;
 use std::convert::Infallible;
 use std::io::{self, Read as _, Write as _};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -197,4 +199,43 @@ fn a_client_that_is_still_sending_gets_the_answer() {
     let response = client.join().unwrap();
     assert!(response.starts_with("HTTP/1.1 413 "), "{response}");
     assert!(response.ends_with("\r\n\r\ntoo large"), "{response}");
+}
+
+// Requirement: a task that keeps the body of a request does not keep the connection long after the
+// response, however slowly the rest arrives.
+#[test]
+fn a_body_that_a_task_keeps_ends_with_the_connection() {
+    for is_read in [false, true] {
+        run(async move {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let options = Http1Options::new().close_timeout(Some(LIMIT));
+            let (body_tx, body_rx) = tokio::sync::oneshot::channel();
+            let body_tx = Rc::new(Cell::new(Some(body_tx)));
+            let served = zincio::spawn(Http1::new(server, options).handle(move |request| {
+                let sent = body_tx.take().unwrap().send(request.into_body());
+                async move {
+                    assert!(sent.is_ok());
+                    Ok::<_, io::Error>(Response::new(Full::new(Bytes::from("early"))))
+                }
+            }));
+            let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\n";
+            client.write_all(head.as_bytes()).await.unwrap();
+            let body = body_rx.await.unwrap();
+            let start = Instant::now();
+            let reader = zincio::spawn(async move {
+                if !is_read {
+                    zincio::time::sleep(6 * LIMIT).await;
+                }
+                body.collect().await.map(|_body| ())
+            });
+            while client.write_all(b"x").await.is_ok() {
+                zincio::time::sleep(LIMIT / 10).await;
+            }
+            // The wait for the body, and the one for the client to stop
+            assert!(start.elapsed() < 3 * LIMIT, "{:?}", start.elapsed());
+            served.await.unwrap();
+            let error = reader.await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        });
+    }
 }
