@@ -239,3 +239,20 @@ fn a_body_that_a_task_keeps_ends_with_the_connection() {
         });
     }
 }
+
+// Requirement: RFC 9112 section 9.2. Without a request, there is nothing to respond to.
+#[test]
+fn a_request_head_that_stops_is_refused_but_silence_is_not() {
+    for (sent, expected) in [("", ""), ("GET / HT", "HTTP/1.1 408 ")] {
+        run(async move {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let options = Http1Options::new().header_read_timeout(Some(LIMIT));
+            zincio::spawn(echo(server, options));
+            client.write_all(sent.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).await.unwrap();
+            assert!(response.starts_with(expected), "{sent:?}: {response}");
+            assert_eq!(response.is_empty(), expected.is_empty(), "{response}");
+        });
+    }
+}

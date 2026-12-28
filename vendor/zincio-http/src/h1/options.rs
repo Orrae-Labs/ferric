@@ -101,7 +101,8 @@ impl Http1Options {
     /// Sets the timeout for reading the complete request head.
     ///
     /// If the client does not send a full set of request headers within this
-    /// duration the connection is closed with a `408 Request Timeout` response.
+    /// duration the connection is closed with a `408 Request Timeout` response,
+    /// or without a response if the client has not sent anything.
     /// Pass `None` to disable the timeout entirely. Defaults to **30 seconds**.
     pub fn header_read_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.header_read_timeout = timeout;

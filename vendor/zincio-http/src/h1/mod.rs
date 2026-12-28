@@ -455,8 +455,8 @@ where
                     // Graceful shutdown
                     return ConnectionEnd::Orderly;
                 }
-                Err(_) if self.connection_idle => {
-                    // Idle connection
+                Err(_) if self.read_buf.is_empty() => {
+                    // Without a request, there is nothing to respond to (RFC 9112 section 9.2).
                     return ConnectionEnd::Orderly;
                 }
                 Err(_) => {
