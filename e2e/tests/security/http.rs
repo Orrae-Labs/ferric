@@ -43,7 +43,6 @@ async fn test_url_canonicalization_rejects_null_bytes() {
         .await
         .expect("Failed to send request");
 
-    // Should reject with 400 Bad Request, not process the path
     assert_eq!(
         response.status(),
         reqwest::StatusCode::BAD_REQUEST,

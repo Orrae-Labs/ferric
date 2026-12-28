@@ -99,7 +99,6 @@ async fn test_header_add_then_remove() {
 
     assert_eq!(response.status(), 200, "Expected 200 OK");
 
-    // X-Temp should be removed by the subsequent -X-Temp directive
     assert!(
         !response.headers().contains_key("x-temp"),
         "X-Temp header should have been removed by header -X-Temp"
