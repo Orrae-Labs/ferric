@@ -246,6 +246,10 @@ impl<'a> CircuitBreaker<'a> {
         emit_count(upstream, &count, 1, trace_context);
     }
 
+    /// `upstream_time_secs` is `None` if the time of the backend is unknown. With
+    /// a latency threshold, the response then says nothing about the backend,
+    /// unless it is a failure by its status.
+    ///
     /// Returns whether the circuit changed, like [`Self::record_failure`].
     pub(crate) fn record_response(
         &self,
@@ -258,14 +262,16 @@ impl<'a> CircuitBreaker<'a> {
             return false;
         };
         let is_5xx_failure = config.record_5xx && (500..600).contains(&status);
-        let is_latency_failure = config.latency_threshold.is_some_and(|threshold| {
-            upstream_time_secs.is_some_and(|t| Duration::from_secs_f64(t) > threshold)
+        // `None` if the latency should decide but is unknown.
+        let is_in_time = config.latency_threshold.map_or(Some(true), |threshold| {
+            upstream_time_secs.map(|time| Duration::from_secs_f64(time) <= threshold)
         });
 
-        if is_5xx_failure || is_latency_failure {
-            self.record_failure(upstream, admission)
-        } else {
-            self.record_success(upstream, admission)
+        match (is_5xx_failure, is_in_time) {
+            (true, _) | (false, Some(false)) => self.record_failure(upstream, admission),
+            (false, Some(true)) => self.record_success(upstream, admission),
+            // The end of the request frees the slot of a trial.
+            (false, None) => false,
         }
     }
 

@@ -542,6 +542,36 @@ fn a_response_counts_as_a_failure_only_as_configured() {
     }
 }
 
+// Requirement: a trial whose latency is unknown, because of a slow client, does
+// not close the circuit of a slow backend. The next request makes the trial.
+#[test]
+fn a_trial_without_a_known_latency_has_no_result() {
+    let fixture = Fixture::new();
+    let config = CircuitBreakerConfig {
+        latency_threshold: Some(Duration::from_millis(100)),
+        record_5xx: true,
+        ..config(Duration::ZERO)
+    };
+    let respond = |admission, status, seconds| {
+        fixture
+            .breaker(&config)
+            .record_response(&fixture.upstream, admission, status, seconds)
+    };
+    let admission = fixture.admit(&config);
+    fixture.fail(&config, admission);
+
+    let trial = fixture.admit(&config);
+    assert!(!respond(trial, 200, None));
+    assert_eq!(fixture.status(), CircuitStatus::HalfOpen);
+    fixture.guard(trial).finish();
+    let trial = fixture.admit(&config);
+    assert!(respond(trial, 500, None), "the status is known");
+    assert_eq!(fixture.status(), CircuitStatus::Open);
+    let trial = fixture.admit(&config);
+    assert!(respond(trial, 200, Some(0.05)));
+    assert_eq!(fixture.status(), CircuitStatus::Closed);
+}
+
 #[test]
 fn a_disabled_circuit_breaker_ignores_an_open_circuit_and_records_nothing() {
     let fixture = Fixture::new();
