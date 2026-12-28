@@ -16,7 +16,7 @@ use std::io::Seek;
 use std::ops::Deref;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ferron_core::config::ServerConfigurationValue;
@@ -506,8 +506,13 @@ fn open_directory_fallback(
     file_result
 }
 
-/// Check for symlinks in the path traversal chain (if enabled).
-/// Returns an error if a forbidden symlink is found.
+/// Checks every component of `path` below `root` for symlinks, unless `mode`
+/// allows them all.
+///
+/// # Errors
+///
+/// Returns an error for a forbidden symlink, for a path that is not below
+/// `root`, and for a component that cannot be examined.
 #[expect(
     clippy::future_not_send,
     reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
@@ -517,44 +522,48 @@ async fn check_symlinks_in_path(path: &Path, root: &Path, mode: SymlinkMode) -> 
         return Ok(());
     }
 
+    let outside_root = || io::Error::new(io::ErrorKind::PermissionDenied, "path outside the root");
+    let below_root = path.strip_prefix(root).map_err(|_| outside_root())?;
     let mut current = root.to_path_buf();
 
-    for component in path
-        .strip_prefix(root)
-        .unwrap_or_else(|_| Path::new(""))
-        .components()
-    {
-        current.push(component);
+    for component in below_root.components() {
+        match component {
+            Component::Normal(name) => current.push(name),
+            Component::CurDir => continue,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(outside_root());
+            }
+        }
 
-        match zincio::fs::symlink_metadata(&current).await {
-            Ok(metadata) if metadata.is_symlink() => {
-                match mode {
-                    SymlinkMode::On => {
+        // The errors are those that opening the file would give.
+        let metadata = zincio::fs::symlink_metadata(&current).await?;
+        if !metadata.is_symlink() {
+            continue;
+        }
+        match mode {
+            SymlinkMode::On => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "symlinks not allowed",
+                ));
+            }
+            SymlinkMode::IfNotOwner => {
+                // The UID check is Unix-specific, skip it on other platforms
+                // Based on NGINX disable_symlinks if_not_owner (UID comparison basically)
+                #[cfg(unix)]
+                {
+                    let same_owner = zincio::fs::metadata(&current)
+                        .await
+                        .is_ok_and(|canonical| metadata.uid() == canonical.uid());
+                    if !same_owner {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
-                            "symlinks not allowed",
+                            "different-owner symlinks not allowed",
                         ));
                     }
-                    SymlinkMode::IfNotOwner => {
-                        // The UID check is Unix-specific, skip it on other platforms
-                        // Based on NGINX disable_symlinks if_not_owner (UID comparison basically)
-                        #[cfg(unix)]
-                        {
-                            let same_owner = zincio::fs::metadata(&current)
-                                .await
-                                .is_ok_and(|canonical| metadata.uid() == canonical.uid());
-                            if !same_owner {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::PermissionDenied,
-                                    "different-owner symlinks not allowed",
-                                ));
-                            }
-                        }
-                    }
-                    SymlinkMode::Off => {} // Already checked above
                 }
             }
-            _ => {} // Not a symlink or doesn't exist, continue
+            SymlinkMode::Off => {} // Already checked above
         }
     }
 
@@ -665,5 +674,55 @@ mod tests {
                 );
             }
         });
+    }
+
+    // Requirement: what cannot be checked is not opened.
+    #[cfg(unix)]
+    #[test]
+    fn unchecked_paths_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("f"), "content").unwrap();
+        std::fs::write(dir.path().join("outside"), "secret").unwrap();
+        block_on(async move {
+            for path in [dir.path().join("outside"), root.join("../outside")] {
+                for mode in [SymlinkMode::On, SymlinkMode::IfNotOwner] {
+                    assert_eq!(
+                        open_kind(&path, &root, mode).await,
+                        Err(io::ErrorKind::PermissionDenied),
+                        "{}",
+                        path.display()
+                    );
+                }
+                assert_eq!(open_kind(&path, &root, SymlinkMode::Off).await, Ok(()));
+            }
+            assert_eq!(
+                open_kind(&root.join("f"), &root, SymlinkMode::On).await,
+                Ok(())
+            );
+
+            // The errors that decide between 404, 403 and a path info.
+            for (path, kind) in [
+                (root.join("missing"), io::ErrorKind::NotFound),
+                (root.join("missing/f"), io::ErrorKind::NotFound),
+                (root.join("f/info"), io::ErrorKind::NotADirectory),
+                (root.join("a".repeat(300)), io::ErrorKind::InvalidFilename),
+            ] {
+                for mode in [SymlinkMode::On, SymlinkMode::Off] {
+                    assert_eq!(open_kind(&path, &root, mode).await, Err(kind), "{mode:?}");
+                }
+            }
+        });
+    }
+
+    // Requirement: a check that fails is not taken for "no symlink".
+    #[test]
+    fn an_error_of_the_symlink_check_is_returned() {
+        let checked = block_on(async {
+            let root = Path::new("root");
+            check_symlinks_in_path(&root.join("nul\0byte"), root, SymlinkMode::On).await
+        });
+        assert_eq!(checked.unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 }
