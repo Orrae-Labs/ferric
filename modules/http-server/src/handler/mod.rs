@@ -51,7 +51,7 @@ use self::pipeline::{PipelineRun, execute_pipeline_stages};
 use self::request_utils::{
     ActiveRequestGuard, ErrorPipelineInput, add_http3_alt_svc_header, builtin_error_response,
     check_backslash_in_path, convert_control_plane_span_links, emit_error_with_trace,
-    execute_error_pipeline, get_http_nested_boolean, is_options_star_request,
+    execute_error_pipeline, get_http_nested_boolean, is_http3_tunnel, is_options_star_request,
     normalize_host_header, normalize_http2_http3_request, sanitize_request_url,
 };
 
@@ -1102,6 +1102,15 @@ async fn request_handler_inner(
     scope: &RequestScope<'_>,
     request_policy: Option<&RequestPolicy>,
 ) -> InnerOutcome {
+    if is_http3_tunnel(&request) {
+        scope.log_error(
+            "refused CONNECT over HTTP/3, which Ferron does not support".to_string(),
+            "http3_connect_error",
+            None,
+        );
+        return scope.reject_before_routing(501).await;
+    }
+
     // The one place that decides whether the content of the host is reachable
     // on this connection. It runs for every request, as HTTP/2 and keep-alive
     // connections carry requests for several hosts.

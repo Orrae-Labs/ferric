@@ -1036,7 +1036,7 @@ fn register_http_server_h2_h3_directives(
         registry,
         "h3_enable_connect_protocol",
         "h3_enable_connect_protocol [bool]",
-        "This directive specifies whether the HTTP/3 extended CONNECT protocol is enabled. Default: disabled",
+        "This directive has no effect for now, because Ferron does not support tunnels over HTTP/3.",
         false,
         None,
         http,

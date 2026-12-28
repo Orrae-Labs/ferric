@@ -3,7 +3,7 @@ title: "Configuration: forward proxy"
 description: "Forward proxy, CONNECT tunneling, and IP and domain access control directives."
 ---
 
-Ferron can act as an HTTP forward proxy. Clients send requests to Ferron, and Ferron connects to the external destination. Ferron supports HTTP CONNECT tunneling for HTTPS and WebSocket traffic, and HTTP/1.x absolute URI forwarding.
+Ferron can act as an HTTP forward proxy. Clients send requests to Ferron, and Ferron connects to the external destination. Ferron supports HTTP CONNECT tunneling for HTTPS and WebSocket traffic, and HTTP/1.x absolute URI forwarding. Clients can't use CONNECT over HTTP/3, which Ferron answers with `501`.
 
 ## `forward_proxy`
 

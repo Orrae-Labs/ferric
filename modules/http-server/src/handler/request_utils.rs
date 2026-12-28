@@ -71,6 +71,20 @@ pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
     }
 }
 
+/// Whether a request asks for a tunnel over HTTP/3, with CONNECT or extended
+/// CONNECT.
+///
+/// FIXME: `zincio-http` 0.4.17 does not end tunnels over HTTP/3 correctly, so
+/// Ferron refuses them.
+pub(super) fn is_http3_tunnel(request: &HttpRequest) -> bool {
+    request.version() == http::Version::HTTP_3
+        && (request.method() == http::Method::CONNECT
+            || request
+                .extensions()
+                .get::<zincio_http::Protocol>()
+                .is_some())
+}
+
 /// Why the `Host` header of a request is refused.
 #[derive(Debug)]
 pub(super) enum HostHeaderError {

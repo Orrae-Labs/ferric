@@ -695,3 +695,25 @@ async fn conditions_see_the_client_ip_that_a_trusted_proxy_reports() {
         assert_eq!(answer.await.0, status, "{context}");
     }
 }
+
+// Requirement: no module sees a CONNECT over HTTP/3, because Ferron cannot
+// tunnel over it. Over HTTP/2 the pipeline runs as before.
+#[tokio::test(flavor = "current_thread")]
+async fn connect_over_http3_is_refused() {
+    let server = TestServer::new("*:80 {\ntest_status 200\n}");
+    let connect = |version| {
+        http::Request::connect("example.com:443")
+            .version(version)
+            .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+            .unwrap()
+    };
+    let security = ConnectionSecurity::Cleartext;
+    let (status, stages) = server
+        .request(connect(http::Version::HTTP_3), &security, None)
+        .await;
+    assert_eq!((status, stages.len()), (501, 0));
+    let (status, stages) = server
+        .request(connect(http::Version::HTTP_2), &security, None)
+        .await;
+    assert_eq!((status, stages.len()), (200, 1));
+}
