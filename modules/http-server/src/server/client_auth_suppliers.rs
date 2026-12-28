@@ -107,6 +107,80 @@ struct Supplier<'a, 'b> {
     address_block: Option<&'b Block<'a>>,
 }
 
+/// Which `tls` directive of a host itself counts, among the blocks read so far:
+/// those on the default HTTPS port and then those on the listener, each with
+/// the most specific last.
+#[derive(Clone, Copy)]
+enum OwnDirective {
+    Missing,
+    OnHttps {
+        /// Whether one of them is for the address of the block, too.
+        is_for_address: bool,
+    },
+    OnListener,
+}
+
+impl OwnDirective {
+    const fn is_for_address(self) -> bool {
+        match self {
+            Self::OnHttps { is_for_address } => is_for_address,
+            Self::Missing | Self::OnListener => false,
+        }
+    }
+}
+
+/// A block of the host itself, or its directive.
+#[derive(Clone, Copy)]
+enum OwnBlock {
+    HttpsDirective { is_for_address: bool },
+    Listener,
+    ListenerDirective,
+}
+
+struct SupplierLists<'a, 'b> {
+    own: OwnDirective,
+    from_https: Vec<Supplier<'a, 'b>>,
+    from_listener: Vec<Supplier<'a, 'b>>,
+}
+
+impl SupplierLists<'_, '_> {
+    /// Drops the suppliers that a block of the host itself hides.
+    fn meet_own(&mut self, met: OwnBlock) {
+        self.own = match (self.own, met) {
+            (OwnDirective::Missing, OwnBlock::HttpsDirective { is_for_address }) => {
+                self.from_https.clear();
+                OwnDirective::OnHttps { is_for_address }
+            }
+            (
+                OwnDirective::OnHttps {
+                    is_for_address: is_other_for_address,
+                },
+                OwnBlock::HttpsDirective { is_for_address },
+            ) => {
+                self.from_https.clear();
+                OwnDirective::OnHttps {
+                    is_for_address: is_other_for_address || is_for_address,
+                }
+            }
+            // This drops less specific blocks, but not a directive of the host.
+            (own @ OwnDirective::OnHttps { .. }, OwnBlock::Listener) => {
+                self.from_listener.clear();
+                own
+            }
+            (own @ (OwnDirective::Missing | OwnDirective::OnListener), OwnBlock::Listener)
+            | (own @ OwnDirective::OnListener, OwnBlock::HttpsDirective { .. }) => own,
+            (
+                OwnDirective::Missing | OwnDirective::OnHttps { .. } | OwnDirective::OnListener,
+                OwnBlock::ListenerDirective,
+            ) => {
+                self.from_https.clear();
+                self.from_listener.clear();
+                OwnDirective::OnListener
+            }
+        };
+    }
+}
+
 /// What the check found, by the index of the host block that is concerned. A
 /// block can be on several listeners, but is reported once.
 #[derive(Default)]
@@ -690,64 +764,63 @@ impl<'a> SupplierCheck<'a> {
                 .then_some(other),
         };
         let host = block.filters.host.as_deref();
-        let mut from_https = Vec::new();
-        let mut has_own_https = false;
-        // Whether one of them is for the address of the block, too.
-        let mut has_https_on_address = false;
+        let mut lists = SupplierLists {
+            own: OwnDirective::Missing,
+            from_https: Vec::new(),
+            from_listener: Vec::new(),
+        };
         let mut aliases: Vec<&ClientAuthStatement> = Vec::new();
         if let Some(https) = https {
-            from_https.extend(self.global.iter().map(|statement| Supplier {
-                statement,
-                address_block: None,
-            }));
+            lists
+                .from_https
+                .extend(self.global.iter().map(|statement| Supplier {
+                    statement,
+                    address_block: None,
+                }));
             https.for_each_match(ip, host, |group| {
                 for &other in group {
                     let Some(statement) = &other.statement else {
                         continue;
                     };
                     if block.is_same_host(other) {
-                        has_own_https = true;
-                        has_https_on_address |= other.filters.ip.is_some();
-                        from_https.clear();
+                        lists.meet_own(OwnBlock::HttpsDirective {
+                            is_for_address: other.filters.ip.is_some(),
+                        });
                     } else if block.is_loopback_alias(other) {
                         aliases.push(statement);
                         continue;
                     }
-                    from_https.push(supplier(other, statement));
+                    lists.from_https.push(supplier(other, statement));
                 }
             });
         }
-        let mut found = Vec::new();
-        let mut has_own = false;
         on_listener.for_each_match(ip, host, |group| {
             for &other in group {
                 let is_same_host = block.is_same_host(other);
-                // The host on this address has already stated something else.
-                if is_same_host && has_https_on_address && other.filters.ip.is_none() {
-                    continue;
-                }
-                // This drops less specific blocks, but not a directive of the host.
-                if is_same_host && has_own_https && !has_own {
-                    found.clear();
+                if is_same_host {
+                    // The host on this address has already stated something else.
+                    if other.filters.ip.is_none() && lists.own.is_for_address() {
+                        continue;
+                    }
+                    lists.meet_own(OwnBlock::Listener);
                 }
                 let Some(statement) = &other.statement else {
                     continue;
                 };
                 if is_same_host {
-                    has_own = true;
-                    from_https.clear();
-                    found.clear();
+                    lists.meet_own(OwnBlock::ListenerDirective);
                 } else if block.is_loopback_alias(other) {
                     aliases.push(statement);
                     continue;
                 }
-                found.push(supplier(other, statement));
+                lists.from_listener.push(supplier(other, statement));
             }
         });
-        from_https.extend(found);
+        let mut suppliers = lists.from_https;
+        suppliers.extend(lists.from_listener);
 
         let public = ClientAuthPolicy::default();
-        let own = from_https
+        let own = suppliers
             .last()
             .map_or(&public, |supplier| &*supplier.statement.policy);
         let alias = aliases.iter().find(|alias| *alias.policy != *own);
@@ -759,7 +832,7 @@ impl<'a> SupplierCheck<'a> {
                 alias.policy
             )
         });
-        (from_https, alias)
+        (suppliers, alias)
     }
 }
 
