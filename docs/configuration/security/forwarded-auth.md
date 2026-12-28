@@ -88,7 +88,7 @@ second.example.com {
 }
 ```
 
-Each `auth_to` block has its own connection limit. You can define multiple blocks for different backends. Ferron uses the first matching configuration.
+Each `auth_to` block has its own connection limit. You can define multiple blocks for different backends. Ferron uses the first matching configuration. For how many requests can wait for a connection, see [`auth_to_concurrent_conns`](#auth_to_concurrent_conns).
 
 ### Copy response headers
 
@@ -198,6 +198,8 @@ example.com {
 ```
 
 When all connections are in use, further requests wait up to 5 seconds for a free one, and then get `503 Service Unavailable`. The same goes for the `limit` of a backend. A connection stays in use until the client has read the whole answer of the auth backend, so clients that read a refusal slowly count too. Leave room for them, or set `intercept_errors`, which doesn't send that answer to the client. If the auth backend accepts no new connection within 5 seconds, the client gets `500 Internal Server Error`. Idle connections that Ferron keeps for reuse don't count. A configuration reload applies a new limit, and starts with new connections.
+
+To choose a limit, estimate the longest queue that is still served in time: limit ÷ time per authentication × 5 seconds. With `limit 16` and 200 ms per authentication, 16 ÷ 0.2 × 5 = 400 requests can wait. If more requests arrive at once, the rest get `503`. Raise the limit if peaks are larger than that and the auth backend can handle more connections.
 
 ## Authentication flow
 
