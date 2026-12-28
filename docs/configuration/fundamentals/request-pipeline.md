@@ -14,7 +14,7 @@ Ferron resolves configuration once per request, before any pipeline stage runs. 
 
 1. Ferron loads global defaults from the bare `{ ... }` block.
 2. Ferron selects matching host blocks by listener IP and hostname.
-3. Ferron merges matching `location` blocks. Matching is prefix only. The longest match wins.
+3. Ferron merges matching `location` blocks. Matching is prefix only. The settings of all matching blocks apply, and those of a longer path win over those of a shorter one.
 4. Ferron finds the client IP with the `client_ip_from_header` directive of these blocks, so that conditions can test `remote.ip`.
 5. Ferron evaluates the conditions and merges matching `if` and `if_not` blocks.
 

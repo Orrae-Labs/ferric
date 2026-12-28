@@ -183,7 +183,7 @@ Ferron resolves configuration in layers, once per request, before the pipeline s
 
 1. Global configuration from `{ ... }` provides startup and runtime settings.
 2. Ferron selects matching host blocks by local IP and hostname. A block for the hostname takes precedence over a block for the IP address, also for TLS and connection settings.
-3. Ferron merges matching `location` blocks. Matching is prefix only, and the longest match wins.
+3. Ferron merges matching `location` blocks. Matching is prefix only. The settings of all matching blocks apply, and those of a longer path win over those of a shorter one.
 4. Ferron merges matching `if` and `if_not` blocks.
 
 `location` uses prefix matching, so `/api` matches both `/api` and `/api/users`. All expressions in a `match` block use AND semantics.
@@ -191,6 +191,8 @@ Ferron resolves configuration in layers, once per request, before the pipeline s
 A rewrite in a later pipeline stage does not trigger a new round of `location` matching. See [Request pipeline order](/docs/configuration/fundamentals/request-pipeline).
 
 ## Inheritance
+
+A request for `/api/users` gets the settings of `location /api` and also those of `location /` that `/api` does not set itself. Directives that add up, such as `header` and `rewrite`, apply from both. To stop this, set the directive in the longer location, for example `cache false`. For `rewrite`, use a rule with `last`, as in the [example for single-page applications](/docs/use-cases/traffic/reverse-proxy#serve-a-single-page-application-and-proxy-an-api).
 
 Directives inherit from outer blocks to inner blocks. A `location` block starts with the host block values. An `if` block starts with the enclosing host or `location` values.
 

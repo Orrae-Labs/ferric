@@ -362,6 +362,47 @@ fn forwarded_authentication_trusts_the_system_certificates() {
     }
 }
 
+// Requirement: the example of docs/use-cases/traffic/reverse-proxy.md sends the API
+// requests to the backend with their path, and all others to the application.
+#[test]
+fn the_documented_single_page_application_keeps_its_api() {
+    let lab = Lab::new();
+    let docs = include_str!("../../../docs/use-cases/traffic/reverse-proxy.md");
+    let section = docs
+        .split_once("## Serve a single-page application")
+        .unwrap()
+        .1;
+    let example = section.split_once("```ferron\n").unwrap().1;
+    let example = example.split_once("```").unwrap().0;
+
+    let site = lab.path().join("site");
+    std::fs::create_dir(&site).unwrap();
+    for name in ["index.html", "app.js", "users"] {
+        std::fs::write(site.join(name), format!("file {name}")).unwrap();
+    }
+    let (port, backend_port) = (free_port(), free_port());
+    let backend = format!(
+        "{GLOBAL}\n*:{backend_port} {{\nstatus 200 {{\nbody \"api {{{{request.uri}}}}\"\n}}\n}}\n"
+    );
+    let _backend = Ferron::start(lab.path(), "backend", backend_port, &backend);
+    let config = example
+        .replace("example.com {", &format!("*:{port} {{"))
+        .replace("localhost:3000", &format!("127.0.0.1:{backend_port}"))
+        .replace("/var/www/html", &site.display().to_string());
+    let _ferron = Ferron::start(lab.path(), "spa", port, &format!("{GLOBAL}\n{config}"));
+    for (path, expected) in [
+        ("/", "file index.html"),
+        ("/app.js", "file app.js"),
+        ("/some/page", "file index.html"),
+        ("/api", "api /"),
+        ("/api/users?a=b", "api /users?a=b"),
+        ("/api/some/page", "api /some/page"),
+        ("/%61pi/some/page", "api /some/page"),
+    ] {
+        assert_ok(&support::get_path(port, path).unwrap(), expected);
+    }
+}
+
 #[test]
 fn connections_are_not_shared_between_different_tls_settings() {
     let lab = Lab::new();

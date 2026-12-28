@@ -10,7 +10,7 @@ These directives control host, `location`, and conditional matching inside host 
 
 ## Path matching
 
-`location <path: string>` matches a path prefix. `/api` matches `/api` and `/api/...`. Longer matches are more specific. When the block matches, Ferron automatically rewrites the URL to remove the base URL, so `/api/users` becomes `/users` for a `/api` location. Default: not configured.
+`location <path: string>` matches a path prefix. `/api` matches `/api` and `/api/...`. Longer matches are more specific, and the settings of shorter ones still apply where the longer ones do not set them. When the block matches, Ferron automatically rewrites the URL to remove the base URL, so `/api/users` becomes `/users` for a `/api` location. Default: not configured.
 
 ```ferron
 example.com {

@@ -35,13 +35,17 @@ example.com {
 Ferron strips the `/api` prefix before it forwards the request. A request to `/api/login` reaches the backend as `/login`.
 
 > [!tip]
-> If only some paths fail, check the `location` match. The longest prefix wins.
+> If only some paths fail, check the `location` match. The longest prefix wins, but settings that only a shorter location has still apply.
 
 ## Serve a single-page application and proxy an API
 
 ```ferron
 example.com {
     location /api {
+        # Keep the path, and stop before the rule of `location /`
+        rewrite r"^/" "/" {
+            last
+        }
         proxy http://localhost:3000
     }
 
@@ -55,6 +59,8 @@ example.com {
     }
 }
 ```
+
+The rule for `/` sends every path without a file to the application. Settings of `location /` also apply to requests for `/api`, so without the first rule, Ferron would send `/api/users` to the backend as `/`. Rules of a longer location run first, and `last` skips the rest.
 
 ## Load balancing
 
