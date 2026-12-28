@@ -1294,3 +1294,53 @@ fn log_style_parses_known_names_in_any_case() {
         Err(crate::config::UnknownLogStyle)
     );
 }
+
+// Requirement: hosts with the same OTLP settings share their pipelines, but not
+// the control plane metadata.
+#[test]
+fn events_keep_the_metadata_of_their_own_host() {
+    let config = crate::config::OtlpBackendConfig {
+        service_name: "ferron".to_string(),
+        no_verify: false,
+        logs: None,
+        metrics: None,
+        traces: None,
+        baggage_promotions: Vec::new(),
+        log_style: LogStyle::Modern,
+        authorization: None,
+    };
+    let mut entries = crate::PipelineEntries::init(
+        &config,
+        tokio_util::sync::CancellationToken::new(),
+        &ferron_observability::CompositeEventSink::new(Vec::new()),
+    );
+    for tenant in ["first", "second"] {
+        let event = TraceEvent::StartSpan {
+            key: Cow::Borrowed(tenant),
+            name: Cow::Borrowed("test.span"),
+            parent: None,
+            trace_context: None,
+            builder_attributes: vec![],
+            attributes: vec![],
+            links: vec![],
+            control_plane_metadata: None,
+        };
+        let message = crate::ConfiguredEvent {
+            event: Arc::new(ferron_observability::Event::Trace(event)),
+            log_config: Arc::default(),
+            control_plane_metadata: Some(Arc::new(BTreeMap::from([(
+                "tenant".to_string(),
+                tenant.to_string(),
+            )]))),
+        };
+        crate::route_event(
+            &message,
+            &config,
+            &ferron_core::registry::Registry::new(),
+            &mut entries,
+        );
+        let span = entries.trace.correlation.get_span(tenant).unwrap();
+        let attribute = find_attr(&span.attributes, "ferron.control_plane.tenant").unwrap();
+        assert_eq!(str_value(attribute).unwrap(), tenant);
+    }
+}

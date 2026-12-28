@@ -156,14 +156,12 @@ struct TracePipelineEntry {
     pipeline: Option<TracePipeline>,
     correlation: CorrelationContext,
     baggage_promotions: Vec<BaggageKeyPromotion>,
-    control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
 }
 
 impl TracePipelineEntry {
     #[inline]
     fn init(
         config: &OtlpBackendConfig,
-        control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: &CompositeEventSink,
     ) -> Self {
@@ -190,7 +188,6 @@ impl TracePipelineEntry {
             pipeline,
             correlation: CorrelationContext::new(),
             baggage_promotions: config.baggage_promotions.clone(),
-            control_plane_metadata,
         }
     }
 }
@@ -200,14 +197,12 @@ impl TracePipelineEntry {
 struct LogPipelineEntry {
     pipeline: Option<LogPipeline>,
     baggage_promotions: Vec<BaggageKeyPromotion>,
-    control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
 }
 
 impl LogPipelineEntry {
     #[inline]
     fn init(
         config: &OtlpBackendConfig,
-        control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: &CompositeEventSink,
     ) -> Self {
@@ -233,7 +228,6 @@ impl LogPipelineEntry {
         Self {
             pipeline,
             baggage_promotions: config.baggage_promotions.clone(),
-            control_plane_metadata,
         }
     }
 }
@@ -302,23 +296,12 @@ struct PipelineEntries {
 impl PipelineEntries {
     fn init(
         config: &OtlpBackendConfig,
-        control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: &CompositeEventSink,
     ) -> Self {
         Self {
-            trace: TracePipelineEntry::init(
-                config,
-                control_plane_metadata.cloned(),
-                cancel_token.clone(),
-                event_sink,
-            ),
-            log: LogPipelineEntry::init(
-                config,
-                control_plane_metadata.cloned(),
-                cancel_token.clone(),
-                event_sink,
-            ),
+            trace: TracePipelineEntry::init(config, cancel_token.clone(), event_sink),
+            log: LogPipelineEntry::init(config, cancel_token.clone(), event_sink),
             metrics: MetricPipelineEntry::init(config, cancel_token.clone(), event_sink),
             cancel_token,
         }
@@ -396,7 +379,7 @@ fn route_event(
                 trace_event,
                 &mut trace.correlation,
                 &trace.baggage_promotions,
-                trace.control_plane_metadata.as_ref(),
+                msg.control_plane_metadata.as_ref(),
                 SystemTime::now(),
             );
             if let Some(span) = finished
@@ -413,7 +396,7 @@ fn route_event(
                     registry,
                     &log.baggage_promotions,
                     config.log_style,
-                    log.control_plane_metadata.as_ref(),
+                    msg.control_plane_metadata.as_ref(),
                     SystemTime::now(),
                 );
                 pipeline.buffer.push(LogScope::Access, record);
@@ -459,12 +442,7 @@ impl Module for OtlpObservabilityModule {
                 };
 
                 let entries = pipelines.entry(key).or_insert_with(|| {
-                    PipelineEntries::init(
-                        &config,
-                        msg.control_plane_metadata.as_ref(),
-                        cancel_token.child_token(),
-                        &event_sink,
-                    )
+                    PipelineEntries::init(&config, cancel_token.child_token(), &event_sink)
                 });
 
                 route_event(&msg, &config, &registry, entries);
