@@ -1,6 +1,10 @@
 //! Client certificates in configurations that `ferron-kdl2ferron` has converted.
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ferron_kdl2ferron::{Conversion, convert_file};
 
@@ -273,7 +277,10 @@ fn check_requests(lab: &Lab, kdl: &str, requests: &[(&str, Option<&str>, u16)]) 
         .replace("BOB", &format!("user \"bob\" \"{HASH}\""));
     let Conversion { config, warnings } = convert(lab, &kdl);
     assert_valid(lab, &config);
-    let config = format!("{GLOBAL}\n{config}");
+    // `*` would listen on the default ports in several tests at once.
+    let (http, https) = (free_port(), free_port());
+    let ports = format!("{{\ndefault_http_port {http}\ndefault_https_port {https}\n}}");
+    let config = format!("{GLOBAL}\n{ports}\n{config}");
     let _ferron = Ferron::start(lab.path(), &format!("access-{port}"), port, &config);
     for (target, login, expected) in requests {
         let login = login.map_or_else(String::new, |login| format!("{login}\r\n"));
@@ -683,4 +690,114 @@ fn address_lists_of_every_host_apply_to_named_hosts_after_a_migration() {
         warnings[0].contains("get different `block` settings from `*`"),
         "{warnings:?}"
     );
+}
+
+/// An authentication backend that lets everyone or nobody in, and counts the
+/// requests.
+struct Backend {
+    port: u16,
+    requests: Arc<AtomicUsize>,
+}
+
+impl Backend {
+    fn start(status: &'static str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut head = BufReader::new(&stream).lines();
+                while head.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+                counter.fetch_add(1, Ordering::Relaxed);
+                let answer =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        Self { port, requests }
+    }
+
+    fn requests(&self) -> usize {
+        self.requests.load(Ordering::Relaxed)
+    }
+}
+
+// Requirement: the backend of `auth_to` that Ferron 2 asked for a request is the
+// one that is asked after a migration.
+#[test]
+fn forwarded_authentication_stays_on_after_a_migration() {
+    let lab = Lab::new();
+    let (open, closed) = (Backend::start("200 OK"), Backend::start("403 Forbidden"));
+    let open_url = format!("\"http://127.0.0.1:{}/\"", open.port);
+    let closed_url = format!("\"http://127.0.0.1:{}/\"", closed.port);
+    let host =
+        "localhost:PORT {\nlocation \"/x\" remove_base=#true {\nauth_to_no_verification\n}\n}\n";
+    for (blocks, path, expected) in [
+        (format!("* {{\nauth_to {closed_url}\n}}\n{host}"), "/", 403),
+        (
+            format!("globals {{\nauth_to {closed_url}\n}}\n{host}"),
+            "/",
+            403,
+        ),
+        (
+            format!("*:PORT {{\nauth_to {closed_url}\n}}\n{host}"),
+            "/x",
+            403,
+        ),
+        (
+            format!(
+                "* {{\nauth_to {closed_url}\nauth_to_no_verification\nauth_to_copy \"X-User\"\n}}\n{host}"
+            ),
+            "/x",
+            403,
+        ),
+        // Only the nearest and last one counts.
+        (
+            format!(
+                "globals {{\nauth_to {closed_url}\n}}\nlocalhost:PORT {{\nauth_to {closed_url}\nauth_to {open_url}\n}}\n"
+            ),
+            "/",
+            404,
+        ),
+        (
+            format!("globals {{\nauth_to {closed_url}\n}}\n* {{\nauth_to #null\n}}\n{host}"),
+            "/",
+            404,
+        ),
+        (
+            format!("* {{\nauth_to_copy \"X-User\"\n}}\n{host}"),
+            "/x",
+            404,
+        ),
+    ] {
+        let before = closed.requests();
+        let warnings = check_requests(&lab, &blocks, &[(path, None, expected)]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            closed.requests() - before,
+            usize::from(expected == 403),
+            "{blocks}"
+        );
+    }
+    assert_eq!(open.requests(), 1);
+}
+
+// Requirement: the options of an `auth_to` are kept.
+#[test]
+fn options_of_forwarded_authentication_are_kept_after_a_migration() {
+    let lab = Lab::new();
+    let kdl = "globals {\nauth_to_copy \"X-A\" \"X-B\"\n}\napp.test {\nauth_to \"https://a.test/\" unix=\"/a.sock\" limit=5 idle_timeout=2500\nauth_to_no_verification\n}\n";
+    let Conversion { config, .. } = convert(&lab, kdl);
+    assert_valid(&lab, &config);
+    for option in [
+        "unix \"/a.sock\"",
+        "limit 5",
+        "idle_timeout \"2s\"",
+        "no_verification true",
+        "copy \"X-A\" \"X-B\"",
+    ] {
+        assert!(config.contains(option), "{config}");
+    }
 }

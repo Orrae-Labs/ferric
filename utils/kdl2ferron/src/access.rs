@@ -13,12 +13,21 @@ use ferronconf::{
 };
 use kdlite::dom::{Document, Node};
 
+use crate::inherited::Inherited;
 use crate::translate::{MigrationDiagnostics, empty_block};
 
 const NOWHERE: Span = Span { line: 0, column: 0 };
 
 /// Directives about access whose Ferron 3 form a named host does not get from `*`.
-const LOST_IN_NAMED_HOSTS: [&str; 4] = ["allow", "block", "forward_proxy_auth", "status"];
+const LOST_IN_NAMED_HOSTS: [&str; 7] = [
+    "allow",
+    "auth_to",
+    "auth_to_copy",
+    "auth_to_no_verification",
+    "block",
+    "forward_proxy_auth",
+    "status",
+];
 
 #[derive(Clone)]
 struct User {
@@ -65,6 +74,7 @@ pub(crate) struct Access {
     admitted: HashSet<String>,
     /// Addresses in the `allow` of an outer block in Ferron 3.
     allowed: Vec<String>,
+    inherited: Inherited,
 }
 
 /// What the `basic_auth` and `allow` in a block, and in the blocks in it, accept.
@@ -131,6 +141,8 @@ impl ServerAccess {
         }
         access.logins = globals;
         access.allowed = allowed_addresses(&self.globals);
+        // The conversion of `globals` writes them.
+        access.inherited.enter(&self.globals, &mut Vec::new());
 
         let mut ports: Vec<Option<u16>> = name.split(',').map(port_of).collect();
         ports.dedup();
@@ -194,7 +206,7 @@ impl ServerAccess {
 }
 
 impl Access {
-    /// Writes the logins of a block with these `nodes`, and returns the settings
+    /// Writes the logins and backends of a block with these `nodes`, and returns the settings
     /// for the blocks in it.
     pub(crate) fn enter(
         &self,
@@ -202,7 +214,8 @@ impl Access {
         statements: &mut Vec<Statement>,
         diagnostics: &mut MigrationDiagnostics,
     ) -> Self {
-        let (inner, _) = self.write(nodes, statements, diagnostics);
+        let (mut inner, _) = self.write(nodes, statements, diagnostics);
+        inner.inherited.enter(nodes, statements);
         inner.report_overlaps(nodes, diagnostics);
         inner
     }
@@ -426,7 +439,11 @@ fn port_of(name: &str) -> Option<u16> {
     name.rsplit_once(':')?.1.parse().ok()
 }
 
-fn text(value: &kdlite::dom::Value<'_>) -> Option<String> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn text(value: &kdlite::dom::Value<'_>) -> Option<String> {
     match value {
         kdlite::dom::Value::String(text) => Some(text.to_string()),
         kdlite::dom::Value::Integer(_)
@@ -436,7 +453,11 @@ fn text(value: &kdlite::dom::Value<'_>) -> Option<String> {
     }
 }
 
-fn property<'node>(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn property<'node>(
     node: &'node Node<'static>,
     name: &str,
 ) -> Option<&'node kdlite::dom::Value<'static>> {
@@ -447,7 +468,11 @@ fn property<'node>(
     entries.next_back().map(|entry| &entry.value)
 }
 
-fn text_property(node: &Node<'static>, name: &str) -> Option<String> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn text_property(node: &Node<'static>, name: &str) -> Option<String> {
     property(node, name).and_then(text)
 }
 
@@ -468,7 +493,13 @@ fn logins(nodes: &[Node<'static>]) -> Vec<Login> {
     nodes.iter().filter_map(login).collect()
 }
 
-fn first_value<'node>(node: &'node Node<'static>) -> Option<&'node kdlite::dom::Value<'static>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn first_value<'node>(
+    node: &'node Node<'static>,
+) -> Option<&'node kdlite::dom::Value<'static>> {
     let mut values = node.entries.iter().filter(|entry| entry.key().is_none());
     values.next().map(|entry| &entry.value)
 }

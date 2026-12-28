@@ -5,6 +5,7 @@
 mod access;
 mod client_certificates;
 mod host_tls;
+mod inherited;
 mod names;
 mod read_kdl;
 mod translate;

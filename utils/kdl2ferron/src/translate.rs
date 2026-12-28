@@ -616,11 +616,10 @@ fn proxy_directive_translator(name: &str) -> Option<DirectiveTranslator> {
         "proxy_proxy_header" => DirectiveTranslator::Infallible(translate_proxy_proxy_header),
         "proxy_srv" => DirectiveTranslator::Infallible(translate_proxy_srv),
         "forward_proxy" => DirectiveTranslator::Infallible(translate_forward_proxy),
-        "auth_to" => DirectiveTranslator::Infallible(translate_auth_to),
-        "auth_to_no_verification" => {
-            DirectiveTranslator::Infallible(translate_auth_to_no_verification)
+        // `Access::enter` writes them.
+        "auth_to" | "auth_to_no_verification" | "auth_to_copy" => {
+            DirectiveTranslator::Infallible(|_, _| {})
         }
-        "auth_to_copy" => DirectiveTranslator::Infallible(translate_auth_to_copy),
         "proxy_request_header" => DirectiveTranslator::Infallible(|node, ctx| {
             translate_proxy_request_headers(node, ctx, RequestHeaderEdit::Add);
         }),
@@ -2849,94 +2848,6 @@ fn translate_forward_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
         name: "forward_proxy".to_string(),
         args: vec![],
         block: Some(fp_block),
-        span: ferronconf::Span { line: 0, column: 0 },
-    }));
-}
-
-fn translate_auth_to(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext { statements, .. } = ctx;
-    let to = node
-        .entries
-        .first()
-        .and_then(|e| kdl_str(&e.value).map(str::to_string));
-    if let Some(to) = to {
-        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-            trailing_comment: None,
-            name: "auth_to".to_string(),
-            args: vec![ferronconf::Value::String(
-                to,
-                ferronconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferronconf::Span { line: 0, column: 0 },
-        }));
-    }
-}
-
-fn translate_auth_to_no_verification(
-    node: &kdlite::dom::Node<'static>,
-    ctx: &mut BlockContext<'_>,
-) {
-    let BlockContext { statements, .. } = ctx;
-    let enabled = node
-        .entries
-        .first()
-        .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
-    statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-        trailing_comment: None,
-        name: "auth_to".to_string(),
-        args: vec![],
-        block: Some(ferronconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
-            statements: vec![ferronconf::Statement::Directive(ferronconf::Directive {
-                trailing_comment: None,
-                name: "no_verification".to_string(),
-                args: vec![ferronconf::Value::Boolean(
-                    enabled,
-                    ferronconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferronconf::Span { line: 0, column: 0 },
-            })],
-            span: ferronconf::Span { line: 0, column: 0 },
-        }),
-        span: ferronconf::Span { line: 0, column: 0 },
-    }));
-}
-
-fn translate_auth_to_copy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext { statements, .. } = ctx;
-    let headers = node
-        .entries
-        .iter()
-        .filter_map(|e| match &e.value {
-            kdlite::dom::Value::String(s) => Some(ferronconf::Value::String(
-                s.to_string(),
-                ferronconf::Span { line: 0, column: 0 },
-            )),
-            kdlite::dom::Value::Integer(_)
-            | kdlite::dom::Value::Float(_)
-            | kdlite::dom::Value::Bool(_)
-            | kdlite::dom::Value::Null => None,
-        })
-        .collect::<Vec<_>>();
-    statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-        trailing_comment: None,
-        name: "auth_to".to_string(),
-        args: vec![],
-        block: Some(ferronconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
-            statements: vec![ferronconf::Statement::Directive(ferronconf::Directive {
-                trailing_comment: None,
-                name: "copy".to_string(),
-                args: headers,
-                block: None,
-                span: ferronconf::Span { line: 0, column: 0 },
-            })],
-            span: ferronconf::Span { line: 0, column: 0 },
-        }),
         span: ferronconf::Span { line: 0, column: 0 },
     }));
 }
