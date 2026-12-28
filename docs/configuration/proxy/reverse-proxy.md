@@ -620,7 +620,7 @@ Upgrades, such as WebSocket, work between all versions that the client and the b
 - An HTTP/2 backend does not get the `Sec-WebSocket-Key` of the client. Ferron computes the `Sec-WebSocket-Accept` for an HTTP/1.1 client, and answers `400` if the client sent no valid key.
 - An open tunnel counts as one connection toward `limit`, `proxy_concurrent_conns` and the load balancing until it ends, also if it shares an HTTP/2 connection. The `timeout` of the `http` block and a reload do not end it.
 - Ferron ends a tunnel after `tunnel_timeout` without a byte in either direction. Once the client or the backend has ended its side, 60 seconds without a byte in the other direction are enough, or `tunnel_timeout` if that is shorter. This limit also applies with `tunnel_timeout false`. A tunnel that is one stream of an HTTP/2 connection counts by its own bytes. If your application can be silent for longer, let it send pings, such as those of WebSocket.
-- Ferron also turns on TCP keepalive for the connections to clients and backends, with a first probe after 60 seconds, then one every 15 seconds. After 5 probes without an answer, the system closes the connection. OpenBSD uses its system-wide times instead.
+- Ferron also turns on TCP keepalive for the connections to clients and backends, with a first probe after 60 seconds, then one every 15 seconds. After 5 probes without an answer, the system closes the connection. While sent data is not acknowledged, the retransmission timeout of the system applies instead. OpenBSD uses its system-wide times instead.
 
 `request_header` changes request headers before Ferron forwards the request. It supports three forms:
 
