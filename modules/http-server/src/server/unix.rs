@@ -777,21 +777,38 @@ fn refuse_live_socket(path: &Path) -> io::Result<()> {
     let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
     // Ferron must not wait for a program that does not accept its connections.
     socket.set_nonblocking(true)?;
-    let reason = match socket.connect(&socket2::SockAddr::unix(path)?) {
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-            ) =>
-        {
-            return Ok(());
-        }
-        Err(error) => format!(" ({error})"),
-        Ok(()) => String::new(),
+    leftover_or_error(path, socket.connect(&socket2::SockAddr::unix(path)?))
+}
+
+/// What a `connection` to the socket file at `path` says about its use.
+fn leftover_or_error(path: &Path, connection: io::Result<()>) -> io::Result<()> {
+    let path = path.display();
+    let Err(error) = connection else {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!("another program uses the socket {path}"),
+        ));
     };
+    let kind = error.kind();
+    if matches!(
+        kind,
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+    ) {
+        return Ok(());
+    }
+    // The system also answers this for a socket that no program listens on.
+    if kind == io::ErrorKind::PermissionDenied {
+        return Err(io::Error::new(
+            kind,
+            format!(
+                "cannot tell whether a program uses the socket {path} ({error}); \
+                 if no program does, remove the file"
+            ),
+        ));
+    }
     Err(io::Error::new(
         io::ErrorKind::AddrInUse,
-        format!("another program uses the socket {}{reason}", path.display()),
+        format!("another program uses the socket {path} ({error})"),
     ))
 }
 
@@ -988,6 +1005,16 @@ mod tests {
         drop(listener);
 
         assert!(build_unix_listener(&options, &path).is_ok());
+    }
+
+    #[test]
+    fn a_socket_that_cannot_be_checked_is_not_called_used() {
+        let path = Path::new("/run/test.sock");
+        let error = leftover_or_error(path, Err(io::ErrorKind::PermissionDenied.into()));
+        let error = error.unwrap_err().to_string();
+        assert!(!error.contains("another program"), "{error}");
+        assert!(error.contains("/run/test.sock"), "{error}");
+        assert!(error.contains("remove the file"), "{error}");
     }
 
     #[test]
