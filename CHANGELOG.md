@@ -281,6 +281,7 @@
 - **`last` no longer turns off the backends of outer scopes**: an `auth_to` with `last` in a `location` also ended the chain for the `auth_to` blocks of the host and the global configuration, so a request there passed with fewer checks than elsewhere. `last` now ends only the list of its own scope. If a `location` should not use the outer backends, add `auth_to false` next to its own `auth_to`. An `auth_to` that follows `auth_to false` in the same block is no longer ignored. `ferron-kdl2ferron` wrote `last true` to turn off outer backends and now writes `auth_to false`, so add that to a configuration that it already converted.
 - **`handle_error` does not ask the auth backend twice**: with `intercept_errors` and a `handle_error` block for the error, Ferron handles the request again and sent it to the auth backend again. A backend that counts failed logins counted two. Ferron now uses the first answer.
 - **`auth_to false` with a block is a configuration error**: Ferron accepted the block and ignored it, so a backend `url` in it was never asked. Remove `false` to use the backend, or the block to turn authentication off.
+- **A reload uses new system certificates**: for HTTPS backends of `auth_to`, Ferron read the CA certificates of the operating system with the first request and kept them until a restart. If none could be used, every request read them again and waited for the others. Ferron now reads them when it loads a configuration, so a reload picks up a new CA.
 
 #### Daemon mode
 

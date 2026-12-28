@@ -330,27 +330,35 @@ fn forwarded_authentication_trusts_the_system_certificates() {
     );
     let _backend = Ferron::start(lab.path(), "backend", backend_port, &backend);
 
-    let roots = lab.path().join("roots");
-    let empty = lab.path().join("empty");
-    std::fs::create_dir(&roots).unwrap();
-    std::fs::create_dir(&empty).unwrap();
     let site = lab.path().join("site");
     std::fs::create_dir(&site).unwrap();
     std::fs::write(site.join("index.html"), "page").unwrap();
-    std::fs::copy(&lab.ca.cert, roots.join("backend-ca.crt")).unwrap();
-    for (roots, status) in [(&roots, 200), (&empty, 500)] {
+    for trusted in [true, false] {
+        let roots = lab.path().join(format!("roots-{trusted}"));
+        std::fs::create_dir(&roots).unwrap();
+        let root = roots.join("backend-ca.crt");
+        let trust = |trusted: bool| {
+            if trusted {
+                std::fs::copy(&lab.ca.cert, &root).unwrap();
+            } else if root.exists() {
+                std::fs::remove_file(&root).unwrap();
+            }
+        };
+        trust(trusted);
         let port = free_port();
         let config = format!(
             "{GLOBAL}\n*:{port} {{\nauth_to \"https://localhost:{backend_port}\"\nroot \"{}\"\n}}\n",
             site.display(),
         );
-        let edge = Ferron::start_with_roots(lab.path(), "edge", port, &config, Some(roots));
-        assert_eq!(
-            get(port, "app.example", &[]).status,
-            status,
-            "{}",
-            edge.log()
-        );
+        let edge = Ferron::start_with_roots(lab.path(), "edge", port, &config, Some(&roots));
+        let status = || get(port, "app.example", &[]).status;
+        let (before, after) = if trusted { (200, 500) } else { (500, 200) };
+        assert_eq!(status(), before, "{}", edge.log());
+        // The certificates are read once for each configuration.
+        trust(!trusted);
+        assert_eq!(status(), before, "{}", edge.log());
+        edge.reload();
+        wait_until("the reload reads the certificates", || status() == after);
     }
 }
 

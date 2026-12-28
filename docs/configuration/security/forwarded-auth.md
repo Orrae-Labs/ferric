@@ -245,7 +245,7 @@ internal.example.com {
 ```
 
 > [!warning]
-> `no_verification` disables certificate checks. Use it only for internal test environments. For production, install a certificate the backend can validate.
+> `no_verification` disables certificate checks. Use it only for internal test environments. For production, install a certificate the backend can validate. Ferron reads the CA certificates of the operating system when it loads the configuration, so reload it after you add one.
 
 ## Best practices
 

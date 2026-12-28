@@ -153,31 +153,37 @@ fn no_verification_tls_config() -> Result<Arc<ClientConfig>, rustls::Error> {
 
 /// The TLS client config that trusts the CA certificates of the operating system.
 ///
-/// It is made for the first backend that needs it, so that certificates that cannot
-/// be used affect only the hosts with such a backend. The next connection tries again
-/// after an error.
-#[derive(Default)]
-struct VerifiedTlsConfig(Mutex<Option<Arc<ClientConfig>>>);
+/// # Errors
+///
+/// Returns an error when none of the certificates can be used.
+fn verified_tls_config() -> Result<Arc<ClientConfig>, Box<dyn std::error::Error + Send + Sync>> {
+    Ok(Arc::new(
+        ferron_tls::builder::client_config_builder()?
+            .with_root_certificates(ferron_tls::config::default_server_roots()?)
+            .with_no_client_auth(),
+    ))
+}
 
-impl VerifiedTlsConfig {
-    /// # Errors
-    ///
-    /// Returns an error when no CA certificate of the operating system can be used.
-    fn get(&self) -> Result<Arc<ClientConfig>, Box<dyn std::error::Error + Send + Sync>> {
-        let mut config = self.0.lock();
-        if let Some(config) = &*config {
-            return Ok(Arc::clone(config));
+/// Why there is no TLS client config that verifies certificates.
+#[derive(Clone, Debug)]
+enum NoVerifiedTls {
+    /// No configuration with `auth_to` has been loaded.
+    NotLoaded,
+    Unusable(Arc<str>),
+}
+
+impl std::fmt::Display for NoVerifiedTls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotLoaded => f.write_str("the CA certificates have not been loaded"),
+            Self::Unusable(reason) => f.write_str(reason),
         }
-        let new = Arc::new(
-            ferron_tls::builder::client_config_builder()?
-                .with_root_certificates(ferron_tls::config::default_server_roots()?)
-                .with_no_client_auth(),
-        );
-        *config = Some(Arc::clone(&new));
-        drop(config);
-        Ok(new)
     }
 }
+
+impl std::error::Error for NoVerifiedTls {}
+
+type VerifiedTls = Result<Arc<ClientConfig>, NoVerifiedTls>;
 
 /// How an HTTP connection runs over an established stream.
 enum Transport {
@@ -194,12 +200,12 @@ impl Transport {
     fn tls(
         host: String,
         no_verification: bool,
-        verified_config: &VerifiedTlsConfig,
+        verified_config: VerifiedTls,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let config = if no_verification {
             no_verification_tls_config()?
         } else {
-            verified_config.get()?
+            verified_config?
         };
         Ok(Self::Tls { host, config })
     }
@@ -237,7 +243,7 @@ where
 async fn establish_connection(
     url: &str,
     no_verification: bool,
-    tls_config: &VerifiedTlsConfig,
+    tls_config: VerifiedTls,
 ) -> Result<ConnpoolItemInner, Box<dyn std::error::Error + Send + Sync>> {
     let uri: Uri = url.parse()?;
     let https = uri.scheme_str() == Some("https");
@@ -309,7 +315,9 @@ pub(crate) struct ForwardedAuthClient {
     /// Replaced when a configuration is loaded, because the limits of a pool cannot change.
     /// Clones of the client share it.
     pool: Arc<Mutex<Arc<AuthPool>>>,
-    tls_config: Arc<VerifiedTlsConfig>,
+    /// Read once for each configuration, so that a reload uses new CA certificates and no
+    /// request waits for them.
+    tls_config: Arc<Mutex<VerifiedTls>>,
     idle_timeout: Option<Duration>,
 }
 
@@ -317,7 +325,7 @@ impl ForwardedAuthClient {
     pub(crate) fn new(global_limit: Option<usize>) -> Self {
         Self {
             pool: Arc::new(Mutex::new(Arc::new(AuthPool::new(global_limit)))),
-            tls_config: Arc::default(),
+            tls_config: Arc::new(Mutex::new(Err(NoVerifiedTls::NotLoaded))),
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
         }
     }
@@ -325,6 +333,14 @@ impl ForwardedAuthClient {
     /// Starts a new pool. Requests that use a connection of the old one keep it.
     pub(crate) fn set_global_limit(&self, global_limit: Option<usize>) {
         *self.pool.lock() = Arc::new(AuthPool::new(global_limit));
+    }
+
+    /// Reads the CA certificates of the operating system. If none can be used, requests that
+    /// need them are refused.
+    pub(crate) fn load_system_certificates(&self) {
+        let tls_config = verified_tls_config()
+            .map_err(|error| NoVerifiedTls::Unusable(error.to_string().into()));
+        *self.tls_config.lock() = tls_config;
     }
 
     /// Takes up to `max` connections for different backends, as many as are free.
@@ -352,6 +368,7 @@ impl ForwardedAuthClient {
     ) -> Result<ConnpoolItemInner, Box<dyn std::error::Error + Send + Sync>> {
         let url = &key.url;
         let unix_socket = &key.unix_socket;
+        let tls_config = self.tls_config.lock().clone();
 
         if let Some(unix_path) = unix_socket {
             // STUB: Intentional platform stub. Unix sockets are unavailable on non-Unix
@@ -375,7 +392,7 @@ impl ForwardedAuthClient {
                             .ok_or_else(|| anyhow::anyhow!("missing host"))?
                             .to_owned(),
                         key.no_verification,
-                        &self.tls_config,
+                        tls_config,
                     )?
                 } else {
                     Transport::Plain
@@ -386,7 +403,7 @@ impl ForwardedAuthClient {
                 })
             }
         } else {
-            establish_connection(url, key.no_verification, &self.tls_config).await
+            establish_connection(url, key.no_verification, tls_config).await
         }
     }
 
