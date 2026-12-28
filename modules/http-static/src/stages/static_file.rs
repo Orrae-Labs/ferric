@@ -329,8 +329,6 @@ fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiate
     } else {
         parse_q_value_header_grouped(accept_enc)
     };
-    // FIXME: a coding with `q=0` is not acceptable, but its group is kept, so
-    // it can still be chosen.
     for group in groups {
         let mut compression_found = false;
         for compression in Compression::in_preference_order() {
@@ -1057,6 +1055,9 @@ mod tests {
             ("*", &all[..]),
             ("br;q=0.5, deflate", &[deflate, brotli][..]),
             ("snappy", &[][..]),
+            ("gzip;q=0", &[][..]),
+            ("zstd;q=0, br;q=0.0, gzip;q=0.1", &[gzip][..]),
+            ("*;q=0", &[][..]),
         ] {
             let mut headers = HeaderMap::new();
             headers.insert(

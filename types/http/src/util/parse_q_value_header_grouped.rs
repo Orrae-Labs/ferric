@@ -12,7 +12,8 @@ use super::q_value::sorted_by_weight;
 /// Parse an HTTP quality-value header into groups of values sorted by quality.
 ///
 /// Values with the same quality weight are grouped into a single [`BTreeSet`].
-/// Groups are returned in descending quality order.
+/// Groups are returned in descending quality order. Values with the quality `0`
+/// are not acceptable and are left out.
 ///
 /// # Example
 ///
@@ -67,10 +68,11 @@ mod tests {
     }
 
     #[test]
-    fn test_nan_weights_do_not_panic_and_count_as_zero() {
+    fn test_nan_weights_do_not_panic_and_are_left_out() {
         // `sort_by` notices an inconsistent order only for some inputs.
         for count in 21..=64_usize {
             for step in 1..=16_usize {
+                let acceptable = (0..count).filter(|i| !matches!((i * step) % 7, 0 | 3));
                 let header = (0..count)
                     .map(|i| match (i * step) % 7 {
                         0 | 3 => format!("a{i};q=nan"),
@@ -79,15 +81,15 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join(",");
                 let groups = parse_q_value_header_grouped(&header);
-                assert_eq!(groups.iter().map(BTreeSet::len).sum::<usize>(), count);
+                assert_eq!(
+                    groups.iter().map(BTreeSet::len).sum::<usize>(),
+                    acceptable.count()
+                );
             }
         }
         assert_eq!(
             parse_q_value_header_grouped("br;q=nan, gzip;q=0.5"),
-            vec![
-                BTreeSet::from(["gzip".to_string()]),
-                BTreeSet::from(["br".to_string()]),
-            ]
+            vec![BTreeSet::from(["gzip".to_string()])]
         );
     }
 }

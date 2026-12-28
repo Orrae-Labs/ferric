@@ -20,7 +20,7 @@ Ferron uses a fixed preference order, not the order in the client header:
 Accept-Encoding: gzip, br, zstd
 ```
 
-For this header Ferron selects Zstandard, even though the client listed gzip first. If the header is missing or lists no supported algorithm, Ferron sends the response uncompressed (`identity`).
+For this header Ferron selects Zstandard, even though the client listed gzip first. Weights come before this order: with `br;q=0.5, gzip` Ferron selects gzip, and it never uses an algorithm that the client refuses with `q=0`. If the header is missing or lists no supported algorithm, Ferron sends the response uncompressed (`identity`).
 
 ## Configuration
 

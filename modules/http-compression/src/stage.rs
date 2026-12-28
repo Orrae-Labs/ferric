@@ -787,8 +787,6 @@ fn determine_compression(accept_encoding: Option<&str>) -> Compression {
             .unwrap_or(Compression::Identity);
     }
 
-    // FIXME: a coding with `q=0` is not acceptable, but its group is kept, so
-    // it can still be chosen.
     parse_q_value_header_grouped(accept_encoding)
         .iter()
         .find_map(|equal_weight_codings| {
@@ -951,6 +949,9 @@ mod tests {
             (Some("identity;q=1.0, gzip;q=0.5"), Compression::Identity),
             (Some("compress;q=1.0, gzip;q=0.5"), gzip),
             (Some("compress"), Compression::Identity),
+            (Some("gzip;q=0"), Compression::Identity),
+            (Some("zstd;q=0, br;q=0.0, gzip;q=0.1"), gzip),
+            (Some("*;q=0"), Compression::Identity),
         ] {
             assert_eq!(
                 determine_compression(accept_encoding),
