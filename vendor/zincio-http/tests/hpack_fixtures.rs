@@ -68,9 +68,9 @@ pub(crate) fn parse_story(path: &Path) -> Story {
             .expect("case headers is an array");
         let mut header_list = Vec::with_capacity(headers.len());
         for header in headers {
-            let obj = header.as_object().expect("header is an object");
-            assert_eq!(obj.len(), 1, "case {seqno}: header object has one key");
-            let (name, value) = obj.iter().next().unwrap();
+            let field = header.as_object().expect("header is an object");
+            assert_eq!(field.len(), 1, "case {seqno}: header object has one key");
+            let (name, value) = field.iter().next().unwrap();
             header_list.push((
                 name.clone(),
                 value.as_str().expect("header value").to_owned(),

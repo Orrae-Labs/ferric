@@ -8,22 +8,22 @@
 #![cfg(feature = "h2")]
 
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use zincio_http::codec::{CLIENT_PREFACE, DEFAULT_MAX_FRAME_SIZE, Frame, FrameDecoder};
 
 #[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
+struct Capture(Arc<parking_lot::Mutex<Vec<u8>>>);
 
 impl Capture {
     fn push(&self, bytes: &[u8]) {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        self.0.lock().extend_from_slice(bytes);
     }
 
     fn bytes(&self) -> Vec<u8> {
-        self.0.lock().unwrap().clone()
+        self.0.lock().clone()
     }
 }
 

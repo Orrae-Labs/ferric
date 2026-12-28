@@ -614,8 +614,8 @@ fn stream_error_callback_reports_malformed_request() {
     // A request that decodes but fails validation is a stream error
     // (RST_STREAM PROTOCOL_ERROR): the callback must observe it with the
     // stream id, while the connection itself stays open.
-    let errors: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
-        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let errors: std::sync::Arc<parking_lot::Mutex<Vec<String>>> =
+        std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
     let errors_clone = errors.clone();
     let block = malformed_request_block();
     let script: Vec<u8> = [
@@ -635,7 +635,7 @@ fn stream_error_callback_reports_malformed_request() {
                 let conn = Connection::new(server_end, Some(Duration::from_secs(5)))
                     .with_stream_error_callback(std::sync::Arc::new(
                         move |error: std::io::Error| {
-                            errors_clone.lock().unwrap().push(error.to_string());
+                            errors_clone.lock().push(error.to_string());
                         },
                     ));
                 let _ = conn
@@ -680,7 +680,7 @@ fn stream_error_callback_reports_malformed_request() {
             .any(|f| matches!(f, Frame::Reset { stream_id: 1, .. })),
         "expected RST_STREAM for stream 1, got {decoded:?}"
     );
-    let errors = errors.lock().unwrap();
+    let errors = errors.lock();
     assert_eq!(errors.len(), 1, "expected one stream error, got {errors:?}");
     assert!(
         errors[0].contains("stream 1"),
