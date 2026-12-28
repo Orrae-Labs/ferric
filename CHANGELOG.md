@@ -246,6 +246,7 @@
 - **A wrong `ttl` of the affinity cookie is refused**: Ferron ignored a value that is not a duration, and the cookie then ended with the browser session. It is now a configuration error.
 - **Abandoned tunnels no longer hold a connection of the `limit`**: when the client or the backend of a WebSocket or another tunnel vanished, or one side ended and the other ignored that, the tunnel stayed open forever. With `limit`, later requests got `503`, also after a reload. A tunnel now ends after `tunnel_timeout` without a byte in either direction, by default 1 hour, and `false` turns that off. Once one side has ended, 60 seconds of silence are enough. Ferron also uses TCP keepalive for the connections to clients and backends.
 - **WebSockets over HTTP/2 end at once**: when the backend ended a WebSocket first, as servers usually do, and the client used HTTP/2, the tunnel kept its connection of the `limit` although both sides had ended.
+- **`idle_timeout false` is refused**: Ferron accepted it in an `upstream` block, but still closed idle connections after 60 seconds. It is now a configuration error, as in an `srv` block. Set a duration instead.
 
 #### Forward proxy
 

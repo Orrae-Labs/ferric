@@ -367,12 +367,7 @@ fn validate_upstream_block(
     if block.directives.contains_key("idle_timeout") {
         sub.insert("idle_timeout".to_string());
     }
-    if block
-        .get_value("idle_timeout")
-        .is_none_or(|v| v.as_boolean() != Some(false))
-    {
-        validate_duration(block, "idle_timeout")?;
-    }
+    validate_duration(block, "idle_timeout")?;
     ferron_core::validate_nested!(block, used(sub), unix, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
     ferron_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
     ferron_core::validate_nested!(block, used(sub), priority, args(1) => [ServerConfigurationValue::Number(_, _)]);
@@ -898,6 +893,34 @@ mod tests {
             let error = validate_proxy_block(&affinity, &mut context()).unwrap_err();
             let expected = format!("Invalid `{directive}`: the value must be a {kind}");
             assert!(error.to_string().contains(&expected), "{error}");
+        }
+    }
+
+    // Requirement: an idle timeout that would not be applied is refused.
+    #[test]
+    fn an_idle_timeout_is_a_duration() {
+        for (value, is_valid) in [
+            (
+                ServerConfigurationValue::String("5s".to_owned(), None),
+                true,
+            ),
+            (ServerConfigurationValue::Boolean(false, None), false),
+        ] {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![value],
+                children: None,
+                span: None,
+            };
+            let block = ServerConfigurationBlock {
+                directives: Arc::new(
+                    std::iter::once(("idle_timeout".to_owned(), vec![entry])).collect(),
+                ),
+                ..ServerConfigurationBlock::default()
+            };
+            for validate in [validate_upstream_block, validate_srv_block] {
+                let result = validate(&block, &mut context());
+                assert_eq!(result.is_ok(), is_valid, "{:?}", block.directives);
+            }
         }
     }
 
