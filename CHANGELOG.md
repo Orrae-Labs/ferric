@@ -402,6 +402,7 @@
 - **Timeouts are on time while Ferron is busy**: the timers of the async runtime lost a fraction of a millisecond each time a thread looked at them, so timeouts came late under load. In a test with one busy client and a debug build, a limit of 2 seconds took up to 2.8 seconds. It is now 2.0 seconds.
 - **A reload no longer closes idle HTTP/1 connections at once**: a client that sent its next request at that moment got no response. For 5 seconds, such a connection now still gets one response, which announces the close.
 - **No response without a request**: Ferron closes an HTTP/1 connection without a response if its client sends nothing for 30 seconds. Until now, it sent `408` if the connection had no request before (RFC 9112 section 9.2).
+- **CGI programs no longer inherit the sockets of Ferron**: a program that Ferron starts gets only its own input and outputs, and no connection to a backend or client. Such a connection now also ends when Ferron closes it, and not only when the program ends.
 
 #### HTTP basic authentication
 

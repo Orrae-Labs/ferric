@@ -11,6 +11,8 @@
 )]
 
 mod affinity;
+#[cfg(target_os = "linux")]
+mod cgi;
 mod circuit_metrics;
 mod connection;
 mod downloads;

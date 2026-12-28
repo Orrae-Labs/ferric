@@ -139,6 +139,7 @@ impl Op for AcceptUnixOp<'_> {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
+        .flags(libc::SOCK_CLOEXEC)
         .build()
         .user_data(user_data);
         Ok(entry)

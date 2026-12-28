@@ -44,13 +44,26 @@ use crate::{
 
 fn pipe_inner() -> std::io::Result<(OwnedFd, OwnedFd)> {
     let mut fds: [RawFd; 2] = [-1; 2];
+    // SAFETY: `fds` has room for the two descriptors.
+    #[cfg(syscall_pipe2)]
+    let result = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    // SAFETY: `fds` has room for the two descriptors.
+    #[cfg(not(syscall_pipe2))]
     let result = unsafe { libc::pipe(fds.as_mut_ptr()) };
     if result == -1 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok((unsafe { OwnedFd::from_raw_fd(fds[0]) }, unsafe {
-        OwnedFd::from_raw_fd(fds[1])
-    }))
+    // SAFETY: the call above has opened both descriptors, and nothing else owns them.
+    let ends = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+    #[cfg(not(syscall_pipe2))]
+    for end in &ends {
+        // SAFETY: the descriptor is open, and `F_SETFD` takes no pointer.
+        if unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    let [read, write] = ends;
+    Ok((read, write))
 }
 
 /// Create a new async-aware pipe.
