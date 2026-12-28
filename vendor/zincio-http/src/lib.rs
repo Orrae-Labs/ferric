@@ -71,6 +71,15 @@ mod h3;
 mod incoming;
 mod rejection;
 mod upgrade;
+#[cfg(any(feature = "h2", feature = "h3"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the upgraded streams use it from the next commits on"
+    )
+)]
+mod upgrade_channel;
 
 #[cfg(any(feature = "h2", feature = "h3"))]
 pub mod hpack;
