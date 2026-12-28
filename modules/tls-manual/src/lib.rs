@@ -48,7 +48,7 @@ impl Provider<TlsContext> for TlsManualProvider {
     }
 
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
-        let tls_config = TlsServerConfig::from_config(&ctx.config);
+        let tls_config = TlsServerConfig::from_config(&ctx.config)?;
 
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;

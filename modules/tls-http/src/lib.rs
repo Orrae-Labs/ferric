@@ -141,7 +141,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
     }
 
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
-        let tls_config = TlsServerConfig::from_config(&ctx.config);
+        let tls_config = TlsServerConfig::from_config(&ctx.config)?;
         let http_config = TlsHttpConfig::from_config(&ctx.config)
             .map_err(|e| std::io::Error::other(format!("Invalid `tls-http` configuration: {e}")))?;
 

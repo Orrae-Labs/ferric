@@ -4,7 +4,7 @@
 //! [`ServerConfigurationBlock`].
 //! These types are reusable across any TLS resolver provider.
 
-use ferron_core::config::validator::entry_span;
+use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
     ServerConfigurationValue,
@@ -100,32 +100,104 @@ pub struct TlsCryptoConfig {
     pub max_version: Option<TlsVersion>,
 }
 
-impl TlsCryptoConfig {
-    #[must_use]
-    pub fn from_config(config: &ServerConfigurationBlock) -> Self {
-        let cipher_suites = collect_multi_values(config, "cipher_suite")
-            .iter()
-            .filter_map(|s| TlsCipherSuite::try_parse(s))
-            .collect();
+/// A TLS setting outside the post-quantum, TLS 1.3 only set of Ferron.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnsupportedTlsCrypto {
+    KxGroup(String),
+    CipherSuite(String),
+    Version {
+        directive: &'static str,
+        version: String,
+    },
+}
 
-        let kx_groups = collect_multi_values(config, "ecdh_curve")
-            .iter()
-            .filter_map(|s| TlsKxGroup::try_parse(s))
-            .collect();
-
-        let min_version =
-            collect_first_string(config, "min_version").and_then(|s| TlsVersion::try_parse(&s));
-
-        let max_version =
-            collect_first_string(config, "max_version").and_then(|s| TlsVersion::try_parse(&s));
-
-        Self {
-            cipher_suites,
-            kx_groups,
-            min_version,
-            max_version,
+impl std::fmt::Display for UnsupportedTlsCrypto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::KxGroup(curve) => write!(
+                f,
+                "`ecdh_curve {curve}` is not allowed: Ferron uses post-quantum key exchange only. \
+                 Use x25519mlkem768, secp256r1mlkem768, secp384r1mlkem1024, mlkem768 or mlkem1024"
+            ),
+            Self::CipherSuite(suite) => write!(
+                f,
+                "`cipher_suite {suite}` is not allowed: Ferron negotiates TLS 1.3 only. \
+                 Use TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384 or TLS_CHACHA20_POLY1305_SHA256"
+            ),
+            Self::Version { directive, version } => write!(
+                f,
+                "`{directive} {version}` is not allowed: Ferron negotiates TLS 1.3 only, \
+                 because post-quantum key exchange needs TLS 1.3"
+            ),
         }
     }
+}
+
+impl std::error::Error for UnsupportedTlsCrypto {}
+
+impl TlsCryptoConfig {
+    /// # Errors
+    ///
+    /// Returns an [`UnsupportedTlsCrypto`] with its location for the first
+    /// `ecdh_curve`, `cipher_suite`, `min_version` or `max_version` value that
+    /// is not allowed.
+    pub fn from_config(
+        config: &ServerConfigurationBlock,
+    ) -> Result<Self, ConfigurationValidationError> {
+        let kx_groups = parse_crypto_values(
+            config,
+            "ecdh_curve",
+            TlsKxGroup::try_parse,
+            UnsupportedTlsCrypto::KxGroup,
+        )?;
+        let cipher_suites = parse_crypto_values(
+            config,
+            "cipher_suite",
+            TlsCipherSuite::try_parse,
+            UnsupportedTlsCrypto::CipherSuite,
+        )?;
+        let version = |directive| {
+            parse_crypto_values(config, directive, TlsVersion::try_parse, |version| {
+                UnsupportedTlsCrypto::Version { directive, version }
+            })
+            .map(|versions| versions.first().copied())
+        };
+
+        Ok(Self {
+            cipher_suites,
+            kx_groups,
+            min_version: version("min_version")?,
+            max_version: version("max_version")?,
+        })
+    }
+}
+
+/// The first value of each entry of a directive. The other values are checked
+/// too.
+// FIXME: `cipher_suite` and `ecdh_curve` accept several values in one entry,
+// but only the first one takes effect, without a message about the others.
+fn parse_crypto_values<T>(
+    config: &ServerConfigurationBlock,
+    directive: &str,
+    parse: impl Fn(&str) -> Option<T>,
+    unsupported: impl Fn(String) -> UnsupportedTlsCrypto,
+) -> Result<Vec<T>, ConfigurationValidationError> {
+    let mut first_values = Vec::new();
+    for entry in config.directives.get(directive).into_iter().flatten() {
+        let values = entry
+            .args
+            .iter()
+            .filter_map(string_value)
+            .map(|text| {
+                parse(&text).ok_or_else(|| ConfigurationValidationError {
+                    inner: unsupported(text).into(),
+                    span: entry_span(entry),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        first_values.extend(values.into_iter().next());
+    }
+    Ok(first_values)
 }
 
 /// Source of trusted CA certificates for client certificate verification.
@@ -218,41 +290,35 @@ impl OcspConfig {
 }
 
 impl TlsServerConfig {
-    #[must_use]
-    pub fn from_config(config: &ServerConfigurationBlock) -> Self {
+    /// # Errors
+    ///
+    /// Returns an error if [`TlsCryptoConfig::from_config`] refuses the block.
+    pub fn from_config(
+        config: &ServerConfigurationBlock,
+    ) -> Result<Self, ConfigurationValidationError> {
         let cert_path = collect_first_string(config, "cert");
         let key_path = collect_first_string(config, "key");
 
-        let crypto = TlsCryptoConfig::from_config(config);
+        let crypto = TlsCryptoConfig::from_config(config)?;
         let client_auth = TlsClientAuthConfig::from_config(config);
         let ocsp = OcspConfig::from_config(config);
 
-        Self {
+        Ok(Self {
             cert_path,
             key_path,
             crypto,
             client_auth,
             ocsp,
-        }
+        })
     }
 }
 
-fn collect_multi_values(config: &ServerConfigurationBlock, name: &str) -> Vec<String> {
-    config.directives.get(name).map_or_default(|entries| {
-        entries
-            .iter()
-            .filter_map(|e| e.args.first())
-            .filter_map(|v| {
-                v.as_string_with_interpolations(&std::collections::HashMap::<String, String>::new())
-            })
-            .collect()
-    })
+fn string_value(value: &ServerConfigurationValue) -> Option<String> {
+    value.as_string_with_interpolations(&std::collections::HashMap::<String, String>::new())
 }
 
 fn collect_first_string(config: &ServerConfigurationBlock, name: &str) -> Option<String> {
-    config.get_value(name).and_then(|v| {
-        v.as_string_with_interpolations(&std::collections::HashMap::<String, String>::new())
-    })
+    config.get_value(name).and_then(string_value)
 }
 
 /// Why the certificates of a [`TlsClientAuthCaSource`] cannot be used.
@@ -349,80 +415,6 @@ fn directive_value<'a>(
     let entry = config.directives.get(name)?.last()?;
     let value = entry.get_value()?;
     Some((value, entry_span(entry)))
-}
-
-/// Reject TLS settings that would allow a key exchange without ML-KEM.
-///
-/// Ferron negotiates only TLS 1.3 with post-quantum key exchange groups, so
-/// an `ecdh_curve`, `cipher_suite`, `min_version` or `max_version` value
-/// outside that set is a configuration error rather than an ignored value.
-///
-/// # Errors
-///
-/// Returns an error naming the first value that is not allowed.
-pub fn validate_tls_crypto(
-    config: &ServerConfigurationBlock,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-    let invalid = |message: String, entry: &ServerConfigurationDirectiveEntry| {
-        ferron_core::config::validator::ConfigurationValidationError {
-            inner: message.into(),
-            span: entry_span(entry),
-        }
-    };
-    let string_args = |name: &str| {
-        config
-            .directives
-            .get(name)
-            .into_iter()
-            .flatten()
-            .flat_map(|entry| {
-                entry.args.iter().filter_map(move |value| {
-                    value
-                        .as_string_with_interpolations(
-                            &std::collections::HashMap::<String, String>::new(),
-                        )
-                        .map(|text| (text, entry))
-                })
-            })
-            .collect::<Vec<_>>()
-    };
-
-    for (curve, entry) in string_args("ecdh_curve") {
-        if TlsKxGroup::try_parse(&curve).is_none() {
-            return Err(invalid(
-                format!(
-                    "`ecdh_curve {curve}` is not allowed: Ferron uses post-quantum key exchange only. \
-                     Use x25519mlkem768, secp256r1mlkem768, secp384r1mlkem1024, mlkem768 or mlkem1024"
-                ),
-                entry,
-            ));
-        }
-    }
-    for (suite, entry) in string_args("cipher_suite") {
-        if TlsCipherSuite::try_parse(&suite).is_none() {
-            return Err(invalid(
-                format!(
-                    "`cipher_suite {suite}` is not allowed: Ferron negotiates TLS 1.3 only. \
-                     Use TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384 or TLS_CHACHA20_POLY1305_SHA256"
-                ),
-                entry,
-            ));
-        }
-    }
-    for name in ["min_version", "max_version"] {
-        for (version, entry) in string_args(name) {
-            if TlsVersion::try_parse(&version).is_none() {
-                return Err(invalid(
-                    format!(
-                        "`{name} {version}` is not allowed: Ferron negotiates TLS 1.3 only, \
-                         because post-quantum key exchange needs TLS 1.3"
-                    ),
-                    entry,
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Where OCSP stapling was turned off; the span is `None` when the entry has no location.
@@ -607,7 +599,8 @@ macro_rules! validate_tls_common {
            });
            }
 
-           $crate::config::validate_tls_crypto($config)?;
+           let _only_checked_here =
+               $crate::config::TlsCryptoConfig::from_config($config)?;
            $crate::config::add_tls_common_best_practice_diagnostics($config, $validator_ctx);
        }
     };
@@ -637,6 +630,11 @@ mod crypto_validation_tests {
         }
     }
 
+    fn refusal(directives: &[(&str, &str)]) -> UnsupportedTlsCrypto {
+        let error = TlsCryptoConfig::from_config(&block(directives)).unwrap_err();
+        *error.inner.downcast().unwrap()
+    }
+
     #[test]
     fn accepts_post_quantum_groups_tls13_suites_and_versions() {
         let config = block(&[
@@ -649,24 +647,54 @@ mod crypto_validation_tests {
             ("min_version", "TLSv1.3"),
             ("max_version", "TLSv1.3"),
         ]);
-        assert!(validate_tls_crypto(&config).is_ok());
-        assert!(validate_tls_crypto(&block(&[])).is_ok());
+        let crypto = TlsCryptoConfig::from_config(&config).unwrap();
+        assert_eq!(
+            crypto.kx_groups,
+            [
+                TlsKxGroup::X25519Mlkem768,
+                TlsKxGroup::Secp256r1Mlkem768,
+                TlsKxGroup::Secp384r1Mlkem1024,
+                TlsKxGroup::Mlkem768,
+                TlsKxGroup::Mlkem1024,
+            ]
+        );
+        assert_eq!(crypto.cipher_suites, [TlsCipherSuite::Tls13Aes256GcmSha384]);
+        assert_eq!(crypto.min_version, Some(TlsVersion::Tls13));
+        assert_eq!(crypto.max_version, Some(TlsVersion::Tls13));
+
+        let defaults = TlsCryptoConfig::from_config(&block(&[])).unwrap();
+        assert_eq!(defaults.kx_groups, [] as [TlsKxGroup; 0]);
+        assert_eq!(defaults.cipher_suites, [] as [TlsCipherSuite; 0]);
     }
 
     #[test]
     fn rejects_classical_groups() {
         for curve in ["x25519", "secp256r1", "secp384r1", "no-such-curve"] {
-            let err = validate_tls_crypto(&block(&[("ecdh_curve", curve)])).unwrap_err();
-            assert!(err.to_string().contains("post-quantum"), "{curve}: {err}");
+            let error = refusal(&[("ecdh_curve", "mlkem768"), ("ecdh_curve", curve)]);
+            assert_eq!(error, UnsupportedTlsCrypto::KxGroup(curve.to_owned()));
+            assert!(
+                error.to_string().contains("post-quantum"),
+                "{curve}: {error}"
+            );
         }
     }
 
     #[test]
     fn rejects_tls12_cipher_suites_and_versions() {
         let suite = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
-        assert!(validate_tls_crypto(&block(&[("cipher_suite", suite)])).is_err());
-        assert!(validate_tls_crypto(&block(&[("min_version", "TLSv1.2")])).is_err());
-        assert!(validate_tls_crypto(&block(&[("max_version", "TLSv1.2")])).is_err());
+        assert_eq!(
+            refusal(&[("cipher_suite", suite)]),
+            UnsupportedTlsCrypto::CipherSuite(suite.to_owned())
+        );
+        for directive in ["min_version", "max_version"] {
+            assert_eq!(
+                refusal(&[(directive, "TLSv1.2")]),
+                UnsupportedTlsCrypto::Version {
+                    directive,
+                    version: "TLSv1.2".to_owned(),
+                }
+            );
+        }
     }
 }
 

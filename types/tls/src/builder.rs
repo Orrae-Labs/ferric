@@ -209,7 +209,7 @@ const fn kx_group_to_rustls(kg: TlsKxGroup) -> &'static dyn rustls::crypto::Supp
 }
 
 /// Always [`PROTOCOL_VERSIONS`] (TLS 1.3): `min_version` and `max_version`
-/// accept only `TLSv1.3`, which the configuration validator enforces.
+/// accept only `TLSv1.3`.
 #[must_use]
 pub const fn resolve_protocol_versions(
     crypto: &TlsCryptoConfig,

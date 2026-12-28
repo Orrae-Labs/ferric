@@ -84,7 +84,7 @@ impl Provider<TlsContext> for TlsLocalProvider {
     }
 
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
-        let tls_config = TlsServerConfig::from_config(&ctx.config);
+        let tls_config = TlsServerConfig::from_config(&ctx.config)?;
 
         let certified_key = provision_local_cert(&self.cache, &ctx.domain, event_sink().as_ref())?;
 

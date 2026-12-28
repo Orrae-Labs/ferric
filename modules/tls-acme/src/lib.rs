@@ -308,7 +308,7 @@ impl Provider<TlsContext> for TlsAcmeProvider {
         )
         .map_err(|e| format!("Failed to parse ACME config: {e}"))?;
 
-        let tls_config = ferron_tls::config::TlsServerConfig::from_config(&ctx.config);
+        let tls_config = ferron_tls::config::TlsServerConfig::from_config(&ctx.config)?;
         let tls_config_builder = ferron_tls::builder::build_server_config_builder(
             &tls_config.crypto,
             &tls_config.client_auth,
