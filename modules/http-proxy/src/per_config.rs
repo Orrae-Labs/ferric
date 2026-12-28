@@ -203,6 +203,7 @@ mod tests {
         assert_eq!(registry.len(), 0);
 
         let before = count.load(Ordering::Relaxed);
+        assert!(before > 0, "the tasks must have run before the abort");
         tokio::time::sleep(Duration::from_millis(20)).await;
         let after = count.load(Ordering::Relaxed);
         assert_eq!(
