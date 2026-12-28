@@ -452,6 +452,42 @@ fn a_connection_is_used_again_after_a_complete_response() {
     assert!(!application.join().unwrap());
 }
 
+// Requirement: whatever an application sends between two requests belongs to neither of them, so
+// the connection is not used again. This also applies to a part of a record.
+#[test]
+fn output_between_requests_closes_the_connection() {
+    let record = [&[1, STDOUT, 0, 1, 0, 5, 0, 0], &b"stray"[..]].concat();
+    for stray in [&record[..], &record[..10], &record[..1]] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::new(&listener);
+        let stray = stray.to_vec();
+        let application = std::thread::spawn(move || {
+            let mut application = Application::accept(&listener);
+            for (body, stray) in [(b"first", &stray[..]), (b"other", &[])] {
+                application.read_params().unwrap();
+                application.read_body();
+                application.send(STDOUT, &[b"Status: 200\n\n", &body[..]].concat());
+                application.end_request();
+                if stray.is_empty() {
+                    continue;
+                }
+                application.socket.write_all(stray).unwrap();
+                assert_eq!(application.read(), None);
+                application = Application::accept(&listener);
+            }
+        });
+        run(async move {
+            for expected in ["first", "other"] {
+                let response = server.answer(upload(Vec::new())).await.unwrap();
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                assert_eq!(body, expected);
+                zincio::time::sleep(Duration::from_millis(200)).await;
+            }
+        });
+        application.join().unwrap();
+    }
+}
+
 // Requirement: when the client is gone, the application is told to stop, and what it still
 // sends is never the answer to another request.
 #[test]

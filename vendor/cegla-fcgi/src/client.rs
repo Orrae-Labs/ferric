@@ -17,7 +17,7 @@ use cegla::{
 };
 use futures_util::{FutureExt, StreamExt};
 use http_body::Body;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::{
     bytes::{Buf, Bytes, BytesMut},
@@ -256,12 +256,13 @@ where
     pub async fn run(mut self) {
         let (reader, mut writer) = tokio::io::split(self.io);
         let mut records = FramedRead::new(reader, RecordDecoder);
-        loop {
+        // Without a request, output belongs to nobody and must not become the response to the
+        // next one. This includes a part of a record.
+        while records.read_buffer().is_empty() {
+            let mut unexpected = [0];
             let request = tokio::select! {
                 biased;
-                // Without a request, this is the end of the connection. Anything else belongs
-                // to no request, and must not become the response to the next one.
-                _end = records.next() => return,
+                _end_or_output = records.get_mut().read(&mut unexpected) => return,
                 request = self.requests.recv() => request,
             };
             let Some(request) = request else { return };
