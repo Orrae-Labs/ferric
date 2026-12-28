@@ -37,6 +37,7 @@ observability = [
 fips = ["rustls/fips"]
 
 [dev-dependencies]
+tokio = { version = "1.53.1", features = ["macros", "rt"] }
 rustc-hash = "2.1"
 rcgen = { version = "0.14.1", default-features = false, features = [
     "crypto",

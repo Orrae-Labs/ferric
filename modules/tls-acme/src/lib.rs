@@ -860,14 +860,14 @@ async fn handle_on_demand_request(
     let Some(on_demand_data) = on_demand_configs.iter().find(|data| data.block == *block) else {
         return;
     };
-    if !crate::on_demand::match_hostname(&block.pattern, sni_hostname)
-        || !requests.begin(&requested)
-    {
+    if !crate::on_demand::match_hostname(&block.pattern, sni_hostname) {
         return;
     }
+    let Some(claim) = requests.begin(&requested) else {
+        return;
+    };
 
     if !is_issuance_allowed(sni_hostname, on_demand_data, event_sink).await {
-        requests.refuse(&requested);
         return;
     }
 
@@ -896,6 +896,7 @@ async fn handle_on_demand_request(
             .await;
 
     accepted.lock().push(acme_config);
+    claim.accept();
 }
 
 /// Asks the on-demand approval endpoint whether a certificate may be issued

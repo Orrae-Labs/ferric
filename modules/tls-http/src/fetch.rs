@@ -488,9 +488,9 @@ pub(crate) async fn run_tls_http_background_task(
         let Some(host) = host.upgrade() else {
             continue;
         };
-        if !host.requests.begin(&sni) {
+        let Some(claim) = host.requests.begin(&sni) else {
             continue;
-        }
+        };
         if in_progress.len() >= MAX_CONCURRENT_REQUESTS {
             let _finished_request = in_progress.join_next().await;
         }
@@ -498,9 +498,9 @@ pub(crate) async fn run_tls_http_background_task(
         in_progress.spawn(async move {
             if handle_on_demand_request(&sni, &host, &event_sink)
                 .await
-                .is_none()
+                .is_some()
             {
-                host.requests.refuse(&sni);
+                claim.accept();
             }
         });
     }

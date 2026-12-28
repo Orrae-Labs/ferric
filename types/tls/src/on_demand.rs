@@ -9,6 +9,7 @@ use ferron_core::config::{
 };
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -33,7 +34,7 @@ const MAX_REFUSALS: usize = 4096;
 
 /// Remembers which on-demand requests need no new attempt.
 pub struct RequestLog<K> {
-    state: Mutex<State<K>>,
+    state: Arc<Mutex<State<K>>>,
 }
 
 struct State<K> {
@@ -47,48 +48,70 @@ impl<K: Eq + Hash + Clone> RequestLog<K> {
     /// Creates a log in which the requests in `accepted` are already handled.
     pub fn new(accepted: impl IntoIterator<Item = K>) -> Self {
         Self {
-            state: Mutex::new(State {
+            state: Arc::new(Mutex::new(State {
                 accepted: accepted.into_iter().collect(),
                 refused: HashMap::new(),
-            }),
+            })),
         }
     }
 
-    /// Returns `true` when the caller should handle `request` now. It then
-    /// counts as accepted until [`Self::refuse`] is called.
-    pub fn begin(&self, request: &K) -> bool {
+    /// Returns a claim when the caller should handle `request` now, and `None`
+    /// when it is in progress, was accepted, or was refused a moment ago.
+    pub fn begin(&self, request: &K) -> Option<Claim<K>> {
         self.begin_at(request, Instant::now())
     }
 
-    fn begin_at(&self, request: &K, now: Instant) -> bool {
+    fn begin_at(&self, request: &K, now: Instant) -> Option<Claim<K>> {
         let mut state = self.state.lock();
         if state
             .refused
             .get(request)
             .is_some_and(|&refused_at| is_recent(now, refused_at))
         {
-            return false;
+            return None;
         }
         state.refused.remove(request);
-        state.accepted.insert(request.clone())
+        state.accepted.insert(request.clone()).then(|| Claim {
+            state: Arc::clone(&self.state),
+            request: Some(request.clone()),
+        })
     }
+}
 
-    /// Records that `request` was refused or failed. It can be tried again
-    /// after a minute.
-    pub fn refuse(&self, request: &K) {
-        self.refuse_at(request, Instant::now());
+/// The right to handle one request. A claim that is dropped before
+/// [`Self::accept`], also by a panic or a cancelled task, counts as a refusal:
+/// the request can be tried again after a minute.
+#[must_use = "dropping the claim refuses the request"]
+pub struct Claim<K: Eq + Hash> {
+    state: Arc<Mutex<State<K>>>,
+    /// `None` once the request is accepted.
+    request: Option<K>,
+}
+
+impl<K: Eq + Hash> Claim<K> {
+    /// Records that the request needs no new attempt.
+    pub fn accept(mut self) {
+        self.request = None;
     }
+}
 
-    fn refuse_at(&self, request: &K, now: Instant) {
-        let mut state = self.state.lock();
-        state.accepted.remove(request);
-        if state.refused.len() >= MAX_REFUSALS {
-            state
-                .refused
+impl<K: Eq + Hash> Drop for Claim<K> {
+    fn drop(&mut self) {
+        if let Some(request) = self.request.take() {
+            self.state.lock().refuse_at(request, Instant::now());
+        }
+    }
+}
+
+impl<K: Eq + Hash> State<K> {
+    fn refuse_at(&mut self, request: K, now: Instant) {
+        self.accepted.remove(&request);
+        if self.refused.len() >= MAX_REFUSALS {
+            self.refused
                 .retain(|_, refused_at| is_recent(now, *refused_at));
         }
-        if state.refused.len() < MAX_REFUSALS {
-            state.refused.insert(request.clone(), now);
+        if self.refused.len() < MAX_REFUSALS {
+            self.refused.insert(request, now);
         }
     }
 }
@@ -142,19 +165,47 @@ mod tests {
     #[test]
     fn an_accepted_request_is_handled_once() {
         let log = RequestLog::new(["known"]);
-        assert!(!log.begin(&"known"));
-        assert!(log.begin(&"new"));
-        assert!(!log.begin(&"new"));
+        assert!(log.begin(&"known").is_none());
+        let claim = log.begin(&"new").unwrap();
+        assert!(log.begin(&"new").is_none());
+        claim.accept();
+        let later = Instant::now() + REFUSAL_LIFETIME;
+        assert!(log.begin_at(&"new", later).is_none());
     }
 
     #[test]
     fn a_refused_request_can_be_tried_again_later() {
         let log = RequestLog::new([]);
-        let now = Instant::now();
-        assert!(log.begin_at(&"name", now));
-        log.refuse_at(&"name", now);
-        assert!(!log.begin_at(&"name", now));
-        assert!(log.begin_at(&"name", now + REFUSAL_LIFETIME));
+        drop(log.begin(&"name").unwrap());
+        assert!(log.begin(&"name").is_none());
+        let later = Instant::now() + REFUSAL_LIFETIME;
+        assert!(log.begin_at(&"name", later).is_some());
+    }
+
+    // Requirement: a handler that panics or is cancelled does not keep its
+    // hostname without a certificate forever.
+    #[tokio::test]
+    async fn a_handler_that_does_not_finish_gives_its_request_back() {
+        let log = RequestLog::new([]);
+        let claim = log.begin(&"panics").unwrap();
+        let handler = tokio::spawn(async move {
+            let _claim = claim;
+            std::panic::resume_unwind(Box::new("handler failed"));
+        });
+        assert!(handler.await.unwrap_err().is_panic());
+
+        let claim = log.begin(&"cancelled").unwrap();
+        let handler = tokio::spawn(async move {
+            let _claim = claim;
+            std::future::pending::<()>().await;
+        });
+        handler.abort();
+        assert!(handler.await.unwrap_err().is_cancelled());
+
+        let later = Instant::now() + REFUSAL_LIFETIME;
+        for name in ["panics", "cancelled"] {
+            assert!(log.begin_at(&name, later).is_some(), "{name}");
+        }
     }
 
     // Requirement: hostnames that clients make up do not grow the log without
@@ -162,16 +213,15 @@ mod tests {
     #[test]
     fn refusals_are_bounded() {
         let log = RequestLog::new([]);
-        let now = Instant::now();
         for name in 0..MAX_REFUSALS * 2 {
-            assert!(log.begin_at(&name, now));
-            log.refuse_at(&name, now);
+            drop(log.begin(&name).unwrap());
         }
-        assert_eq!(log.state.lock().refused.len(), MAX_REFUSALS);
-        assert_eq!(log.state.lock().accepted.len(), 0);
+        let mut state = log.state.lock();
+        assert_eq!(state.refused.len(), MAX_REFUSALS);
+        assert_eq!(state.accepted.len(), 0);
 
-        log.refuse_at(&0, now + REFUSAL_LIFETIME);
-        assert_eq!(log.state.lock().refused.len(), 1);
+        state.refuse_at(0, Instant::now() + REFUSAL_LIFETIME);
+        assert_eq!(state.refused.len(), 1);
     }
 
     // Requirement: a directive whose value is missing is an error, as the
