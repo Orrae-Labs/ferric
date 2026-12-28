@@ -82,7 +82,7 @@ pub(crate) fn translate(
                     .first()
                     .and_then(|e| kdl_str(&e.value))
                     .ok_or_else(|| anyhow::anyhow!("snippet node must have a value"))?;
-                if let Some(snippet) = snippets.get(&value.to_string()).cloned() {
+                if let Some(snippet) = snippets.get(value).cloned() {
                     config
                         .statements
                         .extend(translate(&snippet, snippets, diagnostics)?.statements);
@@ -2307,9 +2307,7 @@ fn translate_log_json(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
     observability_log
         .statements
         .extend(log_block.statements.clone());
-    observability_otlp
-        .statements
-        .extend(log_block.statements.clone());
+    observability_otlp.statements.extend(log_block.statements);
 }
 
 /// Translates the `otlp_service_name`, `otlp_no_verification` directives.
@@ -3570,7 +3568,7 @@ fn translate_condition(
         .ok_or_else(|| anyhow::anyhow!("condition must be a string name"))?;
     let mut ferron3_conditions: Vec<ferronconf::MatcherExpression> = vec![];
     if let Some(children) = &node.children {
-        let mut nodes = children.nodes.iter().cloned().collect::<VecDeque<_>>();
+        let mut nodes = children.nodes.iter().collect::<VecDeque<_>>();
         while let Some(child) = nodes.pop_front() {
             // Snippets
             if child.name() == "use" {
@@ -3579,14 +3577,14 @@ fn translate_condition(
                     .first()
                     .and_then(|e| kdl_str(&e.value))
                     .ok_or_else(|| anyhow::anyhow!("use directive must have a snippet name"))?;
-                if let Some(snippet) = snippets.get(&snippet_name.to_string()).cloned() {
-                    let mut new_nodes = snippet.nodes.iter().cloned().collect::<VecDeque<_>>();
-                    new_nodes.extend(nodes);
-                    nodes = new_nodes;
+                if let Some(snippet) = snippets.get(snippet_name) {
+                    let mut expanded_nodes = snippet.nodes.iter().collect::<VecDeque<_>>();
+                    expanded_nodes.extend(nodes);
+                    nodes = expanded_nodes;
                 } else {
                     return Err(anyhow::anyhow!("snippet not found: {snippet_name}"));
                 }
-            } else if let Some(expression) = translate_subcondition(&child, diagnostics)? {
+            } else if let Some(expression) = translate_subcondition(child, diagnostics)? {
                 ferron3_conditions.push(expression);
             }
         }
@@ -3903,8 +3901,8 @@ fn translate_use(
         .first()
         .and_then(|e| kdl_str(&e.value))
         .ok_or_else(|| anyhow::anyhow!("snippet node must have a value"))?;
-    if let Some(snippet) = snippets.get(&value.to_string()).cloned() {
-        statements.extend(process_block(&snippet, snippets, diagnostics)?.statements);
+    if let Some(snippet) = snippets.get(value) {
+        statements.extend(process_block(snippet, snippets, diagnostics)?.statements);
     } else {
         return Err(anyhow::anyhow!("snippet not found: {value}"));
     }
@@ -3951,7 +3949,13 @@ fn translate_protocols(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext
     let protocols = node
         .entries
         .iter()
-        .filter_map(|e| kdl_str(&e.value).map(str::to_string))
+        .filter_map(|e| kdl_str(&e.value))
+        .map(|protocol| {
+            ferronconf::Value::String(
+                protocol.to_string(),
+                ferronconf::Span { line: 0, column: 0 },
+            )
+        })
         .collect::<Vec<_>>();
     nested_directives
         .entry("http".to_string())
@@ -3965,12 +3969,7 @@ fn translate_protocols(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext
         .push(ferronconf::Statement::Directive(ferronconf::Directive {
             trailing_comment: None,
             name: "protocols".to_string(),
-            args: protocols
-                .iter()
-                .map(|p| {
-                    ferronconf::Value::String(p.clone(), ferronconf::Span { line: 0, column: 0 })
-                })
-                .collect::<Vec<_>>(),
+            args: protocols,
             block: None,
             span: ferronconf::Span { line: 0, column: 0 },
         }));
@@ -4798,6 +4797,37 @@ mod tests {
         );
         assert!(output.contains("!= \"/admin\""), "{output}");
         assert!(!output.contains("\"/admin\" != \"/admin\""), "{output}");
+    }
+
+    #[test]
+    fn use_in_a_condition_expands_in_place() {
+        // Requirement: the subconditions of a snippet take the place of the
+        // `use` that names it, before the subconditions that follow.
+        let output = translate_source(
+            "snippet \"METHODS\" {\n  is_equal \"{method}\" \"GET\"\n  is_equal \"{scheme}\" \"https\"\n}\nexample.com {\n  condition \"C\" {\n    is_equal \"{path}\" \"/first\"\n    use \"METHODS\"\n    is_equal \"{path}\" \"/last\"\n  }\n}\n",
+        );
+        let positions = ["\"/first\"", "\"GET\"", "\"https\"", "\"/last\""]
+            .map(|operand| output.find(operand).unwrap());
+        assert!(positions.is_sorted(), "{output}");
+    }
+
+    #[test]
+    fn protocols_keep_their_order() {
+        let output = translate_source("example.com {\n  protocols \"h1\" \"h2\"\n}\n");
+        assert!(output.contains("protocols \"h1\" \"h2\""), "{output}");
+    }
+
+    #[test]
+    fn log_json_fields_reach_both_the_file_and_the_otlp_block() {
+        let output = translate_source(
+            "example.com {\n  log \"/a.log\"\n  otlp_logs \"http://a:1\"\n  log_json user=\"x\"\n}\n",
+        );
+        assert_eq!(output.matches("format \"json\"").count(), 2, "{output}");
+        assert_eq!(
+            output.matches("field \"user\" \"x\"").count(),
+            2,
+            "{output}"
+        );
     }
 
     #[test]
