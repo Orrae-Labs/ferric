@@ -914,40 +914,146 @@ fn write_logins(
     }
 }
 
-/// Reports `status` directives on the other side of the login than in Ferron 2, which went
+/// Reports `status` directives on the other side of a login than in Ferron 2, which went
 /// through them in order. Ferron 3 redirects before it asks for a login, and gives content,
 /// which is a success or a body, only after it.
 fn report_moved_statuses(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnostics) {
-    let statuses = || nodes.iter().filter(|node| node.name() == "status");
-    let Some((position, login)) = statuses()
+    let logins: Vec<(usize, Login)> = nodes
+        .iter()
         .enumerate()
-        .find_map(|(position, node)| Some((position, login(node)?)))
-    else {
-        return;
-    };
-    for (index, node) in statuses().enumerate() {
-        let Some(kdlite::dom::Value::Integer(code)) = first_value(node) else {
+        .filter(|(_, node)| node.name() == "status")
+        .filter_map(|(position, node)| Some((position, login(node)?)))
+        .collect();
+    let has_auth_backend = nodes
+        .iter()
+        .any(|node| node.name() == "auth_to" && first_value(node).and_then(text).is_some());
+    for (position, node) in nodes.iter().enumerate() {
+        let Some((code, kind)) = answer(node) else {
             continue;
         };
-        if *code == 401 || has_address_list(node) {
-            continue;
+        let own = filters(node);
+        let mut same_requests = logins
+            .iter()
+            .filter(|(_, login)| can_match_same_request(&own, &login.filters));
+        match kind {
+            AnswerKind::Content => {
+                if has_auth_backend {
+                    diagnostics.report(&format!(
+                        "Ferron 3 asks the backend of `auth_to` before it answers with `status \
+                         {code}`. If everyone should get it, move it to a `location` with \
+                         `auth_to false`."
+                    ));
+                }
+                let needed_login = logins.iter().any(|(other, login)| {
+                    *other < position && (login.filters.is_empty() || login.filters == own)
+                });
+                if needed_login {
+                    continue;
+                }
+                if let Some((_, login)) = same_requests.find(|(other, _)| *other > position) {
+                    diagnostics.report(&format!(
+                        "Ferron 3 asks for the login of `{}` before it answers with `status \
+                         {code}`. In Ferron 2, everyone got it. If it is public, move it to a \
+                         `location` with `basic_auth false`.",
+                        login.source()
+                    ));
+                }
+            }
+            AnswerKind::Redirect => {
+                if let Some((_, login)) = same_requests.find(|(other, _)| *other < position) {
+                    diagnostics.report(&format!(
+                        "Ferron 3 answers with `status {code}` before it asks for the login of \
+                         `{}`. In Ferron 2, only clients that had logged in got it.",
+                        login.source()
+                    ));
+                }
+                report_redirect_of_inner_logins(code, &own, nodes, diagnostics);
+            }
+            AnswerKind::Denial => {}
         }
-        let gives_content = (200..300).contains(code) || property(node, "body").is_some();
-        if index < position && gives_content {
+    }
+}
+
+/// Reports a redirect with `code` for the requests of `redirected`, if a block in `nodes` asks
+/// for a login. The `status 401` replaced the redirect in Ferron 2, and Ferron 3 uses both.
+fn report_redirect_of_inner_logins(
+    code: i128,
+    redirected: &[Filter],
+    nodes: &[Node<'static>],
+    diagnostics: &mut MigrationDiagnostics,
+) {
+    for node in nodes {
+        let (Some(scope), Some(children)) = (Scope::of(node), &node.children) else {
+            continue;
+        };
+        let can_be_inside = match &scope {
+            Scope::Location { path, .. } => {
+                redirected.is_empty()
+                    || redirected.iter().any(|filter| match filter {
+                        Filter::Url(url) => is_below(&percent_decoded(url), path),
+                        Filter::Regex(_) => true,
+                    })
+            }
+            Scope::If(_) | Scope::IfNot(_) => true,
+        };
+        if can_be_inside && has_status_login(&children.nodes) {
             diagnostics.report(&format!(
-                "Ferron 3 asks for the login of `{}` before it answers with `status {code}`. In \
-                     Ferron 2, everyone got it. If it is public, move it to a `location` with \
-                     `basic_auth false`.",
-                login.source()
-            ));
-        } else if index > position && !gives_content && *code < 400 {
-            diagnostics.report(&format!(
-                "Ferron 3 answers with `status {code}` before it asks for the login of `{}`. In \
-                     Ferron 2, only clients that had logged in got it.",
-                login.source()
+                "Ferron 3 answers with the `status {code}` around {scope} before it asks for the \
+                 login of `status 401` in this block. Ferron 2 did not use this `status {code}` \
+                 there."
             ));
         }
     }
+}
+
+/// Whether the block with these `nodes`, or a block in it, has a `status 401`.
+fn has_status_login(nodes: &[Node<'static>]) -> bool {
+    nodes.iter().any(|node| {
+        let children = Scope::of(node).and(node.children.as_ref());
+        login(node).is_some_and(|login| login.kind == LoginKind::Status)
+            || children.is_some_and(|children| has_status_login(&children.nodes))
+    })
+}
+
+/// What a `status` other than a login does in Ferron 3.
+enum AnswerKind {
+    /// A success or a body, which needs the login.
+    Content,
+    Redirect,
+    Denial,
+}
+
+/// The code of a `status` that is written as one, and what it does.
+fn answer(node: &Node<'static>) -> Option<(i128, AnswerKind)> {
+    let Some(kdlite::dom::Value::Integer(code)) = first_value(node) else {
+        return None;
+    };
+    if node.name() != "status" || *code == 401 || has_address_list(node) {
+        return None;
+    }
+    // The conversion leaves out a body that is not a string.
+    let kind = if (200..300).contains(code) || text_property(node, "body").is_some() {
+        AnswerKind::Content
+    } else if *code < 400 {
+        AnswerKind::Redirect
+    } else {
+        AnswerKind::Denial
+    };
+    Some((*code, kind))
+}
+
+/// Whether a request can be for both of two `status` directives with these filters.
+fn can_match_same_request(filters: &[Filter], others: &[Filter]) -> bool {
+    filters.is_empty()
+        || others.is_empty()
+        || filters.iter().any(|filter| {
+            others.iter().any(|other| match (filter, other) {
+                (Filter::Url(url), Filter::Url(other)) => {
+                    percent_decoded(url) == percent_decoded(other)
+                }
+                (Filter::Regex(_), _) | (_, Filter::Regex(_)) => true,
+            })
+        })
 }
 
 fn report_extra_users(login: &Login, place: &str, diagnostics: &mut MigrationDiagnostics) {

@@ -4816,6 +4816,76 @@ mod tests {
         }
     }
 
+    // Requirement: the tool compares each `status` with every login that can be for the same
+    // request, also with one in an inner block, and with `auth_to`.
+    #[test]
+    fn moved_statuses_are_compared_with_every_login() {
+        let content = "asks for the login";
+        let redirect = "before it asks for the login";
+        let backend = "asks the backend of `auth_to`";
+        for (directives, message, is_reported) in [
+            // Not a body in Ferron 3, so it stays a redirect or a denial.
+            ("status 302 url=\"/a\" body=1\nstatus 401", content, false),
+            ("status 401\nstatus 302 url=\"/a\" body=1", redirect, true),
+            // The first login is for other requests.
+            (
+                "status 401 url=\"/a\"\nstatus 200 url=\"/b\" body=\"x\"\nstatus 401",
+                content,
+                true,
+            ),
+            (
+                "status 401\nstatus 200 url=\"/b\" body=\"x\"\nstatus 401 url=\"/b\"",
+                content,
+                false,
+            ),
+            (
+                "status 200 url=\"/b\" body=\"x\"\nstatus 401 url=\"/a\"",
+                content,
+                false,
+            ),
+            (
+                "status 401 url=\"/a\"\nstatus 302 url=\"/b\" location=\"/c\"",
+                redirect,
+                false,
+            ),
+            // The login is in an inner block.
+            (
+                "status 302 url=\"/a/x\" location=\"/t\"\nlocation \"/a\" {\nstatus 401\n}",
+                redirect,
+                true,
+            ),
+            (
+                "status 302 url=\"/b\" location=\"/t\"\nlocation \"/a\" {\nstatus 401\n}",
+                redirect,
+                false,
+            ),
+            (
+                "status 403 url=\"/a/x\"\nlocation \"/a\" {\nstatus 401\n}",
+                redirect,
+                false,
+            ),
+            (
+                "auth_to \"http://a/\"\nstatus 200 body=\"x\"",
+                backend,
+                true,
+            ),
+            ("auth_to \"http://a/\"\nstatus 403", backend, false),
+            ("auth_to #null\nstatus 200 body=\"x\"", backend, false),
+        ] {
+            let user = "user \"alice\" \"$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA\"";
+            let source = format!("example.com {{\n{user}\n{directives}\n}}\n");
+            let document = kdlite::dom::Document::parse(&source).unwrap().into_owned();
+            let mut diagnostics = MigrationDiagnostics::new();
+            translate(&document, Path::new("ferron.kdl"), &mut diagnostics).unwrap();
+            let warnings = diagnostics.warnings.join("\n");
+            assert_eq!(
+                warnings.contains(message),
+                is_reported,
+                "{directives}: {warnings}"
+            );
+        }
+    }
+
     #[test]
     fn log_placeholders_convert_in_place() {
         assert_eq!(

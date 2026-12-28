@@ -120,7 +120,7 @@ The tool handles these conversions automatically:
 - `location` blocks, into `location` blocks (without `remove_base`)
 - `proxy` directives, into `proxy { upstream ... }` blocks
 - `proxy_request_header`, into `request_header` with `+`/`-` prefix
-- `user` with `status 401` or `forward_proxy_auth`, into `basic_auth { users { ... } }` with only the users that the directive accepts
+- `user` with `status 401` or `forward_proxy_auth`, into `basic_auth { users { ... } }` with only the users that the directive accepts. The tool warns about a `status` that comes before this login, or after it, in Ferron 3 only
 - `auth_to`, `auth_to_copy` and `auth_to_no_verification`, into one `auth_to`, also in the named hosts that got it from `*`
 - `status 403` with `allowed` or `not_allowed`, into `allow` or `block`
 - `limit`, into `rate_limit`
