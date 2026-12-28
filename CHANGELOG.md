@@ -394,6 +394,7 @@
 - **A `CONNECT` only succeeds if it opens a tunnel**: a host without a forward proxy could answer a `CONNECT` with a success of another module, such as `status 200`, which a client takes for an open tunnel. It now answers with `501` and logs a warning. A module of your own that opens a tunnel for a `CONNECT` has to set `ferron_http::connection::OpensTunnel` in `HttpContext::extensions`.
 - **`last` stops rewriting whenever the rule matches**: a `rewrite` rule with `last` that matched but left the URL as it was, such as `rewrite r"^/" "/" { last }`, did not stop the later rules. It now does, as documented, so a `location` can keep the rules of its host away from its requests.
 - **`abort false` turns off an earlier `abort`**: with `abort` in a host block, `abort false` in one of its `location` blocks had no effect, and Ferron closed the connection. The innermost and last `abort` now counts. **Check your configuration** if it has both.
+- **The last `mime_type` of an extension counts**: if a block mapped an extension twice, for example after `use <snippet-name>`, Ferron used the first type. It now uses the last one.
 
 #### HTTP basic authentication
 

@@ -22,7 +22,9 @@ pub(crate) fn get_content_type(
         .extension()
         .map_or_default(std::ffi::OsStr::to_string_lossy);
 
-    for entry in config.get_entries("mime_type", false) {
+    // The last entry for an extension counts.
+    let entries = config.get_entries_in_application_order("mime_type", false);
+    for entry in entries.into_iter().rev() {
         if let [key_arg, type_arg, ..] = entry.args.as_slice()
             && let (Some(key), Some(mime_type)) = (key_arg.as_str(), type_arg.as_str())
             && (key == extension || key.strip_prefix('.') == Some(&*extension))
@@ -53,8 +55,8 @@ mod tests {
     use super::get_content_type;
 
     // Requirement: a `mime_type` key names an extension with or without its
-    // dot; a mapping that is not a valid header value is skipped; other
-    // extensions use the built-in database.
+    // dot; the last mapping of an extension counts; a mapping that is not a
+    // valid header value is skipped; other extensions use the built-in database.
     #[test]
     fn mime_type_keys_match_with_or_without_a_dot() {
         let mapping = |key: &str, mime_type: &str| ServerConfigurationDirectiveEntry {
@@ -69,6 +71,8 @@ mod tests {
             mapping(".bar", "application/x-dotted"),
             mapping("..baz", "application/x-two-dots"),
             mapping("html", "bad\nvalue"),
+            mapping("twice", "application/x-first"),
+            mapping(".twice", "application/x-second"),
         ];
         let mut config = LayeredConfiguration::new();
         config.add_layer(Arc::new(ServerConfigurationBlock {
@@ -81,6 +85,7 @@ mod tests {
             ("a.bar", Some("application/x-dotted")),
             ("a.baz", None),
             ("a.html", Some("text/html")),
+            ("a.twice", Some("application/x-second")),
             ("foo", None),
         ] {
             assert_eq!(

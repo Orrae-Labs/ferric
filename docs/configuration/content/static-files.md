@@ -66,7 +66,7 @@ With compression active, Ferron appends a suffix such as `-br` for Brotli. Pre-c
 
 ## MIME types
 
-`mime_type <extension: string> <mime-type: string>` maps a file extension to a MIME type. The extension may have a leading dot. Custom mappings override the built-in database, and you can define several. Default: built-in MIME database.
+`mime_type <extension: string> <mime-type: string>` maps a file extension to a MIME type. The extension may have a leading dot. Custom mappings override the built-in database, and you can define several. If an extension has several mappings, the last one counts. Default: built-in MIME database.
 
 ```ferron
 example.com {
