@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use ferron_core::config::validator::{
     ConfigurationValidator, ConfigurationValidatorContext, entry_span,
 };
@@ -52,13 +54,19 @@ fn add_http_tls_best_practice_diagnostics(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
 ) {
-    if let Some(ServerConfigurationValue::String(url, span)) = config.get_value("url")
-        && url.starts_with("http://")
+    // An unknown variable stays in the text as a placeholder, so the scheme is still visible.
+    let url = config
+        .get_value("url")
+        .and_then(|value| value.as_string_with_interpolations(&HashMap::new()));
+    if url
+        .as_deref()
+        .and_then(|url| url.split_once("://"))
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"))
     {
         ctx.add_best_practice_violation(
-                "`url` uses plain HTTP for a certificate endpoint that returns private keys; use HTTPS with authentication in production",
-                span.clone(),
-            );
+            "`url` uses plain HTTP for a certificate endpoint that returns private keys; use HTTPS with authentication in production",
+            directive_span(config, "url"),
+        );
     }
 
     if config.get_flag("no_verification") {
@@ -80,5 +88,62 @@ fn add_http_tls_best_practice_diagnostics(
             "`on_demand_ask_no_verification` disables TLS verification for the approval endpoint; keep verification enabled unless the endpoint is strictly internal and otherwise authenticated",
             directive_span(config, "on_demand_ask_no_verification"),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ferron_core::config::{
+        ServerConfigurationDirectiveEntry, ServerConfigurationInterpolatedStringPart,
+    };
+
+    use super::*;
+
+    fn warnings(url: ServerConfigurationValue) -> usize {
+        let config = ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    "url".to_string(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args: vec![url],
+                        children: None,
+                        span: None,
+                    }],
+                ))
+                .collect(),
+            ),
+            ..Default::default()
+        };
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        add_http_tls_best_practice_diagnostics(&config, &mut ctx);
+        ctx.diagnostics.len()
+    }
+
+    #[test]
+    fn a_plain_http_endpoint_gives_a_warning() {
+        for (url, expected) in [
+            ("http://certs.internal", 1),
+            ("HTTP://certs.internal", 1),
+            ("https://certs.internal", 0),
+        ] {
+            let url = ServerConfigurationValue::String(url.to_string(), None);
+            assert_eq!(warnings(url.clone()), expected, "{url:?}");
+        }
+        let with_variable = ServerConfigurationValue::InterpolatedString(
+            vec![
+                ServerConfigurationInterpolatedStringPart::String("http://".to_string()),
+                ServerConfigurationInterpolatedStringPart::Variable("env.CERT_HOST".to_string()),
+            ],
+            None,
+        );
+        assert_eq!(warnings(with_variable), 1);
     }
 }

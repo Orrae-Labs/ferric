@@ -336,6 +336,7 @@
 - **On-demand hosts of the `http` provider use their own endpoints**: with `on_demand`, all host blocks on one port used the `url` and `on_demand_ask` of the first one, so a host with a strict approval endpoint could get certificates that only another endpoint had approved. A changed endpoint had no effect after a reload. Each host block now uses its own settings and certificates, and a reload applies changes.
 - **An empty `on_demand_ask` is a configuration error**: `on_demand_ask` without a value counted as no approval endpoint, so the `acme` and `http` providers requested a certificate for any hostname that a client sent. A missing or blank value, or a variable that is not set, now fails configuration validation.
 - **A failed key write no longer breaks local TLS**: when the `local` provider renewed a certificate but could not save its key, for example on a full disk, the cache held the new certificate and the old key. After a restart, Ferron used this pair and every TLS handshake failed until someone deleted the files. Ferron now removes the certificate if its key can't be saved, and replaces a cached pair that does not match.
+- **The warning about a certificate endpoint without HTTPS no longer misses cases**: with the `http` provider, `ferron doctor` gave no warning for a `url` such as `HTTP://certs.internal` or `http://{{env.CERT_HOST}}`, although the private keys travel in clear text.
 
 #### Admin API and Prometheus endpoint
 
