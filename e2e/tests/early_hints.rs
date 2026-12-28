@@ -1,8 +1,6 @@
 use std::io::Write;
-use std::time::Duration;
 
 use e2e::common;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn test_early_hints_h1() {
@@ -40,24 +38,12 @@ async fn test_early_hints_h1() {
         .await
         .unwrap();
 
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .unwrap();
-    let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    stream.write_all(request).await.unwrap();
-    stream.flush().await.unwrap();
-
-    let mut buf = vec![0u8; 8192];
-    let mut response_bytes = Vec::new();
-    loop {
-        match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await {
-            Ok(Ok(0)) => break,
-            Ok(Ok(n)) => response_bytes.extend_from_slice(&buf[..n]),
-            _ => break,
-        }
-    }
-    let response = String::from_utf8_lossy(&response_bytes);
-    println!("--- RAW RESPONSE ---\n{response}\n--- END RAW RESPONSE ---");
+    let response = common::raw_exchange(
+        port,
+        b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
 
     assert!(
         response.contains("HTTP/1.1 103 Early Hints"),
@@ -126,25 +112,12 @@ async fn test_early_hints_host_block_inherits_global_http_settings() {
         .await
         .unwrap();
 
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .unwrap();
-    stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .await
-        .unwrap();
-    stream.flush().await.unwrap();
-
-    let mut buf = vec![0u8; 8192];
-    let mut response_bytes = Vec::new();
-    loop {
-        match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await {
-            Ok(Ok(0)) => break,
-            Ok(Ok(n)) => response_bytes.extend_from_slice(&buf[..n]),
-            _ => break,
-        }
-    }
-    let response = String::from_utf8_lossy(&response_bytes);
+    let response = common::raw_exchange(
+        port,
+        b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
 
     assert!(
         response.contains("HTTP/1.1 103 Early Hints"),
