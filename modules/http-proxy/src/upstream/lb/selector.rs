@@ -56,7 +56,7 @@ fn slow_start_virtual_conns(
         return 0;
     }
     let fraction = 1.0 - elapsed.as_secs_f64() / slow_start_duration.as_secs_f64();
-    ferron_core::cast::f64_to_usize_saturating(f64::from(upstream.weight) * 10.0 * fraction)
+    ferron_core::cast::f64_to_usize_saturating(f64::from(upstream.inner.weight) * 10.0 * fraction)
 }
 
 const fn unscored_selection(index: usize) -> SelectionResult {
@@ -84,7 +84,11 @@ fn upstream_at<'a>(
 fn healthy_weights(healthy_indices: &[usize], upstreams: &[Arc<ResolvedUpstream>]) -> Vec<u32> {
     healthy_indices
         .iter()
-        .map(|index| upstreams.get(*index).map_or(0, |upstream| upstream.weight))
+        .map(|index| {
+            upstreams
+                .get(*index)
+                .map_or(0, |upstream| upstream.inner.weight)
+        })
         .collect()
 }
 
@@ -156,19 +160,19 @@ fn select_least_connections(
         let virtual_conns =
             slow_start_virtual_conns(circuit_breaker_state, slow_start_duration, upstream);
         let effective_count = connection_count + virtual_conns;
-        if upstream.weight == 0 {
+        if upstream.inner.weight == 0 {
             continue;
         }
         if let Some((prev_count, prev_weight)) = min_connections {
             let current_score =
                 ferron_core::cast::usize_to_u64(effective_count) * u64::from(prev_weight);
             let prev_score =
-                ferron_core::cast::usize_to_u64(prev_count) * u64::from(upstream.weight);
+                ferron_core::cast::usize_to_u64(prev_count) * u64::from(upstream.inner.weight);
 
             match current_score.cmp(&prev_score) {
                 std::cmp::Ordering::Less => {
                     best_pos = pos;
-                    min_connections = Some((effective_count, upstream.weight));
+                    min_connections = Some((effective_count, upstream.inner.weight));
                     tie_count = 1;
                 }
                 std::cmp::Ordering::Equal => {
@@ -183,7 +187,7 @@ fn select_least_connections(
             }
         } else {
             best_pos = pos;
-            min_connections = Some((effective_count, upstream.weight));
+            min_connections = Some((effective_count, upstream.inner.weight));
             tie_count = 1;
         }
     }
@@ -210,8 +214,8 @@ fn select_two_random(
     let count1 = active_connections(conn_state, first_upstream);
     let count2 = active_connections(conn_state, second_upstream);
 
-    let weight1 = first_upstream.weight;
-    let weight2 = second_upstream.weight;
+    let weight1 = first_upstream.inner.weight;
+    let weight2 = second_upstream.inner.weight;
 
     let virtual1 =
         slow_start_virtual_conns(circuit_breaker_state, slow_start_duration, first_upstream);
@@ -267,7 +271,7 @@ fn select_p2c_ewma(
         let Some(upstream) = upstream_at(healthy_indices, upstreams, pos) else {
             return f64::MAX;
         };
-        if upstream.weight == 0 {
+        if upstream.inner.weight == 0 {
             return f64::MAX;
         }
 
@@ -278,7 +282,7 @@ fn select_p2c_ewma(
             p2c_ewma::get_decayed_ewma(s, upstream, params)
         });
         p2c_ewma::compute_score(ewma, active_conns + virtual_conns, params)
-            / f64::from(upstream.weight)
+            / f64::from(upstream.inner.weight)
     };
 
     let s1 = score_for(idx1);

@@ -72,7 +72,7 @@ async fn pull_item(
 ) -> Result<PooledConnection, ProxyError> {
     let (item, waited) = with_wait_time(async {
         let pull = target.cm.pull(target.key());
-        let Some(limit) = target.upstream.connection_timeout else {
+        let Some(limit) = target.upstream.inner.connection_timeout else {
             return Ok(pull.await);
         };
         zincio::time::timeout(limit, pull)
@@ -390,13 +390,13 @@ where
         }
     }
 
-    let connection = &target.upstream.settings.connection;
+    let connection = &target.upstream.inner.settings.connection;
     let protocol = connection.protocol();
     if target.is_https {
         let tls_config = cached_tls_config(
             protocol,
             ServerVerification::from_no_verification(connection.no_verification),
-            target.upstream.mtls.clone(),
+            target.upstream.inner.mtls.clone(),
             connection.ca_bundle.clone(),
         )
         .map_err(|e| ProxyError::TlsHandshakeFailed(e.to_string()))?;
@@ -514,7 +514,7 @@ async fn establish_wrapper(
         let drop_guard = unsafe { stream.get_drop_guard() };
         dispatch_handshake(ctx, target, &addr, metrics, stream, drop_guard).await
     };
-    let wrapper_result = if let Some(t) = upstream.connection_timeout {
+    let wrapper_result = if let Some(t) = upstream.inner.connection_timeout {
         zincio::time::timeout(t, wrapper_fut).await
     } else {
         Ok(wrapper_fut.await)

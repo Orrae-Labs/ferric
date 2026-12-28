@@ -157,8 +157,8 @@ mod tests {
             let backends = resolve_srv(upstream(name, weight, priority)).await;
             assert_eq!(backends.len(), 1);
             assert_eq!(backends[0].proxy_to, "http://backend.example:8443");
-            assert_eq!(backends[0].weight, 5 * weight);
-            assert_eq!(backends[0].priority, 10 + priority);
+            assert_eq!(backends[0].inner.weight, 5 * weight);
+            assert_eq!(backends[0].inner.priority, 10 + priority);
         }
     }
 

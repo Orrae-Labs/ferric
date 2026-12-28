@@ -68,12 +68,15 @@ impl ConsistentHashRing {
 
     #[inline]
     fn build_nodes(backends: &[Arc<ResolvedUpstream>]) -> Vec<(u64, usize)> {
-        let total_vnodes: usize = backends.iter().map(|b| Self::vnode_count(b.weight)).sum();
+        let total_vnodes: usize = backends
+            .iter()
+            .map(|b| Self::vnode_count(b.inner.weight))
+            .sum();
         let mut nodes = Vec::with_capacity(total_vnodes);
 
         for (idx, backend) in backends.iter().enumerate() {
             let backend_key = Self::backend_key(backend);
-            let vnode_count = Self::vnode_count(backend.weight);
+            let vnode_count = Self::vnode_count(backend.inner.weight);
             for vnode in 0..vnode_count {
                 let key = format!("{backend_key}#{vnode}");
                 let mut h = crate::upstream::get_ahasher();
@@ -138,7 +141,7 @@ impl ConsistentHashRing {
         // Other settings, such as a client certificate, do not change the ring.
         self.backends.len() != backends.len()
             || self.backends.iter().zip(backends).any(|(old, new)| {
-                old.weight != new.weight
+                old.inner.weight != new.inner.weight
                     || old.connect_to != new.connect_to
                     || old.proxy_unix != new.proxy_unix
                     || old.proxy_to != new.proxy_to

@@ -494,7 +494,7 @@ async fn proxy_to_backend(
         client_ip: config
             .proxy_header
             .and_then(|_| ctx.remote_address.map(|a| a.ip())),
-        idle_timeout: selected.upstream.idle_timeout,
+        idle_timeout: selected.upstream.inner.idle_timeout,
         is_https: proxy_request_url.scheme_str() == Some("https"),
     };
 
@@ -555,7 +555,7 @@ pub(crate) async fn execute_proxy(
     let upstreams = crate::upstream::resolve_upstreams(std::mem::take(&mut config.upstreams)).await;
     let config: &ProxyConfig = config;
     for upstream in &upstreams {
-        if let Some(limit) = upstream.limit {
+        if let Some(limit) = upstream.inner.limit {
             crate::connections::POOL_STATS.record_local_limit(upstream, limit);
         }
     }

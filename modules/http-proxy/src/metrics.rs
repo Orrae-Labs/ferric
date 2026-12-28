@@ -365,7 +365,7 @@ pub(crate) fn inject_selected_backend_span_attributes(
         "ferron.proxy.dns_status",
         TraceAttributeValue::StaticStr(backend.dns_status.as_label()),
     );
-    if let Some(connection_timeout) = backend.connection_timeout {
+    if let Some(connection_timeout) = backend.inner.connection_timeout {
         sa.insert(
             "ferron.proxy.upstream.connection_timeout_secs",
             TraceAttributeValue::F64(connection_timeout.as_secs_f64()),
@@ -373,7 +373,7 @@ pub(crate) fn inject_selected_backend_span_attributes(
     }
     sa.insert(
         "ferron.proxy.upstream.idle_timeout_secs",
-        TraceAttributeValue::F64(backend.idle_timeout.as_secs_f64()),
+        TraceAttributeValue::F64(backend.inner.idle_timeout.as_secs_f64()),
     );
 }
 

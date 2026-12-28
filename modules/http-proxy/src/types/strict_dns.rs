@@ -235,7 +235,7 @@ mod tests {
             assert_eq!(backends.len(), addresses.len());
             for (backend, address) in backends.iter().zip(&addresses) {
                 assert_eq!(backend.proxy_to, url);
-                assert_eq!(backend.weight, weight);
+                assert_eq!(backend.inner.weight, weight);
                 assert_eq!(backend.connect_to, Some(SocketAddr::new(*address, 8443)));
             }
         }

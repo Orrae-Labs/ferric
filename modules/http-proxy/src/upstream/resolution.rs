@@ -218,14 +218,14 @@ impl<'a> BackendSet<'a> {
             .iter()
             .enumerate()
             .find(|(i, _)| !ineligible.contains(i))
-            .map(|(_, u)| u.priority);
+            .map(|(_, u)| u.inner.priority);
 
         let all_same_priority = first_eligible_priority.is_some_and(|p| {
             self.upstreams
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| !ineligible.contains(i))
-                .all(|(_, u)| u.priority == p)
+                .all(|(_, u)| u.inner.priority == p)
         });
 
         if all_same_priority {
@@ -245,7 +245,7 @@ impl<'a> BackendSet<'a> {
         let mut priority_groups: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
         for (i, u) in self.upstreams.iter().enumerate() {
             if !ineligible.contains(&i) {
-                priority_groups.entry(u.priority).or_default().push(i);
+                priority_groups.entry(u.inner.priority).or_default().push(i);
             }
         }
 
@@ -256,7 +256,7 @@ impl<'a> BackendSet<'a> {
             let other_tiers = self.upstreams.iter().enumerate();
             excluded.extend(
                 other_tiers
-                    .filter(|(_, u)| u.priority != priority)
+                    .filter(|(_, u)| u.inner.priority != priority)
                     .map(|(i, _)| i),
             );
             if let Some(result) = self.try_select_from_group(&mut group, &mut excluded) {

@@ -255,7 +255,7 @@ impl std::error::Error for ProbeError {
 
 #[inline]
 async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
-    let config = &upstream.settings.health_check;
+    let config = &upstream.inner.settings.health_check;
     let start = SystemTime::now();
 
     // The request keeps the hostname as its authority so the `Host` header and
@@ -268,10 +268,10 @@ async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
         config,
         ProbeClientOptions {
             verification: ServerVerification::from_no_verification(config.no_verification),
-            mtls: upstream.mtls.clone(),
+            mtls: upstream.inner.mtls.clone(),
             pinned: upstream.connect_to,
             unix_socket: upstream.proxy_unix.as_deref(),
-            connection: &upstream.settings.connection,
+            connection: &upstream.inner.settings.connection,
         },
     )
     .await;
@@ -863,7 +863,7 @@ impl ProbeRun {
                 if metrics_resolved_ip {
                     process_probe_result(
                         &probe_target,
-                        &probe_target.settings.health_check,
+                        &probe_target.inner.settings.health_check,
                         &[(probe_target.clone(), result)],
                         &state_map,
                         &event_sink,
@@ -890,7 +890,7 @@ impl ProbeRun {
         for value in aggregated_probe_results.iter() {
             process_probe_result(
                 value.key(),
-                &value.key().settings.health_check,
+                &value.key().inner.settings.health_check,
                 value.value(),
                 &self.state_map,
                 &self.event_sink,

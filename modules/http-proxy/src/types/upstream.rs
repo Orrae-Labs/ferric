@@ -383,22 +383,6 @@ impl PartialEq for CaBundle {
 
 impl Eq for CaBundle {}
 
-macro_rules! deref_upstreaminner {
-    ($($t:ty),+) => {
-        $(
-            impl std::ops::Deref for $t {
-                type Target = UpstreamInner;
-                #[inline]
-                fn deref(&self) -> &Self::Target {
-                    &self.inner
-                }
-            }
-        )+
-    };
-}
-
-deref_upstreaminner!(StaticUpstream, SrvUpstream, ResolvedUpstream);
-
 #[cfg(test)]
 mod tests {
     use super::*;

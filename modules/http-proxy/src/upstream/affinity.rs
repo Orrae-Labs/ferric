@@ -82,12 +82,12 @@ fn rendezvous(
         hasher.write(key);
         // Between 0 and 1, so the logarithm is negative.
         let hash = u64_to_f64(hasher.finish()) / u64_to_f64(u64::MAX);
-        -f64::from(backend.weight) / hash.ln()
+        -f64::from(backend.inner.weight) / hash.ln()
     };
     backends
         .iter()
         .enumerate()
-        .filter(|(index, backend)| backend.weight > 0 && !excluded.contains(index))
+        .filter(|(index, backend)| backend.inner.weight > 0 && !excluded.contains(index))
         .map(|(index, backend)| (index, score(backend)))
         .max_by(|(_, first), (_, second)| first.total_cmp(second))
         .map(|(index, _)| index)

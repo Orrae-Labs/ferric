@@ -132,7 +132,7 @@ fn record_evictions(thread_id: ThreadId, evicted: Evicted<PoolKey, SendRequestWr
 }
 
 fn check_ready(key: &PoolKey, connection: &SendRequestWrapper) -> Readiness {
-    connection.check_ready(Some(key.upstream.idle_timeout))
+    connection.check_ready(Some(key.upstream.inner.idle_timeout))
 }
 
 /// Counts the configuration loads. Connections from before the last one are not
@@ -274,7 +274,10 @@ impl ConnectionManager {
     )]
     pub(crate) async fn pull(&self, key: PoolKey) -> PooledConnection {
         let upstream = Arc::clone(&key.upstream);
-        let local_limit = upstream.limit.map(|limit| (Arc::clone(&upstream), limit));
+        let local_limit = upstream
+            .inner
+            .limit
+            .map(|limit| (Arc::clone(&upstream), limit));
         let (item, evicted) = self
             .pool(&upstream)
             .wait_and_pull(key, local_limit, check_ready)
