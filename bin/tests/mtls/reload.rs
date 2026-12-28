@@ -5,6 +5,7 @@ use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -361,10 +362,7 @@ struct HeldLoad {
 impl HeldLoad {
     fn start(ferron: &Ferron, lab: &Lab, config: &str) -> Self {
         let path = lab.path().join("held.conf");
-        let made = std::process::Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .unwrap();
+        let made = Command::new("mkfifo").arg(&path).status().unwrap();
         assert!(made.success());
         ferron.reload_with(&format!("include \"{}\"\n{config}", path.display()));
         // Blocks until Ferron reads the pipe.
@@ -437,4 +435,75 @@ fn a_unix_socket_of_another_program_is_left_alone() {
     wait_until("the leftover file is replaced", || {
         get_unix(&taken, "localhost").is_ok_and(|r| r.text.contains("second"))
     });
+}
+
+/// A `ferron daemon` process, stopped on drop.
+struct Daemon {
+    pid: String,
+}
+
+impl Daemon {
+    fn start(lab: &Lab, port: u16, config: &str) -> Self {
+        let (config_path, pid_path) = (lab.path().join("d.conf"), lab.path().join("d.pid"));
+        std::fs::write(&config_path, config).unwrap();
+        let started = Command::new(env!("CARGO_BIN_EXE_ferron"))
+            .args(["daemon", "--config"])
+            .arg(&config_path)
+            .arg("--pid-file")
+            .arg(&pid_path)
+            .status()
+            .unwrap();
+        assert!(started.success());
+        let mut pid = String::new();
+        wait_until("the daemon writes its process ID", || {
+            pid = std::fs::read_to_string(&pid_path).unwrap_or_default();
+            pid.ends_with('\n')
+        });
+        let daemon = Self {
+            pid: pid.trim().to_owned(),
+        };
+        wait_until("the daemon listens", || get_path(port, "/").is_ok());
+        daemon
+    }
+
+    fn signal(&self, name: &str) -> bool {
+        let sent = Command::new("kill").args([name, &self.pid]).status();
+        sent.is_ok_and(|status| status.success())
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.signal("-KILL");
+    }
+}
+
+#[test]
+fn a_daemon_reloads_once_for_each_signal() {
+    const RELOADS: u64 = 60;
+    let lab = Lab::new();
+    let (port, admin) = (free_port(), free_port());
+    let config = tcp_config(port, "page").replacen(
+        "tcp {",
+        &format!("admin {{\nlisten \"127.0.0.1:{admin}\"\n}}\ntcp {{"),
+        1,
+    );
+    let daemon = Daemon::start(&lab, port, &config);
+    let reloads = || {
+        let status = get_path(admin, "/status").ok()?.text;
+        let (_, count) = status.split_once("\"reloads\":")?;
+        let end = count.find(|c: char| !c.is_ascii_digit())?;
+        count[..end].parse::<u64>().ok()
+    };
+    for count in 1..=RELOADS {
+        assert!(daemon.signal("-HUP"));
+        wait_until(&format!("reload {count} is done"), || {
+            reloads().is_some_and(|done| done >= count)
+        });
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(reloads(), Some(RELOADS));
+
+    assert!(daemon.signal("-TERM"));
+    wait_until("the daemon ends", || get_path(port, "/").is_err());
 }

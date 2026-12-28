@@ -363,9 +363,6 @@ fn run_daemon(
         });
     }
 
-    daemon::setup_signal_handlers()?;
-    log_info!("Signal handlers installed (SIGINT, SIGTERM -> shutdown, SIGHUP -> reload)");
-
     log_info!("Starting web server as daemon...");
     run(config, verbose, loaders)?;
 

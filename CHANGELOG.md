@@ -191,6 +191,7 @@
 #### Daemon mode
 
 - **Standard streams stay open in daemon mode**: when Ferron detached into the background, it pointed stdin, stdout and stderr at `/dev/null` and then closed them by mistake, so the daemon ran with no standard streams and a file it opened later could take descriptor 0, 1 or 2. They now stay open on `/dev/null`.
+- **One reload for each `SIGHUP`**: `ferron daemon` handled each signal twice, so one `SIGHUP` could reload the configuration two times in a row. It now reloads once, like `ferron run`.
 
 #### HTTP server
 
