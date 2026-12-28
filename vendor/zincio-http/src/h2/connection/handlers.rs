@@ -775,7 +775,7 @@ where
                 return;
             }
             self.conn_window += inc;
-            self.drain_pending_data(None);
+            self.drain_pending_data();
         } else {
             let Some(entry) = self.streams.get_mut(&stream_id) else {
                 // WINDOW_UPDATE on an idle stream is a connection
@@ -791,261 +791,80 @@ where
                 return;
             }
             entry.send_window += inc;
-            self.drain_pending_data(Some(stream_id));
+            self.pump_stream_data(stream_id);
         }
     }
 
-    /// Sends queued DATA chunks for one stream, respecting the flow
-    /// control windows and the peer's max frame size. Returns when the
-    /// window is exhausted or the queue is empty.
+    /// Sends one frame of what is queued for a stream, as far as the windows
+    /// and the frame size of the peer allow. Returns whether there may be more
+    /// to send.
+    fn send_queued_frame(&mut self, stream_id: u32) -> bool {
+        let Some(entry) = self.streams.get_mut(&stream_id) else {
+            return false;
+        };
+        if entry.local_ended {
+            return false;
+        }
+        let Some((data, end_stream)) = entry.pending_data.front_mut() else {
+            return false;
+        };
+        // An empty frame is not flow controlled (RFC 9113 Section 6.9.1).
+        let window = if data.is_empty() {
+            0
+        } else {
+            let window = usize::try_from(self.conn_window.min(entry.send_window));
+            let Ok(window @ 1..) = window else {
+                return false;
+            };
+            window.min(self.peer.max_frame_size)
+        };
+        let chunk = data.split_to(window.min(data.len()));
+        let sent_all = data.is_empty();
+        let end = *end_stream && sent_all;
+        self.writer
+            .write_data(&mut self.out, stream_id, end, &chunk);
+        let length = i64::from(octets(chunk.len()));
+        self.conn_window -= length;
+        entry.send_window -= length;
+        if length > 0 {
+            entry.stalled_checks = 0;
+        }
+        if sent_all {
+            entry.pending_data.pop_front();
+        }
+        if end {
+            entry.local_ended = true;
+            if entry.task_done {
+                self.retire_stream(stream_id);
+            }
+        }
+        !end
+    }
+
+    /// Sends what is queued for one stream, until the window is used up or the
+    /// queue is empty.
     #[inline]
     pub(crate) fn pump_stream_data(&mut self, stream_id: u32) {
-        loop {
-            // Decide how much (if any) of the front chunk to send.
-            let (amount, limited) = match self.streams.get_mut(&stream_id) {
-                None => return,
-                Some(entry) => {
-                    if entry.local_ended {
-                        return;
-                    }
-                    let Some((data, end_stream)) = entry.pending_data.front() else {
-                        return;
-                    };
-                    if data.is_empty() {
-                        // Zero-length frames are not flow controlled.
-                        let end = *end_stream;
-                        self.writer.write_data(&mut self.out, stream_id, end, data);
-                        let retire = {
-                            let entry = self
-                                .streams
-                                .get_mut(&stream_id)
-                                .expect("stream entry exists: lookup succeeded before pump");
-                            entry.pending_data.pop_front();
-                            if end {
-                                entry.local_ended = true;
-                                entry.task_done
-                            } else {
-                                false
-                            }
-                        };
-                        if retire {
-                            self.retire_stream(stream_id);
-                            return;
-                        }
-                        continue;
-                    }
-                    let available = self.conn_window.min(entry.send_window);
-                    if available <= 0 {
-                        return;
-                    }
-                    let orig_amount = (data.len() as u64).min(available as u64);
-                    let amount = orig_amount.min(self.peer.max_frame_size as u64);
-                    (amount as usize, orig_amount != amount)
-                }
-            };
-            // Send `amount` bytes from the front chunk; the entry borrow
-            // ends before we may remove the stream below.
-            let (frame_end, all, chunk) = {
-                let entry = self
-                    .streams
-                    .get_mut(&stream_id)
-                    .expect("stream entry exists: lookup succeeded before pump");
-                let (data, end_stream) = entry
-                    .pending_data
-                    .front_mut()
-                    .expect("pending chunk exists: front checked before pump");
-                let all = amount == data.len();
-                let frame_end = *end_stream && all;
-                let chunk = data.split_to(amount);
-                entry.send_window -= amount as i64;
-                entry.stalled_checks = 0;
-                (frame_end, all, chunk)
-            };
-            self.writer
-                .write_data(&mut self.out, stream_id, frame_end, &chunk);
-            self.conn_window -= amount as i64;
-            if all {
-                // The chunk is fully consumed; pop it and, if it carried
-                // END_STREAM and the task is gone, retire the stream.
-                let retire = {
-                    let entry = self.streams.get_mut(&stream_id).unwrap();
-                    entry.pending_data.pop_front();
-                    if frame_end {
-                        entry.local_ended = true;
-                        entry.task_done
-                    } else {
-                        false
-                    }
-                };
-                if retire {
-                    self.retire_stream(stream_id);
-                    return;
-                }
-            } else if !limited {
-                // The tail waits for the window to open again.
-                break;
-            }
-        }
+        while self.send_queued_frame(stream_id) {}
     }
 
-    /// Attempts to drain every stream's queued DATA after the flow
-    /// control windows opened up. For per-stream `WINDOW_UPDATE` only
-    /// that stream is pumped; for connection `WINDOW_UPDATE` we use
-    /// deficit round-robin (quantum = max_frame_size) for fairness so a
-    /// single 10 MiB response cannot hog `conn_window` and starve
-    /// small responses.
+    /// Sends what the streams have queued, after the window of the connection
+    /// or of all streams opened up. They take turns with one frame each, so a
+    /// large response doesn't hold up the small ones.
     #[inline]
-    pub(crate) fn drain_pending_data(&mut self, stream_id: Option<u32>) {
-        if let Some(id) = stream_id {
-            self.pump_stream_data(id);
-            return;
-        }
-        let quantum = self.peer.max_frame_size;
-        // Collect streams with pending data.
+    pub(crate) fn drain_pending_data(&mut self) {
         let mut ids = std::mem::take(&mut self.drain_ids);
         ids.clear();
-        for (id, entry) in self.streams.iter() {
-            if !entry.pending_data.is_empty() && !entry.local_ended {
-                ids.push(*id);
-            }
-        }
-        if ids.is_empty() {
-            self.drain_ids = ids;
-            return;
-        }
-        let mut next_ids = Vec::new();
-        let mut progress = true;
-        while progress && self.conn_window > 0 && !ids.is_empty() {
-            progress = false;
-            next_ids.clear();
-            for &id in &ids {
-                let Some(entry) = self.streams.get_mut(&id) else {
-                    continue;
-                };
-                if entry.pending_data.is_empty() || entry.local_ended || entry.send_window <= 0 {
-                    continue;
-                }
-                entry.deficit = entry.deficit.saturating_add(quantum);
-                let before_conn = self.conn_window;
-                self.pump_stream_data_drr(id);
-                if self.conn_window < before_conn {
-                    progress = true;
-                }
-                if self
-                    .streams
-                    .get(&id)
-                    .is_some_and(|e| !e.pending_data.is_empty() && !e.local_ended)
-                {
-                    next_ids.push(id);
-                }
-                if self.conn_window <= 0 {
-                    break;
-                }
-            }
-            std::mem::swap(&mut ids, &mut next_ids);
+        ids.extend(
+            self.streams
+                .iter()
+                .filter(|(_, entry)| !entry.pending_data.is_empty())
+                .map(|(id, _)| *id),
+        );
+        while !ids.is_empty() {
+            ids.retain(|id| self.send_queued_frame(*id));
         }
         self.drain_ids = ids;
-    }
-
-    /// Like `pump_stream_data` but capped by `deficit` and sends at most
-    /// one frame (quantum) per call for DRR fairness.
-    #[inline]
-    fn pump_stream_data_drr(&mut self, stream_id: u32) {
-        loop {
-            let (amount, limited) = match self.streams.get_mut(&stream_id) {
-                None => return,
-                Some(entry) => {
-                    if entry.local_ended {
-                        return;
-                    }
-                    let Some((data, end_stream)) = entry.pending_data.front() else {
-                        return;
-                    };
-                    if data.is_empty() {
-                        let end = *end_stream;
-                        self.writer.write_data(&mut self.out, stream_id, end, data);
-                        let retire = {
-                            let entry = self
-                                .streams
-                                .get_mut(&stream_id)
-                                .expect("stream entry exists");
-                            entry.pending_data.pop_front();
-                            if end {
-                                entry.local_ended = true;
-                                entry.task_done
-                            } else {
-                                false
-                            }
-                        };
-                        if retire {
-                            self.retire_stream(stream_id);
-                            return;
-                        }
-                        continue;
-                    }
-                    if entry.deficit == 0 {
-                        return;
-                    }
-                    let available = self.conn_window.min(entry.send_window);
-                    if available <= 0 {
-                        return;
-                    }
-                    let orig_amount = (data.len() as u64).min(available as u64);
-                    let capped = orig_amount.min(entry.deficit as u64);
-                    let amount = capped.min(self.peer.max_frame_size as u64);
-                    if amount == 0 {
-                        return;
-                    }
-                    (
-                        amount as usize,
-                        orig_amount != amount || capped != orig_amount,
-                    )
-                }
-            };
-            let (frame_end, all, chunk) = {
-                let entry = self
-                    .streams
-                    .get_mut(&stream_id)
-                    .expect("stream entry exists");
-                let (data, end_stream) = entry
-                    .pending_data
-                    .front_mut()
-                    .expect("pending chunk exists");
-                let all = amount == data.len();
-                let frame_end = *end_stream && all;
-                let chunk = data.split_to(amount);
-                entry.send_window -= amount as i64;
-                entry.stalled_checks = 0;
-                entry.deficit -= amount;
-                (frame_end, all, chunk)
-            };
-            self.writer
-                .write_data(&mut self.out, stream_id, frame_end, &chunk);
-            self.conn_window -= amount as i64;
-            if all {
-                let retire = {
-                    let entry = self
-                        .streams
-                        .get_mut(&stream_id)
-                        .expect("stream entry exists");
-                    entry.pending_data.pop_front();
-                    if frame_end {
-                        entry.local_ended = true;
-                        entry.task_done
-                    } else {
-                        false
-                    }
-                };
-                if retire {
-                    self.retire_stream(stream_id);
-                    return;
-                }
-            } else if !limited {
-                break;
-            }
-            // DRR: one frame per quantum.
-            break;
-        }
     }
 
     /// Drains every stream task's outbound channel, turning messages

@@ -793,7 +793,7 @@ where
                         // DATA queued on the smaller windows may go now, after the
                         // ACK (the peer counts the new window from it); no
                         // WINDOW_UPDATE need follow to release it.
-                        self.drain_pending_data(None);
+                        self.drain_pending_data();
                     }
                 }
                 Frame::Settings { ack: true, .. } => self.handle_settings_ack(),

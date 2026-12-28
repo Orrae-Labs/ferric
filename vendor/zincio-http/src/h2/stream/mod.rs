@@ -139,9 +139,6 @@ pub(crate) struct StreamEntry {
     /// out; each entry is `(bytes, end_stream)`. Drained as the window
     /// opens up (WINDOW_UPDATE or SETTINGS_INITIAL_WINDOW_SIZE).
     pub(crate) pending_data: VecDeque<(Bytes, bool)>,
-    /// Deficit for DRR fairness when draining `pending_data` across
-    /// streams under connection flow-control.
-    pub(crate) deficit: usize,
     pub(crate) kind: StreamKind,
     /// At how many checks in a row `pending_data` waited, with nothing sent in
     /// the meantime.
@@ -164,7 +161,6 @@ impl StreamEntry {
             send_window: 65535,
             recv_window: 65535,
             pending_data: VecDeque::new(),
-            deficit: 0,
             kind: StreamKind::Request,
             stalled_checks: 0,
         }
