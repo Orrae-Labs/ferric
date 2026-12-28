@@ -100,10 +100,7 @@ async fn create_pebble_container(
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
     let mut builder = GenericImage::new("ghcr.io/letsencrypt/pebble", "latest")
         .with_exposed_port(ContainerPort::Tcp(14000))
-        // Wait for Pebble to be ready.
-        // Since we can't easily do a secure HTTP check against self-signed cert in wait strategy,
-        // we'll wait some time.
-        .with_wait_for(WaitFor::seconds(5))
+        .with_wait_for(WaitFor::message_on_stdout("ACME directory available at"))
         .with_network(network)
         .with_hostname("pebble")
         .with_mount(Mount::bind_mount(
@@ -173,7 +170,7 @@ async fn create_bind9_container(
     bind9_image
         .with_exposed_port(ContainerPort::Tcp(53))
         .with_exposed_port(ContainerPort::Udp(53))
-        .with_wait_for(WaitFor::seconds(3))
+        .with_wait_for(WaitFor::message_on_stderr("all zones loaded"))
         .with_network(network)
         .with_hostname("bind9")
         .with_mount(Mount::bind_mount(
