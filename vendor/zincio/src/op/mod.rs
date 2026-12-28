@@ -200,16 +200,7 @@ mod vectored_uring_tests {
 
             let a = b"hello ";
             let b = b"world!";
-            let bufs = vec![
-                libc::iovec {
-                    iov_base: a.as_ptr() as *mut libc::c_void,
-                    iov_len: a.len(),
-                },
-                libc::iovec {
-                    iov_base: b.as_ptr() as *mut libc::c_void,
-                    iov_len: b.len(),
-                },
-            ];
+            let bufs = vec![a.to_vec(), b.to_vec()];
             let total_len = a.len() + b.len();
 
             // poll_writev will choose completion-path (io_uring)
@@ -223,35 +214,20 @@ mod vectored_uring_tests {
                 "expected writev to write at least one byte (wrote 0)"
             );
 
-            let mut dst1 = vec![0u8; 3]; // will receive "hel"
-            let mut dst2 = vec![0u8; total_len - 3]; // rest
-            let rd_bufs = vec![
-                libc::iovec {
-                    iov_base: dst1.as_mut_ptr().cast::<libc::c_void>(),
-                    iov_len: dst1.len(),
-                },
-                libc::iovec {
-                    iov_base: dst2.as_mut_ptr().cast::<libc::c_void>(),
-                    iov_len: dst2.len(),
-                },
-            ];
+            let read_buffers = vec![vec![0u8; 3], vec![0u8; total_len - 3]];
 
             // poll_readv will choose completion-path when available.
             let rhandle_ref = &rhandle;
-            let mut readv_op = ReadvOp::new(rhandle_ref, rd_bufs);
-            let read_res = poll_fn(move |cx| rhandle_ref.poll_op(cx, &mut readv_op)).await;
+            let mut readv_op = ReadvOp::new(rhandle_ref, read_buffers);
+            let read_res = poll_fn(|cx| rhandle_ref.poll_op(cx, &mut readv_op)).await;
             let read = read_res.expect("readv failed");
 
             // It's possible for writev to be partial, so just check we read some data and
             // that the bytes we did read match the written prefix.
             assert!(read > 0, "expected to read at least one byte");
 
-            let mut received = Vec::with_capacity(read);
-            received.extend_from_slice(&dst1[..dst1.len().min(read)]);
-            if read > dst1.len() {
-                let rem = read - dst1.len();
-                received.extend_from_slice(&dst2[..rem]);
-            }
+            let mut received = readv_op.take_bufs().concat();
+            received.truncate(read);
 
             let expected = [a.as_slice(), b.as_slice()].concat();
             assert_eq!(

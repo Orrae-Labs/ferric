@@ -16,9 +16,10 @@
 //!
 //! `IoBufMut` is implemented for:
 //! - `Vec<u8>`
-//! - `String`
 //! - `[u8; N]` for any size `N`
 //! - `Box<[u8]>`
+//!
+//! `IoVectoredBuf` and `IoVectoredBufMut` are implemented for a `Vec` of these buffers.
 //!
 //! # Examples
 //!
@@ -39,7 +40,32 @@ use std::io::{IoSlice, IoSliceMut};
 ///
 /// This trait is implemented by types that can be used as buffers for
 /// reading data in async I/O operations.
-pub trait IoBuf: Send + 'static {
+///
+/// # Safety
+///
+/// An operation gives the pointer to the operating system, which can use it until the operation
+/// drops or returns the buffer, also after the buffer has moved. Until then:
+/// - `as_buf_ptr` is valid for reads of `buf_len` bytes, which are initialized, and lies in an
+///   allocation that has `buf_capacity` bytes after it.
+/// - If `would_box` returns `false`, the pointer stays valid when the buffer moves.
+/// - The methods return the same values as long as nobody has changed the buffer, and nothing but
+///   the operation changes its bytes.
+///
+/// ```compile_fail,E0200
+/// struct Dangling;
+/// impl zincio::io::IoBuf for Dangling {
+///     fn as_buf_ptr(&self) -> *const u8 {
+///         std::ptr::null()
+///     }
+///     fn buf_len(&self) -> usize {
+///         1
+///     }
+///     fn buf_capacity(&self) -> usize {
+///         1
+///     }
+/// }
+/// ```
+pub unsafe trait IoBuf: Send + 'static {
     /// Returns a raw pointer to the inner buffer.
     fn as_buf_ptr(&self) -> *const u8;
 
@@ -60,7 +86,19 @@ pub trait IoBuf: Send + 'static {
 /// Trait for mutable buffers.
 ///
 /// This trait extends `IoBuf` with mutable operations needed for writing.
-pub trait IoBufMut: IoBuf {
+///
+/// A `String` is no such buffer, because what arrives may not be UTF-8:
+///
+/// ```compile_fail,E0277
+/// fn read_into(_buffer: impl zincio::io::IoBufMut) {}
+/// read_into(String::from("text"));
+/// ```
+///
+/// # Safety
+///
+/// What [`IoBuf`] asks for `as_buf_ptr` holds for `as_buf_mut_ptr` too, which points to the same
+/// place and is valid for writes of `buf_capacity` bytes. Any bytes are allowed there.
+pub unsafe trait IoBufMut: IoBuf {
     /// Returns a raw mutable pointer to the inner buffer.
     fn as_buf_mut_ptr(&mut self) -> *mut u8;
 
@@ -73,7 +111,8 @@ pub trait IoBufMut: IoBuf {
     unsafe fn set_buf_init(&mut self, len: usize);
 }
 
-impl IoBuf for Vec<u8> {
+// SAFETY: a `Vec` has `len` initialized bytes in an allocation that does not move with it.
+unsafe impl IoBuf for Vec<u8> {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
         self.as_ptr()
@@ -95,7 +134,8 @@ impl IoBuf for Vec<u8> {
     }
 }
 
-impl IoBufMut for Vec<u8> {
+// SAFETY: as for `IoBuf`. The `Vec` owns the allocation, up to its capacity.
+unsafe impl IoBufMut for Vec<u8> {
     #[inline]
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
         self.as_mut_ptr()
@@ -107,7 +147,8 @@ impl IoBufMut for Vec<u8> {
     }
 }
 
-impl IoBuf for String {
+// SAFETY: a `String` has `len` initialized bytes in an allocation that does not move with it.
+unsafe impl IoBuf for String {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
         self.as_ptr()
@@ -129,19 +170,8 @@ impl IoBuf for String {
     }
 }
 
-impl IoBufMut for String {
-    #[inline]
-    fn as_buf_mut_ptr(&mut self) -> *mut u8 {
-        unsafe { self.as_mut_vec().as_mut_ptr() }
-    }
-
-    #[inline]
-    unsafe fn set_buf_init(&mut self, len: usize) {
-        self.as_mut_vec().set_len(len);
-    }
-}
-
-impl IoBuf for &'static [u8] {
+// SAFETY: nothing changes or frees a `'static` slice.
+unsafe impl IoBuf for &'static [u8] {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
         self.as_ptr()
@@ -163,7 +193,8 @@ impl IoBuf for &'static [u8] {
     }
 }
 
-impl IoBuf for &'static str {
+// SAFETY: nothing changes or frees a `'static` string.
+unsafe impl IoBuf for &'static str {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
         self.as_bytes().as_ptr()
@@ -185,7 +216,8 @@ impl IoBuf for &'static str {
     }
 }
 
-impl<const N: usize> IoBuf for [u8; N] {
+// SAFETY: an array has `N` initialized bytes, and `would_box` says that they move with it.
+unsafe impl<const N: usize> IoBuf for [u8; N] {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
         self.as_ptr()
@@ -207,7 +239,8 @@ impl<const N: usize> IoBuf for [u8; N] {
     }
 }
 
-impl<const N: usize> IoBufMut for [u8; N] {
+// SAFETY: as for `IoBuf`.
+unsafe impl<const N: usize> IoBufMut for [u8; N] {
     #[inline]
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
         self.as_mut_ptr()
@@ -216,7 +249,8 @@ impl<const N: usize> IoBufMut for [u8; N] {
     unsafe fn set_buf_init(&mut self, _len: usize) {}
 }
 
-impl IoBuf for Box<[u8]> {
+// SAFETY: a box has `len` initialized bytes in an allocation that does not move with it.
+unsafe impl IoBuf for Box<[u8]> {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
         self.as_ptr()
@@ -238,7 +272,8 @@ impl IoBuf for Box<[u8]> {
     }
 }
 
-impl IoBufMut for Box<[u8]> {
+// SAFETY: as for `IoBuf`. The box owns the allocation.
+unsafe impl IoBufMut for Box<[u8]> {
     #[inline]
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
         self.as_mut_ptr()
@@ -261,8 +296,12 @@ impl<I: IoBuf> IoBufWithCursor<I> {
     }
 
     /// Advance the cursor by `n` bytes.
+    ///
+    /// # Panics
+    /// Panics if there are fewer bytes after the cursor.
     #[inline]
     pub(crate) fn advance(&mut self, n: usize) {
+        assert!(n <= self.buf_len(), "the cursor stays in the buffer");
         self.cursor += n;
     }
 
@@ -273,9 +312,12 @@ impl<I: IoBuf> IoBufWithCursor<I> {
     }
 }
 
-impl<I: IoBuf> IoBuf for IoBufWithCursor<I> {
+// SAFETY: `advance` keeps the cursor within the initialized part of the buffer, and what is after
+// the cursor is as valid as the whole.
+unsafe impl<I: IoBuf> IoBuf for IoBufWithCursor<I> {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
+        // SAFETY: the cursor is within the buffer.
         unsafe { self.buf.as_buf_ptr().add(self.cursor) }
     }
 
@@ -295,9 +337,11 @@ impl<I: IoBuf> IoBuf for IoBufWithCursor<I> {
     }
 }
 
-impl<I: IoBufMut> IoBufMut for IoBufWithCursor<I> {
+// SAFETY: as for `IoBuf`.
+unsafe impl<I: IoBufMut> IoBufMut for IoBufWithCursor<I> {
     #[inline]
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
+        // SAFETY: the cursor is within the buffer.
         unsafe { self.buf.as_buf_mut_ptr().add(self.cursor) }
     }
 
@@ -314,13 +358,19 @@ pub(crate) struct IoBufTemporaryPoll {
 
 impl IoBufTemporaryPoll {
     /// Create a new `IoBufTemporaryPoll` with the given pointer and length.
+    ///
+    /// # Safety
+    ///
+    /// Until this value is dropped, nothing else changes the `len` bytes at `ptr`. They are
+    /// initialized and valid for reads, or valid for writes if the value is only read into.
     #[inline]
     pub(crate) unsafe fn new(ptr: *mut u8, len: usize) -> Self {
         Self { ptr, len }
     }
 }
 
-impl IoBuf for IoBufTemporaryPoll {
+// SAFETY: the caller of `new` promises it.
+unsafe impl IoBuf for IoBufTemporaryPoll {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
         self.ptr.cast_const()
@@ -342,7 +392,8 @@ impl IoBuf for IoBufTemporaryPoll {
     }
 }
 
-impl IoBufMut for IoBufTemporaryPoll {
+// SAFETY: the caller of `new` promises it.
+unsafe impl IoBufMut for IoBufTemporaryPoll {
     #[inline]
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
         self.ptr
@@ -352,6 +403,7 @@ impl IoBufMut for IoBufTemporaryPoll {
     unsafe fn set_buf_init(&mut self, _len: usize) {}
 }
 
+// SAFETY: the pointer is only used by the operation, wherever that is.
 unsafe impl Send for IoBufTemporaryPoll {}
 
 /// A single I/O vector entry.
@@ -363,8 +415,14 @@ pub struct IoVec {
 }
 
 /// Trait for vectored read buffers.
-pub trait IoVectoredBuf: 'static {
-    /// Returns a pointer to an array of `iovec` structures and its length.
+///
+/// # Safety
+///
+/// Every entry of `as_iovecs` is valid for reads of its `len` initialized bytes until the
+/// operation drops or returns the buffers, also after they have moved. Nothing but the operation
+/// changes these bytes until then.
+pub unsafe trait IoVectoredBuf: 'static {
+    /// Returns where the buffers are.
     fn as_iovecs(&self) -> Box<[IoVec]>;
 
     /// Returns `true` if the vectored buffer is empty.
@@ -375,24 +433,27 @@ pub trait IoVectoredBuf: 'static {
 }
 
 /// Trait for vectored write buffers.
-pub trait IoVectoredBufMut: IoVectoredBuf {
-    /// Returns a mutable pointer to an array of `iovec` structures and its length.
+///
+/// # Safety
+///
+/// What [`IoVectoredBuf`] asks holds for the entries of `as_iovecs_mut`, which are valid for
+/// writes too and do not overlap.
+pub unsafe trait IoVectoredBufMut: IoVectoredBuf {
+    /// Returns where the buffers are, to write to them.
     fn as_iovecs_mut(&mut self) -> Box<[IoVec]>;
 }
 
-#[cfg(unix)]
-impl IoVectoredBuf for Vec<libc::iovec> {
+// SAFETY: the buffers are in the allocation of the `Vec`, so a pointer stays valid when the `Vec`
+// moves, even if it points into the buffer itself. For the rest, `IoBuf` promises the same.
+unsafe impl<B: IoBuf> IoVectoredBuf for Vec<B> {
     #[inline]
     fn as_iovecs(&self) -> Box<[IoVec]> {
-        let mut iovecs = Box::new_uninit_slice(self.len());
-        for (index, iovec) in self.iter().enumerate() {
-            iovecs[index].write(IoVec {
-                ptr: iovec.iov_base.cast::<u8>(),
-                len: iovec.iov_len,
-            });
-        }
-
-        unsafe { iovecs.assume_init() }
+        self.iter()
+            .map(|buf| IoVec {
+                ptr: buf.as_buf_ptr().cast_mut(),
+                len: buf.buf_len(),
+            })
+            .collect()
     }
 
     #[inline]
@@ -401,35 +462,16 @@ impl IoVectoredBuf for Vec<libc::iovec> {
     }
 }
 
-#[cfg(unix)]
-impl IoVectoredBufMut for Vec<libc::iovec> {
+// SAFETY: as for `IoVectoredBuf`. The pointers come from `as_buf_mut_ptr`.
+unsafe impl<B: IoBufMut> IoVectoredBufMut for Vec<B> {
     #[inline]
     fn as_iovecs_mut(&mut self) -> Box<[IoVec]> {
-        self.as_iovecs()
-    }
-}
-
-#[cfg(unix)]
-impl IoVectoredBuf for Box<[libc::iovec]> {
-    #[inline]
-    fn as_iovecs(&self) -> Box<[IoVec]> {
-        let mut iovecs = Box::new_uninit_slice(self.len());
-        for (index, iovec) in self.iter().enumerate() {
-            iovecs[index].write(IoVec {
-                ptr: iovec.iov_base.cast::<u8>(),
-                len: iovec.iov_len,
-            });
-        }
-
-        unsafe { iovecs.assume_init() }
-    }
-}
-
-#[cfg(unix)]
-impl IoVectoredBufMut for Box<[libc::iovec]> {
-    #[inline]
-    fn as_iovecs_mut(&mut self) -> Box<[IoVec]> {
-        self.as_iovecs()
+        self.iter_mut()
+            .map(|buf| IoVec {
+                ptr: buf.as_buf_mut_ptr(),
+                len: buf.buf_len(),
+            })
+            .collect()
     }
 }
 
@@ -440,6 +482,10 @@ pub(crate) struct IoVectoredBufTemporaryPoll {
 
 impl IoVectoredBufTemporaryPoll {
     /// Create a new `IoVectoredBufTemporaryPoll` from immutable slices.
+    ///
+    /// # Safety
+    ///
+    /// The slices outlive this value, which is not used as an `IoVectoredBufMut`.
     #[inline]
     pub(crate) unsafe fn new(iovecs: &[IoSlice<'_>]) -> Self {
         let iovecs = iovecs
@@ -450,6 +496,10 @@ impl IoVectoredBufTemporaryPoll {
     }
 
     /// Create a new `IoVectoredBufTemporaryPoll` from mutable slices.
+    ///
+    /// # Safety
+    ///
+    /// The slices outlive this value, and are not used before it is dropped.
     #[allow(dead_code)]
     #[inline]
     pub(crate) unsafe fn new_mut(iovecs: &mut [IoSliceMut<'_>]) -> Self {
@@ -461,18 +511,14 @@ impl IoVectoredBufTemporaryPoll {
     }
 }
 
-impl IoVectoredBuf for IoVectoredBufTemporaryPoll {
+// SAFETY: the caller of `new` or `new_mut` promises it.
+unsafe impl IoVectoredBuf for IoVectoredBufTemporaryPoll {
     #[inline]
     fn as_iovecs(&self) -> Box<[IoVec]> {
-        let mut iovecs = Box::new_uninit_slice(self.iovecs.len());
-        for (index, iovec) in self.iovecs.iter().enumerate() {
-            iovecs[index].write(IoVec {
-                ptr: iovec.0,
-                len: iovec.1,
-            });
-        }
-
-        unsafe { iovecs.assume_init() }
+        self.iovecs
+            .iter()
+            .map(|&(ptr, len)| IoVec { ptr, len })
+            .collect()
     }
 
     #[inline]
@@ -481,7 +527,8 @@ impl IoVectoredBuf for IoVectoredBufTemporaryPoll {
     }
 }
 
-impl IoVectoredBufMut for IoVectoredBufTemporaryPoll {
+// SAFETY: only a buffer from `new_mut` is used for reads into it, which its caller promises.
+unsafe impl IoVectoredBufMut for IoVectoredBufTemporaryPoll {
     #[inline]
     fn as_iovecs_mut(&mut self) -> Box<[IoVec]> {
         self.as_iovecs()
@@ -491,11 +538,13 @@ impl IoVectoredBufMut for IoVectoredBufTemporaryPoll {
 #[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
 #[inline]
 pub(crate) fn iobuf_to_slice(buf: &impl IoBuf) -> &[u8] {
+    // SAFETY: `IoBuf` promises it, and the slice borrows the buffer.
     unsafe { std::slice::from_raw_parts(buf.as_buf_ptr(), buf.buf_len()) }
 }
 
 #[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
 #[inline]
 pub(crate) fn iobufmut_to_slice(buf: &mut impl IoBufMut) -> &mut [u8] {
+    // SAFETY: `IoBufMut` promises it, and the slice borrows the buffer.
     unsafe { std::slice::from_raw_parts_mut(buf.as_buf_mut_ptr(), buf.buf_len()) }
 }
