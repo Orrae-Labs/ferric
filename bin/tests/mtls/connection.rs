@@ -74,3 +74,33 @@ fn an_upgrade_works_with_every_form_of_the_connection_header() {
         assert_eq!(upgrade_with(connection, port, "hello"), "hello");
     }
 }
+
+// Requirement: requests cannot pass the edge through a tunnel that a backend
+// serves as HTTP/2.
+#[test]
+fn an_upgrade_to_http2_is_a_normal_request() {
+    let lab = Lab::new();
+    let backend = RawBackend::start(
+        "127.0.0.1:0",
+        &lab.ca,
+        &lab.server,
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+    );
+    let (port, _edge) = lab.edge(&upstream(
+        &format!("https://{}", backend.address),
+        &lab.ca,
+        &lab.ca.client("edge"),
+        "",
+    ));
+    let request = "GET / HTTP/1.1\r\nHost: app.example\r\n\
+                   Connection: close, Upgrade, HTTP2-Settings\r\nUpgrade: H2c\r\n\
+                   HTTP2-Settings: AAMAAABkAAQCAAAAAAIAAAAA\r\n\r\n";
+    let response = exchange(connect(port).unwrap(), request).unwrap();
+    assert_eq!(response.status, 200, "{response:?}");
+    let seen = backend.take_seen();
+    assert_eq!(seen.len(), 1);
+    let head = &seen[0].head;
+    for name in ["upgrade", "h2c", "http2-settings"] {
+        assert!(!head.contains(name), "{head}");
+    }
+}

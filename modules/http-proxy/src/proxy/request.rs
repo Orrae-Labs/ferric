@@ -5,7 +5,7 @@ use arrayvec::ArrayString;
 use ferron_http::HttpContext;
 use ferron_http::client_ip::ClientIpFromHeaderConfig;
 use ferron_http::connection::has_connection_option;
-use ferron_http::field_list::append_list_element;
+use ferron_http::field_list::{append_list_element, elements_of_lines};
 use http::header::{HeaderName, HeaderValue};
 use http::{Request, Uri};
 
@@ -95,21 +95,53 @@ fn strip_aliases(headers: &mut http::HeaderMap, config: &ProxyConfig) {
     }
 }
 
+/// The protocols that an upgrade may switch to: all that the client offers
+/// except other versions of HTTP. `None` if there are none.
+///
+/// Requests on a connection that a backend switched to HTTP/2 would pass
+/// through a tunnel, where Ferron applies no rules to them.
+fn upgrade_protocols(headers: &http::HeaderMap) -> Option<HeaderValue> {
+    let is_token = |name: &[u8]| HeaderName::from_bytes(name).is_ok();
+    let protocols = elements_of_lines(headers.get_all(http::header::UPGRADE))
+        .into_iter()
+        .filter(|protocol| {
+            let mut parts = protocol.splitn(2, |&byte| byte == b'/');
+            let name = parts.next().unwrap_or_default();
+            // Drafts of HTTP/2 used names such as `h2c-14`.
+            let is_http = name.eq_ignore_ascii_case(b"http")
+                || name.eq_ignore_ascii_case(b"h2")
+                || name
+                    .get(..3)
+                    .is_some_and(|start| start.eq_ignore_ascii_case(b"h2c"));
+            !is_http && is_token(name) && parts.next().is_none_or(is_token)
+        })
+        .collect::<Vec<_>>()
+        .join(&b", "[..]);
+    HeaderValue::from_bytes(&protocols)
+        .ok()
+        .filter(|protocols| !protocols.is_empty())
+}
+
 /// Removes the header fields that are only for the connection of the client
 /// (RFC 9110 section 7.6.1), except those of an upgrade.
 ///
 /// The HTTP server has already removed the ones that `Connection` names.
 fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, extended_connect: bool) {
-    let is_upgrade = has_connection_option(headers, "upgrade");
+    let upgrade = has_connection_option(headers, "upgrade")
+        .then(|| upgrade_protocols(headers))
+        .flatten();
     headers.remove(http::header::CONNECTION);
-    if !is_upgrade {
-        headers.remove(http::header::UPGRADE);
-    } else if !extended_connect {
-        headers.insert(
-            http::header::CONNECTION,
-            HeaderValue::from_static("upgrade"),
-        );
+    headers.remove(http::header::UPGRADE);
+    if let Some(protocols) = upgrade {
+        headers.insert(http::header::UPGRADE, protocols);
+        if !extended_connect {
+            headers.insert(
+                http::header::CONNECTION,
+                HeaderValue::from_static("upgrade"),
+            );
+        }
     }
+    headers.remove(HeaderName::from_static("http2-settings"));
     headers.remove(HeaderName::from_static("keep-alive"));
     headers.remove(HeaderName::from_static("proxy-connection"));
     headers.remove(http::header::TE);
@@ -360,6 +392,48 @@ mod tests {
             assert_eq!(kept, connection, "{lines:?}");
             assert_eq!(headers.contains_key("upgrade"), upgrade, "{lines:?}");
             assert!(!headers.contains_key("keep-alive"));
+        }
+    }
+
+    // Requirement: a client cannot switch the connection to a backend to
+    // another version of HTTP, whatever else it offers.
+    #[test]
+    fn an_upgrade_to_http_is_never_forwarded() {
+        for (lines, forwarded) in [
+            (&["h2c"][..], None),
+            (&["H2C"], None),
+            (&["h2c-14, h2, HTTP/2.0"], None),
+            (&["h2c", "h2c"], None),
+            (&["\"h2c", "h2c h2c", "h2c/", ","], None),
+            (&[], None),
+            (&["websocket"], Some("websocket")),
+            (&["WebSocket, h2c"], Some("WebSocket")),
+            (
+                &["h2c,websocket", "H2c ,IRC/6.9"],
+                Some("websocket, IRC/6.9"),
+            ),
+            (&["tls-exporter"], Some("tls-exporter")),
+        ] {
+            for extended_connect in [false, true] {
+                let mut headers = http::HeaderMap::new();
+                headers.insert(
+                    "connection",
+                    HeaderValue::from_static("Upgrade, HTTP2-Settings"),
+                );
+                headers.insert("http2-settings", HeaderValue::from_static("AAMAAABk"));
+                for line in lines {
+                    headers.append("upgrade", HeaderValue::from_static(line));
+                }
+                strip_hop_by_hop_headers(&mut headers, extended_connect);
+                let value = |name: &str| headers.get(name).map(|line| line.to_str().unwrap());
+                assert_eq!(value("upgrade"), forwarded, "{lines:?}");
+                assert_eq!(
+                    value("connection"),
+                    forwarded.filter(|_| !extended_connect).map(|_| "upgrade"),
+                    "{lines:?}"
+                );
+                assert_eq!(value("http2-settings"), None);
+            }
         }
     }
 
