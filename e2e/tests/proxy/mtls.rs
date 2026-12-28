@@ -4,7 +4,6 @@
 //! that the same setup works with the image and across a `SIGHUP`.
 
 use std::path::Path;
-use std::time::Duration;
 
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -123,7 +122,7 @@ async fn start_ferron(
         .await
         .unwrap()
         .with_exposed_port(ContainerPort::Tcp(80))
-        .with_wait_for(WaitFor::seconds(2))
+        .with_wait_for(WaitFor::message_on_stdout(" server listening on "))
         .with_network(NETWORK)
         .with_container_name(container_name)
         .with_mount(Mount::bind_mount(
@@ -202,7 +201,13 @@ async fn test_proxy_mtls_to_ferron_backend() {
         )
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    e2e::common::poll_until(async || {
+        let (status, body) = get("valid.test").await;
+        assert_eq!(status, 200, "{body}");
+        body.starts_with("cn=<edge-2>").then_some(())
+    })
+    .await
+    .expect("Ferron still uses the old client certificate");
     for _ in 0..3 {
         let (status, body) = get("valid.test").await;
         assert_eq!(status, 200, "{body}");
