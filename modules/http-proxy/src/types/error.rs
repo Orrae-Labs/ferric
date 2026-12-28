@@ -35,6 +35,8 @@ pub(crate) enum ProxyError {
     InvalidRequestHeader(http::header::InvalidHeaderValue),
     UnreadableRequestHeader(http::header::ToStrError),
     InvalidTunnelTarget(http::uri::InvalidUriParts),
+    /// `Content-Length` is not one decimal number.
+    InvalidContentLength,
     /// A WebSocket client over HTTP/1.1 did not send one valid
     /// `Sec-WebSocket-Key`.
     InvalidWebSocketKey,
@@ -143,6 +145,9 @@ impl fmt::Display for ProxyError {
                 write!(f, "Request construct failed: {error}")
             }
             Self::InvalidTunnelTarget(error) => write!(f, "Request construct failed: {error}"),
+            Self::InvalidContentLength => {
+                f.write_str("`Content-Length` is not one decimal number")
+            }
             Self::InvalidWebSocketKey => {
                 f.write_str("the client did not send one valid `Sec-WebSocket-Key`")
             }
@@ -187,7 +192,8 @@ impl StdError for ProxyError {
             Self::InvalidRequestHeader(error) => error.source(),
             Self::UnreadableRequestHeader(error) => error.source(),
             Self::InvalidTunnelTarget(error) => error.source(),
-            Self::InvalidWebSocketKey
+            Self::InvalidContentLength
+            | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
             | Self::UpgradeNotAccepted(_)
             | Self::UpstreamUrlWithoutHost
@@ -254,6 +260,7 @@ impl ProxyError {
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
             | Self::InvalidTunnelTarget(_)
+            | Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
             | Self::UpgradeNotAccepted(_)
@@ -275,6 +282,7 @@ impl ProxyError {
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
             | Self::InvalidTunnelTarget(_)
+            | Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
             | Self::UpgradeNotAccepted(_)
@@ -321,6 +329,7 @@ impl ProxyError {
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
             | Self::InvalidTunnelTarget(_)
+            | Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
             | Self::UpgradeNotAccepted(_)
@@ -361,6 +370,7 @@ impl ProxyError {
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
             | Self::InvalidTunnelTarget(_) => "request_construct_error",
+            Self::InvalidContentLength => "invalid_content_length",
             Self::InvalidWebSocketKey => "invalid_websocket_key",
             Self::ExtendedConnectUnsupported => "extended_connect_unsupported",
             Self::UpgradeNotAccepted(_) => "upgrade_not_accepted",
@@ -391,6 +401,7 @@ impl ProxyError {
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
             | Self::InvalidTunnelTarget(_) => "Reverse proxy: request construction failed",
+            Self::InvalidContentLength => "Reverse proxy: invalid Content-Length",
             Self::InvalidWebSocketKey => "Reverse proxy: invalid WebSocket key",
             Self::ExtendedConnectUnsupported => {
                 "Reverse proxy: backend does not support upgrades over HTTP/2"
@@ -415,7 +426,9 @@ impl ProxyError {
             Self::ConnectTimedOut(_) | Self::ConnectionTimeoutElapsed => {
                 StatusCode::GATEWAY_TIMEOUT
             }
-            Self::RequestBodyBrokenOff(_) | Self::InvalidWebSocketKey => StatusCode::BAD_REQUEST,
+            Self::RequestBodyBrokenOff(_)
+            | Self::InvalidContentLength
+            | Self::InvalidWebSocketKey => StatusCode::BAD_REQUEST,
             Self::InvalidUpstreamUrl { .. }
             | Self::UpstreamUrlWithoutHost
             | Self::ConnectFailed(_)

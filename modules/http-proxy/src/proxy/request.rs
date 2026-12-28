@@ -302,10 +302,7 @@ pub(super) fn construct_proxy_request(
         ferron_http::trace_context::inject_trace_headers(&mut parts.headers, tc);
     }
 
-    let length = parts
-        .headers
-        .get(http::header::CONTENT_LENGTH)
-        .and_then(|length| length.to_str().ok()?.parse().ok());
+    let length = declared_length(&mut parts.headers)?;
     let request = Request::from_parts(parts, ProxyBody::with_length(body, length));
     Ok((request, handshake))
 }
@@ -350,6 +347,23 @@ pub(super) fn set_forwarded(
     if let Ok(hv) = HeaderValue::from_maybe_shared(buf) {
         headers.insert("forwarded", hv);
     }
+}
+
+/// The declared length of the body. The backend gets this number, however the
+/// client or a directive wrote it, so that both count the same.
+fn declared_length(headers: &mut http::HeaderMap) -> Result<Option<u64>, ProxyError> {
+    let mut lengths = headers.get_all(http::header::CONTENT_LENGTH).iter();
+    let Some(length) = lengths.next() else {
+        return Ok(None);
+    };
+    let length = length
+        .to_str()
+        .ok()
+        .filter(|length| lengths.next().is_none() && length.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|length| length.parse::<u64>().ok())
+        .ok_or(ProxyError::InvalidContentLength)?;
+    headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from(length));
+    Ok(Some(length))
 }
 
 #[inline]
@@ -445,6 +459,34 @@ mod tests {
                 has_none,
                 "{version:?} {fields:?}"
             );
+        }
+    }
+
+    // Requirement: the backend never gets a length that Ferron read as another
+    // one or not at all.
+    #[test]
+    fn the_backend_gets_the_length_that_ferron_counts() {
+        for (lines, forwarded) in [
+            (&[][..], Some(None)),
+            (&["0"], Some(Some(0))),
+            (&["0040"], Some(Some(40))),
+            (&["40, 40"], None),
+            (&["0", "40"], None),
+            (&["40", "40"], None),
+            (&["+0"], None),
+            (&["40x"], None),
+            (&["18446744073709551616"], None),
+        ] {
+            let mut headers = http::HeaderMap::new();
+            for line in lines {
+                headers.append("content-length", HeaderValue::from_static(line));
+            }
+            let length = declared_length(&mut headers);
+            assert_eq!(length.as_ref().ok(), forwarded.as_ref(), "{lines:?}");
+            if let Ok(length) = length {
+                let sent = headers.get("content-length").cloned();
+                assert_eq!(sent, length.map(HeaderValue::from), "{lines:?}");
+            }
         }
     }
 

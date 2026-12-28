@@ -93,7 +93,7 @@ impl ProxyBody {
         }
     }
 
-    /// Whether the body had an error or ended before its declared length. The
+    /// Whether the body had an error or not its declared length. The
     /// request then fails because of the client, not because of the backend.
     #[inline]
     #[must_use]
@@ -135,8 +135,16 @@ impl hyper::body::Body for ProxyBody {
                 Some(Ok(frame)) => {
                     inner.recycleable = false;
                     if let (Some(missing), Some(data)) = (&mut inner.missing, frame.data_ref()) {
-                        *missing =
-                            missing.saturating_sub(ferron_core::cast::usize_to_u64(data.len()));
+                        let length = ferron_core::cast::usize_to_u64(data.len());
+                        let Some(rest) = missing.checked_sub(length) else {
+                            // HTTP/3 clients can do this.
+                            inner.is_broken_off = true;
+                            return Poll::Ready(Some(Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "the body is longer than its declared length",
+                            ))));
+                        };
+                        *missing = rest;
                     }
                 }
                 Some(Err(_)) => {

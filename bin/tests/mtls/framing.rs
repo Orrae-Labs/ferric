@@ -2,8 +2,11 @@
 
 use std::io::{Read as _, Write as _};
 
-use super::support::{RawBackend, connect, get};
-use super::{Lab, upstream};
+use bytes::Bytes;
+use http::Request;
+
+use super::support::{Ferron, RawBackend, block_on, connect, free_port, get, http3_client};
+use super::{GLOBAL, Lab, upstream};
 
 struct Framing {
     lab: Lab,
@@ -141,5 +144,108 @@ fn trailers_are_not_a_request() {
             framing.request_lines(),
             ["put / http/1.1", "get /next http/1.1"]
         );
+    }
+}
+
+// Requirement: a length that does not match the DATA frames never reaches a
+// backend as a request that it would wait for the rest of.
+#[test]
+fn a_wrong_length_over_http2_or_http3_does_not_reach_later_requests() {
+    let framing = Framing::new();
+    let port = free_port();
+    let config = |protocols: &str, tls: &str| {
+        format!(
+            "{GLOBAL}\n*:{port} {{\nconsole_log\n{tls}\nhttp {{\nprotocols {protocols}\n}}\n\
+             proxy {{\ncircuit_breaker false\n{}\n}}\n}}\n",
+            framing.proxy()
+        )
+    };
+    let dir = framing.lab.path();
+    let requests: [(&[&str], &str); 6] = [
+        (&["40"], ""),
+        (&["40"], "abc"),
+        (&["3"], "abcdefgh"),
+        (&["0"], "abc"),
+        (&["40, 40"], ""),
+        (&["3", "3"], "abc"),
+    ];
+    let request = |method: &str, scheme: &str, lengths: &[&str]| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("{scheme}://localhost:{port}/"));
+        for length in lengths {
+            request = request.header("content-length", *length);
+        }
+        request.body(()).unwrap()
+    };
+    let assert_clean = || {
+        for line in framing.request_lines() {
+            assert!(
+                ["get / http/1.1", "put / http/1.1"].contains(&line.as_str()),
+                "{line}"
+            );
+        }
+    };
+
+    {
+        let _edge = Ferron::start(dir, "edge", port, &config("h2c", ""));
+        for method in ["GET", "PUT"] {
+            for (lengths, body) in requests {
+                block_on(async {
+                    let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .unwrap();
+                    let (mut client, connection) = h2::client::handshake(stream).await.unwrap();
+                    tokio::spawn(connection);
+                    let bad = request(method, "http", lengths);
+                    let (response, mut data) = client.send_request(bad, body.is_empty()).unwrap();
+                    if !body.is_empty() {
+                        // The edge may have refused the stream already.
+                        let _refused = data.send_data(Bytes::from_static(body.as_bytes()), true);
+                    }
+                    if let Ok(response) = response.await {
+                        assert_ne!(response.status(), 200, "{method} {lengths:?} {body:?}");
+                    }
+                    let good = request("GET", "http", &[]);
+                    let mut client = client.ready().await.unwrap();
+                    let (response, _) = client.send_request(good, true).unwrap();
+                    assert_eq!(response.await.unwrap().status(), 200);
+                });
+                assert_clean();
+            }
+        }
+    }
+
+    let tls = format!(
+        "tls \"{}\" \"{}\"",
+        framing.lab.server.cert.display(),
+        framing.lab.server.key.display()
+    );
+    let _edge = Ferron::start(dir, "edge", port, &config("h1 h3", &tls));
+    for method in ["GET", "PUT"] {
+        for (lengths, body) in requests {
+            block_on(async {
+                let mut client = http3_client(framing.lab.ca.roots(), port).await;
+                let bad = request(method, "https", lengths);
+                let mut stream = client.send_request(bad).await.unwrap();
+                if !body.is_empty() {
+                    let _refused = stream.send_data(Bytes::from_static(body.as_bytes())).await;
+                }
+                let _refused = stream.finish().await;
+                // Nobody asks for the DATA of an empty body, so it is only ignored.
+                if let Ok(response) = stream.recv_response().await
+                    && lengths != ["0"]
+                {
+                    assert_ne!(response.status(), 200, "{method} {lengths:?} {body:?}");
+                }
+                let mut stream = client
+                    .send_request(request("GET", "https", &[]))
+                    .await
+                    .unwrap();
+                stream.finish().await.unwrap();
+                assert_eq!(stream.recv_response().await.unwrap().status(), 200);
+            });
+            assert_clean();
+        }
     }
 }
