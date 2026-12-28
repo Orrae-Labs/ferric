@@ -3,6 +3,10 @@
 use std::{
     io::{Error, ErrorKind},
     pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll, ready},
 };
 
@@ -14,7 +18,7 @@ use cegla::{
 use futures_util::{FutureExt, StreamExt};
 use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::{
     bytes::{Buf, Bytes, BytesMut},
     codec::FramedRead,
@@ -114,17 +118,36 @@ struct SentRequest<B> {
     body: CgiRequest<B>,
     stdout: mpsc::Sender<Output>,
     stderr: mpsc::Sender<Output>,
+    finished: oneshot::Receiver<()>,
+}
+
+/// Closes the connection when dropped, unless [`ResponseGuard::finish`] was called, so that
+/// the application does not go on for a client that is gone.
+pub struct ResponseGuard {
+    finished: Option<oneshot::Sender<()>>,
+}
+
+impl ResponseGuard {
+    /// Leaves the application alone, because its response is complete.
+    pub fn finish(&mut self) {
+        if let Some(finished) = self.finished.take() {
+            // Fails only when the connection is closed already.
+            finished.send(()).ok();
+        }
+    }
 }
 
 /// What an application answered.
 pub struct FcgiResponse {
     pub response: http::Response<CgiIncoming<CgiResponseInner<FcgiOutput>>>,
     pub stderr: FcgiOutput,
+    pub guard: ResponseGuard,
 }
 
 /// Sends requests to a [`Connection`], one after the other.
 pub struct SendRequest<B> {
     requests: mpsc::Sender<SentRequest<B>>,
+    is_idle: Arc<AtomicBool>,
 }
 
 impl<B> SendRequest<B>
@@ -133,7 +156,8 @@ where
     B::Data: AsRef<[u8]> + Send + 'static,
     B::Error: Into<Error>,
 {
-    /// Sends a request and waits for the head of the response.
+    /// Sends a request and waits for the head of the response. Dropping the future closes the
+    /// connection.
     ///
     /// # Errors
     ///
@@ -147,12 +171,18 @@ where
         let (environment, body) = builder.build(request);
         let (stdout, output) = FcgiOutput::new(OnClose::Fail);
         let (stderr, errors) = FcgiOutput::new(OnClose::End);
+        let (sender, finished) = oneshot::channel();
+        let guard = ResponseGuard {
+            finished: Some(sender),
+        };
         let request = SentRequest {
             params: encode_params(&environment)?,
             body,
             stdout,
             stderr,
+            finished,
         };
+        self.is_idle.store(false, Ordering::Release);
         if self.requests.send(request).await.is_err() {
             return Err(Error::new(
                 ErrorKind::NotConnected,
@@ -162,13 +192,14 @@ where
         Ok(FcgiResponse {
             response: convert_to_http_response(output).await?,
             stderr: errors,
+            guard,
         })
     }
 
-    /// Whether the connection is closed.
+    /// Whether the connection is open and the application is done with the last request.
     #[must_use]
-    pub fn is_closed(&self) -> bool {
-        self.requests.is_closed()
+    pub fn is_idle(&self) -> bool {
+        self.is_idle.load(Ordering::Acquire) && !self.requests.is_closed()
     }
 }
 
@@ -186,6 +217,7 @@ pub struct Connection<Io, B> {
     io: Io,
     after_request: AfterRequest,
     requests: mpsc::Receiver<SentRequest<B>>,
+    is_idle: Arc<AtomicBool>,
 }
 
 /// Prepares a connection to an application.
@@ -194,12 +226,17 @@ pub fn handshake<Io, B>(
     after_request: AfterRequest,
 ) -> (SendRequest<B>, Connection<Io, B>) {
     let (sender, requests) = mpsc::channel(1);
+    let is_idle = Arc::new(AtomicBool::new(true));
     (
-        SendRequest { requests: sender },
+        SendRequest {
+            requests: sender,
+            is_idle: Arc::clone(&is_idle),
+        },
         Connection {
             io,
             after_request,
             requests,
+            is_idle,
         },
     )
 }
@@ -236,6 +273,7 @@ where
             if self.after_request == AfterRequest::Close {
                 return;
             }
+            self.is_idle.store(true, Ordering::Release);
         }
     }
 }
@@ -261,7 +299,8 @@ enum UploadError {
 ///
 /// # Errors
 ///
-/// Returns an error when the connection cannot be used for another request.
+/// Returns an error when the connection cannot be used for another request, and when the
+/// response is dropped before its end.
 async fn exchange<R, W, B>(
     records: &mut FramedRead<R, RecordDecoder>,
     writer: &mut W,
@@ -278,7 +317,9 @@ where
     // Both run at the same time, because an application can answer while it reads.
     let mut sending = std::pin::pin!(upload(writer, after_request, request.params, request.body));
     let mut receiving = std::pin::pin!(download(records, request.stdout, request.stderr));
+    let mut finished = request.finished;
     let mut upload = Upload::Running;
+    let mut is_response_complete = false;
     loop {
         tokio::select! {
             biased;
@@ -291,6 +332,12 @@ where
                         format!("the upload broke off: {error}"),
                     )),
                 };
+            }
+            result = &mut finished, if !is_response_complete => {
+                if result.is_err() {
+                    return Err(Error::other("the client is gone"));
+                }
+                is_response_complete = true;
             }
             result = &mut receiving => {
                 result?;

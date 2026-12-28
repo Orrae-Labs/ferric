@@ -527,6 +527,7 @@
 - **An upload no longer fills the memory**: Ferron read an upload as fast as the client sent it and kept everything that the application had not read yet, so a 400 MB upload could take more than 500 MB. The client now has to wait for the application.
 - **An application that dies ends the request**: when the application closed the connection before the end of its response, for example because a PHP-FPM worker crashed or ran into its time limit, the client waited until its own time limit. It now gets a `500`, or a response that is visibly cut off if it had started. The client also gets a `500`, not an empty page, when the application refuses a request as overloaded.
 - **An upload that breaks off no longer looks complete**: when the client disconnected during an upload, the application got the normal end of the request body, so it could store or process a part of a file as the whole. Ferron now sends `FCGI_ABORT_REQUEST` and closes the connection, which is not used again.
+- **A connection with an unfinished request is not used again**: with `keepalive`, when a client disconnected before the end of a response, the connection went back into the pool while the application still worked on that request. The next request on it waited for the old one or failed. Ferron now closes such a connection, which also tells the application that nobody waits for its response any more, and uses a connection again only once the application has ended the last request.
 
 #### SCGI
 

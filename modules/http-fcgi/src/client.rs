@@ -169,8 +169,8 @@ impl FcgiClient {
             .collect()
     }
 
-    /// Takes a pooled connection for `url`, or opens one when the pool has none or only a closed
-    /// one. The returned item always holds a connection.
+    /// Takes a pooled connection for `url`, or opens one when the pool has none or only one that
+    /// is closed or still busy with its last request. The returned item always holds a connection.
     #[expect(
         clippy::future_not_send,
         reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -187,11 +187,7 @@ impl FcgiClient {
             .connections
             .pull_with_wait_local_limit(url.to_string(), local_limit_index)
             .await;
-        if item
-            .inner()
-            .as_ref()
-            .is_some_and(|connection| !connection.is_closed())
-        {
+        if item.inner().as_ref().is_some_and(SendRequest::is_idle) {
             return Ok(item);
         }
 

@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::ProxyBody;
 use crate::client::{ClientError, FcgiClient};
-use crate::util::{SendWrapBody, TrackedBody};
+use crate::util::TrackedBody;
 
 /// Unit of the request counters, kept out of the stages because a literal `{request}` next to a
 /// `request` binding looks like a missed format argument.
@@ -194,11 +194,16 @@ async fn send_request(
         ) => return Err(PipelineError::custom(err.to_string())),
     };
 
+    let is_head = request.method() == http::Method::HEAD;
     let conn = conn_item
         .inner()
         .as_ref()
         .ok_or_else(|| PipelineError::custom("FastCGI connection is not available"))?;
-    let FcgiResponse { response, stderr } = conn
+    let FcgiResponse {
+        response,
+        stderr,
+        guard,
+    } = conn
         .send_request(request, env_builder)
         .await
         .map_err(|e| PipelineError::custom(e.to_string()))?;
@@ -210,10 +215,28 @@ async fn send_request(
     }
 
     let (parts, body) = response.into_parts();
+    let length = sent_length(&parts, is_head);
     Ok(Some(Response::from_parts(
         parts,
-        TrackedBody::new(SendWrapBody::new(body), conn_item).boxed_unsync(),
+        TrackedBody::new(body, guard, length, conn_item).boxed_unsync(),
     )))
+}
+
+/// How much of a response body the server reads, or `None` if it reads to the end.
+fn sent_length(parts: &http::response::Parts, is_head: bool) -> Option<u64> {
+    if is_head
+        || matches!(
+            parts.status,
+            http::StatusCode::NO_CONTENT | http::StatusCode::NOT_MODIFIED
+        )
+    {
+        return Some(0);
+    }
+    parts
+        .headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
 }
 
 /// Logs and counts an unreachable backend and answers with a 503 error.

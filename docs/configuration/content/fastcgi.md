@@ -123,6 +123,8 @@ example.com {
 
 Ferron keeps idle connections in a pool. Combine keepalive with `limit` to cap the pool for each upstream. Keepalive helps high-traffic sites where connection setup is expensive.
 
+A connection is used again only after the application has ended the last request and has read all of its body. If the client disconnects before the end of the response, Ferron closes the connection, with or without `keepalive`.
+
 ## `fcgi_php`
 
 `fcgi_php` is a shortcut for PHP FastCGI backends. It enables FastCGI and registers the `.php` extension. Use it for PHP-FPM applications.

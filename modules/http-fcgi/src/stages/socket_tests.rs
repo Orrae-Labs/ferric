@@ -344,3 +344,84 @@ fn an_upload_that_breaks_off_is_aborted() {
         application.join().unwrap();
     }
 }
+
+// Requirement: `keepalive` uses a connection again once the application is done with a request,
+// also when the server does not read the response to its end.
+#[test]
+fn a_connection_is_used_again_after_a_complete_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server::new(&listener);
+    let application = std::thread::spawn(move || {
+        let mut application = Application::accept(&listener);
+        for head in ["Status: 200", "Content-Length: 4", "Status: 204"] {
+            application.read_params().unwrap();
+            application.read_body();
+            application.send(STDOUT, format!("{head}\n\n").as_bytes());
+            if head != "Status: 204" {
+                application.send(STDOUT, b"body");
+            }
+            application.end_request();
+        }
+        application.read_params().is_some()
+    });
+    run(async move {
+        for reads_to_end in [true, false, false] {
+            let response = server.answer(upload(Vec::new())).await.unwrap();
+            let status = response.status();
+            let mut body = response.into_body();
+            if reads_to_end {
+                assert_eq!(body.collect().await.unwrap().to_bytes(), "body");
+            } else if status == 200 {
+                let frame = body.frame().await.unwrap().unwrap();
+                assert_eq!(frame.into_data().unwrap(), "body");
+            }
+            // The application needs a moment to end the request.
+            zincio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    assert!(!application.join().unwrap());
+}
+
+// Requirement: when the client is gone, the application is told to stop, and what it still
+// sends is never the answer to another request.
+#[test]
+fn an_abandoned_request_closes_its_connection() {
+    for output in [None, Some("Status: 200\n\nfirst")] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::new(&listener);
+        let (started, has_started) = tokio::sync::oneshot::channel();
+        let application = std::thread::spawn(move || {
+            let mut application = Application::accept(&listener);
+            application.read_params().unwrap();
+            application.read_body();
+            if let Some(output) = output {
+                application.send(STDOUT, output.as_bytes());
+            }
+            started.send(()).unwrap();
+            assert_eq!(application.read(), None);
+
+            let mut application = Application::accept(&listener);
+            application.read_params().unwrap();
+            application.read_body();
+            application.send(STDOUT, b"Status: 200\n\nsecond");
+            application.end_request();
+        });
+        run(async move {
+            if output.is_some() {
+                let response = server.answer(upload(Vec::new())).await.unwrap();
+                let mut body = response.into_body();
+                let frame = body.frame().await.unwrap().unwrap();
+                assert_eq!(frame.into_data().unwrap(), "first");
+            } else {
+                tokio::select! {
+                    _ = server.answer(upload(Vec::new())) => panic!("there is no answer"),
+                    started = has_started => started.unwrap(),
+                }
+            }
+            let response = server.answer(upload(Vec::new())).await.unwrap();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, "second");
+        });
+        application.join().unwrap();
+    }
+}
