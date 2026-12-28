@@ -111,6 +111,8 @@ pub(crate) struct TlsFiles {
     credentials: FileCache<(String, String), MtlsCredentials>,
     /// Bundles of trusted certificate authorities by the path of `ca`.
     ca_bundles: FileCache<String, CaBundle>,
+    /// Tells apart the files of different loads.
+    generation: u64,
 }
 
 /// Parsed files of one kind.
@@ -224,7 +226,13 @@ impl TlsFiles {
 
     /// Makes these the files that requests use.
     pub(crate) fn install(self) {
-        *TLS_FILES.write() = self;
+        self.replace(&TLS_FILES);
+    }
+
+    fn replace(mut self, files: &RwLock<Self>) {
+        let mut files = files.write();
+        self.generation = files.generation.wrapping_add(1);
+        *files = self;
     }
 }
 
@@ -297,15 +305,20 @@ fn client_credentials_from(
         path(entries.cert, "cert", variables)?,
         path(entries.key, "key", variables)?,
     );
-    let known = files.read().credentials.get(&paths);
+    let (known, generation) = {
+        let files = files.read();
+        (files.credentials.get(&paths), files.generation)
+    };
     if known.is_some() {
         return Ok(known);
     }
     let credentials = Arc::new(read_credentials(&paths.0, &paths.1)?);
-    files
-        .write()
-        .credentials
-        .remember(paths, Arc::clone(&credentials));
+    let mut files = files.write();
+    // After a reload, the files on disk can be newer than what was read.
+    if files.generation == generation {
+        files.credentials.remember(paths, Arc::clone(&credentials));
+    }
+    drop(files);
     Ok(Some(credentials))
 }
 
@@ -335,19 +348,32 @@ pub(super) fn ca_bundle(
     proxy: &ServerConfigurationBlock,
     variables: &impl Variables,
 ) -> Result<Option<Arc<CaBundle>>, TlsFileError> {
+    ca_bundle_from(&TLS_FILES, proxy, variables)
+}
+
+fn ca_bundle_from(
+    files: &RwLock<TlsFiles>,
+    proxy: &ServerConfigurationBlock,
+    variables: &impl Variables,
+) -> Result<Option<Arc<CaBundle>>, TlsFileError> {
     let Some(entry) = first_entry(proxy, "ca") else {
         return Ok(None);
     };
     let path = path(entry, "ca", variables)?;
-    let known = TLS_FILES.read().ca_bundles.get(&path);
+    let (known, generation) = {
+        let files = files.read();
+        (files.ca_bundles.get(&path), files.generation)
+    };
     if known.is_some() {
         return Ok(known);
     }
     let bundle = Arc::new(read_ca_bundle(&path)?);
-    TLS_FILES
-        .write()
-        .ca_bundles
-        .remember(path, Arc::clone(&bundle));
+    let mut files = files.write();
+    // After a reload, the file on disk can be newer than what was read.
+    if files.generation == generation {
+        files.ca_bundles.remember(path, Arc::clone(&bundle));
+    }
+    drop(files);
     Ok(Some(bundle))
 }
 
@@ -749,5 +775,48 @@ mod tests {
                 ..
             })
         );
+    }
+
+    // Requirement: a file that a request read before a reload is not used after
+    // it, because the reload is how an operator replaces files.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_read_before_a_reload_is_not_kept() {
+        let files = Files::new();
+        let (cert, key) = files.identity("app");
+        // Reading a FIFO waits for a writer, and so the reload comes first.
+        let fifo = |name: &str| {
+            let path = files.path(name);
+            let made = std::process::Command::new("mkfifo").arg(&path).status();
+            assert!(made.unwrap().success());
+            path
+        };
+        let (slow_key, slow_ca) = (fifo("slow.key"), fifo("slow.crt"));
+        let upstream = credentials(Some(text(&cert)), Some(text(&slow_key)));
+        let proxy = block(vec![("ca", entry(vec![text(&slow_ca)], None))]);
+        let in_use = RwLock::new(TlsFiles::default());
+
+        std::thread::scope(|scope| {
+            let request = scope.spawn(|| {
+                let no_variables = HashMap::new();
+                client_credentials_from(&in_use, &upstream, &no_variables)
+                    .unwrap()
+                    .unwrap();
+                ca_bundle_from(&in_use, &proxy, &no_variables)
+                    .unwrap()
+                    .unwrap();
+            });
+            for (fifo, content) in [(&slow_key, &key), (&slow_ca, &cert)] {
+                let content = std::fs::read(content).unwrap();
+                // Opens once the request has opened it as well.
+                let mut writer = std::fs::File::options().write(true).open(fifo).unwrap();
+                TlsFiles::default().replace(&in_use);
+                std::io::Write::write_all(&mut writer, &content).unwrap();
+            }
+            request.join().unwrap();
+        });
+        let in_use = in_use.into_inner();
+        assert!(in_use.credentials.recent.is_empty());
+        assert!(in_use.ca_bundles.recent.is_empty());
     }
 }
