@@ -94,8 +94,6 @@ ferron-affinity-cookie:80 {
         .await
         .unwrap();
 
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
     let client = reqwest::Client::builder()
         .cookie_store(true)
         .build()
@@ -183,9 +181,11 @@ async fn test_affinity_header() {
             .send()
             .await
             .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
         responses_user1.push(resp.text().await.unwrap());
     }
     let first1 = &responses_user1[0];
+    assert!(["A", "B"].contains(&first1.as_str()), "{first1}");
     for r in &responses_user1 {
         assert_eq!(r, first1, "User-1 should always route to the same backend");
     }
@@ -198,9 +198,11 @@ async fn test_affinity_header() {
             .send()
             .await
             .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
         responses_user2.push(resp.text().await.unwrap());
     }
     let first2 = &responses_user2[0];
+    assert!(["A", "B"].contains(&first2.as_str()), "{first2}");
     for r in &responses_user2 {
         assert_eq!(r, first2, "User-2 should always route to the same backend");
     }
