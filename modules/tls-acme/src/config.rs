@@ -562,32 +562,29 @@ pub(crate) fn parse_cert_key_spec(
     }
 }
 
-/// Parses the `save` directive into certificate and key paths.
-///
-/// Two `save` entries give the certificate and key paths. A single entry gives
-/// the certificate path, and the key goes next to it with a `.key` extension.
+/// The values of all `save` directives in `config`: the path of the certificate, and the one of
+/// the key if it is set. They can be in one directive or in two.
+pub(crate) fn save_values(
+    config: &ServerConfigurationBlock,
+) -> impl Iterator<Item = &ferron_core::config::ServerConfigurationValue> {
+    let entries = config.directives.get("save").into_iter().flatten();
+    entries.flat_map(|entry| &entry.args)
+}
+
+/// Parses the `save` directive into certificate and key paths. Without a path for the key, it
+/// goes next to the certificate with a `.key` extension.
 fn parse_save_paths(config: &ServerConfigurationBlock) -> Option<(PathBuf, PathBuf)> {
-    last_value(config, "save").and_then(|path_str| {
-        // Check if there's a second value (separate directive entry)
-        let entries = config.directives.get("save")?;
-        if let [cert_entry, key_entry, ..] = entries.as_slice() {
-            let cert_path = cert_entry
-                .args
-                .first()
-                .and_then(|v| v.as_string_with_interpolations(&std::collections::HashMap::new()))?;
-            let key_path = key_entry
-                .args
-                .first()
-                .and_then(|v| v.as_string_with_interpolations(&std::collections::HashMap::new()))?;
-            Some((PathBuf::from(cert_path), PathBuf::from(key_path)))
-        } else {
-            // Single value: just the cert path, key at same location with .key extension
-            let p = PathBuf::from(&path_str);
-            let mut key_path = p.clone();
-            key_path.set_extension("key");
-            Some((p, key_path))
-        }
-    })
+    let variables = std::collections::HashMap::new();
+    let mut paths = save_values(config).map(|path| {
+        path.as_string_with_interpolations(&variables)
+            .map(PathBuf::from)
+    });
+    let certificate = paths.next()??;
+    let key = match paths.next() {
+        Some(key) => key?,
+        None => certificate.with_extension("key"),
+    };
+    Some((certificate, key))
 }
 
 /// Parse TLS configuration block for ACME settings.
@@ -746,6 +743,33 @@ mod tests {
             ),
             ..ServerConfigurationBlock::default()
         }
+    }
+
+    // Requirement: every path of `save` counts, in one directive or in two.
+    #[test]
+    fn save_paths_come_from_one_or_two_directives() {
+        let entry = |paths: &[&str]| ServerConfigurationDirectiveEntry {
+            args: paths
+                .iter()
+                .map(|path| ServerConfigurationValue::String((*path).to_string(), None))
+                .collect(),
+            children: None,
+            span: None,
+        };
+        let paths = |entries| {
+            parse_save_paths(&ServerConfigurationBlock {
+                directives: Arc::new(std::iter::once(("save".to_string(), entries)).collect()),
+                ..ServerConfigurationBlock::default()
+            })
+        };
+        let expected = |key: &str| Some((PathBuf::from("/c/a.pem"), PathBuf::from(key)));
+        assert_eq!(paths(vec![]), None);
+        assert_eq!(paths(vec![entry(&["/c/a.pem"])]), expected("/c/a.key"));
+        assert_eq!(paths(vec![entry(&["/c/a.pem", "/k/b"])]), expected("/k/b"));
+        assert_eq!(
+            paths(vec![entry(&["/c/a.pem"]), entry(&["/k/b"])]),
+            expected("/k/b")
+        );
     }
 
     fn key_algo(name: &str) -> (&'static str, ServerConfigurationValue) {

@@ -1146,8 +1146,8 @@ const ACME_DIRECTIVES: &[(&str, &str, &str)] = &[
     ),
     (
         "save",
-        "save <path>...",
-        "This directive specifies one or more paths to save obtained ACME certificates.",
+        "save <cert> [key]",
+        "This directive specifies the paths to save an obtained ACME certificate and its key.",
     ),
     (
         "post_obtain_command",

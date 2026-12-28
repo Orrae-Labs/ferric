@@ -1,5 +1,6 @@
 use ferron_core::config::validator::{
-    ConfigurationValidator, ConfigurationValidatorContext, entry_span, validate_scoped_block,
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
+    entry_span, validate_scoped_block,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
@@ -29,6 +30,7 @@ impl ConfigurationValidator for TlsAcmeConfigurationValidator {
         validate_directive!(config, validator_ctx.used_directives, eab, optional args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, cache, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, save, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
+        validate_save(config)?;
         validate_directive!(config, validator_ctx.used_directives, post_obtain_command, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {});
 
@@ -212,4 +214,66 @@ fn extract_hostname_from_scope(scope: &str) -> Option<String> {
     let hostname = after_port.strip_prefix("host ")?;
     // Take until the next space (there might be "ip ..." after)
     Some(hostname.split_whitespace().next()?.to_string())
+}
+
+/// Checks that the `save` directives of a block have one or two paths together, as others would
+/// be ignored.
+fn validate_save(config: &ServerConfigurationBlock) -> Result<(), ConfigurationValidationError> {
+    let Some(last) = config
+        .directives
+        .get("save")
+        .and_then(|entries| entries.last())
+    else {
+        return Ok(());
+    };
+    match crate::config::save_values(config).count() {
+        1 | 2 => Ok(()),
+        count => Err(ConfigurationValidationError::from(format!(
+            "Invalid `save` — expected the path of the certificate and at most one for the key, \
+             got {count} paths in all `save` directives of the block"
+        ))
+        .with_span(entry_span(last))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a path that would be ignored is an error.
+    #[test]
+    fn save_takes_one_or_two_paths() {
+        for (counts, is_valid) in [
+            (&[1][..], true),
+            (&[2], true),
+            (&[1, 1], true),
+            (&[0], false),
+            (&[3], false),
+            (&[2, 1], false),
+            (&[1, 1, 1], false),
+        ] {
+            let entries = counts
+                .iter()
+                .map(|&count| ServerConfigurationDirectiveEntry {
+                    args: vec![ServerConfigurationValue::String("/a".to_string(), None); count],
+                    ..ServerConfigurationDirectiveEntry::default()
+                })
+                .collect();
+            let config = ServerConfigurationBlock {
+                directives: std::sync::Arc::new(
+                    std::iter::once(("save".to_string(), entries)).collect(),
+                ),
+                ..ServerConfigurationBlock::default()
+            };
+            let mut ctx = ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            let result = TlsAcmeConfigurationValidator.validate_block(&config, &mut ctx);
+            assert_eq!(result.is_ok(), is_valid, "{counts:?}");
+        }
+    }
 }

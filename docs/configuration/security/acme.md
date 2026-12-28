@@ -276,7 +276,7 @@ example.com {
 }
 ```
 
-With one path, the key path is the certificate path with a `.key` extension. After issuance, Ferron creates the private key file with `0600` permissions on Unix. If the file already exists, Ferron keeps its owner, group, and group permissions, and removes any access for other users. To let another program read the key, create the file in advance with the group of that program and `0640` permissions.
+With one path, the key path is the certificate path with a `.key` extension. The two paths can also be in two `save` directives. More than two in one `tls` block are a configuration error. After issuance, Ferron creates the private key file with `0600` permissions on Unix. If the file already exists, Ferron keeps its owner, group, and group permissions, and removes any access for other users. To let another program read the key, create the file in advance with the group of that program and `0640` permissions.
 
 If Ferron cannot write a file or remove that access, it logs the error and does not run `post_obtain_command`.
 
