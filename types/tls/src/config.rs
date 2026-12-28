@@ -110,6 +110,10 @@ pub enum UnsupportedTlsCrypto {
         directive: &'static str,
         version: String,
     },
+    /// The directive has no value, several ones, or one that is not text.
+    NotOneValue {
+        directive: &'static str,
+    },
 }
 
 impl std::fmt::Display for UnsupportedTlsCrypto {
@@ -129,6 +133,11 @@ impl std::fmt::Display for UnsupportedTlsCrypto {
                 f,
                 "`{directive} {version}` is not allowed: Ferron negotiates TLS 1.3 only, \
                  because post-quantum key exchange needs TLS 1.3"
+            ),
+            Self::NotOneValue { directive } => write!(
+                f,
+                "`{directive}` takes exactly one value. To allow several cipher suites or key \
+                 exchange groups, repeat `cipher_suite` or `ecdh_curve` for each of them"
             ),
         }
     }
@@ -173,32 +182,28 @@ impl TlsCryptoConfig {
     }
 }
 
-/// The first value of each entry of a directive. The other values are checked
-/// too.
-// FIXME: `cipher_suite` and `ecdh_curve` accept several values in one entry,
-// but only the first one takes effect, without a message about the others.
+/// The value of each entry of a directive.
 fn parse_crypto_values<T>(
     config: &ServerConfigurationBlock,
-    directive: &str,
+    directive: &'static str,
     parse: impl Fn(&str) -> Option<T>,
     unsupported: impl Fn(String) -> UnsupportedTlsCrypto,
 ) -> Result<Vec<T>, ConfigurationValidationError> {
-    let mut first_values = Vec::new();
-    for entry in config.directives.get(directive).into_iter().flatten() {
-        let values = entry
-            .args
-            .iter()
-            .filter_map(string_value)
-            .map(|text| {
-                parse(&text).ok_or_else(|| ConfigurationValidationError {
-                    inner: unsupported(text).into(),
+    let entries = config.directives.get(directive).into_iter().flatten();
+    entries
+        .map(|entry| {
+            let text = match entry.args.as_slice() {
+                [value] => string_value(value),
+                _ => None,
+            };
+            text.ok_or(UnsupportedTlsCrypto::NotOneValue { directive })
+                .and_then(|text| parse(&text).ok_or_else(|| unsupported(text)))
+                .map_err(|error| ConfigurationValidationError {
+                    inner: error.into(),
                     span: entry_span(entry),
                 })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        first_values.extend(values.into_iter().next());
-    }
-    Ok(first_values)
+        })
+        .collect()
 }
 
 /// Source of trusted CA certificates for client certificate verification.
@@ -812,6 +817,39 @@ mod crypto_validation_tests {
         let defaults = TlsCryptoConfig::from_config(&block(&[])).unwrap();
         assert_eq!(defaults.kx_groups, [] as [TlsKxGroup; 0]);
         assert_eq!(defaults.cipher_suites, [] as [TlsCipherSuite; 0]);
+    }
+
+    // Requirement: a value that would not take effect is refused.
+    #[test]
+    fn rejects_entries_without_exactly_one_value() {
+        let text = |value: &str| ServerConfigurationValue::String(value.to_owned(), None);
+        for (directive, value, other) in [
+            ("ecdh_curve", "x25519mlkem768", "mlkem1024"),
+            (
+                "cipher_suite",
+                "TLS_AES_256_GCM_SHA384",
+                "TLS_AES_128_GCM_SHA256",
+            ),
+            ("min_version", "TLSv1.3", "TLSv1.3"),
+            ("max_version", "TLSv1.3", "TLSv1.3"),
+        ] {
+            for args in [
+                vec![],
+                vec![text(value), text(other)],
+                vec![ServerConfigurationValue::Boolean(true, None)],
+            ] {
+                let mut config = block(&[]);
+                let entry = ServerConfigurationDirectiveEntry {
+                    args,
+                    ..Default::default()
+                };
+                Arc::make_mut(&mut config.directives).insert(directive.to_owned(), vec![entry]);
+                let error = TlsCryptoConfig::from_config(&config).unwrap_err();
+                let error = *error.inner.downcast::<UnsupportedTlsCrypto>().unwrap();
+                assert_eq!(error, UnsupportedTlsCrypto::NotOneValue { directive });
+                assert!(error.to_string().contains(directive), "{error}");
+            }
+        }
     }
 
     #[test]

@@ -37,7 +37,7 @@ Post-quantum key exchange protects recorded traffic from later decryption by a q
 
 ### Key exchange groups
 
-`ecdh_curve <group>` adds one key exchange group to the allowed list, in priority order. Repeat the directive to add more groups. When you omit it, Ferron uses all of these groups in the order shown.
+`ecdh_curve <group>` adds one key exchange group to the allowed list, in priority order. Repeat the directive to add more groups: a second group in the same directive is a configuration error. When you omit it, Ferron uses all of these groups in the order shown.
 
 | Group                | Type                        | Notes                                                    |
 | -------------------- | --------------------------- | -------------------------------------------------------- |
@@ -63,7 +63,7 @@ example.com {
 
 ## Cipher suites
 
-`cipher_suite <suite>` adds one TLS 1.3 suite to the allowed list. Repeat the directive to add more suites. When you omit it, all three suites below are allowed.
+`cipher_suite <suite>` adds one TLS 1.3 suite to the allowed list. Repeat the directive to add more suites: a second suite in the same directive is a configuration error. When you omit it, all three suites below are allowed.
 
 ```ferron
 example.com {
