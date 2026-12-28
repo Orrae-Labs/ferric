@@ -102,6 +102,8 @@ async fn test_dynamic_compression_deflate() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     let bytes = response.bytes().await.unwrap();
     let mut decompressed = Vec::new();
+    // FIXME: this expects a raw DEFLATE stream, which is what Ferron sends. RFC 9110, section
+    // 8.4.1.2, defines the `deflate` coding as the zlib format, so a strict client cannot decode it.
     let _ = flate2::read::DeflateDecoder::new(bytes.as_ref())
         .read_to_end(&mut decompressed)
         .unwrap();
