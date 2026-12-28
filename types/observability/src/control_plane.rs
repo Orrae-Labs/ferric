@@ -65,7 +65,7 @@ impl ControlPlaneConfig {
     }
 
     fn extract(cp_children: &ferron_core::config::ServerConfigurationBlock) -> Self {
-        let metadata = Self::extract_metadata(cp_children).unwrap_or_default();
+        let metadata = Self::extract_metadata(cp_children);
         let span_links = Self::extract_span_links(cp_children);
         Self {
             metadata,
@@ -73,15 +73,17 @@ impl ControlPlaneConfig {
         }
     }
 
-    /// Extract metadata key-value pairs from a `control_plane` block's children.
-    ///
-    /// Expects a block containing a `metadata` sub-block with `key "value"` directives.
     fn extract_metadata(
         cp_children: &ferron_core::config::ServerConfigurationBlock,
-    ) -> Option<Arc<BTreeMap<String, String>>> {
-        let metadata_entries = cp_children.directives.get("metadata")?;
-        let metadata_entry = metadata_entries.first()?;
-        let metadata_children = metadata_entry.children.as_ref()?;
+    ) -> Arc<BTreeMap<String, String>> {
+        let Some(metadata_children) = cp_children
+            .directives
+            .get("metadata")
+            .and_then(|entries| entries.first())
+            .and_then(|entry| entry.children.as_ref())
+        else {
+            return Arc::default();
+        };
 
         let mut metadata = BTreeMap::new();
         for (key, entries) in metadata_children.directives.iter() {
@@ -95,12 +97,7 @@ impl ControlPlaneConfig {
                 metadata.insert(key.clone(), value);
             }
         }
-
-        if metadata.is_empty() {
-            return None;
-        }
-
-        Some(Arc::new(metadata))
+        Arc::new(metadata)
     }
 
     /// Extract span links from `span_links { ... }` sub-blocks.
