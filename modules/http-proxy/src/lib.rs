@@ -68,6 +68,19 @@ const LOG_TARGET: &str = "ferron-http-proxy";
 static GLOBAL_CONCURRENT_CONNECTIONS: AtomicUsize =
     AtomicUsize::new(DEFAULT_CONCURRENT_CONNECTIONS);
 
+/// The value of `proxy_concurrent_conns`. The validator refuses other numbers.
+fn concurrent_connection_limit(
+    global_config: &ferron_core::config::ServerConfigurationBlock,
+) -> usize {
+    global_config
+        .get_value("proxy_concurrent_conns")
+        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .filter(|limit| *limit > 0)
+        .map_or(DEFAULT_CONCURRENT_CONNECTIONS, |limit| {
+            usize::try_from(limit).unwrap_or(usize::MAX)
+        })
+}
+
 /// Load balancing algorithms per resolved configuration key, each with its
 /// affinity map.
 type AlgorithmCache =
@@ -135,6 +148,12 @@ impl ProxyState {
                 limit,
             ))
         }))
+    }
+
+    /// Applies the limit of a configuration load to all pools.
+    fn set_connection_limit(&self, limit: usize) {
+        GLOBAL_CONCURRENT_CONNECTIONS.store(limit, std::sync::atomic::Ordering::Relaxed);
+        self.get_conn_manager().update_global_limit(limit);
     }
 
     fn ensure_health_check_task(
@@ -255,28 +274,8 @@ impl ModuleLoader for ReverseProxyModuleLoader {
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let _ = self.state.as_ref().map(|s| s.get_conn_manager());
-
-        if let Some(configured_limit) = config
-            .global_config
-            .directives
-            .get("proxy_concurrent_conns")
-            .and_then(|entries| entries.first())
-            .and_then(|e| e.args.first())
-            .and_then(|v: &ferron_core::config::ServerConfigurationValue| v.as_number())
-            && configured_limit > 0
-        {
-            let new_limit = usize::try_from(configured_limit).unwrap_or(usize::MAX);
-            let old_limit =
-                GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
-            GLOBAL_CONCURRENT_CONNECTIONS.store(new_limit, std::sync::atomic::Ordering::Relaxed);
-
-            if old_limit != new_limit
-                && let Some(ref state) = self.state
-            {
-                let cm = state.get_conn_manager();
-                cm.update_global_limit(new_limit);
-            }
+        if let Some(ref state) = self.state {
+            state.set_connection_limit(concurrent_connection_limit(&config.global_config));
         }
 
         std::mem::take(&mut self.tls_files).install();
@@ -325,7 +324,42 @@ impl Module for ReverseProxyModule {
 
 #[cfg(test)]
 mod tests {
+    use ferron_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
+
     use super::*;
+
+    // Requirement: a reload applies `proxy_concurrent_conns` as it is now, and
+    // the default if it is gone.
+    #[test]
+    fn the_connection_limit_follows_each_load() {
+        let with_limit = |limit: i64| {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::Number(limit, None)],
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            let directives = std::iter::once(("proxy_concurrent_conns".to_owned(), vec![entry]));
+            ServerConfigurationBlock {
+                directives: Arc::new(directives.collect()),
+                ..ServerConfigurationBlock::default()
+            }
+        };
+        let state = ProxyState::new(Arc::default());
+        let manager = state.get_conn_manager();
+        for (config, limit) in [
+            (with_limit(10), 10),
+            (with_limit(20), 20),
+            (
+                ServerConfigurationBlock::default(),
+                DEFAULT_CONCURRENT_CONNECTIONS,
+            ),
+        ] {
+            state.set_connection_limit(concurrent_connection_limit(&config));
+            let expected = connections::ConnectionManager::with_global_limit(limit);
+            assert_eq!(manager.limit_per_thread(), expected.limit_per_thread());
+        }
+    }
 
     // Requirement: a probe of the old configuration that ends during a reload
     // does not decide about a backend of the new one.

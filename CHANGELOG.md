@@ -189,6 +189,7 @@
 - **Pool statistics no longer grow with every backend URL**: with a request variable in an `upstream` URL, Ferron kept the pool counters and the limit of every URL that a client made it use, until it restarted. It now forgets a backend without connections after it has reported `ferron.proxy.pool.idle` and `ferron.proxy.pool.outstanding` as `0` once, and reports `ferron.proxy.pool.local_limit` only for backends that have connections.
 - **Certificate paths with a request variable no longer fill the memory**: with a variable such as `{{request.host}}` in `cert`, `key` or `ca` of a `proxy` block, Ferron kept every file that a client made it read until the next reload, once per spelling of the path. It now keeps the 1024 that requests used last. Files that the configuration names directly stay in memory as before.
 - **A backend stream that changes threads is safe to use**: the public types `SendTcpStreamPoll` and `SendUnixStreamPoll` can move to another thread, but used the state of the first thread there. Ferron itself uses a connection only on the thread that opened it, so this affected only programs that use the crate.
+- **`proxy_concurrent_conns` follows the configuration**: a reload without the directive kept the old limit until a restart, and now restores the default of 16384. Ferron ignored `proxy_concurrent_conns 0` without a message, and now refuses the configuration. The limit must be at least 1.
 
 #### Forward proxy
 

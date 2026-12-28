@@ -251,6 +251,11 @@ impl ConnectionManager {
             .store(per_thread, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
+    pub(crate) fn limit_per_thread(&self) -> usize {
+        self.global_limit_per_thread.load(Ordering::Relaxed)
+    }
+
     /// The pool of this thread for an upstream, brought up to date with the
     /// configuration.
     fn pool(&self, upstream: &ResolvedUpstream) -> Rc<Pool> {

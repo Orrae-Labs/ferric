@@ -33,27 +33,9 @@ impl ConfigurationValidator for ProxyConfigurationValidator {
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
         let used_directives = &mut ctx.used_directives;
-        if is_global && let Some(entries) = config.directives.get("proxy_concurrent_conns") {
+        if is_global && config.directives.contains_key("proxy_concurrent_conns") {
             used_directives.insert("proxy_concurrent_conns".to_string());
-            for e in entries {
-                if let Some(limit) = e
-                    .args
-                    .first()
-                    .and_then(ferron_core::config::ServerConfigurationValue::as_number)
-                {
-                    if limit < 0 {
-                        return Err(ConfigurationValidationError::from(
-                            "Invalid `proxy_concurrent_conns` — must be non-negative",
-                        )
-                        .with_span(entry_span(e)));
-                    }
-                } else {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid `proxy_concurrent_conns` — expected a number",
-                    )
-                    .with_span(entry_span(e)));
-                }
-            }
+            validate_number(config, "proxy_concurrent_conns", 1)?;
         }
         if let Some(entries) = config.directives.get("proxy") {
             used_directives.insert("proxy".to_string());
@@ -838,6 +820,36 @@ mod tests {
             let block = with_affinity(affinity, directive, value);
             let error = validate_proxy_block(&block, &mut context()).unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    // Requirement: a limit that would not be applied is refused.
+    #[test]
+    fn a_connection_limit_must_be_positive() {
+        let check = |limit: ServerConfigurationValue| {
+            let mut ctx = context();
+            ctx.is_global = true;
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![limit],
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            let directives = std::iter::once(("proxy_concurrent_conns".to_owned(), vec![entry]));
+            ProxyConfigurationValidator.validate_block(
+                &ServerConfigurationBlock {
+                    directives: Arc::new(directives.collect()),
+                    ..ServerConfigurationBlock::default()
+                },
+                &mut ctx,
+            )
+        };
+        assert!(check(ServerConfigurationValue::Number(1, None)).is_ok());
+        for refused in [
+            ServerConfigurationValue::Number(0, None),
+            ServerConfigurationValue::Number(-1, None),
+            ServerConfigurationValue::Boolean(false, None),
+        ] {
+            let error = check(refused).unwrap_err().to_string();
+            assert!(error.contains("`proxy_concurrent_conns`"), "{error}");
         }
     }
 
