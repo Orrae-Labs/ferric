@@ -60,12 +60,7 @@ pub mod var {
 #[inline]
 #[must_use]
 pub fn canonicalize_ip(ip: std::net::IpAddr) -> String {
-    match ip {
-        std::net::IpAddr::V4(_) => ip.to_string(),
-        std::net::IpAddr::V6(v6) => v6
-            .to_ipv4_mapped()
-            .map_or_else(|| ip.to_string(), |v4| v4.to_string()),
-    }
+    ip.to_canonical().to_string()
 }
 
 /// The decoded path that conditions compare with.
