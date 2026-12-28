@@ -219,7 +219,7 @@ fn build_unbound_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn P
     };
 
     if !std::path::Path::new(&rot_config.file).exists() {
-        if !rot_config.auto_rotate {
+        if rot_config.rotation_interval.is_none() {
             ferron_core::log_warn!(
                 "Ticket keys file {} does not exist and auto-rotation is disabled; \
                 TLS session tickets will not be used",
@@ -247,11 +247,11 @@ fn build_unbound_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn P
                 "Loaded {} ticket keys from {}{}",
                 raw_keys.len(),
                 rot_config.file,
-                if rot_config.auto_rotate {
-                    format!(" (rotation interval: {:?})", rot_config.rotation_interval)
-                } else {
-                    String::new()
-                }
+                rot_config
+                    .rotation_interval
+                    .map_or_else(String::new, |interval| {
+                        format!(" (rotation interval: {interval:?})")
+                    })
             );
 
             let ticket_keys: Vec<TicketKey> = raw_keys
@@ -261,18 +261,16 @@ fn build_unbound_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn P
 
             match TicketKeyRotator::new(
                 &ticket_keys,
-                rot_config
-                    .auto_rotate
-                    .then_some(rot_config.rotation_interval),
+                rot_config.rotation_interval,
                 rot_config.file.clone(),
                 rot_config.max_keys,
             ) {
                 Ok(rotator) => {
-                    if rot_config.auto_rotate {
+                    if let Some(interval) = rot_config.rotation_interval {
                         ferron_core::log_info!(
                             "TLS session ticket key rotation enabled \
                               (interval: {:?}, max_keys: {})",
-                            rot_config.rotation_interval,
+                            interval,
                             rot_config.max_keys
                         );
                     }

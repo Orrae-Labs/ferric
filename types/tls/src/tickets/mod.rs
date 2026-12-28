@@ -42,20 +42,9 @@ pub(crate) use client_auth::ClientAuthTicketer;
 #[derive(Debug, Clone)]
 pub struct TicketKeyRotationConfig {
     pub file: String,
-    pub auto_rotate: bool,
-    pub rotation_interval: Duration,
+    /// `None`: the keys are not rotated.
+    pub rotation_interval: Option<Duration>,
     pub max_keys: usize,
-}
-
-impl Default for TicketKeyRotationConfig {
-    fn default() -> Self {
-        Self {
-            file: String::new(),
-            auto_rotate: false,
-            rotation_interval: Duration::from_hours(12),
-            max_keys: 3,
-        }
-    }
 }
 
 impl TicketKeyRotationConfig {
@@ -69,12 +58,12 @@ impl TicketKeyRotationConfig {
             .get_value("file")
             .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))?;
 
-        let auto_rotate = ticket_keys_block.get_flag("auto_rotate");
-
-        let rotation_interval = ticket_keys_block
-            .get_value("rotation_interval")
-            .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
-            .unwrap_or(Duration::from_hours(12));
+        let rotation_interval = ticket_keys_block.get_flag("auto_rotate").then(|| {
+            ticket_keys_block
+                .get_value("rotation_interval")
+                .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+                .unwrap_or(Duration::from_hours(12))
+        });
 
         let max_keys = ticket_keys_block
             .get_value("max_keys")
@@ -100,7 +89,6 @@ impl TicketKeyRotationConfig {
 
         Some(Self {
             file,
-            auto_rotate,
             rotation_interval,
             max_keys,
         })
@@ -526,8 +514,8 @@ struct TicketRotatorState {
     current: CustomTicketEncryptor,
     /// Newest first; these only decrypt.
     previous: Vec<CustomTicketEncryptor>,
-    /// Unix time in seconds. `None`: the keys are not rotated.
-    next_switch_time: Option<u64>,
+    /// When `current` was installed, as Unix time in seconds.
+    current_since: u64,
     /// The keys last read from or written to the key file, to notice that
     /// another instance rotated them.
     stek_hash: u64,
@@ -590,8 +578,7 @@ impl TicketKeyRotator {
         let state = TicketRotatorState {
             current,
             previous,
-            next_switch_time: lifetime
-                .map(|l| UnixTime::now().as_secs().saturating_add(u64::from(l))),
+            current_since: UnixTime::now().as_secs(),
             stek_hash: keys_hash,
         };
 
@@ -603,13 +590,19 @@ impl TicketKeyRotator {
         })
     }
 
+    /// `now` is Unix time in seconds.
+    fn is_rotation_due(&self, state: &TicketRotatorState, now: u64) -> bool {
+        self.rotation_interval
+            .is_some_and(|interval| now > state.current_since.saturating_add(u64::from(interval)))
+    }
+
     /// The keys to use at `now`, rotated first if the interval has passed.
     fn maybe_roll(&self, now: UnixTime) -> Option<RwLockReadGuard<'_, TicketRotatorState>> {
         let now = now.as_secs();
 
         {
             let read = self.state.read();
-            if read.next_switch_time.is_none_or(|t| now <= t) {
+            if !self.is_rotation_due(&read, now) {
                 return Some(read);
             }
         }
@@ -636,7 +629,7 @@ impl TicketKeyRotator {
                     let mut write = self.state.write();
 
                     // Double-check time (another thread might have rotated)
-                    if write.next_switch_time.is_none_or(|t| now <= t) {
+                    if !self.is_rotation_due(&write, now) {
                         drop(write);
                         return Some(self.state.read());
                     }
@@ -644,9 +637,7 @@ impl TicketKeyRotator {
                     // Take the keys as the other instance wrote them.
                     write.current = new_encryptor;
                     write.previous = older_encryptors;
-                    write.next_switch_time = self
-                        .rotation_interval
-                        .map(|interval| now.saturating_add(u64::from(interval)));
+                    write.current_since = now;
                     write.stek_hash = stek_hash;
 
                     ferron_core::log_info!(
@@ -696,7 +687,7 @@ impl TicketKeyRotator {
         let mut write = self.state.write();
 
         // Double-check time (another thread might have rotated)
-        if write.next_switch_time.is_none_or(|t| now <= t) {
+        if !self.is_rotation_due(&write, now) {
             drop(write);
             return Some(self.state.read());
         }
@@ -704,9 +695,7 @@ impl TicketKeyRotator {
         let old_current = std::mem::replace(&mut write.current, new_encryptor);
         write.previous.insert(0, old_current);
         write.previous.truncate(self.max_keys.saturating_sub(1));
-        write.next_switch_time = self
-            .rotation_interval
-            .map(|interval| now.saturating_add(u64::from(interval)));
+        write.current_since = now;
         // Record the file as this instance wrote it, so the next rotation doesn't mistake its own
         // write for a rotation by another instance.
         if let Some(hash) = persisted_hash {
