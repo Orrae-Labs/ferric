@@ -101,6 +101,15 @@ impl SendableStreamPoll for PollUnixStream {
     }
 }
 
+/// The id of this thread. Every poll needs it, and `std::thread::current()`
+/// also counts a reference to the thread.
+fn current_thread_id() -> ThreadId {
+    thread_local! {
+        static THREAD_ID: ThreadId = std::thread::current().id();
+    }
+    THREAD_ID.with(|id| *id)
+}
+
 /// The error a `SendStreamPoll` returns once its stream could not be rebuilt.
 fn stream_gone_error() -> std::io::Error {
     std::io::Error::other("SendStreamPoll inner stream is not present")
@@ -116,6 +125,7 @@ fn stream_gone_error() -> std::io::Error {
     reason = "`SendableStreamPoll` is internal: making it public would expose its unsafe raw-fd constructor"
 )]
 pub struct SendStreamPoll<S: SendableStreamPoll> {
+    /// The thread that created `inner`, the only one that may use it.
     thread_id: ThreadId,
     inner: Option<S>,
     prev_inner: Option<ManuallyDrop<S>>,
@@ -126,10 +136,6 @@ pub struct SendStreamPoll<S: SendableStreamPoll> {
     inner_fd: RawSocket,
     obtained_dropped: bool,
     marked_dropped: Arc<AtomicBool>,
-    /// Fast-path flag: when true, we know we're on the creation thread and
-    /// no drop guard has fired, so a single atomic load of `marked_dropped`
-    /// suffices to skip the full `std::thread::current().id()` call.
-    same_thread_cache: bool,
 }
 
 #[expect(
@@ -145,14 +151,13 @@ impl<S: SendableStreamPoll> SendStreamPoll<S> {
         let inner_fd = inner.as_raw_socket();
         let is_write_vectored = inner.is_write_vectored();
         Self {
-            thread_id: std::thread::current().id(),
+            thread_id: current_thread_id(),
             inner: Some(inner),
             prev_inner: None,
             is_write_vectored,
             inner_fd,
             obtained_dropped: false,
             marked_dropped: Arc::new(AtomicBool::new(false)),
-            same_thread_cache: true,
         }
     }
 
@@ -222,24 +227,11 @@ impl<S: SendableStreamPoll> SendStreamPoll<S> {
         &mut self,
         dropped: bool,
     ) -> std::io::Result<()> {
-        // Fast path: when same_thread_cache is true and we're not handling a
-        // drop guard firing, a single Relaxed atomic load suffices to confirm
-        // the connection is still valid on this thread, no syscall needed.
-        if !dropped && self.prev_inner.is_none() && self.same_thread_cache {
-            if self.marked_dropped.load(Ordering::Relaxed) {
-                // Drop guard fired on the same thread, invalidate cache,
-                // fall through to the slow path which will reconstruct.
-                self.same_thread_cache = false;
-            } else {
-                return Ok(()); // Common case: same thread, no drop, skip entirely.
-            }
-        }
-
         if self.inner.is_none() {
             return Err(stream_gone_error());
         }
 
-        let current_thread_id = std::thread::current().id();
+        let current_thread_id = current_thread_id();
         let marked_dropped = !dropped
             && self.prev_inner.is_none()
             && self.marked_dropped.load(Ordering::Relaxed)
@@ -284,7 +276,6 @@ impl<S: SendableStreamPoll> SendStreamPoll<S> {
             self.is_write_vectored = send_stream_poll.is_write_vectored();
             self.inner = Some(send_stream_poll);
             self.thread_id = current_thread_id;
-            self.same_thread_cache = true;
         }
         Ok(())
     }
@@ -358,8 +349,7 @@ impl<S: SendableStreamPoll> AsyncWrite for SendStreamPoll<S> {
     fn is_write_vectored(&self) -> bool {
         // The inner stream may only be asked on its own thread; elsewhere
         // (or once the stream is gone) use the value cached at the last rebuild.
-        let on_inner_thread = (self.same_thread_cache && self.prev_inner.is_none())
-            || std::thread::current().id() == self.thread_id;
+        let on_inner_thread = current_thread_id() == self.thread_id;
         match &self.inner {
             Some(inner) if on_inner_thread => inner.is_write_vectored(),
             Some(_) | None => self.is_write_vectored,
@@ -387,11 +377,14 @@ impl<S: SendableStreamPoll> Drop for SendStreamPoll<S> {
     }
 }
 
-// SAFETY: the inner zincio stream holds thread-local state (`Rc`). The
-// wrapper never touches a stream from a thread other than the one that
-// created it: every poll first calls `populate_if_different_thread_or_marked_dropped`,
-// which rebuilds the stream from the raw fd on the new thread and keeps the
-// old one undropped in `prev_inner`. `Drop` does the same before dropping.
+// SAFETY: the inner zincio stream holds thread-local state (`Rc`), so only the
+// thread that created it, `thread_id`, may use or drop it. Ferron polls a
+// connection on the thread that opened it, but this type is public and hyper
+// may move it, so nothing here relies on that. Every use compares the current
+// thread with `thread_id` first: `ready_inner` and `Drop` rebuild the stream
+// from the raw fd on another thread and leave the old one untouched and
+// undropped in `prev_inner`, and `is_write_vectored` uses a cached value there.
+// The drop guard, which has a copy of the stream, is `!Send`.
 #[expect(
     unsafe_code,
     clippy::non_send_fields_in_send_ty,
@@ -425,5 +418,71 @@ impl<S: SendableStreamPoll> Drop for SendStreamPollDropGuard<S> {
             #[cfg(not(unix))]
             let _socket_left_open = ManuallyDrop::into_inner(inner).into_raw_socket();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+
+    fn block_on(future: impl Future<Output = ()> + 'static) {
+        zincio::RuntimeBuilder::new()
+            .build()
+            .unwrap()
+            .block_on(future);
+    }
+
+    // Requirement: a stream is used only on the thread that created it, so one
+    // that moves is rebuilt before its first use, and works there.
+    #[test]
+    fn a_stream_that_moves_to_another_thread_is_rebuilt_there() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let backend = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            for _ in 0..2 {
+                let mut message = [0; 4];
+                socket.read_exact(&mut message).unwrap();
+                socket.write_all(&message).unwrap();
+            }
+        });
+
+        block_on(async move {
+            let mut stream = SendTcpStreamPoll::new(PollTcpStream::connect(address).await.unwrap());
+            #[expect(unsafe_code, reason = "a stream can move only if it has a drop guard")]
+            // SAFETY: this is the only guard, and it stays on this thread.
+            let guard = unsafe { stream.get_drop_guard() };
+            let first_thread = current_thread_id();
+            let echo = async |stream: &mut SendTcpStreamPoll| {
+                let mut echo = [0; 4];
+                stream.write_all(b"ping").await.unwrap();
+                stream.read_exact(&mut echo).await.unwrap();
+                assert_eq!(&echo, b"ping");
+            };
+            echo(&mut stream).await;
+            assert_eq!(stream.thread_id, first_thread);
+            assert!(stream.prev_inner.is_none());
+
+            std::thread::spawn(move || {
+                block_on(async move {
+                    let _cached = stream.is_write_vectored();
+                    std::future::poll_fn(|cx| Pin::new(&mut stream).poll_flush(cx))
+                        .await
+                        .unwrap();
+                    assert_eq!(stream.thread_id, std::thread::current().id());
+                    assert!(stream.prev_inner.is_some());
+                    echo(&mut stream).await;
+                    drop(stream);
+                });
+            })
+            .join()
+            .unwrap();
+            drop(guard);
+        });
+        backend.join().unwrap();
     }
 }
