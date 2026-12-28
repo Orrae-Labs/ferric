@@ -268,7 +268,7 @@ pub(crate) struct ParsedRequest {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct MalformedRequest;
 
-/// Header names a request must not carry (RFC 9113 Section 8.1.2.2).
+/// Names of fields that no message may carry (RFC 9113 Section 8.2.2).
 const CONNECTION_SPECIFIC: &[&[u8]] = &[
     b"connection",
     b"keep-alive",
@@ -277,11 +277,11 @@ const CONNECTION_SPECIFIC: &[&[u8]] = &[
     b"upgrade",
 ];
 
+/// Whether a field makes a message malformed, in its headers or its trailers.
+/// `TE` may only say that trailers are welcome.
 #[inline]
-pub(crate) fn is_connection_specific(name: &[u8]) -> bool {
-    CONNECTION_SPECIFIC
-        .iter()
-        .any(|forbidden| **forbidden == *name)
+pub(crate) fn is_connection_specific(name: &[u8], value: &[u8]) -> bool {
+    CONNECTION_SPECIFIC.contains(&name) || (name == b"te" && !te_is_trailers(value))
 }
 
 /// Validates a decoded request field block and builds an
@@ -355,10 +355,7 @@ pub(crate) fn parse_request(
             }
         } else {
             pseudo_phase = false;
-            if is_connection_specific(name) {
-                return Err(MalformedRequest);
-            }
-            if name == b"te" && !te_is_trailers(value) {
+            if is_connection_specific(name, value) {
                 return Err(MalformedRequest);
             }
             if name == b"content-length" {
@@ -493,9 +490,9 @@ fn parse_authority(value: &[u8]) -> Result<http::uri::Authority, MalformedReques
 }
 
 /// The TE field is only legal with the single value "trailers"
-/// (RFC 9113 Section 8.1.2.2).
+/// (RFC 9113 Section 8.2.2).
 #[inline]
-pub(crate) fn te_is_trailers(value: &[u8]) -> bool {
+fn te_is_trailers(value: &[u8]) -> bool {
     std::str::from_utf8(value)
         .ok()
         .is_some_and(|value| value.split(',').all(|part| part.trim() == "trailers"))
@@ -531,14 +528,14 @@ pub(crate) fn parse_content_length(value: &[u8]) -> Result<u64, MalformedRequest
     Ok(result)
 }
 
-/// Validates a trailer field block (RFC 9113 Section 8.1.2.1):
-/// pseudo-header fields are not allowed in trailers.
+/// Validates a trailer field block, which must not have pseudo-header fields
+/// (RFC 9113 Section 8.1) or connection-specific ones (Section 8.2.2).
 #[inline]
 pub(crate) fn parse_trailers(headers: &[Header]) -> Result<HeaderMap, MalformedRequest> {
     let mut trailers = HeaderMap::new();
     for header in headers {
         let name = header.name();
-        if name.first() == Some(&b':') {
+        if name.first() == Some(&b':') || is_connection_specific(name, header.value_bytes()) {
             return Err(MalformedRequest);
         }
         if name.iter().any(|byte| byte.is_ascii_uppercase()) {

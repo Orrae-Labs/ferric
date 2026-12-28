@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use super::*;
-use crate::h2::stream::StreamKind;
+use crate::h2::stream::{StreamKind, is_connection_specific};
 use smallvec::SmallVec;
 
 /// Why a connection ends with COMPRESSION_ERROR although the block may be
@@ -864,6 +864,9 @@ where
     fn write_trailers(&mut self, stream_id: u32, trailers: &http::HeaderMap) {
         let fields: SmallVec<[HpackHeader; 8]> = trailers
             .iter()
+            .filter(|(name, value)| {
+                !is_connection_specific(name.as_str().as_bytes(), value.as_bytes())
+            })
             .map(|(name, value)| {
                 HpackHeader::new(
                     Bytes::copy_from_slice(name.as_str().as_bytes()),
@@ -1112,10 +1115,7 @@ where
         ));
         for (name, value) in headers.iter() {
             let name_bytes = name.as_str().as_bytes();
-            if crate::h2::stream::is_connection_specific(name_bytes) {
-                continue;
-            }
-            if name == http::header::TE && !crate::h2::stream::te_is_trailers(value.as_bytes()) {
+            if is_connection_specific(name_bytes, value.as_bytes()) {
                 continue;
             }
             fields.push(HpackHeader::new(

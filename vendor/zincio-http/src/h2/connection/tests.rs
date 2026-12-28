@@ -1738,6 +1738,33 @@ fn a_response_ends_after_the_data_that_waits_for_a_window() {
     }
 }
 
+// Requirement: trailers don't carry connection-specific fields, which would
+// make the response malformed (RFC 9113 Section 8.2.2).
+#[test]
+fn trailers_leave_out_connection_specific_fields() {
+    let written = |field: Option<(&'static str, &'static str)>| {
+        let mut conn = responding_connection(100);
+        let StreamMsg::Trailers { mut trailers } = response_trailers() else {
+            panic!("no trailers");
+        };
+        if let Some((name, value)) = field {
+            trailers.insert(name, http::HeaderValue::from_static(value));
+        }
+        respond(&mut conn, StreamMsg::Trailers { trailers });
+        conn.out.to_vec()
+    };
+    let plain = written(None);
+    assert!(!plain.is_empty());
+    for field in [
+        ("connection", "x"),
+        ("transfer-encoding", "chunked"),
+        ("te", "gzip"),
+    ] {
+        assert_eq!(written(Some(field)), plain, "{field:?}");
+    }
+    assert_ne!(written(Some(("te", "trailers"))), plain);
+}
+
 // Requirement: a failed response is cut off at once, and never looks complete.
 #[test]
 fn a_failed_response_is_reset_without_its_waiting_data() {

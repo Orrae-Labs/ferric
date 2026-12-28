@@ -582,6 +582,43 @@ fn send_trailers_after_response() {
     assert!(matches!(request.poll_finish(&mut cx), Poll::Ready(Ok(()))));
 }
 
+// Requirement: trailers don't carry connection-specific fields, which would
+// make the response malformed (RFC 9114 Section 4.2).
+#[test]
+fn trailers_leave_out_connection_specific_fields() {
+    let written = |fields: &[(&'static str, &'static str)]| {
+        let shared = SharedCodecs::new(&local_settings());
+        *shared.encoder.lock() = Encoder::new(0, true);
+        let sink = Arc::new(parking_lot::Mutex::new(VecDeque::new()));
+        let stream = Box::new(MockBidi::with_sink(45, sink.clone()));
+        let mut request = RequestStream::new(stream, Arc::new(shared), false);
+        let trailers: HeaderMap = fields
+            .iter()
+            .map(|(name, value)| {
+                (
+                    HeaderName::from_static(name),
+                    HeaderValue::from_static(value),
+                )
+            })
+            .collect();
+        let head = request.poll_send_response(&mut cx(), StatusCode::OK, &HeaderMap::new());
+        std::assert_matches!(head, Poll::Ready(Ok(())));
+        let sent = request.poll_send_trailers(&mut cx(), &trailers);
+        std::assert_matches!(sent, Poll::Ready(Ok(())));
+        let written: Vec<Bytes> = sink.lock().drain(..).collect();
+        written.concat()
+    };
+    let plain = written(&[("x-sum", "7")]);
+    for field in [
+        ("connection", "x"),
+        ("transfer-encoding", "chunked"),
+        ("te", "gzip"),
+    ] {
+        assert_eq!(written(&[field, ("x-sum", "7")]), plain, "{field:?}");
+    }
+    assert_ne!(written(&[("te", "trailers"), ("x-sum", "7")]), plain);
+}
+
 // Requirement: the limit of the peer counts the uncompressed names and values
 // plus 32 per field (RFC 9114 Section 4.2.2), and a response over it leaves
 // nothing in the table that the peer doesn't learn of: later responses would

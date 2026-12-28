@@ -702,6 +702,9 @@ impl RequestStream {
                     if name.as_str().starts_with(':') {
                         return Poll::Ready(Err(StreamError::Message));
                     }
+                    if connection_specific(name.as_str().as_bytes(), value.as_bytes()) {
+                        continue;
+                    }
                     lines.push((
                         Bytes::copy_from_slice(name.as_str().as_bytes()),
                         Bytes::copy_from_slice(value.as_bytes()),

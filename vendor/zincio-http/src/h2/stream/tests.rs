@@ -115,7 +115,10 @@ fn rejects_connection_specific_headers() {
             parse_request(&headers).is_err(),
             "{name} should be rejected"
         );
+        assert!(parse_trailers(&[Header::new(name, "x")]).is_err(), "{name}");
     }
+    assert!(parse_trailers(&[Header::new("te", "gzip")]).is_err());
+    assert!(parse_trailers(&[Header::new("te", "trailers")]).is_ok());
     // TE may only carry "trailers".
     for te in ["gzip", "trailers, deflate", ""] {
         let headers = vec![
