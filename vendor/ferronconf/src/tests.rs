@@ -2081,6 +2081,18 @@ fn comments_between_the_hosts_of_a_list() {
     }
 }
 
+// Requirement: files with Windows line ends mean the same as others.
+#[test]
+fn a_backslash_joins_lines_with_windows_line_ends() {
+    let text = "a 1 \\\n    2 \\ # why\n    www\nb\n";
+    let config = Config::from_str(text).unwrap();
+    assert_eq!(config.find_directives("a")[0].args.len(), 3);
+    for line_end in ["\r\n", "\r"] {
+        let text = text.replace('\n', line_end);
+        assert_eq!(Config::from_str(&text).unwrap(), config, "{text:?}");
+    }
+}
+
 // Requirement: a comment without a comma ends a directive before a host block.
 #[test]
 fn a_comment_after_a_directive_is_not_in_a_list_of_hosts() {

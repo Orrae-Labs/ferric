@@ -226,11 +226,14 @@ impl<'a> Lexer<'a> {
         if cursor.peek() == Some('#') {
             cursor.skip_while(|c| !is_line_end(c));
         }
-        let is_continuation = cursor.advance_if(is_line_end).is_some();
-        if is_continuation {
+        let line_end = cursor.advance_if(is_line_end);
+        if line_end == Some('\r') {
+            cursor.advance_if(|c| c == '\n');
+        }
+        if line_end.is_some() {
             self.cursor = cursor;
         }
-        is_continuation
+        line_end.is_some()
     }
 
     fn read_comment(&mut self, gap: &Gap) -> (TokenKind, String) {
