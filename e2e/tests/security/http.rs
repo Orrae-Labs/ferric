@@ -1,49 +1,8 @@
 use std::io::Write;
 
 use e2e::common;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Send a raw HTTP request to the given address and return the status code.
-/// Used for tests that need precise control over URL encoding that reqwest
-/// would otherwise normalize.
-async fn raw_http_get(addr: &str, port: u16, raw_path: &str) -> u16 {
-    let request = format!(
-        "GET {raw_path} HTTP/1.1\r\nHost: {addr}:{port}\r\nConnection: close\r\nAccept: */*\r\n\r\n"
-    );
-
-    let mut stream = tokio::net::TcpStream::connect((addr, port))
-        .await
-        .expect("Failed to connect");
-
-    stream.write_all(request.as_bytes()).await.unwrap();
-    stream.flush().await.unwrap();
-
-    let mut buf = vec![0u8; 4096];
-    let n = stream.read(&mut buf).await.unwrap();
-    buf.truncate(n);
-
-    let response = String::from_utf8_lossy(&buf);
-    response
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
-}
-
-async fn raw_http_send(host: &str, port: u16, raw_request: &[u8]) -> String {
-    let mut stream = tokio::net::TcpStream::connect((host, port))
-        .await
-        .expect("Failed to connect");
-
-    stream.write_all(raw_request).await.unwrap();
-    stream.flush().await.unwrap();
-
-    let mut buf = vec![0u8; 4096];
-    let n = stream.read(&mut buf).await.unwrap();
-    buf.truncate(n);
-
-    String::from_utf8_lossy(&buf).to_string()
-}
+use crate::{raw_http_get, raw_http_send, status_code};
 
 #[tokio::test]
 async fn test_url_canonicalization_rejects_null_bytes() {
@@ -194,7 +153,7 @@ async fn test_url_canonicalization_rejects_literal_control_chars() {
         .expect("Failed to get host port");
 
     // Send raw HTTP with literal tab (0x09) in path, which reqwest would encode as %09
-    let status = raw_http_get("127.0.0.1", port, "/test\t.txt").await;
+    let status = raw_http_get(port, "/test\t.txt", &[]).await;
 
     assert_eq!(
         status, 400,
@@ -202,34 +161,7 @@ async fn test_url_canonicalization_rejects_literal_control_chars() {
     );
 
     // Send raw HTTP with literal null byte (0x00) in path
-    // We need to construct this carefully since \0 in strings can be tricky
-    let mut raw_path = Vec::from("/test");
-    raw_path.push(0x00);
-    raw_path.extend_from_slice(b".txt");
-    let request = [
-        b"GET ".as_slice(),
-        &raw_path,
-        b" HTTP/1.1\r\nHost: 127.0.0.1:",
-        format!("{port}").as_bytes(),
-        b"\r\nConnection: close\r\n\r\n",
-    ]
-    .concat();
-
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .expect("Failed to connect");
-    stream.write_all(&request).await.unwrap();
-    stream.flush().await.unwrap();
-    let mut buf = vec![0u8; 4096];
-    let n = stream.read(&mut buf).await.unwrap();
-    buf.truncate(n);
-    let response = String::from_utf8_lossy(&buf);
-
-    let status = response
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
+    let status = raw_http_get(port, "/test\0.txt", &[]).await;
 
     assert_eq!(
         status, 400,
@@ -268,15 +200,10 @@ async fn test_multiple_host_headers_rejected() {
 
     // Send raw HTTP with TWO Host headers (reqwest doesn't allow this)
     let request =
-        "GET / HTTP/1.1\r\nHost: example.com\r\nHost: attacker.com\r\nConnection: close\r\n\r\n"
-            .to_string();
-    let response = raw_http_send("127.0.0.1", port, request.as_bytes()).await;
+        "GET / HTTP/1.1\r\nHost: example.com\r\nHost: attacker.com\r\nConnection: close\r\n\r\n";
+    let response = raw_http_send(port, request).await;
 
-    let status = response
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
+    let status = status_code(&response);
 
     assert_eq!(
         status, 400,
@@ -317,13 +244,9 @@ async fn test_host_header_trailing_dot_normalized() {
 
     let request =
         format!("GET /hello.txt HTTP/1.1\r\nHost: localhost.:{port}\r\nConnection: close\r\n\r\n");
-    let response = raw_http_send("127.0.0.1", port, request.as_bytes()).await;
+    let response = raw_http_send(port, &request).await;
 
-    let status = response
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
+    let status = status_code(&response);
 
     assert_eq!(
         status, 200,

@@ -45,12 +45,12 @@ async fn test_rate_limiting_basic() {
             .get(format!("http://localhost:{port}/test.txt"))
             .send()
             .await
-            .ok();
+            .unwrap();
         client
             .get(format!("http://localhost:{port}/test.txt"))
             .send()
             .await
-            .ok();
+            .unwrap();
     }
 
     let response = client
@@ -111,24 +111,24 @@ async fn test_rate_limiting_basic_throttle() {
                     .get(format!("http://localhost:{port}/test.txt"))
                     .send()
                     .await
-                    .ok();
+                    .unwrap();
                 client
                     .get(format!("http://localhost:{port}/test.txt"))
                     .send()
                     .await
-                    .ok();
+                    .unwrap();
             });
         } else {
             client
                 .get(format!("http://localhost:{port}/test.txt"))
                 .send()
                 .await
-                .ok();
+                .unwrap();
             client
                 .get(format!("http://localhost:{port}/test.txt"))
                 .send()
                 .await
-                .ok();
+                .unwrap();
         }
     }
 

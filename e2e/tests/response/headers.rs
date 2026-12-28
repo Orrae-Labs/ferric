@@ -44,13 +44,12 @@ async fn test_header_add_custom() {
 
     assert_eq!(response.status(), 200, "Expected 200 OK");
 
-    let headers = response.headers();
-    let test_val = headers
-        .get("x-test")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
     assert_eq!(
-        test_val, "hello",
+        response
+            .headers()
+            .get("x-test")
+            .map(reqwest::header::HeaderValue::as_bytes),
+        Some(&b"hello"[..]),
         "Expected X-Test: hello in response headers"
     );
 }
@@ -151,13 +150,12 @@ async fn test_header_replace() {
 
     assert_eq!(response.status(), 200, "Expected 200 OK");
 
-    let headers = response.headers();
-    let powered_by = headers
-        .get("x-powered-by")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
     assert_eq!(
-        powered_by, "Ferron Test",
+        response
+            .headers()
+            .get("x-powered-by")
+            .map(reqwest::header::HeaderValue::as_bytes),
+        Some(&b"Ferron Test"[..]),
         "Expected X-Powered-By: Ferron Test in response headers"
     );
 }

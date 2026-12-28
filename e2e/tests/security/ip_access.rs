@@ -2,30 +2,7 @@ use std::io::Write;
 
 use e2e::common;
 
-async fn raw_http_get(addr: &str, port: u16, path: &str) -> u16 {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let request =
-        format!("GET {path} HTTP/1.1\r\nHost: {addr}:{port}\r\nConnection: close\r\n\r\n");
-
-    let mut stream = tokio::net::TcpStream::connect((addr, port))
-        .await
-        .expect("Failed to connect");
-
-    stream.write_all(request.as_bytes()).await.unwrap();
-    stream.flush().await.unwrap();
-
-    let mut buf = vec![0u8; 4096];
-    let n = stream.read(&mut buf).await.unwrap();
-    buf.truncate(n);
-
-    let response = String::from_utf8_lossy(&buf);
-    response
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
-}
+use crate::raw_http_get;
 
 #[tokio::test]
 async fn test_ip_block_all() {
@@ -58,7 +35,7 @@ async fn test_ip_block_all() {
         .await
         .expect("Failed to get host port");
 
-    let status = raw_http_get("127.0.0.1", ferron_port, "/index.html").await;
+    let status = raw_http_get(ferron_port, "/index.html", &[]).await;
     assert_eq!(
         status, 403,
         "Expected 403 Forbidden when all IPs are blocked, got {status}"
@@ -98,7 +75,7 @@ async fn test_ip_allow_only_localhost() {
 
     // The Docker bridge connection comes from a non-localhost IP
     // (like 172.17.0.1), so it should be blocked.
-    let status = raw_http_get("127.0.0.1", ferron_port, "/index.html").await;
+    let status = raw_http_get(ferron_port, "/index.html", &[]).await;
     assert_eq!(
         status, 403,
         "Expected 403 when only 127.0.0.1 is allowed (Docker IP is not localhost), got {status}"
@@ -135,7 +112,7 @@ async fn test_ip_no_restrictions() {
         .await
         .expect("Failed to get host port");
 
-    let status = raw_http_get("127.0.0.1", ferron_port, "/index.html").await;
+    let status = raw_http_get(ferron_port, "/index.html", &[]).await;
     assert_eq!(
         status, 200,
         "Expected 200 when no IP restrictions are configured, got {status}"

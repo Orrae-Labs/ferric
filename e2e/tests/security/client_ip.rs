@@ -1,41 +1,8 @@
-use std::fmt::Write as _;
 use std::io::Write;
 
 use e2e::common;
 
-async fn raw_http_get_with_header(
-    addr: &str,
-    port: u16,
-    path: &str,
-    extra_headers: &[(&str, &str)],
-) -> u16 {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let mut request =
-        format!("GET {path} HTTP/1.1\r\nHost: {addr}:{port}\r\nConnection: close\r\n");
-    for (name, value) in extra_headers {
-        write!(request, "{name}: {value}\r\n").unwrap();
-    }
-    request.push_str("\r\n");
-
-    let mut stream = tokio::net::TcpStream::connect((addr, port))
-        .await
-        .expect("Failed to connect");
-
-    stream.write_all(request.as_bytes()).await.unwrap();
-    stream.flush().await.unwrap();
-
-    let mut buf = vec![0u8; 4096];
-    let n = stream.read(&mut buf).await.unwrap();
-    buf.truncate(n);
-
-    let response = String::from_utf8_lossy(&buf);
-    response
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
-}
+use crate::raw_http_get;
 
 #[tokio::test]
 async fn test_client_ip_from_x_forwarded_for() {
@@ -76,7 +43,7 @@ async fn test_client_ip_from_x_forwarded_for() {
 
     // Request without X-Forwarded-For: client IP is the actual Docker bridge IP
     // which is NOT 1.2.3.4, so request succeeds
-    let status = raw_http_get_with_header("127.0.0.1", ferron_port, "/index.html", &[]).await;
+    let status = raw_http_get(ferron_port, "/index.html", &[]).await;
     assert_eq!(
         status, 200,
         "Expected 200 without X-Forwarded-For (client IP is not blocked), got {status}"
@@ -84,8 +51,7 @@ async fn test_client_ip_from_x_forwarded_for() {
 
     // Request with X-Forwarded-For: 1.2.3.4: client IP is rewritten to 1.2.3.4
     // which IS blocked, so request returns 403
-    let status = raw_http_get_with_header(
-        "127.0.0.1",
+    let status = raw_http_get(
         ferron_port,
         "/index.html",
         &[("X-Forwarded-For", "1.2.3.4")],
@@ -98,8 +64,7 @@ async fn test_client_ip_from_x_forwarded_for() {
 
     // Request with X-Forwarded-For: 5.6.7.8: client IP is rewritten to 5.6.7.8
     // which is NOT blocked, so request succeeds
-    let status = raw_http_get_with_header(
-        "127.0.0.1",
+    let status = raw_http_get(
         ferron_port,
         "/index.html",
         &[("X-Forwarded-For", "5.6.7.8")],
@@ -117,13 +82,7 @@ async fn test_client_ip_from_x_forwarded_for() {
         ("5.6.7.8, 1.2.3.4:4711, 10.0.0.1", 403),
         ("1.2.3.4, 5.6.7.8", 200),
     ] {
-        let status = raw_http_get_with_header(
-            "127.0.0.1",
-            ferron_port,
-            "/index.html",
-            &[("X-Forwarded-For", chain)],
-        )
-        .await;
+        let status = raw_http_get(ferron_port, "/index.html", &[("X-Forwarded-For", chain)]).await;
         assert_eq!(status, expected, "X-Forwarded-For: {chain}");
     }
 }
@@ -167,13 +126,7 @@ async fn test_client_ip_from_forwarded_header() {
 
     // Request with Forwarded: for=10.0.0.1: client IP is rewritten to 10.0.0.1
     // which IS blocked, so request returns 403
-    let status = raw_http_get_with_header(
-        "127.0.0.1",
-        ferron_port,
-        "/index.html",
-        &[("Forwarded", "for=10.0.0.1")],
-    )
-    .await;
+    let status = raw_http_get(ferron_port, "/index.html", &[("Forwarded", "for=10.0.0.1")]).await;
     assert_eq!(
         status, 403,
         "Expected 403 with Forwarded: for=10.0.0.1 (client IP should be blocked), got {status}"
@@ -181,8 +134,7 @@ async fn test_client_ip_from_forwarded_header() {
 
     // Request with Forwarded: for=192.168.1.1: client IP is rewritten to 192.168.1.1
     // which is NOT blocked, so request succeeds
-    let status = raw_http_get_with_header(
-        "127.0.0.1",
+    let status = raw_http_get(
         ferron_port,
         "/index.html",
         &[("Forwarded", "for=192.168.1.1")],
@@ -234,8 +186,7 @@ async fn test_client_ip_untrusted_proxy_ignored() {
     // The connecting peer is the Docker bridge IP (e.g., 172.17.0.1), which is NOT
     // in the trusted_proxy range (192.168.0.0/16). So X-Forwarded-For should be ignored.
     // The client IP remains the Docker bridge IP, which is NOT 1.2.3.4, so request succeeds.
-    let status = raw_http_get_with_header(
-        "127.0.0.1",
+    let status = raw_http_get(
         ferron_port,
         "/index.html",
         &[("X-Forwarded-For", "1.2.3.4")],

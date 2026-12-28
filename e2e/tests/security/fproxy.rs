@@ -5,9 +5,11 @@ use testcontainers::{
     core::{ContainerPort, Mount, WaitFor, wait::HttpWaitStrategy},
     runners::AsyncRunner,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 use e2e::common;
+
+use crate::{read_head, send_raw, status_code};
 
 /// Ferron and a backend on an isolated Docker network, reached over raw TCP.
 struct ForwardProxySecurityContext {
@@ -81,43 +83,6 @@ impl ForwardProxySecurityContext {
             .await
             .unwrap()
     }
-}
-
-async fn send_raw(stream: &mut tokio::net::TcpStream, request: &str) -> String {
-    stream.write_all(request.as_bytes()).await.unwrap();
-    stream.flush().await.unwrap();
-    read_head(stream).await
-}
-
-/// Read until `\r\n\r\n` (end of response head) or EOF, with a timeout so a
-/// hung tunnel fails the test instead of hanging it.
-async fn read_head(stream: &mut tokio::net::TcpStream) -> String {
-    let mut buf = Vec::new();
-    let mut chunk = vec![0u8; 4096];
-    let read = async {
-        loop {
-            let n = stream.read(&mut chunk).await.unwrap();
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                break;
-            }
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(10), read)
-        .await
-        .expect("timed out waiting for Ferron response");
-    String::from_utf8_lossy(&buf).into_owned()
-}
-
-fn status_code(response_head: &str) -> u16 {
-    response_head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0)
 }
 
 /// DNS-rebinding / SSRF protection: a hostname (or literal IP) that resolves
