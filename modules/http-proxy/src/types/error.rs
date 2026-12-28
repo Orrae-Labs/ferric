@@ -1,5 +1,6 @@
 use std::error::Error as StdError;
 use std::fmt;
+use std::sync::Arc;
 
 use http::StatusCode;
 
@@ -9,21 +10,68 @@ use http::StatusCode;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum ProxyError {
-    InvalidUpstreamUrl(String),
-    ConnectFailed(String),
-    ConnectFailedUnavailable(String),
-    Io(std::io::Error),
-    Hyper(hyper::Error),
-    Http(http::Error),
-    TlsHandshakeFailed(String),
-    ProxyProtocolWriteFailed(String),
-    RequestConstructError(String),
-    SendRequestError(String),
-    Timeout(String),
+    InvalidUpstreamUrl {
+        url: String,
+        error: http::uri::InvalidUri,
+    },
+    UpstreamUrlWithoutHost,
+    ConnectFailed(ConnectFailure),
+    /// The backend cannot be reached at the moment.
+    ConnectFailedUnavailable(ConnectFailure),
+    ConnectTimedOut(ConnectFailure),
+    /// The `connection_timeout` of the upstream has passed.
+    ConnectionTimeoutElapsed,
+    InvalidServerName {
+        host: String,
+        error: rustls::pki_types::InvalidDnsNameError,
+    },
+    TlsConfig(rustls::Error),
+    TlsHandshakeFailed(std::io::Error),
+    BuildProxyHeader(std::io::Error),
+    WriteProxyHeader(std::io::Error),
+    HttpHandshakeFailed(hyper::Error),
+    NoRequest,
+    InvalidRequestUri(http::uri::InvalidUri),
+    InvalidRequestHeader(http::header::InvalidHeaderValue),
+    /// The pooled item holds no connection.
+    NoConnectionToSendOn,
+    /// The task that drives the connection can hold the same error.
+    SendRequestFailed(Arc<hyper::Error>),
     /// Other requests used every connection that the limits allow, for this
     /// long.
     NoFreeConnection(std::time::Duration),
-    Other(String),
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ConnectFailure {
+    pub transport: Transport,
+    pub error: std::io::Error,
+}
+
+impl fmt::Display for ConnectFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let transport = match self.transport {
+            Transport::Tcp => "TCP",
+            #[cfg(unix)]
+            Transport::Unix => "Unix",
+        };
+        write!(f, "{transport} connect failed: {}", self.error)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Transport {
+    Tcp,
+    #[cfg(unix)]
+    Unix,
 }
 
 /// `error` and everything that caused it. Errors of hyper leave their cause
@@ -48,106 +96,91 @@ pub(crate) fn with_causes(error: &dyn StdError) -> String {
 }
 
 impl fmt::Display for ProxyError {
-    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidUpstreamUrl(u) => write!(f, "Invalid upstream URL: {u}"),
-            Self::ConnectFailed(s) | Self::ConnectFailedUnavailable(s) => {
-                write!(f, "Connect failed: {s}")
+            Self::InvalidUpstreamUrl { url, .. } => write!(f, "Invalid upstream URL: {url}"),
+            Self::UpstreamUrlWithoutHost => f.write_str("upstream URL has no host"),
+            Self::ConnectFailed(failure) | Self::ConnectFailedUnavailable(failure) => {
+                write!(f, "Connect failed: {failure}")
             }
-            Self::Io(e) => write!(f, "IO error: {e}"),
-            Self::Hyper(e) => write!(f, "Hyper error: {e}"),
-            Self::Http(e) => write!(f, "HTTP error: {e}"),
-            Self::TlsHandshakeFailed(s) => write!(f, "TLS handshake failed: {s}"),
-            Self::ProxyProtocolWriteFailed(s) => {
-                write!(f, "PROXY protocol write failed: {s}")
+            Self::ConnectTimedOut(failure) => write!(f, "Timeout: {failure}"),
+            Self::ConnectionTimeoutElapsed => {
+                f.write_str("Timeout: configured connection timeout elapsed")
             }
-            Self::RequestConstructError(s) => write!(f, "Request construct failed: {s}"),
-            Self::SendRequestError(s) => write!(f, "Send request failed: {s}"),
-            Self::Timeout(s) => write!(f, "Timeout: {s}"),
+            Self::InvalidServerName { host, error } => write!(
+                f,
+                "TLS handshake failed: invalid server name {host:?}: {error}"
+            ),
+            Self::TlsConfig(error) => write!(f, "TLS handshake failed: {error}"),
+            Self::TlsHandshakeFailed(error) => write!(f, "TLS handshake failed: {error}"),
+            Self::BuildProxyHeader(error) => write!(f, "PROXY protocol write failed: {error}"),
+            Self::WriteProxyHeader(error) => write!(
+                f,
+                "PROXY protocol write failed: PROXY header write failed: {error}"
+            ),
+            Self::HttpHandshakeFailed(error) => write!(f, "Hyper error: {error}"),
+            Self::NoRequest => f.write_str("Request construct failed: no request in context"),
+            Self::InvalidRequestUri(error) => write!(f, "Request construct failed: {error}"),
+            Self::InvalidRequestHeader(error) => write!(f, "Request construct failed: {error}"),
+            Self::NoConnectionToSendOn => {
+                f.write_str("Send request failed: send_request wrapper empty")
+            }
+            Self::SendRequestFailed(error) => {
+                write!(f, "Send request failed: {}", with_causes(&**error))
+            }
             Self::NoFreeConnection(waited) => write!(
                 f,
                 "no free connection within {waited:?}, as other requests use all that `limit` or `proxy_concurrent_conns` allows"
             ),
-            Self::Other(s) => write!(f, "{s}"),
         }
     }
 }
 
 impl StdError for ProxyError {
-    #[inline]
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        // `Display` prints the wrapped error, except for `InvalidUpstreamUrl`, and
+        // for `SendRequestFailed` also its causes.
         match self {
-            Self::Io(e) => Some(e),
-            Self::Hyper(e) => Some(e),
-            Self::Http(e) => Some(e),
-            Self::InvalidUpstreamUrl(_)
-            | Self::ConnectFailed(_)
-            | Self::ConnectFailedUnavailable(_)
-            | Self::TlsHandshakeFailed(_)
-            | Self::ProxyProtocolWriteFailed(_)
-            | Self::RequestConstructError(_)
-            | Self::SendRequestError(_)
-            | Self::Timeout(_)
-            | Self::NoFreeConnection(_)
-            | Self::Other(_) => None,
+            Self::InvalidUpstreamUrl { error, .. } => Some(error),
+            Self::ConnectFailed(failure)
+            | Self::ConnectFailedUnavailable(failure)
+            | Self::ConnectTimedOut(failure) => failure.error.source(),
+            Self::InvalidServerName { error, .. } => error.source(),
+            Self::TlsConfig(error) => error.source(),
+            Self::TlsHandshakeFailed(error)
+            | Self::BuildProxyHeader(error)
+            | Self::WriteProxyHeader(error) => error.source(),
+            Self::HttpHandshakeFailed(error) => error.source(),
+            Self::InvalidRequestUri(error) => error.source(),
+            Self::InvalidRequestHeader(error) => error.source(),
+            Self::UpstreamUrlWithoutHost
+            | Self::ConnectionTimeoutElapsed
+            | Self::NoRequest
+            | Self::NoConnectionToSendOn
+            | Self::SendRequestFailed(_)
+            | Self::NoFreeConnection(_) => None,
         }
-    }
-}
-
-impl From<std::io::Error> for ProxyError {
-    #[inline]
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
     }
 }
 
 impl From<hyper::Error> for ProxyError {
     #[inline]
-    fn from(e: hyper::Error) -> Self {
-        Self::Hyper(e)
-    }
-}
-
-impl From<http::Error> for ProxyError {
-    #[inline]
-    fn from(e: http::Error) -> Self {
-        Self::Http(e)
+    fn from(error: hyper::Error) -> Self {
+        Self::HttpHandshakeFailed(error)
     }
 }
 
 impl From<http::uri::InvalidUri> for ProxyError {
     #[inline]
-    fn from(e: http::uri::InvalidUri) -> Self {
-        Self::RequestConstructError(e.to_string())
+    fn from(error: http::uri::InvalidUri) -> Self {
+        Self::InvalidRequestUri(error)
     }
 }
 
 impl From<http::header::InvalidHeaderValue> for ProxyError {
     #[inline]
-    fn from(e: http::header::InvalidHeaderValue) -> Self {
-        Self::RequestConstructError(e.to_string())
-    }
-}
-
-impl From<String> for ProxyError {
-    #[inline]
-    fn from(s: String) -> Self {
-        Self::Other(s)
-    }
-}
-
-impl From<&str> for ProxyError {
-    #[inline]
-    fn from(s: &str) -> Self {
-        Self::Other(s.to_string())
-    }
-}
-
-impl From<Box<dyn StdError + Send + Sync>> for ProxyError {
-    #[inline]
-    fn from(e: Box<dyn StdError + Send + Sync>) -> Self {
-        Self::Other(e.to_string())
+    fn from(error: http::header::InvalidHeaderValue) -> Self {
+        Self::InvalidRequestHeader(error)
     }
 }
 
@@ -159,18 +192,49 @@ impl ProxyError {
     pub(crate) const fn is_connection_limit_reached(&self) -> bool {
         match self {
             Self::NoFreeConnection(_) => true,
-            Self::InvalidUpstreamUrl(_)
+            Self::InvalidUpstreamUrl { .. }
+            | Self::UpstreamUrlWithoutHost
             | Self::ConnectFailed(_)
             | Self::ConnectFailedUnavailable(_)
-            | Self::Io(_)
-            | Self::Hyper(_)
-            | Self::Http(_)
+            | Self::ConnectTimedOut(_)
+            | Self::ConnectionTimeoutElapsed
+            | Self::InvalidServerName { .. }
+            | Self::TlsConfig(_)
             | Self::TlsHandshakeFailed(_)
-            | Self::ProxyProtocolWriteFailed(_)
-            | Self::RequestConstructError(_)
-            | Self::SendRequestError(_)
-            | Self::Timeout(_)
-            | Self::Other(_) => false,
+            | Self::BuildProxyHeader(_)
+            | Self::WriteProxyHeader(_)
+            | Self::HttpHandshakeFailed(_)
+            | Self::NoRequest
+            | Self::InvalidRequestUri(_)
+            | Self::InvalidRequestHeader(_)
+            | Self::NoConnectionToSendOn
+            | Self::SendRequestFailed(_) => false,
+        }
+    }
+
+    /// Whether the request failed when it was sent on a connection. An idle
+    /// connection from the pool can have ended by then.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn is_send_failure(&self) -> bool {
+        match self {
+            Self::NoConnectionToSendOn | Self::SendRequestFailed(_) => true,
+            Self::InvalidUpstreamUrl { .. }
+            | Self::UpstreamUrlWithoutHost
+            | Self::ConnectFailed(_)
+            | Self::ConnectFailedUnavailable(_)
+            | Self::ConnectTimedOut(_)
+            | Self::ConnectionTimeoutElapsed
+            | Self::InvalidServerName { .. }
+            | Self::TlsConfig(_)
+            | Self::TlsHandshakeFailed(_)
+            | Self::BuildProxyHeader(_)
+            | Self::WriteProxyHeader(_)
+            | Self::HttpHandshakeFailed(_)
+            | Self::NoRequest
+            | Self::InvalidRequestUri(_)
+            | Self::InvalidRequestHeader(_)
+            | Self::NoFreeConnection(_) => false,
         }
     }
 
@@ -179,18 +243,20 @@ impl ProxyError {
     #[must_use]
     pub(crate) const fn error_type(&self) -> &'static str {
         match self {
-            Self::InvalidUpstreamUrl(_) => "invalid_upstream_url",
+            Self::InvalidUpstreamUrl { .. } => "invalid_upstream_url",
+            Self::UpstreamUrlWithoutHost => "other",
             Self::ConnectFailed(_) | Self::ConnectFailedUnavailable(_) => "connect_failed",
-            Self::Io(_) => "io_error",
-            Self::Hyper(_) => "hyper_error",
-            Self::Http(_) => "http_error",
-            Self::TlsHandshakeFailed(_) => "tls_handshake_failed",
-            Self::ProxyProtocolWriteFailed(_) => "proxy_protocol_write_failed",
-            Self::RequestConstructError(_) => "request_construct_error",
-            Self::SendRequestError(_) => "send_request_error",
-            Self::Timeout(_) => "timeout",
+            Self::ConnectTimedOut(_) | Self::ConnectionTimeoutElapsed => "timeout",
+            Self::InvalidServerName { .. } | Self::TlsConfig(_) | Self::TlsHandshakeFailed(_) => {
+                "tls_handshake_failed"
+            }
+            Self::BuildProxyHeader(_) | Self::WriteProxyHeader(_) => "proxy_protocol_write_failed",
+            Self::HttpHandshakeFailed(_) => "hyper_error",
+            Self::NoRequest | Self::InvalidRequestUri(_) | Self::InvalidRequestHeader(_) => {
+                "request_construct_error"
+            }
+            Self::NoConnectionToSendOn | Self::SendRequestFailed(_) => "send_request_error",
             Self::NoFreeConnection(_) => "no_free_connection",
-            Self::Other(_) => "other",
         }
     }
 
@@ -198,53 +264,157 @@ impl ProxyError {
     #[must_use]
     pub(crate) const fn summary(&self) -> &'static str {
         match self {
-            Self::InvalidUpstreamUrl(_) => "Reverse proxy: invalid upstream URL",
+            Self::InvalidUpstreamUrl { .. } => "Reverse proxy: invalid upstream URL",
+            Self::UpstreamUrlWithoutHost => "Reverse proxy: other error",
             Self::ConnectFailed(_) => "Reverse proxy: connect failed",
             Self::ConnectFailedUnavailable(_) => "Reverse proxy: connect failed (unavailable)",
-            Self::Io(_) => "Reverse proxy: backend I/O error",
-            Self::Hyper(_) => "Reverse proxy: hyper client error",
-            Self::Http(_) => "Reverse proxy: HTTP error",
-            Self::TlsHandshakeFailed(_) => "Reverse proxy: TLS handshake failed",
-            Self::ProxyProtocolWriteFailed(_) => "Reverse proxy: PROXY protocol write failed",
-            Self::RequestConstructError(_) => "Reverse proxy: request construction failed",
-            Self::SendRequestError(_) => "Reverse proxy: sending request failed",
-            Self::Timeout(_) => "Reverse proxy: timeout",
+            Self::ConnectTimedOut(_) | Self::ConnectionTimeoutElapsed => "Reverse proxy: timeout",
+            Self::InvalidServerName { .. } | Self::TlsConfig(_) | Self::TlsHandshakeFailed(_) => {
+                "Reverse proxy: TLS handshake failed"
+            }
+            Self::BuildProxyHeader(_) | Self::WriteProxyHeader(_) => {
+                "Reverse proxy: PROXY protocol write failed"
+            }
+            Self::HttpHandshakeFailed(_) => "Reverse proxy: hyper client error",
+            Self::NoRequest | Self::InvalidRequestUri(_) | Self::InvalidRequestHeader(_) => {
+                "Reverse proxy: request construction failed"
+            }
+            Self::NoConnectionToSendOn | Self::SendRequestFailed(_) => {
+                "Reverse proxy: sending request failed"
+            }
             Self::NoFreeConnection(_) => "Reverse proxy: no free connection",
-            Self::Other(_) => "Reverse proxy: other error",
         }
     }
 
-    /// `None` if the error does not say which status fits.
+    /// The status of the response to the client.
     #[inline]
     #[must_use]
-    pub(crate) fn http_status_hint(&self) -> Option<StatusCode> {
+    pub(crate) const fn http_status(&self) -> StatusCode {
         match self {
             Self::ConnectFailedUnavailable(_) | Self::NoFreeConnection(_) => {
-                Some(StatusCode::SERVICE_UNAVAILABLE)
+                StatusCode::SERVICE_UNAVAILABLE
             }
-            Self::Timeout(_) => Some(StatusCode::GATEWAY_TIMEOUT),
-            Self::Io(io_err) => Some(match io_err.kind() {
-                std::io::ErrorKind::ConnectionRefused
-                | std::io::ErrorKind::NotFound
-                | std::io::ErrorKind::HostUnreachable => StatusCode::SERVICE_UNAVAILABLE,
-                std::io::ErrorKind::TimedOut => StatusCode::GATEWAY_TIMEOUT,
-                std::io::ErrorKind::PermissionDenied
-                | std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::ConnectionAborted
-                | std::io::ErrorKind::BrokenPipe
-                | std::io::ErrorKind::UnexpectedEof
-                | std::io::ErrorKind::Other
-                | _ => StatusCode::BAD_GATEWAY,
-            }),
-            Self::Other(_) => None,
-            Self::InvalidUpstreamUrl(_)
+            Self::ConnectTimedOut(_) | Self::ConnectionTimeoutElapsed => {
+                StatusCode::GATEWAY_TIMEOUT
+            }
+            Self::InvalidUpstreamUrl { .. }
+            | Self::UpstreamUrlWithoutHost
             | Self::ConnectFailed(_)
-            | Self::Hyper(_)
-            | Self::Http(_)
+            | Self::InvalidServerName { .. }
+            | Self::TlsConfig(_)
             | Self::TlsHandshakeFailed(_)
-            | Self::ProxyProtocolWriteFailed(_)
-            | Self::RequestConstructError(_)
-            | Self::SendRequestError(_) => Some(StatusCode::BAD_GATEWAY),
+            | Self::BuildProxyHeader(_)
+            | Self::WriteProxyHeader(_)
+            | Self::HttpHandshakeFailed(_)
+            | Self::NoRequest
+            | Self::InvalidRequestUri(_)
+            | Self::InvalidRequestHeader(_)
+            | Self::NoConnectionToSendOn
+            | Self::SendRequestFailed(_) => StatusCode::BAD_GATEWAY,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused() -> std::io::Error {
+        std::io::Error::other("refused")
+    }
+
+    // Requirement: the log names the cause of a failure once, and the error type
+    // and the status tell the kinds of failure apart.
+    #[test]
+    fn each_failure_has_its_text_type_and_status() {
+        let connect = |transport| ConnectFailure {
+            transport,
+            error: refused(),
+        };
+        let header = http::HeaderValue::from_str("\n").unwrap_err();
+        let header_text = format!("Request construct failed: {header}");
+        for (error, text, error_type, status) in [
+            (
+                ProxyError::UpstreamUrlWithoutHost,
+                "upstream URL has no host",
+                "other",
+                502,
+            ),
+            (
+                ProxyError::ConnectFailed(connect(Transport::Tcp)),
+                "Connect failed: TCP connect failed: refused",
+                "connect_failed",
+                502,
+            ),
+            (
+                ProxyError::ConnectFailedUnavailable(connect(Transport::Tcp)),
+                "Connect failed: TCP connect failed: refused",
+                "connect_failed",
+                503,
+            ),
+            (
+                ProxyError::ConnectTimedOut(connect(Transport::Tcp)),
+                "Timeout: TCP connect failed: refused",
+                "timeout",
+                504,
+            ),
+            (
+                ProxyError::ConnectionTimeoutElapsed,
+                "Timeout: configured connection timeout elapsed",
+                "timeout",
+                504,
+            ),
+            (
+                ProxyError::TlsHandshakeFailed(refused()),
+                "TLS handshake failed: refused",
+                "tls_handshake_failed",
+                502,
+            ),
+            (
+                ProxyError::WriteProxyHeader(refused()),
+                "PROXY protocol write failed: PROXY header write failed: refused",
+                "proxy_protocol_write_failed",
+                502,
+            ),
+            (
+                ProxyError::NoRequest,
+                "Request construct failed: no request in context",
+                "request_construct_error",
+                502,
+            ),
+            (
+                ProxyError::InvalidRequestHeader(header),
+                header_text.as_str(),
+                "request_construct_error",
+                502,
+            ),
+            (
+                ProxyError::NoConnectionToSendOn,
+                "Send request failed: send_request wrapper empty",
+                "send_request_error",
+                502,
+            ),
+        ] {
+            assert_eq!(error.to_string(), text);
+            assert_eq!(with_causes(&error), text);
+            assert_eq!(error.error_type(), error_type, "{text}");
+            assert_eq!(error.http_status().as_u16(), status, "{text}");
+        }
+    }
+
+    // Requirement: the message names only the URL, and the source says what is
+    // wrong with it.
+    #[test]
+    fn an_invalid_upstream_url_keeps_its_cause() {
+        let cause = "http://".parse::<http::Uri>().unwrap_err();
+        let cause_text = cause.to_string();
+        let error = ProxyError::InvalidUpstreamUrl {
+            url: "http://".to_owned(),
+            error: cause,
+        };
+        assert_eq!(error.to_string(), "Invalid upstream URL: http://");
+        assert_eq!(error.source().unwrap().to_string(), cause_text);
+        assert_eq!(error.error_type(), "invalid_upstream_url");
+        assert_eq!(error.http_status(), StatusCode::BAD_GATEWAY);
     }
 }

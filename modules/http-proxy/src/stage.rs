@@ -240,7 +240,7 @@ fn report_proxy_error(ctx: &mut HttpContext, e: &ProxyError) {
             trace_context: current_event_trace_context(ctx),
         },
     ));
-    let status_code = e.http_status_hint().map_or(502, |sh| sh.as_u16());
+    let status_code = e.http_status().as_u16();
     set_failure_response(ctx, status_code, e.error_type());
 }
 

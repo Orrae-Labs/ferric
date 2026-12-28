@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use zincio_hyper::ZincioIo;
 
 use crate::connections::{PoolKey, PooledConnection, Readiness};
-use crate::types::error::{ProxyError, with_causes};
+use crate::types::error::ProxyError;
 use crate::types::upstream::ResolvedUpstream;
 
 /// Body type used for proxied requests.
@@ -110,7 +110,7 @@ impl SendRequestInner {
 /// handshake has ended for the client. The task that drives the connection can
 /// read the alert first, and the request then only learns that it was
 /// canceled.
-type ConnectionFailure = Arc<OnceLock<String>>;
+type ConnectionFailure = Arc<OnceLock<Arc<hyper::Error>>>;
 
 /// A pooled HTTP send request.
 #[expect(
@@ -215,8 +215,8 @@ impl SendRequestWrapper {
     ///
     /// # Errors
     ///
-    /// Returns [`ProxyError::SendRequestError`] if the wrapper no longer holds a
-    /// connection or if sending fails, with the reason for the failure.
+    /// Returns [`ProxyError::NoConnectionToSendOn`] if the wrapper no longer holds
+    /// a connection, or [`ProxyError::SendRequestFailed`] if sending fails.
     /// On a send error the connection is dropped and the wrapper is left empty.
     pub(crate) async fn send_request(
         &mut self,
@@ -227,7 +227,7 @@ impl SendRequestWrapper {
                 let resp = inner
                     .send_request(req)
                     .await
-                    .map_err(|e| self.send_error(&e))?;
+                    .map_err(|e| self.send_error(e))?;
                 self.inner = Some(SendRequestInner::Http1(inner));
                 self.last_used = std::time::Instant::now();
                 Ok(resp)
@@ -236,24 +236,18 @@ impl SendRequestWrapper {
                 let resp = inner
                     .send_request(req)
                     .await
-                    .map_err(|e| self.send_error(&e))?;
+                    .map_err(|e| self.send_error(e))?;
                 self.inner = Some(SendRequestInner::Http2(inner));
                 self.last_used = std::time::Instant::now();
                 Ok(resp)
             }
-            None => Err(ProxyError::SendRequestError(
-                "send_request wrapper empty".into(),
-            )),
+            None => Err(ProxyError::NoConnectionToSendOn),
         }
     }
 
-    fn send_error(&self, error: &hyper::Error) -> ProxyError {
-        let reason = self
-            .failure
-            .get()
-            .cloned()
-            .unwrap_or_else(|| with_causes(error));
-        ProxyError::SendRequestError(reason)
+    fn send_error(&self, error: hyper::Error) -> ProxyError {
+        let reason = self.failure.get().cloned();
+        ProxyError::SendRequestFailed(reason.unwrap_or_else(|| Arc::new(error)))
     }
 
     /// Check if the connection is multiplexable (HTTP/2).
@@ -300,7 +294,7 @@ where
     zincio::spawn_detached(async move {
         if let Err(e) = conn_with_upgrades.await {
             // Only this task sets the reason, and only here.
-            let _first = task_failure.set(with_causes(&e));
+            let _first = task_failure.set(Arc::new(e));
         }
         drop(drop_guard);
     });
@@ -336,7 +330,7 @@ where
     zincio::spawn_detached(async move {
         if let Err(e) = conn.await {
             // Only this task sets the reason, and only here.
-            let _first = task_failure.set(with_causes(&e));
+            let _first = task_failure.set(Arc::new(e));
         }
         drop(drop_guard);
     });

@@ -1122,8 +1122,11 @@ mod tests {
         assert_eq!(with_causes(&ProbeError::Timeout), "Request timeout");
 
         let refused = std::io::Error::other("refused");
-        let request = ProbeError::Request(Box::new(ProxyError::Io(refused)));
-        assert_eq!(request.to_string(), "Request error: IO error: refused");
+        let request = ProbeError::Request(Box::new(ProxyError::BuildProxyHeader(refused)));
+        assert_eq!(
+            request.to_string(),
+            "Request error: PROXY protocol write failed: refused"
+        );
         assert!(request.source().is_none());
     }
 

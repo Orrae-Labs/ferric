@@ -36,7 +36,7 @@ const fn to_ipv6(ip: IpAddr) -> std::net::Ipv6Addr {
 ///
 /// # Errors
 ///
-/// Returns [`ProxyError::ProxyProtocolWriteFailed`] when the version 2 header
+/// Returns [`ProxyError::BuildProxyHeader`] when the version 2 header
 /// builder fails.
 #[expect(
     clippy::redundant_pub_crate,
@@ -82,7 +82,7 @@ pub(crate) fn build_proxy_protocol_header(
                 addresses,
             )
             .build()
-            .map_err(|e| ProxyError::ProxyProtocolWriteFailed(e.to_string()))?;
+            .map_err(ProxyError::BuildProxyHeader)?;
             Ok(header)
         }
     }

@@ -25,7 +25,7 @@ use crate::send_request::{
     BodyTrackingState, ContentLengthTrackingBody, PoolReturnInfo, SendRequestWrapper, TrackedBody,
     TruncatedTracker, http1_handshake, http2_handshake,
 };
-use crate::types::error::ProxyError;
+use crate::types::error::{ConnectFailure, ProxyError, Transport};
 use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProtocol};
 
 use super::ext_connect::{ExtendedConnectRequestBody, handle_extended_connect};
@@ -261,19 +261,15 @@ async fn wait_for_returned(target: &PoolTarget<'_>) -> (PooledConnection, SendRe
     }
 }
 
-/// Classify a connect failure into a proxy error. `scheme` is used only in
-/// the error message prefix.
 #[inline]
-fn classify_connect_error(kind: std::io::ErrorKind, scheme: &str, error: &str) -> ProxyError {
+fn classify_connect_error(transport: Transport, error: std::io::Error) -> ProxyError {
+    let kind = error.kind();
+    let failure = ConnectFailure { transport, error };
     match kind {
-        std::io::ErrorKind::TimedOut => {
-            ProxyError::Timeout(format!("{scheme} connect failed: {error}"))
-        }
+        std::io::ErrorKind::TimedOut => ProxyError::ConnectTimedOut(failure),
         std::io::ErrorKind::ConnectionAborted
         | std::io::ErrorKind::NotFound
-        | std::io::ErrorKind::HostUnreachable => {
-            ProxyError::ConnectFailedUnavailable(format!("{scheme} connect failed: {error}"))
-        }
+        | std::io::ErrorKind::HostUnreachable => ProxyError::ConnectFailedUnavailable(failure),
         std::io::ErrorKind::PermissionDenied
         | std::io::ErrorKind::ConnectionRefused
         | std::io::ErrorKind::ConnectionReset
@@ -289,7 +285,7 @@ fn classify_connect_error(kind: std::io::ErrorKind, scheme: &str, error: &str) -
         | std::io::ErrorKind::UnexpectedEof
         | std::io::ErrorKind::OutOfMemory
         | std::io::ErrorKind::Other
-        | _ => ProxyError::ConnectFailed(format!("{scheme} connect failed: {error}")),
+        | _ => ProxyError::ConnectFailed(failure),
     }
 }
 
@@ -323,7 +319,7 @@ async fn connect_tcp(
             e
         }) {
         Ok(s) => s,
-        Err(e) => return Err(classify_connect_error(e.kind(), "TCP", &e.to_string())),
+        Err(e) => return Err(classify_connect_error(Transport::Tcp, e)),
     };
     Ok(tcp)
 }
@@ -338,7 +334,7 @@ async fn connect_tcp(
 async fn connect_unix(path: &str) -> Result<zincio::net::PollUnixStream, ProxyError> {
     zincio::net::PollUnixStream::connect(path)
         .await
-        .map_err(|e| classify_connect_error(e.kind(), "Unix", &e.to_string()))
+        .map_err(|e| classify_connect_error(Transport::Unix, e))
 }
 
 /// The name or address that the certificate of a backend must be valid for,
@@ -348,8 +344,10 @@ fn server_name(host: &str) -> Result<ServerName<'static>, ProxyError> {
         .strip_prefix('[')
         .and_then(|ipv6| ipv6.strip_suffix(']'))
         .unwrap_or(host);
-    ServerName::try_from(host.to_owned())
-        .map_err(|e| ProxyError::TlsHandshakeFailed(format!("invalid server name {host:?}: {e}")))
+    ServerName::try_from(host.to_owned()).map_err(|error| ProxyError::InvalidServerName {
+        host: host.to_owned(),
+        error,
+    })
 }
 
 /// Shared PROXY-header / TLS / HTTP dispatch sequence for both TCP and Unix
@@ -384,9 +382,10 @@ where
                 remote_addr.port(),
                 local_addr.port(),
             )?;
-            stream.write_all(&header_bytes).await.map_err(|e| {
-                ProxyError::ProxyProtocolWriteFailed(format!("PROXY header write failed: {e}"))
-            })?;
+            stream
+                .write_all(&header_bytes)
+                .await
+                .map_err(ProxyError::WriteProxyHeader)?;
         }
     }
 
@@ -399,10 +398,13 @@ where
             target.upstream.inner.mtls.clone(),
             connection.ca_bundle.clone(),
         )
-        .map_err(|e| ProxyError::TlsHandshakeFailed(e.to_string()))?;
+        .map_err(ProxyError::TlsConfig)?;
         let connector = TlsConnector::from(tls_config);
         // Always use the original hostname for TLS SNI, not a pre-resolved IP.
-        let host = target.proxy_url.host().ok_or("upstream URL has no host")?;
+        let host = target
+            .proxy_url
+            .host()
+            .ok_or(ProxyError::UpstreamUrlWithoutHost)?;
         let domain = server_name(host)?;
         let tls_start = Instant::now();
         let tls_stream = match connector.connect(domain, stream).await {
@@ -431,7 +433,7 @@ where
                         trace_context: current_event_trace_context(ctx),
                     },
                 ));
-                return Err(ProxyError::TlsHandshakeFailed(e.to_string()));
+                return Err(ProxyError::TlsHandshakeFailed(e));
             }
         };
 
@@ -493,7 +495,10 @@ async fn establish_wrapper(
         let addr = if let Some(ct) = &upstream.connect_to {
             ct.to_string()
         } else {
-            let host = target.proxy_url.host().ok_or("upstream URL has no host")?;
+            let host = target
+                .proxy_url
+                .host()
+                .ok_or(ProxyError::UpstreamUrlWithoutHost)?;
             let port =
                 target
                     .proxy_url
@@ -525,9 +530,7 @@ async fn establish_wrapper(
     match wrapper_result {
         Ok(Ok(w)) => Ok(w),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err(ProxyError::Timeout(
-            "configured connection timeout elapsed".into(),
-        )),
+        Err(_) => Err(ProxyError::ConnectionTimeoutElapsed),
     }
 }
 
@@ -869,7 +872,7 @@ mod tests {
         );
         std::assert_matches!(
             server_name("[backend]:1"),
-            Err(ProxyError::TlsHandshakeFailed(_))
+            Err(ProxyError::InvalidServerName { .. })
         );
     }
 }

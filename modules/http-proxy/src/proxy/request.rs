@@ -122,9 +122,7 @@ pub(super) fn construct_proxy_request(
     proxy_request_url: &Uri,
     extended_connect: bool,
 ) -> Result<Request<ProxyBody>, ProxyError> {
-    let req_ref = ctx.req.as_ref().ok_or(ProxyError::RequestConstructError(
-        "no request in context".to_string(),
-    ))?;
+    let req_ref = ctx.req.as_ref().ok_or(ProxyError::NoRequest)?;
 
     let final_uri = build_request_uri(
         req_ref.uri().path(),
@@ -147,9 +145,7 @@ pub(super) fn construct_proxy_request(
         add_values.push((name.clone(), hv));
     }
 
-    let req = ctx.req.take().ok_or(ProxyError::RequestConstructError(
-        "no request in context".to_string(),
-    ))?;
+    let req = ctx.req.take().ok_or(ProxyError::NoRequest)?;
     let (mut parts, body) = req.into_parts();
 
     let final_uri_buf = bytes::Bytes::from_owner(final_uri);

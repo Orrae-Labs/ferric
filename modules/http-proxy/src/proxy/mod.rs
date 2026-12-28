@@ -241,7 +241,7 @@ fn failure_response(
     upstream: &ResolvedUpstream,
     e: &ProxyError,
 ) -> HttpResponse {
-    let status = e.http_status_hint().unwrap_or(StatusCode::BAD_GATEWAY);
+    let status = e.http_status();
     let reason = match status {
         StatusCode::SERVICE_UNAVAILABLE => "Service unavailable",
         StatusCode::GATEWAY_TIMEOUT => "Gateway timeout",
@@ -362,7 +362,7 @@ impl BackendAttempts<'_, '_> {
         let config = scope.config;
         // Stale pooled connections (e.g. Apache graceful reload or
         // Compose recreate closing idle keepalives) fail once with
-        // SendRequestError and succeed on a fresh connection. Don't
+        // a send failure and succeed on a fresh connection. Don't
         // count that first reused failure toward the breaker when a
         // same-upstream retry will be attempted; it is forgiven if
         // the retry succeeds. Subsequent failures are recorded.
@@ -372,8 +372,7 @@ impl BackendAttempts<'_, '_> {
         let can_retry_same = !is_pool_full
             && self.retry_count < config.max_retries_per_upstream
             && ctx.req.is_some();
-        let is_stale_reuse =
-            reused_this_attempt && can_retry_same && matches!(e, ProxyError::SendRequestError(_));
+        let is_stale_reuse = reused_this_attempt && can_retry_same && e.is_send_failure();
         if !is_stale_reuse && !is_pool_full {
             let changed =
                 circuit_breaker(config, scope.shared, ctx, &ctx.events).record_failure(upstream);
@@ -481,11 +480,15 @@ async fn proxy_to_backend(
         );
     }
 
-    let proxy_request_url: http::Uri = selected
-        .upstream
-        .proxy_to
-        .parse()
-        .map_err(|_| ProxyError::InvalidUpstreamUrl(selected.upstream.proxy_to.clone()))?;
+    let proxy_request_url: http::Uri =
+        selected
+            .upstream
+            .proxy_to
+            .parse()
+            .map_err(|error| ProxyError::InvalidUpstreamUrl {
+                url: selected.upstream.proxy_to.clone(),
+                error,
+            })?;
     let target = pool::PoolTarget {
         config,
         cm: shared.cm,
