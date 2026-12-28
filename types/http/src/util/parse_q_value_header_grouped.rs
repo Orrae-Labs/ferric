@@ -30,6 +30,10 @@ impl FromStr for HeaderValue {
                 .strip_prefix("q=")
                 .unwrap_or("0")
                 .parse::<f32>()
+                .ok()
+                // `parse` accepts "nan", which has no order. `sort_by` may
+                // panic on it, and a panic stops the server.
+                .filter(|weight| !weight.is_nan())
                 .unwrap_or(0.0)
         });
 
@@ -124,5 +128,30 @@ mod tests {
         let header = "text/html";
         let expected = vec![BTreeSet::from(["text/html".to_string()])];
         assert_eq!(parse_q_value_header_grouped(header), expected);
+    }
+
+    #[test]
+    fn test_nan_weights_do_not_panic_and_count_as_zero() {
+        // `sort_by` notices an inconsistent order only for some inputs.
+        for count in 21..=64_usize {
+            for step in 1..=16_usize {
+                let header = (0..count)
+                    .map(|i| match (i * step) % 7 {
+                        0 | 3 => format!("a{i};q=nan"),
+                        digit => format!("a{i};q=0.{digit}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let groups = parse_q_value_header_grouped(&header);
+                assert_eq!(groups.iter().map(BTreeSet::len).sum::<usize>(), count);
+            }
+        }
+        assert_eq!(
+            parse_q_value_header_grouped("br;q=nan, gzip;q=0.5"),
+            vec![
+                BTreeSet::from(["gzip".to_string()]),
+                BTreeSet::from(["br".to_string()]),
+            ]
+        );
     }
 }
