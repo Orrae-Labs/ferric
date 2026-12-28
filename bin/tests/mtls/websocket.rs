@@ -826,7 +826,11 @@ fn least_conn_avoids_the_backend_with_the_tunnel() {
     ));
     let texts = || -> Vec<_> {
         (0..10)
-            .map(|_| get(port, "app.example", &[]).text)
+            .map(|_| {
+                let response = get(port, "app.example", &[]).text;
+                // Without the header fields, as the date changes.
+                response.split_once("\r\n\r\n").unwrap().1.to_owned()
+            })
             .collect()
     };
     let (_, one) = websocket(port, "/chat");
