@@ -162,7 +162,7 @@ impl FromStr for Config {
                     return Err(crate::parser::ParseError {
                         message: e.message,
                         span: e.span,
-                    })
+                    });
                 }
             }
         }

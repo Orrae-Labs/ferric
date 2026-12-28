@@ -367,7 +367,7 @@ impl<'a> Lexer<'a> {
                                 line: escape_start.0,
                                 column: escape_start.1,
                             },
-                        })
+                        });
                     }
                     None => {
                         return Err(LexerError {
@@ -376,7 +376,7 @@ impl<'a> Lexer<'a> {
                                 line: escape_start.0,
                                 column: escape_start.1,
                             },
-                        })
+                        });
                     }
                 }
             } else {

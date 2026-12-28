@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use crate::ast::*;
 use crate::MAX_BLOCK_DEPTH;
+use crate::ast::*;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
