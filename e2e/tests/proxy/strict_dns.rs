@@ -57,6 +57,7 @@ async fn create_ferron_container(
     let ferron_image = e2e::common::build_ferron_image().await?;
     ferron_image
         .with_exposed_port(ContainerPort::Tcp(80))
+        .with_exposed_port(ContainerPort::Tcp(8889)) // Prometheus endpoint
         .with_wait_for(WaitFor::Http(Box::new(
             testcontainers::core::wait::HttpWaitStrategy::new("/%")
                 .with_port(ContainerPort::Tcp(80))
@@ -76,23 +77,36 @@ async fn create_ferron_container(
         .await
 }
 
-#[tokio::test]
-async fn test_proxy_strict_dns_resolution() {
-    e2e::common::ensure_crypto_provider();
-
-    let zones_dir = e2e::common::create_temp_dir();
-    let mut bind9_config = e2e::common::create_temp_file();
-    let mut ferron_config = e2e::common::create_temp_file();
-    let mut resolv_conf = e2e::common::create_temp_file();
-
-    let network = "e2e-test-proxy-strict-dns";
-
-    let backend = create_backend_container(network, "backend", "strict-dns-backend")
+async fn assert_metrics_have_dns_status(
+    client: &reqwest::Client,
+    ferron: &ContainerAsync<GenericImage>,
+    dns_status: &str,
+) {
+    let metrics_port = ferron
+        .get_host_port_ipv4(ContainerPort::Tcp(8889))
         .await
         .unwrap();
-    let backend_ip = backend.get_bridge_ip_address().await.unwrap();
+    let label = format!("ferron_proxy_dns_status=\"{dns_status}\"");
+    let mut metrics = String::new();
+    let labelled = e2e::common::poll_until(async || {
+        metrics = client
+            .get(format!("http://localhost:{metrics_port}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        metrics.contains("ferron_proxy_dns_status=").then_some(())
+    })
+    .await;
+    assert!(
+        labelled.is_ok() && metrics.contains(&label),
+        "no metric has {label}:\n{metrics}"
+    );
+}
 
-    let named_conf = r#"
+const NAMED_CONF: &[u8] = br#"
 options {
     directory "/var/lib/bind";
     allow-query { any; };
@@ -108,13 +122,26 @@ zone "." {
     type forward;
     {{FORWARDERS}}
     forward only;
-};"#
-    .to_string();
+};"#;
 
-    bind9_config
-        .as_file_mut()
-        .write_all(named_conf.as_bytes())
+/// Proxies to a hostname that BIND resolves and requires that the proxy metrics report
+/// `dns_status` for it.
+async fn assert_dns_status(mode: &str, upstream_options: &str, dns_status: &str) {
+    e2e::common::ensure_crypto_provider();
+
+    let zones_dir = e2e::common::create_temp_dir();
+    let mut bind9_config = e2e::common::create_temp_file();
+    let mut ferron_config = e2e::common::create_temp_file();
+    let mut resolv_conf = e2e::common::create_temp_file();
+
+    let network = &format!("e2e-test-proxy-{mode}");
+
+    let backend = create_backend_container(network, "backend", "dns-backend")
+        .await
         .unwrap();
+    let backend_ip = backend.get_bridge_ip_address().await.unwrap();
+
+    bind9_config.as_file_mut().write_all(NAMED_CONF).unwrap();
 
     let zone_file = format!(
         r"$TTL 300
@@ -149,17 +176,25 @@ backend.dns.test. IN A {backend_ip}
         )
         .unwrap();
 
-    // Prepare Ferron config: use hostname, not IP
     ferron_config
         .as_file_mut()
         .write_all(
-            br"
-*:80 {
-  proxy {
-    upstream http://backend.dns.test:3000
-  }
-}
-",
+            format!(
+                r#"
+*:80 {{
+  observability {{
+    provider prometheus
+    endpoint_listen "0.0.0.0:8889"
+  }}
+  proxy {{
+    upstream http://backend.dns.test:3000 {{
+      {upstream_options}
+    }}
+  }}
+}}
+"#
+            )
+            .as_bytes(),
         )
         .unwrap();
 
@@ -174,116 +209,21 @@ backend.dns.test. IN A {backend_ip}
     let client = reqwest::Client::new();
 
     assert!(
-        super::poll_for_backend(&client, port, "strict-dns-backend").await,
-        "Failed to proxy request via strict DNS resolution"
+        super::poll_for_backend(&client, port, "dns-backend").await,
+        "Failed to proxy a request to a hostname"
     );
 
+    assert_metrics_have_dns_status(&client, &ferron, dns_status).await;
+
     ferron.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_proxy_strict_dns_resolution() {
+    assert_dns_status("strict-dns", "", "resolved").await;
 }
 
 #[tokio::test]
 async fn test_proxy_strict_dns_logical_dns_opt_out() {
-    e2e::common::ensure_crypto_provider();
-
-    let zones_dir = e2e::common::create_temp_dir();
-    let mut bind9_config = e2e::common::create_temp_file();
-    let mut ferron_config = e2e::common::create_temp_file();
-    let mut resolv_conf = e2e::common::create_temp_file();
-
-    let network = "e2e-test-proxy-logical-dns";
-
-    let backend = create_backend_container(network, "backend", "logical-dns-backend")
-        .await
-        .unwrap();
-    let backend_ip = backend.get_bridge_ip_address().await.unwrap();
-
-    let named_conf = r#"
-options {
-    directory "/var/lib/bind";
-    allow-query { any; };
-    dnssec-validation no;
-};
-
-zone "dns.test" {
-    type primary;
-    file "/etc/bind/zones/db.dns.test";
-};
-
-zone "." {
-    type forward;
-    {{FORWARDERS}}
-    forward only;
-};"#
-    .to_string();
-
-    bind9_config
-        .as_file_mut()
-        .write_all(named_conf.as_bytes())
-        .unwrap();
-
-    let zone_file = format!(
-        r"$TTL 300
-@   IN  SOA bind9. admin.dns.test. (
-            2024051901  ; serial
-            3600        ; refresh
-            1800        ; retry
-            604800      ; expire
-            300         ; minimum
-            )
-
-    IN  NS  bind9.
-
-backend.dns.test. IN A {backend_ip}
-"
-    );
-
-    std::fs::write(zones_dir.path().join("db.dns.test"), zone_file.as_bytes()).unwrap();
-
-    let bind9 = create_bind9_container(network, bind9_config.path(), zones_dir.path())
-        .await
-        .unwrap();
-
-    resolv_conf
-        .as_file_mut()
-        .write_all(
-            format!(
-                "nameserver {}\n",
-                bind9.get_bridge_ip_address().await.unwrap()
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-
-    // Prepare Ferron config: use hostname with logical_dns flag
-    ferron_config
-        .as_file_mut()
-        .write_all(
-            br"
-*:80 {
-  proxy {
-    upstream http://backend.dns.test:3000 {
-      logical_dns
-    }
-  }
-}
-",
-        )
-        .unwrap();
-
-    let ferron = create_ferron_container(network, ferron_config.path(), resolv_conf.path())
-        .await
-        .unwrap();
-
-    let port = ferron
-        .get_host_port_ipv4(ContainerPort::Tcp(80))
-        .await
-        .unwrap();
-    let client = reqwest::Client::new();
-
-    assert!(
-        super::poll_for_backend(&client, port, "logical-dns-backend").await,
-        "Failed to proxy request with logical_dns opt-out"
-    );
-
-    ferron.stop().await.unwrap();
+    assert_dns_status("logical-dns", "logical_dns", "logical_dns").await;
 }
