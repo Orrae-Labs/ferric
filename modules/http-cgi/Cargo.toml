@@ -16,6 +16,7 @@ anyhow = "1.0.102"
 memchr = "2.8.0"
 cegla-cgi = { version = "0.2.1", features = ["client"] }
 http-body = "1.0.1"
+pin-project-lite = "0.2"
 send_wrapper = "0.6.0"
 tokio = { version = "1.52.1", features = ["io-util", "sync"] }
 rustc-hash = "2.1"
@@ -27,6 +28,8 @@ nix = { version = "0.32", features = ["signal"] }
 shlex = "2.0.1"
 
 [dev-dependencies]
+futures-util = "0.3"
+send_wrapper = { version = "0.6.0", features = ["futures"] }
 tempfile = "3.27.0"
 tokio = { version = "1.52.1", features = ["macros"] }
 

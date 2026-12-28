@@ -6,12 +6,14 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::rc::Rc;
-use std::task::Context;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
 use zincio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use zincio::util::AsyncWrap;
+
+use crate::output_timeout::Activity;
 
 /// Time that a program has to exit after the request to do so.
 const TERMINATION_GRACE: Duration = Duration::from_secs(3);
@@ -65,7 +67,20 @@ impl ClientCheck {
     }
 }
 
-/// Waits for a program, with a [`ClientCheck`].
+/// The program was inactive for longer than its limit.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TimedOut;
+
+/// Waits for a program until its time limit, with a [`ClientCheck`], which also makes sure
+/// that the limit is looked at.
+///
+/// # Errors
+///
+/// Returns an error when the program was inactive for too long.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -74,11 +89,17 @@ impl ClientCheck {
     clippy::future_not_send,
     reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
 )]
-pub(crate) async fn with_client_check<F: Future + Unpin>(mut future: F) -> F::Output {
+pub(crate) async fn with_client_check<F: Future + Unpin>(
+    mut future: F,
+    activity: &Activity,
+) -> Result<F::Output, TimedOut> {
     let mut check = ClientCheck::new();
     std::future::poll_fn(|cx| {
-        let polled = Pin::new(&mut future).poll(cx);
+        let polled = Pin::new(&mut future).poll(cx).map(Ok);
         if polled.is_pending() {
+            if activity.has_timed_out() {
+                return Poll::Ready(Err(TimedOut));
+            }
             check.schedule(cx);
         }
         polled

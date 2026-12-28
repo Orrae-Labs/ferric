@@ -12,10 +12,12 @@ use ferron_observability::{
 };
 use http::Response;
 use http_body_util::BodyExt;
+use http_body_util::combinators::UnsyncBoxBody;
 use tokio::io::AsyncReadExt;
 
 use crate::config::{CgiConfiguration, InterpreterSetting};
-use crate::process::{CgiRuntime, with_client_check};
+use crate::output_timeout::{ActiveBody, Activity, emit_timeout};
+use crate::process::{CgiRuntime, ResponseGuard, with_client_check};
 use crate::util::{CgiBody, get_executable};
 
 fn default_interpreter(extension: &str) -> Option<&'static [&'static str]> {
@@ -101,42 +103,29 @@ impl Stage<HttpFileContext> for CgiStage {
 
         let is_head = request.method() == http::Method::HEAD;
         // Stops the program if the client leaves, here or while the response is sent.
-        let (runtime, mut guard) = CgiRuntime::new();
+        let (runtime, guard) = CgiRuntime::new();
+        let activity = Activity::new(config.output_timeout);
+        let request = request.map(|body| ActiveBody::new(body, activity.clone()));
 
         // The CGI client future is large, so it lives on the heap instead of in this stage's future.
+        let program = Box::pin(cegla_cgi::client::execute_cgi(
+            request,
+            runtime,
+            cmd,
+            &args,
+            env_builder,
+            Some(execute_dir_pathbuf),
+        ));
+        let Ok(result) = with_client_check(program, &activity).await else {
+            respond_with_timeout(ctx);
+            return Ok(StageOutcome::Stop);
+        };
         let (response, stderr, exit_code_option) =
-            with_client_check(Box::pin(cegla_cgi::client::execute_cgi(
-                request,
-                runtime,
-                cmd,
-                &args,
-                env_builder,
-                Some(execute_dir_pathbuf),
-            )))
-            .await
-            .map_err(|e| PipelineError::custom(e.to_string()))?;
+            result.map_err(|e| PipelineError::custom(e.to_string()))?;
 
         let process_duration = process_start.elapsed().as_secs_f64();
 
-        let (parts, body) = response.into_parts();
-        if is_head
-            || matches!(
-                parts.status,
-                http::StatusCode::NO_CONTENT | http::StatusCode::NOT_MODIFIED
-            )
-        {
-            // The server drops the body of these responses although the client is still there.
-            guard.finish();
-        }
-        let content_length = parts
-            .headers
-            .get(http::header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse().ok());
-        let response = Response::from_parts(
-            parts,
-            CgiBody::new(body, guard, content_length).boxed_unsync(),
-        );
+        let response = tracked_response(response, is_head, guard, activity, &ctx.http.events);
 
         if let Some(exit_code) = exit_code_option.filter(|code| !code.success()) {
             let exit_code_str = exit_code_label(exit_code);
@@ -174,6 +163,36 @@ impl Stage<HttpFileContext> for CgiStage {
 
         Ok(StageOutcome::Stop)
     }
+}
+
+/// The response of a program, which is stopped if the response is dropped too early.
+fn tracked_response<B>(
+    response: Response<B>,
+    is_head: bool,
+    mut guard: ResponseGuard,
+    activity: Activity,
+    events: &CompositeEventSink,
+) -> Response<UnsyncBoxBody<bytes::Bytes, std::io::Error>>
+where
+    B: http_body::Body<Data = bytes::Bytes, Error = std::io::Error> + 'static,
+{
+    let (parts, body) = response.into_parts();
+    if is_head
+        || matches!(
+            parts.status,
+            http::StatusCode::NO_CONTENT | http::StatusCode::NOT_MODIFIED
+        )
+    {
+        // The server drops the body of these responses although the client is still there.
+        guard.finish();
+    }
+    let content_length = parts
+        .headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok());
+    let body = CgiBody::new(body, guard, content_length, activity, events.clone());
+    Response::from_parts(parts, body.boxed_unsync())
 }
 
 const REQUEST_UNIT: &str = "{request}";
@@ -439,6 +458,27 @@ fn respond_with_failed_exit(ctx: &mut HttpFileContext, exit_code_str: String) {
     log_fields.insert(
         "ferron.cgi.exit_code".into(),
         CustomAccessLogField::String(exit_code_str),
+    );
+}
+
+/// Answers with a 504 error and records that the program sent no headers in time.
+fn respond_with_timeout(ctx: &mut HttpFileContext) {
+    let script_path = ctx.file_path.to_string_lossy().to_string();
+    emit_timeout(
+        &ctx.http.events,
+        ferron_http::trace_context::current_event_trace_context(&ctx.http),
+    );
+    ctx.http.res = Some(HttpResponse::BuiltinError(504, None));
+    let span_attributes = ctx.get_span_attributes();
+    span_attributes.insert("error.type", TraceAttributeValue::StaticStr("timeout"));
+    span_attributes.insert("http.response.status_code", TraceAttributeValue::I64(504));
+    span_attributes.insert(
+        "ferron.cgi.script_path",
+        TraceAttributeValue::String(script_path.clone()),
+    );
+    custom_access_log_fields(&mut ctx.http).insert(
+        "ferron.cgi.script_path".into(),
+        CustomAccessLogField::String(script_path),
     );
 }
 
@@ -737,6 +777,151 @@ mod tests {
                     polls.get()
                 });
             assert!(polls >= 2, "{polls} polls");
+        }
+    }
+
+    /// Limits the time that the program of a request can be quiet.
+    #[cfg(unix)]
+    fn set_output_timeout(
+        ctx: &mut super::HttpFileContext,
+        timeout: ferron_core::config::ServerConfigurationValue,
+    ) {
+        use std::sync::Arc;
+
+        use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+
+        let block = |name: &str, args, children| ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    name.to_string(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args,
+                        children,
+                        span: None,
+                    }],
+                ))
+                .collect(),
+            ),
+            ..Default::default()
+        };
+        let cgi = block("output_timeout", vec![timeout], None);
+        ctx.http
+            .configuration
+            .add_layer(Arc::new(block("cgi", Vec::new(), Some(cgi))));
+    }
+
+    // Requirement: a program that sends nothing for too long is stopped, also
+    // when the server never notices that the client is gone, as with HTTP/1.1.
+    #[cfg(unix)]
+    #[test]
+    fn a_quiet_program_is_stopped() {
+        use super::*;
+        use ferron_core::config::ServerConfigurationValue;
+
+        const QUIET: &str = "trap 'touch stopped; exit' TERM\nwhile :; do sleep 0.1; done\n";
+        for (output, answers) in [
+            ("", false),
+            ("printf 'Content-Type: text/plain\\n\\nfirst'\n", true),
+        ] {
+            let program = format!("#!/bin/sh\n{output}{QUIET}");
+            let (root, mut ctx) = program_request(&program, http::Method::GET, &[]);
+            set_output_timeout(
+                &mut ctx,
+                ServerConfigurationValue::String("1s".to_string(), None),
+            );
+            zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    if answers {
+                        let mut body = start(&mut ctx).await.into_body();
+                        let frame = body.frame().await.unwrap().unwrap();
+                        assert_eq!(frame.into_data().unwrap(), "first");
+                        // An error, so that the client can tell that the response is cut off.
+                        let error = body.frame().await.unwrap().unwrap_err();
+                        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+                        assert!(body.frame().await.is_none());
+                        assert!(wait_for(&root, "stopped").await, "{program}");
+                    } else {
+                        ctx.file = Some(
+                            ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                                .await
+                                .unwrap(),
+                        );
+                        assert_eq!(CgiStage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
+                        assert!(matches!(
+                            ctx.http.res,
+                            Some(HttpResponse::BuiltinError(504, None))
+                        ));
+                        assert!(wait_for(&root, "stopped").await, "{program}");
+                    }
+                });
+        }
+    }
+
+    /// A request body of six parts with pauses.
+    #[cfg(unix)]
+    fn slow_upload() -> ferron_http::HttpRequest {
+        use http_body_util::BodyExt;
+
+        let parts = futures_util::stream::unfold(0, |sent| async move {
+            if sent == 6 {
+                return None;
+            }
+            zincio::time::sleep(std::time::Duration::from_millis(400)).await;
+            let part = http_body::Frame::data(bytes::Bytes::from_static(b"x"));
+            Some((Ok::<_, std::io::Error>(part), sent + 1))
+        });
+        let body = http_body_util::StreamBody::new(send_wrapper::SendWrapper::new(Box::pin(parts)));
+        http::Request::new(body.boxed_unsync())
+    }
+
+    // Requirement: a program that takes longer than the limit can finish while
+    // it sends output or gets data from the client, or without a limit.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_program_can_finish() {
+        use super::*;
+        use ferron_core::config::ServerConfigurationValue;
+
+        let limit = || ServerConfigurationValue::String("1s".to_string(), None);
+        let head = "printf 'Content-Type: text/plain\\n\\n'";
+        for (program, timeout, uploads, expected) in [
+            (
+                format!("{head}\nfor i in 1 2 3 4 5 6; do sleep 0.4; printf x; done"),
+                limit(),
+                false,
+                "xxxxxx",
+            ),
+            (
+                format!("received=$(cat)\n{head}\nprintf $received"),
+                limit(),
+                true,
+                "xxxxxx",
+            ),
+            (
+                format!("sleep 2.5\n{head}\nprintf x"),
+                ServerConfigurationValue::Boolean(false, None),
+                false,
+                "x",
+            ),
+        ] {
+            let program = format!("#!/bin/sh\n{program}\n");
+            let (_root, mut ctx) = program_request(&program, http::Method::POST, &[]);
+            set_output_timeout(&mut ctx, timeout);
+            if uploads {
+                ctx.http.req = Some(slow_upload());
+            }
+            let body = zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let body = start(&mut ctx).await.into_body();
+                    body.collect().await.unwrap().to_bytes()
+                });
+            assert_eq!(body, expected, "{program}");
         }
     }
 

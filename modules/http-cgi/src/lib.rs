@@ -7,6 +7,7 @@ use ferron_http::{HttpContext, HttpFileContext};
 use crate::stages::{CgiInjectStage, CgiStage};
 
 mod config;
+mod output_timeout;
 mod process;
 mod stages;
 mod util;
@@ -63,6 +64,17 @@ impl ferron_core::loader::ModuleLoader for CgiModuleLoader {
                     name: "environment",
                     usage: "environment <name> <value>",
                     description: "This directive sets a CGI environment variable.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: None,
+                },
+                DirectiveSubblock::custom("http_cgi"),
+            )
+            .register(
+                Directive {
+                    name: "output_timeout",
+                    usage: "output_timeout <duration|false>",
+                    description: "This directive sets how long a CGI program can go without output before Ferron stops it.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
                     subblock_link: None,

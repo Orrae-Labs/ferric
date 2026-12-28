@@ -1,6 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
+use ferron_core::config::ServerConfigurationValue;
 use ferron_http::HttpContext;
+
+use crate::output_timeout::DEFAULT_OUTPUT_TIMEOUT;
 
 /*
   cgi {
@@ -8,6 +12,8 @@ use ferron_http::HttpContext;
     interpreter ".php" php-cgi ...
     # or interpreter ".php" false
     environment "A" "B"
+    output_timeout "5m"
+    # or output_timeout false
   }
 */
 
@@ -19,6 +25,8 @@ pub(crate) struct CgiConfiguration {
     pub additional_extensions: HashSet<String>,
     pub interpreters: HashMap<String, InterpreterSetting>,
     pub environment: HashMap<String, String>,
+    /// `None` means no limit.
+    pub output_timeout: Option<Duration>,
 }
 
 #[expect(
@@ -41,6 +49,7 @@ impl CgiConfiguration {
                 additional_extensions: HashSet::new(),
                 interpreters: HashMap::new(),
                 environment: HashMap::new(),
+                output_timeout: Some(DEFAULT_OUTPUT_TIMEOUT),
             });
         };
 
@@ -90,10 +99,35 @@ impl CgiConfiguration {
             }
         }
 
+        let output_timeout = cgi_children
+            .get_value("output_timeout")
+            .map_or(Some(Some(DEFAULT_OUTPUT_TIMEOUT)), parse_output_timeout)
+            .unwrap_or(Some(DEFAULT_OUTPUT_TIMEOUT));
+
         Some(Self {
             additional_extensions,
             interpreters,
             environment,
+            output_timeout,
         })
     }
+}
+
+/// The time limit that a value sets, with `Some(None)` for `false`. `None` if it is invalid.
+#[expect(
+    clippy::option_option,
+    reason = "an invalid value and no limit are different, and both callers handle them at once"
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_output_timeout(value: &ServerConfigurationValue) -> Option<Option<Duration>> {
+    if value.as_boolean() == Some(false) {
+        return Some(None);
+    }
+    value
+        .as_duration()
+        .filter(|duration| !duration.is_zero())
+        .map(Some)
 }

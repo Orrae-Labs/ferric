@@ -1,6 +1,8 @@
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
 
+use crate::config::parse_output_timeout;
+
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -59,9 +61,47 @@ impl ferron_core::config::validator::ConfigurationValidator for CgiConfiguration
             }
 
             ferron_core::validate_nested!(cgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+            for entry in cgi.directives.get("output_timeout").into_iter().flatten() {
+                sub.insert("output_timeout".to_string());
+                let is_usable =
+                    matches!(entry.args.as_slice(), [value] if parse_output_timeout(value).is_some());
+                if !is_usable {
+                    return Err(ConfigurationValidationError::from(
+                        "Invalid `output_timeout` in the `cgi` block: expected a duration above zero and of at most 100 years, or `false`",
+                    )
+                    .with_span(entry_span(entry)));
+                }
+            }
             ferron_core::check_unused_subdirectives!(cgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_output_timeout;
+    use ferron_core::config::ServerConfigurationValue as Value;
+    use std::time::Duration;
+
+    // Requirement: a limit that cannot be applied is refused, and does not
+    // turn the limit off.
+    #[test]
+    fn unusable_output_timeouts_are_refused() {
+        let text = |value: &str| Value::String(value.to_string(), None);
+        for (value, expected) in [
+            (Value::Number(90, None), Some(Some(Duration::from_secs(90)))),
+            (text("2h"), Some(Some(Duration::from_hours(2)))),
+            (Value::Boolean(false, None), Some(None)),
+            (Value::Boolean(true, None), None),
+            (Value::Number(0, None), None),
+            (Value::Number(-1, None), None),
+            (Value::Number(i64::MAX, None), None),
+            (text("0s"), None),
+            (text("soon"), None),
+        ] {
+            assert_eq!(parse_output_timeout(&value), expected, "{value:?}");
+        }
     }
 }

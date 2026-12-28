@@ -1,9 +1,13 @@
 use std::error::Error;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use bytes::Buf;
+use ferron_observability::CompositeEventSink;
 use zincio::fs;
 
+use crate::output_timeout::{Activity, emit_timeout};
 use crate::process::{ClientCheck, ResponseGuard};
 
 #[cfg(unix)]
@@ -103,21 +107,41 @@ pub(crate) async fn get_executable(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct CgiBody<B> {
-    inner: send_wrapper::SendWrapper<(std::pin::Pin<Box<B>>, ClientCheck)>,
-    guard: ResponseGuard,
+    inner: send_wrapper::SendWrapper<LocalParts<B>>,
+    /// `None` once the program was stopped because of its time limit.
+    guard: Option<ResponseGuard>,
     /// Bytes until the announced end, which the server doesn't read past.
     remaining: Option<u64>,
 }
 
+/// What can't leave the thread.
+struct LocalParts<B> {
+    body: Pin<Box<B>>,
+    client_check: ClientCheck,
+    activity: Activity,
+    events: CompositeEventSink,
+}
+
 impl<B> CgiBody<B> {
-    #[inline]
-    pub(crate) fn new(inner: B, mut guard: ResponseGuard, content_length: Option<u64>) -> Self {
+    pub(crate) fn new(
+        inner: B,
+        mut guard: ResponseGuard,
+        content_length: Option<u64>,
+        activity: Activity,
+        events: CompositeEventSink,
+    ) -> Self {
         if content_length == Some(0) {
             guard.finish();
         }
+        activity.record();
         Self {
-            inner: send_wrapper::SendWrapper::new((Box::pin(inner), ClientCheck::new())),
-            guard,
+            inner: send_wrapper::SendWrapper::new(LocalParts {
+                body: Box::pin(inner),
+                client_check: ClientCheck::new(),
+                activity,
+                events,
+            }),
+            guard: Some(guard),
             remaining: content_length,
         }
     }
@@ -125,32 +149,45 @@ impl<B> CgiBody<B> {
 
 impl<B> http_body::Body for CgiBody<B>
 where
-    B: http_body::Body + 'static,
+    B: http_body::Body<Error = std::io::Error> + 'static,
 {
     type Data = B::Data;
-    type Error = B::Error;
+    type Error = std::io::Error;
 
-    #[inline]
     fn poll_frame(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        let (body, client_check) = &mut *self.inner;
-        let polled = body.as_mut().poll_frame(cx);
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let this = &mut *self;
+        let Some(guard) = &mut this.guard else {
+            return Poll::Ready(None);
+        };
+        let parts = &mut *this.inner;
+        let polled = parts.body.as_mut().poll_frame(cx);
         match &polled {
-            std::task::Poll::Ready(None) => self.guard.finish(),
-            std::task::Poll::Ready(Some(Ok(frame))) => {
-                if let (Some(remaining), Some(data)) = (self.remaining, frame.data_ref()) {
+            Poll::Ready(None) => guard.finish(),
+            Poll::Ready(Some(Ok(frame))) => {
+                parts.activity.record();
+                if let (Some(remaining), Some(data)) = (this.remaining, frame.data_ref()) {
                     let length = u64::try_from(data.remaining()).unwrap_or(u64::MAX);
                     let remaining = remaining.saturating_sub(length);
-                    self.remaining = Some(remaining);
+                    this.remaining = Some(remaining);
                     if remaining == 0 {
-                        self.guard.finish();
+                        guard.finish();
                     }
                 }
             }
-            std::task::Poll::Ready(Some(Err(_))) => {}
-            std::task::Poll::Pending => client_check.schedule(cx),
+            Poll::Ready(Some(Err(_))) => {}
+            Poll::Pending if parts.activity.has_timed_out() => {
+                emit_timeout(&parts.events, None);
+                // Stops the program.
+                this.guard = None;
+                return Poll::Ready(Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "the CGI program sent no output for too long",
+                ))));
+            }
+            Poll::Pending => parts.client_check.schedule(cx),
         }
         polled
     }

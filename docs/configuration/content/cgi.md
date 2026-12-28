@@ -90,6 +90,28 @@ Ferron also drops request headers whose name contains a character other than let
 
 Ferron sets the working directory to the directory that contains the script file. If a script exits with a non-zero status, Ferron returns `500 Internal Server Error`. It trims the stderr output and logs a `WARN` message.
 
+### `output_timeout`
+
+| Nested directive | Arguments                 | Description                                                      | Default |
+| ---------------- | ------------------------- | ---------------------------------------------------------------- | ------- |
+| `output_timeout` | `<duration>` or `false`   | How long a script can go without output before Ferron stops it.  | `5m`    |
+
+```ferron
+example.com {
+    cgi {
+        output_timeout "30m"
+    }
+}
+```
+
+The time starts again with each part of the response that the script sends, and with each part of the request body that it receives. A script can thus run for as long as it likes while it sends something from time to time. Output on stderr doesn't count.
+
+If the script has not sent its headers in time, the client gets `504 Gateway Timeout`. If it has, Ferron cuts the response off, so that the client can tell that it is incomplete. In both cases, Ferron logs a warning and stops the script in the same way as for [disconnected clients](#disconnected-clients).
+
+Until the headers arrive, the [`timeout`](/docs/configuration/server/host#timeout) of the request applies as well, which is 5 minutes by default. For a script that needs longer to answer, raise both.
+
+`false` turns the limit off. Scripts that hang then keep running until their client is gone, and over HTTP/1.1 even longer.
+
 ## Default interpreters
 
 Ferron uses these interpreters when no `interpreter` directive matches.
@@ -168,7 +190,7 @@ When the client goes away before the response is complete, Ferron stops the scri
 How soon Ferron notices depends on the protocol:
 
 - With HTTP/2, within about a second.
-- With HTTP/1.1, only after the script has sent about 16 KB more, or closes its output. A script that sends nothing more keeps running, so give scripts a time limit of their own if clients can start long ones.
+- With HTTP/1.1, only after the script has sent about 16 KB more, or closes its output. A script that sends nothing more runs until its [`output_timeout`](#output_timeout), so choose a short one if clients can start scripts that take long.
 
 To finish work regardless of the client, complete the response first, or start a separate process for the work.
 
@@ -195,13 +217,14 @@ Ferron logs a `WARN` message when a CGI script exits with a non-zero status and 
 | Event                | Level | Attributes                                                         |
 | -------------------- | ----- | ------------------------------------------------------------------ |
 | CGI errors on stderr | WARN  | `error.message` (string): trimmed stderr output from the CGI process. |
+| CGI program timed out | WARN | none                                                              |
 
 ### Metrics
 
 | Metric                        | Type      | Attributes                                                    | Description                                             |
 | ----------------------------- | --------- | ------------------------------------------------------------- | ------------------------------------------------------- |
 | `ferron.cgi.requests`         | Counter   | none                                                          | CGI requests processed.                                 |
-| `ferron.cgi.failures`         | Counter   | `error.type` (`non_zero_exit_code`), `ferron.cgi.exit_code`   | CGI requests that failed with a non-zero exit code.     |
+| `ferron.cgi.failures`         | Counter   | `error.type` (`non_zero_exit_code`, `timeout`), `ferron.cgi.exit_code` (not for `timeout`) | CGI requests that failed with a non-zero exit code or exceeded `output_timeout`. |
 | `ferron.cgi.process.duration` | Histogram | none                                                          | CGI process run time.                                   |
 | `ferron.cgi.stderr_errors`    | Counter   | none                                                          | CGI requests that wrote to stderr.                      |
 
