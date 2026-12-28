@@ -74,14 +74,21 @@ impl std::error::Error for RedisBackendError {
 
 /// Lua token-bucket emulation.
 ///
-/// `KEYS[1]` = bucket hash key, `ARGV` = `capacity, refill_per_sec, now_ms, ttl_ms`.
+/// `KEYS[1]` = bucket hash key, `ARGV` = `capacity, refill_per_sec, ttl_ms`.
 /// Stored hash fields: `tokens` (float), `ts` (ms). Returns `{allowed, retry_after_ms}`.
+///
+/// The time comes from the server, because the clocks of the instances that share a
+/// bucket differ. Servers before Redis 5 only let a script write after `TIME` when it
+/// calls `replicate_commands`; on newer ones, that call has no effect.
 const TOKEN_BUCKET_LUA: &str = r"
 local key = KEYS[1]
 local capacity = tonumber(ARGV[1])
 local refill_rate = tonumber(ARGV[2])
-local now_ms = tonumber(ARGV[3])
-local ttl_ms = tonumber(ARGV[4])
+local ttl_ms = tonumber(ARGV[3])
+
+if redis.replicate_commands then redis.replicate_commands() end
+local time = redis.call('TIME')
+local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 
 local data = redis.call('HMGET', key, 'tokens', 'ts')
 local tokens = tonumber(data[1])
@@ -172,9 +179,6 @@ impl RedisBackend {
     ) -> Result<RateLimitDecision, RedisBackendError> {
         let redis_key = format!("{}{}", backend.key_prefix, namespaced_key);
         let ttl_ms = i64::try_from(ttl_secs.saturating_mul(1000).max(1000)).unwrap_or(i64::MAX);
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
 
         let op = async move {
             let mut manager = backend
@@ -192,7 +196,6 @@ impl RedisBackend {
                 .key(redis_key)
                 .arg(i64::try_from(capacity).unwrap_or(i64::MAX))
                 .arg(refill_rate)
-                .arg(now_ms)
                 .arg(ttl_ms)
                 .invoke_async(&mut manager)
                 .await;
@@ -336,6 +339,34 @@ mod tests {
         Some(args)
     }
 
+    // Requirement: the clocks of the instances have no influence on a bucket.
+    // Where they differ, each switch between instances would add tokens.
+    #[tokio::test]
+    async fn an_instance_does_not_send_its_time() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}/0", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = stream.into_split();
+            let mut reader = tokio::io::BufReader::new(reader);
+            while let Some(args) = read_command(&mut reader).await {
+                if args.first().is_some_and(|name| name == "EVALSHA") {
+                    writer.write_all(b"*2\r\n:1\r\n:0\r\n").await.unwrap();
+                    return args;
+                }
+                writer.write_all(b"+OK\r\n").await.unwrap();
+            }
+            Vec::new()
+        });
+
+        let backend = RedisBackend::new(&url, "p:".into(), Duration::from_secs(5)).unwrap();
+        backend.try_consume("k", 7, 2.5, 60).await.unwrap();
+        let args = server.await.unwrap();
+        assert_eq!(args[2..], ["1", "p:k", "7", "2.5", "60000"]);
+    }
+
     // Requirement: one slow check does not hold up the others. The server here
     // answers no check before it has got all of them.
     #[tokio::test]
@@ -379,6 +410,43 @@ mod tests {
             std::assert_matches!(check.await.unwrap(), Ok(RateLimitDecision::Allowed));
         }
         server.abort();
+    }
+
+    // Requirement: a bucket refills with the time that passed for the server.
+    #[tokio::test]
+    #[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
+    async fn redis_refills_by_the_clock_of_the_server() {
+        let url = TEST_REDIS_URL;
+        let backend = RedisBackend::new(url, String::new(), Duration::from_secs(2)).unwrap();
+        let mut connection = redis::Client::open(url)
+            .unwrap()
+            .get_multiplexed_async_connection()
+            .await
+            .unwrap();
+        let key = format!("test:rl:clock:{}", unique_suffix());
+        let (secs, micros): (i64, i64) = redis::cmd("TIME")
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        // One token per 1000 seconds.
+        let server_ms = secs * 1000 + micros / 1000;
+        for (ts, allowed) in [(server_ms - 1_001_000, true), (server_ms, false)] {
+            redis::cmd("HSET")
+                .arg(&key)
+                .arg(&["tokens", "0", "ts", &ts.to_string()])
+                .query_async::<()>(&mut connection)
+                .await
+                .unwrap();
+            let decision = backend.try_consume(&key, 1, 0.001, 60).await.unwrap();
+            assert_eq!(decision == RateLimitDecision::Allowed, allowed, "{ts}");
+            let stored: i64 = redis::cmd("HGET")
+                .arg(&key)
+                .arg("ts")
+                .query_async(&mut connection)
+                .await
+                .unwrap();
+            assert!((server_ms..server_ms + 60_000).contains(&stored));
+        }
     }
 
     #[tokio::test]

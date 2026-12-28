@@ -126,7 +126,9 @@ example.com {
 
 `url` must start with `redis://` or `valkey://`. TLS connections (`rediss://`) are not supported and are a configuration error. Keep the traffic on a trusted network, or send it through a TLS tunnel such as `stunnel` or a VPN.
 
-Redis uses the same token bucket rules as memory, through an atomic Lua script: capacity `rate + burst`, refill `rate` per second, and key TTL `bucket_ttl`.
+Redis uses the same token bucket rules as memory, through an atomic Lua script: capacity `rate + burst`, refill `rate` per second, and key TTL `bucket_ttl`. The script uses the clock of the Redis server, so the clocks of the Ferron instances don't need to match.
+
+If you restrict the Redis user with an ACL, allow it to use the keys under `key_prefix` and the commands `EVALSHA`, `SCRIPT LOAD`, `HMGET`, `HSET`, `PEXPIRE` and `TIME`.
 
 `fail_open true`, the default, favors availability. Traffic is allowed during a Redis outage. For high-security endpoints such as login, set `fail_open false`. Either way, Ferron emits `ferron.ratelimit.backend_errors` and a `WARN` log on backend failures.
 
