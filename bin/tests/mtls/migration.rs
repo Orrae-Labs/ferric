@@ -1245,3 +1245,22 @@ fn blocks_that_came_before_a_host_are_reported_in_a_migration() {
         assert_eq!(has_warning, is_reported, "{kdl} {warnings:?}");
     }
 }
+
+// Requirement: a condition can compare with a variable on the right.
+#[test]
+fn variables_on_the_right_stay_variables_after_a_migration() {
+    let lab = Lab::new();
+    for (subcondition, header, status) in [
+        ("is_equal \"a\" \"{header:X-A}\"", "X-A: a", 200),
+        ("is_equal \"a\" \"{header:X-A}\"", "X-A: b", 404),
+        ("is_not_equal \"a\" \"{header:X-A}\"", "X-A: a", 404),
+        ("is_not_equal \"a\" \"{header:X-A}\"", "X-A: b", 200),
+        ("is_language \"en\"", "Accept-Language: en", 200),
+        ("is_language \"en\"", "Accept-Language: de", 404),
+    ] {
+        let kdl = format!(
+            "localhost:PORT {{\ncondition \"C\" {{\n{subcondition}\n}}\nif \"C\" {{\nstatus 200\n}}\nif_not \"C\" {{\nstatus 404\n}}\n}}\n"
+        );
+        check_requests(&lab, &kdl, &[("/", Some(header), status)]);
+    }
+}

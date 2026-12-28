@@ -3475,11 +3475,27 @@ fn translate_subcondition(
     Ok(Subcondition::Expression(expression))
 }
 
-const fn matcher_expression(
+/// Ferron 3 reads a variable on the right only in quotes and braces, and other text
+/// there as itself.
+fn matcher_expression(
     left: ferronconf::Operand,
     right: ferronconf::Operand,
     op: ferronconf::Operator,
 ) -> ferronconf::MatcherExpression {
+    let is_plain = |name: &String| {
+        name.chars()
+            .all(|character| character.is_alphanumeric() || matches!(character, '_' | '-'))
+    };
+    let right = match right {
+        // Another name stays as it is, so that it is refused as a name.
+        ferronconf::Operand::Identifier(path, span) if path.iter().all(is_plain) => {
+            ferronconf::Operand::String(format!("{{{{{}}}}}", path.join(".")), span)
+        }
+        ferronconf::Operand::Identifier(..)
+        | ferronconf::Operand::String(..)
+        | ferronconf::Operand::Integer(..)
+        | ferronconf::Operand::Float(..) => right,
+    };
     ferronconf::MatcherExpression {
         left,
         right,
