@@ -712,16 +712,19 @@ impl<'a> SupplierCheck<'a> {
             });
         }
         let mut found = Vec::new();
+        let mut has_own = false;
         on_listener.for_each_match(ip, host, |group| {
             for &other in group {
                 let is_same_host = block.is_same_host(other);
-                if is_same_host && has_own_https {
+                // This drops less specific blocks, but not a directive of the host.
+                if is_same_host && has_own_https && !has_own {
                     found.clear();
                 }
                 let Some(statement) = &other.statement else {
                     continue;
                 };
                 if is_same_host {
+                    has_own = true;
                     from_https.clear();
                     found.clear();
                 } else if block.is_loopback_alias(other) {

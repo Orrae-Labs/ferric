@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 
+use ferron_core::config::ServerConfiguration;
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     ConfigurationValidatorScopedKey,
@@ -121,8 +122,15 @@ fn listeners(registry: &Arc<Registry>, config: &str) -> Listeners {
 }
 
 fn load(registry: &Arc<Registry>, config: &str) -> Result<Listeners, String> {
+    load_parsed(registry, &crate::config::testing::parse(config))
+}
+
+fn load_parsed(
+    registry: &Arc<Registry>,
+    config: &ServerConfiguration,
+) -> Result<Listeners, String> {
     let listeners = BasicHttpModuleLoader::default()
-        .build_listeners(registry, &crate::config::testing::parse(config))
+        .build_listeners(registry, config)
         .map_err(|error| error.to_string())?;
     let tcp = listeners
         .tcp
@@ -883,8 +891,12 @@ fn cleartext_listeners_know_the_hosts_with_client_auth() {
 }
 
 fn validation_error(config: &str) -> Option<String> {
+    parsed_validation_error(&crate::config::testing::parse(config))
+}
+
+fn parsed_validation_error(config: &ServerConfiguration) -> Option<String> {
     BasicHttpModuleLoader::default()
-        .validate_configuration(&crate::config::testing::parse(config))
+        .validate_configuration(config)
         .err()
         .map(|error| error.to_string())
 }
@@ -1380,6 +1392,8 @@ fn a_block_that_asks_for_no_certificate_does_not_see_it() {
 #[derive(Clone, Copy, Debug)]
 struct GeneratedBlock {
     host: &'static str,
+    /// Whether the block is only for the host on `BOUND_IP`.
+    is_on_address: bool,
     port: Option<u16>,
     tls: GeneratedTls,
 }
@@ -1450,6 +1464,21 @@ fn covers(host: &str, name: &str) -> bool {
     })
 }
 
+fn placeholder_index(host: &str) -> Option<usize> {
+    let index = host.strip_prefix("on-address-")?.strip_suffix(".test")?;
+    index.parse().ok()
+}
+
+/// What a nested `tls` directive is in: the start and the end.
+const NESTING: [(&str, &str); 6] = [
+    ("location /x {", "}"),
+    ("if any {", "}"),
+    ("if_not any {", "}"),
+    ("handle_error 404 {", "}"),
+    ("location /x {\n if any {", "}\n }"),
+    ("if_not any {\n location /x {\n handle_error {", "}\n }\n }"),
+];
+
 impl Generated {
     /// Pseudorandom, but the same for the same `seed`.
     fn new(seed: u64) -> Self {
@@ -1504,18 +1533,11 @@ impl Generated {
         // Content whose TLS comes from another block, if from any.
         let content = GeneratedBlock {
             host: hosts[choose(3)],
+            is_on_address: false,
             port: None,
             tls: GeneratedTls::None,
         };
         let (http, https) = default_ports[choose(default_ports.len())];
-        let nesting = [
-            ("location /x {", "}"),
-            ("if any {", "}"),
-            ("if_not any {", "}"),
-            ("handle_error 404 {", "}"),
-            ("location /x {\n if any {", "}\n }"),
-            ("if_not any {\n location /x {\n handle_error {", "}\n }\n }"),
-        ];
         let requested = [
             "a.example.test",
             "b.example.test",
@@ -1524,23 +1546,55 @@ impl Generated {
             BOUND_IP,
         ];
         let first_requested = choose(requested.len());
+        let mut blocks = vec![content];
+        for _ in 0..2 + choose(3) {
+            // Often the host of the block before it again, or only on one address.
+            let previous = blocks[blocks.len() - 1];
+            let has_name = previous.host != "*" && !is_address(previous.host);
+            let is_on_address = has_name && choose(2) == 0;
+            let host = if is_on_address || choose(3) == 0 {
+                previous.host
+            } else {
+                hosts[choose(hosts.len())]
+            };
+            let port = if is_on_address {
+                previous.port
+            } else {
+                ports[choose(ports.len())]
+            };
+            blocks.push(GeneratedBlock {
+                host,
+                is_on_address,
+                port,
+                tls: tls[choose(tls.len())],
+            });
+        }
         Self {
-            global: tls[[0, 0, 0, 0, 2, 4, 6, 6, 8][choose(9)]],
+            global: tls[[0, 0, 0, 0, 2, 4, 4, 6, 6, 8][choose(10)]],
             socket: cfg!(unix) && choose(6) == 0,
             http,
             https,
-            blocks: std::iter::once(content)
-                .chain((0..2 + choose(3)).map(|_| GeneratedBlock {
-                    host: hosts[choose(hosts.len())],
-                    port: ports[choose(ports.len())],
-                    tls: tls[choose(tls.len())],
-                }))
-                .collect(),
-            nested_tls: (choose(12) == 0).then(|| nesting[choose(nesting.len())]),
+            blocks,
+            nested_tls: (choose(12) == 0).then(|| NESTING[choose(NESTING.len())]),
             requested: (0..2)
                 .map(|offset| requested[(first_requested + 2 * offset) % requested.len()])
                 .collect(),
         }
+    }
+
+    /// The configuration with the blocks for a hostname on one address, which
+    /// only JSON configurations can have. In the text, they have another name.
+    fn parse(&self, config: &str) -> ServerConfiguration {
+        let mut parsed = crate::config::testing::parse(config);
+        let ports = parsed.ports.get_mut("http").unwrap();
+        for (filters, _) in ports.iter_mut().flat_map(|port| &mut port.hosts) {
+            let placeholder = filters.host.as_deref().and_then(placeholder_index);
+            if let Some(index) = placeholder {
+                filters.host = Some(self.blocks[index].host.to_owned());
+                filters.ip = Some(BOUND_IP.parse().unwrap());
+            }
+        }
+        parsed
     }
 
     fn config(&self) -> String {
@@ -1567,10 +1621,14 @@ impl Generated {
                 .map_or_else(String::new, |(start, end)| {
                     format!("{start}\n {}\n {end}", tls(REQUIRED))
                 });
+            let host = if block.is_on_address {
+                format!("on-address-{index}.test")
+            } else {
+                block.host.to_owned()
+            };
             writeln!(
                 config,
-                "{}{port} {{\n {}\n https_redirect false\n root \"{index}\"\n {nested}\n}}",
-                block.host,
+                "{host}{port} {{\n {}\n https_redirect false\n root \"{index}\"\n {nested}\n}}",
                 block.tls.directive()
             )
             .unwrap();
@@ -1578,25 +1636,33 @@ impl Generated {
         config
     }
 
-    /// What all `tls` directives that apply to a host need in connections on the
-    /// ports that `is_port` accepts: its own, or else the global one and those of
-    /// the blocks that cover it on every address.
-    fn needs(&self, host: &str, is_port: impl Fn(Option<u16>) -> bool) -> Vec<String> {
+    /// What all `tls` directives that apply to the host of `block` need in
+    /// connections on the ports that `is_port` accepts: its own, or else the
+    /// global one and those of the blocks that cover it on every address.
+    fn needs(&self, block: &GeneratedBlock, is_port: impl Fn(Option<u16>) -> bool) -> Vec<String> {
         let stated = || {
             self.blocks
                 .iter()
-                .filter(|block| is_port(block.port) && block.tls != GeneratedTls::None)
+                .filter(|other| is_port(other.port) && other.tls != GeneratedTls::None)
         };
-        let own: Vec<_> = stated().filter(|block| block.host == host).collect();
-        let covering = stated().filter(|block| covers(block.host, host));
-        let applicable: Vec<_> = if own.is_empty() {
-            covering
-                .map(|block| block.tls)
-                .chain([self.global])
+        let of_host = |is_on_address: bool| -> Vec<_> {
+            stated()
+                .filter(|other| other.host == block.host && other.is_on_address == is_on_address)
+                .map(|other| other.tls)
                 .collect()
-        } else {
-            own.into_iter().map(|block| block.tls).collect()
         };
+        let mut applicable = of_host(block.is_on_address);
+        if applicable.is_empty() {
+            applicable = of_host(false);
+        }
+        if applicable.is_empty() {
+            let covering =
+                stated().filter(|other| !other.is_on_address && covers(other.host, block.host));
+            applicable = covering
+                .map(|other| other.tls)
+                .chain([self.global])
+                .collect();
+        }
         applicable
             .into_iter()
             .filter_map(GeneratedTls::needs)
@@ -1607,26 +1673,27 @@ impl Generated {
     /// the documentation and not by the code that is tested.
     fn needs_of(&self, block: &GeneratedBlock) -> Vec<String> {
         if self.socket {
-            return self.needs(block.host, |_| true);
+            return self.needs(block, |_| true);
         }
         let is_on = |port: Option<u16>, default: Option<u16>| port.is_none() || port == default;
-        let is_merged = self
-            .blocks
-            .iter()
-            .any(|other| other.host == block.host && other.port.is_none());
+        let is_merged = self.blocks.iter().any(|other| {
+            other.host == block.host
+                && other.is_on_address == block.is_on_address
+                && other.port.is_none()
+        });
         let on_http = || {
-            self.needs(block.host, |port| {
+            self.needs(block, |port| {
                 is_on(port, self.http) || (is_merged && port == self.https)
             })
         };
-        let on_https = || self.needs(block.host, |port| is_on(port, self.https));
+        let on_https = || self.needs(block, |port| is_on(port, self.https));
         if block.port.is_some() {
             return if block.port == self.http {
                 on_http()
             } else if block.port == self.https {
                 on_https()
             } else {
-                self.needs(block.host, |port| port == block.port)
+                self.needs(block, |port| port == block.port)
             };
         }
         // No automatic certificate is for all hosts.
@@ -1796,10 +1863,12 @@ fn no_accepted_configuration_opens_protected_content() {
     let mut accepted = 0;
     let mut protected = 0;
     let mut over_http3 = 0;
-    for seed in 0..600 {
+    // Seeds that find the bugs that this test was made for.
+    for seed in 500..1100 {
         let generated = Generated::new(seed);
         let config = generated.config();
-        let error = validation_error(&config);
+        let parsed = generated.parse(&config);
+        let error = parsed_validation_error(&parsed);
         assert!(
             generated.nested_tls.is_none() || error.is_some(),
             "seed {seed}:\n{config}"
@@ -1809,7 +1878,7 @@ fn no_accepted_configuration_opens_protected_content() {
         }
         for automatic in [false, true] {
             // Without ACME, a configuration can still be refused here.
-            let Ok(listeners) = load(&registry(automatic), &config) else {
+            let Ok(listeners) = load_parsed(&registry(automatic), &parsed) else {
                 continue;
             };
             accepted += 1;
@@ -2259,6 +2328,52 @@ fn nested_directives_do_not_supply_tls() {
             .find(|(port, _)| *port == Some(443))
             .unwrap();
         assert!(https.tls_resolver.is_some(), "{config}");
+    }
+}
+
+// Requirement: a block for a hostname on one address, which JSON configurations
+// can have, keeps the `client_auth` of the block for the hostname, or is refused.
+#[test]
+fn a_host_on_one_address_does_not_lose_its_client_auth() {
+    for name in ["*.example.test", "a.example.test"] {
+        for global in ["", &*tls(""), &*tls(REQUIRED)] {
+            // The global directive only comes before that of a wildcard name.
+            let refused = global == tls("") && name.starts_with('*');
+            let mut config = crate::config::testing::parse(&format!(
+                "{{\n {global}\n}}\n {name} {{\n {}\n}}\n on-address.test {{\n root x\n}}",
+                tls(REQUIRED)
+            ));
+            for port in config.ports.get_mut("http").unwrap() {
+                for (filters, _) in &mut port.hosts {
+                    if filters.host.as_deref() == Some("on-address.test") {
+                        filters.host = Some(name.to_owned());
+                        filters.ip = Some(BOUND_IP.parse().unwrap());
+                    }
+                }
+            }
+            let error = parsed_validation_error(&config);
+            assert_eq!(error.is_some(), refused, "{name} {global}: {error:?}");
+            if let Some(error) = error {
+                assert!(
+                    error.contains(&format!("`{name} on {BOUND_IP}` (")),
+                    "{error}"
+                );
+                assert!(error.contains(&format!("`{name}` (")), "{error}");
+                continue;
+            }
+            for automatic in [false, true] {
+                let listeners = load_parsed(&registry(automatic), &config).unwrap();
+                let host = "a.example.test";
+                let answers = served(&listeners, host, &[host], &[false, true]);
+                assert!(!automatic || answers.iter().any(|answer| answer.content == "x"));
+                for answer in answers {
+                    assert!(
+                        answer.asked.contains("/ca.pem"),
+                        "{name} {global}: {answer:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
