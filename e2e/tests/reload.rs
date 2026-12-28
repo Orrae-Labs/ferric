@@ -109,16 +109,17 @@ async fn test_config_reload() {
         .await
         .unwrap();
 
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-
-    let response = client
-        .get(format!("http://localhost:{port}/test.txt"))
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "after reload");
+    common::poll_until(async || {
+        let response = client
+            .get(format!("http://localhost:{port}/test.txt"))
+            .send()
+            .await
+            .expect("a reload must not refuse or drop requests");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        (response.text().await.unwrap() == "after reload").then_some(())
+    })
+    .await
+    .expect("Ferron still serves the old configuration");
 
     container.stop().await.unwrap();
 }
