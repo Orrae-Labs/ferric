@@ -86,9 +86,9 @@ When the bucket is empty, Ferron rejects the request with `deny_status`. The res
 
 ### Bucket eviction
 
-Ferron removes a bucket after `bucket_ttl` seconds without activity. This stops one-shot clients from growing memory without limit.
+A bucket without activity for more than `bucket_ttl` seconds is stale. Ferron removes stale buckets when a rule has reached `max_buckets` and a new key needs a place, a few of them for each such request.
 
-`max_buckets` is a hard upper limit per rule. At the limit, Ferron rejects new requests until stale buckets are removed. `max_buckets` applies only to the in-memory backend. Redis keys expire through `bucket_ttl`.
+`max_buckets` is a hard upper limit per rule. At the limit, Ferron rejects requests with a new key until a bucket is stale. Requests whose key has a bucket are not affected. `max_buckets` applies only to the in-memory backend. Redis keys expire through `bucket_ttl`.
 
 ### Distributed backend with Redis or Valkey
 

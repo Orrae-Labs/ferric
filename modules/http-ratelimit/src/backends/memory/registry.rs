@@ -5,6 +5,8 @@
 //! memory growth from one-shot clients.
 
 use dashmap::DashMap;
+use ferron_http::util::expiry_queue::ExpiryQueue;
+use parking_lot::Mutex;
 use rustc_hash::FxBuildHasher;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,8 +38,11 @@ impl BucketEntry {
         self.last_access_secs.load(Ordering::Relaxed)
     }
 
-    fn is_stale(&self, ttl_secs: u64, now: Instant) -> bool {
-        secs_since_process_start(now).saturating_sub(self.last_access_secs()) > ttl_secs
+    /// The first second, counted as in `last_access_secs`, in which the bucket is stale.
+    fn stale_at_secs(&self, ttl_secs: u64) -> u64 {
+        self.last_access_secs()
+            .saturating_add(ttl_secs)
+            .saturating_add(1)
     }
 }
 
@@ -50,8 +55,8 @@ fn secs_since_process_start(now: Instant) -> u64 {
 /// A registry of per-key token buckets with TTL-based eviction.
 ///
 /// Buckets are created on-demand when `get_or_create` is called.
-/// Stale buckets (not accessed within the TTL window) are evicted during
-/// periodic `evict_stale` calls.
+/// Stale buckets (not accessed within the TTL window) are evicted when a new
+/// bucket needs their place.
 #[derive(Clone)]
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -61,7 +66,11 @@ fn secs_since_process_start(now: Instant) -> u64 {
     )
 )]
 pub struct TokenBucketRegistry {
-    buckets: Arc<DashMap<String, BucketEntry, FxBuildHasher>>,
+    buckets: Arc<DashMap<Arc<str>, BucketEntry, FxBuildHasher>>,
+    /// Every key of `buckets` once, with the second in which its bucket could
+    /// be stale. Buckets are added and removed under this lock only. A thread
+    /// that has a guard of `buckets` must not take it.
+    expiry: Arc<Mutex<ExpiryQueue<Arc<str>, u64>>>,
     capacity: u64,
     refill_rate: f64,
     ttl_secs: u64,
@@ -69,6 +78,10 @@ pub struct TokenBucketRegistry {
     /// before new ones are created.
     max_buckets: usize,
 }
+
+/// Most buckets that one request looks at to make room for its own. With more
+/// than one, stale buckets go faster than new ones come.
+const MAX_EVICTIONS_PER_REQUEST: usize = 32;
 
 impl TokenBucketRegistry {
     #[must_use]
@@ -82,6 +95,7 @@ impl TokenBucketRegistry {
     pub fn new(capacity: u64, refill_rate: f64, ttl_secs: u64, max_buckets: usize) -> Self {
         Self {
             buckets: Arc::new(DashMap::with_hasher(FxBuildHasher)),
+            expiry: Arc::default(),
             capacity,
             refill_rate,
             ttl_secs,
@@ -107,34 +121,43 @@ impl TokenBucketRegistry {
             return Some(entry.bucket.clone());
         }
 
-        if self.buckets.len() >= self.max_buckets {
-            self.evict_stale(now);
+        let mut expiry = self.expiry.lock();
+        // Another thread can have created it before this one had the lock.
+        if let Some(entry) = self.buckets.get(key) {
+            entry.touch(now);
+            return Some(entry.bucket.clone());
         }
-
-        if self.buckets.len() >= self.max_buckets {
+        if expiry.len() >= self.max_buckets {
+            self.evict_stale(&mut expiry, now);
+        }
+        if expiry.len() >= self.max_buckets {
             return None;
         }
 
-        let bucket_entry = self.buckets.entry(key.to_string());
-        match bucket_entry {
-            dashmap::mapref::entry::Entry::Occupied(entry) => {
-                // Another thread created it while we were checking capacity
-                let entry = entry.get();
-                entry.touch(now);
-                Some(entry.bucket.clone())
-            }
-            dashmap::mapref::entry::Entry::Vacant(vacant) => {
-                let bucket = ConcurrentTokenBucket::new(self.capacity, self.refill_rate, now);
-                let entry = BucketEntry::new(bucket.clone(), now);
-                vacant.insert(entry);
-                Some(bucket)
-            }
-        }
+        let key: Arc<str> = key.into();
+        let bucket = ConcurrentTokenBucket::new(self.capacity, self.refill_rate, now);
+        let entry = BucketEntry::new(bucket.clone(), now);
+        expiry.push(entry.stale_at_secs(self.ttl_secs), Arc::clone(&key));
+        self.buckets.insert(key, entry);
+        drop(expiry);
+        Some(bucket)
     }
 
-    fn evict_stale(&self, now: Instant) {
-        self.buckets
-            .retain(|_, entry| !entry.is_stale(self.ttl_secs, now));
+    fn evict_stale(&self, expiry: &mut ExpiryQueue<Arc<str>, u64>, now: Instant) {
+        let now_secs = secs_since_process_start(now);
+        for _ in 0..MAX_EVICTIONS_PER_REQUEST {
+            let Some(key) = expiry.pop_due(&now_secs) else {
+                return;
+            };
+            let mut stale_at_secs = now_secs;
+            let removed = self.buckets.remove_if(&key, |_, entry| {
+                stale_at_secs = entry.stale_at_secs(self.ttl_secs);
+                stale_at_secs <= now_secs
+            });
+            if removed.is_none() {
+                expiry.push(stale_at_secs, key);
+            }
+        }
     }
 
     #[cfg(test)]
@@ -190,10 +213,10 @@ mod tests {
         let registry = TokenBucketRegistry::new(10, 1.0, 1, 100);
         assert!(registry.get_or_create("stale_key", start).is_some());
 
-        registry.evict_stale(start);
+        registry.evict_stale(&mut registry.expiry.lock(), start);
         assert_eq!(registry.len(), 1, "a fresh bucket must survive eviction");
 
-        registry.evict_stale(start + Duration::from_secs(2));
+        registry.evict_stale(&mut registry.expiry.lock(), start + Duration::from_secs(2));
         assert_eq!(registry.len(), 0);
     }
 
@@ -227,6 +250,55 @@ mod tests {
         assert!(registry.buckets.contains_key("k1"));
         assert!(!registry.buckets.contains_key("k2"));
         assert!(registry.buckets.contains_key("k3"));
+    }
+
+    // Requirement: a request pays for a bounded number of evictions, however many
+    // buckets there are, and later requests continue with the rest.
+    #[test]
+    fn a_request_evicts_a_bounded_number_of_buckets() {
+        const BUCKETS: usize = 1000;
+
+        let start = *PROCESS_START;
+        let registry = TokenBucketRegistry::new(10, 0.0, 1, BUCKETS);
+        for index in 0..BUCKETS {
+            assert!(registry.get_or_create(&index.to_string(), start).is_some());
+        }
+        let later = start + Duration::from_secs(3);
+        assert!(registry.get_or_create("new", later).is_some());
+        assert!(
+            registry.len() > BUCKETS - 100,
+            "{} buckets left",
+            registry.len()
+        );
+        for index in 0..BUCKETS {
+            let key = format!("new {index}");
+            assert_eq!(
+                registry.get_or_create(&key, later).is_some(),
+                index < BUCKETS - 1
+            );
+        }
+        assert_eq!(registry.len(), BUCKETS);
+    }
+
+    #[test]
+    fn concurrent_clients_cannot_exceed_max_buckets() {
+        for _ in 0..20 {
+            let registry = TokenBucketRegistry::new(10, 0.0, 60, 5);
+            let start = std::sync::Barrier::new(8);
+            thread::scope(|scope| {
+                for thread in 0..8 {
+                    let (registry, start) = (&registry, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        for key in 0..20 {
+                            let key = format!("{thread} {key}");
+                            let _bucket = registry.get_or_create(&key, Instant::now());
+                        }
+                    });
+                }
+            });
+            assert_eq!(registry.len(), 5);
+        }
     }
 
     #[test]

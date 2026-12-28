@@ -17,7 +17,7 @@ rustc-hash = "2"
 zincio = { version = "0.2.22", default-features = false, features = ["time"] }
 
 ferron-core = { path = "../../core" }
-ferron-http = { path = "../../types/http", features = ["abuse"] }
+ferron-http = { path = "../../types/http", features = ["abuse", "util"] }
 ferron-observability = { path = "../../types/observability" }
 tokio = { version = "1", features = ["sync", "rt", "time"] }
 # `redis` crate depends on SHA-1. SHA-1 is used in Redis for identifying loaded Lua scripts.

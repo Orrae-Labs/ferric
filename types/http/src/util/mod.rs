@@ -10,6 +10,8 @@ pub const CSS_COMMON: &str =
 /// HTML entity escaping for XSS protection.
 pub mod anti_xss;
 mod default_html_page;
+/// Finds expired entries of a map without a scan.
+pub mod expiry_queue;
 /// HTTP `Accept`-style quality-value header parsing.
 pub mod parse_q_value_header;
 /// HTTP `Accept`-style quality-value header parsing with q-value grouping.
