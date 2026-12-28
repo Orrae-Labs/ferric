@@ -19,10 +19,9 @@ fn build_request_uri(
     request_query: Option<&str>,
     proxy_request_url: &Uri,
 ) -> String {
-    // Use Cow to avoid allocation when upstream path is "/" (common case)
     let path: Cow<str> = if request_path.as_bytes().first() == Some(&b'/') {
         let proxy_request_path = proxy_request_url.path().trim_end_matches('/');
-        if proxy_request_path == "/" {
+        if proxy_request_path.is_empty() {
             Cow::Borrowed(request_path)
         } else {
             let mut s = String::with_capacity(proxy_request_path.len() + request_path.len());
@@ -315,6 +314,22 @@ fn build_forwarded_element(client_ip_str: &str, proto: &str, local_ip_str: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: the request path goes below the base path of the upstream,
+    // with one slash between them.
+    #[test]
+    fn the_request_path_is_joined_to_the_upstream_path() {
+        for (upstream, path, query, joined) in [
+            ("http://backend", "/a/b", None, "/a/b"),
+            ("http://backend/", "/a/b", Some("c=d"), "/a/b?c=d"),
+            ("http://backend/base", "/a", None, "/base/a"),
+            ("http://backend/base/", "/", Some(""), "/base/?"),
+            ("http://backend/base", "*", None, "*"),
+        ] {
+            let upstream = Uri::from_static(upstream);
+            assert_eq!(build_request_uri(path, query, &upstream), joined);
+        }
+    }
 
     // Requirement: a field on several lines means the same as one line that joins them (RFC 9110
     // section 5.3), so a trusted chain is extended as a whole.

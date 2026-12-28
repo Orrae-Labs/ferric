@@ -63,16 +63,11 @@ pub(super) fn extract_affinity_key(
 /// Parse a specific cookie value from a Cookie header string.
 #[inline]
 fn parse_cookie_value(cookie_header: &str, name: &str) -> Option<String> {
-    for pair in cookie_header.split(';') {
-        let pair = pair.trim();
-        if let Some(eq_pos) = pair.find('=') {
-            let cookie_name = &pair[..eq_pos];
-            if pair.len() > eq_pos + 1 && cookie_name == name {
-                return Some(pair[eq_pos + 1..].to_string());
-            }
-        }
-    }
-    None
+    cookie_header
+        .split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(cookie_name, value)| *cookie_name == name && !value.is_empty())
+        .map(|(_, value)| value.to_owned())
 }
 
 /// Set the affinity cookie on the response if using cookie affinity
@@ -142,6 +137,27 @@ mod tests {
 
     use super::*;
     use crate::types::affinity::CookieAffinityConfig;
+
+    // Requirement: the affinity key is the first value that the client sent for
+    // the cookie. A cookie without a value is as good as none.
+    #[test]
+    fn the_cookie_value_is_found_by_its_exact_name() {
+        for (header, value) in [
+            ("sticky=1", Some("1")),
+            ("a=b; sticky=1=2 ; sticky=3", Some("1=2")),
+            ("sticky=; sticky=1", Some("1")),
+            ("sticky=", None),
+            ("sticky", None),
+            ("not_sticky=1; Sticky=2", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                parse_cookie_value(header, "sticky").as_deref(),
+                value,
+                "{header:?}"
+            );
+        }
+    }
 
     // Requirement: the affinity cookie does not replace cookies of the backend,
     // such as the session cookie of a login.

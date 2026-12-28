@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferron_http::HttpContext;
 use ferron_http::trace_context::current_event_trace_context;
@@ -70,8 +70,7 @@ async fn pull_item(
     target: &PoolTarget<'_>,
     metrics: &mut ProxyMetrics,
 ) -> Result<PooledConnection, ProxyError> {
-    let mut pull_start = None;
-    let item_fut = async {
+    let (item, waited) = with_wait_time(async {
         let pull = target.cm.pull(target.key());
         let Some(limit) = target.upstream.connection_timeout else {
             return Ok(pull.await);
@@ -79,24 +78,29 @@ async fn pull_item(
         zincio::time::timeout(limit, pull)
             .await
             .map_err(|_| ProxyError::NoFreeConnection(limit))
-    };
-    let pull_start_set_fut = async {
-        if pull_start.is_none() {
-            pull_start = Some(std::time::Instant::now());
-        }
-        std::future::pending().await
-    };
-    let item = tokio::select! {
-        biased;
-        item = item_fut => item,
-        item_mock = pull_start_set_fut => item_mock,
-    };
+    })
+    .await;
 
-    if let Some(pull_duration) = pull_start.map(|d| d.elapsed().as_secs_f64()) {
+    if let Some(waited) = waited {
         metrics.pool_waits += 1;
-        metrics.pool_wait_time_secs += pull_duration;
+        metrics.pool_wait_time_secs += waited.as_secs_f64();
     }
     item
+}
+
+/// Runs `future`, and measures the time from when it first had to wait. That is
+/// `None` if it was ready at once.
+async fn with_wait_time<F: Future>(future: F) -> (F::Output, Option<Duration>) {
+    let mut future = std::pin::pin!(future);
+    let mut waiting_since = None;
+    std::future::poll_fn(|cx| {
+        let poll = future.as_mut().poll(cx);
+        if poll.is_pending() {
+            waiting_since.get_or_insert_with(Instant::now);
+        }
+        poll.map(|output| (output, waiting_since.map(|since| since.elapsed())))
+    })
+    .await
 }
 
 /// Try to send a request using the connection pool.
@@ -398,7 +402,7 @@ where
         // Always use the original hostname for TLS SNI, not a pre-resolved IP.
         let host = target.proxy_url.host().ok_or("upstream URL has no host")?;
         let domain = server_name(host)?;
-        let tls_start = std::time::Instant::now();
+        let tls_start = Instant::now();
         let tls_stream = match connector.connect(domain, stream).await {
             Ok(s) => {
                 metrics.tls_handshake_time_secs += tls_start.elapsed().as_secs_f64();
@@ -457,7 +461,7 @@ async fn establish_wrapper(
     target: &PoolTarget<'_>,
     metrics: &mut ProxyMetrics,
 ) -> Result<SendRequestWrapper, ProxyError> {
-    let connect_start = std::time::Instant::now();
+    let connect_start = Instant::now();
     let upstream = &target.upstream;
 
     let wrapper_fut = async {
@@ -659,7 +663,7 @@ async fn send_via_wrapper(
     };
     let extensions = request.extensions().clone();
 
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let response = match wrapper.send_request(request).await {
         Ok(resp) => {
             let elapsed = start.elapsed().as_secs_f64();
@@ -838,6 +842,16 @@ fn handle_upgrade(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: only a pull that had to wait counts as a pool wait.
+    #[tokio::test]
+    async fn wait_time_is_measured_only_for_a_future_that_waits() {
+        assert_eq!(with_wait_time(std::future::ready(1)).await, (1, None));
+
+        let delay = Duration::from_millis(5);
+        let ((), waited) = with_wait_time(tokio::time::sleep(delay)).await;
+        assert!(waited.is_some());
+    }
 
     #[test]
     fn certificates_are_checked_for_names_and_addresses() {
