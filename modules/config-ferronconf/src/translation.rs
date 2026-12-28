@@ -238,22 +238,14 @@ impl SourceLoader {
                 Statement::Directive(directive) if directive.name == "include" => {
                     let include_path = extract_top_level_include_path(&directive, &path)?;
                     let directory = path.parent().unwrap_or_else(|| Path::new("."));
-                    let include_glob = absolute_pattern(directory, include_path)?;
-                    let mut include_paths = match glob::glob(&include_glob) {
-                        Ok(paths) => paths,
-                        Err(source) => {
-                            return Err(TranslationError::IncludePattern {
-                                pattern: include_glob,
-                                source,
-                            });
-                        }
-                    }
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|source| TranslationError::IncludeEntry {
-                        pattern: include_glob,
-                        source,
-                    })?;
-                    include_paths.sort_unstable();
+                    let is_pattern = include_path.contains(['*', '?', '['])
+                        && !directory.join(&include_path).is_file();
+                    let include_paths = if is_pattern {
+                        matching_paths(absolute_pattern(directory, include_path)?)?
+                    } else {
+                        // `load` reports a file that does not exist.
+                        vec![directory.join(include_path)]
+                    };
                     for include_pathbuf in include_paths {
                         statements.extend(self.load(include_pathbuf.as_path())?);
 
@@ -308,6 +300,20 @@ fn absolute_pattern(directory: &Path, pattern: String) -> Result<String, Transla
     }
     absolute.push(pattern);
     Ok(absolute.to_string_lossy().into_owned())
+}
+
+/// The files that `pattern` matches, by name. There can be none, for example in an
+/// empty `conf.d` directory.
+fn matching_paths(pattern: String) -> Result<Vec<PathBuf>, TranslationError> {
+    let paths = match glob::glob(&pattern) {
+        Ok(paths) => paths,
+        Err(source) => return Err(TranslationError::IncludePattern { pattern, source }),
+    };
+    let mut paths = paths
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|source| TranslationError::IncludeEntry { pattern, source })?;
+    paths.sort_unstable();
+    Ok(paths)
 }
 
 fn extract_top_level_include_path(

@@ -651,7 +651,30 @@ fn adapt_includes_from_a_directory_with_pattern_characters() {
         let global = adapt_file(&main).global_config;
         assert!(global.has_directive("included"), "{name}");
         assert!(!global.has_directive("wrong"), "{name}");
+
+        // The path of a file is not a pattern.
+        let site = dir.path().join(name).join("site.ferron");
+        let main = dir.write("main.conf", &format!("include r\"{}\"\n", site.display()));
+        let global = adapt_file(&main).global_config;
+        assert!(global.has_directive("included"), "{name}");
+        assert!(!global.has_directive("wrong"), "{name}");
     }
+}
+
+// Requirement: a file that is included by name must exist. A pattern can match
+// nothing.
+#[test]
+fn adapt_rejects_an_include_of_a_missing_file() {
+    let dir = TestDir::new();
+    let main = dir.write("main.conf", "include \"access.conf\"\n");
+    let error = adapt_file_error(&main);
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::ResolveFile { path, .. } if path.ends_with("access.conf")
+    );
+
+    let main = dir.write("main.conf", "include \"conf.d/*.conf\"\n");
+    assert!(adapt_file(&main).ports.is_empty());
 }
 
 #[test]
