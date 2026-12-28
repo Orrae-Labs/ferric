@@ -1,70 +1,8 @@
 use std::io::Write;
-use std::path::Path;
 
-use testcontainers::{
-    ContainerAsync, GenericImage, ImageExt, TestcontainersError,
-    core::{ContainerPort, Mount, WaitFor},
-    runners::AsyncRunner,
-};
+use testcontainers::core::ContainerPort;
 
-async fn create_ferron_container(
-    network: &str,
-    webroot_dir: &Path,
-    config_file: &Path,
-) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = crate::common::build_ferron_image().await?;
-    ferron_image
-        .with_exposed_port(ContainerPort::Tcp(80))
-        .with_wait_for(WaitFor::Http(Box::new(
-            testcontainers::core::wait::HttpWaitStrategy::new("/")
-                .with_port(ContainerPort::Tcp(80))
-                .with_response_matcher(|_| true),
-        )))
-        .with_network(network)
-        .with_mount(Mount::bind_mount(
-            webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
-        ))
-        .with_mount(Mount::bind_mount(
-            config_file.to_string_lossy(),
-            "/etc/ferron.conf",
-        ))
-        .start()
-        .await
-}
-
-async fn create_otlp_container(
-    network: &str,
-) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    use std::time::Duration;
-
-    let mut attempts = 0;
-    loop {
-        attempts += 1;
-        let otlp_image = crate::common::build_otlp_image().await?;
-        let start_res = otlp_image
-            .with_exposed_port(ContainerPort::Tcp(4318))
-            .with_wait_for(WaitFor::seconds(2))
-            .with_network(network)
-            .with_hostname("otlp")
-            .start()
-            .await;
-
-        match start_res {
-            Ok(container) => return Ok(container),
-            Err(err) => {
-                if attempts >= 3 {
-                    return Err(err);
-                }
-                eprintln!(
-                    "otlp container start attempt {} failed: {:?}, retrying...",
-                    attempts, err
-                );
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
-    }
-}
+use crate::otlp_setup::{create_ferron_container, create_otlp_container, poll_received};
 
 #[tokio::test]
 async fn test_control_plane_global_metadata_in_traces() {
@@ -125,39 +63,17 @@ async fn test_control_plane_global_metadata_in_traces() {
         .unwrap();
 
     let received_url = format!("http://localhost:{}/received", otlp_port);
-    let mut found = false;
-    for _ in 0..60 {
-        if let Ok(resp) = client.get(&received_url).send().await
-            && resp.status().is_success()
-            && let Ok(json) = resp.json::<serde_json::Value>().await
-            && let Some(spans) = json.get("spans").and_then(|v| v.as_array())
-        {
-            for span in spans {
-                if let Some(attrs) = span.get("attributes").and_then(|v| v.as_object())
-                    && attrs
-                        .get("ferron.control_plane.org_id")
-                        .and_then(|v| v.as_str())
-                        == Some("12345")
-                    && attrs
-                        .get("ferron.control_plane.team")
-                        .and_then(|v| v.as_str())
-                        == Some("platform")
-                {
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if found {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-
-    assert!(
-        found,
-        "Control plane metadata not found in OTLP trace spans"
-    );
+    poll_received(&client, &received_url, |json| {
+        json["spans"].as_array().is_some_and(|spans| {
+            spans.iter().any(|span| {
+                let attributes = &span["attributes"];
+                attributes["ferron.control_plane.org_id"] == "12345"
+                    && attributes["ferron.control_plane.team"] == "platform"
+            })
+        })
+    })
+    .await
+    .expect("Control plane metadata not found in OTLP trace spans");
 
     ferron.stop().await.unwrap();
     otlp.stop().await.unwrap();
@@ -231,35 +147,15 @@ example.com:80 {
         .unwrap();
 
     let received_url = format!("http://localhost:{}/received", otlp_port);
-    let mut found = false;
-    for _ in 0..60 {
-        if let Ok(resp) = client.get(&received_url).send().await
-            && resp.status().is_success()
-            && let Ok(json) = resp.json::<serde_json::Value>().await
-            && let Some(spans) = json.get("spans").and_then(|v| v.as_array())
-        {
-            for span in spans {
-                if let Some(attrs) = span.get("attributes").and_then(|v| v.as_object())
-                    && attrs
-                        .get("ferron.control_plane.org_id")
-                        .and_then(|v| v.as_str())
-                        == Some("host-specific")
-                {
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if found {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-
-    assert!(
-        found,
-        "Per-host control plane metadata should override global"
-    );
+    poll_received(&client, &received_url, |json| {
+        json["spans"].as_array().is_some_and(|spans| {
+            spans
+                .iter()
+                .any(|span| span["attributes"]["ferron.control_plane.org_id"] == "host-specific")
+        })
+    })
+    .await
+    .expect("Per-host control plane metadata should override global");
 
     ferron.stop().await.unwrap();
     otlp.stop().await.unwrap();
@@ -325,49 +221,19 @@ async fn test_control_plane_span_links_in_traces() {
         .unwrap();
 
     let received_url = format!("http://localhost:{}/received", otlp_port);
-    let mut found = false;
-    for _ in 0..60 {
-        if let Ok(resp) = client.get(&received_url).send().await
-            && resp.status().is_success()
-            && let Ok(json) = resp.json::<serde_json::Value>().await
-            && let Some(spans) = json.get("spans").and_then(|v| v.as_array())
-        {
-            for span in spans {
-                let links = span.get("links").and_then(|v| v.as_array());
-                let Some(links) = links else { continue };
-                for link in links {
-                    let trace_id = link
-                        .get("trace_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_lowercase();
-                    let span_id = link
-                        .get("span_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_lowercase();
-                    if trace_id == "0af7651916cd43dd8448eb211c80319c"
-                        && span_id == "00f067aa0ba902b7"
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-                if found {
-                    break;
-                }
-            }
-        }
-        if found {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-
-    assert!(
-        found,
-        "OTLP collector did not receive spans with the configured span link"
-    );
+    poll_received(&client, &received_url, |json| {
+        json["spans"].as_array().is_some_and(|spans| {
+            spans
+                .iter()
+                .flat_map(|span| span["links"].as_array().into_iter().flatten())
+                .any(|link| {
+                    link["trace_id"] == "0af7651916cd43dd8448eb211c80319c"
+                        && link["span_id"] == "00f067aa0ba902b7"
+                })
+        })
+    })
+    .await
+    .expect("OTLP collector did not receive spans with the configured span link");
 
     ferron.stop().await.unwrap();
     otlp.stop().await.unwrap();

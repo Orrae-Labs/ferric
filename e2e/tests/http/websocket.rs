@@ -1,6 +1,7 @@
 //! Inspired by nginx-tests proxy_websocket.t.
 
 use std::io::Write;
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use testcontainers::{
@@ -8,7 +9,10 @@ use testcontainers::{
     core::{ContainerPort, Mount, WaitFor, wait::HttpWaitStrategy},
     runners::AsyncRunner,
 };
-use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
+use tokio::net::TcpStream;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async, tungstenite::protocol::Message,
+};
 
 use crate::common;
 
@@ -88,6 +92,22 @@ impl WsTestContext {
             _config_file: config_file,
         }
     }
+}
+
+async fn find_message(
+    ws_stream: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+    predicate: impl Fn(&Message) -> bool,
+) -> Option<Message> {
+    for _ in 0..5 {
+        let message = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
+            .await
+            .ok()??
+            .ok()?;
+        if predicate(&message) {
+            return Some(message);
+        }
+    }
+    None
 }
 
 #[tokio::test]
@@ -249,18 +269,9 @@ async fn test_ws_close_handshake() {
 
     // The backend should echo the close frame back
     // After close, the stream should end
-    let mut got_close = false;
-    for _ in 0..5 {
-        match tokio::time::timeout(std::time::Duration::from_secs(2), ws_stream.next()).await {
-            Ok(Some(Ok(Message::Close(_)))) => {
-                got_close = true;
-                break;
-            }
-            Ok(Some(Ok(_))) => continue,
-            _ => break,
-        }
-    }
-    assert!(got_close, "Did not receive close frame from backend");
+    find_message(&mut ws_stream, Message::is_close)
+        .await
+        .expect("Did not receive close frame from backend");
 }
 
 #[tokio::test]
@@ -283,19 +294,10 @@ async fn test_ws_ping_pong() {
         .await
         .expect("Failed to send ping");
 
-    let mut got_pong = false;
-    for _ in 0..5 {
-        match tokio::time::timeout(std::time::Duration::from_secs(2), ws_stream.next()).await {
-            Ok(Some(Ok(Message::Pong(data)))) => {
-                assert_eq!(&*data, ping_data);
-                got_pong = true;
-                break;
-            }
-            Ok(Some(Ok(_))) => continue,
-            _ => break,
-        }
-    }
-    assert!(got_pong, "Did not receive pong response from backend");
+    let pong = find_message(&mut ws_stream, Message::is_pong)
+        .await
+        .expect("Did not receive pong response from backend");
+    assert_eq!(pong, Message::Pong(ping_data.to_vec().into()));
 
     ws_stream.send(Message::Close(None)).await.ok();
 }

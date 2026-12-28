@@ -212,16 +212,14 @@ async fn test_proxy_chunked_post_body() {
     }
 
     let response = String::from_utf8_lossy(&response_bytes);
-    if let Some(pos) = response.find("\r\n\r\n") {
-        let response_body = &response[pos + 4..];
-        assert_eq!(
-            response_body.trim(),
-            body,
-            "Chunked body should be proxied correctly"
-        );
-    } else {
+    let Some((_, response_body)) = response.split_once("\r\n\r\n") else {
         panic!("Could not find response body separator in: {}", response);
-    }
+    };
+    assert_eq!(
+        response_body.trim(),
+        body,
+        "Chunked body should be proxied correctly"
+    );
 
     ferron.stop().await.unwrap();
 }

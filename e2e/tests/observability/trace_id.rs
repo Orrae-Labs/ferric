@@ -386,8 +386,9 @@ untrusted.example.com:80 {
                 .unwrap()
                 .headers()
                 .get("x-ferron-trace-id")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
+                .expect("x-ferron-trace-id header must be present")
+                .to_str()
+                .expect("x-ferron-trace-id header must be visible ASCII")
                 .to_string()
         }
     };

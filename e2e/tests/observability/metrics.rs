@@ -33,6 +33,20 @@ async fn create_ferron_container(
         .await
 }
 
+async fn poll_metrics(client: &reqwest::Client, metrics_url: &str) -> Option<String> {
+    for _ in 0..30 {
+        if let Ok(resp) = client.get(metrics_url).send().await
+            && resp.status().is_success()
+            && let Ok(body) = resp.text().await
+            && (body.contains("ferron_") || body.contains("http_server_"))
+        {
+            return Some(body);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    None
+}
+
 #[tokio::test]
 async fn test_prometheus_metrics_exposed() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -79,22 +93,9 @@ async fn test_prometheus_metrics_exposed() {
         .unwrap();
 
     let metrics_url = format!("http://localhost:{}/metrics", metrics_port);
-    let mut found = false;
-    for _ in 0..30 {
-        // If there were no metrics, nothing would be exported.
-        if let Ok(resp) = client.get(&metrics_url).send().await
-            && resp.status().is_success()
-            && let Ok(body) = resp.text().await
-            && !body.trim().is_empty()
-            && (body.contains("ferron_") || body.contains("http_server_"))
-        {
-            found = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-
-    assert!(found, "Prometheus /metrics did not expose any metrics");
+    poll_metrics(&client, &metrics_url)
+        .await
+        .expect("Prometheus /metrics did not expose any metrics");
 
     container.stop().await.unwrap();
 }
