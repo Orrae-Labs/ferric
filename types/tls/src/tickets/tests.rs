@@ -636,3 +636,14 @@ fn tickets_stay_decryptable_for_max_keys_minus_one_rotations() {
         "the key should be dropped after 3 rotations"
     );
 }
+
+// Requirement: the documented form, a file name without a directory, works for
+// rotation too.
+#[test]
+fn keys_are_persisted_to_a_file_name_without_a_directory() {
+    let name = format!("ferron-test-{}.keys", std::process::id());
+    let _removed_on_drop = tempfile::TempPath::try_from_path(&name).unwrap();
+    let key = create_test_ticket_key();
+    persist_ticket_keys(&name, std::slice::from_ref(&key)).unwrap();
+    assert_eq!(load_ticket_keys(&name).unwrap()[0].key_name, key.key_name);
+}

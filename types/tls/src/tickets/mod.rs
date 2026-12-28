@@ -230,7 +230,7 @@ pub fn persist_ticket_keys(filename: &str, keys: &[TicketKey]) -> std::io::Resul
 
     fs::rename(&tmp_path, path)?;
 
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         let parent_dir = fs::File::open(parent)?;
         parent_dir.sync_all().ok();
     }
