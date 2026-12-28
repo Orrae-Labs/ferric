@@ -220,6 +220,7 @@
 - **WebSocket over HTTP/2 works with HTTP/1.1 backends**: with `h2_enable_connect_protocol`, a backend got the upgrade of an HTTP/2 client without a `Sec-WebSocket-Key` and refused it, the client got `101` instead of `200`, and the end of a long message could stay in Ferron. Ferron now sends a key of its own, checks the answer of the backend, and passes on every message in full
 - **The backend gets the body length that Ferron counted**: Ferron passed the `Content-Length` of a request on as text, whether it could read the number or not. It now sends the number that it checks the body against, and answers `400` if there is none. A body over HTTP/3 that is longer than its `Content-Length` also gets `400`.
 - **A request without its body does not affect the next one**: if a request declared a body that was not there, Ferron sent only its header and used the connection to the backend again. Ferron now ends that connection, and answers with `400`.
+- **Tunnels do not hold up other requests to an HTTP/2 backend**: open WebSocket tunnels and long responses count toward the number of streams that the backend allows on a connection. Requests beyond that number waited until a stream ended. Ferron now sends them on another connection.
 
 #### Forward proxy
 

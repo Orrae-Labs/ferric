@@ -23,8 +23,8 @@ use crate::send_net_io::SendTcpStreamPoll;
 #[cfg(unix)]
 use crate::send_net_io::SendUnixStreamPoll;
 use crate::send_request::{
-    BodyTrackingState, ContentLengthTrackingBody, PoolReturnInfo, SendRequestWrapper, TrackedBody,
-    TruncatedTracker, empty_body, http1_handshake, http2_handshake,
+    BodyTrackingState, ContentLengthTrackingBody, OpenStream, PoolReturnInfo, SendRequestWrapper,
+    TrackedBody, TruncatedTracker, empty_body, http1_handshake, http2_handshake,
 };
 use crate::types::error::{ConnectFailure, ProxyError, Transport};
 use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProtocol};
@@ -178,7 +178,7 @@ pub(super) async fn try_send_with_pool(
         // A busy connection is waited for instead of establishing a new one in
         // the meantime, to prevent handle exhaustion.
         Some(Readiness::Busy) => wait_for_ready(&mut item, target.idle_timeout).await,
-        Some(Readiness::Dead) | None => false,
+        Some(Readiness::Full | Readiness::Dead) | None => false,
     };
     if reuse && let Some(wrapper) = item.inner_mut().take() {
         metrics.connection_reused = true;
@@ -290,7 +290,7 @@ async fn wait_for_returned(target: &PoolTarget<'_>) -> (PooledConnection, SendRe
                     .await
                     .unwrap_or_default()
             }
-            Readiness::Dead => false,
+            Readiness::Full | Readiness::Dead => false,
         };
         if ready && let Some(wrapper) = next_item.inner_mut().take() {
             return (next_item, wrapper);
@@ -650,6 +650,14 @@ fn declared_length(parts: &http::response::Parts, is_head: bool) -> Option<u64> 
     length.to_str().ok()?.parse().ok()
 }
 
+/// What lasts as long as the response body or the tunnel of a request.
+struct InUse {
+    /// Counts the request for the load balancing.
+    tracked_connection: Option<Arc<()>>,
+    /// The stream on an HTTP/2 connection.
+    stream: Option<Arc<OpenStream>>,
+}
+
 /// Builds the client response for an ordinary (not upgraded) backend
 /// response: hands the connection back to the pool when the body ends,
 /// tracks truncation, and applies `intercept_errors`.
@@ -659,7 +667,7 @@ fn build_tracked_response(
     wrapper: SendRequestWrapper,
     item: PooledConnection,
     (mut parts, body, expected_length): (http::response::Parts, hyper::body::Incoming, Option<u64>),
-    tracked_connection: Option<Arc<()>>,
+    in_use: InUse,
     enable_keepalive: bool,
 ) -> ferron_http::HttpResponse {
     let status = parts.status;
@@ -712,7 +720,8 @@ fn build_tracked_response(
 
     let tracked_body = TrackedBody::new(
         tracking_body.map_err(std::io::Error::other),
-        tracked_connection,
+        in_use.tracked_connection,
+        in_use.stream,
         Some(truncated_tracker),
         return_after_body,
     );
@@ -761,15 +770,15 @@ async fn send_via_wrapper(
     let is_head = request.method() == http::Method::HEAD;
 
     let start = Instant::now();
-    let response = match wrapper.send_request(request).await {
-        Ok(resp) => {
+    let (response, stream) = match wrapper.send_request(request).await {
+        Ok(sent) => {
             let elapsed = start.elapsed().as_secs_f64();
             metrics.backend_latency_secs = body_cloned
                 .sent_at(start)
                 .map(|sent_at| sent_at.elapsed().as_secs_f64());
             metrics.upstream_time_secs = elapsed;
             metrics.ttfb_secs = elapsed;
-            resp
+            sent
         }
         Err(ProxyError::SendRequestFailed { error, .. }) if body_cloned.is_broken_off() => {
             return Err(ProxyError::RequestBodyBrokenOff(error));
@@ -789,6 +798,11 @@ async fn send_via_wrapper(
         }
     };
 
+    let in_use = InUse {
+        tracked_connection,
+        stream,
+    };
+
     let status = response.status();
     metrics.status_code = Some(status.as_u16());
 
@@ -802,13 +816,19 @@ async fn send_via_wrapper(
             wrapper,
             item,
             (parts, body, expected_length),
-            tracked_connection,
+            in_use,
             enable_keepalive,
         ));
     }
 
     let response_upgrade = http::Response::from_parts(parts.clone(), ());
-    handle_upgrade(response_upgrade, extensions, ctx, &target.upstream);
+    handle_upgrade(
+        response_upgrade,
+        extensions,
+        ctx,
+        &target.upstream,
+        in_use.stream,
+    );
     if wrapper.multiplexable() {
         // The tunnel is one stream of a connection that others can use.
         give_back(item, wrapper, enable_keepalive);
@@ -861,6 +881,7 @@ fn handle_upgrade(
     req_extensions: http::Extensions,
     ctx: &HttpContext,
     backend: &ResolvedUpstream,
+    stream: Option<Arc<OpenStream>>,
 ) {
     let mut upgrade_request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
     *upgrade_request.extensions_mut() = req_extensions;
@@ -885,6 +906,7 @@ fn handle_upgrade(
 
     let upgrade_future = zincio_http::prepare_upgrade(&mut upgrade_request);
     zincio::spawn_detached(async move {
+        let _open_until_the_end = stream;
         match hyper::upgrade::on(resp_for_upgrade).await {
             Ok(upgraded_backend) => {
                 if let Some(upgraded_future) = upgrade_future {

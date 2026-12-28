@@ -502,7 +502,7 @@ Ferron keeps a keep-alive connection pool for upstream backends:
 
 - Connection reuse: Ferron reuses pooled connections for later requests to the same upstream. `proxy` blocks share a connection only if the upstream, its client certificate, `ca`, `no_verification`, `http2`, and `http2_only` are the same. A configuration reload retires all pooled connections.
 - Idle eviction: Ferron evicts connections idle longer than `idle_timeout`.
-- HTTP/2 multiplexing: HTTP/2 connections share one TCP connection for multiple concurrent requests.
+- HTTP/2 multiplexing: HTTP/2 connections share one TCP connection for multiple concurrent requests. When as many streams are open on it as the backend allows (`SETTINGS_MAX_CONCURRENT_STREAMS`), tunnels included, Ferron opens another connection.
 
 > [!tip]
 > If you get 502 errors from backends, verify that the `upstream` URLs are reachable and check the circuit breaker settings (`max_fails`).

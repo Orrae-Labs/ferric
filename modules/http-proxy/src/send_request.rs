@@ -1,5 +1,6 @@
 //! Hyper `SendRequest` wrapper for connection pooling.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -58,6 +59,50 @@ struct ProxyBodyInner {
 )]
 pub(crate) struct ProxyBody {
     inner: Arc<parking_lot::Mutex<Option<ProxyBodyInner>>>,
+    /// The stream that the body is sent on, if it has one.
+    _stream: Option<Arc<OpenStream>>,
+}
+
+/// How many streams are open on an HTTP/2 connection, tunnels included, and how
+/// many the backend allows.
+#[derive(Debug)]
+struct StreamCount {
+    open: AtomicUsize,
+    max: AtomicUsize,
+}
+
+impl StreamCount {
+    fn is_full(&self) -> bool {
+        self.open.load(Ordering::Relaxed) >= self.max.load(Ordering::Relaxed)
+    }
+}
+
+/// One of the streams that are open on an HTTP/2 connection.
+///
+/// The request body, the response body and a tunnel share it, because the
+/// stream is open until each of them has ended.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct OpenStream {
+    streams: Arc<StreamCount>,
+}
+
+impl OpenStream {
+    fn new(streams: &Arc<StreamCount>) -> Arc<Self> {
+        streams.open.fetch_add(1, Ordering::Relaxed);
+        Arc::new(Self {
+            streams: Arc::clone(streams),
+        })
+    }
+}
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        self.streams.open.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl ProxyBody {
@@ -75,7 +120,18 @@ impl ProxyBody {
             is_broken_off: false,
             progress: UploadProgress::NotStarted,
         })));
-        Self { inner }
+        Self {
+            inner,
+            _stream: None,
+        }
+    }
+
+    /// The body for `hyper`, which drops it once the upload has ended.
+    fn on_stream(self, stream: Arc<OpenStream>) -> Self {
+        Self {
+            _stream: Some(stream),
+            ..self
+        }
     }
 
     /// Since when the backend has had the whole request, so that the time it
@@ -220,6 +276,7 @@ enum SendRequestInner {
         /// Whether the backend does extended CONNECT. `None` before its
         /// settings have come.
         extended_connect: watch::Receiver<Option<bool>>,
+        streams: Arc<StreamCount>,
     },
 }
 
@@ -268,6 +325,7 @@ impl SendRequestWrapper {
     fn http2(
         sender: hyper::client::conn::http2::SendRequest<ProxyBody>,
         extended_connect: watch::Receiver<Option<bool>>,
+        streams: Arc<StreamCount>,
         failure: ConnectionFailure,
     ) -> Self {
         Self {
@@ -275,6 +333,7 @@ impl SendRequestWrapper {
             inner: Some(SendRequestInner::Http2 {
                 sender,
                 extended_connect,
+                streams,
             }),
             last_used: std::time::Instant::now(),
         }
@@ -319,8 +378,19 @@ impl SendRequestWrapper {
         }
         if timeout.is_some_and(|t| self.last_used.elapsed() > t) {
             Readiness::Dead
+        } else if self.has_all_streams_open() {
+            Readiness::Full
         } else {
             Readiness::Ready
+        }
+    }
+
+    /// Whether the backend allows no more streams. `hyper` would hold the next
+    /// request back until one ends, and a tunnel can stay open for days.
+    fn has_all_streams_open(&self) -> bool {
+        match &self.inner {
+            Some(SendRequestInner::Http2 { streams, .. }) => streams.is_full(),
+            Some(SendRequestInner::Http1(_)) | None => false,
         }
     }
 
@@ -342,6 +412,10 @@ impl SendRequestWrapper {
         .await
     }
 
+    /// Sends a request. The stream that comes with the response is the one of an
+    /// HTTP/2 connection. Keep it for as long as the response or its tunnel is
+    /// open.
+    ///
     /// # Errors
     ///
     /// Returns [`ProxyError::NoConnectionToSendOn`] if the wrapper no longer holds
@@ -350,28 +424,36 @@ impl SendRequestWrapper {
     pub(crate) async fn send_request(
         &mut self,
         req: Request<ProxyBody>,
-    ) -> Result<Response<Incoming>, ProxyError> {
-        let (result, inner) = match self.inner.take() {
+    ) -> Result<(Response<Incoming>, Option<Arc<OpenStream>>), ProxyError> {
+        let (result, inner, stream) = match self.inner.take() {
             Some(SendRequestInner::Http1(mut inner)) => (
                 inner.try_send_request(req).await,
                 SendRequestInner::Http1(inner),
+                None,
             ),
             Some(SendRequestInner::Http2 {
                 mut sender,
                 extended_connect,
-            }) => (
-                sender.try_send_request(req).await,
-                SendRequestInner::Http2 {
-                    sender,
-                    extended_connect,
-                },
-            ),
+                streams,
+            }) => {
+                let stream = OpenStream::new(&streams);
+                let req = req.map(|body| body.on_stream(Arc::clone(&stream)));
+                (
+                    sender.try_send_request(req).await,
+                    SendRequestInner::Http2 {
+                        sender,
+                        extended_connect,
+                        streams,
+                    },
+                    Some(stream),
+                )
+            }
             None => return Err(ProxyError::NoConnectionToSendOn),
         };
         let response = result.map_err(|e| self.send_error(e))?;
         self.inner = Some(inner);
         self.last_used = std::time::Instant::now();
-        Ok(response)
+        Ok((response, stream))
     }
 
     fn send_error(&self, error: TrySendError<Request<ProxyBody>>) -> ProxyError {
@@ -473,17 +555,34 @@ where
     let (io, extended_connect) = FirstSettings::watch(io);
     let io = ZincioIo::new(io);
     let executor = zincio_hyper::ZincioExecutor;
-    let (sender, conn) = hyper::client::conn::http2::handshake(executor, io).await?;
+    let (sender, mut conn) = hyper::client::conn::http2::handshake(executor, io).await?;
+    let streams = Arc::new(StreamCount {
+        open: AtomicUsize::new(0),
+        max: AtomicUsize::new(conn.current_max_send_streams()),
+    });
+    let task_streams = Arc::clone(&streams);
     let failure = ConnectionFailure::default();
     let task_failure = Arc::clone(&failure);
     zincio::spawn_detached(async move {
-        if let Err(e) = conn.await {
+        let ended = std::future::poll_fn(move |cx| {
+            let poll = std::pin::Pin::new(&mut conn).poll(cx);
+            // The backend can change its limit at any time.
+            let max = conn.current_max_send_streams();
+            task_streams.max.store(max, Ordering::Relaxed);
+            poll
+        });
+        if let Err(e) = ended.await {
             // Only this task sets the reason, and only here.
             let _first = task_failure.set(Arc::new(e));
         }
         drop(drop_guard);
     });
-    Ok(SendRequestWrapper::http2(sender, extended_connect, failure))
+    Ok(SendRequestWrapper::http2(
+        sender,
+        extended_connect,
+        streams,
+        failure,
+    ))
 }
 
 /// Information needed to return a connection back to the thread-local pool.
@@ -541,7 +640,7 @@ impl Drop for PoolReturnInfo {
         };
         let limit_key = self.local_limit_key.as_ref();
         match wrapper.check_ready(None) {
-            Readiness::Ready => {
+            Readiness::Ready | Readiness::Full => {
                 crate::connections::return_connection_to_pool(&key, wrapper, limit_key);
             }
             // After a complete response, `Busy` means that the connection is
@@ -575,6 +674,7 @@ pub(crate) struct TrackedBody<B> {
     /// Kept here because `Drop` cannot ask `inner`: it has no trait bounds.
     progress: BodyProgress,
     _tracker: Option<Arc<()>>,
+    _stream: Option<Arc<OpenStream>>,
     truncated_tracker: Option<TruncatedTracker>,
     pool_return_info: Option<PoolReturnInfo>,
 }
@@ -584,6 +684,7 @@ impl<B> TrackedBody<B> {
     pub(crate) fn new(
         inner: B,
         tracker: Option<Arc<()>>,
+        stream: Option<Arc<OpenStream>>,
         truncated_tracker: Option<TruncatedTracker>,
         pool_return_info: Option<PoolReturnInfo>,
     ) -> Self
@@ -599,6 +700,7 @@ impl<B> TrackedBody<B> {
             inner,
             progress,
             _tracker: tracker,
+            _stream: stream,
             truncated_tracker,
             pool_return_info,
         }
@@ -1051,7 +1153,7 @@ mod tests {
             ferron_observability::CompositeEventSink::with_sampler(vec![], None),
             None,
         );
-        let tracked_body = TrackedBody::new(tracking, None, Some(tracker), None);
+        let tracked_body = TrackedBody::new(tracking, None, None, Some(tracker), None);
         (tracked_body, state)
     }
 
@@ -1153,10 +1255,11 @@ mod tests {
             .header("host", "backend")
             .body(ProxyBody::with_length(body, None))
             .unwrap();
-        let response = wrapper.send_request(request).await.unwrap();
+        let (response, stream) = wrapper.send_request(request).await.unwrap();
         let mut body = TrackedBody::new(
             response.into_body(),
             None,
+            stream,
             None,
             Some(PoolReturnInfo::from_item(item, wrapper)),
         );

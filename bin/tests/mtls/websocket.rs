@@ -90,6 +90,14 @@ struct TunnelBackend {
 
 impl TunnelBackend {
     fn start(tls: Option<rustls::ServerConfig>, does_extended_connect: bool) -> Self {
+        Self::with_max_streams(tls, does_extended_connect, None)
+    }
+
+    fn with_max_streams(
+        tls: Option<rustls::ServerConfig>,
+        does_extended_connect: bool,
+        max_streams: Option<u32>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -109,6 +117,7 @@ impl TunnelBackend {
                     let serve = Serve {
                         connection,
                         does_extended_connect,
+                        max_streams,
                         has_client_cert: false,
                         log: Arc::clone(&log),
                     };
@@ -141,6 +150,7 @@ impl TunnelBackend {
 struct Serve {
     connection: usize,
     does_extended_connect: bool,
+    max_streams: Option<u32>,
     has_client_cert: bool,
     log: Arc<Mutex<Vec<Asked>>>,
 }
@@ -150,6 +160,9 @@ impl Serve {
         let mut builder = h2::server::Builder::new();
         if self.does_extended_connect {
             builder.enable_connect_protocol();
+        }
+        if let Some(max_streams) = self.max_streams {
+            builder.max_concurrent_streams(max_streams);
         }
         let mut connection = builder.handshake(stream).await?;
         while let Some(request) = connection.accept().await {
@@ -665,6 +678,38 @@ fn an_upgrade_that_the_backend_cannot_do_is_a_clear_502() {
         let asked = backend.take_asked();
         assert_eq!(asked.len(), 1, "{asked:?}");
     }
+}
+
+// Requirement: tunnels count toward the streams that an HTTP/2 backend allows on
+// a connection. Requests beyond them use another connection instead of waiting
+// for a tunnel to end, and streams that have ended are free again.
+#[test]
+fn tunnels_do_not_use_up_the_streams_of_other_requests() {
+    let lab = Lab::new();
+    let backend = TunnelBackend::with_max_streams(None, true, Some(2));
+    let url = format!("http://{}", backend.address);
+    let (port, _edge) = lab.edge(&format!("http2_only true\nupstream \"{url}\""));
+    let mut tunnels: Vec<_> = (0..5).map(|_| websocket(port, "/chat").1).collect();
+    for _ in 0..20 {
+        assert_eq!(get(port, "app.example", &[]).status, 200);
+    }
+    for tunnel in &mut tunnels {
+        echo(tunnel, b"still here");
+    }
+    let asked = backend.take_asked();
+    let connections: Vec<_> = asked.iter().map(|asked| asked.connection).collect();
+    assert_eq!(connections[..5], [1, 1, 2, 2, 3]);
+    assert!(
+        connections[5..].iter().all(|used| *used == 3),
+        "{connections:?}"
+    );
+
+    drop(tunnels);
+    wait_until("the streams of the first connections are free", || {
+        let _open: Vec<_> = (0..4).map(|_| websocket(port, "/chat").1).collect();
+        let asked = backend.take_asked();
+        asked.iter().all(|asked| asked.connection <= 3)
+    });
 }
 
 // Requirement: a tunnel takes no slot and shares its connection, and neither a

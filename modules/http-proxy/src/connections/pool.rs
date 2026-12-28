@@ -45,6 +45,9 @@ pub(crate) enum Readiness {
     Ready,
     /// It is alive, but busy with the end of its last response.
     Busy,
+    /// It is alive, but the backend allows no more streams on it. Nobody waits
+    /// for one to end, because that can take days.
+    Full,
     /// It is closed, or was idle for too long.
     Dead,
 }
@@ -176,6 +179,7 @@ impl<K: Eq + Hash + Clone, I> IdleConnections<K, I> {
                     };
                 }
                 Readiness::Busy => oldest_busy = Some(*age),
+                Readiness::Full => {}
                 Readiness::Dead => dead.push(*age),
             }
         }
@@ -219,7 +223,7 @@ impl<K: Eq + Hash + Clone, I> IdleConnections<K, I> {
             let (_, connection) = connections.get(index)?;
             match readiness_fn(key, connection) {
                 Readiness::Dead => Some(*age),
-                Readiness::Ready | Readiness::Busy => None,
+                Readiness::Ready | Readiness::Busy | Readiness::Full => None,
             }
         })?;
         self.remove(age)
@@ -1116,6 +1120,24 @@ mod tests {
         let (_item, evicted) = pool.pull("d", |_, _| Readiness::Dead).unwrap();
         assert_eq!(evicted, [("a", 1), ("b", 2)]);
         assert_eq!(pool.total_idle_count(), 1);
+    }
+
+    // Requirement: a request never gets or waits for a connection that has all
+    // of its streams open, and the connection stays in the pool.
+    #[test]
+    fn a_full_connection_stays_in_the_pool() {
+        let pool = Rc::new(SingleThreadPool::<&str, &str, u32>::new(2));
+        assert!(!pool.release(None, None));
+        assert!(pool.release(None, Some(("a", 1))));
+        let full = |_: &&str, _: &u32| Readiness::Full;
+        let (item, evicted) = pool.pull("a", full).unwrap();
+        assert_eq!((item.inner(), evicted.len()), (None, 0));
+        let (returned, evicted) = pool.pull_returned(&"a", full);
+        assert!(returned.is_none() && evicted.is_empty());
+        assert_eq!(pool.idle_count(&"a"), 1);
+
+        let (item, _) = pool.pull("a", |_, _| Readiness::Ready).unwrap();
+        assert_eq!(item.inner(), Some(&1));
     }
 
     /// Polls `future` once.
