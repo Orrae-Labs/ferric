@@ -160,17 +160,13 @@ impl ProxyState {
     }
 
     /// Limits what is kept about backends that no request uses any more.
-    fn forget_unused_backends(&self, ctx: &HttpContext, metrics_resolved_ip: bool) {
-        self.sweeper.sweep_if_due(
-            BackendMemory {
-                circuits: &self.circuit_breaker_state,
-                flapping: &self.flapping_state,
-                connections: &self.conn_state,
-                ewma: &self.ewma_state,
-            },
-            &ctx.events,
-            metrics_resolved_ip,
-        );
+    fn forget_unused_backends(&self) {
+        self.sweeper.sweep_if_due(BackendMemory {
+            circuits: &self.circuit_breaker_state,
+            flapping: &self.flapping_state,
+            connections: &self.conn_state,
+            ewma: &self.ewma_state,
+        });
     }
 
     fn ensure_health_check_task(

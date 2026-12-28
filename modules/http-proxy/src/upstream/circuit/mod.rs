@@ -412,23 +412,23 @@ fn emit_partial_state(
 }
 
 /// Takes a circuit that no longer exists out of the metrics, in the sink that
-/// got its last change. After a reload, that sink can be gone, and `event_sink`
-/// gets the event.
+/// got its last change. Metrics start anew after a reload, so there is nothing
+/// to correct once that sink is gone.
 pub(super) fn report_forgotten_circuit(
-    event_sink: &ferron_observability::CompositeEventSink,
     upstream: &Arc<ResolvedUpstream>,
     circuit: &CircuitBreakerState,
-    metrics_resolved_ip: bool,
 ) {
-    let counted_in = circuit.counted_in();
-    let metrics_resolved_ip = counted_in
-        .as_ref()
-        .map_or(metrics_resolved_ip, |counted_in| {
-            counted_in.metrics_resolved_ip
-        });
-    let own_sink = counted_in.and_then(|counted_in| counted_in.event_sink.upgrade());
-    let event_sink = own_sink.as_ref().unwrap_or(event_sink);
-
+    let Some(CountedIn {
+        event_sink,
+        metrics_resolved_ip,
+    }) = circuit.counted_in()
+    else {
+        return;
+    };
+    let Some(event_sink) = event_sink.upgrade() else {
+        return;
+    };
+    let event_sink = &event_sink;
     let status = circuit.status();
     emit_partial_state(event_sink, upstream, status, -1, None, metrics_resolved_ip);
     match status {

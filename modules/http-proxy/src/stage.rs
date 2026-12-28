@@ -112,8 +112,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             retry_budget: retry_budget.as_ref(),
         };
         let result = crate::proxy::execute_proxy(ctx, &mut config, &shared).await;
-        self.state
-            .forget_unused_backends(ctx, config.metrics_resolved_ip);
+        self.state.forget_unused_backends();
 
         let (response, mut metrics) = match result {
             Ok((resp, m)) => (resp, m),

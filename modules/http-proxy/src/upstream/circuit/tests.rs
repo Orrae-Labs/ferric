@@ -488,13 +488,12 @@ fn the_gauges_follow_the_circuit() {
     }
 }
 
-// Requirement: a forgotten circuit leaves the metrics of the host that had it,
-// whichever host's request finds it unused.
+// Requirement: a forgotten circuit leaves the metrics of the host that had it.
+// Those of a new configuration never had it.
 #[test]
 fn a_forgotten_circuit_leaves_the_gauges() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     let config = config(LONG);
-    let other_host = Fixture::new();
     let gauges = |fixture: &Fixture| {
         [
             ("ferron.proxy.circuit.open_total", None),
@@ -510,23 +509,20 @@ fn a_forgotten_circuit_leaves_the_gauges() {
         }
         assert_eq!(gauges(&fixture), expected);
         let (_, circuit) = fixture.circuits.remove(&fixture.upstream).expect("circuit");
-        report_forgotten_circuit(&other_host.sink, &fixture.upstream, &circuit, false);
+        report_forgotten_circuit(&fixture.upstream, &circuit);
         assert_eq!(gauges(&fixture), [0; 3]);
-        assert_eq!(gauges(&other_host), [0; 3]);
     }
 
-    // The sinks of a host end with its configuration.
     fixture.admit(&config);
-    let Fixture {
-        circuits,
-        upstream,
-        recorder,
-        sink,
-    } = fixture;
-    drop((recorder, sink));
-    let (_, circuit) = circuits.remove(&upstream).expect("circuit");
-    report_forgotten_circuit(&other_host.sink, &upstream, &circuit, false);
-    assert_eq!(gauges(&other_host), [0, -1, 0]);
+    let reloaded = Fixture {
+        circuits: std::mem::take(&mut fixture.circuits),
+        ..Fixture::new()
+    };
+    let upstream = Arc::clone(&fixture.upstream);
+    drop(fixture);
+    let (_, circuit) = reloaded.circuits.remove(&upstream).expect("circuit");
+    report_forgotten_circuit(&upstream, &circuit);
+    assert_eq!(gauges(&reloaded), [0; 3]);
 }
 
 #[test]

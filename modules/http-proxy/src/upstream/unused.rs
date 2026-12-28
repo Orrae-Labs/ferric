@@ -6,7 +6,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ferron_observability::CompositeEventSink;
 use parking_lot::Mutex;
 
 use super::circuit::report_forgotten_circuit;
@@ -45,7 +44,7 @@ pub(crate) struct BackendMemory<'a> {
 impl BackendMemory<'_> {
     /// Removes what is not needed from `now` on. Circuits with a trial and
     /// backends with connections always stay.
-    fn forget_unused(self, now: Instant, event_sink: &CompositeEventSink, resolved_ip: bool) {
+    fn forget_unused(self, now: Instant) {
         if self.circuits.len() > MAX_BACKENDS_KEPT {
             let unused: Vec<Arc<ResolvedUpstream>> = self
                 .circuits
@@ -69,7 +68,7 @@ impl BackendMemory<'_> {
                     continue;
                 };
                 self.flapping.remove(&upstream);
-                report_forgotten_circuit(event_sink, &upstream, &circuit, resolved_ip);
+                report_forgotten_circuit(&upstream, &circuit);
             }
         }
         if self.connections.len() > MAX_BACKENDS_KEPT {
@@ -99,14 +98,8 @@ impl Sweeper {
         }
     }
 
-    /// Requests call this, because the circuits count in the metrics of the
-    /// hosts whose requests made them.
-    pub(crate) fn sweep_if_due(
-        &self,
-        memory: BackendMemory<'_>,
-        event_sink: &CompositeEventSink,
-        resolved_ip: bool,
-    ) {
+    /// Every proxied request calls this.
+    pub(crate) fn sweep_if_due(&self, memory: BackendMemory<'_>) {
         let now = Instant::now();
         {
             // Another request is at it if the lock is taken.
@@ -118,7 +111,7 @@ impl Sweeper {
             }
             *last_sweep = now;
         }
-        memory.forget_unused(now, event_sink, resolved_ip);
+        memory.forget_unused(now);
     }
 }
 
@@ -211,10 +204,6 @@ mod tests {
         }
     }
 
-    fn sink() -> CompositeEventSink {
-        CompositeEventSink::new(Vec::new())
-    }
-
     // Requirement: clients cannot fill the memory with backends, and cannot
     // make the proxy forget what it needs to know about one.
     #[test]
@@ -256,12 +245,12 @@ mod tests {
         });
 
         let all = maps.lens();
-        maps.memory().forget_unused(Instant::now(), &sink(), false);
+        maps.memory().forget_unused(Instant::now());
         let [circuits, flapping, _, ewma] = maps.lens();
         assert_eq!([circuits, flapping, ewma], [all[0], all[1], all[3]]);
 
         let later = Instant::now() + KEEP_UNUSED;
-        maps.memory().forget_unused(later, &sink(), false);
+        maps.memory().forget_unused(later);
         assert_eq!(maps.lens(), [5, 5, 1, 0]);
         assert_eq!(
             maps.circuit(&open, CircuitBreakerState::status),
@@ -316,12 +305,12 @@ mod tests {
         maps.request(&in_trial);
 
         let in_minutes = |minutes| Instant::now() + Duration::from_mins(minutes);
-        maps.memory().forget_unused(in_minutes(9), &sink(), false);
+        maps.memory().forget_unused(in_minutes(9));
         assert_eq!(maps.circuits.len(), MANY + 2);
-        maps.memory().forget_unused(in_minutes(69), &sink(), false);
+        maps.memory().forget_unused(in_minutes(69));
         assert_eq!(maps.circuits.len(), MANY + 1);
         assert!(!maps.circuits.contains_key(&half_open));
-        maps.memory().forget_unused(in_minutes(71), &sink(), false);
+        maps.memory().forget_unused(in_minutes(71));
         assert_eq!(maps.circuits.len(), 1);
         assert!(maps.circuits.contains_key(&in_trial));
     }
@@ -335,7 +324,7 @@ mod tests {
             maps.request(&upstream(&index.to_string()));
         }
         let later = Instant::now() + Duration::from_hours(1);
-        maps.memory().forget_unused(later, &sink(), false);
+        maps.memory().forget_unused(later);
         assert_eq!(maps.lens(), [10; 4]);
     }
 
