@@ -404,7 +404,10 @@ fn pending_accept_reset_budget_closes_with_enhance_your_calm() {
     // with ENHANCE_YOUR_CALM.
     let (_client, server) = tokio::io::duplex(1 << 16);
     let mut conn = Connection::new(server, Some(Duration::from_secs(5)));
-    conn.opts.max_pending_accept_reset_streams = Some(2);
+    conn.apply_options(ConnectionOptions {
+        max_pending_accept_reset_streams: Some(2),
+        ..Default::default()
+    });
     for id in [1u32, 3, 5] {
         inject_pending_stream(&mut conn, id);
         conn.handle_reset_frame(id, Reason::Cancel.code());
@@ -426,7 +429,10 @@ fn pending_accept_reset_budget_closes_with_enhance_your_calm() {
 fn pending_accept_reset_budget_can_be_disabled() {
     let (_client, server) = tokio::io::duplex(1 << 16);
     let mut conn = Connection::new(server, Some(Duration::from_secs(5)));
-    conn.opts.max_pending_accept_reset_streams = None;
+    conn.apply_options(ConnectionOptions {
+        max_pending_accept_reset_streams: None,
+        ..Default::default()
+    });
     for id in [1u32, 3, 5, 7, 9] {
         inject_pending_stream(&mut conn, id);
         conn.handle_reset_frame(id, Reason::Cancel.code());
@@ -512,7 +518,10 @@ fn reset_after_response_started_does_not_hit_budget() {
     // of in-flight work and must not consume the rapid-reset budget.
     let (_client, server) = tokio::io::duplex(1 << 16);
     let mut conn = Connection::new(server, Some(Duration::from_secs(5)));
-    conn.opts.max_pending_accept_reset_streams = Some(2);
+    conn.apply_options(ConnectionOptions {
+        max_pending_accept_reset_streams: Some(2),
+        ..Default::default()
+    });
     for id in [1u32, 3, 5, 7, 9] {
         inject_responded_stream(&mut conn, id);
         conn.handle_reset_frame(id, Reason::Cancel.code());
@@ -522,7 +531,6 @@ fn reset_after_response_started_does_not_hit_budget() {
         decoded.iter().all(|f| !matches!(f, Frame::GoAway { .. })),
         "no GOAWAY expected for post-response resets, got {decoded:?}"
     );
-    assert_eq!(conn.pending_accept_resets, 0);
 }
 
 #[test]
@@ -1467,4 +1475,71 @@ fn slow_clients_are_limited_by_default() {
     assert_eq!(options.idle_timeout, Some(Duration::from_secs(60)));
     assert_eq!(options.write_timeout, Some(Duration::from_secs(60)));
     assert_eq!(options.header_read_timeout, Some(Duration::from_secs(30)));
+}
+
+#[test]
+fn every_reset_that_the_peer_causes_counts() {
+    // RFC 9113 Section 10.5: streams above the concurrency limit, and DATA on
+    // finished streams, take a RST_STREAM each.
+    let calm = Some(Reason::EnhanceYourCalm.code());
+    let opts = |burst| ConnectionOptions {
+        max_concurrent_streams: 1,
+        max_local_error_reset_streams: Some(burst),
+        ..Default::default()
+    };
+    let refused = client_script(|writer, out| {
+        for id in [1, 3, 5, 7] {
+            writer.write_headers(out, id, true, true, None, &get_block(&[]));
+        }
+    });
+    let finished = client_script(|writer, out| {
+        writer.write_headers(out, 1, true, true, None, &get_block(&[]));
+        writer.write_reset(out, 1, Reason::Cancel.code());
+        for _ in 0..3 {
+            writer.write_data(out, 1, false, b"late");
+        }
+    });
+    for (name, script) in [("refused", refused), ("finished", finished)] {
+        let (decoded, _) = run_probe(&script, opts(3));
+        assert_eq!(goaway_code(&decoded), None, "{name}: {decoded:?}");
+        let (decoded, _) = run_probe(&script, opts(2));
+        assert_eq!(goaway_code(&decoded), calm, "{name}: {decoded:?}");
+    }
+}
+
+#[test]
+fn resets_that_the_peer_provokes_count_like_its_own() {
+    // The handler runs for a request whose stream we then have to reset.
+    let script = client_script(|writer, out| {
+        for id in [1, 3, 5] {
+            writer.write_headers(out, id, true, true, None, &get_block(&[]));
+            writer.write_data(out, id, false, b"after the end");
+        }
+    });
+    for (burst, expected) in [(3, None), (2, Some(Reason::EnhanceYourCalm.code()))] {
+        let (decoded, _) = run_probe(
+            &script,
+            ConnectionOptions {
+                max_pending_accept_reset_streams: Some(burst),
+                ..Default::default()
+            },
+        );
+        assert_eq!(goaway_code(&decoded), expected, "{decoded:?}");
+    }
+}
+
+#[test]
+fn a_connection_outlives_many_ordinary_cancellations() {
+    let (_client, server) = tokio::io::duplex(1 << 16);
+    let mut conn = Connection::new(server, None);
+    conn.apply_options(ConnectionOptions {
+        max_pending_accept_reset_streams: Some(20),
+        ..Default::default()
+    });
+    for id in (1..).step_by(2).take(60) {
+        inject_pending_stream(&mut conn, id);
+        conn.handle_reset_frame(id, Reason::Cancel.code());
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    assert_eq!(goaway_code(&decode_frames(&conn.out)), None);
 }

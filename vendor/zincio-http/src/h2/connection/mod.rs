@@ -21,7 +21,7 @@ use std::{
     pin::Pin,
     sync::{Arc, atomic::AtomicBool},
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -40,7 +40,11 @@ use super::date::DateCache;
 use super::error::Reason;
 use super::hpack::{Decoder as HpackDecoder, Encoder, Header as HpackHeader, HpackError};
 use super::sanitize_response;
+use budget::RateBudget;
 
+/// How many streams may end in a burst before their response by default. A
+/// browser that leaves a page with many images cancels as many at once.
+pub(super) const DEFAULT_UNANSWERED_RESETS: usize = 100;
 /// How long a connection stays open without a stream by default.
 pub(super) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the peer may take none of our output by default.
@@ -82,17 +86,16 @@ pub struct ConnectionOptions {
     /// Close the connection when the peer takes none of our output for this
     /// long. `None` disables the timeout.
     pub write_timeout: Option<Duration>,
-    /// Maximum number of RST_STREAM frames we send in response to
-    /// protocol errors made by the peer over the connection's lifetime.
-    /// `None` disables the limit; when it is exceeded the connection
-    /// closes with GOAWAY `ENHANCE_YOUR_CALM` (RFC 9113 Section 10.5.2).
-    pub max_local_error_reset_streams: Option<usize>,
-    /// Maximum number of streams the peer reset before we produced a
-    /// final response for them (CVE-2023-44487 rapid reset). This covers
-    /// both streams reset before dispatch and dispatched streams
-    /// cancelled before the handler responded. `None` disables the
+    /// How many RST_STREAM frames we send in a burst because of what the peer
+    /// did. The budget refills by up to 33 a second. `None` disables the
     /// limit; when it is exceeded the connection closes with GOAWAY
-    /// `ENHANCE_YOUR_CALM` (RFC 9113 Section 10.5.2).
+    /// `ENHANCE_YOUR_CALM` (RFC 9113 Section 10.5).
+    pub max_local_error_reset_streams: Option<usize>,
+    /// How many streams may end in a burst before we produced a final response
+    /// for them, whether the peer reset them (CVE-2023-44487 rapid reset) or
+    /// made us do it. The budget refills by up to 33 a second. `None` disables
+    /// the limit; when it is exceeded the connection closes with GOAWAY
+    /// `ENHANCE_YOUR_CALM` (RFC 9113 Section 10.5).
     pub max_pending_accept_reset_streams: Option<usize>,
     /// Maximum number of frames that may compose a single, not-yet-finalized
     /// header field block (HEADERS/CONTINUATION). Beyond this the connection
@@ -115,7 +118,7 @@ impl Default for ConnectionOptions {
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
             write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
             max_local_error_reset_streams: Some(1024),
-            max_pending_accept_reset_streams: Some(20),
+            max_pending_accept_reset_streams: Some(DEFAULT_UNANSWERED_RESETS),
             max_continuation_frames: 16,
         }
     }
@@ -231,13 +234,10 @@ pub struct Connection<Io> {
     /// (END_HEADERS seen) before the connection closes.
     /// `None` disables the timeout.
     header_read_timeout: Option<std::time::Duration>,
-    /// RST_STREAM frames this endpoint has sent in response to the
-    /// peer's protocol errors (bounded by `opts.max_local_error_reset_streams`).
-    local_error_resets: usize,
-    /// Streams the peer reset before this endpoint produced a final
-    /// response for them (bounded by
-    /// `opts.max_pending_accept_reset_streams`).
-    pending_accept_resets: usize,
+    /// RST_STREAM frames that we send because of what the peer did.
+    local_resets: Option<RateBudget>,
+    /// Streams that ended before their response started.
+    unanswered_resets: Option<RateBudget>,
     /// Wakes the drive loop when a stream task fills its outbound
     /// channel; the loop drains channels between reads.
     wake_tx: kanal::AsyncSender<()>,
@@ -329,8 +329,8 @@ where
             // connection even when it only ever holds a few ids.
             closed_order: VecDeque::new(),
             opts: ConnectionOptions::default(),
-            local_error_resets: 0,
-            pending_accept_resets: 0,
+            local_resets: None,
+            unanswered_resets: None,
             wake_tx,
             wake_rx,
             open_block: None,
@@ -381,6 +381,25 @@ where
         }
     }
 
+    /// Sets the limits of this connection, before anything is read.
+    fn apply_options(&mut self, options: ConnectionOptions) {
+        self.opts = options;
+        self.request_decoder
+            .set_max_header_list_size(self.opts.max_header_list_size as usize);
+        self.decoder
+            .set_max_frame_size(self.opts.max_frame_size as usize);
+        // Resolved CONTINUATION-flood limit (CVE-2024-27919); `Http2Options`
+        // already applies the safe default when none was configured.
+        self.max_continuation_frames = options.max_continuation_frames;
+        let now = Instant::now();
+        self.local_resets = options
+            .max_local_error_reset_streams
+            .map(|burst| RateBudget::for_resets(burst, now));
+        self.unanswered_resets = options
+            .max_pending_accept_reset_streams
+            .map(|burst| RateBudget::for_resets(burst, now));
+    }
+
     /// Drives a connection that never serves requests: the preface
     /// handshake, SETTINGS/PING maintenance and error handling, but no
     /// request dispatch (any request stream is refused).
@@ -417,15 +436,7 @@ where
         ResBE: std::error::Error + 'static,
         ResE: std::error::Error + 'static,
     {
-        self.opts = options;
-        // Apply the negotiated native settings before the handshake.
-        self.request_decoder
-            .set_max_header_list_size(self.opts.max_header_list_size as usize);
-        self.decoder
-            .set_max_frame_size(self.opts.max_frame_size as usize);
-        // Resolved CONTINUATION-flood limit (CVE-2024-27919); `Http2Options`
-        // already applies the safe default when none was configured.
-        self.max_continuation_frames = options.max_continuation_frames;
+        self.apply_options(options);
         match self.read_preface().await? {
             None => return Ok(()), // preface timeout: close quietly
             Some(false) => {
@@ -858,6 +869,7 @@ where
     }
 }
 
+mod budget;
 mod handlers;
 
 #[cfg(test)]

@@ -451,6 +451,7 @@
 - **Very long lists of HTTP/2 headers or trailers are refused**: a list with tens of thousands of entries is more than Ferron can represent. The request is now reset as malformed instead of being an internal error.
 - **HTTP/2 requests with an invalid address are refused**: Ferron resets HTTP/2 requests whose path doesn't start with `/` (except `OPTIONS *`) or contains a fragment, and requests whose authority is empty, invalid or has a user name in it. It ignored an invalid authority before and used the path as the whole address. `CONNECT` needs a port.
 - **Unused and stalled HTTP/2 connections are closed**: Ferron closes an HTTP/2 connection after 60 seconds without an open request, or when the client takes none of the data that waits for it for 60 seconds. Clients that send request headers in parts have 30 seconds to complete them, now also for requests without a body. These limits were missing before. Long uploads, event streams and WebSockets are not affected.
+- **The limits on HTTP/2 resets are rates**: Ferron closed an HTTP/2 connection after 20 requests that the client had cancelled before their response, counted over its whole life, so a busy connection ended after ordinary cancellations. It now allows 100 at once and gives back up to 33 a second. Requests that Ferron has to reset because the client broke the protocol count too, and refused requests count towards the limit of 1,024 for such errors, which refills in the same way.
 
 #### HTTP basic authentication
 

@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use super::*;
 use smallvec::SmallVec;
 
@@ -173,6 +175,9 @@ where
                     Reason::RefusedStream.code()
                 ),
             );
+            if !self.count_local_reset() {
+                return;
+            }
             self.writer
                 .write_reset(&mut self.out, stream_id, Reason::RefusedStream.code());
             self.mark_closed(stream_id, closed);
@@ -462,8 +467,10 @@ where
                         Reason::StreamClosed.code()
                     ),
                 );
-                self.writer
-                    .write_reset(&mut self.out, stream_id, Reason::StreamClosed.code());
+                if self.count_local_reset() {
+                    self.writer
+                        .write_reset(&mut self.out, stream_id, Reason::StreamClosed.code());
+                }
             }
         }
     }
@@ -544,22 +551,8 @@ where
             stream_id,
             format!("reset by peer with code {error_code:#x} ({reason_name})"),
         );
-        if !entry.response_started {
-            // The peer reset a stream before we produced any final
-            // response for it. This covers both streams whose request
-            // was never dispatched and dispatched streams cancelled
-            // before the handler responded (CVE-2023-44487 rapid
-            // reset): bound how many such streams a peer may churn
-            // through (RFC 9113 Section 10.5.2). Resets after a final
-            // response started (headers/data/trailers) are ordinary
-            // cancellations of in-flight work and do not count.
-            if let Some(max) = self.opts.max_pending_accept_reset_streams
-                && self.pending_accept_resets >= max
-            {
-                self.goaway(Reason::EnhanceYourCalm, b"too many resets before response");
-                return;
-            }
-            self.pending_accept_resets += 1;
+        if !entry.response_started && !self.count_unanswered_reset() {
+            return;
         }
         self.mark_closed(stream_id, ClosedStream::Finished);
     }
@@ -674,27 +667,53 @@ where
         );
     }
 
+    /// Counts a stream that ended before its response started, whose handler
+    /// ran for nothing (CVE-2023-44487). Resets after that are ordinary
+    /// cancellations. Returns `false` when there were too many, which ends the
+    /// connection (RFC 9113 Section 10.5).
+    fn count_unanswered_reset(&mut self) -> bool {
+        let within = self
+            .unanswered_resets
+            .as_mut()
+            .is_none_or(|budget| budget.take(Instant::now()));
+        if !within {
+            self.goaway(Reason::EnhanceYourCalm, b"too many resets before response");
+        }
+        within
+    }
+
+    /// Counts a RST_STREAM that we send because of what the peer did. Returns
+    /// `false` when there were too many, which ends the connection.
+    fn count_local_reset(&mut self) -> bool {
+        let within = self
+            .local_resets
+            .as_mut()
+            .is_none_or(|budget| budget.take(Instant::now()));
+        if !within {
+            self.goaway(
+                Reason::EnhanceYourCalm,
+                b"too many resets for peer protocol errors",
+            );
+        }
+        within
+    }
+
     /// Queues a RST_STREAM for a stream error and forgets the stream.
     /// Dropping the entry ends its task.
     #[inline]
     pub(crate) fn stream_error(&mut self, stream_id: u32, reason: Reason) {
         self.report_stream_error(stream_id, format!("{reason:?} ({:#x})", reason.code()));
-        // Bound the RST_STREAM frames we send for the peer's protocol
-        // errors (RFC 9113 Section 10.5.2): a peer that keeps making
-        // errors past the limit costs the connection, not the stream.
-        // InternalError is our own give-up (a stalled stream), not a
-        // peer error, so it does not count.
-        if reason != Reason::InternalError {
-            if let Some(max) = self.opts.max_local_error_reset_streams
-                && self.local_error_resets >= max
-            {
-                self.goaway(
-                    Reason::EnhanceYourCalm,
-                    b"too many resets for peer protocol errors",
-                );
-                return;
-            }
-            self.local_error_resets += 1;
+        // InternalError is our own failure, not one of the peer.
+        if reason != Reason::InternalError && !self.count_local_reset() {
+            return;
+        }
+        // The peer can also make us reset a stream whose handler runs.
+        let unanswered = self
+            .streams
+            .get(&stream_id)
+            .is_some_and(|entry| !entry.response_started);
+        if unanswered && !self.count_unanswered_reset() {
+            return;
         }
         self.writer
             .write_reset(&mut self.out, stream_id, reason.code());

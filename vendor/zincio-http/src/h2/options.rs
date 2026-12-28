@@ -3,7 +3,9 @@ use std::time::Duration;
 use crate::h2::codec::{
     DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE,
 };
-use crate::h2::connection::{DEFAULT_IDLE_TIMEOUT, DEFAULT_WRITE_TIMEOUT};
+use crate::h2::connection::{
+    DEFAULT_IDLE_TIMEOUT, DEFAULT_UNANSWERED_RESETS, DEFAULT_WRITE_TIMEOUT,
+};
 
 /// HTTP/2 server configuration.
 ///
@@ -43,15 +45,11 @@ pub struct Http2Options {
     pub(crate) idle_timeout: Option<Duration>,
     /// Close a connection when the peer takes none of our output for this long.
     pub(crate) write_timeout: Option<Duration>,
-    /// Maximum number of RST_STREAM frames this endpoint sends in
-    /// response to protocol errors made by the peer across the lifetime
-    /// of the connection. `None` disables the limit.
+    /// How many RST_STREAM frames this endpoint sends in a burst because of what
+    /// the peer did. `None` disables the limit.
     pub(crate) max_local_error_reset_streams: Option<usize>,
-    /// Maximum number of streams the peer reset before this endpoint
-    /// produced a final response for them (their request was never
-    /// dispatched, or was dispatched but cancelled before the handler
-    /// responded -- CVE-2023-44487 rapid reset). `None`
-    /// disables the limit.
+    /// How many streams may end in a burst before this endpoint produced a final
+    /// response for them (CVE-2023-44487 rapid reset). `None` disables the limit.
     pub(crate) max_pending_accept_reset_streams: Option<usize>,
     /// Maximum number of frames that may make up a single, not-yet-finalized
     /// header field block (HEADERS or PUSH_PROMISE without END_HEADERS
@@ -80,7 +78,7 @@ impl Default for Http2Options {
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
             write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
             max_local_error_reset_streams: Some(1024),
-            max_pending_accept_reset_streams: Some(20),
+            max_pending_accept_reset_streams: Some(DEFAULT_UNANSWERED_RESETS),
             max_continuation_frames: None,
         }
     }
@@ -202,26 +200,24 @@ impl Http2Options {
         self
     }
 
-    /// Sets the maximum number of RST_STREAM frames this endpoint sends in
-    /// response to protocol errors made by the peer across the lifetime of
-    /// the connection. When the peer keeps producing protocol errors past
-    /// this many local resets, the connection is closed with a GOAWAY of
-    /// type `ENHANCE_YOUR_CALM` (RFC 9113 Section 10.5.2). `None` disables
-    /// the limit. Defaults to `Some(1024)`.
+    /// Sets how many `RST_STREAM` frames the server sends in a burst because of
+    /// what the client did: malformed requests, streams above the limit, or
+    /// frames on closed streams. The budget refills by up to 33 a second, so it
+    /// doesn't limit how long a connection lives. A client that exceeds it is
+    /// disconnected with GOAWAY `ENHANCE_YOUR_CALM`. `None` disables the limit.
+    /// Defaults to `Some(1024)`.
     #[inline]
     pub fn max_local_error_reset_streams(mut self, max: Option<usize>) -> Self {
         self.max_local_error_reset_streams = max;
         self
     }
 
-    /// Sets the maximum number of streams the peer reset before this endpoint
-    /// produced a final response for them (their request was never
-    /// dispatched, or was dispatched but cancelled before the handler
-    /// responded) that may be counted at a time. When the peer keeps
-    /// opening and resetting streams faster than they are responded to,
-    /// the connection is closed with a GOAWAY
-    /// of type `ENHANCE_YOUR_CALM` (RFC 9113 Section 10.5.2). `None` disables
-    /// the limit. Defaults to `Some(20)`.
+    /// Sets how many requests may end in a burst before their response started,
+    /// because the client cancelled them (rapid reset, CVE-2023-44487) or broke
+    /// the protocol on them. The budget refills by up to 33 a second, so it
+    /// doesn't limit how long a connection lives. A client that exceeds it is
+    /// disconnected with GOAWAY `ENHANCE_YOUR_CALM`. `None` disables the limit.
+    /// Defaults to `Some(100)`.
     #[inline]
     pub fn max_pending_accept_reset_streams(mut self, max: Option<usize>) -> Self {
         self.max_pending_accept_reset_streams = max;
