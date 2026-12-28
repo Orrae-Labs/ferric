@@ -273,6 +273,7 @@
 - **Files that the symlink check can't examine are refused**: with `disable_symlinks true` or `if_not_owner`, a path component whose metadata couldn't be read counted as "not a symlink", and a path outside `root` was not checked at all. Ferron now answers with the error, or with `403 Forbidden` for a path outside `root`.
 - **`disable_symlinks if_not_owner` refuses symlinks on Windows**: Ferron can compare owners only on Unix. On other platforms, `if_not_owner` is documented to refuse every symlink, but allowed all of them, also those that lead out of `root`.
 - **The number of idle open files is limited**: Ferron keeps files open for a short time after a response, and is meant to keep at most 256 of them per thread. When many downloads ended at the same time, it kept all of them open until later requests replaced them, which could use up the file descriptors. It now closes files above the limit.
+- **An unusable `trusted_proxy` entry is logged**: when an entry turned out not to be an IP address or CIDR range while Ferron handled a request, it was left out without a message, so the client IP was wrong without a hint. Ferron still doesn't trust such an entry, but now logs a warning that shows it.
 
 #### HTTP basic authentication
 

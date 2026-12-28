@@ -8,7 +8,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use cidr::{IpCidr, Ipv4Cidr};
 
+use ferron_observability::{Event, LogEvent, LogLevel};
+
 use crate::HttpContext;
+use crate::trace_context::current_event_trace_context;
 
 /// Which header to read the client IP from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,10 +305,38 @@ fn parse_trusted_proxies(
             .into_iter()
             .flatten()
             .flat_map(|entry| &entry.args)
-            .filter_map(|arg| arg.as_string_with_interpolations(ctx)?.parse().ok())
+            .filter_map(|arg| {
+                let value = arg.as_string_with_interpolations(ctx);
+                let cidr = value.as_ref().and_then(|value| value.parse().ok());
+                if cidr.is_none() {
+                    warn_about_ignored_proxy(value.as_deref(), ctx);
+                }
+                cidr
+            })
             .map(canonical_cidr)
             .collect(),
     )
+}
+
+/// Validation refuses such an entry when the configuration is loaded, so this
+/// is for a value that is different for the request. The list stays shorter, as
+/// to trust too few proxies is the safe side.
+fn warn_about_ignored_proxy(value: Option<&str>, ctx: &HttpContext) {
+    let problem = value.map_or_else(
+        || "a value that is not text".to_string(),
+        |value| format!("{value:?}, which is not a valid IP or CIDR"),
+    );
+    ctx.events.emit(Event::Log(LogEvent {
+        level: LogLevel::Warn,
+        message: format!(
+            "Ignored a `trusted_proxy` entry with {problem}. Forwarded headers from this proxy \
+             are not trusted"
+        ),
+        summary: "Ignored `trusted_proxy` entry".into(),
+        target: "ferron-http",
+        attributes: Vec::new(),
+        trace_context: current_event_trace_context(ctx),
+    }));
 }
 
 /// Turns a range of IPv4-mapped IPv6 addresses into the IPv4 range, as
@@ -324,6 +355,9 @@ fn canonical_cidr(cidr: IpCidr) -> IpCidr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferron_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
 
     #[test]
     fn client_ip_header_from_str_valid() {
@@ -476,5 +510,65 @@ mod tests {
                 "{cidr} {ip}"
             );
         }
+    }
+
+    struct WarningRecorder(std::sync::mpsc::Sender<String>);
+
+    impl ferron_observability::EventSink for WarningRecorder {
+        fn emit(&self, event: Event) {
+            if let Event::Log(log) = event
+                && matches!(log.level, LogLevel::Warn)
+            {
+                self.0.send(log.message).unwrap();
+            }
+        }
+    }
+
+    // Requirement: an entry that is no address is not trusted, and the operator
+    // sees it in the log.
+    #[test]
+    fn an_unusable_trusted_proxy_is_logged_and_not_trusted() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = HttpContext {
+            events: ferron_observability::CompositeEventSink::new(vec![std::sync::Arc::new(
+                WarningRecorder(sender),
+            )]),
+            ..HttpContext::default()
+        };
+        let args = ["10.0.0.0/8", "10.0.0.300", "192.0.2.1"]
+            .map(|proxy| ServerConfigurationValue::String(proxy.to_string(), None))
+            .into_iter()
+            .chain([ServerConfigurationValue::Number(1, None)])
+            .collect();
+        let block = ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                std::iter::once((
+                    "trusted_proxy".to_string(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args,
+                        children: None,
+                        span: None,
+                    }],
+                ))
+                .collect(),
+            ),
+            matchers: std::iter::empty().collect(),
+            span: None,
+        };
+
+        let trusted = parse_trusted_proxies(Some(&block), &ctx);
+
+        for (address, expected) in [
+            ("10.1.2.3", true),
+            ("192.0.2.1", true),
+            ("10.0.0.300", false),
+            ("192.0.2.2", false),
+        ] {
+            let is_trusted = address.parse().is_ok_and(|ip| trusted.contains(ip));
+            assert_eq!(is_trusted, expected, "{address}");
+        }
+        let warnings: Vec<_> = receiver.try_iter().collect();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("\"10.0.0.300\""), "{warnings:?}");
     }
 }
