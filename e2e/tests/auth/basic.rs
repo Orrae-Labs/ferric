@@ -31,11 +31,7 @@ async fn test_http_auth_success() {
         )
         .unwrap();
 
-    crate::common::write_file(
-        webroot_dir.path().join("test.txt").to_path_buf(),
-        b"test content",
-    )
-    .unwrap();
+    crate::common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
 
     let container = crate::common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
@@ -89,11 +85,7 @@ async fn test_http_auth_failure() {
         )
         .unwrap();
 
-    crate::common::write_file(
-        webroot_dir.path().join("test.txt").to_path_buf(),
-        b"test content",
-    )
-    .unwrap();
+    crate::common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
 
     let container = crate::common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
@@ -152,11 +144,7 @@ async fn test_http_auth_too_many_attempts() {
         )
         .unwrap();
 
-    crate::common::write_file(
-        webroot_dir.path().join("test.txt").to_path_buf(),
-        b"test content",
-    )
-    .unwrap();
+    crate::common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
 
     let container = crate::common::create_ferron_container(webroot_dir.path(), config_file.path())
         .await

@@ -27,11 +27,7 @@ async fn test_abuse_protection_does_not_block_normal_traffic() {
     )
     .unwrap();
 
-    common::write_file(
-        webroot_dir.path().join("test.txt").to_path_buf(),
-        b"test content",
-    )
-    .unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
 
     let container = crate::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
@@ -103,7 +99,7 @@ async fn test_abuse_protection_blocks_rate_limit_abusers() {
     )
     .unwrap();
 
-    common::write_file(webroot_dir.path().join("data.txt").to_path_buf(), b"data").unwrap();
+    common::write_file(webroot_dir.path().join("data.txt"), b"data").unwrap();
 
     let container = crate::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
@@ -167,11 +163,7 @@ async fn test_abuse_protection_blocks_error_rate_abusers() {
     )
     .unwrap();
 
-    common::write_file(
-        webroot_dir.path().join("exists.txt").to_path_buf(),
-        b"content",
-    )
-    .unwrap();
+    common::write_file(webroot_dir.path().join("exists.txt"), b"content").unwrap();
 
     let container = crate::create_ferron_container(webroot_dir.path(), config_file.path())
         .await
