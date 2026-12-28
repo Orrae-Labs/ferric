@@ -1077,6 +1077,39 @@ fn test_select_backend_index_p2c_ewma_prefers_fewer_connections() {
 }
 
 #[test]
+fn only_a_comparison_of_two_candidates_gives_a_score() {
+    let busy = make_upstream("http://busy");
+    let idle = make_upstream("http://idle");
+    let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
+    let busy_tracker = Arc::new(());
+    let held_refs = vec![Arc::clone(&busy_tracker); 3];
+    conn_state.insert(Arc::clone(&busy), busy_tracker);
+    let select = |algorithm: &LoadBalancerAlgorithmInner| {
+        let selected = select_backend_index(
+            algorithm,
+            &[0, 1],
+            &[Arc::clone(&busy), Arc::clone(&idle)],
+            Some(&conn_state),
+            None,
+            None,
+            std::time::Duration::ZERO,
+        );
+        (selected.index, selected.selected_score)
+    };
+
+    // The score is that of the selected backend, which has no connections.
+    assert_eq!(
+        select(&LoadBalancerAlgorithmInner::TwoRandomChoices),
+        (1, Some(0.0))
+    );
+    assert_eq!(
+        select(&LoadBalancerAlgorithmInner::LeastConnections),
+        (1, None)
+    );
+    assert_eq!(held_refs.len(), 3);
+}
+
+#[test]
 fn test_p2c_ewma_update() {
     let ewma_state: EwmaStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let upstream = make_upstream("http://backend1");

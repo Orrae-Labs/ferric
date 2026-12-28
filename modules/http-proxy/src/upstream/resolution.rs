@@ -10,7 +10,7 @@ use crate::types::ConnectionsTrackState;
 use crate::types::health::HealthCheckStateMap;
 use crate::types::upstream::{ResolvedUpstream, Upstream};
 use crate::upstream::affinity::AffinityMap;
-use crate::upstream::circuit::CircuitBreaker;
+use crate::upstream::circuit::{CircuitBreaker, Refusal};
 use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
 
 /// Resolve all upstreams to a flat list of `Arc<ResolvedUpstream>` entries.
@@ -47,7 +47,7 @@ pub(crate) struct SelectionExclusions {
 }
 
 /// The result of one backend selection round: the selected backend, its
-/// connection tracker (if any), the candidate scores from the load-balancer
+/// connection tracker (if any), its score from the load-balancer
 /// algorithm, and the backends skipped along the way.
 #[expect(
     clippy::redundant_pub_crate,
@@ -59,12 +59,8 @@ pub(crate) struct SelectionOutcome {
     /// Connection tracker for LeastConnections/TwoRandomChoices.
     /// `None` for Random/RoundRobin algorithms.
     pub tracker: Option<Arc<()>>,
-    /// Candidate scores from the load-balancer selection algorithm.
-    ///
-    /// For P2C-based algorithms (`TwoRandomChoices`, `P2cEwma`), contains
-    /// the two candidate scores that were compared. For other algorithms,
-    /// this is empty.
-    pub candidate_scores: Vec<f64>,
+    /// `None` unless the algorithm compared the scores of two candidates.
+    pub selected_score: Option<f64>,
     /// Backends skipped during this selection round.
     pub exclusions: SelectionExclusions,
 }
@@ -92,9 +88,52 @@ pub(crate) struct BackendSet<'a> {
     affinity_map: &'a AffinityMap,
     tried: FxHashSet<Arc<ResolvedUpstream>>,
     exclusions: SelectionExclusions,
-    metrics_resolved_ip: bool,
-    breaker_state_changed: FxHashSet<Arc<ResolvedUpstream>>,
-    breaker_state_changed_nmri: FxHashSet<(String, Option<String>)>,
+    changed_circuits: ChangedCircuits,
+}
+
+/// The backends whose circuit changed, told apart the way the metrics are.
+enum ChangedCircuits {
+    /// The metrics carry the resolved address.
+    ByAddress(FxHashSet<Arc<ResolvedUpstream>>),
+    /// The metrics carry only the URL and the Unix socket path.
+    ByUrl(FxHashSet<(String, Option<String>)>),
+}
+
+impl ChangedCircuits {
+    fn new(metrics_resolved_ip: bool) -> Self {
+        if metrics_resolved_ip {
+            Self::ByAddress(FxHashSet::default())
+        } else {
+            Self::ByUrl(FxHashSet::default())
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::ByAddress(backends) => backends.is_empty(),
+            Self::ByUrl(urls) => urls.is_empty(),
+        }
+    }
+
+    fn insert(&mut self, upstream: Arc<ResolvedUpstream>) {
+        match self {
+            Self::ByAddress(backends) => {
+                backends.insert(upstream);
+            }
+            Self::ByUrl(urls) => {
+                urls.insert((upstream.proxy_to.clone(), upstream.proxy_unix.clone()));
+            }
+        }
+    }
+
+    fn contains(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
+        match self {
+            Self::ByAddress(backends) => backends.contains(upstream),
+            Self::ByUrl(urls) => {
+                urls.contains(&(upstream.proxy_to.clone(), upstream.proxy_unix.clone()))
+            }
+        }
+    }
 }
 
 impl<'a> BackendSet<'a> {
@@ -126,11 +165,9 @@ impl<'a> BackendSet<'a> {
             affinity_type,
             affinity_key,
             affinity_map,
-            metrics_resolved_ip,
             tried: FxHashSet::default(),
             exclusions: SelectionExclusions::default(),
-            breaker_state_changed: FxHashSet::default(),
-            breaker_state_changed_nmri: FxHashSet::default(),
+            changed_circuits: ChangedCircuits::new(metrics_resolved_ip),
         }
     }
 
@@ -284,10 +321,10 @@ impl<'a> BackendSet<'a> {
                 group.iter().position(|orig_idx| *orig_idx == aff_idx)
             });
 
-            let (index, candidate_scores) = if let Some(pos) = start_pos {
-                (pos, Vec::new())
+            let (index, selected_score) = if let Some(pos) = start_pos {
+                (pos, None)
             } else if group.len() == 1 {
-                (0, Vec::new())
+                (0, None)
             } else {
                 let result = super::lb::selector::select_backend_index(
                     self.algorithm,
@@ -298,7 +335,7 @@ impl<'a> BackendSet<'a> {
                     self.circuit_breaker.state(),
                     self.circuit_breaker.slow_start_duration(),
                 );
-                (result.index, result.candidate_scores)
+                (result.index, result.selected_score)
             };
             let upstream_idx = group.swap_remove(index);
             excluded.insert(upstream_idx);
@@ -307,19 +344,20 @@ impl<'a> BackendSet<'a> {
                 continue;
             };
 
-            let acq_result = self.circuit_breaker.try_acquire(&upstream);
-            if acq_result.1 {
-                // Circuit breaker state transitioned
+            let acquisition = self.circuit_breaker.try_acquire(&upstream);
+            if acquisition.state_changed {
                 self.mark_circuit_state_changed(Arc::clone(&upstream));
             }
-            if !acq_result.0 {
-                // Circuit breaker couldn't be acquired
-                if self.circuit_breaker.is_open(&upstream) {
-                    self.exclusions.circuit_open.push(Arc::clone(&upstream));
-                } else {
-                    self.exclusions.overloaded.push(Arc::clone(&upstream));
+            match acquisition.result {
+                Ok(()) => {}
+                Err(Refusal::CircuitOpen) => {
+                    self.exclusions.circuit_open.push(upstream);
+                    continue;
                 }
-                continue;
+                Err(Refusal::TrialSlotBusy) => {
+                    self.exclusions.overloaded.push(upstream);
+                    continue;
+                }
             }
 
             // Only successfully acquired backends count as tried; backends
@@ -333,7 +371,7 @@ impl<'a> BackendSet<'a> {
             return Some(SelectionOutcome {
                 upstream,
                 tracker,
-                candidate_scores,
+                selected_score,
                 exclusions: std::mem::take(&mut self.exclusions),
             });
         }
@@ -344,33 +382,21 @@ impl<'a> BackendSet<'a> {
     /// Mark that the circuit breaker state of a backend has changed, so metrics can be updated.
     #[inline]
     pub(crate) fn mark_circuit_state_changed(&mut self, upstream: Arc<ResolvedUpstream>) {
-        if self.metrics_resolved_ip {
-            self.breaker_state_changed.insert(upstream);
-        } else {
-            self.breaker_state_changed_nmri
-                .insert((upstream.proxy_to.clone(), upstream.proxy_unix.clone()));
-        }
+        self.changed_circuits.insert(upstream);
     }
 
     /// Obtain circuit breaker metrics for backends whose circuit breaker state has been changed
     #[inline]
     #[must_use]
     pub(crate) fn get_circuit_metrics(&self) -> crate::metrics::CircuitBreakerMetrics {
-        if self.breaker_state_changed.is_empty() && self.breaker_state_changed_nmri.is_empty() {
+        if self.changed_circuits.is_empty() {
             // Nothing changed, so nothing to return (as fast path)...
             return vec![];
         }
 
         self.upstreams
             .iter()
-            .filter(|u| {
-                if self.metrics_resolved_ip {
-                    self.breaker_state_changed.contains(*u)
-                } else {
-                    self.breaker_state_changed_nmri
-                        .contains(&(u.proxy_to.clone(), u.proxy_unix.clone()))
-                }
-            })
+            .filter(|u| self.changed_circuits.contains(u))
             .map(|u| (u.clone(), self.circuit_breaker.upstream_state(u)))
             .collect()
     }

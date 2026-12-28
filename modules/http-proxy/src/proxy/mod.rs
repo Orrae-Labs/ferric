@@ -613,7 +613,7 @@ pub(crate) async fn execute_proxy(
 
         metrics.selected_backends.insert(selected.upstream.clone());
         metrics.final_selected_backend = Some(selected.upstream.clone());
-        metrics.candidate_scores = std::mem::take(&mut selected.candidate_scores);
+        metrics.selected_score = selected.selected_score;
         let exclusions = std::mem::take(&mut selected.exclusions);
         metrics
             .excluded_already_tried

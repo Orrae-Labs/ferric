@@ -44,6 +44,19 @@ fn cb_view<'a>(
     CircuitBreaker::new(Some(state), None, config, sink, None, false)
 }
 
+/// What the request gets that moves an open circuit to half-open.
+const HALF_OPENED: Acquisition = Acquisition {
+    result: Ok(()),
+    state_changed: true,
+};
+
+const fn refused(refusal: Refusal) -> Acquisition {
+    Acquisition {
+        result: Err(refusal),
+        state_changed: false,
+    }
+}
+
 #[test]
 fn test_circuit_breaker_opens_after_transport_failures() {
     let circuit_breaker_state: CircuitBreakerStateMap =
@@ -171,7 +184,7 @@ fn test_try_acquire_delegates_decision_to_is_available() {
         },
     );
     assert!(!cb.is_available(&upstream));
-    assert!(!cb.try_acquire(&upstream).0);
+    assert_eq!(cb.try_acquire(&upstream), refused(Refusal::TrialSlotBusy));
     let state = circuit_breaker_state.get(&upstream).unwrap();
     assert_eq!(state.status.load(), CircuitStatus::HalfOpen);
     drop(state);
@@ -186,7 +199,7 @@ fn test_try_acquire_delegates_decision_to_is_available() {
         },
     );
     assert!(!cb.is_available(&upstream));
-    assert!(!cb.try_acquire(&upstream).0);
+    assert_eq!(cb.try_acquire(&upstream), refused(Refusal::CircuitOpen));
     circuit_breaker_state.insert(
         upstream.clone(),
         CircuitBreakerState {
@@ -198,7 +211,7 @@ fn test_try_acquire_delegates_decision_to_is_available() {
         },
     );
     assert!(cb.is_available(&upstream));
-    assert!(cb.try_acquire(&upstream).0);
+    assert_eq!(cb.try_acquire(&upstream), HALF_OPENED);
     let (status, half_open_in_flight) = circuit_breaker_state
         .get(&upstream)
         .map(|state| {
@@ -243,7 +256,7 @@ fn test_circuit_breaker_transitions_to_half_open_and_closes_after_success() {
 
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    assert!(cb.try_acquire(&upstream).0);
+    assert_eq!(cb.try_acquire(&upstream), HALF_OPENED);
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
     assert!(!cb.is_available(&upstream));

@@ -860,7 +860,7 @@ impl ReverseProxyStage {
             );
         }
 
-        if let Some(&selected_score) = metrics.candidate_scores.first() {
+        if let Some(selected_score) = metrics.selected_score {
             emit_metric(
                 ctx,
                 MetricSpec {

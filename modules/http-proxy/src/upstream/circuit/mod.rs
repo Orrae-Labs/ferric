@@ -13,9 +13,23 @@ use crate::types::circuit::{
 use crate::types::flapping::FlappingStateMap;
 use crate::types::upstream::ResolvedUpstream;
 
+/// Why the circuit breaker keeps a request away from a backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    CircuitOpen,
+    /// The circuit is half-open and another request holds its trial slot.
+    TrialSlotBusy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Acquisition {
+    pub result: Result<(), Refusal>,
+    pub state_changed: bool,
+}
+
 /// A view over the circuit-breaker state and configuration for one request.
 ///
-/// Pure reads (`is_available`, `is_open`, `state`) never mutate state;
+/// Pure reads (`is_available`, `state`) never mutate state;
 /// `try_acquire` performs the state transitions and emits events.
 #[expect(
     clippy::redundant_pub_crate,
@@ -69,21 +83,28 @@ impl<'a> CircuitBreaker<'a> {
     #[inline]
     #[must_use]
     pub(super) fn is_available(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
+        self.refusal(upstream).is_none()
+    }
+
+    fn refusal(&self, upstream: &Arc<ResolvedUpstream>) -> Option<Refusal> {
         if !self.config.enabled {
-            return true;
+            return None;
         }
 
-        let Some(state) = self.state.and_then(|s| s.get(upstream)) else {
-            return true;
-        };
-
+        let state = self.state.and_then(|s| s.get(upstream))?;
         match state.status.load() {
-            CircuitStatus::Closed => true,
-            CircuitStatus::Open => state
-                .opened_at
-                .read()
-                .is_some_and(|opened_at| opened_at.elapsed() >= self.config.open_duration),
-            CircuitStatus::HalfOpen => !state.half_open_in_flight.load(Ordering::Relaxed),
+            CircuitStatus::Closed => None,
+            CircuitStatus::Open => {
+                let is_open_period_over = state
+                    .opened_at
+                    .read()
+                    .is_some_and(|opened_at| opened_at.elapsed() >= self.config.open_duration);
+                (!is_open_period_over).then_some(Refusal::CircuitOpen)
+            }
+            CircuitStatus::HalfOpen => state
+                .half_open_in_flight
+                .load(Ordering::Relaxed)
+                .then_some(Refusal::TrialSlotBusy),
         }
     }
 
@@ -112,47 +133,41 @@ impl<'a> CircuitBreaker<'a> {
         })
     }
 
-    /// Whether a backend's circuit breaker is currently in the open state.
-    #[inline]
-    #[must_use]
-    pub(super) fn is_open(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
-        self.config
-            .enabled
-            .then_some(self.state)
-            .flatten()
-            .and_then(|s| s.get(upstream))
-            .is_some_and(|s| s.status.load() == CircuitStatus::Open)
-    }
-
     /// Record a circuit breaker slot acquisition attempt.
     ///
-    /// The decision is delegated to [`Self::is_available`]: backends that
+    /// The decision is delegated to `refusal`: backends that
     /// are unavailable (closed-circuit cooldown, half-open slot busy) are
     /// rejected without any state transitions. Otherwise the state machine
     /// advances (open -> half-open) and the acquisition is emitted.
-    ///
-    /// Returns whether the acquisition was successful, and whether the state has been changed
     #[inline]
     #[must_use]
-    pub(super) fn try_acquire(&self, upstream: &Arc<ResolvedUpstream>) -> (bool, bool) {
-        if !self.is_available(upstream) {
-            return (false, false);
+    pub(super) fn try_acquire(&self, upstream: &Arc<ResolvedUpstream>) -> Acquisition {
+        if let Some(refusal) = self.refusal(upstream) {
+            return Acquisition {
+                result: Err(refusal),
+                state_changed: false,
+            };
         }
 
+        let admitted_unchanged = Acquisition {
+            result: Ok(()),
+            state_changed: false,
+        };
+
         if !self.config.enabled {
-            return (true, false);
+            return admitted_unchanged;
         }
 
         let Some(circuit_breaker_state) = self.state else {
-            return (true, false);
+            return admitted_unchanged;
         };
 
-        let mut new_state = false;
+        let mut is_entry_created = false;
         let state = circuit_breaker_state.get(upstream).unwrap_or_else(|| {
             let mut state = circuit_breaker_state
                 .entry(upstream.clone())
                 .or_insert_with(|| {
-                    new_state = true;
+                    is_entry_created = true;
                     crate::types::circuit::CircuitBreakerState::default()
                 });
             state.recent_failures = new_recent_failures(self.config.max_fails);
@@ -160,18 +175,35 @@ impl<'a> CircuitBreaker<'a> {
         });
 
         match state.status.load() {
-            CircuitStatus::Closed => (true, new_state),
+            CircuitStatus::Closed => Acquisition {
+                result: Ok(()),
+                state_changed: is_entry_created,
+            },
             CircuitStatus::Open => {
                 let Some(opened_at) = self.open_period_elapsed(&state) else {
-                    return (false, new_state);
+                    return Acquisition {
+                        result: Err(Refusal::CircuitOpen),
+                        state_changed: is_entry_created,
+                    };
                 };
                 self.enter_half_open(&state, upstream, opened_at);
-                (true, true)
+                Acquisition {
+                    result: Ok(()),
+                    state_changed: true,
+                }
             }
-            CircuitStatus::HalfOpen => (
-                !state.half_open_in_flight.swap(true, Ordering::Relaxed),
-                new_state,
-            ),
+            CircuitStatus::HalfOpen => {
+                let was_busy = state.half_open_in_flight.swap(true, Ordering::Relaxed);
+                drop(state);
+                Acquisition {
+                    result: if was_busy {
+                        Err(Refusal::TrialSlotBusy)
+                    } else {
+                        Ok(())
+                    },
+                    state_changed: is_entry_created,
+                }
+            }
         }
     }
 

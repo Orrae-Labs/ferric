@@ -9,8 +9,6 @@ use crate::types::upstream::ResolvedUpstream;
 use crate::upstream::lb::LoadBalancerAlgorithmInner;
 use crate::upstream::lb::p2c_ewma::{self, EwmaStateMap};
 
-/// Result of backend selection, including the selected index and
-/// diagnostic candidate scores for P2C-based algorithms.
 #[cfg_attr(
     not(feature = "fuzz"),
     expect(
@@ -21,13 +19,9 @@ use crate::upstream::lb::p2c_ewma::{self, EwmaStateMap};
 pub struct SelectionResult {
     /// The position within `healthy_indices` of the selected backend.
     pub index: usize,
-    /// Candidate scores from the load-balancer comparison.
-    ///
-    /// For `TwoRandomChoices`: weighted connection counts (`count / weight`)
-    /// for the two randomly chosen candidates. For `P2cEwma`: the combined
-    /// EWMA + connection-penalty score for each candidate. For other
-    /// algorithms, this is empty.
-    pub candidate_scores: Vec<f64>,
+    /// The score of the selected backend; lower is better. `None` unless the
+    /// algorithm compared the scores of two candidates.
+    pub selected_score: Option<f64>,
 }
 
 /// Compute the slow-start virtual connection penalty for an upstream.
@@ -65,11 +59,10 @@ fn slow_start_virtual_conns(
     ferron_core::cast::f64_to_usize_saturating(f64::from(upstream.weight) * 10.0 * fraction)
 }
 
-/// A selection that carries no candidate scores.
-const fn plain_selection(index: usize) -> SelectionResult {
+const fn unscored_selection(index: usize) -> SelectionResult {
     SelectionResult {
         index,
-        candidate_scores: Vec::new(),
+        selected_score: None,
     }
 }
 
@@ -211,7 +204,7 @@ fn select_two_random(
         upstream_at(healthy_indices, upstreams, idx1),
         upstream_at(healthy_indices, upstreams, idx2),
     ) else {
-        return plain_selection(0);
+        return unscored_selection(0);
     };
 
     let count1 = active_connections(conn_state, first_upstream);
@@ -245,17 +238,15 @@ fn select_two_random(
             || ferron_core::cast::usize_to_u64(effective_count1) * u64::from(weight2)
                 <= ferron_core::cast::usize_to_u64(effective_count2) * u64::from(weight1));
 
-    let index = if prefer_idx1 { idx1 } else { idx2 };
-    // Winner's score first, loser's second
-    let candidate_scores = if prefer_idx1 {
-        vec![score1, score2]
+    let (index, selected_score) = if prefer_idx1 {
+        (idx1, score1)
     } else {
-        vec![score2, score1]
+        (idx2, score2)
     };
 
     SelectionResult {
         index,
-        candidate_scores,
+        selected_score: Some(selected_score),
     }
 }
 
@@ -293,13 +284,11 @@ fn select_p2c_ewma(
     let s1 = score_for(idx1);
     let s2 = score_for(idx2);
 
-    let index = if s2 < s1 { idx2 } else { idx1 };
-    // Winner's score first, loser's second
-    let candidate_scores = if s2 < s1 { vec![s2, s1] } else { vec![s1, s2] };
+    let (index, selected_score) = if s2 < s1 { (idx2, s2) } else { (idx1, s1) };
 
     SelectionResult {
         index,
-        candidate_scores,
+        selected_score: Some(selected_score),
     }
 }
 
@@ -307,8 +296,6 @@ fn select_p2c_ewma(
 ///
 /// `healthy_indices` is a slice of indices into the `upstreams` slice,
 /// built by filtering out unhealthy or already-selected backends.
-/// Returns a [`SelectionResult`] with the selected position and, for
-/// P2C-based algorithms, the candidate scores that were compared.
 /// An index that does not name an upstream is never preferred; if a
 /// two-choice algorithm draws one, position 0 is returned.
 ///
@@ -334,21 +321,21 @@ pub fn select_backend_index(
 ) -> SelectionResult {
     if healthy_indices.len() < 2 {
         // Fast path: no load balancing needed
-        return plain_selection(0);
+        return unscored_selection(0);
     }
 
     match load_balancer_algorithm {
         LoadBalancerAlgorithmInner::Random => {
-            plain_selection(select_random(healthy_indices, upstreams))
+            unscored_selection(select_random(healthy_indices, upstreams))
         }
         LoadBalancerAlgorithmInner::RoundRobin(state) => {
-            plain_selection(state.next(&healthy_weights(healthy_indices, upstreams)))
+            unscored_selection(state.next(&healthy_weights(healthy_indices, upstreams)))
         }
         LoadBalancerAlgorithmInner::LeastConnections => {
             let Some(conn_state) = conn_state else {
-                return plain_selection(0);
+                return unscored_selection(0);
             };
-            plain_selection(select_least_connections(
+            unscored_selection(select_least_connections(
                 healthy_indices,
                 upstreams,
                 conn_state,
@@ -358,7 +345,7 @@ pub fn select_backend_index(
         }
         LoadBalancerAlgorithmInner::TwoRandomChoices => {
             let Some(conn_state) = conn_state else {
-                return plain_selection(rand::random_range(0..healthy_indices.len()));
+                return unscored_selection(rand::random_range(0..healthy_indices.len()));
             };
             select_two_random(
                 healthy_indices,
@@ -370,7 +357,7 @@ pub fn select_backend_index(
         }
         LoadBalancerAlgorithmInner::P2cEwma(params) => {
             let Some(conn_state) = conn_state else {
-                return plain_selection(rand::random_range(0..healthy_indices.len()));
+                return unscored_selection(rand::random_range(0..healthy_indices.len()));
             };
             select_p2c_ewma(
                 params,
