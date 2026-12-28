@@ -501,6 +501,7 @@
 - **Files with Windows line ends keep their layout**: `ferron-fmt` added an empty line after each line of a file with CRLF line ends. In other files it put the empty lines after a list of hosts in the wrong places.
 - **Lost comments**: `ferron-fmt` keeps comments inside `match` blocks and after the `}` of a global block, and the blank lines after a comment.
 - **Block after a directive**: `ferron-fmt` keeps the semicolon of `a 1; { ... }`. Without it, the block became a part of the directive before it.
+- **Values that changed**: `ferron-fmt` keeps the quotes of text such as `"12.3"` and `"~/www"`, which is a number or an operator without them, and the point of decimals such as `1.0`.
 
 #### CLI utilities
 

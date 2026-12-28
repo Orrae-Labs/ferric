@@ -1,3 +1,7 @@
+use std::str::FromStr;
+
+use ferronconf::{Config, Statement, Value};
+
 use crate::config::QuoteStyle;
 
 const fn is_bare_char(c: char) -> bool {
@@ -10,18 +14,16 @@ fn is_valid_bare_string(s: &str) -> bool {
     !s.is_empty() && !s.contains(['[', ']']) && s.chars().all(is_bare_char)
 }
 
-fn would_parse_as_number(s: &str) -> bool {
-    // ferronconf reads "123", "-123", "+123", "12.3" and "-12.3" as numbers,
-    // and rejects a number with other text jammed onto it ("10s").
-    // FIXME: "12.3" returns false here, so a string "12.3" is written bare and
-    // parses back as a float.
-    let Some(rest) = s.strip_prefix(|c: char| c.is_ascii_digit() || c == '-' || c == '+') else {
+/// Whether ferronconf reads `s` without quotes as the same text. It reads "12.3" as a number and
+/// "~/www" as an operator, and refuses "10s".
+fn reads_back_as_text(s: &str) -> bool {
+    let Ok(config) = Config::from_str(&format!("name {s}\n")) else {
         return false;
     };
-    // A '.' right after the leading digits starts an IP address ("1.2.3.4").
-    !rest
-        .trim_start_matches(|c: char| c.is_ascii_digit())
-        .starts_with('.')
+    let [Statement::Directive(directive)] = config.statements.as_slice() else {
+        return false;
+    };
+    matches!(directive.args.as_slice(), [Value::String(text, _)] if text == s)
 }
 
 /// Bare words the ferronconf lexer reads as a boolean, an operator or a keyword.
@@ -36,7 +38,7 @@ fn should_quote(s: &str, style: QuoteStyle) -> bool {
             s.contains("{{")
                 || !is_valid_bare_string(s)
                 || RESERVED_WORDS.contains(&s)
-                || would_parse_as_number(s)
+                || !reads_back_as_text(s)
         }
     }
 }
@@ -83,7 +85,6 @@ pub(crate) fn format_raw_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::str::FromStr;
 
     #[test]
     fn test_is_valid_bare_string() {
@@ -100,13 +101,19 @@ mod tests {
         assert!(!is_valid_bare_string("hello\"world"));
     }
 
+    // Requirement: formatting a file doesn't change the values in it.
     #[test]
-    fn would_parse_as_number_covers_signs_digits_and_dots() {
-        for number in ["123", "-123", "+123", "1s", "10s", "12ab", "-", "+", "1-2"] {
-            assert!(would_parse_as_number(number), "{number}");
+    fn text_that_reads_as_something_else_is_quoted() {
+        for text in [
+            "123", "-123", "+123", "12.3", "-12.3", "1s", "10s", "12ab", "1-2", "~/www", "==a",
+            "!=a", "!~a", "\\",
+        ] {
+            assert!(should_quote(text, QuoteStyle::Auto), "{text}");
         }
-        for not_number in ["", "abc", ".5", ".abc", "-.5", "1.2.3.4", "a1"] {
-            assert!(!would_parse_as_number(not_number), "{not_number}");
+        for text in [
+            "abc", ".5", ".abc", "-.5", "1.2.3.4", "a1", "-", "=a", "!a", "a~", "a\\",
+        ] {
+            assert!(!should_quote(text, QuoteStyle::Auto), "{text}");
         }
     }
 

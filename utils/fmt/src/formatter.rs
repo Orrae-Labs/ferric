@@ -309,8 +309,9 @@ impl<'a> Formatter<'a> {
             Value::Integer(i, _) => {
                 output.push_str(&i.to_string());
             }
-            Value::Float(f, _) => {
-                output.push_str(&f.to_string());
+            // Unlike `f64`, a value writes `1.0` with its point.
+            Value::Float(..) => {
+                output.push_str(&value.to_string());
             }
             Value::Boolean(b, _) => {
                 output.push_str(if *b { "true" } else { "false" });
@@ -376,8 +377,8 @@ impl<'a> Formatter<'a> {
             Operand::Integer(i, _) => {
                 output.push_str(&i.to_string());
             }
-            Operand::Float(f, _) => {
-                output.push_str(&f.to_string());
+            Operand::Float(..) => {
+                output.push_str(&operand.to_string());
             }
         }
     }
@@ -789,6 +790,13 @@ mod tests {
     #[test]
     fn a_block_after_a_directive_stays_its_own_statement() {
         let input = "a 1;\n{\n    b 2;\n    {\n        c 3\n    }\n}\n";
+        let config = Config::from_str(input).unwrap();
+        assert_eq!(format_config(&config, &default_config()), input);
+    }
+
+    #[test]
+    fn whole_decimals_keep_their_point() {
+        let input = "a 1.0 2 3.5\nmatch b {\n    c == 4.0\n}\n";
         let config = Config::from_str(input).unwrap();
         assert_eq!(format_config(&config, &default_config()), input);
     }
