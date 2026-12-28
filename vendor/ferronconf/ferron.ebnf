@@ -57,8 +57,7 @@ host            ::= '*'
 
 hostname        ::= host-label ( '.' host-label )*
 
-host-label      ::= identifier
-                  | '*'
+host-label      ::= ( ALPHA | DIGIT | '_' | '-' )+ | '*'
 
 ipv4            ::= dec-octet '.' dec-octet '.' dec-octet '.' dec-octet
 dec-octet       ::= DIGIT+   /* validated 0–255 by parser */
@@ -87,7 +86,7 @@ bare-string     ::= bare-char+
 /* Note: [ and ] are structural at line start (IPv6), but part of bare strings elsewhere */
 bare-char       ::= [^?"{}",;#\n\r\t ]
 
-/* commas and semicolons between tokens are discarded, serving as optional delimiters */
+/* a comma between tokens is discarded, but it separates hosts; a semicolon ends a statement */
 
 identifier      ::= ALPHA ( ALPHA | DIGIT | '_' | '-' )*
 
