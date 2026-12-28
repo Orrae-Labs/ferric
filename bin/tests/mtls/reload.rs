@@ -505,6 +505,10 @@ fn a_unix_socket_of_another_program_is_left_alone() {
 
     // Without its program, the file is a leftover.
     drop(other_program);
+    // A process that another test starts holds a copy of the socket until `exec`.
+    wait_until("nothing listens on the socket", || {
+        UnixStream::connect(&taken).is_err()
+    });
     assert!(taken.exists());
     ferron.reload_with(&unix_config(&taken, "second"));
     wait_until("the leftover file is replaced", || {
