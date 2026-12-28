@@ -2590,6 +2590,49 @@ fn a_name_alone_before_a_host_block_is_refused() {
     }
 }
 
+// Requirement: a block of its own, such as one with access rules, never becomes a part of the
+// directive before it without an error.
+#[test]
+fn a_block_on_the_line_after_a_directive_is_refused() {
+    for before in [
+        "root /srv",
+        "root /srv\n\n",
+        "root",
+        "root /a \\\n /b",
+        "root {{x}}",
+    ] {
+        for text in [
+            format!("localhost {{\n{before}\n{{ block 0.0.0.0/0 }}\n}}"),
+            format!("snippet s {{\n{before}\r\n{{ block 0.0.0.0/0 }}\n}}"),
+        ] {
+            let error = Config::from_str(&text).unwrap_err();
+            let kind = ParseErrorKind::BlockOnNextLine {
+                name: "root".to_string(),
+            };
+            assert_eq!(error.kind, kind, "{text}");
+        }
+    }
+    let error = Config::from_str("root \"/srv\"\n{\n}").unwrap_err();
+    assert_eq!((error.span.line, error.span.column), (2, 1));
+
+    for (text, statements) in [
+        ("a { root /srv {\n b 1 } }", 1),
+        ("a { root /srv \\\n { b 1 } }", 1),
+        ("a { root /srv;\n{ b 1 } }", 2),
+        ("a { root /srv # comment\n{ b 1 } }", 2),
+        ("a {\n{ b 1 }\n{ c 1 }\n}", 2),
+        ("a\n{ b 1 }", 1),
+        ("a { match x\n{ } }", 1),
+    ] {
+        let config = Config::from_str(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        let block = &config.find_host_blocks()[0].block;
+        assert_eq!(block.statements.len(), statements, "{text}");
+        let written = config.to_string();
+        let read_back = Config::from_str(&written).unwrap_or_else(|e| panic!("{written}: {e}"));
+        assert_eq!(values_of(&read_back), values_of(&config), "{written}");
+    }
+}
+
 // Requirement: a variable without quotes is the one that is written there, or an error.
 #[test]
 fn the_name_of_a_variable_has_no_whitespace() {

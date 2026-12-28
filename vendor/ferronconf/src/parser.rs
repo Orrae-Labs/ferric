@@ -351,6 +351,9 @@ impl Parser {
         if has_block && is_one_line {
             return Err(ParseErrorKind::BlockAfterInclude { name: name.lexeme }.at(next.span));
         }
+        if has_block && next.had_newline {
+            return Err(ParseErrorKind::BlockOnNextLine { name: name.lexeme }.at(next.span));
+        }
         let block = if has_block {
             Some(self.parse_block()?)
         } else {

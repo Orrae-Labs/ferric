@@ -51,6 +51,10 @@ pub enum ParseErrorKind {
     BlockAfterInclude {
         name: String,
     },
+    /// A `{` on the line after a directive, which may start a block of its own.
+    BlockOnNextLine {
+        name: String,
+    },
     /// The name is a directive without a value, or a host without a comma after it.
     NameBeforeHostBlock {
         name: String,
@@ -134,6 +138,10 @@ impl fmt::Display for ParseErrorKind {
             Self::BlockAfterInclude { name } => write!(
                 f,
                 "`{name}` can't have a block. For a global block after it, put the `{{` on the next line"
+            ),
+            Self::BlockOnNextLine { name } => write!(
+                f,
+                "This `{{` is on the line after `{name}`. If the block belongs to `{name}`, put the `{{` on the same line. If it is a block of its own, add a semicolon at the end of the line before it"
             ),
             Self::NameBeforeHostBlock { name } => write!(
                 f,

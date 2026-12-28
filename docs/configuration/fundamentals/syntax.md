@@ -144,6 +144,19 @@ example.com {
 
 Comments start with `#` and run to the end of the line. Multiline comments are not supported, so start every line with `#`. A comment can also follow a statement, a `{` or a `}` on the same line.
 
+## Blocks of a directive
+
+The `{` that starts the block of a directive is on the line of the directive. On the next line, Ferron refuses it, because it can also be a block of its own. A block of its own needs a semicolon at the end of the line before it:
+
+```ferron
+example.com {
+    root /var/www/html;
+    {
+        block 192.0.2.1
+    }
+}
+```
+
 ## Host blocks
 
 Host blocks appear only at the top level. These selectors are supported:
