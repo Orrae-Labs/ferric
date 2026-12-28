@@ -462,6 +462,7 @@
 - **HTTP/2 requests without a host are refused**: a request over HTTP/2 with neither `:authority` nor `Host` was served by the default host, or by the one from the TLS handshake, and reached backends without a `Host` header. Ferron now answers it with `400`, as over HTTP/1.1.
 - **HTTP/2 clients can finish after the backend**: when a backend ended its side of a WebSocket first, Ferron reset the stream of an HTTP/2 client, and what the client still sent was lost. It now arrives, as over HTTP/1.1, until the client ends its side too or the tunnel is silent for too long.
 - **Several stalled HTTP/2 uploads no longer hold up the others**: with three uploads on a connection that a backend didn't read, a fourth one could stop for good, although there was room for it. Ferron held back the credit that lets the client go on. The connection now also has room for 16 such uploads instead of four.
+- **HTTP/3 requests with several `Content-Length` lines are refused**: Ferron answers them with `400`, also if the values are the same, as over HTTP/1.1 and HTTP/2.
 
 #### HTTP basic authentication
 

@@ -1022,7 +1022,8 @@ fn content_length_must_be_one_number() {
         let result = build_request(lines(&fields), false).map(|(request, length)| {
             assert_eq!(
                 request.headers().get_all("content-length").iter().count(),
-                1
+                values.len(),
+                "the application sees each of them"
             );
             length
         });

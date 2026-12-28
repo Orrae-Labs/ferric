@@ -1042,8 +1042,9 @@ fn build_request(
                 let length = parse_content_length(&value)?;
                 match content_length.replace(length) {
                     None => {}
-                    // A repeated value counts once (RFC 9110 Section 8.6).
-                    Some(previous) if previous == length => continue,
+                    // The application sees each line and may refuse them (RFC
+                    // 9110 Section 8.6), as over HTTP/1.1 and HTTP/2.
+                    Some(previous) if previous == length => {}
                     Some(_) => return Err(StreamError::Message),
                 }
             }
