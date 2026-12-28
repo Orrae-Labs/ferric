@@ -14,7 +14,8 @@ struct ForwardProxyTestContext {
     _backend: ContainerAsync<GenericImage>,
     ferron: ContainerAsync<GenericImage>,
     ferron_port: u16,
-    _network: String,
+    // Dropped after the container that mounts it.
+    _config_file: tempfile::NamedTempFile,
 }
 
 impl ForwardProxyTestContext {
@@ -70,7 +71,7 @@ impl ForwardProxyTestContext {
             _backend: backend,
             ferron,
             ferron_port,
-            _network: network,
+            _config_file: config_file,
         }
     }
 }
