@@ -199,10 +199,12 @@ async fn test_fcgi_backend_reset_midrequest() {
 
     let mut config_file = common::create_temp_file();
 
-    // Long-running PHP script so we can kill the backend mid-request
+    // The marker file shows that PHP is running the request, so the backend is stopped in the middle
+    // of it.
     common::write_file(
-        wwwroot_dir.path().join("index.php"),
+        wwwroot_dir.path().join("slow.php"),
         br#"<?php
+touch(__DIR__ . "/started");
 sleep(10);
 echo "Hello after sleep";
 "#,
@@ -244,13 +246,15 @@ echo "Hello after sleep";
     let client_clone = client.clone();
     let req_future = tokio::spawn(async move {
         client_clone
-            .get(format!("http://localhost:{port}/"))
+            .get(format!("http://localhost:{port}/slow.php"))
             .send()
             .await
     });
 
-    // Give the request a short moment to start, then stop the backend to simulate a mid-request reset
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started_marker = wwwroot_dir.path().join("started");
+    common::poll_until(async || started_marker.exists().then_some(()))
+        .await
+        .expect("PHP did not start the request");
     php_fpm.stop_with_timeout(Some(0)).await.unwrap();
 
     let response = tokio::time::timeout(Duration::from_secs(10), req_future)
