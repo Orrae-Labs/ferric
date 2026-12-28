@@ -7,7 +7,7 @@
 //! Layout per cache zone inside the configured directory:
 //!
 //! ```text
-//! <dir>/<sanitized-zone-label>/
+//! <dir>/<zone directory name>/
 //!     snapshot        complete image produced by compaction
 //!     journal         append-only mutation log since the last compaction
 //! ```

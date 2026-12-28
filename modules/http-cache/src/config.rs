@@ -48,6 +48,44 @@ impl CacheZoneId {
             Self::Host(host) => host.as_str(),
         }
     }
+
+    /// The name of the directory for this zone. No two zones have the same one,
+    /// and it names a directory inside the persistence directory.
+    ///
+    /// A usual hostname stays as it is. `@` keeps the other kinds apart from it. A
+    /// name that a file system could refuse ends with its hash instead.
+    #[must_use]
+    pub(crate) fn directory_name(&self) -> String {
+        /// Most file systems accept 255 bytes.
+        const MAX_LENGTH: usize = 200;
+        let name = match self {
+            Self::Global => "@global".to_owned(),
+            Self::Named(name) => format!("zone@{}", escape_file_name(name)),
+            Self::Host(host) => escape_file_name(host),
+        };
+        // The name is ASCII, so it can be split anywhere.
+        let Some((start, _)) = name.split_at_checked(MAX_LENGTH) else {
+            return name;
+        };
+        let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, name.as_bytes());
+        let digits = hash.as_ref().iter().map(|byte| format!("{byte:02x}"));
+        let digits = digits.collect::<Vec<_>>().concat();
+        let start = start.get(..128).unwrap_or(start);
+        format!("{start}@{digits}")
+    }
+}
+
+/// Writes the bytes of `name` that are not safe in a file name as `%` and two
+/// digits. Upper-case letters are among them, as some file systems ignore case,
+/// and so is a dot at the end, because of `..` and because Windows removes it.
+fn escape_file_name(name: &str) -> String {
+    let last = name.len().saturating_sub(1);
+    let escaped = name.bytes().enumerate().map(|(index, byte)| match byte {
+        b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => char::from(byte).to_string(),
+        b'.' if index != last => ".".to_owned(),
+        _ => format!("%{byte:02x}"),
+    });
+    escaped.collect::<Vec<_>>().concat()
 }
 
 /// Configuration for multi-instance cache purge propagation via an external
@@ -665,6 +703,51 @@ mod tests {
         configuration.add_layer(cache_layer(global));
         configuration.add_layer(cache_layer(host));
         configuration
+    }
+
+    // Requirement: zones do not share their files, and these stay inside the
+    // persistence directory, whatever the names are.
+    #[test]
+    fn every_zone_has_a_directory_of_its_own() {
+        let host = |name: &str| CacheZoneId::Host(name.to_owned());
+        let named = |name: &str| CacheZoneId::Named(name.to_owned());
+        for (zone, directory) in [
+            (host("example.com"), "example.com"),
+            (host("_default"), "_default"),
+            (host(".."), ".%2e"),
+            (host("."), "%2e"),
+            (host("[::1]"), "%5b%3a%3a1%5d"),
+            (CacheZoneId::Global, "@global"),
+            (named("shared"), "zone@shared"),
+            (named("../x"), "zone@..%2fx"),
+        ] {
+            assert_eq!(zone.directory_name(), directory);
+        }
+
+        let mut directories =
+            std::collections::HashSet::from([CacheZoneId::Global.directory_name()]);
+        let long = "ü".repeat(300);
+        let other_long = format!("{long}x");
+        for label in [
+            "global",
+            "@global",
+            "a b",
+            "a_b",
+            "a%20b",
+            "A_b",
+            "a_b.",
+            "ü",
+            "zone@a_b",
+            "",
+            &long,
+            &other_long,
+        ] {
+            for zone in [host(label), named(label)] {
+                let name = zone.directory_name();
+                assert!(name.len() <= 200, "{name}");
+                assert!(directories.insert(name.to_lowercase()), "{name}");
+            }
+        }
     }
 
     #[test]

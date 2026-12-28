@@ -30,9 +30,7 @@ use crate::config::{
     resolve_persist_config,
 };
 use crate::policy::{CacheScope, RequestCachePolicy};
-use crate::store::persist::writer::{
-    PersistManager, RestoreStop, restore_zone, sanitize_zone_label,
-};
+use crate::store::persist::writer::{PersistManager, RestoreStop, restore_zone};
 use crate::store::{CacheStore, LookupEntry, StoreStats};
 
 use self::helpers::active_config_generation;
@@ -292,7 +290,7 @@ impl HttpCacheStage {
         let store = Arc::new(CacheStore::new(crate::config::DEFAULT_MAX_CACHE_ENTRIES));
         if let Some(persist_config) = resolve_persist_config(zone_id, configuration) {
             let label = zone_id.label().to_string();
-            let zone_dir = persist_config.dir.join(sanitize_zone_label(&label));
+            let zone_dir = persist_config.dir.join(zone_id.directory_name());
             // Replay the on-disk state before registering the zone with the
             // writer: once registered, the writer can compact (and truncate)
             // the journal at any time.

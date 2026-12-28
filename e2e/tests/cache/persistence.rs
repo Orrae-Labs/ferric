@@ -109,7 +109,7 @@ async fn test_cache_persistence_survives_restart() {
     // The writer appends the entry to the journal, but its first snapshot
     // compaction can run right after and move the entry into the snapshot,
     // leaving the journal empty. Either file holding it means it was written.
-    let zone_dir = persist_dir.path().join("global");
+    let zone_dir = persist_dir.path().join("@global");
     let persisted = async {
         for _ in 0..25 {
             let written = ["journal", "snapshot"].iter().any(|name| {

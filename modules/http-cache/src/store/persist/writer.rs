@@ -336,10 +336,6 @@ impl ZonePersistState {
 
     /// Point the compaction source at the live cache entries. The store
     /// calls this once at zone creation; compaction is a no-op without it.
-    // FIXME: zones are registered by label, and two zones can have the same
-    // one (a named zone called `global`, or named like a host). They then
-    // share this state, the later source replaces the earlier one, and a
-    // compaction drops the records of the other zone.
     pub fn register_entry_source(&self, source: EntrySource) {
         *self.entry_source.lock() = Some(source);
     }
@@ -625,26 +621,6 @@ pub struct CompactionStats {
     pub entries: u64,
 }
 
-/// Replace characters that are unsafe in file names with `_` so the zone
-/// label can be used as a directory name.
-#[must_use]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn sanitize_zone_label(label: &str) -> String {
-    label
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
 /// Open (creating if needed) the journal in append mode with owner-only
 /// permissions on Unix.
 fn open_append(path: &Path) -> io::Result<File> {
@@ -710,7 +686,8 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 /// instance lives for the whole process (the module loader), surviving
 /// config reloads.
 pub struct PersistManager {
-    zones: Mutex<HashMap<String, Arc<ZonePersistState>>>,
+    /// By directory, which is different for each zone. Labels are not.
+    zones: Mutex<HashMap<PathBuf, Arc<ZonePersistState>>>,
     wake: Arc<Notify>,
     stop: Arc<AtomicBool>,
     task: OnceLock<tokio::task::JoinHandle<()>>,
@@ -777,8 +754,8 @@ impl PersistManager {
         }));
     }
 
-    /// Get or create the persistence state for `label`. Idempotent: the same
-    /// label always maps to the same state for the process lifetime.
+    /// Get or create the persistence state for `dir`. Idempotent: the same
+    /// directory always maps to the same state for the process lifetime.
     pub fn register_zone(
         self: &Arc<Self>,
         label: String,
@@ -786,14 +763,14 @@ impl PersistManager {
         include_private: bool,
         persist_interval: Duration,
     ) -> Arc<ZonePersistState> {
-        let state = match self.zones.lock().entry(label) {
+        let state = match self.zones.lock().entry(dir) {
             std::collections::hash_map::Entry::Occupied(existing) => {
                 return Arc::clone(existing.get());
             }
             std::collections::hash_map::Entry::Vacant(slot) => {
                 let state = Arc::new(ZonePersistState::new(
+                    label,
                     slot.key().clone(),
-                    dir,
                     include_private,
                     persist_interval,
                     DEFAULT_QUEUE_CAPACITY,
@@ -809,8 +786,8 @@ impl PersistManager {
     }
 
     /// Remove a zone's persistence state, e.g. when a zone is dropped.
-    pub fn remove_zone(&self, label: &str) {
-        self.zones.lock().remove(label);
+    pub fn remove_zone(&self, dir: &Path) {
+        self.zones.lock().remove(dir);
     }
 
     /// Idempotently spawn the writer task on `handle`. The module start hook

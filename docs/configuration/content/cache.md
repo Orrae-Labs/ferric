@@ -283,7 +283,7 @@ Zone resolution order:
 
 `persist` writes cache mutations to disk as a durability mirror. The in-memory cache remains the only lookup path. A full process restart restores the cache from disk. A SIGHUP config reload does not touch the on-disk cache.
 
-Ferron stores each zone under `<persist dir>/<zone>`. Global zones use `global`, named zones use the zone name, and per-host zones use the hostname. Two files make up the store:
+Ferron stores each zone under `<persist dir>/<zone>`. The global zone uses `@global`, named zones use `zone@` and the zone name, and per-host zones use the hostname. Characters other than lower-case letters, digits, `.`, `-` and `_` are written as `%` and two hexadecimal digits per byte. A name longer than 200 bytes is shortened and ends with `@` and its hash. Two files make up the store:
 
 - `journal` holds recent mutations: entries stored and entries deleted.
 - `snapshot` holds a compact dump of all entries. Ferron rebuilds it periodically.

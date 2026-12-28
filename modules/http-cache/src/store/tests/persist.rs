@@ -22,7 +22,6 @@ use crate::policy::CacheScope;
 use crate::store::persist::record::{DecodedRecord, RECORD_PUT_LEGACY, decode_next, encode_put};
 use crate::store::persist::writer::{
     JOURNAL_FILE, PersistManager, RestoreStop, SNAPSHOT_FILE, ZonePersistState, restore_zone,
-    sanitize_zone_label,
 };
 use crate::store::types::{StoredEntry, VaryRule};
 
@@ -724,16 +723,19 @@ fn flush_due_respects_interval() {
     assert!(zone.flush_due());
 }
 
+// Requirement: zones with the same label have their own state, so that a
+// compaction of one does not drop the entries of the other.
 #[test]
-fn sanitize_zone_label_replaces_unsafe_characters() {
-    assert_eq!(sanitize_zone_label("example.com"), "example.com");
-    assert_eq!(sanitize_zone_label("zone one!@#"), "zone_one___");
-    assert_eq!(sanitize_zone_label("a/b\\c:d*e?\"f"), "a_b_c_d_e__f");
-    assert!(
-        sanitize_zone_label("ünïcodé")
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-    );
+fn zones_with_the_same_label_do_not_share_their_state() {
+    let dir = TempDir::new().unwrap();
+    let manager = PersistManager::new();
+    let register = |name: &str| {
+        let interval = Duration::from_secs(1);
+        manager.register_zone("global".to_owned(), dir.path().join(name), false, interval)
+    };
+    let (first, second) = (register("a"), register("b"));
+    assert_ne!(first.journal_path(), second.journal_path());
+    assert!(Arc::ptr_eq(&first, &register("a")));
 }
 
 #[test]
