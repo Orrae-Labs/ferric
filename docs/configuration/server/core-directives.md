@@ -78,7 +78,7 @@ include "sites/*.ferron"
 > [!note]
 > Use `strict_hosts` when each site has its own file, for example on a server that hosts sites for several teams.
 >
-> Without it, a second file for an existing domain merges into the first. First-value directives such as `root` keep the value from the file loaded first. Directives such as `header` add to the existing value. `basic_auth` accepts users from both files.
+> Without it, a second file for an existing domain merges into the first. Directives with one value, such as `root`, use the value from the file loaded last. Directives such as `header` add to the existing value. `basic_auth` accepts users from both files.
 >
 > Ferron loads files matched by an `include` glob in alphabetical order.
 >

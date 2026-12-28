@@ -1250,7 +1250,7 @@ fn resolve_dns_client_from_config(
     let Some(dns_entries) = config.directives.get("dns") else {
         return Ok(None);
     };
-    let Some(dns_entry) = dns_entries.first() else {
+    let Some(dns_entry) = dns_entries.last() else {
         return Ok(None);
     };
     let Some(dns_block) = dns_entry.children.as_ref() else {

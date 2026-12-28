@@ -218,13 +218,13 @@ pub(super) fn get_http_nested_boolean(
     block
         .directives
         .get("http")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|http_entry| http_entry.children.as_ref())
         .and_then(|http_block| {
             http_block
                 .directives
                 .get(directive)
-                .and_then(|entries| entries.first())
+                .and_then(|entries| entries.last())
                 .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag)
         })
 }

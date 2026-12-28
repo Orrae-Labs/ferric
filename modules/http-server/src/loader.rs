@@ -38,7 +38,7 @@ fn resolve_default_port(
         .global_config
         .directives
         .get(directive)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.args.first())
         .map_or(Some(default), |v| {
             v.as_boolean().map_or_else(

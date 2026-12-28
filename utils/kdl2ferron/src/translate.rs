@@ -398,6 +398,16 @@ pub(crate) fn empty_block() -> ferronconf::Block {
     }
 }
 
+/// Takes the `forward_proxy false` of a forward proxy that nobody may use. It has to
+/// stay behind the `forward_proxy` of the file, as the last one counts.
+fn take_forward_proxy(statements: &mut Vec<ferronconf::Statement>) -> Vec<ferronconf::Statement> {
+    statements
+        .extract_if(.., |statement| {
+            matches!(statement, ferronconf::Statement::Directive(directive) if directive.name == "forward_proxy")
+        })
+        .collect()
+}
+
 fn process_block(
     nodes: &[kdlite::dom::Node<'static>],
     outer: &Access,
@@ -405,6 +415,7 @@ fn process_block(
 ) -> Result<ferronconf::Block, anyhow::Error> {
     let mut statements = Vec::new();
     let access = outer.enter(nodes, &mut statements, diagnostics);
+    let forward_proxy_off = take_forward_proxy(&mut statements);
     let mut ctx = BlockContext {
         nodes,
         outer,
@@ -446,6 +457,7 @@ fn process_block(
         observability_otlp,
         ..
     } = ctx;
+    statements.extend(forward_proxy_off);
 
     for (key, block) in nested_directives {
         statements.push(ferronconf::Statement::Directive(ferronconf::Directive {

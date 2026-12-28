@@ -260,7 +260,7 @@ fn parse_map_block(
     let default = block
         .directives
         .get(MapBlockDirective::Default.name())
-        .and_then(|default_entries| default_entries.first())
+        .and_then(|default_entries| default_entries.last())
         .and_then(|entry| entry.args.first())
         .and_then(|v| v.as_string_with_interpolations(ctx));
 

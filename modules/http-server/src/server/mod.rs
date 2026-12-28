@@ -397,7 +397,7 @@ fn tcp_config(global_config: &ServerConfigurationBlock) -> Option<&ServerConfigu
     global_config
         .directives
         .get("tcp")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.children.as_ref())
 }
 
@@ -425,7 +425,7 @@ fn resolve_tcp_listener_options(
     let tcp_config = tcp_config(global_config);
     let address = match tcp_config
         .and_then(|config| config.directives.get("listen"))
-        .and_then(|e| e.first())
+        .and_then(|e| e.last())
         .filter(|e| !e.args.is_empty())
         .map(|e| &e.args)
     {
@@ -490,7 +490,7 @@ fn http_config(config: &ServerConfigurationBlock) -> Option<&ServerConfiguration
     config
         .directives
         .get("http")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.children.as_ref())
 }
 
@@ -630,7 +630,7 @@ pub(crate) fn resolve_http_protocols(
 ) -> anyhow::Result<common::HttpProtocols> {
     let Some(protocols_entry) = http_config
         .and_then(|config| config.directives.get("protocols"))
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
     else {
         return Ok(common::HttpProtocols::default());
     };
@@ -1318,10 +1318,10 @@ fn trace_sampling_config(global_config: &ServerConfigurationBlock) -> TraceSampl
     global_config
         .directives
         .get("http")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|e| e.children.as_ref())
         .and_then(|c| c.directives.get("trace_sampling"))
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .map_or_else(
             TraceSamplingConfig::default,
             ferron_observability::sampler::parse_trace_sampling_config,

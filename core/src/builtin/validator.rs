@@ -64,7 +64,7 @@ impl crate::config::validator::ConfigurationValidator for BuiltinConfigurationVa
             }
             #[cfg(not(unix))]
             {
-                if let Some(unix_entry) = config.directives.get("unix").and_then(|d| d.first()) {
+                if let Some(unix_entry) = config.directives.get("unix").and_then(|d| d.last()) {
                     return Err(ConfigurationValidationError::from(
                         "Unix socket listeners cannot be used with non-Unix systems.",
                     )
@@ -89,11 +89,11 @@ fn validate_control_plane_metadata(
     use crate::config::ServerConfigurationValue;
 
     if let Some(metadata_entries) = control_plane.directives.get("metadata")
-        && let Some(metadata_entry) = metadata_entries.first()
+        && let Some(metadata_entry) = metadata_entries.last()
         && let Some(metadata_children) = metadata_entry.children.as_ref()
     {
         for (key, entries) in metadata_children.directives.iter() {
-            if let Some(entry) = entries.first()
+            if let Some(entry) = entries.last()
                 && !matches!(
                     entry.args.first(),
                     Some(
@@ -187,7 +187,7 @@ fn validate_control_plane_directives(
                     validate_span_link_hex_id(link_children, "trace_id", 32, ctx);
                     validate_span_link_hex_id(link_children, "span_id", 16, ctx);
                     if let Some(sampled_entries) = link_children.directives.get("sampled")
-                        && let Some(sampled_entry) = sampled_entries.first()
+                        && let Some(sampled_entry) = sampled_entries.last()
                         && !matches!(
                             sampled_entry.args.first(),
                             Some(ServerConfigurationValue::Boolean(_, _)) | None

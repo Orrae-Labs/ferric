@@ -717,7 +717,7 @@ fn permission_value<'a>(
 ) -> anyhow::Result<Option<&'a ServerConfigurationValue>> {
     let Some(entry) = children
         .and_then(|c| c.directives.get(name))
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
     else {
         return Ok(None);
     };

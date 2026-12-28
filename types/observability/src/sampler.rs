@@ -283,7 +283,7 @@ fn parse_attribute_sampling_rules(
     let Some(rules_entries) = children.directives.get("rules") else {
         return Vec::new();
     };
-    let Some(rules_block) = rules_entries.first().and_then(|e| e.children.as_ref()) else {
+    let Some(rules_block) = rules_entries.last().and_then(|e| e.children.as_ref()) else {
         return Vec::new();
     };
 

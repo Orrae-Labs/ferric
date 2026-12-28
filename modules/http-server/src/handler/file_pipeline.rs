@@ -607,8 +607,7 @@ async fn apply_resolved_file_to_context(
 
 #[inline]
 fn resolve_webroot(ctx: &HttpContext) -> Result<Option<PathBuf>, FileConfigError> {
-    let root_entries = ctx.configuration.get_entries("root", false);
-    let Some(root_entry) = root_entries.first() else {
+    let Some(root_entry) = ctx.configuration.get_entry("root", false) else {
         return Ok(None);
     };
     let Some(root_path) = root_entry

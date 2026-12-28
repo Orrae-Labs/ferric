@@ -119,7 +119,7 @@ impl TestServer {
             let tls = block
                 .directives
                 .get("tls")
-                .and_then(|entries| entries.first()?.children.clone())
+                .and_then(|entries| entries.last()?.children.clone())
                 .unwrap_or_default();
             let policy = PolicyReader::default()
                 .policy(TlsClientAuthConfig::from_config(&tls).unwrap(), String::new);

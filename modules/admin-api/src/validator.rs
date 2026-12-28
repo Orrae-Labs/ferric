@@ -96,7 +96,7 @@ fn add_admin_best_practice_diagnostics(
     let Some(listen_entry) = admin
         .directives
         .get("listen")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
     else {
         return;
     };

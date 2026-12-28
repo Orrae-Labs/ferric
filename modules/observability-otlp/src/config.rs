@@ -128,7 +128,7 @@ impl SignalConfig {
     #[inline]
     fn parse_config(parent: &ServerConfigurationBlock, signal_directive: &str) -> Option<Self> {
         let entries = parent.directives.get(signal_directive)?;
-        let entry = entries.first()?;
+        let entry = entries.last()?;
         let endpoint = entry.args.first().and_then(|v| v.as_str())?.to_string();
 
         let default_protocol =
@@ -182,13 +182,13 @@ impl SignalConfig {
         let exemplars = children
             .directives
             .get("exemplars")
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
             .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
 
         let native_histograms = children
             .directives
             .get("native_histograms")
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
             .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
 
         Some(Self {
@@ -222,7 +222,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
     let Some(baggage_entries) = config.directives.get("baggage") else {
         return Vec::new();
     };
-    let Some(baggage_block) = baggage_entries.first().and_then(|e| e.children.as_ref()) else {
+    let Some(baggage_block) = baggage_entries.last().and_then(|e| e.children.as_ref()) else {
         return Vec::new();
     };
 
@@ -265,7 +265,7 @@ fn parse_signal_set(children: &ServerConfigurationBlock) -> SignalSet {
     let named = children
         .directives
         .get("signals")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .into_iter()
         .flat_map(|entry| &entry.args)
         .fold(SignalSet::empty(), |set, arg| match arg.as_str() {

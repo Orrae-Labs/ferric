@@ -121,7 +121,7 @@ fn block_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool>
     block
         .directives
         .get(directive)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .map(ServerConfigurationDirectiveEntry::get_flag)
 }
 

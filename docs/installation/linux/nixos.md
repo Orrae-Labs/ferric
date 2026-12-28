@@ -88,9 +88,7 @@ Activate the configuration with `sudo nixos-rebuild switch --flake .#hostname`. 
 
 ### How a host block is generated
 
-The module writes typed options first, in a fixed order. It appends the verbatim `config` string last. Ferron resolves duplicate directives per directive. For example, `root` and `index` keep the first value, while `header` keeps the last one.
-
-So a directive in `config` does not always override the same typed option. Use typed options for the directives they cover, and use `config` for directives that have no typed option. If you must repeat a typed directive, check its page in the configuration reference first.
+The module writes typed options first, in a fixed order. It appends the verbatim `config` string last. If a directive with one value, such as `root`, is in a block several times, the last one counts, so the one in `config` overrides the typed option. Other directives, such as `header`, `index` or `rewrite`, add to the earlier ones. Use typed options for the directives they cover, and use `config` for directives that have no typed option.
 
 This configuration:
 

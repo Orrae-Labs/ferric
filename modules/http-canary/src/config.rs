@@ -184,7 +184,7 @@ pub(crate) fn parse_affinity(block: &ServerConfigurationBlock) -> Option<CanaryA
     let entry = block
         .directives
         .get(CanaryDirective::Affinity.as_str())?
-        .first()?;
+        .last()?;
     let keyword = entry.args.first()?.as_str()?.parse().ok()?;
     let source_name = entry.args.get(1).and_then(|arg| arg.as_str());
     match keyword {

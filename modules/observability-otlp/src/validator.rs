@@ -50,7 +50,7 @@ impl ConfigurationValidator for OtlpObservabilityConfigurationValidator {
             let span = config
                 .directives
                 .get("no_verification")
-                .and_then(|s| s.first())
+                .and_then(|s| s.last())
                 .and_then(|s| s.span.clone());
             validator_ctx.add_best_practice_violation(
                 "`no_verification` disables TLS certificate verification for OTLP endpoints; \
@@ -164,7 +164,7 @@ fn validate_log_style(
         let log_style_span = config
             .directives
             .get("log_style")
-            .and_then(|s| s.first())
+            .and_then(|s| s.last())
             .and_then(|s| s.span.clone());
         validator_ctx.add_best_practice_violation(
             "`log_style legacy` detected - OpenTelemetry logs may be harder to filter or aggregate",

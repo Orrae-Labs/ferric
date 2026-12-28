@@ -46,7 +46,7 @@ fn directive_span(
     config
         .directives
         .get(name)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(entry_span)
 }
 

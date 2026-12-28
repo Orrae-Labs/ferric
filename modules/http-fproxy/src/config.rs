@@ -178,8 +178,7 @@ impl Default for ForwardProxyConfig {
 pub(crate) fn parse_forward_proxy_config(
     ctx: &ferron_http::HttpContext,
 ) -> Result<Option<ForwardProxyConfig>, Box<dyn Error + Send + Sync>> {
-    let entries = ctx.configuration.get_entries("forward_proxy", false);
-    let Some(entry) = entries.first() else {
+    let Some(entry) = ctx.configuration.get_entry("forward_proxy", false) else {
         return Ok(None);
     };
 
@@ -210,14 +209,14 @@ fn directive_args<'a>(
         .flat_map(|entry| &entry.args)
 }
 
-fn first_directive_arg<'a>(
+fn last_directive_arg<'a>(
     block: &'a ServerConfigurationBlock,
     name: &str,
 ) -> Option<&'a ServerConfigurationValue> {
     block
         .directives
         .get(name)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.args.first())
 }
 
@@ -232,7 +231,7 @@ fn parse_deny_ip(value: &str) -> Option<IpNet> {
 fn parse_forward_proxy_block(
     block: &ServerConfigurationBlock,
 ) -> Result<ForwardProxyConfig, Box<dyn Error + Send + Sync>> {
-    let http_version = match first_directive_arg(block, "http_version").and_then(|v| v.as_str()) {
+    let http_version = match last_directive_arg(block, "http_version").and_then(|v| v.as_str()) {
         None => UpstreamHttpVersion::Http11,
         Some(http_version) => {
             UpstreamHttpVersion::try_from(http_version).map_err(|UnsupportedHttpVersion| {
@@ -264,7 +263,7 @@ fn parse_forward_proxy_block(
         DEFAULT_DENIED_IPS.to_vec()
     };
 
-    let connect_method = first_directive_arg(block, "connect_method")
+    let connect_method = last_directive_arg(block, "connect_method")
         .and_then(ServerConfigurationValue::as_boolean)
         .unwrap_or(true);
 

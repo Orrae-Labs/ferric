@@ -36,7 +36,7 @@ fn has_cookie_affinity(block: &ServerConfigurationBlock) -> bool {
     block
         .directives
         .get(CanaryDirective::Affinity.as_str())
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.args.first())
         .and_then(|arg| arg.as_str())
         .and_then(|keyword| keyword.parse().ok())

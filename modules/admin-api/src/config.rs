@@ -36,7 +36,7 @@ impl AdminConfig {
         let Some(admin_entry) = global_config
             .directives
             .get("admin")
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
             .filter(|entry| entry.get_flag())
         else {
             return Ok(None);
@@ -49,7 +49,7 @@ impl AdminConfig {
         let auth_token = admin_block
             .directives
             .get("auth_token")
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
             .map(ServerConfigurationDirectiveEntry::get_secret)
             .transpose()?;
         let health = parse_bool_flag(admin_block, "health").unwrap_or(true);
@@ -74,7 +74,7 @@ impl AdminConfig {
 
 fn parse_listen(block: &ServerConfigurationBlock) -> Option<SocketAddr> {
     let entries = block.directives.get("listen")?;
-    let entry = entries.first()?;
+    let entry = entries.last()?;
     let value = entry.args.first()?;
     let addr_str = value.as_string_with_interpolations(&HashMap::new())?;
     addr_str.parse().ok()
@@ -83,7 +83,7 @@ fn parse_listen(block: &ServerConfigurationBlock) -> Option<SocketAddr> {
 /// Accepts `true`, `false`, or bare presence (counts as `true`).
 fn parse_bool_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool> {
     let entries = block.directives.get(directive)?;
-    let entry = entries.first()?;
+    let entry = entries.last()?;
     Some(entry.get_flag())
 }
 

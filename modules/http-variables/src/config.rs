@@ -179,25 +179,25 @@ fn parse_set_var_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<SetV
 }
 
 fn parse_set_var_block(block: &ServerConfigurationBlock) -> SetVarOptions {
-    let first_entry = |name: &str| {
+    let last_entry = |name: &str| {
         block
             .directives
             .get(name)
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
     };
     let defaults = SetVarOptions::default();
     SetVarOptions {
         // FIXME: the validator accepts an interpolated `value`, but `as_str` ignores it here and
         // the rule sets DEFAULT_SET_VAR_VALUE instead.
-        value: first_entry("value")
+        value: last_entry("value")
             .and_then(|entry| entry.args.first())
             .and_then(ServerConfigurationValue::as_str)
             .map_or(defaults.value, str::to_string),
-        case_insensitive: first_entry("case_insensitive").map_or(
+        case_insensitive: last_entry("case_insensitive").map_or(
             defaults.case_insensitive,
             ServerConfigurationDirectiveEntry::get_flag,
         ),
-        polarity: first_entry("negate").map_or(defaults.polarity, |entry| {
+        polarity: last_entry("negate").map_or(defaults.polarity, |entry| {
             MatchPolarity::from_negate(entry.get_flag())
         }),
     }

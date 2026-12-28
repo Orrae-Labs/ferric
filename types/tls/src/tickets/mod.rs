@@ -41,7 +41,7 @@ use ferron_core::config::{
     parse_duration,
 };
 
-use crate::config::{first_entry, string_value, ticket_keys_enabled, unset_variable};
+use crate::config::{last_entry, string_value, ticket_keys_enabled, unset_variable};
 
 #[derive(Debug, Clone)]
 pub struct TicketKeyRotationConfig {
@@ -104,11 +104,11 @@ impl TicketKeySettings {
         config: &ServerConfigurationBlock,
     ) -> Result<Option<Self>, ConfigurationValidationError> {
         let Some(entry) =
-            first_entry(config, "ticket_keys").filter(|entry| ticket_keys_enabled(entry))
+            last_entry(config, "ticket_keys").filter(|entry| ticket_keys_enabled(entry))
         else {
             return Ok(None);
         };
-        let file = entry.children.as_ref().and_then(|b| first_entry(b, "file"));
+        let file = entry.children.as_ref().and_then(|b| last_entry(b, "file"));
         let (Some(block), Some(file)) = (&entry.children, file) else {
             return Err(unusable(entry, UnusableTicketKeys::NoFile));
         };
@@ -202,7 +202,7 @@ fn key_file(entry: &ServerConfigurationDirectiveEntry) -> Result<String, Unusabl
 
 /// The `max_keys` of a `ticket_keys` block, or the default.
 fn max_keys(ticket_keys: &ServerConfigurationBlock) -> Result<usize, ConfigurationValidationError> {
-    let Some(entry) = first_entry(ticket_keys, "max_keys") else {
+    let Some(entry) = last_entry(ticket_keys, "max_keys") else {
         return Ok(3);
     };
     let number = match entry.args.as_slice() {
@@ -218,7 +218,7 @@ fn max_keys(ticket_keys: &ServerConfigurationBlock) -> Result<usize, Configurati
 pub(crate) fn rotation_interval(
     ticket_keys: &ServerConfigurationBlock,
 ) -> Result<Duration, ConfigurationValidationError> {
-    let Some(entry) = first_entry(ticket_keys, "rotation_interval") else {
+    let Some(entry) = last_entry(ticket_keys, "rotation_interval") else {
         return Ok(Duration::from_hours(12));
     };
     let interval = match entry.args.as_slice() {

@@ -165,7 +165,7 @@ fn validate_default_ports(
             config
                 .directives
                 .get("default_http_port")
-                .and_then(|d| d.first())
+                .and_then(|d| d.last())
                 .and_then(|d| d.span.clone()),
         ));
     }
@@ -181,7 +181,7 @@ fn validate_default_ports(
             config
                 .directives
                 .get("default_https_port")
-                .and_then(|d| d.first())
+                .and_then(|d| d.last())
                 .and_then(|d| d.span.clone()),
         ));
     }
@@ -212,7 +212,7 @@ fn validate_http_block(
         let mut sub = std::collections::HashSet::new();
 
         validate_nested!(http, used(sub), protocols, args(*) => [ServerConfigurationValue::String(_, _)]);
-        if let Some(protocols) = http.directives.get("protocols").and_then(|p| p.first())
+        if let Some(protocols) = http.directives.get("protocols").and_then(|p| p.last())
             && let Err(e) = crate::server::resolve_http_protocols(Some(http))
         {
             return Err(
@@ -230,7 +230,7 @@ fn validate_http_block(
         if let Some(entry) = http
             .directives
             .get("options_allowed_methods")
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
             && let Some(ServerConfigurationValue::String(value, span)) = entry.args.first()
             && http::HeaderValue::from_str(value).is_err()
         {
@@ -295,7 +295,7 @@ fn validate_http_block(
         ] | args(0) => [
             ServerConfigurationValue::Boolean(_, _)
         ]);
-        if first_flag(http, "protocol_proxy") == Some(true) {
+        if last_flag(http, "protocol_proxy") == Some(true) {
             ctx.add_best_practice_violation(
                 "`protocol_proxy` trusts client-provided PROXY protocol addresses; enable it only on listeners reachable exclusively by trusted load balancers",
                 first_entry_span(http, "protocol_proxy"),
@@ -606,11 +606,11 @@ fn warn_about_public_error_blocks(
     }
 }
 
-fn first_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool> {
+fn last_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool> {
     block
         .directives
         .get(directive)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .map(ServerConfigurationDirectiveEntry::get_flag)
 }
 
@@ -618,21 +618,21 @@ fn add_http_block_best_practice_diagnostics(
     http: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
 ) {
-    if first_flag(http, "url_sanitize") == Some(false) {
+    if last_flag(http, "url_sanitize") == Some(false) {
         ctx.add_best_practice_violation(
             "`url_sanitize false` disables request path traversal normalization before routing; keep URL sanitization enabled unless a specific backend requires raw paths",
             first_entry_span(http, "url_sanitize"),
         );
     }
 
-    if first_flag(http, "url_reject_backslash") == Some(false) {
+    if last_flag(http, "url_reject_backslash") == Some(false) {
         ctx.add_best_practice_violation(
             "`url_reject_backslash false` permits backslashes in request paths; keep rejection enabled to avoid backend path interpretation issues",
             first_entry_span(http, "url_reject_backslash"),
         );
     }
 
-    if first_flag(http, "timeout") == Some(false) {
+    if last_flag(http, "timeout") == Some(false) {
         ctx.add_best_practice_violation(
             "`timeout false` disables request pipeline timeouts; configure a bounded timeout to reduce slow request resource exhaustion",
             first_entry_span(http, "timeout"),

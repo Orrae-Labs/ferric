@@ -13,7 +13,7 @@ use super::client_auth_conflicts::located_block;
 use super::is_tls_disabled;
 use crate::config::BlockDirective;
 
-/// A setting that protects something and of which only the first one counts.
+/// A setting that protects something and of which only one counts.
 #[derive(Clone, Copy)]
 enum SingleSetting {
     Provider,
@@ -152,7 +152,7 @@ impl SingleSetting {
 
 /// Refuses `tls` directives that are ignored or that state client authentication
 /// without turning it on, in `block` and the blocks nested in it. Also refuses
-/// settings in them that an earlier one of the same name hides.
+/// settings in them that a later one of the same name hides.
 ///
 /// # Errors
 ///
@@ -264,7 +264,7 @@ fn check_client_auth_is_on(
     })
 }
 
-/// Refuses settings of which only the first one counts, if another one differs.
+/// Refuses settings of which only one counts, if another one differs.
 fn check_single_values(
     tls: &ServerConfigurationDirectiveEntry,
 ) -> Result<(), ConfigurationValidationError> {
@@ -315,7 +315,7 @@ fn check_single_value(
     let advice = setting.advice();
     // Without the values, as some are secret.
     Err(ConfigurationValidationError::from(format!(
-        "`{name}` has several different values in one block, {} and {}, but only the first one \
+        "`{name}` has several different values in one block, {} and {}, but only one of them \
          counts. {advice}",
         located_block(name, first.span.as_ref()),
         located_block(name, hidden.span.as_ref()),
@@ -336,7 +336,7 @@ fn check_client_auth_values(
         })
 }
 
-/// Whether a value after the first one would be ignored.
+/// Whether the values of a directive differ, as only one of them is used.
 fn has_different_arguments(entry: &ServerConfigurationDirectiveEntry) -> bool {
     let mut arguments = entry.args.iter().map(argument_text);
     let first = arguments.next();

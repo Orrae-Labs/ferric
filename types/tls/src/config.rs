@@ -312,7 +312,7 @@ impl TlsClientAuthConfig {
             return Ok(Self::Disabled);
         }
         let required = client_auth_flag(config, "client_auth_required")?.unwrap_or(true);
-        let ca_source = match first_entry(config, "client_auth_ca") {
+        let ca_source = match last_entry(config, "client_auth_ca") {
             Some(entry) => {
                 client_ca_source(entry).map_err(|error| ConfigurationValidationError {
                     inner: error.into(),
@@ -322,7 +322,7 @@ impl TlsClientAuthConfig {
             None => {
                 return Err(ConfigurationValidationError {
                     inner: UnusableClientAuth::NoCa.into(),
-                    span: first_entry(config, "client_auth").and_then(entry_span),
+                    span: last_entry(config, "client_auth").and_then(entry_span),
                 });
             }
         };
@@ -334,11 +334,11 @@ impl TlsClientAuthConfig {
     }
 }
 
-pub(crate) fn first_entry<'a>(
+pub(crate) fn last_entry<'a>(
     config: &'a ServerConfigurationBlock,
     directive: &str,
 ) -> Option<&'a ServerConfigurationDirectiveEntry> {
-    config.directives.get(directive)?.first()
+    config.directives.get(directive)?.last()
 }
 
 /// `None` if the directive is absent.
@@ -346,7 +346,7 @@ fn client_auth_flag(
     config: &ServerConfigurationBlock,
     directive: &'static str,
 ) -> Result<Option<bool>, ConfigurationValidationError> {
-    let Some(entry) = first_entry(config, directive) else {
+    let Some(entry) = last_entry(config, directive) else {
         return Ok(None);
     };
     match entry.args.as_slice() {
@@ -663,7 +663,7 @@ fn directive_value<'a>(
     &'a ServerConfigurationValue,
     Option<ServerConfigurationSpan>,
 )> {
-    let entry = first_entry(config, name)?;
+    let entry = last_entry(config, name)?;
     let value = entry.get_value()?;
     Some((value, entry_span(entry)))
 }
@@ -672,7 +672,7 @@ fn directive_value<'a>(
 struct OcspDisabledAt(Option<ServerConfigurationSpan>);
 
 fn ocsp_disabled(config: &ServerConfigurationBlock) -> Option<OcspDisabledAt> {
-    let entry = config.directives.get("ocsp")?.first()?;
+    let entry = config.directives.get("ocsp")?.last()?;
 
     if entry
         .args
@@ -684,7 +684,7 @@ fn ocsp_disabled(config: &ServerConfigurationBlock) -> Option<OcspDisabledAt> {
     }
 
     let ocsp_block = entry.children.as_ref()?;
-    let enabled_entry = ocsp_block.directives.get("enabled")?.first()?;
+    let enabled_entry = ocsp_block.directives.get("enabled")?.last()?;
     if enabled_entry.get_flag() {
         None
     } else {
@@ -705,7 +705,7 @@ fn ticket_keys_auto_rotate(block: &ServerConfigurationBlock) -> bool {
     block
         .directives
         .get("auto_rotate")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .is_some_and(ServerConfigurationDirectiveEntry::get_flag)
 }
 
@@ -733,14 +733,14 @@ pub fn add_tls_common_best_practice_diagnostics(
         if !required {
             validator_ctx.add_best_practice_violation(
                 "`client_auth_required false` allows unauthenticated connections; if possible, prefer denying unauthenticated connections",
-                first_entry(config, "client_auth_required").and_then(entry_span),
+                last_entry(config, "client_auth_required").and_then(entry_span),
             );
         }
         match ca_source {
             TlsClientAuthCaSource::SystemRoots | TlsClientAuthCaSource::WebPkiRoots => {
                 validator_ctx.add_best_practice_violation(
                     "`client_auth_ca` uses a public trust store; for mTLS, prefer a private CA bundle file that only trusts your client certificates",
-                    first_entry(config, "client_auth_ca").and_then(entry_span),
+                    last_entry(config, "client_auth_ca").and_then(entry_span),
                 );
             }
             TlsClientAuthCaSource::SingleCaCert(_) => {}
@@ -757,7 +757,7 @@ pub fn add_tls_common_best_practice_diagnostics(
     if let Some(entry) = config
         .directives
         .get("ticket_keys")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .filter(|entry| ticket_keys_enabled(entry))
         && let Some(block) = entry.children.as_ref()
     {
@@ -791,7 +791,7 @@ pub fn add_tls_common_best_practice_diagnostics(
         {
             validator_ctx.add_best_practice_violation(
                             "`ticket_keys.rotation_interval` is longer than 24 hours; rotate session ticket keys every 12-24 hours in production",
-                            first_entry(block, "rotation_interval").and_then(entry_span),
+                            last_entry(block, "rotation_interval").and_then(entry_span),
                         );
         }
     }
@@ -1082,7 +1082,7 @@ mod diagnostics_tests {
     }
 
     // Requirement: the recommendations are about the values that count, which
-    // are those of the first entry.
+    // are those of the last entry.
     #[test]
     fn recommendations_describe_the_values_in_use() {
         let flag = |value| entry(ServerConfigurationValue::Boolean(value, None));
@@ -1129,9 +1129,9 @@ mod diagnostics_tests {
                 ticket_keys("rotation_interval", text("12h"), text("48h")),
             ),
         ] {
-            let found = messages(&unusual_first);
+            let found = messages(&unusual_last);
             assert!(found.iter().any(|m| m.contains(text)), "{text}: {found:?}");
-            assert_eq!(messages(&unusual_last), [] as [String; 0], "{text}");
+            assert_eq!(messages(&unusual_first), [] as [String; 0], "{text}");
         }
     }
 }

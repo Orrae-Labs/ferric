@@ -139,9 +139,9 @@ pub struct ServerConfigurationBlock {
 }
 
 impl ServerConfigurationBlock {
-    /// Get the first value for a directive.
+    /// Get the value of a directive.
     ///
-    /// Returns the first argument of the first entry for the given directive
+    /// Returns the first argument of the last entry for the given directive
     /// name, or `None` if the directive does not exist.
     ///
     /// # Example
@@ -158,13 +158,13 @@ impl ServerConfigurationBlock {
     pub fn get_value(&self, directive: &str) -> Option<&ServerConfigurationValue> {
         self.directives
             .get(directive)
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
             .and_then(|entry| entry.args.first())
     }
 
     /// Get a directive as a boolean flag.
     ///
-    /// Returns `true` if the directive is present and its first argument is
+    /// Returns `true` if the directive is present and the first argument of its last entry is
     /// a boolean with value `true`, or if the directive is present with no
     /// arguments (flag-style). Returns `false` if the directive is absent.
     #[inline]
@@ -172,7 +172,7 @@ impl ServerConfigurationBlock {
     pub fn get_flag(&self, directive: &str) -> bool {
         self.directives
             .get(directive)
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
             .is_some_and(ServerConfigurationDirectiveEntry::get_flag)
     }
 

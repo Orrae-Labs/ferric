@@ -57,7 +57,7 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpStaticConfig
         }
 
         if let Some(entries) = config.directives.get("file_cache_control")
-            && let Some(entry) = entries.first()
+            && let Some(entry) = entries.last()
             && let Some(ServerConfigurationValue::String(cache_control, span)) = entry.args.first()
         {
             check_header_value(
@@ -80,10 +80,10 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpStaticConfig
             }
         }
 
-        if first_flag(config, "directory_listing") == Some(true) {
+        if last_flag(config, "directory_listing") == Some(true) {
             ctx.add_best_practice_violation(
                 "`directory_listing` exposes generated indexes for directories without index files; enable it only for intentionally public file listings",
-                first_entry_span(config, "directory_listing"),
+                last_entry_span(config, "directory_listing"),
             );
         }
 
@@ -112,21 +112,21 @@ fn check_header_value(
     .with_span(span))
 }
 
-fn first_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool> {
+fn last_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool> {
     block
         .directives
         .get(directive)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .map(ServerConfigurationDirectiveEntry::get_flag)
 }
 
-fn first_entry_span(
+fn last_entry_span(
     block: &ServerConfigurationBlock,
     directive: &str,
 ) -> Option<ServerConfigurationSpan> {
     block
         .directives
         .get(directive)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(entry_span)
 }

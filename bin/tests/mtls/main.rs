@@ -403,6 +403,30 @@ fn the_documented_single_page_application_keeps_its_api() {
     }
 }
 
+// Requirement: a directive with one value can be repeated, for example to
+// override that of a snippet. The last one counts.
+#[test]
+fn the_last_of_a_repeated_directive_counts() {
+    let lab = Lab::new();
+    let site = |name: &str| {
+        let directory = lab.path().join(name);
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("index.html"), name).unwrap();
+        directory.display().to_string()
+    };
+    let (first, second) = (site("first"), site("second"));
+    let port = free_port();
+    let config = format!(
+        "{GLOBAL}\nsnippet common {{\nroot \"{first}\"\nforward_proxy {{\nallow_domains \"a.example\"\n}}\n}}\n\
+         *:{port} {{\nuse common\nroot \"{second}\"\nforward_proxy false\n}}\n"
+    );
+    let _ferron = Ferron::start(lab.path(), "repeated", port, &config);
+    assert_ok(&get(port, "app.example", &[]), "second");
+    let request = "GET http://b.example/ HTTP/1.1\r\nHost: b.example\r\nConnection: close\r\n\r\n";
+    let answer = support::exchange(support::connect(port).unwrap(), request).unwrap();
+    assert_ok(&answer, "second");
+}
+
 #[test]
 fn connections_are_not_shared_between_different_tls_settings() {
     let lab = Lab::new();

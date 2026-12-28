@@ -128,7 +128,7 @@ fn parse_prometheus_config(
     let auth_token = config
         .directives
         .get("endpoint_auth_token")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .map(ServerConfigurationDirectiveEntry::get_secret)
         .transpose()?;
 
@@ -152,7 +152,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
     let Some(baggage_entries) = config.directives.get("baggage") else {
         return Vec::new();
     };
-    let Some(baggage_block) = baggage_entries.first().and_then(|e| e.children.as_ref()) else {
+    let Some(baggage_block) = baggage_entries.last().and_then(|e| e.children.as_ref()) else {
         return Vec::new();
     };
 

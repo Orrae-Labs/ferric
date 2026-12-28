@@ -41,13 +41,13 @@ pub struct ControlPlaneConfig {
 }
 
 impl ControlPlaneConfig {
-    /// Reads the first `control_plane` directive of a block.
+    /// Reads the last `control_plane` directive of a block.
     ///
     /// Returns `None` when there is no `control_plane` directive with a block.
     /// The block itself may lack `metadata` and `span_links`.
     #[must_use]
     pub fn from_block(block: &ferron_core::config::ServerConfigurationBlock) -> Option<Self> {
-        let cp_entry = block.directives.get("control_plane")?.first()?;
+        let cp_entry = block.directives.get("control_plane")?.last()?;
         let cp_children = cp_entry.children.as_ref()?;
         Some(Self::extract(cp_children))
     }
@@ -58,8 +58,7 @@ impl ControlPlaneConfig {
     /// across all layers. This implements the precedence: location > host > global.
     #[must_use]
     pub fn from_layered(config: &LayeredConfiguration) -> Option<Self> {
-        let entries = config.get_entries("control_plane", true);
-        let entry = entries.first()?;
+        let entry = config.get_entry("control_plane", true)?;
         let children = entry.children.as_ref()?;
         Some(Self::extract(children))
     }
@@ -79,7 +78,7 @@ impl ControlPlaneConfig {
         let Some(metadata_children) = cp_children
             .directives
             .get("metadata")
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
             .and_then(|entry| entry.children.as_ref())
         else {
             return Arc::default();
@@ -87,7 +86,7 @@ impl ControlPlaneConfig {
 
         let mut metadata = BTreeMap::new();
         for (key, entries) in metadata_children.directives.iter() {
-            if let Some(entry) = entries.first()
+            if let Some(entry) = entries.last()
                 && let Some(value) = entry
                     .args
                     .first()
@@ -131,11 +130,11 @@ impl ControlPlaneConfig {
 
             let mut attributes = BTreeMap::new();
             if let Some(attrs_entries) = children.directives.get("attributes")
-                && let Some(attrs_entry) = attrs_entries.first()
+                && let Some(attrs_entry) = attrs_entries.last()
                 && let Some(attrs_children) = attrs_entry.children.as_ref()
             {
                 for (key, key_entries) in attrs_children.directives.iter() {
-                    if let Some(key_entry) = key_entries.first()
+                    if let Some(key_entry) = key_entries.last()
                         && let Some(value) = key_entry
                             .args
                             .first()

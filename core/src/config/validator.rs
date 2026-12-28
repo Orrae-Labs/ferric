@@ -489,9 +489,9 @@ pub fn validate_flag(
     )
 }
 
-/// Extract the source location span for the first entry of a named directive.
+/// Extract the source location span of the entry that applies for a named directive.
 ///
-/// Returns the span of the first entry for the given directive in the
+/// Returns the span of the last entry for the given directive in the
 /// block, or `None` if the directive does not exist.
 pub fn first_entry_span(
     block: &ServerConfigurationBlock,
@@ -500,7 +500,7 @@ pub fn first_entry_span(
     block
         .directives
         .get(directive)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(entry_span)
 }
 

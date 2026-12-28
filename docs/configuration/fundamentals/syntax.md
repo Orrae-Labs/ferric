@@ -177,6 +177,10 @@ Hostnames are case-insensitive. A hostname without an explicit port starts two l
 >
 > Ferron merges host blocks for the same host, including blocks from different included files. To reject a host that appears in more than one file, enable [`strict_hosts`](/docs/configuration/server/core-directives#host-definitions).
 
+### Repeated directives
+
+If a directive that takes one value, such as `root`, is in a block several times, the last one counts. So a directive after `use <snippet-name>` overrides the one of the snippet. Other directives, such as `header`, `rewrite` or `index`, add to the earlier ones. The page of a directive says so if it works in another way.
+
 ## Configuration model
 
 Ferron resolves configuration in layers, once per request, before the pipeline stages run:

@@ -51,7 +51,7 @@ impl ConfigurationValidator for TlsAcmeConfigurationValidator {
             let span = config
                 .directives
                 .get(e.directive())
-                .and_then(|e| e.first())
+                .and_then(|e| e.last())
                 .and_then(|e| e.span.clone());
             return Err(
                 ferron_core::config::validator::ConfigurationValidationError::from(e.to_string())
@@ -98,14 +98,14 @@ fn directive_span(
     config
         .directives
         .get(name)
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(entry_span)
 }
 
 fn flag_enabled(config: &ServerConfigurationBlock, name: &str) -> bool {
     config.directives.get(name).is_some_and(|entries| {
         entries
-            .first()
+            .last()
             .is_some_and(ServerConfigurationDirectiveEntry::get_flag)
     })
 }

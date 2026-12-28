@@ -48,8 +48,7 @@ impl typemap_rev::TypeMapKey for AbuseProtection {
 pub(crate) fn parse_abuse_protection_config(
     config: &ferron_core::config::layer::LayeredConfiguration,
 ) -> Option<AbuseProtection> {
-    let entries = config.get_entries("abuse_protection", true);
-    let entry = entries.first()?;
+    let entry = config.get_entry("abuse_protection", true)?;
     if !entry.get_flag() {
         return Some(AbuseProtection::Disabled);
     }

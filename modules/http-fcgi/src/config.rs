@@ -71,7 +71,7 @@ impl FcgiConfiguration {
         }
 
         let local_limit = if let Some(limit_entries) = cgi_children.directives.get("limit")
-            && let Some(entry) = limit_entries.first()
+            && let Some(entry) = limit_entries.last()
             && let [limit_arg] = entry.args.as_slice()
             && let Some(limit) = limit_arg.as_number()
         {
@@ -101,7 +101,7 @@ impl FcgiConfiguration {
                 let pass = cgi_children
                     .directives
                     .get("pass")
-                    .and_then(|e| e.first())
+                    .and_then(|e| e.last())
                     .is_none_or(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
                 if pass {
                     Mode::Pass

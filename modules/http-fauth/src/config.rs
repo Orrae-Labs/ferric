@@ -215,13 +215,13 @@ pub(crate) fn parse_forwarded_auth_from_context(
     Ok(parsed_auth_to_entries)
 }
 
-fn first_entry_args<'block>(
+fn last_entry_args<'block>(
     block: Option<&'block ServerConfigurationBlock>,
     name: &str,
 ) -> Option<&'block [ServerConfigurationValue]> {
     block
         .and_then(|block| block.directives.get(name))
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .map(|entry| entry.args.as_slice())
 }
 
@@ -230,7 +230,7 @@ fn first_string_arg(
     name: &str,
     ctx: &ferron_http::HttpContext,
 ) -> Option<String> {
-    first_entry_args(block, name)
+    last_entry_args(block, name)
         .and_then(<[ServerConfigurationValue]>::first)
         .and_then(|arg| arg.as_string_with_interpolations(ctx))
 }
@@ -299,7 +299,7 @@ fn parse_auth_to_block(
 ) -> Result<ForwardedAuthConfig, Box<dyn std::error::Error>> {
     let backend_url = directive_url.or_else(|| first_string_arg(children, "url", ctx));
 
-    let connection_limit = match first_entry_args(children, "limit") {
+    let connection_limit = match last_entry_args(children, "limit") {
         Some([limit_arg]) => match limit_arg {
             ServerConfigurationValue::Number(limit, _) => {
                 // Validation refuses a limit below 1.

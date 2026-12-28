@@ -223,7 +223,7 @@ fn parse_config(
     let pattern_str = log_config
         .directives
         .get("access_pattern")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.args.first())
         .and_then(|arg| arg.as_string_with_interpolations(&std::collections::HashMap::new()))
         .unwrap_or_else(|| DEFAULT_ECLF_PATTERN.to_string());
@@ -231,7 +231,7 @@ fn parse_config(
     let timestamp_format = log_config
         .directives
         .get("timestamp_format")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.args.first())
         .and_then(|arg| arg.as_string_with_interpolations(&std::collections::HashMap::new()));
 
@@ -470,7 +470,7 @@ impl ConfigurationValidator for TextFormatLogFormatConfigurationValidator {
                 let span = config
                     .directives
                     .get(directive)
-                    .and_then(|entries| entries.first())
+                    .and_then(|entries| entries.last())
                     .and_then(entry_span);
                 return Err(error.with_span(span));
             }

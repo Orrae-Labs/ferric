@@ -58,9 +58,9 @@ impl AcmeProviderConfig {
     #[must_use]
     pub fn from_block(block: &ServerConfigurationBlock) -> Self {
         let directory = resolve_directory(block);
-        let contact = first_value(block, "contact").map_or_default(|c| vec![format!("mailto:{c}")]);
+        let contact = last_value(block, "contact").map_or_default(|c| vec![format!("mailto:{c}")]);
         let eab_key = parse_eab(block);
-        let profile = first_value(block, "profile");
+        let profile = last_value(block, "profile");
 
         Self {
             directory,
@@ -334,7 +334,7 @@ impl AcmeOnDemandConfig {
     }
 }
 
-fn first_value(config: &ServerConfigurationBlock, name: &str) -> Option<String> {
+fn last_value(config: &ServerConfigurationBlock, name: &str) -> Option<String> {
     config
         .get_value(name)
         .and_then(|v| v.as_string_with_interpolations(&std::collections::HashMap::new()))
@@ -352,7 +352,7 @@ pub fn resolve_directory(config: &ServerConfigurationBlock) -> String {
     config
         .directives
         .get("directory")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.args.first())
         .and_then(|v| v.as_string_with_interpolations(&std::collections::HashMap::new()))
         .unwrap_or_else(|| LETS_ENCRYPT_PRODUCTION.to_string())
@@ -364,7 +364,7 @@ pub fn resolve_directory(config: &ServerConfigurationBlock) -> String {
 #[must_use]
 pub fn parse_eab(config: &ServerConfigurationBlock) -> Option<Arc<ExternalAccountKey>> {
     let entries = config.directives.get("eab")?;
-    let entry = entries.first()?;
+    let entry = entries.last()?;
     let [key_id, hmac_str, ..] = entry.args.as_slice() else {
         return None;
     };
@@ -384,7 +384,7 @@ pub fn parse_eab(config: &ServerConfigurationBlock) -> Option<Arc<ExternalAccoun
 /// If not specified, defaults to the platform data directory.
 #[must_use]
 pub fn resolve_cache_path(config: &ServerConfigurationBlock) -> Option<PathBuf> {
-    if let Some(path_str) = first_value(config, "cache") {
+    if let Some(path_str) = last_value(config, "cache") {
         return Some(PathBuf::from(&path_str));
     }
 
@@ -516,7 +516,7 @@ enum KeyAlgo {
 pub(crate) fn parse_cert_key_spec(
     config: &ServerConfigurationBlock,
 ) -> Result<CertKeySpec, CertKeySpecError> {
-    let algo = match first_value(config, "key_algo")
+    let algo = match last_value(config, "key_algo")
         .map(|v| v.to_uppercase())
         .as_deref()
     {
@@ -567,7 +567,7 @@ pub(crate) fn parse_cert_key_spec(
 /// Two `save` entries give the certificate and key paths. A single entry gives
 /// the certificate path, and the key goes next to it with a `.key` extension.
 fn parse_save_paths(config: &ServerConfigurationBlock) -> Option<(PathBuf, PathBuf)> {
-    first_value(config, "save").and_then(|path_str| {
+    last_value(config, "save").and_then(|path_str| {
         // Check if there's a second value (separate directive entry)
         let entries = config.directives.get("save")?;
         if let [cert_entry, key_entry, ..] = entries.as_slice() {
@@ -612,11 +612,11 @@ pub fn parse_acme_config(
         tls_alpn_01_resolvers,
         http_01_resolvers,
     } = shared;
-    let challenge_type = first_value(config, "challenge")
+    let challenge_type = last_value(config, "challenge")
         .and_then(|s| crate::challenge::parse_challenge_type(&s))
         .unwrap_or(ConfiguredChallenge::Http01);
 
-    let contact = first_value(config, "contact").map_or_default(|c| vec![format!("mailto:{c}")]);
+    let contact = last_value(config, "contact").map_or_default(|c| vec![format!("mailto:{c}")]);
 
     let provider_list = AcmeProviderList::from_block(config);
 
@@ -625,7 +625,7 @@ pub fn parse_acme_config(
 
     let save_paths = parse_save_paths(config);
 
-    let post_obtain_command = first_value(config, "post_obtain_command");
+    let post_obtain_command = last_value(config, "post_obtain_command");
 
     let client_config = build_rustls_client_config(no_verification)?;
     let cert_key = parse_cert_key_spec(config)?;
@@ -637,7 +637,7 @@ pub fn parse_acme_config(
             .map_err(|error| format!("Invalid `on_demand_ask`: {error}"))?;
         let on_demand_ask = ask_url.map(|url| AskEndpoint {
             url,
-            auth: first_value(config, "on_demand_ask_auth"),
+            auth: last_value(config, "on_demand_ask_auth"),
             no_verification: config.get_flag("on_demand_ask_no_verification"),
         });
 

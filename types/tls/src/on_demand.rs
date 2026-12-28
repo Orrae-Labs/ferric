@@ -132,7 +132,7 @@ pub fn ask_url(config: &ServerConfigurationBlock) -> Result<Option<String>, Secr
     config
         .directives
         .get("on_demand_ask")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .map(ServerConfigurationDirectiveEntry::get_secret)
         .transpose()
 }
@@ -149,7 +149,7 @@ pub fn validate_ask_url(
         let span = config
             .directives
             .get("on_demand_ask")
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
             .and_then(entry_span);
         ConfigurationValidationError::from(format!("Invalid `on_demand_ask` - {error}"))
             .with_span(span)

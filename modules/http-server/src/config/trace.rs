@@ -83,7 +83,7 @@ fn http_block(block: Option<&ServerConfigurationBlock>) -> Option<&ServerConfigu
     block?
         .directives
         .get("http")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.children.as_ref())
 }
 
@@ -92,26 +92,26 @@ fn trace_block(http: Option<&ServerConfigurationBlock>) -> Option<&ServerConfigu
     http?
         .directives
         .get("trace")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.children.as_ref())
 }
 
 #[inline]
-fn first_flag(block: Option<&ServerConfigurationBlock>, directive: &str) -> Option<bool> {
+fn last_flag(block: Option<&ServerConfigurationBlock>, directive: &str) -> Option<bool> {
     block
         .and_then(|block| block.directives.get(directive))
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .map(ServerConfigurationDirectiveEntry::get_flag)
 }
 
 #[inline]
-fn first_entry<'a>(
+fn last_entry<'a>(
     block: Option<&'a ServerConfigurationBlock>,
     directive: &str,
 ) -> Option<&'a ServerConfigurationDirectiveEntry> {
     block
         .and_then(|block| block.directives.get(directive))
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
 }
 
 /// Resolve trace settings for one host, falling back to the global block for
@@ -131,15 +131,15 @@ pub(crate) fn resolve_trace_settings(
     // The host block wins per directive; `http` blocks that only exist at one
     // of the two scopes are merged rather than replaced wholesale.
     let trace = trace_block(host_http).or_else(|| trace_block(global_http));
-    let sampling_host = first_entry(host_http, "trace_sampling");
-    let sampling_global = first_entry(global_http, "trace_sampling");
+    let sampling_host = last_entry(host_http, "trace_sampling");
+    let sampling_global = last_entry(global_http, "trace_sampling");
 
     HttpTraceSettings {
-        generate: first_flag(trace, "generate")
-            .or_else(|| first_flag(trace_block(global_http), "generate"))
+        generate: last_flag(trace, "generate")
+            .or_else(|| last_flag(trace_block(global_http), "generate"))
             .unwrap_or(true),
-        trust_request: first_flag(trace, "trust_request")
-            .or_else(|| first_flag(trace_block(global_http), "trust_request"))
+        trust_request: last_flag(trace, "trust_request")
+            .or_else(|| last_flag(trace_block(global_http), "trust_request"))
             .unwrap_or(false),
         sampling: sampling_host
             .or(sampling_global)

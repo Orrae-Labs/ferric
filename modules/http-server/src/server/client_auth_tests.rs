@@ -2294,11 +2294,11 @@ fn client_auth_that_is_not_turned_on_is_refused() {
         ),
         (
             tls("client_auth false\n client_auth"),
-            &["`client_auth`", "only the first one counts"],
+            &["`client_auth`", "only one of them counts"],
         ),
         (
             tls("client_auth\n client_auth_required false\n client_auth_required true"),
-            &["`client_auth_required`", "only the first one counts"],
+            &["`client_auth_required`", "only one of them counts"],
         ),
         (
             tls(&format!("client_auth false\n client_auth_required\n {ca}")),
@@ -2412,7 +2412,7 @@ fn a_second_value_that_would_be_ignored_is_refused() {
     ] {
         check_directives(
             &ca(values),
-            &["`client_auth_ca`", "only the first one counts", "one file"],
+            &["`client_auth_ca`", "only one of them counts", "one file"],
         );
     }
     for values in [
@@ -2470,7 +2470,7 @@ fn a_second_value_that_would_be_ignored_is_refused() {
             ""
         };
         let both = |second: &str| format!("tls {{\n {first}\n {second}\n {ca}\n provider test\n}}");
-        let texts = [&*format!("`{name}`"), "only the first one counts"];
+        let texts = [&*format!("`{name}`"), "only one of them counts"];
         check_directives(&both(second), &texts);
         check_directives(&both(first), &[]);
         assert!(
@@ -2482,7 +2482,7 @@ fn a_second_value_that_would_be_ignored_is_refused() {
     let keys = |settings: &str| tls(&format!("ticket_keys {{\n file \"/a\"\n {settings}\n}}"));
     check_directives(
         &keys("auto_rotate false\n auto_rotate"),
-        &["`auto_rotate`", "only the first one counts"],
+        &["`auto_rotate`", "only one of them counts"],
     );
     check_directives(&keys("auto_rotate\n auto_rotate true"), &[]);
 
@@ -2493,7 +2493,7 @@ fn a_second_value_that_would_be_ignored_is_refused() {
         "ocsp\n ocsp {\n enabled false\n}",
         "ocsp false\n ocsp {\n enabled\n}",
     ] {
-        check_directives(&tls(different), &["`ocsp`", "only the first one counts"]);
+        check_directives(&tls(different), &["`ocsp`", "only one of them counts"]);
     }
 }
 

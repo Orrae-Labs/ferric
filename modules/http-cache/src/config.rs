@@ -258,7 +258,7 @@ fn parse_cache_enabled(configuration: &LayeredConfiguration) -> bool {
         .iter()
         .skip(1)
         .rev()
-        .find_map(|layer| layer.directives.get("cache")?.first())
+        .find_map(|layer| layer.directives.get("cache")?.last())
         .is_some_and(|entry| {
             entry
                 .args
@@ -303,7 +303,7 @@ fn get_nested_bool(configuration: &LayeredConfiguration, directive: &str, defaul
         .into_iter()
         .find_map(|block| {
             block.directives.get(directive).and_then(|entries| {
-                entries.first().map(|entry| {
+                entries.last().map(|entry| {
                     entry
                         .args
                         .first()
@@ -380,10 +380,13 @@ fn collect_purge_allowed_ips(configuration: &LayeredConfiguration) -> Vec<IpCidr
     ips
 }
 
+/// The `cache` blocks, from the one with the most weight: more specific scopes come first,
+/// and in a scope the last block does.
 fn cache_blocks(configuration: &LayeredConfiguration) -> Vec<&ServerConfigurationBlock> {
     configuration
-        .get_entries("cache", true)
+        .get_entries_in_application_order("cache", true)
         .into_iter()
+        .rev()
         .filter_map(|entry| entry.children.as_ref())
         .collect()
 }
@@ -393,7 +396,7 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
         block
             .directives
             .get("purge_propagation")
-            .and_then(|entries| entries.first())
+            .and_then(|entries| entries.last())
             .and_then(|entry| entry.children.as_ref())
     });
 
@@ -404,7 +407,7 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
     let control_plane_url = block
         .directives
         .get("control_plane_url")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.args.first())
         .and_then(|value| value.as_str())
         .map(std::string::ToString::to_string);
@@ -412,7 +415,7 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
     let shared_secret = block
         .directives
         .get("shared_secret")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.args.first())
         .and_then(|value| value.as_str())
         // Validation rejects a blank secret. It must not count as one here
@@ -423,7 +426,7 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
     let node_id = block
         .directives
         .get("node_id")
-        .and_then(|entries| entries.first())
+        .and_then(|entries| entries.last())
         .and_then(|entry| entry.args.first())
         .and_then(|value| value.as_str())
         .map(std::string::ToString::to_string);
@@ -442,7 +445,7 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
 fn parse_zone_name(configuration: &LayeredConfiguration) -> Option<CacheZoneId> {
     for block in cache_blocks(configuration) {
         if let Some(entries) = block.directives.get("zone")
-            && let Some(entry) = entries.first()
+            && let Some(entry) = entries.last()
             && let Some(value) = entry.args.first().and_then(|v| v.as_str())
         {
             return Some(CacheZoneId::Named(value.to_string()));
@@ -464,11 +467,9 @@ pub(crate) fn parse_global_zone_max_entries(
     configuration: &LayeredConfiguration,
     zone_name: &str,
 ) -> Option<usize> {
-    for entry in configuration.get_entries("cache", true) {
-        if let Some(children) = &entry.children
-            && let Some(zone_entries) = children.directives.get("zone")
-        {
-            for zone_entry in zone_entries {
+    for children in cache_blocks(configuration) {
+        if let Some(zone_entries) = children.directives.get("zone") {
+            for zone_entry in zone_entries.iter().rev() {
                 if zone_entry
                     .args
                     .first()
@@ -476,7 +477,7 @@ pub(crate) fn parse_global_zone_max_entries(
                     .is_some_and(|name| name == zone_name)
                     && let Some(zone_block) = &zone_entry.children
                     && let Some(max_entries_directives) = zone_block.directives.get("max_entries")
-                    && let Some(directive) = max_entries_directives.first()
+                    && let Some(directive) = max_entries_directives.last()
                     && let Some(value) = directive.args.first()
                     && let Some(max_entries) = value.as_number()
                 {
@@ -607,14 +608,11 @@ fn named_zone_block<'a>(
     configuration: &'a LayeredConfiguration,
     zone_name: &str,
 ) -> Option<&'a ServerConfigurationBlock> {
-    for entry in configuration.get_entries("cache", true) {
-        let Some(children) = &entry.children else {
-            continue;
-        };
+    for children in cache_blocks(configuration) {
         let Some(zone_entries) = children.directives.get("zone") else {
             continue;
         };
-        for zone_entry in zone_entries {
+        for zone_entry in zone_entries.iter().rev() {
             if zone_entry
                 .args
                 .first()
@@ -632,7 +630,7 @@ fn block_persist_dir(block: &ServerConfigurationBlock) -> Option<PathBuf> {
     block
         .directives
         .get("persist")?
-        .first()?
+        .last()?
         .args
         .first()?
         .as_str()
@@ -643,7 +641,7 @@ fn block_persist_interval(block: &ServerConfigurationBlock) -> Option<Duration> 
     let value = block
         .directives
         .get("persist_interval")?
-        .first()?
+        .last()?
         .args
         .first()?
         .as_str()?;
@@ -654,7 +652,7 @@ fn block_persist_private(block: &ServerConfigurationBlock) -> Option<bool> {
     block
         .directives
         .get("persist_private")?
-        .first()?
+        .last()?
         .args
         .first()
         .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)

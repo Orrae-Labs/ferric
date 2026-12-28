@@ -108,7 +108,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
     };
     // FIXME: only the first `baggage` entry is read, while the validator
     // checks every entry, so keys in a second `baggage` block are dropped.
-    let Some(baggage_block) = baggage_entries.first().and_then(|e| e.children.as_ref()) else {
+    let Some(baggage_block) = baggage_entries.last().and_then(|e| e.children.as_ref()) else {
         return Vec::new();
     };
 

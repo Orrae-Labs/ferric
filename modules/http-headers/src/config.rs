@@ -213,7 +213,7 @@ fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx
             }
             "credentials" => {
                 if let Some(credentials) = entries
-                    .first()
+                    .last()
                     .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag)
                 {
                     cors.credentials = credentials;
@@ -221,7 +221,7 @@ fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx
             }
             "max_age" => {
                 if let Some(max_age_secs) = entries
-                    .first()
+                    .last()
                     .and_then(|e| e.args.first())
                     .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
                     .map(|d| d.as_secs())
