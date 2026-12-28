@@ -231,6 +231,27 @@ where
     Ok((n1, n2))
 }
 
+/// A value lent to a blocking task. It goes back to its owner when the task ends, also if the task
+/// panics or never runs. If the owner is gone, it is dropped with the task.
+#[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
+struct Lent<S> {
+    state: Option<S>,
+    owner: Option<oneshot::Sender<S>>,
+}
+
+#[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
+impl<S> Drop for Lent<S> {
+    #[inline]
+    fn drop(&mut self) {
+        if let (Some(state), Some(owner)) = (self.state.take(), self.owner.take()) {
+            let _unwanted = owner.send(state);
+        }
+    }
+}
+
+/// Runs `f` on the blocking pool with `state`, and returns both.
+///
+/// The task owns `state` while it runs, so this future can be dropped at any time.
 #[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
 #[inline]
 pub(crate) async fn run_blocking_with_state<S, R>(
@@ -241,13 +262,82 @@ where
     R: Send + 'static,
     S: Send + 'static,
 {
-    let state = std::cell::UnsafeCell::new(state);
-    let state_addr = state.get().addr();
+    let (owner, returned) = oneshot::async_channel();
+    let mut lent = Lent {
+        state: Some(state),
+        owner: Some(owner),
+    };
     let result = crate::spawn_blocking(move || {
-        let state_ptr: *mut S = state_addr as _;
-        let state = unsafe { &mut *state_ptr };
+        let state = lent.state.as_mut().expect("only `drop` takes the state");
         f(state)
     })
     .await;
-    (result, state.into_inner())
+    let state = returned.await.expect("a lent value always comes back");
+    (result, state)
+}
+
+#[cfg(all(test, any(feature = "fs", feature = "process", feature = "stdio")))]
+mod tests {
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::task::{Context, Waker};
+
+    use super::run_blocking_with_state;
+    use crate::blocking::BlockingThreadPool;
+
+    type HeldTasks = Rc<RefCell<Vec<Box<dyn FnOnce() + Send>>>>;
+
+    /// Runs nothing by itself.
+    struct HoldingPool(HeldTasks);
+
+    impl BlockingThreadPool for HoldingPool {
+        fn spawn(&self, task: Box<dyn FnOnce() + Send>) {
+            self.0.borrow_mut().push(task);
+        }
+    }
+
+    fn runtime(tasks: &HeldTasks) -> crate::executor::Runtime {
+        crate::RuntimeBuilder::new()
+            .blocking_pool(Box::new(HoldingPool(Rc::clone(tasks))))
+            .build()
+            .unwrap()
+    }
+
+    // Requirement: a read that is dropped while the pool works on it leaves the buffer alone.
+    #[test]
+    fn a_blocking_task_keeps_its_state_after_the_caller_is_gone() {
+        let tasks = HeldTasks::default();
+        let runtime = runtime(&tasks);
+        runtime.block_on(async move {
+            let state = Arc::new(());
+            {
+                let mut running = pin!(run_blocking_with_state(Arc::clone(&state), |state| {
+                    assert_eq!(Arc::strong_count(state), 2);
+                }));
+                let mut context = Context::from_waker(Waker::noop());
+                assert!(running.as_mut().poll(&mut context).is_pending());
+            }
+            assert_eq!(Arc::strong_count(&state), 2);
+            tasks.take().pop().unwrap()();
+            assert_eq!(Arc::strong_count(&state), 1);
+        });
+    }
+
+    #[test]
+    fn the_state_comes_back_if_the_pool_refuses_the_task() {
+        let tasks = HeldTasks::default();
+        let runtime = runtime(&tasks);
+        runtime.block_on(async move {
+            let mut running = pin!(run_blocking_with_state(5, |state| *state += 1));
+            let mut context = Context::from_waker(Waker::noop());
+            assert!(running.as_mut().poll(&mut context).is_pending());
+            drop(tasks.take());
+            let (result, state) = running.await;
+            assert!(result.is_err());
+            assert_eq!(state, 5);
+        });
+    }
 }
