@@ -15,7 +15,7 @@
 //! - `quinn` uni streams are half-open: `open_uni` yields a write-only
 //!   [`quinn::SendStream`] and `accept_uni` a read-only [`quinn::RecvStream`].
 //!   The HTTP/3 layer needs both halves on one `UniStream` handle, so the
-//!   adapter maps them onto an internal enum (see [`UniStream`]).
+//!   adapter maps them onto an internal enum (see `UniStream`).
 //! - `RecvStream::poll_recv` uses a [`ReusableBoxFuture`] wrapping
 //!   `read_chunk(usize::MAX, true)` (ordered reads only), the same
 //!   zero-copy pattern `h3-quinn` uses.

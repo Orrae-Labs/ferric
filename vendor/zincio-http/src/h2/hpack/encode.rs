@@ -80,7 +80,7 @@ impl Encoder {
     /// Non-sensitive headers are encoded with incremental indexing
     /// (RFC 7541 Section 6.2.1) and added to the dynamic table; exact
     /// matches use the indexed representation (Section 6.1). Sensitive
-    /// headers ([`NEVER_INDEXED`]) are encoded never-indexed (Section
+    /// headers (`NEVER_INDEXED`) are encoded never-indexed (Section
     /// 6.2.3) and never added to the table.
     #[inline]
     pub fn encode(&mut self, headers: &[Header], out: &mut Vec<u8>) {
