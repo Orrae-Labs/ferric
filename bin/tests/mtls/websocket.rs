@@ -749,8 +749,101 @@ fn tunnels_do_not_use_up_the_streams_of_other_requests() {
     });
 }
 
-// Requirement: a tunnel takes no slot and shares its connection, and neither a
-// timeout nor a reload cuts it off, as with an HTTP/1.1 backend.
+/// An HTTP/1.1 backend that accepts every upgrade, and answers other requests
+/// with `name`.
+fn http1_backend(name: &'static str) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            std::thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut byte = [0];
+                while matches!(stream.read(&mut byte), Ok(1)) {
+                    head.extend(byte);
+                    if !head.ends_with(b"\r\n\r\n") {
+                        continue;
+                    }
+                    if head.starts_with(b"GET /chat ") {
+                        stream
+                            .write_all(
+                                b"HTTP/1.1 101 Switching Protocols\r\n\
+                                  Connection: upgrade\r\nUpgrade: websocket\r\n\r\n",
+                            )
+                            .unwrap();
+                        let mut reader = stream.try_clone().unwrap();
+                        let _ended = std::io::copy(&mut reader, &mut stream);
+                        return;
+                    }
+                    head.clear();
+                    let length = name.len();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{name}"
+                    )
+                    .unwrap();
+                }
+            });
+        }
+    });
+    address
+}
+
+// Requirement: an open tunnel takes one connection of the `limit`, whatever the
+// version of the backend, and gives it back when it ends.
+#[test]
+fn a_tunnel_counts_toward_the_limit() {
+    let lab = Lab::new();
+    let http1 = http1_backend("http1");
+    let http2 = TunnelBackend::start(None, true);
+    for (version, address) in [("", http1), ("http2_only true\n", http2.address)] {
+        let (port, _edge) = lab.edge(&format!(
+            "{version}upstream \"http://{address}\" {{\nlimit 2\n\
+             connection_timeout \"1s\"\n}}"
+        ));
+        let (head, first) = websocket(port, "/chat");
+        assert!(head.starts_with("http/1.1 101 "), "{head}");
+        assert_eq!(get(port, "app.example", &[]).status, 200);
+        let (_, mut second) = websocket(port, "/chat");
+        assert_eq!(get(port, "app.example", &[]).status, 503, "{version}");
+
+        drop(first);
+        wait_until("the connection of the first tunnel is free", || {
+            get(port, "app.example", &[]).status == 200
+        });
+        echo(&mut second, b"still here");
+    }
+}
+
+// Requirement: `least_conn` counts an open tunnel as a connection.
+#[test]
+fn least_conn_avoids_the_backend_with_the_tunnel() {
+    let lab = Lab::new();
+    let (port, _edge) = lab.edge(&format!(
+        "algorithm least_conn\nupstream \"http://{}\"\nupstream \"http://{}\"",
+        http1_backend("first"),
+        http1_backend("second")
+    ));
+    let texts = || -> Vec<_> {
+        (0..10)
+            .map(|_| get(port, "app.example", &[]).text)
+            .collect()
+    };
+    let (_, one) = websocket(port, "/chat");
+    let seen = texts();
+    let free = &seen[0];
+    assert!(seen.iter().all(|text| text == free), "{seen:?}");
+    // This one goes to the free backend, and the end of the first tunnel then
+    // makes the other one free.
+    let (_, _two) = websocket(port, "/chat");
+    drop(one);
+    wait_until("the other backend is the free one", || {
+        texts().iter().all(|text| text != free)
+    });
+}
+
+// Requirement: a tunnel shares its connection, and neither a timeout nor a
+// reload cuts it off, as with an HTTP/1.1 backend.
 #[test]
 fn a_tunnel_stays_open_beside_other_requests() {
     let lab = Lab::new();
@@ -758,7 +851,7 @@ fn a_tunnel_stays_open_beside_other_requests() {
     let url = format!("http://{}", backend.address);
     for keepalive in [true, false] {
         let proxy = format!(
-            "http2_only true\nkeepalive {keepalive}\nupstream \"{url}\" {{\nlimit 1\n\
+            "http2_only true\nkeepalive {keepalive}\nupstream \"{url}\" {{\nlimit 3\n\
              idle_timeout \"1s\"\n}}"
         );
         let port = free_port();

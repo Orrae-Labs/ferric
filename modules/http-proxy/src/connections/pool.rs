@@ -360,6 +360,22 @@ where
         wakers
     }
 
+    /// Stores a connection if there is room for it, and wakes a request that
+    /// waits for one. Gives the connection back if there is no room.
+    fn store(&mut self, key: K, connection: I) -> Result<Option<Waker>, I> {
+        if !self.capacity.has_room_beside(self.total_count()) {
+            return Err(connection);
+        }
+        let waker = self.idle_waiters.get(&key).and_then(|waiters| {
+            waiters
+                .iter()
+                .find(|w| !w.fired.get())
+                .and_then(|w| w.fire())
+        });
+        self.idle.push(key, connection);
+        Ok(waker)
+    }
+
     /// Evicts idle connections until idle plus outstanding fits the capacity.
     fn evict_excess_idle(&mut self) -> Evicted<K, I> {
         let mut evicted = Vec::new();
@@ -474,19 +490,12 @@ where
         let mut rejected = None;
         let mut stored = false;
         if let Some((key, connection)) = connection {
-            if state.capacity.has_room_beside(state.total_count()) {
-                if let Some(waiters) = state.idle_waiters.get(&key) {
-                    wakers.extend(
-                        waiters
-                            .iter()
-                            .find(|w| !w.fired.get())
-                            .and_then(|w| w.fire()),
-                    );
+            match state.store(key, connection) {
+                Ok(waker) => {
+                    wakers.extend(waker);
+                    stored = true;
                 }
-                state.idle.push(key, connection);
-                stored = true;
-            } else {
-                rejected = Some(connection);
+                Err(connection) => rejected = Some(connection),
             }
         }
         wakers.extend(state.grant_slots());
@@ -494,6 +503,19 @@ where
         drop(rejected);
         wakers.into_iter().for_each(Waker::wake);
         stored
+    }
+
+    /// Stores a connection for other requests, while its slot stays in use.
+    /// Returns `false` if there is no room for it.
+    fn share(&self, key: K, connection: I) -> bool {
+        let stored = self.inner.borrow_mut().store(key, connection);
+        match stored {
+            Ok(waker) => {
+                waker.into_iter().for_each(Waker::wake);
+                true
+            }
+            Err(_rejected) => false,
+        }
     }
 
     #[cfg(test)]
@@ -776,6 +798,15 @@ impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> PoolItem<K, L, I> {
 }
 
 impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> PoolItem<K, L, I> {
+    /// Lets other requests use `connection`, and keeps the slot.
+    ///
+    /// Returns `true` if the connection was stored in the pool.
+    pub(super) fn share(&self, connection: I) -> bool {
+        self.key
+            .as_ref()
+            .is_some_and(|key| self.pool.share(key.clone(), connection))
+    }
+
     /// Gives the slot back, with the connection if the item still has one.
     ///
     /// Returns `true` if the connection was stored in the pool.
@@ -1138,6 +1169,28 @@ mod tests {
 
         let (item, _) = pool.pull("a", |_, _| Readiness::Ready).unwrap();
         assert_eq!(item.inner(), Some(&1));
+    }
+
+    // Requirement: a connection that is shared can be used by the next request,
+    // while the slot of the first one still counts.
+    #[test]
+    fn a_shared_connection_leaves_the_slot_in_use() {
+        let pool = Rc::new(SingleThreadPool::<&str, &str, u32>::new(3));
+        let pull = || pool.pull_with_local_limit("a", Some(&("a", 2)), |_, _| Readiness::Ready);
+        let (tunnel, _) = pull().unwrap();
+        assert!(tunnel.share(1));
+        assert_eq!((pool.outstanding_count(), pool.total_idle_count()), (1, 1));
+
+        let (request, _) = pull().unwrap();
+        assert_eq!(request.inner(), Some(&1));
+        assert!(pull().is_none());
+        drop(tunnel);
+        assert_eq!((pool.outstanding_count(), pool.total_idle_count()), (1, 0));
+        assert!(pull().is_some());
+
+        // There is no room next to slots that are all in use.
+        pool.update_capacity(1);
+        assert!(!request.share(2));
     }
 
     /// Polls `future` once.

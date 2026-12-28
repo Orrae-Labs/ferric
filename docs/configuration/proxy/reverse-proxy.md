@@ -513,7 +513,7 @@ Ferron keeps a keep-alive connection pool for upstream backends:
 
 Ferron divides the limit evenly among the CPU threads and rounds up, so one thread can reach its share before the server reaches the limit. Idle connections count toward the limit, but they don't keep a request waiting: Ferron closes an idle connection to make room, a closed or expired one first, and else the least recently used one. A request waits only while other requests use every connection that the limit allows.
 
-The `limit` of an upstream applies to each worker thread on its own. Ferron runs one worker thread per CPU, or per core listed in [`cpu_affinity`](/docs/configuration/server/core-directives), so with `limit 100` on 4 CPUs, the backend can get up to 400 connections at once. To protect a backend that takes a fixed number of connections, divide that number by the number of worker threads.
+The `limit` of an upstream applies to each worker thread on its own. Ferron runs one worker thread per CPU, or per core listed in [`cpu_affinity`](/docs/configuration/server/core-directives), so with `limit 100` on 4 CPUs, the backend can get up to 400 connections at once. Each open tunnel, such as a WebSocket, takes one of these connections until it ends, so set the limits higher than the number of tunnels that you expect. To protect a backend that takes a fixed number of connections, divide that number by the number of worker threads.
 
 A request waits for a free connection for at most the `connection_timeout` of the upstream, whether `proxy_concurrent_conns` or the `limit` of the upstream is reached. Ferron then tries another backend if `retry_connection` allows it, and otherwise returns `503 Service Unavailable` and logs an error with the `error.type` `no_free_connection`. This doesn't count as a failure of the backend for the circuit breaker. If you use `limit` to queue requests for a slow backend, raise `connection_timeout` to the longest acceptable wait. With `connection_timeout false`, only the [`timeout`](/docs/configuration/server/host) of the request ends the wait.
 
@@ -614,7 +614,7 @@ Upgrades, such as WebSocket, work between all versions that the client and the b
 
 - An HTTP/2 backend has to announce extended CONNECT. Each attempt waits for that at most the `connection_timeout`, or 10 seconds with `connection_timeout false`. If the backend does not announce it, Ferron opens an HTTP/1.1 connection for the upgrade, provided that the upstream uses `https://` and `http2`. With `http2_only`, or with `http2` and an `http://` upstream, the client gets `502`, and the log says that the backend does not support upgrades over HTTP/2. This does not count as a failure of the backend.
 - An HTTP/2 backend does not get the `Sec-WebSocket-Key` of the client. Ferron computes the `Sec-WebSocket-Accept` for an HTTP/1.1 client, and answers `400` if the client sent no valid key.
-- An open tunnel does not count toward `limit`. The `timeout` of the `http` block and a reload do not end it.
+- An open tunnel counts as one connection toward `limit`, `proxy_concurrent_conns` and the load balancing until it ends, also if it shares an HTTP/2 connection. The `timeout` of the `http` block and a reload do not end it.
 
 `request_header` changes request headers before Ferron forwards the request. It supports three forms:
 

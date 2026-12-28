@@ -184,6 +184,16 @@ impl PooledConnection {
     pub(crate) fn take(mut self) -> Option<SendRequestWrapper> {
         self.inner.inner_mut().take()
     }
+
+    /// Lets other requests use `connection`, and keeps the slot.
+    pub(crate) fn share(&self, connection: SendRequestWrapper) {
+        let Some(key) = self.inner.key() else {
+            return;
+        };
+        if key.generation == current_generation() && self.inner.share(connection) {
+            POOL_STATS.record_share(get_tls_thread_id(), &key.upstream);
+        }
+    }
 }
 
 impl std::ops::Deref for PooledConnection {

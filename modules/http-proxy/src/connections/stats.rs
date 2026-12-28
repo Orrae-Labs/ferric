@@ -114,6 +114,13 @@ impl PoolStatsCollector {
         }
     }
 
+    /// Records a connection that others can use while its slot stays in use.
+    #[inline]
+    pub(super) fn record_share(&self, thread_id: ThreadId, upstream: &Arc<ResolvedUpstream>) {
+        let entry = self.counters(thread_id, upstream);
+        entry.value().idle.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// The counters of one thread and upstream, created at zero on first use.
     fn counters(
         &self,

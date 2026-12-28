@@ -224,6 +224,7 @@
 - **A failed upgrade keeps the connection to an HTTP/2 backend**: if a client asked for a WebSocket with a wrong key, or the backend did not accept the upgrade, Ferron closed the connection that other requests share. It now stays open.
 - **An upgrade does not wait forever for an HTTP/2 backend**: with `connection_timeout false`, a WebSocket request waited without a limit for the settings of the backend. Each attempt now waits at most 10 seconds.
 - **`connection_timeout` works as documented**: Ferron refused `connection_timeout false`, and warned that it does not know the directive in an `srv` block. Both are now accepted.
+- **Open tunnels count toward the limits**: a WebSocket or other upgraded connection now counts toward `limit`, `proxy_concurrent_conns` and the load balancing algorithms, such as `least_conn`, until it ends. Before, it stopped counting as soon as the backend had accepted it. If you set `limit`, make sure that it leaves room for the tunnels.
 
 #### Forward proxy
 

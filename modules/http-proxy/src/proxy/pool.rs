@@ -845,19 +845,17 @@ async fn send_via_wrapper(
     }
 
     let response_upgrade = http::Response::from_parts(parts.clone(), ());
+    if enable_keepalive && wrapper.multiplexable() && !wrapper.is_closed() {
+        // The tunnel is one stream of a connection that others can use.
+        item.share(wrapper);
+    }
     handle_upgrade(
         response_upgrade,
         extensions,
         ctx,
         &target.upstream,
-        in_use.stream,
+        (item, in_use),
     );
-    if wrapper.multiplexable() {
-        // The tunnel is one stream of a connection that others can use.
-        give_back(item, wrapper, enable_keepalive);
-    } else {
-        drop(item);
-    }
 
     crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
 
@@ -899,13 +897,14 @@ fn give_back(item: PooledConnection, wrapper: SendRequestWrapper, keepalive: boo
 }
 
 /// Connects the client and the backend after an accepted upgrade, such as
-/// WebSocket, in a task of its own.
+/// WebSocket, in a task of its own. The tunnel counts toward the limits and the
+/// load balancing with `held` until it ends.
 fn handle_upgrade(
     resp_for_upgrade: http::Response<()>,
     req_extensions: http::Extensions,
     ctx: &HttpContext,
     backend: &ResolvedUpstream,
-    stream: Option<Arc<OpenStream>>,
+    held: (PooledConnection, InUse),
 ) {
     let mut upgrade_request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
     *upgrade_request.extensions_mut() = req_extensions;
@@ -930,7 +929,7 @@ fn handle_upgrade(
 
     let upgrade_future = zincio_http::prepare_upgrade(&mut upgrade_request);
     zincio::spawn_detached(async move {
-        let _open_until_the_end = stream;
+        let _held_until_the_end = held;
         match hyper::upgrade::on(resp_for_upgrade).await {
             Ok(upgraded_backend) => {
                 if let Some(upgraded_future) = upgrade_future {
