@@ -14,6 +14,7 @@ use ferron_core::registry::RegistryBuilder;
 use ferron_http::HttpContext;
 
 use crate::client_auth::{HttpsPolicies, PolicyReader};
+use crate::config::NormalizedPorts;
 #[cfg(unix)]
 use crate::server::UnixHttpModule;
 use crate::server::{
@@ -116,22 +117,6 @@ fn expand_default_ports(
             "Host block without explicit port will be skipped because both default_http_port and default_https_port are disabled"
         );
     }
-}
-
-/// The host blocks with their hostnames as requests are looked up: in lowercase
-/// and without a trailing dot.
-fn with_normalized_hostnames(
-    port_configs: &[ServerConfigurationPort],
-) -> Vec<ServerConfigurationPort> {
-    let mut port_configs = port_configs.to_vec();
-    for port_config in &mut port_configs {
-        for (filters, _) in &mut port_config.hosts {
-            if let Some(host) = &mut filters.host {
-                *host = host.trim_end_matches('.').to_ascii_lowercase();
-            }
-        }
-    }
-    port_configs
 }
 
 /// The listeners of every host block. One port can have several.
@@ -372,12 +357,12 @@ fn block_merging(config: &ferron_core::config::ServerConfiguration) -> BlockMerg
 }
 
 /// Checks on every listener that no host loses the `client_auth` of a block that
-/// covers it, and returns warnings. `port_configs` have normalized hostnames.
-/// Without a `registry`, every TLS provider counts as available.
+/// covers it, and returns warnings. Without a `registry`, every TLS provider
+/// counts as available.
 fn check_client_auth_suppliers(
     registry: Option<&ferron_core::registry::Registry>,
     config: &ferron_core::config::ServerConfiguration,
-    port_configs: &[ServerConfigurationPort],
+    port_configs: &NormalizedPorts,
 ) -> Result<Vec<ConfigurationValidatorDiagnostic>, ConfigurationValidationError> {
     let default_https = resolve_default_https_port(config);
     let mut policy_reader = PolicyReader::default();
@@ -525,7 +510,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
         std::iter::once(&*config.global_config)
             .chain(hosts.map(|(_, block)| block))
             .try_for_each(check_tls_is_used)?;
-        let port_configs = with_normalized_hostnames(port_configs);
+        let port_configs = NormalizedPorts::new(port_configs);
         check_merged_client_auth(&port_configs, &config.global_config, block_merging(config))?;
         check_client_auth_suppliers(None, config, &port_configs)
     }
@@ -610,7 +595,7 @@ impl BasicHttpModuleLoader {
     ) -> Result<NewListeners, Box<dyn std::error::Error>> {
         let mut new = NewListeners::default();
         if let Some(port_configs) = config.ports.get("http") {
-            let port_configs = &with_normalized_hostnames(port_configs);
+            let port_configs = &NormalizedPorts::new(port_configs);
             // Validation assumes that automatic certificates are available. In
             // a build without their provider, the block for an IP address
             // supplies TLS instead. The warnings are known from validation.
@@ -1207,7 +1192,7 @@ mod tests {
         let configuration = crate::config::testing::parse(
             "Example.TEST:80 {\n root /upper\n}\nexample.test {\n root /lower\n}\n",
         );
-        let hosts = hosts_of_all_ports(&with_normalized_hostnames(&configuration.ports["http"]));
+        let hosts = hosts_of_all_ports(&NormalizedPorts::new(&configuration.ports["http"]));
         assert_eq!(values_at(&hosts, "root", "/"), ["/lower", "/upper"]);
     }
 

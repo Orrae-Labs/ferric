@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
 use ferron_core::config::{
-    ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
-    ServerConfigurationSpan,
+    ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationSpan,
 };
 
 use super::tls_resolve::ip_key;
 use super::{client_auth_of, format_location};
 use crate::client_auth::{ClientAuthPolicy, PolicyReader};
+use crate::config::NormalizedPorts;
 
 /// Which blocks of one host Ferron merges.
 #[derive(Clone, Copy)]
@@ -69,8 +69,6 @@ struct BlockStatements {
 /// state the same client authentication. Only one of them can apply, and with
 /// the wrong one, the content of the other block would need no certificate.
 ///
-/// `port_configs` have normalized hostnames.
-///
 /// # Errors
 ///
 /// Returns an error that names both blocks, or both directives of the global
@@ -80,14 +78,14 @@ struct BlockStatements {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn check_merged_client_auth(
-    port_configs: &[ServerConfigurationPort],
+    port_configs: &NormalizedPorts,
     global_config: &ServerConfigurationBlock,
     merging: BlockMerging,
 ) -> Result<(), ConfigurationValidationError> {
     let mut policy_reader = PolicyReader::default();
     check_global_directives(global_config, &mut policy_reader)?;
     let mut hosts: BTreeMap<Host<'_>, Vec<BlockStatements>> = BTreeMap::new();
-    for port_config in port_configs {
+    for port_config in port_configs.iter() {
         for (filters, block) in &port_config.hosts {
             let statements =
                 statements(filters, port_config.port, block, &mut policy_reader).collect();

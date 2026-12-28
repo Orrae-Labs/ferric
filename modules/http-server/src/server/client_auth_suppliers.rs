@@ -25,8 +25,7 @@ use ferron_core::config::validator::{
     ConfigurationValidatorDiagnosticKind,
 };
 use ferron_core::config::{
-    ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
-    ServerConfigurationSpan,
+    ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationSpan,
 };
 use ferron_core::registry::Registry;
 
@@ -36,6 +35,7 @@ use super::{
     HostBlock, Listener, TcpPort, applied_tls, client_auth_of, host_policies, merge_host_blocks,
 };
 use crate::client_auth::{ClientAuthPolicy, HostPolicies, HttpsPolicies, PolicyReader};
+use crate::config::NormalizedPorts;
 
 /// A host block and what its last `tls` directive states.
 struct Block<'a> {
@@ -341,17 +341,17 @@ impl Effective<'_> {
 }
 
 impl<'a> ConfiguredBlocks<'a> {
-    /// `port_configs` have normalized hostnames. `None` if there is nothing to
-    /// check, as no block asks for a client certificate.
+    /// `None` if there is nothing to check, as no block asks for a client
+    /// certificate.
     pub(crate) fn new(
-        port_configs: &'a [ServerConfigurationPort],
+        port_configs: &'a NormalizedPorts,
         global_config: &'a ServerConfigurationBlock,
         default_https: Option<u16>,
         policy_reader: &mut PolicyReader,
     ) -> Option<Self> {
         let mut blocks = Vec::new();
         let mut ports_by_host: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-        for port_config in port_configs {
+        for port_config in port_configs.iter() {
             for (filters, block) in &port_config.hosts {
                 ports_by_host
                     .entry(filters.host.as_deref())
@@ -362,7 +362,9 @@ impl<'a> ConfiguredBlocks<'a> {
                     filters,
                     port: port_config.port,
                     span: block.span.as_ref(),
-                    // All directives of the block state the same.
+                    // FIXME: the directives of a block state the same only after
+                    // `check_merged_client_auth`, which `build_listeners` does
+                    // not call. It relies on an earlier validation.
                     statement: statements(filters, port_config.port, block, policy_reader).last(),
                 });
             }
