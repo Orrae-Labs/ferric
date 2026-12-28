@@ -554,7 +554,7 @@ fn directive_value<'a>(
     &'a ServerConfigurationValue,
     Option<ServerConfigurationSpan>,
 )> {
-    let entry = config.directives.get(name)?.last()?;
+    let entry = first_entry(config, name)?;
     let value = entry.get_value()?;
     Some((value, entry_span(entry)))
 }
@@ -613,31 +613,35 @@ pub fn add_tls_common_best_practice_diagnostics(
     config: &ServerConfigurationBlock,
     validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
 ) {
-    if config.get_flag("client_auth") {
-        if let Some((ServerConfigurationValue::Boolean(false, _), span)) =
-            directive_value(config, "client_auth_required")
-        {
+    // Invalid settings are an error of their own.
+    if let Ok(TlsClientAuthConfig::Enabled {
+        required,
+        ca_source,
+    }) = TlsClientAuthConfig::from_config(config)
+    {
+        if !required {
             validator_ctx.add_best_practice_violation(
                 "`client_auth_required false` allows unauthenticated connections; if possible, prefer denying unauthenticated connections",
-                span,
+                first_entry(config, "client_auth_required").and_then(entry_span),
             );
         }
-        match directive_value(config, "client_auth_ca") {
-            Some((ServerConfigurationValue::String(source, _), span))
-                if source == "system" || source == "webpki" =>
-            {
-                validator_ctx.add_best_practice_violation(
-                    "`client_auth_ca` uses a public trust store; for mTLS, prefer a private CA bundle file that only trusts your client certificates",
-                    span,
-                );
-            }
-            None => {
+        match (first_entry(config, "client_auth_ca"), ca_source) {
+            (None, _) => {
                 validator_ctx.add_best_practice_violation(
                     "`client_auth true` without `client_auth_ca` uses the default public webpki roots; prefer a private CA bundle file for mTLS",
                     config.span.clone(),
                 );
             }
-            Some(_) => {}
+            (
+                Some(entry),
+                TlsClientAuthCaSource::SystemRoots | TlsClientAuthCaSource::WebPkiRoots,
+            ) => {
+                validator_ctx.add_best_practice_violation(
+                    "`client_auth_ca` uses a public trust store; for mTLS, prefer a private CA bundle file that only trusts your client certificates",
+                    entry_span(entry),
+                );
+            }
+            (Some(_), TlsClientAuthCaSource::SingleCaCert(_)) => {}
         }
     }
 
@@ -837,6 +841,97 @@ mod crypto_validation_tests {
                     version: "TLSv1.2".to_owned(),
                 }
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+    use ferron_core::config::validator::ConfigurationValidatorContext;
+
+    fn block(
+        directives: Vec<(&str, Vec<ServerConfigurationDirectiveEntry>)>,
+    ) -> ServerConfigurationBlock {
+        let directives = directives.into_iter();
+        ServerConfigurationBlock {
+            directives: Arc::new(directives.map(|(name, e)| (name.to_owned(), e)).collect()),
+            matchers: rustc_hash::FxHashMap::default(),
+            span: None,
+        }
+    }
+
+    fn entry(value: ServerConfigurationValue) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args: vec![value],
+            ..Default::default()
+        }
+    }
+
+    fn messages(config: &ServerConfigurationBlock) -> Vec<String> {
+        let mut context = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        add_tls_common_best_practice_diagnostics(config, &mut context);
+        let diagnostics = context.diagnostics.into_iter();
+        diagnostics.map(|diagnostic| diagnostic.message).collect()
+    }
+
+    // Requirement: the recommendations are about the values that count, which
+    // are those of the first entry.
+    #[test]
+    fn recommendations_describe_the_values_in_use() {
+        let flag = |value| entry(ServerConfigurationValue::Boolean(value, None));
+        let number = |value| entry(ServerConfigurationValue::Number(value, None));
+        let text = |value: &str| entry(ServerConfigurationValue::String(value.to_owned(), None));
+        let client_auth = |name, first, second| {
+            block(vec![
+                ("client_auth", vec![flag(true)]),
+                ("client_auth_ca", vec![text("/ca.pem")]),
+                (name, vec![first, second]),
+            ])
+        };
+        let ticket_keys = |name, first, second| {
+            block(vec![(
+                "ticket_keys",
+                vec![ServerConfigurationDirectiveEntry {
+                    children: Some(block(vec![
+                        ("auto_rotate", vec![flag(true)]),
+                        (name, vec![first, second]),
+                    ])),
+                    ..Default::default()
+                }],
+            )])
+        };
+        for (text, unusual_first, unusual_last) in [
+            (
+                "public trust store",
+                client_auth("client_auth_ca", text("system"), text("/ca.pem")),
+                client_auth("client_auth_ca", text("/ca.pem"), text("system")),
+            ),
+            (
+                "`client_auth_required false`",
+                client_auth("client_auth_required", flag(false), flag(true)),
+                client_auth("client_auth_required", flag(true), flag(false)),
+            ),
+            (
+                "max_keys",
+                ticket_keys("max_keys", number(9), number(3)),
+                ticket_keys("max_keys", number(3), number(9)),
+            ),
+            (
+                "rotation_interval",
+                ticket_keys("rotation_interval", text("48h"), text("12h")),
+                ticket_keys("rotation_interval", text("12h"), text("48h")),
+            ),
+        ] {
+            let found = messages(&unusual_first);
+            assert!(found.iter().any(|m| m.contains(text)), "{text}: {found:?}");
+            assert_eq!(messages(&unusual_last), [] as [String; 0], "{text}");
         }
     }
 }
