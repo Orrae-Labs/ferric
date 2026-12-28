@@ -67,12 +67,14 @@ pub trait Stdin: AsyncWrite + Unpin + 'static {
 pub struct CgiOutput<C: Child> {
     /// The response, or why the output is not a valid one.
     pub response: Result<http::Response<CgiIncoming<CgiResponseInner<C::Stdout>>>, std::io::Error>,
-    pub stderr: Option<C::Stderr>,
     /// The exit status, if the program exited by the end of the response head.
     pub status: Option<std::process::ExitStatus>,
 }
 
 /// Executes a CGI program until the end of its response head.
+///
+/// `read_stderr` gets the error output before the wait. It has to be read all the time, because
+/// a program waits when the pipe is full.
 ///
 /// # Errors
 ///
@@ -84,6 +86,7 @@ pub async fn execute_cgi<B, R>(
     args: &[&OsStr],
     env: CgiBuilder,
     cwd: Option<PathBuf>,
+    read_stderr: impl FnOnce(<R::Child as Child>::Stderr),
 ) -> Result<CgiOutput<R::Child>, std::io::Error>
 where
     B: Body + 'static,
@@ -100,14 +103,15 @@ where
     let stdout = child
         .stdout()
         .ok_or_else(|| std::io::Error::other("Failed to take stdout"))?;
-    let stderr = child.stderr();
+    if let Some(stderr) = child.stderr() {
+        read_stderr(stderr);
+    }
 
     runtime.spawn(upload(cgi_data, stdin));
 
     let response = convert_to_http_response(stdout).await;
     Ok(CgiOutput {
         response,
-        stderr,
         status: child.try_status()?,
     })
 }

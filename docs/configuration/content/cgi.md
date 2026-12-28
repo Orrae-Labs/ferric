@@ -88,7 +88,7 @@ Ferron removes the `Proxy` request header to prevent the [httpoxy](https://httpo
 
 Ferron also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
 
-Ferron sets the working directory to the directory that contains the script file. If a script exits with a non-zero status, Ferron returns `500 Internal Server Error`. It trims the stderr output and logs a `WARN` message.
+Ferron sets the working directory to the directory that contains the script file. If a script exits with a non-zero status, Ferron returns `500 Internal Server Error`. If a script writes to stderr, Ferron logs a `WARN` message with the trimmed output.
 
 Ferron returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
 
@@ -235,7 +235,7 @@ No per-module configuration is required. Trace context injection depends only on
 
 ### Logs
 
-Ferron logs a `WARN` message when a CGI script exits with a non-zero status and writes output to stderr. The message includes the trimmed stderr content, up to 64 KiB.
+Ferron logs a `WARN` message when a CGI script writes to stderr, whatever its response and exit status are. The message includes the trimmed stderr content, up to 64 KiB. It appears once the script and all processes that share its stderr have closed it.
 
 | Event                | Level | Attributes                                                         |
 | -------------------- | ----- | ------------------------------------------------------------------ |

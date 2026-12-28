@@ -30,6 +30,7 @@ shlex = "2.0.1"
 [dev-dependencies]
 futures-util = "0.3"
 send_wrapper = { version = "0.6.0", features = ["futures"] }
+parking_lot = "0.12.5"
 tempfile = "3.27.0"
 
 [lints]

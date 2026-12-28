@@ -113,6 +113,15 @@ impl Stage<HttpFileContext> for CgiStage {
         let activity = Activity::new(config.output_timeout);
         let request = request.map(|body| ActiveBody::new(body, activity.clone()));
 
+        let events = ctx.http.events.clone();
+        let trace_context = ferron_http::trace_context::current_event_trace_context(&ctx.http);
+        let log_stderr = |stderr| {
+            zincio::spawn_detached(async move {
+                let stderr_string = read_error_output(stderr).await;
+                emit_stderr_events(&events, &stderr_string, trace_context);
+            });
+        };
+
         // The CGI client future is large, so it lives on the heap instead of in this stage's future.
         let program = Box::pin(cegla_cgi::client::execute_cgi(
             request,
@@ -121,6 +130,7 @@ impl Stage<HttpFileContext> for CgiStage {
             &args,
             env_builder,
             Some(execute_dir_pathbuf),
+            log_stderr,
         ));
         let Ok(result) = with_client_check(program, &activity).await else {
             respond_with_timeout(ctx);
@@ -128,7 +138,6 @@ impl Stage<HttpFileContext> for CgiStage {
         };
         let CgiOutput {
             response,
-            stderr,
             status: exit_code_option,
         } = result.map_err(|e| PipelineError::custom(e.to_string()))?;
 
@@ -137,24 +146,9 @@ impl Stage<HttpFileContext> for CgiStage {
         if let Some(exit_code) = exit_code_option.filter(|code| !code.success()) {
             let exit_code_str = exit_code_label(exit_code);
             emit_failure_metric(ctx, exit_code_str.clone());
-            if let Some(stderr) = stderr {
-                let stderr_string = read_error_output(stderr).await;
-                let trace_context =
-                    ferron_http::trace_context::current_event_trace_context(&ctx.http);
-                emit_stderr_events(&ctx.http.events, &stderr_string, trace_context);
-                respond_with_failed_exit(ctx, exit_code_str);
-                return Ok(StageOutcome::Stop);
-            }
+            respond_with_failed_exit(ctx, exit_code_str);
+            return Ok(StageOutcome::Stop);
         }
-
-        let events = ctx.http.events.clone();
-        zincio::spawn_detached(async move {
-            if let Some(stderr) = stderr {
-                let stderr_string = read_error_output(stderr).await;
-                emit_stderr_events(&events, &stderr_string, None);
-            }
-        });
-
         // Dropping the guard stops a program that still runs.
         let response = response.map_err(|e| PipelineError::custom(e.to_string()))?;
         let response = tracked_response(response, is_head, guard, activity, &ctx.http.events);
@@ -901,6 +895,79 @@ mod tests {
                         assert!(wait_for(&root, "stopped").await, "{program}");
                     }
                 });
+        }
+    }
+
+    /// Collects the messages of the log.
+    #[cfg(unix)]
+    #[derive(Default)]
+    struct Log {
+        messages: parking_lot::Mutex<Vec<String>>,
+    }
+
+    #[cfg(unix)]
+    impl ferron_observability::EventSink for Log {
+        fn emit(&self, event: ferron_observability::Event) {
+            if let ferron_observability::Event::Log(log) = event {
+                self.messages.lock().push(log.message);
+            }
+        }
+    }
+
+    // Requirement: a program can write to stderr as much as it likes before it answers, and the
+    // log has it, whatever the answer is.
+    #[cfg(unix)]
+    #[test]
+    fn error_output_does_not_wait_for_an_answer() {
+        use std::sync::Arc;
+
+        use super::*;
+
+        const WARNINGS: &str = "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\0' w >&2\n";
+        for (end, status) in [
+            ("printf 'Content-Type: text/plain\\n\\nbody'\n", Some(200)),
+            ("exit 3\n", Some(500)),
+            ("exec sleep 30\n", Some(504)),
+        ] {
+            let program = format!("{WARNINGS}{end}");
+            let (_root, mut ctx) = program_request(&program, http::Method::GET, &[]);
+            set_output_timeout(
+                &mut ctx,
+                ferron_core::config::ServerConfigurationValue::String("2s".to_string(), None),
+            );
+            let log = Arc::new(Log::default());
+            ctx.http.events = CompositeEventSink::new(vec![
+                Arc::clone(&log) as Arc<dyn ferron_observability::EventSink>
+            ]);
+            let answered = zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    ctx.file = Some(
+                        ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                            .await
+                            .unwrap(),
+                    );
+                    let result = CgiStage.run(&mut ctx).await;
+                    let status = match (result, ctx.http.res.take()) {
+                        (Ok(_), Some(HttpResponse::Custom(response))) => {
+                            Some(response.status().as_u16())
+                        }
+                        (Ok(_), Some(HttpResponse::BuiltinError(status, None))) => Some(status),
+                        // The server answers an error of a stage with a 500. This happens when the
+                        // exit status is not there yet at the end of the output.
+                        (Err(_), None) => Some(500),
+                        _ => None,
+                    };
+                    // The log gets the output in the background.
+                    zincio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    status
+                });
+            assert_eq!(answered, status, "{end}");
+            let messages = std::mem::take(&mut *log.messages.lock());
+            let is_logged = messages.iter().any(|message| message.contains("wwwwwwww"));
+            assert!(is_logged, "{end}");
         }
     }
 
