@@ -225,8 +225,11 @@ pub(super) fn set_framing(
     let known_length = response.body().size_hint().exact();
     let status = response.status();
     let headers = response.headers_mut();
-    // Only this library applies transfer codings.
-    headers.remove(header::TRANSFER_ENCODING);
+    // Only this library applies transfer codings. A length beside one does not count
+    // (RFC 9112 section 6.3).
+    if headers.remove(header::TRANSFER_ENCODING).is_some() {
+        headers.remove(header::CONTENT_LENGTH);
+    }
     if starts_upgrade || is_without_body(status) {
         // A 304 may tell the length of the body that the client already has.
         if status != StatusCode::NOT_MODIFIED {

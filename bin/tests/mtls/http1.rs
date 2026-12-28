@@ -5,7 +5,7 @@ use std::net::TcpListener;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::support::{Ferron, connect, free_port, tls_client};
+use super::support::{Ferron, connect, free_port, get_path, tls_client};
 use super::{ECHO, GLOBAL, Lab};
 
 const NEXT: &str = "GET /next HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
@@ -317,6 +317,50 @@ fn a_request_ends_when_its_client_leaves() {
         assert!(
             elapsed >= Duration::from_secs(earliest) && elapsed < Duration::from_secs(latest),
             "{requests:?}: {elapsed:?}"
+        );
+    }
+}
+
+// Requirement: RFC 9112 section 6.3. A backend response with a transfer coding is as long as that
+// says, whatever its `Content-Length` is, also when the cache serves it.
+#[test]
+fn a_transfer_coding_overrides_the_length_of_a_backend_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let backend = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = [0; 1024];
+            // Ferron can also open a connection without a request.
+            if stream.read(&mut head).is_ok_and(|read| read > 0) {
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\
+                          Cache-Control: max-age=60\r\nConnection: close\r\n\r\n\
+                          b\r\nhello world\r\n0\r\n\r\n",
+                    )
+                    .unwrap();
+            }
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\nlocation \"/cached\" {{\ncache\n\
+         proxy \"http://127.0.0.1:{backend}\"\n}}\n\
+         location \"/direct\" {{\nproxy \"http://127.0.0.1:{backend}\"\n}}\n}}\n"
+    );
+    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    for path in ["/direct", "/cached", "/cached"] {
+        let response = get_path(port, path).unwrap();
+        assert_eq!(response.status, 200, "{path}");
+        assert!(
+            response.text.contains("hello world"),
+            "{path}: {response:?}"
+        );
+        assert!(
+            !response.text.contains("length: 3\r\n"),
+            "{path}: {response:?}"
         );
     }
 }

@@ -397,6 +397,7 @@
 - **`abort false` turns off an earlier `abort`**: with `abort` in a host block, `abort false` in one of its `location` blocks had no effect, and Ferron closed the connection. The innermost and last `abort` now counts. **Check your configuration** if it has both.
 - **The last `mime_type` of an extension counts**: if a block mapped an extension twice, for example after `use <snippet-name>`, Ferron used the first type. It now uses the last one.
 - **Requests end when their HTTP/1 client leaves**: a client that left while it waited for a response kept its request running until `timeout`. Now a reset connection ends the request at once. If the client only stops sending, as `nc` can, it still gets a response that begins within 10 seconds.
+- **A transfer coding overrides the length of a response**: if a backend or a module sends both `Transfer-Encoding` and `Content-Length`, Ferron ignores the length (RFC 9112 section 6.3). Before, it could send and cache a response that was cut to that length.
 
 #### HTTP basic authentication
 

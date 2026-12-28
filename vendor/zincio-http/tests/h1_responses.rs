@@ -112,7 +112,7 @@ async fn the_framing_of_a_response_fits_its_body() {
     const CODING: (&str, &str) = ("transfer-encoding", "chunked");
     const LENGTH: (&str, &str) = ("content-length", "4");
     type Fields = &'static [(&'static str, &'static str)];
-    let cases: [(Fields, bool, &str); 12] = [
+    let cases: [(Fields, bool, &str); 14] = [
         (&[], false, CHUNKED),
         (&[], true, FIXED),
         (&[CODING], false, CHUNKED),
@@ -122,7 +122,10 @@ async fn the_framing_of_a_response_fits_its_body() {
         (&[("transfer-encoding", "gzip, chunked")], false, CHUNKED),
         (&[("transfer-encoding", "identity")], true, FIXED),
         (&[LENGTH], false, FIXED),
-        (&[LENGTH, CODING], false, FIXED),
+        // RFC 9112 section 6.3: the length does not count then.
+        (&[LENGTH, CODING], false, CHUNKED),
+        (&[("content-length", "2"), CODING], false, CHUNKED),
+        (&[("content-length", "2"), CODING], true, FIXED),
         (&[LENGTH, LENGTH], false, CHUNKED),
         (&[("content-length", "+4")], false, CHUNKED),
     ];

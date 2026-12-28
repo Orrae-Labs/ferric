@@ -821,6 +821,7 @@ async fn send_via_wrapper(
     metrics.status_code = Some(status.as_u16());
 
     let (mut parts, body) = response.into_parts();
+    crate::proxy::response::remove_transfer_coding(&mut parts.headers);
 
     let is_accepted = match handshake.finish(&mut parts) {
         Ok(is_accepted) => is_accepted,
