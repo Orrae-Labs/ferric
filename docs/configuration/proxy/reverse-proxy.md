@@ -182,7 +182,7 @@ example.com {
 | `cert`               | `<path: string>`    | PEM file with the client certificate chain to present to the upstream for mTLS. Use together with `key`.                                                    | disabled  |
 | `key`                | `<path: string>`    | PEM file with the client private key for mTLS. Use together with `cert`.                                                                                    | disabled  |
 | `logical_dns`        | `[bool: boolean]`   | Use the system's logical DNS resolution instead of strict A/AAAA resolution. Ferron passes the upstream URL through as-is without per-IP backend splitting. | `false`   |
-| `dns_servers`        | `<string>`          | Comma-separated DNS server IPs for strict A/AAAA resolution. Uses Hickory's default resolvers if empty. An entry that is not an IP address, or that has a port, is a configuration error.                                                     | system    |
+| `dns_servers`        | `<string>`          | Comma-separated DNS server IPs for strict A/AAAA resolution. Uses Hickory's default resolvers if empty. An entry that is not an IP address, or that has a port, is a configuration error. Ferron skips empty entries, but refuses a value with only commas.                                                     | system    |
 
 ### `srv`
 
@@ -204,7 +204,7 @@ A name that starts with `_https.`, such as `_https._tcp.example.com`, makes Ferr
 
 | Nested directive     | Arguments           | Description                                                                                                                                                            | Default   |
 | -------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `dns_servers`        | `<string>`          | Comma-separated DNS server IPs. Uses the system resolver if empty. An entry that is not an IP address, or that has a port, is a configuration error.                                                                                                     | system    |
+| `dns_servers`        | `<string>`          | Comma-separated DNS server IPs. Uses the system resolver if empty. An entry that is not an IP address, or that has a port, is a configuration error. Ferron skips empty entries, but refuses a value with only commas.                                                                                                     | system    |
 | `limit`              | `<number>`          | Maximum concurrent connections per resolved backend for each worker thread.                                                                                                                   | unlimited |
 | `idle_timeout`       | `<duration>`        | Keep-alive idle timeout per resolved backend.                                                                                                                          | `60s`     |
 | `connection_timeout` | `<duration\|false>` | Maximum time to connect, and before that to wait for a free connection if a limit is reached. Set to `false` to disable.                                                                                                  | `2s`      |

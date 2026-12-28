@@ -197,6 +197,7 @@
 - **Unused backends no longer fill the memory**: if the URL of a backend contained a request variable such as `{{request.host}}`, Ferron kept the circuit breaker state, the connection count and the response times of every backend that a request had ever named, until it stopped. Clients could use up the memory with made-up names. Once Ferron knows more than 1024 backends, it now forgets those that no request used for a minute, except ones with an open or half-open circuit, recent failures or active connections.
 - **Clients cannot open an HTTP/2 tunnel to a backend**: Ferron forwarded `Upgrade: h2c`. If a backend accepted it, the client could send requests through the tunnel that no access rule, authentication or log of Ferron covered. Ferron now drops upgrades to other versions of HTTP and the `HTTP2-Settings` header, and forwards the request itself as normal HTTP. Upgrades to other protocols, such as `websocket`, work as before.
 - **HTTP/2 backends get `TE: trailers`**: Ferron dropped the `TE` header of every request. gRPC clients send `TE: trailers`, and some gRPC servers refuse requests without it. Ferron now sends exactly `te: trailers` to an HTTP/2 backend if the client sent that value, and nothing else of `TE`.
+- **`dns_servers` accepts a comma at the end**: Ferron refused a value such as `"192.0.2.1,"`, because of the empty entry after the comma. It now skips empty entries. It still refuses a value with commas but no address.
 
 #### Forward proxy
 

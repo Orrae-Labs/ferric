@@ -30,12 +30,13 @@ enum ConnectTimeout {
 }
 
 /// The addresses in the value of `dns_servers`. An empty value means the
-/// servers of the system.
+/// servers of the system. Empty entries do not count, such as the one after a
+/// comma at the end.
 ///
 /// # Errors
 ///
 /// Names the first entry that is not an IP address. Without it, lookups could
-/// go to other servers than the configured ones.
+/// go to other servers than the configured ones, as with only empty entries.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -44,15 +45,20 @@ pub(crate) fn parse_dns_servers(servers: &str) -> Result<Vec<IpAddr>, String> {
     if servers.trim().is_empty() {
         return Ok(Vec::new());
     }
-    servers
+    let servers = servers
         .split(',')
         .map(str::trim)
+        .filter(|server| !server.is_empty())
         .map(|server| {
             server.parse().map_err(|_| {
                 format!("Invalid `dns_servers`: `{server}` is not an IP address without a port")
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if servers.is_empty() {
+        return Err("Invalid `dns_servers`: it has no IP address".to_owned());
+    }
+    Ok(servers)
 }
 
 /// Sub-directives shared by `upstream` and `srv` blocks.
@@ -278,11 +284,18 @@ mod tests {
                 "2001:db8::1".parse::<IpAddr>().unwrap()
             ]
         );
+        for with_empty_entries in ["192.0.2.1,", ", 192.0.2.1 ,, "] {
+            assert_eq!(
+                parse_dns_servers(with_empty_entries).unwrap(),
+                [IpAddr::from([192, 0, 2, 1])]
+            );
+        }
         for refused in [
             "dns.example",
             "192.0.2.1,192.0.2.300",
             "192.0.2.1:53",
-            "192.0.2.1,",
+            ",",
+            " , ,",
         ] {
             let entry = ServerConfigurationDirectiveEntry {
                 args: vec![ServerConfigurationValue::String(refused.to_owned(), None)],
