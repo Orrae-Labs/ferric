@@ -7,10 +7,10 @@ use ferron_http::client_ip::ClientIpFromHeaderConfig;
 use ferron_http::connection::has_connection_option;
 use ferron_http::field_list::{append_list_element, elements_of_lines, token_list_of_lines};
 use http::header::{HeaderName, HeaderValue};
-use http::{Request, Uri};
+use http::{Request, Uri, Version};
 
 use crate::config::ProxyConfig;
-use crate::send_request::ProxyBody;
+use crate::send_request::{ProxyBody, empty_body};
 use crate::types::error::ProxyError;
 
 /// Build the upstream request target: the upstream base path (without trailing slashes)
@@ -160,6 +160,21 @@ fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, extended_connect: boo
     headers.remove("proxy-authenticate");
 }
 
+/// Whether the header fields say that the request has no body (RFC 9112,
+/// section 6.3). In HTTP/2 and HTTP/3 only the end of the stream says so.
+fn declares_no_body(version: Version, headers: &http::HeaderMap) -> bool {
+    match version {
+        Version::HTTP_09 | Version::HTTP_10 | Version::HTTP_11 => {
+            !headers.contains_key(http::header::TRANSFER_ENCODING)
+                && headers
+                    .get_all(http::header::CONTENT_LENGTH)
+                    .iter()
+                    .all(|length| length == "0")
+        }
+        _ => false,
+    }
+}
+
 /// Construct proxy request with header transformations.
 pub(super) fn construct_proxy_request(
     ctx: &mut HttpContext,
@@ -191,7 +206,12 @@ pub(super) fn construct_proxy_request(
     }
 
     let req = ctx.req.take().ok_or(ProxyError::NoRequest)?;
-    let (mut parts, body) = req.into_parts();
+    let (mut parts, mut body) = req.into_parts();
+    // The body of the server only shows that it is empty when it is read. The
+    // backend would have to wait for the end of the request until then.
+    if declares_no_body(parts.version, &parts.headers) {
+        body = empty_body();
+    }
 
     let final_uri_buf = bytes::Bytes::from_owner(final_uri);
     parts.uri = Uri::from_maybe_shared(final_uri_buf)?;
@@ -267,7 +287,7 @@ pub(super) fn construct_proxy_request(
         HeaderValue::from_static(proto),
     );
 
-    parts.version = http::Version::default();
+    parts.version = Version::default();
 
     if let Some(tc) = ctx.get::<ferron_http::trace_context::TraceContextKey>() {
         ferron_http::trace_context::inject_trace_headers(&mut parts.headers, tc);
@@ -376,6 +396,37 @@ mod tests {
         ] {
             let upstream = Uri::from_static(upstream);
             assert_eq!(build_request_uri(path, query, &upstream), joined);
+        }
+    }
+
+    // Requirement: HTTP/1 says in the header fields whether a request has a
+    // body, and a body that they announce in any way is never left out.
+    #[test]
+    fn only_an_http1_request_without_length_and_coding_has_no_body() {
+        for (version, fields, has_none) in [
+            (Version::HTTP_11, &[][..], true),
+            (Version::HTTP_10, &[], true),
+            (Version::HTTP_11, &[("content-length", "0")], true),
+            (Version::HTTP_11, &[("content-length", "5")], false),
+            (Version::HTTP_11, &[("content-length", "0, 5")], false),
+            (Version::HTTP_11, &[("transfer-encoding", "chunked")], false),
+            (
+                Version::HTTP_11,
+                &[("content-length", "0"), ("transfer-encoding", "chunked")],
+                false,
+            ),
+            (Version::HTTP_2, &[], false),
+            (Version::HTTP_3, &[("content-length", "0")], false),
+        ] {
+            let mut headers = http::HeaderMap::new();
+            for &(name, value) in fields {
+                headers.append(name, HeaderValue::from_static(value));
+            }
+            assert_eq!(
+                declares_no_body(version, &headers),
+                has_none,
+                "{version:?} {fields:?}"
+            );
         }
     }
 

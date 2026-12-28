@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt as _, Empty};
 use hyper::body::Incoming;
 use hyper::client::conn::TrySendError;
 use hyper::{Request, Response};
@@ -26,8 +27,19 @@ enum UploadProgress {
     Sent(std::time::Instant),
 }
 
+/// The body of a request that has none.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn empty_body() -> UnsyncBoxBody<Bytes, std::io::Error> {
+    Empty::new().map_err(|never| match never {}).boxed_unsync()
+}
+
 struct ProxyBodyInner {
     inner: UnsyncBoxBody<Bytes, std::io::Error>,
+    /// Whether nothing of the body has gone to the backend yet, so that it can
+    /// be sent from its start again.
     recycleable: bool,
     /// How much of the declared length is still to come. `None` if the client
     /// did not declare one.
@@ -123,16 +135,29 @@ impl hyper::body::Body for ProxyBody {
             inner.progress = UploadProgress::Sending;
             let ready_inner =
                 std::task::ready!(std::pin::Pin::new(&mut inner.inner).poll_frame(cx));
-            inner.recycleable = false; // Let's not "recycle" partially-consumed request bodies...
             match &ready_inner {
                 Some(Ok(frame)) => {
+                    inner.recycleable = false;
                     if let (Some(missing), Some(data)) = (&mut inner.missing, frame.data_ref()) {
                         *missing =
                             missing.saturating_sub(ferron_core::cast::usize_to_u64(data.len()));
                     }
                 }
-                Some(Err(_)) => inner.is_broken_off = true,
-                None => inner.is_broken_off |= inner.missing.is_some_and(|missing| missing > 0),
+                Some(Err(_)) => {
+                    inner.recycleable = false;
+                    inner.is_broken_off = true;
+                }
+                None => {
+                    if inner.missing.is_some_and(|missing| missing > 0) {
+                        inner.recycleable = false;
+                        inner.is_broken_off = true;
+                    }
+                    if inner.recycleable {
+                        // The body was empty. The next attempt cannot ask one
+                        // that has ended again, and can say so from the start.
+                        inner.inner = empty_body();
+                    }
+                }
             }
             let is_sent = match &ready_inner {
                 Some(Ok(frame)) => {
@@ -1318,6 +1343,42 @@ mod tests {
             let sent_at = body.sent_at(start);
             assert_eq!(sent_at.is_some(), is_sent, "{length:?} {polls}");
             assert_eq!(sent_at == Some(start), polls == 0, "{length:?} {polls}");
+        }
+    }
+
+    // Requirement: a request can be sent again as long as nothing of its body
+    // was taken, also if it turned out to be empty.
+    #[test]
+    fn a_body_is_recycled_only_if_nothing_of_it_was_taken() {
+        use http_body_util::BodyExt as _;
+        use hyper::body::Body as _;
+
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        let data = || Ok(Frame::data(Bytes::from_static(b"abc")));
+        let trailers = || Ok(Frame::trailers(http::HeaderMap::new()));
+        let failure = || Err(std::io::Error::other("the client is gone"));
+        for (frames, length, is_recycled) in [
+            (vec![], None, true),
+            (vec![], Some(0), true),
+            (vec![], Some(3), false),
+            (vec![data()], None, false),
+            (vec![trailers()], None, false),
+            (vec![failure()], None, false),
+        ] {
+            let description = format!("{frames:?} {length:?}");
+            let frames = futures_util::stream::iter(frames);
+            let mut body = ProxyBody::with_length(
+                http_body_util::StreamBody::new(frames).boxed_unsync(),
+                length,
+            );
+            assert!(!body.is_end_stream(), "{description}");
+            let _frame = std::pin::Pin::new(&mut body).poll_frame(&mut context);
+            let recycled = body.recycle();
+            assert_eq!(recycled.is_some(), is_recycled, "{description}");
+            assert!(
+                recycled.is_none_or(|body| body.is_end_stream()),
+                "{description}"
+            );
         }
     }
 

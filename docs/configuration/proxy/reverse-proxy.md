@@ -29,6 +29,8 @@ Every backend-scoped proxy metric also carries `ferron.proxy.dns_status`: `resol
 
 `max_retries_per_upstream` retries only requests it can replay. Each retry consumes a `retry_budget` token when the budget is enabled. Set it to `0` to disable same-upstream retries and fail over immediately.
 
+An HTTP/2 backend that refuses a stream with `REFUSED_STREAM` has done nothing with the request. Ferron can then send it again whatever its method, unless a part of its body was already sent. If the refused stream was on a pooled connection, the next attempt uses a new connection and does not count as a retry.
+
 ```ferron
 example.com {
     proxy {
