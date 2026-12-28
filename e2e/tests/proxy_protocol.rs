@@ -121,12 +121,11 @@ async fn send_proxy_then_http(
     Ok(buf)
 }
 
-fn parse_status_code(response: &[u8]) -> u16 {
+fn parse_status_code(response: &[u8]) -> Option<u16> {
     String::from_utf8_lossy(response)
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
 }
 
 #[tokio::test]
@@ -175,12 +174,10 @@ async fn test_proxy_protocol_v1() {
     let response = send_proxy_then_http(ferron_port, &proxy_header, http_request)
         .await
         .expect("request failed");
-    let status = parse_status_code(&response);
-
     assert_eq!(
-        status,
-        200,
-        "Expected 200, got {status}. Response: {:?}",
+        parse_status_code(&response),
+        Some(200),
+        "Response: {:?}",
         String::from_utf8_lossy(&response)
     );
     assert!(
@@ -235,12 +232,10 @@ async fn test_proxy_protocol_v2() {
     let response = send_proxy_then_http(ferron_port, &proxy_header, http_request)
         .await
         .expect("request failed");
-    let status = parse_status_code(&response);
-
     assert_eq!(
-        status,
-        200,
-        "Expected 200, got {status}. Response: {:?}",
+        parse_status_code(&response),
+        Some(200),
+        "Response: {:?}",
         String::from_utf8_lossy(&response)
     );
     assert!(
@@ -368,7 +363,7 @@ named.example.com:80 {
 
     assert_eq!(
         parse_status_code(&response),
-        200,
+        Some(200),
         "expected the global `protocol_proxy` to be honored, got: {}",
         String::from_utf8_lossy(&response)
     );
