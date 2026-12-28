@@ -2224,3 +2224,20 @@ fn blank_lines_are_counted() {
     let config = Config::from_str("# a\r\nb # c\r\n").unwrap();
     assert_eq!(config.to_string(), "# a\n\nb # c");
 }
+
+// Requirement: the time to read a file grows with its length, not with its square, which would
+// take minutes here.
+#[test]
+fn many_statements_are_read_in_time() {
+    for part in [
+        "a\n", "a;", "a [b]\n", "a 1\n", "# a\n", "a # b\n", "a.test, ", "a \\\n",
+    ] {
+        let text = part.repeat(200_000);
+        // The list of hosts has no block.
+        assert_eq!(
+            Config::from_str(&text).is_ok(),
+            part != "a.test, ",
+            "{part:?}"
+        );
+    }
+}

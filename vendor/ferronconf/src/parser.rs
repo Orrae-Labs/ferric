@@ -55,6 +55,8 @@ pub(crate) struct Parser {
     /// How many blocks the current token is in.
     depth: usize,
     blank_line_counts: Vec<usize>,
+    /// No host block starts before this token, as an earlier lookahead showed.
+    first_possible_host_block: usize,
     /// Comments between the hosts of the block that is read.
     host_comments: Vec<Statement>,
 }
@@ -78,6 +80,7 @@ impl Parser {
             pos: 0,
             depth: 0,
             blank_line_counts,
+            first_possible_host_block: 0,
             host_comments: Vec::new(),
         }
     }
@@ -993,11 +996,11 @@ impl Parser {
         index + comments
     }
 
-    /// Performs a lookahead scan to determine if tokens form a host block.
+    /// Looks ahead for the token that cannot be in the hosts before a block.
     ///
     /// This is needed to disambiguate between directives and host blocks
-    /// at the top level.
-    fn scans_as_host_block(&self) -> bool {
+    /// at the top level. `None` means that a host block starts here.
+    fn find_end_of_hosts(&self) -> Option<usize> {
         let mut i = self.pos;
         let mut in_ipv6 = false;
         let mut prev_kind = None;
@@ -1018,7 +1021,7 @@ impl Parser {
 
             let token = &self.tokens[i];
             match token.kind {
-                TokenKind::LBrace => return true,
+                TokenKind::LBrace => return None,
                 TokenKind::Semicolon => {
                     prev_kind = Some(token.kind);
                     i += 1;
@@ -1044,12 +1047,12 @@ impl Parser {
 
             if prev_kind.is_some_and(Self::is_host_part) && !Self::can_follow_host_part(token.kind)
             {
-                return false;
+                return Some(i);
             }
             prev_kind = Some(token.kind);
             i += 1;
         }
-        false
+        Some(i)
     }
 
     /// Whether a token can be a part of a host pattern, other than its `[`.
@@ -1081,9 +1084,15 @@ impl Parser {
         )
     }
 
-    /// Convenience wrapper for [`scans_as_host_block`](Self::scans_as_host_block).
-    fn looks_like_host(&self) -> bool {
-        self.scans_as_host_block()
+    fn looks_like_host(&mut self) -> bool {
+        if self.pos < self.first_possible_host_block {
+            return false;
+        }
+        let end = self.find_end_of_hosts();
+        // Without this, each of many directives without a value would look at
+        // all tokens after it.
+        self.first_possible_host_block = end.unwrap_or(self.pos);
+        end.is_none()
     }
 
     /// Parses a single statement at the current position, including any
@@ -1135,7 +1144,8 @@ impl Parser {
             return Ok(leading_comments);
         }
 
-        let mut stmt = match self.peek().kind {
+        let kind = self.peek().kind;
+        let mut stmt = match kind {
             TokenKind::Number
             | TokenKind::StringBare
             | TokenKind::Identifier
