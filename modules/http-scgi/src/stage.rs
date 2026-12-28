@@ -32,6 +32,10 @@ impl Stage<HttpContext> for ScgiStage {
         vec![
             ferron_core::registry::StageConstraint::Before("reverse_proxy".to_string()),
             ferron_core::registry::StageConstraint::After("forward_proxy".to_string()),
+            // Without the forward proxy in the build, nothing else orders these.
+            ferron_core::registry::StageConstraint::After("http_response".to_string()),
+            ferron_core::registry::StageConstraint::After("basicauth".to_string()),
+            ferron_core::registry::StageConstraint::After("forwarded_auth".to_string()),
         ]
     }
 
@@ -327,6 +331,36 @@ mod tests {
     use http_body_util::Empty;
 
     use super::*;
+
+    struct NamedStage(&'static str);
+
+    #[async_trait::async_trait(?Send)]
+    impl Stage<HttpContext> for NamedStage {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        async fn run(&self, _ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+            Ok(StageOutcome::Continue)
+        }
+    }
+
+    // Requirement: the application gets a request only after the access checks, also in a build
+    // without the forward proxy, which orders them otherwise.
+    #[test]
+    fn access_checks_run_before_the_application() {
+        let registry = ferron_core::registry::StageRegistry::<HttpContext>::new();
+        registry.register(|| Arc::new(ScgiStage));
+        for name in ["basicauth", "forwarded_auth", "http_response"] {
+            registry.register(move || Arc::new(NamedStage(name)));
+        }
+        let order: Vec<String> = registry
+            .get_ordered_factories()
+            .iter()
+            .map(|factory| factory().name().to_string())
+            .collect();
+        assert_eq!(order.last().unwrap(), "scgi", "{order:?}");
+    }
 
     /// Runs the stage against a local backend and returns the variables that it received.
     fn variables_sent(headers: &[(&'static str, &str)]) -> HashMap<String, String> {

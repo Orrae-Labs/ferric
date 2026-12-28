@@ -123,6 +123,10 @@ impl Stage<HttpContext> for FcgiPassStage {
         vec![
             ferron_core::registry::StageConstraint::Before("reverse_proxy".to_string()),
             ferron_core::registry::StageConstraint::After("forward_proxy".to_string()),
+            // Without the forward proxy in the build, nothing else orders these.
+            ferron_core::registry::StageConstraint::After("http_response".to_string()),
+            ferron_core::registry::StageConstraint::After("basicauth".to_string()),
+            ferron_core::registry::StageConstraint::After("forwarded_auth".to_string()),
         ]
     }
 
@@ -150,9 +154,37 @@ impl Stage<HttpContext> for FcgiPassStage {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use super::*;
 
-    use super::default_index_files;
+    struct NamedStage(&'static str);
+
+    #[async_trait::async_trait(?Send)]
+    impl Stage<HttpContext> for NamedStage {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        async fn run(&self, _ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+            Ok(StageOutcome::Continue)
+        }
+    }
+
+    // Requirement: the application gets a request only after the access checks, also in a build
+    // without the forward proxy, which orders them otherwise.
+    #[test]
+    fn access_checks_run_before_the_application() {
+        let registry = ferron_core::registry::StageRegistry::<HttpContext>::new();
+        registry.register(|| Arc::new(FcgiPassStage::new(Arc::new(FcgiClient::new(None)))));
+        for name in ["basicauth", "forwarded_auth", "http_response"] {
+            registry.register(move || Arc::new(NamedStage(name)));
+        }
+        let order: Vec<String> = registry
+            .get_ordered_factories()
+            .iter()
+            .map(|factory| factory().name().to_string())
+            .collect();
+        assert_eq!(order.last().unwrap(), "fcgi_pass", "{order:?}");
+    }
 
     fn extensions(list: &[&str]) -> HashSet<String> {
         list.iter()
