@@ -4,6 +4,7 @@ use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 
+use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc};
 use bytes::Buf;
 use http::{HeaderMap, StatusCode, Version};
 use rustls::DigitallySignedStruct;
@@ -122,7 +123,6 @@ pub(crate) fn decode(
     dictionary: &[u8],
     dictionary_hash: &[u8],
 ) -> Vec<u8> {
-    let mut decoded = Vec::new();
     match coding {
         DeltaCoding::Dcz => {
             let (magic, rest) = body.split_at(8);
@@ -136,27 +136,84 @@ pub(crate) fn decode(
             // 2^22 is the largest power of two below 8,000,000.
             assert!(dictionary.len() <= 6_400_000);
             decoder.window_log_max(22).unwrap();
+            let mut decoded = Vec::new();
             decoder.read_to_end(&mut decoded).unwrap();
+            decoded
         }
         DeltaCoding::Dcb => {
             let (magic, rest) = body.split_at(4);
             assert_eq!(magic, [0xff, 0x44, 0x43, 0x42]);
             let (header_hash, stream) = rest.split_at(32);
             assert_eq!(header_hash, dictionary_hash);
-            let mut input = stream;
-            let mut input_buffer = [0_u8; 4096];
-            let mut output_buffer = [0_u8; 4096];
-            brotli_decompressor::BrotliDecompressCustomDict(
-                &mut input,
-                &mut decoded,
-                &mut input_buffer,
-                &mut output_buffer,
-                dictionary.to_vec(),
-            )
-            .unwrap();
+            decode_brotli(stream, dictionary)
         }
     }
+}
+
+/// Panics unless `stream` is exactly one complete Brotli stream.
+fn decode_brotli(stream: &[u8], dictionary: &[u8]) -> Vec<u8> {
+    let mut state = BrotliState::new_with_custom_dictionary(
+        StandardAlloc::default(),
+        StandardAlloc::default(),
+        StandardAlloc::default(),
+        dictionary.to_vec().into(),
+    );
+    let mut decoded = Vec::new();
+    let mut output_buffer = [0_u8; 4096];
+    let mut available_in = stream.len();
+    let mut input_offset = 0;
+    let mut total_out = 0;
+    loop {
+        let mut available_out = output_buffer.len();
+        let mut output_offset = 0;
+        let result = BrotliDecompressStream(
+            &mut available_in,
+            &mut input_offset,
+            stream,
+            &mut available_out,
+            &mut output_offset,
+            &mut output_buffer,
+            &mut total_out,
+            &mut state,
+        );
+        decoded.extend_from_slice(&output_buffer[..output_offset]);
+        match result {
+            BrotliResult::ResultSuccess => break,
+            BrotliResult::NeedsMoreOutput => {}
+            BrotliResult::NeedsMoreInput => panic!("the Brotli stream is truncated"),
+            BrotliResult::ResultFailure => panic!("the Brotli stream is invalid"),
+        }
+    }
+    assert_eq!(available_in, 0, "bytes follow the Brotli stream");
     decoded
+}
+
+/// A `dcb` body for the content `a`: the RFC 9842 section 4 header, then an
+/// uncompressed Brotli meta-block and an empty last one.
+fn dcb_body_of_a(dictionary_hash: &[u8; 32]) -> Vec<u8> {
+    let mut body = vec![0xff, 0x44, 0x43, 0x42];
+    body.extend_from_slice(dictionary_hash);
+    body.extend_from_slice(&[0x0b, 0x00, 0x80, b'a', 0x03]);
+    body
+}
+
+#[test]
+fn a_complete_dcb_body_decodes() {
+    let dictionary_hash = [7; 32];
+    let body = dcb_body_of_a(&dictionary_hash);
+    assert_eq!(
+        decode(DeltaCoding::Dcb, &body, b"dictionary", &dictionary_hash),
+        b"a"
+    );
+}
+
+#[test]
+#[should_panic(expected = "bytes follow the Brotli stream")]
+fn a_dcb_body_with_trailing_bytes_is_refused() {
+    let dictionary_hash = [7; 32];
+    let mut body = dcb_body_of_a(&dictionary_hash);
+    body.push(0);
+    decode(DeltaCoding::Dcb, &body, b"dictionary", &dictionary_hash);
 }
 
 pub(crate) fn client(version: Version) -> reqwest::Client {
