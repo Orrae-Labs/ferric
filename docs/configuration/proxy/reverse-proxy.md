@@ -593,7 +593,7 @@ example.com {
 
 ### Request headers
 
-Ferron does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferron removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferron ignores `Host`, `Content-Length`, `Transfer-Encoding`, `Forwarded`, `X-Real-IP` and `X-Forwarded-*` in `Connection`, because every server needs them.
+Ferron does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferron removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferron ignores `Host`, `Content-Length`, `Transfer-Encoding`, `Forwarded`, `X-Real-IP` and `X-Forwarded-*` in `Connection`, because every server needs them. An HTTP/2 backend gets `TE: trailers` if the client sent it, because gRPC servers can require it.
 
 Ferron forwards an upgrade to any protocol except another version of HTTP, such as `h2c`. The rules of Ferron would not apply to requests inside such a connection. The request itself goes to the backend without `Upgrade` and `HTTP2-Settings`. To use HTTP/2 to a backend, set `http2` or `http2_only`.
 

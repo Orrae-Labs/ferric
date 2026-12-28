@@ -1,8 +1,8 @@
 //! The `Connection` header, whose sender names the fields that are only for the
 //! next server.
 
-use super::support::{RawBackend, connect, exchange, upgrade_with};
-use super::{Lab, upstream};
+use super::support::{RawBackend, connect, exchange, get, upgrade_with};
+use super::{Lab, assert_ok, upstream};
 
 #[test]
 fn a_client_cannot_name_the_headers_that_the_edge_adds() {
@@ -103,4 +103,22 @@ fn an_upgrade_to_http2_is_a_normal_request() {
     for name in ["upgrade", "h2c", "http2-settings"] {
         assert!(!head.contains(name), "{head}");
     }
+}
+
+#[test]
+fn a_backend_learns_over_http2_that_the_client_takes_trailers() {
+    let lab = Lab::new();
+    let (backend_port, _backend) =
+        lab.backend("status 200 {\nbody \"te=<{{request.header.te}}>\"\n}");
+    let (port, _edge) = lab.edge(&format!(
+        "http2_only true\n{}",
+        upstream(
+            &format!("https://localhost:{backend_port}"),
+            &lab.ca,
+            &lab.ca.client("edge"),
+            "",
+        )
+    ));
+    let response = get(port, "app.example", &[("TE", "gzip, trailers")]);
+    assert_ok(&response, "te=<trailers>");
 }

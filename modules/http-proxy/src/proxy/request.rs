@@ -5,7 +5,7 @@ use arrayvec::ArrayString;
 use ferron_http::HttpContext;
 use ferron_http::client_ip::ClientIpFromHeaderConfig;
 use ferron_http::connection::has_connection_option;
-use ferron_http::field_list::{append_list_element, elements_of_lines};
+use ferron_http::field_list::{append_list_element, elements_of_lines, token_list_of_lines};
 use http::header::{HeaderName, HeaderValue};
 use http::{Request, Uri};
 
@@ -126,7 +126,14 @@ fn upgrade_protocols(headers: &http::HeaderMap) -> Option<HeaderValue> {
 /// (RFC 9110 section 7.6.1), except those of an upgrade.
 ///
 /// The HTTP server has already removed the ones that `Connection` names.
+/// `extended_connect` is set for HTTP/2.
 fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, extended_connect: bool) {
+    // gRPC servers can require it. It is the only `TE` that HTTP/2 allows (RFC
+    // 9113 section 8.2.2).
+    let takes_trailers = extended_connect
+        && token_list_of_lines(headers.get_all(http::header::TE))
+            .into_iter()
+            .any(|coding| coding.eq_ignore_ascii_case(b"trailers"));
     let upgrade = has_connection_option(headers, "upgrade")
         .then(|| upgrade_protocols(headers))
         .flatten();
@@ -145,6 +152,9 @@ fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, extended_connect: boo
     headers.remove(HeaderName::from_static("keep-alive"));
     headers.remove(HeaderName::from_static("proxy-connection"));
     headers.remove(http::header::TE);
+    if takes_trailers {
+        headers.insert(http::header::TE, HeaderValue::from_static("trailers"));
+    }
     headers.remove(http::header::TRAILER);
     headers.remove("proxy-authorization");
     headers.remove("proxy-authenticate");
@@ -392,6 +402,29 @@ mod tests {
             assert_eq!(kept, connection, "{lines:?}");
             assert_eq!(headers.contains_key("upgrade"), upgrade, "{lines:?}");
             assert!(!headers.contains_key("keep-alive"));
+        }
+    }
+
+    // Requirement: a gRPC server learns that the client takes trailers, and
+    // nothing else of `TE` leaves the connection of the client.
+    #[test]
+    fn te_trailers_is_forwarded_over_http2_only() {
+        for (lines, is_http2, forwarded) in [
+            (&["trailers"][..], true, Some("trailers")),
+            (&["gzip;q=0.5, Trailers", "deflate"], true, Some("trailers")),
+            (&["gzip", "trailers"], true, Some("trailers")),
+            (&["trailers"], false, None),
+            (&["gzip"], true, None),
+            (&["x-trailers"], true, None),
+            (&[], true, None),
+        ] {
+            let mut headers = http::HeaderMap::new();
+            for line in lines {
+                headers.append("te", HeaderValue::from_static(line));
+            }
+            strip_hop_by_hop_headers(&mut headers, is_http2);
+            let te: Vec<_> = headers.get_all("te").iter().collect();
+            assert_eq!(te, Vec::from_iter(forwarded), "{lines:?}");
         }
     }
 
