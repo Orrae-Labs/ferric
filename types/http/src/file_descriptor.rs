@@ -204,9 +204,9 @@ impl ReusedFile {
         root_path: impl AsRef<Path>,
         symlink_mode: SymlinkMode,
     ) -> io::Result<Self> {
+        let path_key = (path.as_ref().to_path_buf(), symlink_mode);
         let cached_error = FD_REUSE_CACHE.with(|c| {
             let mut cache = c.borrow_mut();
-            let path_key = (path.as_ref().to_path_buf(), symlink_mode);
             let ent = cache.entries.get_mut(&path_key)?;
             let err = ent.error.as_ref()?;
             if err.pooled_at.elapsed() < FD_CACHE_TTL {
@@ -222,7 +222,6 @@ impl ReusedFile {
 
         let pooled = FD_REUSE_CACHE.with(|c| {
             let mut cache = c.borrow_mut();
-            let path_key = (path.as_ref().to_path_buf(), symlink_mode);
             let item = cache.entries.get_mut(&path_key)?;
             let recent = std::iter::from_fn(|| item.handles.pop())
                 .find(|handle| handle.pooled_at.elapsed() < FD_CACHE_TTL);
@@ -238,7 +237,7 @@ impl ReusedFile {
             return Ok(Self {
                 inner: Some(file),
                 metadata,
-                path: path.as_ref().to_path_buf(),
+                path: path_key.0,
                 symlink_mode,
                 dont_rewind: false,
             });
@@ -254,18 +253,15 @@ impl ReusedFile {
             Ok(file) => file,
             Err(e) => {
                 let e2 = clone_io_error(&e);
-                FD_REUSE_CACHE.with(|c| {
-                    let path_key = (path.as_ref().to_path_buf(), symlink_mode);
-                    c.borrow_mut().cache_error(path_key, e2);
-                });
-                return Err(e)?;
+                FD_REUSE_CACHE.with(|c| c.borrow_mut().cache_error(path_key, e2));
+                return Err(e);
             }
         };
         let metadata = file.metadata().await;
         Ok(Self {
             inner: Some(file),
             metadata,
-            path: path.as_ref().to_path_buf(),
+            path: path_key.0,
             symlink_mode,
             dont_rewind: false,
         })
@@ -425,9 +421,7 @@ impl Drop for ReusedFile {
                 }
             }
 
-            let path_buf = self.path.clone();
-            let symlink_mode = self.symlink_mode;
-            Self::return_handle_to_pool(inner, path_buf, symlink_mode);
+            Self::return_handle_to_pool(inner, std::mem::take(&mut self.path), self.symlink_mode);
         }
     }
 }

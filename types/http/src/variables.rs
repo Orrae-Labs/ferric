@@ -88,22 +88,19 @@ fn decode_path(path: &str) -> String {
     decoded
 }
 
+/// The query of the URI before any rewriting, empty when the URI has none.
+fn original_query(ctx: &HttpContext) -> Option<&str> {
+    ctx.original_uri
+        .as_ref()
+        .or_else(|| ctx.req.as_ref().map(http::Request::uri))
+        .map(|uri| uri.query().unwrap_or(""))
+}
+
 /// Resolves `request.uri.query.<name>`: the last value of that query
 /// parameter, URL-decoded.
 fn resolve_query_param(n: &str, ctx: &HttpContext) -> Option<String> {
-    let query_param = n
-        .trim_start_matches(var::REQUEST_URI_QUERY_PREFIX)
-        .to_string();
-    let query_string = ctx
-        .original_uri
-        .as_ref()
-        .map(|u| u.query().unwrap_or("").to_string())
-        .or_else(|| {
-            ctx.req
-                .as_ref()
-                .map(|r| r.uri().query().unwrap_or("").to_string())
-        });
-    query_string.and_then(|query_string| {
+    let query_param = n.trim_start_matches(var::REQUEST_URI_QUERY_PREFIX);
+    original_query(ctx).and_then(|query_string| {
         query_string
             .split('&')
             // Use last value, not first (this is standard when
@@ -127,7 +124,7 @@ fn resolve_query_param(n: &str, ctx: &HttpContext) -> Option<String> {
 /// Resolves `request.cookie.<name>`: the last value of that cookie,
 /// URL-decoded.
 fn resolve_cookie(n: &str, ctx: &HttpContext) -> Option<String> {
-    let cookie_name = n.trim_start_matches(var::REQUEST_COOKIE_PREFIX).to_string();
+    let cookie_name = n.trim_start_matches(var::REQUEST_COOKIE_PREFIX);
     let cookie_header = ctx
         .req
         .as_ref()
@@ -203,15 +200,7 @@ pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
             .map(http::Uri::path)
             .or_else(|| ctx.req.as_ref().map(|r| r.uri().path()))
             .map(decode_path),
-        var::REQUEST_URI_QUERY => ctx
-            .original_uri
-            .as_ref()
-            .map(|u| u.query().unwrap_or("").to_string())
-            .or_else(|| {
-                ctx.req
-                    .as_ref()
-                    .map(|r| r.uri().query().unwrap_or("").to_string())
-            }),
+        var::REQUEST_URI_QUERY => original_query(ctx).map(str::to_string),
         var::REQUEST_URI => ctx
             .original_uri
             .as_ref()
