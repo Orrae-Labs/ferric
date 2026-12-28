@@ -713,6 +713,9 @@ async fn send_via_wrapper(
             metrics.ttfb_secs = elapsed;
             resp
         }
+        Err(ProxyError::SendRequestFailed(error)) if body_cloned.is_broken_off() => {
+            return Err(ProxyError::RequestBodyBrokenOff(error));
+        }
         Err(e) => {
             if let Some(parts) = parts_cloned {
                 // parts_cloned = None if request method is not idempotent

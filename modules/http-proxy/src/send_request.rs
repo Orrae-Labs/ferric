@@ -18,6 +18,11 @@ use crate::types::upstream::ResolvedUpstream;
 struct ProxyBodyInner {
     inner: UnsyncBoxBody<Bytes, std::io::Error>,
     recycleable: bool,
+    /// How much of the declared length is still to come. `None` if the client
+    /// did not declare one.
+    missing: Option<u64>,
+    /// Whether the client broke the body off.
+    is_broken_off: bool,
 }
 
 #[derive(Clone)]
@@ -33,11 +38,34 @@ impl ProxyBody {
     #[inline]
     #[must_use]
     pub(crate) fn new(body: UnsyncBoxBody<Bytes, std::io::Error>) -> Self {
+        Self::with_length(body, None)
+    }
+
+    /// A body whose sender declared `length`, if any.
+    #[inline]
+    #[must_use]
+    pub(crate) fn with_length(
+        body: UnsyncBoxBody<Bytes, std::io::Error>,
+        length: Option<u64>,
+    ) -> Self {
         let inner = Arc::new(parking_lot::Mutex::new(Some(ProxyBodyInner {
+            missing: length,
             inner: body,
             recycleable: true,
+            is_broken_off: false,
         })));
         Self { inner }
+    }
+
+    /// Whether the body had an error or ended before its declared length. The
+    /// request then fails because of the client, not because of the backend.
+    #[inline]
+    #[must_use]
+    pub(crate) fn is_broken_off(&self) -> bool {
+        self.inner
+            .lock()
+            .as_ref()
+            .is_some_and(|inner| inner.is_broken_off)
     }
 
     #[inline]
@@ -65,6 +93,16 @@ impl hyper::body::Body for ProxyBody {
             let ready_inner =
                 std::task::ready!(std::pin::Pin::new(&mut inner.inner).poll_frame(cx));
             inner.recycleable = false; // Let's not "recycle" partially-consumed request bodies...
+            match &ready_inner {
+                Some(Ok(frame)) => {
+                    if let (Some(missing), Some(data)) = (&mut inner.missing, frame.data_ref()) {
+                        *missing =
+                            missing.saturating_sub(ferron_core::cast::usize_to_u64(data.len()));
+                    }
+                }
+                Some(Err(_)) => inner.is_broken_off = true,
+                None => inner.is_broken_off |= inner.missing.is_some_and(|missing| missing > 0),
+            }
             Poll::Ready(ready_inner)
         } else {
             Poll::Ready(None)

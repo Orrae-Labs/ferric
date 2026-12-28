@@ -1,0 +1,202 @@
+//! Uploads that fail, because of the client or because of the backend.
+
+use std::io::{Read as _, Write as _};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::support::{Ferron, Response, connect, exchange, free_port, get, wait_until};
+use super::{GLOBAL, Lab, assert_ok, upstream};
+
+const BREAKER: &str = "circuit_breaker {\nmax_fails 3\nopen_duration \"1h\"\n}\n";
+
+/// What a [`Backend`] does with an upload.
+#[derive(Clone, Copy)]
+enum Upload {
+    /// Reads all of it, and answers then.
+    Read,
+    /// Resets the connection in the middle of it.
+    Reset,
+}
+
+/// A cleartext backend that answers a request after its body.
+struct Backend {
+    address: SocketAddr,
+    /// How many uploads have started.
+    uploads: Arc<AtomicUsize>,
+}
+
+impl Backend {
+    fn start(upload: Upload) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let uploads = Arc::new(AtomicUsize::new(0));
+        let started = Arc::clone(&uploads);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let started = Arc::clone(&started);
+                std::thread::spawn(move || serve(stream.unwrap(), upload, &started));
+            }
+        });
+        Self { address, uploads }
+    }
+
+    fn wait_for_uploads(&self, count: usize) {
+        wait_until("the backend got the upload", || {
+            self.uploads.load(Ordering::SeqCst) == count
+        });
+    }
+}
+
+fn serve(mut stream: TcpStream, upload: Upload, started: &AtomicUsize) -> std::io::Result<()> {
+    loop {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte)?;
+            head.extend(byte);
+        }
+        if head.starts_with(b"POST") {
+            started.fetch_add(1, Ordering::SeqCst);
+            match upload {
+                Upload::Read => stream.read_exact(&mut [0; 10])?,
+                // Closing a socket with unread data resets the connection.
+                Upload::Reset => return stream.read_exact(&mut [0; 1]),
+            }
+        }
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")?;
+    }
+}
+
+/// Starts an edge with a port for HTTP/1.1 and one for cleartext HTTP/2, which
+/// share one backend.
+fn edge(lab: &Lab, proxy: &str) -> (u16, u16, Ferron) {
+    let (http1, http2) = (free_port(), free_port());
+    let config = format!(
+        "{GLOBAL}\n*:{http1} {{\nconsole_log\nproxy {{\n{proxy}\n}}\n}}\n\
+         *:{http2} {{\nconsole_log\nhttp {{\nprotocols h2c\n}}\nproxy {{\n{proxy}\n}}\n}}\n"
+    );
+    (
+        http1,
+        http2,
+        Ferron::start(lab.path(), "edge", http1, &config),
+    )
+}
+
+const POST: &str = "POST / HTTP/1.1\r\nHost: app.example\r\nConnection: close\r\n\
+     Content-Length: 10\r\n\r\nabc";
+const CHUNKED_POST: &str = "POST / HTTP/1.1\r\nHost: app.example\r\nConnection: close\r\n\
+     Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n";
+
+/// Sends the start of an upload over HTTP/1.1, and no more.
+fn break_off_http1(
+    port: u16,
+    start: &str,
+    wait_for_backend: impl FnOnce(),
+) -> std::io::Result<Response> {
+    let mut stream = connect(port).unwrap();
+    stream.write_all(start.as_bytes()).unwrap();
+    wait_for_backend();
+    stream.shutdown(Shutdown::Write).unwrap();
+    exchange(stream, "")
+}
+
+fn http2_frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
+    let length = u8::try_from(payload.len()).unwrap();
+    let mut frame = vec![0, 0, length, kind, flags, 0, 0, 0, stream];
+    frame.extend(payload);
+    frame
+}
+
+/// Sends the start of an upload over HTTP/2, and cancels the stream. The
+/// connection stays open until the result is dropped.
+fn cancel_http2(port: u16, wait_for_backend: impl FnOnce()) -> TcpStream {
+    const HEADERS: u8 = 1;
+    const RST_STREAM: u8 = 3;
+    const SETTINGS: u8 = 4;
+    const END_HEADERS: u8 = 4;
+    const CANCEL: [u8; 4] = [0, 0, 0, 8];
+
+    // POST, http, /, then `:authority` and `content-length` as literals.
+    let mut fields = vec![0x83, 0x86, 0x84, 0x41, 11];
+    fields.extend(b"app.example");
+    fields.extend([0x0f, 0x0d, 2]);
+    fields.extend(b"10");
+
+    let mut stream = connect(port).unwrap();
+    stream
+        .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+        .unwrap();
+    for frame in [
+        http2_frame(SETTINGS, 0, 0, &[]),
+        http2_frame(HEADERS, END_HEADERS, 1, &fields),
+        http2_frame(0, 0, 1, b"abc"),
+    ] {
+        stream.write_all(&frame).unwrap();
+    }
+    wait_for_backend();
+    stream
+        .write_all(&http2_frame(RST_STREAM, 0, 1, &CANCEL))
+        .unwrap();
+    stream
+}
+
+// Requirement: clients cannot take a healthy backend away from the others.
+#[test]
+fn uploads_that_clients_break_off_do_not_open_the_circuit() {
+    let lab = Lab::new();
+    let backend = Backend::start(Upload::Read);
+    let cleartext = format!("upstream \"http://{}\"", backend.address);
+    let (middle_port, _middle) = lab.backend(&format!("proxy {{\n{BREAKER}{cleartext}\n}}"));
+    let http2 = format!(
+        "http2_only true\n{}",
+        upstream(
+            &format!("https://localhost:{middle_port}"),
+            &lab.ca,
+            &lab.ca.client("edge"),
+            "",
+        )
+    );
+    let mut uploads = 0;
+    for proxy in [cleartext, http2] {
+        let (http1_port, http2_port, edge) = edge(&lab, &format!("{BREAKER}{proxy}"));
+        assert_ok(&get(http1_port, "app.example", &[]), "ok");
+        for _ in 0..4 {
+            uploads += 1;
+            let response = break_off_http1(http1_port, POST, || backend.wait_for_uploads(uploads));
+            assert_eq!(response.unwrap().status, 400);
+        }
+        for _ in 0..4 {
+            uploads += 1;
+            // The server ends the connection, as the request is malformed.
+            break_off_http1(http1_port, CHUNKED_POST, || {
+                backend.wait_for_uploads(uploads);
+            })
+            .unwrap_err();
+        }
+        assert_ok(&get(http1_port, "app.example", &[]), "ok");
+        let _connections: Vec<TcpStream> = (0..4)
+            .map(|_| {
+                uploads += 1;
+                cancel_http2(http2_port, || backend.wait_for_uploads(uploads))
+            })
+            .collect();
+        wait_until("the edge logged each upload", || {
+            edge.log().matches("Send request failed").count() >= 8
+        });
+        assert_ok(&get(http1_port, "app.example", &[]), "ok");
+    }
+}
+
+#[test]
+fn a_backend_that_resets_uploads_opens_the_circuit() {
+    let lab = Lab::new();
+    let backend = Backend::start(Upload::Reset);
+    let proxy = format!("{BREAKER}upstream \"http://{}\"", backend.address);
+    let (port, _http2_port, _edge) = edge(&lab, &proxy);
+    let statuses = [(); 4].map(|()| {
+        let request = format!("{POST}defghij");
+        exchange(connect(port).unwrap(), &request).unwrap().status
+    });
+    assert_eq!(statuses, [502, 502, 502, 503]);
+}

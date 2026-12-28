@@ -192,6 +192,7 @@
 - **`proxy_concurrent_conns` follows the configuration**: a reload without the directive kept the old limit until a restart, and now restores the default of 16384. Ferron ignored `proxy_concurrent_conns 0` without a message, and now refuses the configuration. The limit must be at least 1.
 - **An invalid entry in `dns_servers` is a configuration error**: Ferron left out entries that are not IP addresses, such as a hostname or an address with a port, without a message. If none was left, it asked the DNS servers of the system instead of the configured ones.
 - **Connections are kept after chunked responses**: Ferron closed the HTTP/1.1 connection to a backend after each response with `Transfer-Encoding: chunked`, so every request needed a new connection, and with TLS a new handshake. It now uses the connection again after the last chunk and the trailers. It still closes one whose response was not read to its end or had an error, and now also one that cannot take another request yet.
+- **Clients cannot open the circuit of a healthy backend**: Ferron counted an upload that the client broke off as a failure of the backend. After `max_fails` of them, every client got a `503 Service Unavailable` until the circuit closed again. A request that fails because of the client, or before Ferron could ask the backend, no longer counts for the circuit breaker, and Ferron does not retry it. A client that breaks off an upload and still listens now gets a `400 Bad Request` instead of a `502 Bad Gateway`.
 
 #### Forward proxy
 

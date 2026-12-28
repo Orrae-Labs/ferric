@@ -17,6 +17,7 @@ mod migration;
 mod reload;
 mod reuse;
 mod support;
+mod upload;
 
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Read, Write};

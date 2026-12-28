@@ -231,7 +231,14 @@ pub(super) fn construct_proxy_request(
         ferron_http::trace_context::inject_trace_headers(&mut parts.headers, tc);
     }
 
-    Ok(Request::from_parts(parts, ProxyBody::new(body)))
+    let length = parts
+        .headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse().ok());
+    Ok(Request::from_parts(
+        parts,
+        ProxyBody::with_length(body, length),
+    ))
 }
 
 #[inline]

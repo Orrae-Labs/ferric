@@ -247,6 +247,7 @@ fn failure_response(
     let reason = match status {
         StatusCode::SERVICE_UNAVAILABLE => "Service unavailable",
         StatusCode::GATEWAY_TIMEOUT => "Gateway timeout",
+        StatusCode::BAD_REQUEST => "Bad request",
         _ => "Bad gateway",
     };
     let attrs = vec![
@@ -361,6 +362,9 @@ impl BackendAttempts<'_, '_> {
         e: &ProxyError,
         reused_before: bool,
     ) -> AfterFailure {
+        if e.is_request_at_fault() {
+            return AfterFailure::Respond(failure_response(ctx, self.upstream, e));
+        }
         let Self {
             scope,
             upstream,

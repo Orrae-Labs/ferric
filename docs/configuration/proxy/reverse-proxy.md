@@ -627,6 +627,8 @@ Circuit breaking is passive health checking. Ferron records request-time failure
 
 A result counts only in the state that Ferron sent the request in. For example, a slow request from before the circuit opened neither passes nor fails a trial, and does not extend `open_duration`.
 
+A request that fails because of the client, for example because the client breaks off an upload, does not count, and Ferron does not retry it. The client gets a `400 Bad Request` if it still listens.
+
 By default, only transport failures count. Set `record_5xx true` to count upstream `5xx` responses. Set `latency_threshold` to count slow responses.
 
 Circuit breaking does not retry upstream `5xx` responses. It only changes which backends are eligible for future requests.

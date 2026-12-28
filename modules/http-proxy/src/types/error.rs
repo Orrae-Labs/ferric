@@ -37,6 +37,8 @@ pub(crate) enum ProxyError {
     NoConnectionToSendOn,
     /// The task that drives the connection can hold the same error.
     SendRequestFailed(Arc<hyper::Error>),
+    /// The client did not send the whole body of the request.
+    RequestBodyBrokenOff(Arc<hyper::Error>),
     /// Other requests used every connection that the limits allow, for this
     /// long.
     NoFreeConnection(std::time::Duration),
@@ -125,7 +127,7 @@ impl fmt::Display for ProxyError {
             Self::NoConnectionToSendOn => {
                 f.write_str("Send request failed: send_request wrapper empty")
             }
-            Self::SendRequestFailed(error) => {
+            Self::SendRequestFailed(error) | Self::RequestBodyBrokenOff(error) => {
                 write!(f, "Send request failed: {}", with_causes(&**error))
             }
             Self::NoFreeConnection(waited) => write!(
@@ -139,7 +141,7 @@ impl fmt::Display for ProxyError {
 impl StdError for ProxyError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         // `Display` prints the wrapped error, except for `InvalidUpstreamUrl`, and
-        // for `SendRequestFailed` also its causes.
+        // for the errors of sending also its causes.
         match self {
             Self::InvalidUpstreamUrl { error, .. } => Some(error),
             Self::ConnectFailed(failure)
@@ -158,6 +160,7 @@ impl StdError for ProxyError {
             | Self::NoRequest
             | Self::NoConnectionToSendOn
             | Self::SendRequestFailed(_)
+            | Self::RequestBodyBrokenOff(_)
             | Self::NoFreeConnection(_) => None,
         }
     }
@@ -208,7 +211,36 @@ impl ProxyError {
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
             | Self::NoConnectionToSendOn
-            | Self::SendRequestFailed(_) => false,
+            | Self::SendRequestFailed(_)
+            | Self::RequestBodyBrokenOff(_) => false,
+        }
+    }
+
+    /// Whether the request failed because of itself. That says nothing about
+    /// the backend, and another backend cannot help.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn is_request_at_fault(&self) -> bool {
+        match self {
+            Self::NoRequest
+            | Self::InvalidRequestUri(_)
+            | Self::InvalidRequestHeader(_)
+            | Self::RequestBodyBrokenOff(_) => true,
+            Self::InvalidUpstreamUrl { .. }
+            | Self::UpstreamUrlWithoutHost
+            | Self::ConnectFailed(_)
+            | Self::ConnectFailedUnavailable(_)
+            | Self::ConnectTimedOut(_)
+            | Self::ConnectionTimeoutElapsed
+            | Self::InvalidServerName { .. }
+            | Self::TlsConfig(_)
+            | Self::TlsHandshakeFailed(_)
+            | Self::BuildProxyHeader(_)
+            | Self::WriteProxyHeader(_)
+            | Self::HttpHandshakeFailed(_)
+            | Self::NoConnectionToSendOn
+            | Self::SendRequestFailed(_)
+            | Self::NoFreeConnection(_) => false,
         }
     }
 
@@ -234,6 +266,7 @@ impl ProxyError {
             | Self::NoRequest
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
+            | Self::RequestBodyBrokenOff(_)
             | Self::NoFreeConnection(_) => false,
         }
     }
@@ -256,6 +289,7 @@ impl ProxyError {
                 "request_construct_error"
             }
             Self::NoConnectionToSendOn | Self::SendRequestFailed(_) => "send_request_error",
+            Self::RequestBodyBrokenOff(_) => "request_body_error",
             Self::NoFreeConnection(_) => "no_free_connection",
         }
     }
@@ -282,6 +316,7 @@ impl ProxyError {
             Self::NoConnectionToSendOn | Self::SendRequestFailed(_) => {
                 "Reverse proxy: sending request failed"
             }
+            Self::RequestBodyBrokenOff(_) => "Reverse proxy: client broke the request off",
             Self::NoFreeConnection(_) => "Reverse proxy: no free connection",
         }
     }
@@ -297,6 +332,7 @@ impl ProxyError {
             Self::ConnectTimedOut(_) | Self::ConnectionTimeoutElapsed => {
                 StatusCode::GATEWAY_TIMEOUT
             }
+            Self::RequestBodyBrokenOff(_) => StatusCode::BAD_REQUEST,
             Self::InvalidUpstreamUrl { .. }
             | Self::UpstreamUrlWithoutHost
             | Self::ConnectFailed(_)
