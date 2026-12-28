@@ -16,6 +16,7 @@ use zincio::util::AsyncWrap;
 use crate::output_timeout::Activity;
 
 /// Time that a program has to exit after the request to do so.
+#[cfg(unix)]
 const TERMINATION_GRACE: Duration = Duration::from_secs(3);
 
 /// Stops the program when dropped, unless [`ResponseGuard::finish`] was called.
