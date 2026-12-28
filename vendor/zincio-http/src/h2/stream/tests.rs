@@ -279,3 +279,25 @@ fn extended_connect_needs_every_pseudo_header_and_a_token() {
         "a protocol that is not a token"
     );
 }
+
+#[test]
+fn more_fields_than_a_header_map_holds_are_refused() {
+    // `HeaderMap::append` panics when the map is full.
+    let fields = |count: usize| (0..count).map(|i| Header::new(format!("x-{i}"), "1"));
+    assert!(parse_trailers(&fields(40_000).collect::<Vec<_>>()).is_err());
+    assert!(parse_trailers(&fields(1000).collect::<Vec<_>>()).is_ok());
+    let request = |count| {
+        let mut headers = vec![
+            Header::new(":method", "GET"),
+            Header::new(":scheme", "http"),
+            Header::new(":path", "/"),
+        ];
+        headers.extend(fields(count));
+        parse_request(&headers)
+    };
+    assert!(request(40_000).is_err());
+    assert_eq!(
+        request(1000).map(|parsed| parsed.headers.len()).ok(),
+        Some(1000)
+    );
+}

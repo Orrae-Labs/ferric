@@ -448,6 +448,7 @@
 - **Interrupted HTTP/2 uploads are errors**: when a client cancelled an HTTP/2 upload or its connection ended, the part that had arrived could look like the whole request body. The body now ends with an error.
 - **HTTP/2 clients are told when an upload is not needed**: when Ferron answered before an HTTP/2 upload was complete, for example with an error status, the client went on sending the rest. Ferron now asks it to stop after the response.
 - **HTTP/2 response header compression uses at most 4 KiB per connection**: Ferron took any table size that the client allowed, so clients decided how much memory it used. It also reports size changes in the order that the specification requires.
+- **Very long lists of HTTP/2 headers or trailers are refused**: a list with tens of thousands of entries is more than Ferron can represent. The request is now reset as malformed instead of being an internal error.
 
 #### HTTP basic authentication
 
