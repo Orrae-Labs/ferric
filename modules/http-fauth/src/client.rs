@@ -16,6 +16,9 @@ use zincio_hyper::ZincioIo;
 
 use crate::{ConnpoolItem, ConnpoolItemInner, ConnpoolKey, DEFAULT_IDLE_TIMEOUT, ProxyBody};
 
+/// How long a request waits for a free connection, and then for the backend to accept a new one.
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
 enum SendRequestInner {
     Http1(hyper::client::conn::http1::SendRequest<ProxyBody>),
     Http2(hyper::client::conn::http2::SendRequest<ProxyBody>),
@@ -60,38 +63,17 @@ impl SendRequestWrapper {
         }
     }
 
-    /// Wait until the connection becomes ready, closed, or the idle timeout elapses.
-    ///
-    /// Returns `true` if the connection is now ready, `false` if closed/timed out.
-    #[inline]
-    async fn wait_ready(&mut self, timeout: Option<Duration>) -> bool {
-        let deadline = timeout.map(|t| std::time::Instant::now() + t);
-        std::future::poll_fn(|cx| match &mut self.inner {
-            Some(i) => match i.poll_ready(cx) {
-                Poll::Ready(Ok(())) => {
-                    if let Some(dl) = deadline
-                        && self.last_used.elapsed()
-                            > dl - std::time::Instant::now() + self.last_used.elapsed()
-                    {
-                        // FIXME: this branch is empty, so a ready pooled connection is reused
-                        // however long it sat idle; the deadline is checked only while the
-                        // connection is pending, and only when the connection wakes the task.
-                    }
-                    Poll::Ready(true)
-                }
-                Poll::Ready(Err(_)) => Poll::Ready(false),
-                Poll::Pending => {
-                    if let Some(dl) = deadline
-                        && std::time::Instant::now() >= dl
-                    {
-                        return Poll::Ready(false);
-                    }
-                    Poll::Pending
-                }
-            },
-            None => Poll::Ready(false),
-        })
-        .await
+    /// Whether the connection can take a request at once. One that was idle for longer than
+    /// `idle_timeout` counts as closed.
+    async fn is_ready(&mut self, idle_timeout: Option<Duration>) -> bool {
+        if idle_timeout.is_some_and(|timeout| self.last_used.elapsed() > timeout) {
+            return false;
+        }
+        let Some(inner) = &mut self.inner else {
+            return false;
+        };
+        std::future::poll_fn(|cx| Poll::Ready(matches!(inner.poll_ready(cx), Poll::Ready(Ok(())))))
+            .await
     }
 
     /// Send an HTTP request and receive the response.
@@ -400,24 +382,95 @@ impl ForwardedAuthClient {
         &self,
         key: &ConnpoolKey,
         local_limit: Option<usize>,
-    ) -> Result<ConnpoolItem, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<ConnpoolItem, ConnectionError> {
         let pool = Arc::clone(&self.pool.lock());
         let local_limit_index = pool.local_limit_index(&key.url, local_limit);
-        let mut item = pool
+        let free_slot = pool
             .connections
-            .pull_with_wait_local_limit(key.clone(), local_limit_index)
-            .await;
+            .pull_with_wait_local_limit(key.clone(), local_limit_index);
+        let mut item = zincio::time::timeout(CONNECTION_TIMEOUT, free_slot)
+            .await
+            .map_err(|_| ConnectionError::Busy)?;
         if let Some(inner) = item.inner_mut()
-            && inner.client.wait_ready(self.idle_timeout).await
+            && inner.client.is_ready(self.idle_timeout).await
         {
             return Ok(item);
         }
 
-        let established = self.establish_connection(key).await?;
-
+        // Also closes a connection that is not ready.
+        *item.inner_mut() = None;
+        let established = zincio::time::timeout(CONNECTION_TIMEOUT, self.establish_connection(key))
+            .await
+            .map_err(|_| ConnectionError::TimedOut)?
+            .map_err(ConnectionError::Failed)?;
         *item.inner_mut() = Some(established);
 
         Ok(item)
+    }
+}
+
+/// Why there is no connection to an authentication backend.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ConnectionError {
+    /// All connections that the limits allow were in use for too long.
+    Busy,
+    /// The backend did not accept a connection in time.
+    TimedOut,
+    Failed(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl std::fmt::Display for ConnectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => f.write_str("all connections that the limits allow are in use"),
+            Self::TimedOut => f.write_str("the connection attempt timed out"),
+            Self::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ConnectionError {}
+
+pin_project_lite::pin_project! {
+    /// A response body that keeps its connection out of the pool. The connection is busy until
+    /// the body was read.
+    pub(crate) struct TrackedBody<B> {
+        #[pin]
+        inner: B,
+        _connection: ConnpoolItem,
+    }
+}
+
+impl<B> TrackedBody<B> {
+    pub(crate) const fn new(inner: B, connection: ConnpoolItem) -> Self {
+        Self {
+            inner,
+            _connection: connection,
+        }
+    }
+}
+
+impl<B: http_body::Body> http_body::Body for TrackedBody<B> {
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        self.project().inner.poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
     }
 }
 

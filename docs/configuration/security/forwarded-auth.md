@@ -197,7 +197,7 @@ example.com {
 }
 ```
 
-When all connections are in use, further requests wait for a free one. Idle connections that Ferron keeps for reuse don't count. A configuration reload applies a new limit, and starts with new connections.
+When all connections are in use, further requests wait up to 5 seconds for a free one, and then get `503 Service Unavailable`. The same goes for the `limit` of a backend. A connection stays in use until the client has read the whole answer of the auth backend, so clients that read a refusal slowly count too. Leave room for them, or set `intercept_errors`, which doesn't send that answer to the client. If the auth backend accepts no new connection within 5 seconds, the client gets `500 Internal Server Error`. Idle connections that Ferron keeps for reuse don't count. A configuration reload applies a new limit, and starts with new connections.
 
 ## Authentication flow
 

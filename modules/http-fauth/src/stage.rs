@@ -15,11 +15,11 @@ use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAt
 use http::Request;
 use http_body_util::{BodyExt, Empty};
 
-use crate::client::ForwardedAuthClient;
+use crate::client::{ConnectionError, ForwardedAuthClient, TrackedBody};
 use crate::config::{
     ForwardedAuthConfig, copy_headers_in_scope, parse_forwarded_auth_from_context,
 };
-use crate::{ConnpoolKey, ProxyBody};
+use crate::{ConnpoolItem, ConnpoolKey, ProxyBody};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -264,6 +264,10 @@ impl ForwardedAuthenticationStage {
         clippy::future_not_send,
         reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
     )]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "`conn_item` goes back to the pool after the auth response, or moves into its body; before that, the connection is still busy"
+    )]
     async fn send_auth_request(
         &self,
         ctx: &mut HttpContext,
@@ -291,7 +295,17 @@ impl ForwardedAuthenticationStage {
             .await
         {
             Ok(conn) => conn,
-            Err(e) => {
+            Err(error @ ConnectionError::Busy) => {
+                respond_error(
+                    ctx,
+                    503,
+                    format!("fauth: failed to get connection: {error}"),
+                    "Forwarded auth has no free connection",
+                    error.to_string(),
+                );
+                return Ok(StageOutcome::Stop);
+            }
+            Err(e @ (ConnectionError::TimedOut | ConnectionError::Failed(_))) => {
                 respond_internal_error(
                     ctx,
                     format!("fauth: failed to get connection: {e}"),
@@ -309,16 +323,13 @@ impl ForwardedAuthenticationStage {
             .client
             .send_request(auth_request)
             .await;
-        // Dropping the item returns the connection to the pool.
-        drop(conn_item);
-
         match send_result {
             Ok(auth_response) if auth_response.status().is_success() => {
                 on_auth_success(ctx, config, &auth_response, copied)?;
                 Ok(StageOutcome::Continue)
             }
             Ok(auth_response) => {
-                on_auth_failure(ctx, config, auth_response);
+                on_auth_failure(ctx, config, auth_response, conn_item);
                 Ok(StageOutcome::Stop)
             }
             Err(e) => {
@@ -349,6 +360,17 @@ fn respond_internal_error(
     summary: &'static str,
     error_message: String,
 ) {
+    respond_error(ctx, 500, message, summary, error_message);
+}
+
+/// Logs an error and answers with `status`.
+fn respond_error(
+    ctx: &mut HttpContext,
+    status: u16,
+    message: String,
+    summary: &'static str,
+    error_message: String,
+) {
     ctx.events.emit(Event::Log(LogEvent {
         level: LogLevel::Error,
         message,
@@ -357,7 +379,7 @@ fn respond_internal_error(
         attributes: vec![("error.message", LogAttributeValue::String(error_message))],
         trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
     }));
-    ctx.res = Some(ferron_http::HttpResponse::BuiltinError(500, None));
+    ctx.res = Some(ferron_http::HttpResponse::BuiltinError(status, None));
 }
 
 /// Copies the configured headers from the auth response into the request and records success.
@@ -458,6 +480,7 @@ fn on_auth_failure(
     ctx: &mut HttpContext,
     config: &ForwardedAuthConfig,
     auth_response: http::Response<hyper::body::Incoming>,
+    connection: ConnpoolItem,
 ) {
     let auth_status = auth_response.status();
     if config.intercept_errors {
@@ -466,9 +489,13 @@ fn on_auth_failure(
             None,
         ));
     } else {
-        ctx.res = Some(ferron_http::HttpResponse::Custom(
-            auth_response.map(|body| body.map_err(std::io::Error::other).boxed_unsync()),
-        ));
+        ctx.res = Some(ferron_http::HttpResponse::Custom(auth_response.map(
+            |body| {
+                TrackedBody::new(body, connection)
+                    .map_err(std::io::Error::other)
+                    .boxed_unsync()
+            },
+        )));
     }
 
     ctx.events.emit(Event::Log(LogEvent {
@@ -779,6 +806,110 @@ mod tests {
         let headers = ctx.req.as_ref().unwrap().headers();
         assert!(!headers.contains_key("x-auth-user"));
         assert_eq!(values(headers, "x-other"), ["kept"]);
+    }
+
+    /// Refuses every request with a 1 MB page, and returns its URL and the
+    /// number of connections it got.
+    fn refusing_backend() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let accepted = Arc::clone(&connections);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                accepted.fetch_add(1, Ordering::Relaxed);
+                let mut reader = BufReader::new(stream.unwrap());
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).is_ok_and(|length| length > 0) {
+                        if line == "\r\n" {
+                            let head = "HTTP/1.1 403 Forbidden\r\nContent-Length: 1000000\r\n\r\n";
+                            let page = [head.as_bytes(), &vec![b'x'; 1_000_000]].concat();
+                            if reader.get_mut().write_all(&page).is_err() {
+                                break;
+                            }
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        (url, connections)
+    }
+
+    /// Runs the stage for a request and returns the response of the stage.
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio futures belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn respond(client: &Arc<ForwardedAuthClient>, url: &str) -> ferron_http::HttpResponse {
+        let mut ctx = context(&[]);
+        ctx.configuration.add_layer(auth_to_layer(
+            ferron_core::config::ServerConfigurationValue::String(url.to_owned(), None),
+            "X-Auth-User",
+        ));
+        let stage = ForwardedAuthenticationStage::new(Arc::clone(client));
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
+        ctx.res.take().unwrap()
+    }
+
+    // Requirement: a client that does not read a refusal delays nobody else as
+    // long as the limit allows another connection. At the limit, a request
+    // waits for a short time only.
+    #[test]
+    fn a_slow_client_does_not_block_authentication() {
+        use ferron_http::HttpResponse;
+        use std::sync::atomic::Ordering;
+
+        let (url, connections) = refusing_backend();
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let client = Arc::new(ForwardedAuthClient::new(Some(2)));
+                let mut unread = Vec::new();
+                for opened in 1..=2 {
+                    let response = zincio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        respond(&client, &url),
+                    )
+                    .await
+                    .expect("the request waits for the response of another one");
+                    assert!(matches!(&response, HttpResponse::Custom(r) if r.status() == 403));
+                    assert_eq!(connections.load(Ordering::Relaxed), opened);
+                    unread.push(response);
+                }
+
+                let response = zincio::time::timeout(
+                    std::time::Duration::from_secs(20),
+                    respond(&client, &url),
+                )
+                .await
+                .expect("the wait for a connection has no end");
+                assert!(matches!(response, HttpResponse::BuiltinError(503, _)));
+
+                // A response that was read frees its connection for the next.
+                let Some(HttpResponse::Custom(response)) = unread.pop() else {
+                    panic!("no response");
+                };
+                assert_eq!(
+                    response
+                        .into_body()
+                        .collect()
+                        .await
+                        .unwrap()
+                        .to_bytes()
+                        .len(),
+                    1_000_000
+                );
+                let response = respond(&client, &url).await;
+                assert!(matches!(&response, HttpResponse::Custom(r) if r.status() == 403));
+                assert_eq!(connections.load(Ordering::Relaxed), 2);
+            });
     }
 
     #[test]
