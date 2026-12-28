@@ -284,13 +284,6 @@ pub fn validate_ticket_keys_file(filename: &str) -> std::io::Result<usize> {
         )
     })?;
 
-    if num_keys == 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "TLS ticket key file contains no keys",
-        ));
-    }
-
     if num_keys > MAX_TICKET_KEYS {
         ferron_core::log_warn!(
             "TLS ticket key file contains {} keys, but only the first {} will be used. \
@@ -337,13 +330,6 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKey>> {
 
     let num_keys = data.len() / TICKET_KEY_RECORD_SIZE;
 
-    if num_keys == 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "TLS ticket key file contains no keys",
-        ));
-    }
-
     if num_keys > MAX_TICKET_KEYS {
         ferron_core::log_warn!(
             "TLS ticket key file contains {} keys, but only the first {} will be used. \
@@ -353,25 +339,14 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKey>> {
         );
     }
 
-    let mut keys = Vec::new();
-    for (i, chunk) in data
+    let keys: Vec<TicketKey> = data
         .as_chunks::<TICKET_KEY_RECORD_SIZE>()
         .0
         .iter()
-        .enumerate()
-    {
-        if keys.len() >= MAX_TICKET_KEYS {
-            break;
-        }
-
-        let key = parse_ticket_key_record(chunk, i)?;
-
-        if key.key_name.iter().all(|&b| b == 0) {
-            continue;
-        }
-
-        keys.push(key);
-    }
+        .map(parse_ticket_key_record)
+        .filter(|key| key.key_name.iter().any(|&byte| byte != 0))
+        .take(MAX_TICKET_KEYS)
+        .collect();
 
     if keys.is_empty() {
         return Err(std::io::Error::new(
@@ -383,35 +358,18 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKey>> {
     Ok(keys)
 }
 
-/// `index` is the position of the record in the file, for error messages.
-fn parse_ticket_key_record(data: &[u8], index: usize) -> std::io::Result<TicketKey> {
-    if data.len() != TICKET_KEY_RECORD_SIZE {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "Ticket key record {} is {} bytes, expected {} bytes",
-                index,
-                data.len(),
-                TICKET_KEY_RECORD_SIZE
-            ),
-        ));
-    }
-
-    let too_short = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("Ticket key record {index} is truncated"),
-        )
+const fn parse_ticket_key_record(record: &[u8; TICKET_KEY_RECORD_SIZE]) -> TicketKey {
+    let mut key = TicketKey {
+        key_name: [0; 16],
+        aes_key: [0; 32],
+        hmac_key: [0; 32],
     };
-    let (key_name, rest) = data.split_first_chunk::<16>().ok_or_else(too_short)?;
-    let (aes_key, rest) = rest.split_first_chunk::<32>().ok_or_else(too_short)?;
-    let (hmac_key, _) = rest.split_first_chunk::<32>().ok_or_else(too_short)?;
-
-    Ok(TicketKey {
-        key_name: *key_name,
-        aes_key: *aes_key,
-        hmac_key: *hmac_key,
-    })
+    let (key_name, secrets) = record.split_at(key.key_name.len());
+    let (aes_key, hmac_key) = secrets.split_at(key.aes_key.len());
+    key.key_name.copy_from_slice(key_name);
+    key.aes_key.copy_from_slice(aes_key);
+    key.hmac_key.copy_from_slice(hmac_key);
+    key
 }
 
 #[derive(Clone, Hash)]
@@ -633,7 +591,7 @@ impl TicketKeyRotator {
 
         // The new key is generated and written to the file outside the lock.
         let new_key = generate_ticket_key().ok()?;
-        let new_ticket_key = parse_ticket_key_record(&new_key, 0).ok()?;
+        let new_ticket_key = parse_ticket_key_record(&new_key);
 
         let new_encryptor = CustomTicketEncryptor::new(&new_ticket_key).ok()?;
 

@@ -100,8 +100,8 @@ fn test_persist_ticket_keys_atomic_write() {
     std::fs::write(&key_file, initial_key).expect("Failed to create initial file");
 
     let new_keys = vec![
-        parse_ticket_key_record(&generate_ticket_key().unwrap(), 0).unwrap(),
-        parse_ticket_key_record(&generate_ticket_key().unwrap(), 0).unwrap(),
+        parse_ticket_key_record(&generate_ticket_key().unwrap()),
+        parse_ticket_key_record(&generate_ticket_key().unwrap()),
     ];
 
     persist_ticket_keys(key_file.to_str().unwrap(), &new_keys).expect("Failed to persist keys");
@@ -248,19 +248,38 @@ fn test_load_max_keys_respects_limit() {
 }
 
 #[test]
-fn test_parse_record_wrong_size() {
-    let data = [0u8; 40];
-    let result = parse_ticket_key_record(&data, 0);
-    assert!(result.is_err());
-    let err = result.unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    assert!(err.to_string().contains("40 bytes"));
+fn a_partial_record_is_refused_on_load() {
+    for size in [40, TICKET_KEY_RECORD_SIZE + 40] {
+        let file = create_temp_key_file(&vec![1u8; size]);
+        let err = load_ticket_keys(file.path().to_str().unwrap()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            err.to_string(),
+            format!("TLS ticket key file size ({size}) is not a multiple of 80 bytes")
+        );
+    }
+}
+
+#[test]
+fn records_with_an_all_zero_name_are_skipped() {
+    let mut unnamed = generate_valid_key_record();
+    unnamed[..16].fill(0);
+    let named = generate_valid_key_record();
+
+    let file = create_temp_key_file(&[unnamed, named].concat());
+    let keys = load_ticket_keys(file.path().to_str().unwrap()).unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].key_name, named[..16]);
+
+    let file = create_temp_key_file(&unnamed);
+    let err = load_ticket_keys(file.path().to_str().unwrap()).unwrap_err();
+    assert_eq!(err.to_string(), "No valid ticket keys found in file");
 }
 
 #[test]
 fn test_parse_record_valid() {
     let record = generate_valid_key_record();
-    let key = parse_ticket_key_record(&record, 0).expect("Should parse valid record");
+    let key = parse_ticket_key_record(&record);
 
     assert_eq!(key.key_name, record[0..16]);
     assert_eq!(key.aes_key, record[16..48]);
@@ -292,11 +311,7 @@ fn test_key_content_not_logged() {
 
 fn create_test_ticket_key() -> TicketKey {
     let raw_key = generate_ticket_key().unwrap();
-    TicketKey {
-        key_name: raw_key[0..16].try_into().unwrap(),
-        aes_key: raw_key[16..48].try_into().unwrap(),
-        hmac_key: raw_key[48..80].try_into().unwrap(),
-    }
+    parse_ticket_key_record(&raw_key)
 }
 
 #[test]
