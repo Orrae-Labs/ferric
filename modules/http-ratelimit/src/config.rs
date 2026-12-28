@@ -319,6 +319,9 @@ pub(crate) fn parse_rate_limit_config(
     // rate_limit can appear as:
     // 1. A block: `rate_limit { rate 100; burst 50 }`
     // 2. Multiple blocks (repeatable, like `upstream`)
+    // FIXME: a host that opts out of the global zone still gets the global rules
+    // here, in its own zone. A global rule equal to the host's rule then shares
+    // its bucket, so each request takes two tokens.
     let entries = config.get_entries("rate_limit", true);
 
     for entry in entries {
