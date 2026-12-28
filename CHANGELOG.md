@@ -359,6 +359,7 @@
 #### OCSP stapling
 
 - **HTTPS setup failure is an error**: when the OCSP client could not set up HTTPS, Ferron logged it at INFO without the cause and stapling stopped. It is now logged at ERROR with the cause and says that OCSP stapling is disabled.
+- **`ocsp { enabled false }` turns stapling off**: Ferron accepted it but kept stapling on. It now has the same effect as `ocsp false`. An unknown directive in an `ocsp` block gives a warning, and a value of `enabled` other than `true` or `false` is an error.
 
 #### Automatic TLS
 

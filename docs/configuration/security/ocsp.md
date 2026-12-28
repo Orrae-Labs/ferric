@@ -20,6 +20,8 @@ Stapling is enabled by default. You do not need to configure it.
 | `ocsp`       | Enable stapling (default) |
 | `ocsp false` | Disable stapling          |
 
+`ocsp { enabled false }` has the same effect as `ocsp false`.
+
 ```ferron
 example.com {
     tls {

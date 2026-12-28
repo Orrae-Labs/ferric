@@ -422,19 +422,12 @@ pub struct OcspConfig {
 }
 
 impl OcspConfig {
-    /// OCSP stapling is on unless the block has `ocsp false`.
+    /// OCSP stapling is on unless the block has `ocsp false` or `ocsp { enabled false }`.
     #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Self {
-        let Some(ocsp_directive) = config.directives.get("ocsp") else {
-            return Self { enabled: true };
-        };
-        let Some(ocsp_entry) = ocsp_directive.first() else {
-            return Self { enabled: true };
-        };
-
-        let enabled = ocsp_entry.get_flag();
-
-        Self { enabled }
+        Self {
+            enabled: ocsp_disabled(config).is_none(),
+        }
     }
 }
 
@@ -678,8 +671,6 @@ fn directive_value<'a>(
 /// Where OCSP stapling was turned off; the span is `None` when the entry has no location.
 struct OcspDisabledAt(Option<ServerConfigurationSpan>);
 
-// FIXME: `ocsp { enabled false }` is reported as disabled here, but
-// `OcspConfig::from_config` ignores the nested directive and keeps stapling on.
 fn ocsp_disabled(config: &ServerConfigurationBlock) -> Option<OcspDisabledAt> {
     let entry = config.directives.get("ocsp")?.first()?;
 
@@ -844,7 +835,9 @@ macro_rules! validate_tls_common {
 
            // OCSP stapling configuration
            validate_directive!($config, used, ocsp, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {
-                let _ = ocsp;
+                let mut ocsp_used = std::collections::HashSet::new();
+                validate_nested!(ocsp, used(ocsp_used), enabled, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+                ferron_core::check_unused_subdirectives!(ocsp, ocsp_used, &mut $validator_ctx.diagnostics, $validator_ctx.scope.clone());
            });
 
            // Session ticket keys configuration
@@ -891,6 +884,36 @@ mod crypto_validation_tests {
             directives: Arc::new(map.into_iter().collect()),
             matchers: rustc_hash::FxHashMap::default(),
             span: None,
+        }
+    }
+
+    // Requirement: both ways to turn stapling off have an effect.
+    #[test]
+    fn stapling_can_be_turned_off_in_a_block() {
+        let single = |name: &str, args, children| ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    name.to_owned(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args,
+                        children,
+                        span: None,
+                    }],
+                ))
+                .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        let flag = |value| vec![ServerConfigurationValue::Boolean(value, None)];
+        let enabled = |value| Some(single("enabled", flag(value), None));
+        for (config, expected) in [
+            (ServerConfigurationBlock::default(), true),
+            (single("ocsp", vec![], None), true),
+            (single("ocsp", flag(false), None), false),
+            (single("ocsp", vec![], enabled(true)), true),
+            (single("ocsp", vec![], enabled(false)), false),
+        ] {
+            assert_eq!(OcspConfig::from_config(&config).enabled, expected);
         }
     }
 

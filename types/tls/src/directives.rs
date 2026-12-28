@@ -180,11 +180,21 @@ fn register_crypto_directives(
         );
 }
 
-const fn register_ocsp_children(
-    _registry: &mut DirectiveRegistry,
-    _applicable_protocols: Option<&'static [&'static str]>,
+fn register_ocsp_children(
+    registry: &mut DirectiveRegistry,
+    applicable_protocols: Option<&'static [&'static str]>,
 ) {
-    // Currently, no OCSP children...
+    registry.register(
+        Directive {
+            name: "enabled",
+            usage: "enabled [bool]",
+            description: "This directive turns OCSP stapling on or off.",
+            applicable_protocols,
+            global_only: false,
+            subblock_link: None,
+        },
+        DirectiveSubblock::custom("ocsp"),
+    );
 }
 
 fn register_ticket_keys_children(
