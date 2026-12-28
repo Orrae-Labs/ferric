@@ -119,8 +119,8 @@ http api.example.com {
 **Notes:**
 - Host blocks are only allowed at the top level.
 - The `*` wildcard matches any hostname or host label.
-- IPv6 addresses must be enclosed in square brackets.
-- Commas between host patterns are not tokens. The token after one is marked, because a comma ends a host pattern: `a, b` are two hosts, and `a b` is the host `b` with the protocol `a`.
+- IPv6 addresses must be enclosed in square brackets. Nothing else can be in them.
+- Commas between host patterns are not tokens. The token after one is marked, because a comma ends a host pattern: `a, b` are two hosts, and `a b` is the host `b` with the protocol `a`. In `a b c`, `c` is another host.
 - Semicolons (`;`) may also appear between host patterns as optional delimiters.
 - A comment may stand after or before a comma of the list. It becomes a comment before the host block.
 

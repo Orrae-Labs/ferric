@@ -2260,3 +2260,23 @@ fn numbers_are_read_exactly() {
         assert!(Config::from_str(&format!("a {text}")).is_err(), "{text}");
     }
 }
+
+#[test]
+fn no_part_of_a_host_is_lost() {
+    let hosts = |text: &str| {
+        let config = Config::from_str(text).unwrap();
+        config.find_host_blocks()[0].get_host_patterns()
+    };
+    assert_eq!(hosts("http a b.example { }"), ["http a", "b.example"]);
+    assert_eq!(hosts("http a:80 b { }"), ["http a:80", "b"]);
+    for text in [
+        "a:80.b { }",
+        "http . { }",
+        "http .example { }",
+        "[] { }",
+        "[example] { }",
+        "[127.0.0.1] { }",
+    ] {
+        assert!(Config::from_str(text).is_err(), "{text}");
+    }
+}

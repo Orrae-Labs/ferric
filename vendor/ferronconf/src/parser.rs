@@ -789,23 +789,27 @@ impl Parser {
                         }
                         labels.extend(lexeme.split('.').map(std::string::ToString::to_string));
                     } else {
-                        // Split bare string by dots and commas (not colons)
-                        for part in lexeme.split(['.', ',']) {
-                            if part.is_empty() {
-                                continue;
-                            }
-                            if let Some((host_part, port_str)) = part.split_once(':') {
-                                if !host_part.is_empty() {
-                                    labels.push(host_part.to_string());
-                                }
-                                port = Some(port_str.parse::<u16>().map_err(|_| ParseError {
+                        let host = match lexeme.split_once(':') {
+                            Some((host, port_text)) => {
+                                port = Some(port_text.parse::<u16>().map_err(|_| ParseError {
                                     message: "Invalid port number".into(),
                                     span: token.span,
                                 })?);
-                            } else {
-                                labels.push(part.to_string());
+                                host
                             }
+                            None => &lexeme,
+                        };
+                        if labels.is_empty() && (host.is_empty() || host.starts_with('.')) {
+                            return Err(ParseError {
+                                message: "Invalid host label".into(),
+                                span: token.span,
+                            });
                         }
+                        labels.extend(
+                            host.split('.')
+                                .filter(|label| !label.is_empty())
+                                .map(ToString::to_string),
+                        );
                     }
                 }
 
@@ -828,13 +832,16 @@ impl Parser {
 
             if self.check(TokenKind::StringBare) || self.check(TokenKind::Number) {
                 if !is_ipv6 && labels.len() == 1 {
-                    let is_host_continuation = self.peek().kind == TokenKind::StringBare
+                    let is_host_continuation = self.check_adjacent(TokenKind::StringBare)
                         && self
                             .peek()
                             .lexeme
                             .as_deref()
                             .is_some_and(|l| l.starts_with('.') || l.starts_with(':'));
                     if !is_host_continuation {
+                        if protocol.is_some() {
+                            break;
+                        }
                         protocol = Some(labels.pop().ok_or_else(|| ParseError {
                             message: "Invalid host label".into(),
                             span: self.peek().span,
@@ -862,12 +869,13 @@ impl Parser {
             }
         }
 
-        let labels = if labels.len() == 1 && labels[0].contains(':') {
-            let label = labels.pop().ok_or_else(|| ParseError {
-                message: "Invalid host format".into(),
-                span: self.peek().span,
-            })?;
-            let Ok(addr) = label.parse::<Ipv6Addr>() else {
+        let labels = if labels.is_empty() {
+            return Err(ParseError {
+                message: "Invalid host label".into(),
+                span: start_span,
+            });
+        } else if is_ipv6 {
+            let Ok(addr) = labels.concat().parse::<Ipv6Addr>() else {
                 return Err(ParseError {
                     message: "Invalid IPv6 address".into(),
                     span: self.peek().span,
