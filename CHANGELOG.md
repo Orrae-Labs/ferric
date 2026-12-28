@@ -381,6 +381,7 @@
 - **`rediss://` is a configuration error**: a `rate_limit_backend` with a `rediss://` URL was accepted, but Ferron has no TLS support for Redis. Every lookup failed, and with the default `fail_open true` every request was allowed. A `url` that the Redis client cannot parse is a configuration error too.
 - **Rejection logging uses bounded memory**: Ferron remembers the keys whose rejection it logged. Requests with many different keys, for example different `X-Api-Key` values, could grow that list without limit. It now holds at most 10,000 keys.
 - **A host with its own `rate_limit` keeps its own buckets in locations**: with a global `rate_limit`, such a host opts out of the global zone. Requests that matched a `location` without a `rate_limit` of its own still used the global buckets, so other hosts could use up their limit and the reverse. They now use the buckets of the host.
+- **An unreadable key header no longer escapes the limit**: with `key request.header.X-Api-Key`, a request whose header value had a non-ASCII byte skipped the rule, so any client could avoid the limit with such a value. It now has its own bucket like any other value. A request without the header still skips the rule, and the documentation shows how to limit those by address as well. A header name that no request can have, such as one with a space, is a configuration error; it gave a rule that never applied.
 
 #### Local TLS
 

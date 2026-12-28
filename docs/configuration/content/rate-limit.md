@@ -53,7 +53,22 @@ Without `log_rejections`, Ferron logs only the first rejection for a key, then a
 | `uri`                   | Request URI path.                                                   |
 | `request.header.<name>` | Value of a request header, for example `request.header.X-Api-Key`.  |
 
-A request with no valid key, for example because the header is absent, skips that rule.
+Every value of a header has its own bucket, also an empty one and one that is not valid text. In logs, bytes outside printable ASCII appear as escapes such as `\xff`.
+
+A request without the header skips the rule. Clients decide which headers they send, so add a second `rate_limit` block with `key remote_address` to limit requests without the header too:
+
+```ferron
+example.com {
+    rate_limit {
+        rate 50
+        key request.header.X-Api-Key
+    }
+    rate_limit {
+        rate 100
+        key remote_address
+    }
+}
+```
 
 ## Behavior
 
