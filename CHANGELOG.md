@@ -347,6 +347,7 @@
 #### Admin API and Prometheus endpoint
 
 - **Accept errors no longer spin a CPU core**: the admin API and the Prometheus metrics endpoint retried a failed `accept` at once, in a loop, for example on `Too many open files`. They now log the error and wait before retrying, from 10 ms up to 1 second.
+- **A reload closes the connections of the Prometheus endpoint**: a connection opened before a reload stayed open with the token of the old configuration, so a scraper whose token was removed or changed kept its access, and it got the metrics of the old configuration, which no longer changed. Ferron now closes these connections at the reload, after a response in progress.
 
 #### Admin API
 

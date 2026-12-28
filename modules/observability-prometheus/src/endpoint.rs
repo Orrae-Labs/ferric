@@ -19,6 +19,9 @@ use crate::mutex::ListenerMutexGuard;
 const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
 /// Longest wait between `accept` attempts while they keep failing.
 const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
+/// How long a response in progress can take after another configuration has
+/// replaced the one of its connection.
+const RELOAD_GRACE_PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 #[expect(
@@ -104,19 +107,29 @@ pub(crate) async fn endpoint_listener_fn(
 
             let auth_token = auth_token.clone();
             let endpoint_state = endpoint_state.clone();
+            let configuration_token = configuration_token.clone();
 
             tokio::spawn(async move {
-                // A failed connection affects only that scraper, and the
-                // endpoint's own counters already track scrape errors.
-                let _connection_result = hyper::server::conn::http1::Builder::new()
+                let connection = hyper::server::conn::http1::Builder::new()
                     .timer(hyper_util::rt::TokioTimer::default())
                     .serve_connection(
                         hyper_util::rt::TokioIo::new(sock),
                         service_fn(|request| {
                             request_fn(request, auth_token.clone(), endpoint_state.clone())
                         }),
-                    )
-                    .await;
+                    );
+                let mut connection = std::pin::pin!(connection);
+                // A failed connection affects only that scraper, and the
+                // endpoint's own counters already track scrape errors.
+                tokio::select! {
+                    _ = connection.as_mut() => {}
+                    // The connection checks the token of the old configuration.
+                    () = configuration_token.cancelled() => {
+                        connection.as_mut().graceful_shutdown();
+                        let _last_response =
+                            tokio::time::timeout(RELOAD_GRACE_PERIOD, connection).await;
+                    }
+                }
             });
         }
     };
@@ -206,5 +219,58 @@ async fn endpoint_inner_fn(
                 "application/openmetrics-text; version=1.0.0; charset=utf-8",
             )
             .body(Full::new(Bytes::from_owner(buffer)))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    // Requirement: a connection does not outlive the configuration whose token
+    // it was opened with.
+    #[tokio::test]
+    async fn a_reload_closes_open_connections() {
+        let free_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = free_port.local_addr().unwrap();
+        drop(free_port);
+        let configuration_token = Arc::new(CancellationToken::new());
+        let state = EndpointState {
+            registry: Arc::default(),
+            format: "text".to_string(),
+            scrape_duration: Histogram::new([1.0]),
+            scrape_total: Counter::default(),
+            scrape_errors: Counter::default(),
+        };
+        let listener_mutex = ListenerMutexGuard::acquire().await;
+        let token = Arc::clone(&configuration_token);
+        let endpoint = async move {
+            endpoint_listener_fn(address, Some("old".into()), token, state, listener_mutex)
+                .await
+                .unwrap();
+        };
+        let client = async move {
+            let mut stream = loop {
+                match tokio::net::TcpStream::connect(address).await {
+                    Ok(stream) => break stream,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            };
+            stream
+                .write_all(b"GET /other HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer old\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            while !response.ends_with(b"Not found") {
+                assert_ne!(stream.read_buf(&mut response).await.unwrap(), 0);
+            }
+
+            configuration_token.cancel();
+            let end = tokio::time::timeout(Duration::from_secs(5), stream.read_u8()).await;
+            let error = end.expect("the connection is still open").unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        };
+        tokio::join!(endpoint, client);
     }
 }
