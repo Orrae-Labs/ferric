@@ -619,6 +619,55 @@ mod tests {
         config
     }
 
+    // Requirement: of a repeated setting of the cookie, the last one counts.
+    #[test]
+    fn last_cookie_setting_counts() {
+        let block = |directives: Vec<(&str, Vec<ServerConfigurationDirectiveEntry>)>| {
+            ServerConfigurationBlock {
+                directives: Arc::new(
+                    directives
+                        .into_iter()
+                        .map(|(name, entries)| (name.to_string(), entries))
+                        .collect(),
+                ),
+                ..ServerConfigurationBlock::default()
+            }
+        };
+        let text = |text| make_entry(vec![make_value_string(text)], None);
+        let on = |on| make_entry(vec![ServerConfigurationValue::Boolean(on, None)], None);
+        let cookie = block(vec![
+            ("path", vec![text("/a"), text("/b")]),
+            ("domain", vec![text("a.example"), text("b.example")]),
+            ("ttl", vec![text("1h"), text("2h")]),
+            ("samesite", vec![text("none"), text("strict")]),
+            ("secure", vec![on(false), on(true)]),
+            ("httponly", vec![on(true), on(false)]),
+        ]);
+        let canary = block(vec![
+            (
+                "affinity",
+                vec![make_entry(
+                    vec![make_value_string("cookie"), make_value_string("ab")],
+                    None,
+                )],
+            ),
+            ("set_cookie", vec![on(true)]),
+            ("cookie", vec![make_entry(vec![], Some(cookie))]),
+        ]);
+        let Some(CanaryAffinity::Cookie {
+            issued: Some(cookie),
+            ..
+        }) = crate::config::parse_affinity(&canary)
+        else {
+            panic!("no cookie");
+        };
+        assert_eq!(cookie.path, "/b");
+        assert_eq!(cookie.domain.as_deref(), Some("b.example"));
+        assert_eq!(cookie.ttl, std::time::Duration::from_hours(2));
+        assert_eq!(cookie.samesite, crate::config::SameSiteMode::Strict);
+        assert!(cookie.secure && !cookie.httponly);
+    }
+
     // Requirement: a more specific scope overrides a less specific one.
     #[test]
     fn most_specific_canary_applies() {

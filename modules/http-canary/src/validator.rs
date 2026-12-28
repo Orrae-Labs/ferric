@@ -188,7 +188,7 @@ impl CanaryValidator {
             block
                 .directives
                 .get(directive.as_str())
-                .and_then(|entries| entries.first())
+                .and_then(|entries| entries.last())
                 .and_then(entry_span)
         };
 

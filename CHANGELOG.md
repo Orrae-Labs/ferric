@@ -605,6 +605,7 @@
 - **A global block after an `include` counts**: Ferron took a `{ ... }` on the line after `include "conf.d/*.conf"` for a part of the `include`. It dropped the block and its settings, such as `tcp { listen }`, if no file matched, and added them once per file otherwise. After `include one.conf` without quotes, it read the block as one for a host. An `include` or `use` now ends at the end of its line. **Check your configuration** with `ferron validate`: a `{` on the same line as an `include` is an error.
 - **A backslash joins lines in files with Windows line ends**: a `\` at the end of a line had no effect if the line ended with CRLF, so text without quotes on the next line was read as another directive or was an error.
 - **A comma at the start of a line is an error**: Ferron ignored it in most places. In a value or a list of hosts, it belongs at the end of the line before. **Check your configuration** with `ferron validate`.
+- **The last `error_page` and canary `cookie` setting counts**: of two `error_page` directives for the same status code in a block, and of a repeated setting in the `cookie` block of `canary`, Ferron used the first one. It now uses the last one, as for other directives, so one after `use <snippet-name>` overrides the one of the snippet. **Check your configuration** if it repeats them.
 
 #### Abuse protection
 

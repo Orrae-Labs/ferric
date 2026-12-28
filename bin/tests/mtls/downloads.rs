@@ -117,3 +117,31 @@ fn overlapping_downloads_of_one_file_are_whole() {
         assert!(failures.is_empty(), "TLS: {is_tls}: {failures:#?}");
     }
 }
+
+// Requirement: of several error pages for a status code, the last one counts, also after a
+// snippet, and the one of a `location` counts before the one of its host.
+#[test]
+fn the_last_error_page_counts() {
+    let lab = Lab::new();
+    for name in ["a", "b", "c"] {
+        std::fs::write(lab.path().join(name), name).unwrap();
+    }
+    let page = |name: &str| format!("error_page 404 \"{}\"\n", lab.path().join(name).display());
+    let port = free_port();
+    let config = format!(
+        "{GLOBAL}\nsnippet pages {{\n{}}}\n*:{port} {{\nuse pages\n{}{}\
+         location /inner {{\n{}{}}}\nstatus 404\n}}\n",
+        page("a"),
+        page("b"),
+        page("missing"),
+        page("a"),
+        page("c"),
+    );
+    let _server = Ferron::start(lab.path(), "error-pages", port, &config);
+    for (path, body) in [("/", "b"), ("/inner", "c")] {
+        let response = super::support::get_path(port, path).unwrap();
+        assert_eq!(response.status, 404);
+        let (_, page) = response.text.split_once("\r\n\r\n").unwrap();
+        assert_eq!(page, body, "{path}");
+    }
+}

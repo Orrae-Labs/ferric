@@ -53,9 +53,10 @@ impl Stage<HttpErrorContext> for ErrorPageStage {
 
         let placeholders_enabled = config.get_flag("error_page_placeholders", true);
 
-        let entries = config.get_entries("error_page", true);
+        // The last entry of a block counts, and those of inner blocks before the outer ones.
+        let entries = config.get_entries_in_application_order("error_page", true);
 
-        for entry in entries {
+        for entry in entries.into_iter().rev() {
             let Some((path_arg, code_args)) = entry.args.split_last() else {
                 continue;
             };

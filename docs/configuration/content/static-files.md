@@ -96,7 +96,7 @@ example.com {
 }
 ```
 
-The last `error_page` argument is always the file path. All arguments before it are status codes, so one directive can map several codes to one page.
+The last `error_page` argument is always the file path. All arguments before it are status codes, so one directive can map several codes to one page. If a status code is in several `error_page` directives, the last one counts. Ferron uses an earlier one if it cannot read the file.
 
 The path is absolute, or relative to the current working directory. It is not relative to the webroot. If the file does not exist, Ferron skips the directive and uses the built-in page.
 

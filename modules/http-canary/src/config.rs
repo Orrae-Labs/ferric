@@ -217,7 +217,7 @@ fn parse_cookie_config(block: &ServerConfigurationBlock) -> CookieConfig {
         };
 
         for (key, entries) in cookie_block.directives.iter() {
-            let Some(entry) = entries.first() else {
+            let Some(entry) = entries.last() else {
                 continue;
             };
             let Ok(directive) = key.parse::<CookieDirective>() else {
