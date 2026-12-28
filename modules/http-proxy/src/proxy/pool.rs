@@ -599,6 +599,22 @@ where
         .unwrap_or(false)
 }
 
+/// How long the body of a response has to be, if that is declared. The
+/// `Content-Length` of a response without a body is the length that another one
+/// would have (RFC 9110, section 8.6).
+fn declared_length(parts: &http::response::Parts, is_head: bool) -> Option<u64> {
+    if is_head
+        || matches!(
+            parts.status,
+            http::StatusCode::NO_CONTENT | http::StatusCode::NOT_MODIFIED
+        )
+    {
+        return None;
+    }
+    let length = parts.headers.get(http::header::CONTENT_LENGTH)?;
+    length.to_str().ok()?.parse().ok()
+}
+
 /// Builds the client response for an ordinary (not upgraded) backend
 /// response: hands the connection back to the pool when the body ends,
 /// tracks truncation, and applies `intercept_errors`.
@@ -607,11 +623,10 @@ fn build_tracked_response(
     target: &PoolTarget<'_>,
     wrapper: SendRequestWrapper,
     item: PooledConnection,
-    response: (http::response::Parts, hyper::body::Incoming),
+    (mut parts, body, expected_length): (http::response::Parts, hyper::body::Incoming, Option<u64>),
     tracked_connection: Option<Arc<()>>,
     enable_keepalive: bool,
 ) -> ferron_http::HttpResponse {
-    let (mut parts, body) = response;
     let status = parts.status;
 
     let backend_url = item.key().map_or_default(|k| k.upstream.proxy_to.clone());
@@ -648,12 +663,6 @@ fn build_tracked_response(
         }
         return ferron_http::HttpResponse::BuiltinError(status.as_u16(), None);
     }
-
-    let expected_length = parts
-        .headers
-        .get(http::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok());
 
     let tracking_state = BodyTrackingState::new(expected_length);
 
@@ -716,6 +725,7 @@ async fn send_via_wrapper(
         (request.body().clone(), None)
     };
     let extensions = request.extensions().clone();
+    let is_head = request.method() == http::Method::HEAD;
 
     let start = Instant::now();
     let response = match wrapper.send_request(request).await {
@@ -783,12 +793,13 @@ async fn send_via_wrapper(
                     ),
                 ))
             } else {
+                let expected_length = declared_length(&parts, is_head);
                 Ok(build_tracked_response(
                     ctx,
                     target,
                     wrapper,
                     item,
-                    (parts, body),
+                    (parts, body, expected_length),
                     tracked_connection,
                     enable_keepalive,
                 ))

@@ -209,3 +209,45 @@ fn a_backend_that_closes_idle_connections_stays_available() {
         assert!(!edge.log().contains("circuit opened"));
     }
 }
+
+// Requirement: a response that cannot have a body is complete after its
+// headers, also if they tell the length of the body that a GET would get.
+#[test]
+fn a_response_without_a_body_is_not_truncated() {
+    let lab = Lab::new();
+    for (method, status) in [
+        ("HEAD", "200 OK"),
+        ("GET", "304 Not Modified"),
+        ("GET", "204 No Content"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let connections = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&connections);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                *count.lock() += 1;
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.unwrap());
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap() > 0 {
+                        if line == "\r\n" {
+                            let head = format!("HTTP/1.1 {status}\r\nContent-Length: 5\r\n\r\n");
+                            reader.get_mut().write_all(head.as_bytes()).unwrap();
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        let (port, edge) = lab.edge(&format!("upstream \"http://{address}\""));
+        for _ in 0..3 {
+            let request =
+                format!("{method} / HTTP/1.1\r\nHost: app.example\r\nConnection: close\r\n\r\n");
+            let response = exchange(connect(port).unwrap(), &request).unwrap();
+            assert!(status.starts_with(&response.status.to_string()));
+        }
+        assert_eq!(*connections.lock(), 1, "{method} {status}");
+        assert!(!edge.log().contains("ended prematurely"), "{}", edge.log());
+    }
+}
