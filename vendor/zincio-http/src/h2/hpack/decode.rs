@@ -18,6 +18,14 @@ const LITERAL_NEVER_INDEXED: u8 = 0b0001_0000;
 const SIZE_UPDATE_MASK: u8 = 0b1110_0000;
 const SIZE_UPDATE: u8 = 0b0010_0000;
 
+/// The most fields in one header list. More than any client needs, and far
+/// from the 24,576 names where an [`http::HeaderMap`] is full.
+const MAX_FIELDS: usize = 1000;
+
+/// Room for the fields of a usual request. A longer list grows as its fields
+/// are decoded, so that the size of a block alone does not take memory.
+const INITIAL_FIELDS: usize = 32;
+
 /// Decodes HPACK header blocks.
 #[derive(Debug)]
 pub struct Decoder {
@@ -30,8 +38,9 @@ pub struct Decoder {
     /// A size update queued by the protocol layer (SETTINGS) and applied
     /// at the start of the next decode.
     queued_size_update: Option<usize>,
-    /// Cap on the total size of a decoded header list (sum of name and
-    /// value octets). Exceeding it is an error.
+    /// Cap on the size of a decoded header list: the octets of each name and
+    /// value, plus 32 for each field (RFC 9113 Section 6.5.2). Exceeding it is
+    /// an error.
     max_header_list_size: usize,
 }
 
@@ -58,8 +67,9 @@ impl Decoder {
         });
     }
 
-    /// Sets the maximum size of a decoded header list. Headers blocks
-    /// whose cumulative name+value octets exceed this are rejected.
+    /// Sets the maximum size of a decoded header list. A header block is
+    /// rejected when the octets of its names and values, plus 32 for each
+    /// field, exceed it (RFC 9113 Section 6.5.2).
     #[inline]
     pub fn set_max_header_list_size(&mut self, size: usize) {
         self.max_header_list_size = size;
@@ -83,7 +93,7 @@ impl Decoder {
         }
 
         let mut off = 0usize;
-        let mut headers = Vec::with_capacity(buf.len() / 3);
+        let mut headers = Vec::with_capacity(INITIAL_FIELDS.min(buf.len()));
         // Size updates must precede any header field representation
         // (RFC 7541 Section 6.3).
         let mut can_resize = true;
@@ -99,8 +109,8 @@ impl Decoder {
                     can_resize = false;
                     let index = integer::decode(buf, &mut off, 7, byte)? as usize;
                     let entry = self.table.get(index).ok_or(HpackError::InvalidIndex)?;
-                    *list_size += entry.name().len() + entry.value().len();
-                    if *list_size > self.max_header_list_size {
+                    *list_size = list_size.saturating_add(entry.size());
+                    if *list_size > self.max_header_list_size || headers.len() >= MAX_FIELDS {
                         return Err(HpackError::HeaderListTooLarge);
                     }
                     headers.push(entry);
@@ -126,17 +136,16 @@ impl Decoder {
                         Bytes::from(name)
                     } else {
                         let entry = self.table.get(index).ok_or(HpackError::InvalidIndex)?;
-                        Bytes::copy_from_slice(entry.name())
+                        entry.name_bytes().clone()
                     };
 
                     let (_, value) = string::decode(buf, &mut off, self.max_header_list_size)?;
 
-                    *list_size += name.len() + value.len();
-                    if *list_size > self.max_header_list_size {
+                    let header = Header::new(name, value);
+                    *list_size = list_size.saturating_add(header.size());
+                    if *list_size > self.max_header_list_size || headers.len() >= MAX_FIELDS {
                         return Err(HpackError::HeaderListTooLarge);
                     }
-
-                    let header = Header::new(name, value);
                     if rep == Representation::LiteralWithIndexing {
                         self.table.add(header.clone());
                     }
@@ -563,16 +572,65 @@ mod tests {
     #[test]
     fn header_list_size_capped() {
         let mut decoder = Decoder::new(4096);
-        decoder.set_max_header_list_size(10);
-        // name "x" (1) + value of 10 octets: each string is within the
-        // cap, but the list totals 11.
+        // name "x" (1) + value of 10 octets + 32 (RFC 9113 Section 6.5.2).
         let wire = [
             0x40, 0x01, b'x', 0x0a, b'y', b'y', b'y', b'y', b'y', b'y', b'y', b'y', b'y', b'y',
         ];
+        decoder.set_max_header_list_size(43);
+        assert_eq!(decoder.decode(&wire, &mut 0).unwrap().len(), 1);
+        decoder.set_max_header_list_size(42);
         assert!(matches!(
             decoder.decode(&wire, &mut 0),
             Err(HpackError::HeaderListTooLarge)
         ));
+    }
+
+    /// RFC 9113 Section 6.5.2: a field without a name or a value still counts
+    /// 32 octets, whether it is a literal or comes from the table.
+    #[test]
+    fn empty_fields_count_towards_the_header_list_size() {
+        for field in [&[0x00_u8, 0x00, 0x00][..], &[0x10, 0x00, 0x00]] {
+            let mut decoder = Decoder::new(4096);
+            decoder.set_max_header_list_size(320);
+            assert_eq!(decoder.decode(&field.repeat(10), &mut 0).unwrap().len(), 10);
+            assert!(matches!(
+                decoder.decode(&field.repeat(11), &mut 0),
+                Err(HpackError::HeaderListTooLarge)
+            ));
+        }
+        let mut decoder = Decoder::new(4096);
+        decoder.set_max_header_list_size(420);
+        // `:method: GET` from the static table: 7 + 3 + 32.
+        assert_eq!(decoder.decode(&[0x82; 10], &mut 0).unwrap().len(), 10);
+        assert!(matches!(
+            decoder.decode(&[0x82; 11], &mut 0),
+            Err(HpackError::HeaderListTooLarge)
+        ));
+    }
+
+    #[test]
+    fn the_number_of_fields_is_limited() {
+        let mut decoder = Decoder::new(4096);
+        assert_eq!(decoder.decode(&[0x82; 1000], &mut 0).unwrap().len(), 1000);
+        assert!(matches!(
+            decoder.decode(&[0x82; 1001], &mut 0),
+            Err(HpackError::HeaderListTooLarge)
+        ));
+        let literal = [0x00_u8, 0x01, b'x', 0x00];
+        assert!(matches!(
+            decoder.decode(&literal.repeat(1001), &mut 0),
+            Err(HpackError::HeaderListTooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_large_block_does_not_reserve_memory_for_its_fields() {
+        let mut wire = vec![0x00, 0x01, b'x', 0x7f, 0x80, 0x7f];
+        // A value of 127 + 0x3f80 octets.
+        wire.resize(wire.len() + 127 + 0x3f80, b'y');
+        let headers = Decoder::new(4096).decode(&wire, &mut 0).unwrap();
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers.capacity(), 32);
     }
 
     #[test]

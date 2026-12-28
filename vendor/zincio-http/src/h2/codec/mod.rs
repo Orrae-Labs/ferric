@@ -37,6 +37,9 @@ pub const DEFAULT_CONNECTION_WINDOW_SIZE: u32 = 65_535;
 /// peer advertises to us defaults to 65535 per RFC until its SETTINGS
 /// says otherwise.
 pub const DEFAULT_INITIAL_WINDOW_SIZE: u32 = 1_048_576;
+/// The largest header list a request may have by default, as counted by
+/// SETTINGS_MAX_HEADER_LIST_SIZE (RFC 9113 Section 6.5.2).
+pub const DEFAULT_MAX_HEADER_LIST_SIZE: u32 = 16_384;
 /// The largest legal flow-control window (2^31-1).
 pub const MAX_WINDOW_SIZE: u32 = 2_147_483_647;
 /// The HTTP/2 connection preface (RFC 9113 Section 3.5).
@@ -175,7 +178,9 @@ impl FrameDecoder {
         self.max_frame_size
     }
 
-    /// Adjusts the frame-size limit after SETTINGS_MAX_FRAME_SIZE.
+    /// Sets the limit that this endpoint advertised. The peer's own
+    /// SETTINGS_MAX_FRAME_SIZE limits what is sent to it, not what it sends
+    /// (RFC 9113 Section 4.2).
     #[inline]
     pub fn set_max_frame_size(&mut self, max_frame_size: usize) {
         self.max_frame_size = max_frame_size;
@@ -343,16 +348,6 @@ fn parse_frame(
                 validate_setting(id, value)?;
                 settings.push(Setting { id, value });
                 body = &body[6..];
-            }
-            // The peer's announced SETTINGS_MAX_FRAME_SIZE governs what it
-            // may send; adopt it immediately so later frames in this
-            // buffer are checked against it.
-            if !ack {
-                for setting in &settings {
-                    if setting.id == 0x05 {
-                        decoder.set_max_frame_size(setting.value as usize);
-                    }
-                }
             }
             Frame::Settings { ack, settings }
         }

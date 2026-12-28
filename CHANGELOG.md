@@ -439,6 +439,7 @@
 - **HTTP/3 tolerates streams that a client opens and drops**: Ferron closed an HTTP/3 connection when the client ended or reset a unidirectional stream before its type arrived, or reset a stream of an unknown type. Such streams are now ignored.
 - **`h3_*` settings that cannot be used are refused**: `h3_qpack_max_table_capacity` above 1073741823, and `h3_qpack_blocked_streams` or `h3_max_field_section_size` above 4611686018427387903, broke every HTTP/3 connection. They are now a configuration error, and `ferron validate` reports them.
 - **HTTP/3 clients that open streams of unknown types**: such a stream kept Ferron from reading the control stream and the compression streams that the client opened after it. Ferron now stops the unknown stream and reads the others.
+- **HTTP/2 frame and header limits apply as configured**: a client could raise the limit for the frames it sends with its own `SETTINGS_MAX_FRAME_SIZE`, and `h2_max_header_list_size` left out the 32 bytes per header that RFC 9113 counts. Ferron now closes a connection that sends a frame above `h2_max_frame_size` (16,384 bytes by default). It resets a request whose headers exceed `h2_max_header_list_size` (16,384 by default, now with the 32 bytes per header, and announced to the client) or that has more than 1,000 headers. When the compressed headers are more than 16 KiB larger than the limit, it closes the connection. Requests with many small headers can need a higher `h2_max_header_list_size` than before.
 
 #### HTTP basic authentication
 

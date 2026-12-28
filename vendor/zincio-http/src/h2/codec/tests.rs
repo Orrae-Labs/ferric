@@ -627,20 +627,19 @@ fn max_frame_size_can_be_increased() {
 }
 
 #[test]
-fn settings_max_frame_size_is_adopted_by_decoder() {
-    // SETTINGS announcing SETTINGS_MAX_FRAME_SIZE = 65536, followed by
-    // a 20000-octet DATA frame that would violate the default limit.
+fn settings_max_frame_size_of_the_peer_does_not_change_the_receive_limit() {
+    // RFC 9113 Section 4.2: a frame may be as large as its *receiver*
+    // advertises. This test used to expect the opposite. SETTINGS announcing
+    // SETTINGS_MAX_FRAME_SIZE = 65536, followed by a 20000-octet DATA frame.
     let mut session = hex_to_bytes("000006040000000000000500010000");
     let mut data = Vec::new();
     FrameWriter::new(16_384).write_data(&mut data, 1, true, &vec![0x61; 20_000]);
     session.extend_from_slice(&data);
 
-    let frames = decode_all(&session).unwrap();
-    assert_eq!(frames.len(), 2);
-    assert!(matches!(
-        &frames[1],
-        Frame::Data { data: body, .. } if body.len() == 20_000
-    ));
+    assert_eq!(
+        decode_all(&session).unwrap_err().reason,
+        Reason::FrameSizeError
+    );
 }
 
 #[test]

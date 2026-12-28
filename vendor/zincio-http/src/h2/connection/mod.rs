@@ -33,7 +33,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::codec::{
     CLIENT_PREFACE, DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_INITIAL_WINDOW_SIZE,
-    DEFAULT_MAX_FRAME_SIZE, Frame, FrameDecoder, FrameWriter, MAX_FRAME_SIZE_LIMIT, Setting,
+    DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE, Frame, FrameDecoder, FrameWriter,
+    MAX_FRAME_SIZE_LIMIT, Setting,
 };
 use super::date::DateCache;
 use super::error::Reason;
@@ -101,7 +102,7 @@ impl Default for ConnectionOptions {
             // 65535; the peer raises it with WINDOW_UPDATE.
             initial_connection_window_size: DEFAULT_CONNECTION_WINDOW_SIZE,
             max_frame_size: DEFAULT_MAX_FRAME_SIZE as u32,
-            max_header_list_size: u32::MAX,
+            max_header_list_size: DEFAULT_MAX_HEADER_LIST_SIZE,
             enable_connect_protocol: false,
             idle_timeout: None,
             max_local_error_reset_streams: Some(1024),
@@ -467,6 +468,10 @@ where
                 Setting {
                     id: 0x05,
                     value: self.opts.max_frame_size,
+                },
+                Setting {
+                    id: 0x06,
+                    value: self.opts.max_header_list_size,
                 },
                 Setting {
                     id: 0x08,

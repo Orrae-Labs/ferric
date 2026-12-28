@@ -867,3 +867,89 @@ fn data_past_the_content_length_is_a_stream_error_at_once() {
         "{decoded:?}"
     );
 }
+
+/// The code of the last GOAWAY in `decoded`.
+fn goaway_code(decoded: &[Frame]) -> Option<u32> {
+    decoded.iter().rev().find_map(|frame| match frame {
+        Frame::GoAway { error_code, .. } => Some(*error_code),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_frame_over_our_max_frame_size_is_refused_whatever_the_peer_announces() {
+    // RFC 9113 Section 4.2: SETTINGS_MAX_FRAME_SIZE limits what the endpoint
+    // that sends it receives. The client raises its own to the maximum.
+    for (length, expected) in [
+        (DEFAULT_MAX_FRAME_SIZE, None),
+        (
+            DEFAULT_MAX_FRAME_SIZE + 1,
+            Some(Reason::FrameSizeError.code()),
+        ),
+    ] {
+        let script = client_script(|writer, out| {
+            writer.write_settings(
+                out,
+                &[Setting {
+                    id: 0x05,
+                    value: 0x00ff_ffff,
+                }],
+            );
+            // Of an unknown type, so that nothing but its size counts.
+            out.extend_from_slice(&u32::try_from(length).unwrap().to_be_bytes()[1..]);
+            out.extend_from_slice(&[0xfa, 0, 0, 0, 0, 0]);
+            out.resize(out.len() + length, 0);
+        });
+        let reply = run_connection(CLIENT_PREFACE, &script, Some(Duration::from_secs(5)), None);
+        assert_eq!(goaway_code(&decode_frames(&reply)), expected, "{length}");
+    }
+}
+
+#[test]
+fn an_oversized_field_block_closes_the_connection() {
+    // RFC 9113 Section 4.3: a field block that is not decoded ends the
+    // connection with COMPRESSION_ERROR. The limit is the header list limit
+    // (1000 here) plus 16384, over HEADERS and CONTINUATION together.
+    let options = ConnectionOptions {
+        max_header_list_size: 1000,
+        ..Default::default()
+    };
+    let block = vec![0x82; 17_385];
+    for (length, expected) in [
+        (17_384, None),
+        (17_385, Some(Reason::CompressionError.code())),
+    ] {
+        let script = client_script(|writer, out| {
+            writer.write_field_block(out, 1, true, &block[..length]);
+        });
+        let reply = run_connection_with(
+            CLIENT_PREFACE,
+            &script,
+            Some(Duration::from_secs(5)),
+            options,
+        );
+        assert_eq!(goaway_code(&decode_frames(&reply)), expected, "{length}");
+    }
+}
+
+#[test]
+fn the_header_list_limit_is_announced() {
+    let reply = run_connection(
+        CLIENT_PREFACE,
+        &client_script(|_, _| {}),
+        Some(Duration::from_secs(5)),
+        None,
+    );
+    let decoded = decode_frames(&reply);
+    let Some(Frame::Settings { settings, .. }) = decoded.first() else {
+        panic!("{decoded:?}");
+    };
+    // RFC 9113 Section 6.5.2: SETTINGS_MAX_HEADER_LIST_SIZE (0x06).
+    assert!(
+        settings.contains(&Setting {
+            id: 0x06,
+            value: 16_384
+        }),
+        "{settings:?}"
+    );
+}

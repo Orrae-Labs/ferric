@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use crate::h2::codec::{
     DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE,
+    DEFAULT_MAX_HEADER_LIST_SIZE,
 };
 
 /// HTTP/2 server configuration.
@@ -76,7 +77,7 @@ impl Default for Http2Options {
             // treat our sends as a flow-control violation.
             initial_connection_window_size: DEFAULT_CONNECTION_WINDOW_SIZE,
             max_frame_size: DEFAULT_MAX_FRAME_SIZE as u32,
-            max_header_list_size: 1024 * 16,
+            max_header_list_size: DEFAULT_MAX_HEADER_LIST_SIZE,
             enable_connect_protocol: false,
             idle_timeout: None,
             max_local_error_reset_streams: Some(1024),
@@ -159,7 +160,11 @@ impl Http2Options {
     }
 
     /// Sets the maximum size of an uncompressed header list the server will
-    /// accept. Defaults to `16_384`.
+    /// accept, announced as `SETTINGS_MAX_HEADER_LIST_SIZE`. Each field counts
+    /// its name, its value and 32 octets more (RFC 9113 Section 6.5.2). A
+    /// request over the limit is reset. The connection is closed when the
+    /// compressed form exceeds the limit by more than 16 KiB. A list has at
+    /// most 1000 fields, whatever the limit. Defaults to `16_384`.
     #[inline]
     pub fn max_header_list_size(mut self, max_header_list_size: u32) -> Self {
         self.max_header_list_size = max_header_list_size;

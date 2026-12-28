@@ -1,6 +1,20 @@
 use super::*;
 use smallvec::SmallVec;
 
+/// Why a connection ends with COMPRESSION_ERROR although the block may be
+/// valid: it is not kept, so it cannot be decoded (RFC 9113 Section 4.3).
+const FIELD_BLOCK_TOO_LARGE: &[u8] = b"field block too large";
+
+impl ConnectionOptions {
+    /// The most octets of an encoded field block that are kept. A literal is
+    /// never longer than what it counts in the header list, so any list within
+    /// its limit fits. The room above that lets a somewhat larger list be
+    /// decoded and refused on its own stream.
+    const fn max_field_block_len(&self) -> usize {
+        (self.max_header_list_size as usize).saturating_add(DEFAULT_MAX_FRAME_SIZE)
+    }
+}
+
 impl<Io> Connection<Io>
 where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -25,6 +39,9 @@ where
             Some(entry) => {
                 if entry.remote_ended {
                     (false, true)
+                } else if block.len() > self.opts.max_field_block_len() {
+                    self.goaway(Reason::CompressionError, FIELD_BLOCK_TOO_LARGE);
+                    return;
                 } else {
                     entry.pending_end_stream = end_stream;
                     entry.extend_block(block);
@@ -56,6 +73,10 @@ where
             self.goaway(Reason::ProtocolError, b"continuation on unknown stream");
             return;
         };
+        if entry.field_block.len().saturating_add(block.len()) > self.opts.max_field_block_len() {
+            self.goaway(Reason::CompressionError, FIELD_BLOCK_TOO_LARGE);
+            return;
+        }
         entry.extend_block(block);
         if end_headers {
             entry.continuation_frames = 0;
@@ -112,6 +133,10 @@ where
             return;
         }
         self.highest_stream_id = stream_id;
+        if block.len() > self.opts.max_field_block_len() {
+            self.goaway(Reason::CompressionError, FIELD_BLOCK_TOO_LARGE);
+            return;
+        }
         if self.streams.len() as u32 >= self.opts.max_concurrent_streams {
             self.report_stream_error(
                 stream_id,
