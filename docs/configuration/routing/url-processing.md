@@ -53,6 +53,7 @@ example.com {
 - Ferron strips the prefixes of both locations, so `/api/admin/users` becomes `/users` in the inner block.
 - The longest whole path wins, however the blocks are nested. `location /b/c` inside `location /a` counts as `/a/b/c`, so it takes precedence over a separate `location /a/b`.
 - An `if` or `if_not` block takes precedence over the locations next to it in the same block. Locations with a longer path elsewhere still win over it.
+- Of several matching `if` blocks next to each other, a later one takes precedence, and the same applies to `if_not` blocks. Every `if_not` block takes precedence over the `if` blocks next to it, whichever comes first.
 - `location /` inside another `location` matches everything below the parent.
 - The leading slash is optional: `location admin` and `location /admin` are the same.
 
