@@ -408,8 +408,11 @@ fn a_full_channel_does_not_poll_the_handler_again() {
     let (_hints, hints_rx) = crate::early_hints::EarlyHints::new_lazy();
     let mut driver = Box::pin(StreamDriver::new(
         Once(Some(Response::new(http_body_util::Empty::new()))),
-        msg_tx,
-        wake_tx,
+        ToConnection {
+            messages: msg_tx,
+            wake: wake_tx,
+            queue: Arc::new(SendQueue::new(send::ConnectionQueue::default())),
+        },
         hints_rx,
         true,
         None,

@@ -235,6 +235,8 @@ When a client cancels an HTTP/2 request, Ferron stops working on it. The request
 
 `h2_initial_window_size` limits how much of a request body waits in memory while the backend or handler is not ready for more. The client gets room for more as the data is read, so the value does not limit the size of uploads. A higher value can make uploads faster over connections with a high latency. All requests of a connection share a window of four times this value, and at least 4 MiB, which is also the most memory that their bodies wait in. Uploads that nobody reads use up this window. Once they fill it, other uploads on the connection wait, but requests without a body go on. With `0`, clients can't send HTTP/2 request bodies at all.
 
+Ferron takes only a part of a response ahead of an HTTP/2 client that doesn't read it: about 256 KiB for each request, and 4 MiB for all requests of the connection together. Above 4 MiB, each request can still have one piece of its response in memory, usually up to 64 KiB, so responses that nobody reads don't stop the others. These limits don't change how fast a client gets data, and can't be changed.
+
 `h2_max_frame_size` limits the frames that a client may send. Ferron closes a connection that sends a larger one.
 
 Enabling HTTP/3 also starts a QUIC listener on the same port. Ferron adds an `Alt-Svc` header to responses so that clients discover HTTP/3.

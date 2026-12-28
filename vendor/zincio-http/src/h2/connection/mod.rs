@@ -66,6 +66,7 @@ const STALL_CHECKS: u32 = 10;
 /// How long a closing connection reads on for the peer's close ([`Connection::linger`]).
 const LINGER: Duration = Duration::from_secs(2);
 use super::stream::recv::{Credits, body_channel, octets};
+use super::stream::send::{ConnectionQueue, SendQueue, ToConnection};
 use super::stream::{H2Body, Outgoing, ParsedRequest, StreamDriver, StreamEntry, StreamMsg};
 use crate::Incoming;
 use crate::early_hints::EarlyHints;
@@ -231,6 +232,8 @@ pub struct Connection<Io> {
     /// Connection-level send window for DATA payloads (RFC 9113
     /// Section 6.9.1); initial 65,535 octets.
     conn_window: i64,
+    /// The response data that waits on all streams together.
+    queued: ConnectionQueue,
     /// What the peer may still send in DATA frames on all streams together (RFC
     /// 9113 Section 6.9.1), and what request bodies give back to its windows.
     credits: Arc<Credits>,
@@ -339,6 +342,7 @@ where
             // RFC 9113 Section 6.9.1: connection send window starts at
             // 65535; the peer's WINDOW_UPDATEs raise it.
             conn_window: DEFAULT_CONNECTION_WINDOW_SIZE as i64,
+            queued: ConnectionQueue::default(),
             credits: Arc::new(Credits::new(
                 DEFAULT_CONNECTION_WINDOW_SIZE,
                 wake_tx.clone(),

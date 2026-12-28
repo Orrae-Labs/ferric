@@ -277,7 +277,10 @@ fn stream_window_update_overflow_is_stream_error() {
     let mut conn = Connection::new(server, Some(Duration::from_secs(5)));
     // Open a stream so it has a flow-control window.
     let (_, msg_rx) = kanal::bounded_async::<StreamMsg>(1);
-    conn.streams.insert(1, StreamEntry::new(msg_rx));
+    conn.streams.insert(
+        1,
+        StreamEntry::new(msg_rx, Arc::new(SendQueue::new(conn.queued.clone()))),
+    );
     conn.handle_window_update(1, 0x7fff_ffff);
     let decoded = decode_frames(&conn.out);
     assert!(decoded.iter().any(|f| matches!(
@@ -393,7 +396,10 @@ fn local_reset_budget_can_be_disabled() {
 #[inline]
 fn inject_pending_stream(conn: &mut Connection<tokio::io::DuplexStream>, id: u32) {
     let (_, msg_rx) = kanal::bounded_async::<StreamMsg>(1);
-    conn.streams.insert(id, StreamEntry::new(msg_rx));
+    conn.streams.insert(
+        id,
+        StreamEntry::new(msg_rx, Arc::new(SendQueue::new(conn.queued.clone()))),
+    );
 }
 
 #[test]
@@ -1669,6 +1675,16 @@ fn sent(conn: &mut Connection<tokio::io::DuplexStream>) -> (usize, bool) {
     (octets, ended)
 }
 
+/// Hands a message of the stream task on stream 1 to the connection.
+fn respond(conn: &mut Connection<tokio::io::DuplexStream>, message: StreamMsg) {
+    if let StreamMsg::Data { data, .. } = &message
+        && let Some(entry) = conn.streams.get(&1)
+    {
+        entry.queue.add(data.len());
+    }
+    conn.handle_stream_msg(1, message);
+}
+
 fn response_data(length: usize, end_stream: bool) -> StreamMsg {
     StreamMsg::Data {
         data: Bytes::from(vec![0; length]),
@@ -1699,9 +1715,9 @@ fn a_response_ends_after_the_data_that_waits_for_a_window() {
         let total = if case == 2 { 13 } else { 10 };
         // The stream waits for its own window.
         let mut conn = responding_connection(4);
-        conn.handle_stream_msg(1, response_data(10, false));
-        conn.handle_stream_msg(1, end());
-        conn.handle_stream_msg(1, StreamMsg::Closed);
+        respond(&mut conn, response_data(10, false));
+        respond(&mut conn, end());
+        respond(&mut conn, StreamMsg::Closed);
         assert_eq!(sent(&mut conn), (4, false), "case {case}");
         conn.handle_window_update(1, 2);
         assert_eq!(sent(&mut conn), (2, false), "case {case}");
@@ -1712,9 +1728,9 @@ fn a_response_ends_after_the_data_that_waits_for_a_window() {
         // It waits for the window of the connection, which the data uses up.
         let mut conn = responding_connection(100);
         conn.conn_window = 0;
-        conn.handle_stream_msg(1, response_data(10, false));
-        conn.handle_stream_msg(1, end());
-        conn.handle_stream_msg(1, StreamMsg::Closed);
+        respond(&mut conn, response_data(10, false));
+        respond(&mut conn, end());
+        respond(&mut conn, StreamMsg::Closed);
         assert_eq!(sent(&mut conn), (0, false), "case {case}");
         conn.handle_window_update(0, total);
         assert_eq!(sent(&mut conn), (total as usize, true), "case {case}");
@@ -1726,11 +1742,11 @@ fn a_response_ends_after_the_data_that_waits_for_a_window() {
 #[test]
 fn a_failed_response_is_reset_without_its_waiting_data() {
     let mut conn = responding_connection(4);
-    conn.handle_stream_msg(1, response_data(10, false));
+    respond(&mut conn, response_data(10, false));
     assert_eq!(sent(&mut conn), (4, false));
     let error_code = Reason::InternalError.code();
-    conn.handle_stream_msg(1, StreamMsg::Reset { error_code });
-    conn.handle_stream_msg(1, StreamMsg::Closed);
+    respond(&mut conn, StreamMsg::Reset { error_code });
+    respond(&mut conn, StreamMsg::Closed);
     conn.handle_window_update(0, 100);
     let frames = decode_frames(&conn.out);
     assert!(

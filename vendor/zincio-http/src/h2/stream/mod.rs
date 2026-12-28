@@ -19,7 +19,8 @@
 //!
 //! Flow control lives on the connection side (C2): this module queues
 //! DATA via `StreamEntry::pending` and the connection drains it
-//! under the flow-control windows.
+//! under the flow-control windows. The stream task waits when much is
+//! queued ([`send`]).
 
 use std::{
     collections::VecDeque,
@@ -43,6 +44,7 @@ use crate::Protocol;
 use crate::channel::SendSlot;
 use crate::early_hints::EarlyHintsReceiver;
 use recv::{BodyEvent, BodyReader, BodySender};
+use send::{SendQueue, ToConnection};
 
 /// What an upgraded stream reads: the request body, passed on by its
 /// [`StreamDriver`].
@@ -151,6 +153,8 @@ pub(crate) struct StreamEntry {
     /// flow-control window of the peer ran out. Sent as the window opens up
     /// (WINDOW_UPDATE or SETTINGS_INITIAL_WINDOW_SIZE).
     pub(crate) pending: VecDeque<Outgoing>,
+    /// Counts the data in `msg_rx` and `pending`.
+    pub(crate) queue: Arc<SendQueue>,
     pub(crate) kind: StreamKind,
     /// At how many checks in a row `pending` waited, with nothing sent in
     /// the meantime.
@@ -159,7 +163,7 @@ pub(crate) struct StreamEntry {
 
 impl StreamEntry {
     #[inline]
-    pub(crate) fn new(msg_rx: kanal::AsyncReceiver<StreamMsg>) -> Self {
+    pub(crate) fn new(msg_rx: kanal::AsyncReceiver<StreamMsg>, queue: Arc<SendQueue>) -> Self {
         StreamEntry {
             body: None,
             task: None,
@@ -173,6 +177,7 @@ impl StreamEntry {
             send_window: 65535,
             recv_window: 65535,
             pending: VecDeque::new(),
+            queue,
             kind: StreamKind::Request,
             stalled_checks: 0,
         }
@@ -552,6 +557,7 @@ pub(crate) fn parse_trailers(headers: &[Header]) -> Result<HeaderMap, MalformedR
 pub(crate) use service::StreamDriver;
 
 pub(crate) mod recv;
+pub(crate) mod send;
 mod service;
 
 #[cfg(test)]

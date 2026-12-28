@@ -7,6 +7,7 @@ use std::{
 use bytes::{Buf, Bytes};
 use tokio::io::{AsyncWrite, ReadBuf};
 
+use super::stream::send::ToConnection;
 use crate::{
     channel::{PollReceiver, SendSlot},
     upgrade_channel::{UpgradeOutput, UpgradeWriter, upgrade_channel},
@@ -23,9 +24,8 @@ use crate::{
 #[inline]
 pub(super) fn pair(
     inner_rx: kanal::AsyncReceiver<super::stream::BodyMsg>,
-    inner_tx: kanal::AsyncSender<super::stream::StreamMsg>,
+    connection: ToConnection,
     reset_rx: kanal::AsyncReceiver<u32>,
-    wake_tx: kanal::AsyncSender<()>,
 ) -> (
     H2Upgraded,
     UpgradedSendStreamTask,
@@ -42,10 +42,10 @@ pub(super) fn pair(
             _open: open,
         },
         UpgradedSendStreamTask {
-            outbound: Box::pin(SendSlot::new(inner_tx)),
+            outbound: Box::pin(SendSlot::new(connection.messages.clone())),
             output: Some(output),
             reset: PollReceiver::Idle(reset_rx),
-            wake_tx,
+            connection,
             end: false,
         },
         closed,
@@ -140,7 +140,7 @@ pub(super) struct UpgradedSendStreamTask {
     /// `None` once the task has ended.
     output: Option<UpgradeOutput>,
     reset: PollReceiver<u32>,
-    wake_tx: kanal::AsyncSender<()>,
+    connection: ToConnection,
     end: bool,
 }
 
@@ -164,7 +164,7 @@ impl UpgradedSendStreamTask {
                 Poll::Ready(None) => {}
                 Poll::Pending => {
                     if flush {
-                        let _ = this.wake_tx.try_send(());
+                        this.connection.wake();
                     }
                     return Poll::Pending;
                 }
@@ -174,7 +174,7 @@ impl UpgradedSendStreamTask {
                 // The stream can stay open for the other direction, so nothing
                 // later makes the connection send the end.
                 if flush {
-                    let _ = this.wake_tx.try_send(());
+                    this.connection.wake();
                 }
                 return Poll::Ready(Ok(()));
             }
@@ -186,17 +186,20 @@ impl UpgradedSendStreamTask {
                 )));
             }
 
+            if this.connection.queue.poll_room(cx).is_pending() {
+                if flush {
+                    this.connection.wake();
+                }
+                return Poll::Pending;
+            }
+
             let Some(output) = &mut this.output else {
                 return Poll::Ready(Ok(()));
             };
             match output.poll_recv(cx) {
                 Poll::Ready(Some(data)) => {
-                    this.outbound
-                        .as_mut()
-                        .start_send(super::stream::StreamMsg::Data {
-                            data,
-                            end_stream: false,
-                        });
+                    let message = this.connection.data(data, false);
+                    this.outbound.as_mut().start_send(message);
                 }
                 Poll::Ready(None) => {
                     this.outbound
@@ -209,7 +212,7 @@ impl UpgradedSendStreamTask {
                 }
                 Poll::Pending => {
                     if flush {
-                        let _ = this.wake_tx.try_send(());
+                        this.connection.wake();
                     }
                     return Poll::Pending;
                 }

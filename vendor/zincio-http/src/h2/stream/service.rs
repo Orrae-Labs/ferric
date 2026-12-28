@@ -27,10 +27,7 @@ pin_project! {
     pub(crate) struct StreamDriver<Fut, ResB> {
         #[pin]
         outbound: SendSlot<StreamMsg>,
-        // Pokes the connection's drive loop when a message lands in
-        // the channel, so responses are delivered even while the peer
-        // idles.
-        wake_tx: kanal::AsyncSender<()>,
+        connection: ToConnection,
         queue: VecDeque<StreamMsg>,
         // Set once the terminal StreamMsg::Closed lands in the queue;
         // the task only drains from then on.
@@ -110,13 +107,11 @@ pin_project! {
 impl Tunnel {
     fn new(
         body: BodyReader,
-        msg_tx: kanal::AsyncSender<StreamMsg>,
-        wake_tx: kanal::AsyncSender<()>,
+        connection: ToConnection,
     ) -> (super::super::upgrade::H2Upgraded, Self) {
         let (incoming_tx, incoming_rx) = kanal::bounded_async(1);
         let (reset_tx, reset_rx) = kanal::bounded_async(1);
-        let (io, outgoing, closed) =
-            super::super::upgrade::pair(incoming_rx, msg_tx, reset_rx, wake_tx);
+        let (io, outgoing, closed) = super::super::upgrade::pair(incoming_rx, connection, reset_rx);
         let tunnel = Self {
             outgoing,
             outgoing_done: false,
@@ -188,8 +183,7 @@ impl<Fut, ResB> StreamDriver<Fut, ResB> {
     #[inline]
     pub(crate) fn new(
         response_fut: Fut,
-        msg_tx: kanal::AsyncSender<StreamMsg>,
-        wake_tx: kanal::AsyncSender<()>,
+        connection: ToConnection,
         early_hints_rx: EarlyHintsReceiver,
         send_continue: bool,
         send_continue_body: Option<Arc<AtomicBool>>,
@@ -202,8 +196,8 @@ impl<Fut, ResB> StreamDriver<Fut, ResB> {
         )>,
     ) -> Self {
         Self {
-            outbound: SendSlot::new(msg_tx),
-            wake_tx,
+            outbound: SendSlot::new(connection.messages.clone()),
+            connection,
             // Grows on demand; steady state holds only a few messages.
             queue: VecDeque::new(),
             done: false,
@@ -240,7 +234,7 @@ where
         loop {
             match this.outbound.as_mut().poll_sent(cx) {
                 Poll::Ready(Some(Ok(()))) => {
-                    let _ = this.wake_tx.try_send(());
+                    this.connection.wake();
                 }
                 Poll::Ready(Some(Err(_))) => return Poll::Ready(()),
                 Poll::Ready(None) => {}
@@ -272,9 +266,8 @@ where
                     upgrade,
                 } => {
                     match Self::poll_service(
-                        this.outbound.as_ref().get_ref().sender(),
+                        this.connection,
                         this.queue,
-                        this.wake_tx,
                         response_fut,
                         early_hints_rx,
                         response_done,
@@ -324,7 +317,7 @@ where
                 } => {
                     match Self::poll_body(
                         this.outbound.as_mut(),
-                        this.wake_tx,
+                        this.connection,
                         headers,
                         first_frame,
                         body,
@@ -363,9 +356,8 @@ where
     #[allow(clippy::too_many_arguments)]
     #[inline]
     fn poll_service(
-        msg_tx: &kanal::AsyncSender<StreamMsg>,
+        connection: &ToConnection,
         queue: &mut VecDeque<StreamMsg>,
-        wake_tx: &kanal::AsyncSender<()>,
         mut response_fut: Pin<&mut Fut>,
         mut early_hints_rx: Pin<&mut EarlyHintsReceiver>,
         response_done: &mut bool,
@@ -389,7 +381,7 @@ where
                 if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade.take()
                     && upgraded.load(Ordering::Relaxed)
                 {
-                    let (io, tunnel) = Tunnel::new(recv_stream, msg_tx.clone(), wake_tx.clone());
+                    let (io, tunnel) = Tunnel::new(recv_stream, connection.clone());
                     let _ = upgrade_tx.send(crate::Upgraded::new(io, None));
                     return ServicePoll::Upgrade(Box::new(tunnel));
                 }
@@ -489,7 +481,7 @@ where
     #[inline]
     fn poll_body(
         mut outbound: Pin<&mut SendSlot<StreamMsg>>,
-        wake_tx: &kanal::AsyncSender<()>,
+        connection: &ToConnection,
         headers: &mut Option<http::response::Parts>,
         first_frame: &mut Option<http_body::Frame<Bytes>>,
         mut body: Pin<&mut ResB>,
@@ -508,7 +500,7 @@ where
                 Poll::Ready(None) => {}
                 Poll::Pending => {
                     if flush {
-                        let _ = wake_tx.try_send(());
+                        connection.wake();
                     }
                     return Poll::Pending;
                 }
@@ -516,6 +508,12 @@ where
 
             if *end {
                 return Poll::Ready(());
+            }
+            if connection.queue.poll_room(cx).is_pending() {
+                if flush {
+                    connection.wake();
+                }
+                return Poll::Pending;
             }
 
             let poll_frame = if let Some(frame) = first_frame.take() {
@@ -546,8 +544,7 @@ where
                                 continue;
                             }
 
-                            let msg = StreamMsg::Data { data, end_stream };
-
+                            let msg = connection.data(data, end_stream);
                             outbound.as_mut().start_send(msg);
                         }
                         Err(frame) => match frame.into_trailers() {
@@ -602,7 +599,7 @@ where
                 }
                 Poll::Pending => {
                     if flush {
-                        let _ = wake_tx.try_send(());
+                        connection.wake();
                     }
                     return Poll::Pending;
                 }

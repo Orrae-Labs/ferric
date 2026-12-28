@@ -81,11 +81,6 @@ mod send {
             }
         }
 
-        #[inline]
-        pub(crate) const fn sender(&self) -> &AsyncSender<T> {
-            &self.sender.sender
-        }
-
         /// Puts `message` in the slot, in place of an earlier one that was not sent yet.
         /// [`Self::poll_sent`] sends it.
         #[inline]

@@ -232,14 +232,13 @@ where
         ResBE: std::error::Error + 'static,
         ResE: std::error::Error + 'static,
     {
-        // Bounded small: the message channel only ever holds a few
-        // messages (headers, a handful of body chunks, trailers, close)
-        // because every send wakes the drive loop, which drains it.
-        // Larger bounds only preallocate memory per stream (heap profiles
-        // showed ~76 MiB across 38k streams for 32/16).
+        // Bounded small: it preallocates memory for every stream, and every
+        // send wakes the drive loop, which drains it. How much data the
+        // messages may carry is up to the `SendQueue`.
         let (msg_tx, msg_rx) = kanal::bounded_async(8);
         let cancelled = CancellationToken::new();
-        let mut entry = StreamEntry::new(msg_rx);
+        let queue = Arc::new(SendQueue::new(self.queued.clone()));
+        let mut entry = StreamEntry::new(msg_rx, Arc::clone(&queue));
         entry.task = Some(cancelled.clone().drop_guard());
         entry.send_window = i64::from(self.peer.initial_window_size);
         entry.content_length = parsed.content_length;
@@ -330,8 +329,11 @@ where
 
         let driver = StreamDriver::new(
             response_fut,
-            msg_tx,
-            self.wake_tx.clone(),
+            ToConnection {
+                messages: msg_tx,
+                wake: self.wake_tx.clone(),
+                queue,
+            },
             early_hints_rx,
             send_continue,
             send_continue_body,
@@ -836,6 +838,7 @@ where
         entry.send_window -= length;
         if length > 0 {
             entry.stalled_checks = 0;
+            entry.queue.remove(chunk.len());
         }
         if sent_all {
             entry.pending.pop_front();
@@ -909,8 +912,8 @@ where
     /// Flow-control backpressure (RFC 9113 Section 6.9): when a stream
     /// still has queued DATA that the peer's window could not absorb
     /// (`pending` non-empty), its channel is left alone. The stream
-    /// task then parks on the bounded channel (capacity 8) instead of
-    /// the connection buffering an unbounded response and eventually
+    /// task then waits, for room in its `SendQueue` or in the bounded
+    /// channel, instead of the connection buffering an unbounded response or
     /// resetting a slow consumer (notably hyper clients fetching large
     /// static files through a proxy, where WINDOW_UPDATEs arrive later
     /// than the file chunks). The queued DATA is flushed by a later
