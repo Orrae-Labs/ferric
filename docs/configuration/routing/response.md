@@ -84,7 +84,7 @@ To show your own page to clients without a login, use [`error_page 401`](/docs/c
 
 ### `status`, bans and rate limits
 
-The content of a `status` also comes after [`abuse_protection`](/docs/configuration/content/abuse-ban) and [`rate_limit`](/docs/configuration/content/rate-limit). A banned client gets a `403` instead, and a client over the limit a `429`. If a monitoring system polls a health check, allow for that in `rate_limit`, and add its address to the `allowlist` of `abuse_protection`. Denials and redirects come before both.
+The content of a `status` also comes after [`abuse_protection`](/docs/configuration/content/abuse-ban) and [`rate_limit`](/docs/configuration/content/rate-limit). A banned client gets a `403` instead, and a client over the limit a `429`. The answer itself never counts for `error_rate_threshold`. If a monitoring system polls a health check, allow for that in `rate_limit`, and add its address to the `allowlist` of `abuse_protection`. Denials and redirects come before both.
 
 ## Abort a connection
 

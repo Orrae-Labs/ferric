@@ -89,7 +89,7 @@
 #### HTTP response control
 
 - **`status` content needs the login**: with `basic_auth` or `auth_to`, a client without a login got the `body` of a `status` rule, because Ferron looked at `status` first. A `2xx` status, and any status with a `body`, now comes after authentication. Redirects, denials without a `body`, `block` and `abort` still come before it. If a health check or another public page is a `status` rule on a protected host, put it in a `location` with `basic_auth false` or `auth_to false`. For rules next to a `status 401`, `ferron-kdl2ferron` reports those that moved. It does not compare them with `auth_to`.
-- **`status` content passes bans, rate limits and compression**: the same rules now also come after `abuse_protection` and `rate_limit`, on hosts without a login too. A banned client gets a `403` instead of the content, a health check can get a `429`, and a `status` with a `body` counts for `error_rate_threshold`. If a monitoring system polls a health check, allow for that in `rate_limit`, and list its address in the `allowlist` of `abuse_protection`. `dynamic_compressed` now applies to the content.
+- **`status` content passes bans, rate limits and compression**: the same rules now also come after `abuse_protection` and `rate_limit`, on hosts without a login too. A banned client gets a `403` instead of the content, and a health check can get a `429`. If a monitoring system polls a health check, allow for that in `rate_limit`, and list its address in the `allowlist` of `abuse_protection`. `dynamic_compressed` now applies to the content.
 - **A warning for error pages that open a host**: `basic_auth false` or `auth_to false` in a `handle_error` block runs the request again without a login, so a `status` for one `url` left all other paths public. `ferron validate`, `ferron doctor` and every load now report this unless a `status` answers every path.
 - **Early hints come after the login**: with `basic_auth` or `auth_to`, a client without a login could get the `103` response with the `Link` headers of `early_hints` before the `401`. Ferron now sends it only after authentication.
 
@@ -559,6 +559,7 @@
 - **Expired bans no longer pile up in memory**: a ban was only removed when the banned client came back after it expired, so an attack from many addresses kept its memory in use until a restart. New bans now clear out expired ones.
 - **Every spelling of the whole address space gives a warning**: an `allowlist` such as `::0/0` exempts all clients as `::/0` does, but `ferron doctor` reported only the exact texts `0.0.0.0/0` and `::/0`.
 - **Events no longer scan all clients**: each rate limit violation, failed login or counted error response looked at every client with recent events, so an attack from many addresses made each of its requests more expensive. An event now removes at most 32 clients whose events have expired.
+- **`status` rules ban nobody**: the answer of a `status` rule with a `body`, such as a maintenance page with `status 503`, counted for `error_rate_threshold`, so clients that asked for it got banned. Ferron no longer counts the answer of a `status` rule.
 
 #### Rate limiting
 

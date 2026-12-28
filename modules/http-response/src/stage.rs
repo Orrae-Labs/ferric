@@ -12,6 +12,7 @@ use bytes::Bytes;
 use dashmap::DashMap;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
+use ferron_http::abuse::ConfiguredStatus;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
@@ -231,6 +232,7 @@ impl MatchedStatus {
     fn respond(self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
         let status_code = self.rule.status_code;
         ctx.res = Some(Self::build_response(self.rule, &self.path_match)?);
+        ctx.insert::<ConfiguredStatus>(());
 
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.response.status_rule_matched",
@@ -366,6 +368,7 @@ impl Stage<HttpContext> for HttpResponseStage {
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         // The pipeline runs again for `handle_error`, with other rules.
         ctx.extensions.remove::<ContentStatus>();
+        ctx.extensions.remove::<ConfiguredStatus>();
         let every_rule_continues = Self::evaluate_abort(ctx).is_continue()
             && Self::evaluate_ip_access(ctx).is_continue()
             && self.evaluate_status_rules(ctx)?.is_continue();
@@ -881,6 +884,30 @@ mod tests {
                 "{code} {child:?}"
             );
         }
+    }
+
+    // Requirement: the answer of a rule is marked, and that of a second run without a rule is not.
+    #[tokio::test]
+    async fn the_answer_of_a_rule_is_marked() {
+        let stage = HttpResponseStage::new(Arc::new(ResponseEngine::new()));
+        let entry = |argument, children| ServerConfigurationDirectiveEntry {
+            args: vec![argument],
+            children,
+            span: None,
+        };
+        let body = make_child_block(vec![("body", vec![entry(make_value_string("x"), None)])]);
+        let rule = entry(make_value_number(503), Some(body));
+        let mut ctx = make_test_context_with_request("/");
+        ctx.configuration =
+            make_config_with_layer(std::iter::once(("status".to_string(), vec![rule])).collect());
+        stage.run(&mut ctx).await.unwrap();
+        assert!(!ctx.contains::<ConfiguredStatus>());
+        StatusContentStage.run(&mut ctx).await.unwrap();
+        assert!(ctx.contains::<ConfiguredStatus>());
+
+        ctx.configuration = LayeredConfiguration::default();
+        stage.run(&mut ctx).await.unwrap();
+        assert!(!ctx.contains::<ConfiguredStatus>());
     }
 
     // Requirement: the run for `handle_error` never answers with a rule of the first run.

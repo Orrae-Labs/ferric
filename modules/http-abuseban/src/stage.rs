@@ -2,7 +2,7 @@
 
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
-use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder};
+use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder, ConfiguredStatus};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
@@ -127,7 +127,7 @@ impl AbuseProtectionStage {
             Some(AbuseProtection::Disabled) | None => return,
         };
 
-        if config.error_rate_thresholds.is_empty() {
+        if config.error_rate_thresholds.is_empty() || ctx.contains::<ConfiguredStatus>() {
             return;
         }
 
@@ -304,7 +304,9 @@ mod tests {
 
     use bytes::Bytes;
     use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+    use ferron_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
     use ferron_http::HttpRequest;
     use ferron_observability::CompositeEventSink;
     use http::Request;
@@ -728,5 +730,63 @@ mod tests {
             1,
             "a second observation must not re-log the expiry"
         );
+    }
+
+    // Requirement: a client is not banned for the error status of a `status` rule, but is for the
+    // same status from anything else.
+    #[tokio::test]
+    async fn a_configured_status_is_no_error() {
+        for is_configured in [true, false] {
+            let registry = Arc::new(AbuseRegistry::new());
+            let stage = AbuseProtectionStage::new(Arc::clone(&registry));
+            let entry = |argument, children| ServerConfigurationDirectiveEntry {
+                args: Vec::from_iter(argument),
+                children,
+                span: None,
+            };
+            let block = |directives| ServerConfigurationBlock {
+                directives: Arc::new(FxHashMap::from_iter(directives)),
+                ..Default::default()
+            };
+            let threshold = block(vec![
+                (
+                    "events".to_owned(),
+                    vec![entry(Some(ServerConfigurationValue::Number(1, None)), None)],
+                ),
+                (
+                    "status_codes".to_owned(),
+                    vec![entry(
+                        Some(ServerConfigurationValue::String("503".to_owned(), None)),
+                        None,
+                    )],
+                ),
+            ]);
+            let settings = block(vec![(
+                "error_rate_threshold".to_owned(),
+                vec![entry(None, Some(threshold))],
+            )]);
+            let mut config = LayeredConfiguration::new();
+            config.add_layer(Arc::new(block(vec![(
+                "abuse_protection".to_owned(),
+                vec![entry(None, Some(settings))],
+            )])));
+            let address: SocketAddr = "192.0.2.1:12345".parse().unwrap();
+
+            let mut ctx = make_context(address, config.clone());
+            stage.run(&mut ctx).await.unwrap();
+            ctx.res = Some(HttpResponse::BuiltinError(503, None));
+            if is_configured {
+                ctx.insert::<ConfiguredStatus>(());
+            }
+            stage.run_inverse(&mut ctx).await.unwrap();
+
+            let expected = if is_configured {
+                StageOutcome::Continue
+            } else {
+                StageOutcome::Stop
+            };
+            let mut ctx = make_context(address, config);
+            assert_eq!(stage.run(&mut ctx).await.unwrap(), expected);
+        }
     }
 }

@@ -73,6 +73,8 @@ example.com {
 
 This configuration bans an IP after 10 responses with status 404 or 403 within 60 seconds.
 
+The answer of a [`status`](/docs/configuration/routing/response) rule does not count, because you chose its code. A maintenance page with `status 503` bans nobody.
+
 ### Tune the thresholds
 
 These thresholds ban an IP for 30 minutes after 3 rate limit events in 60 seconds, or after 2 brute force failures in 120 seconds.

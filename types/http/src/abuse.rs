@@ -8,7 +8,17 @@
 use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 
+use typemap_rev::TypeMapKey;
+
 use crate::HttpContext;
+
+/// Key that marks the response of the request as one that a `status` rule of the operator gives.
+/// Its status says nothing about the client, so it is no error for `error_rate_threshold`.
+pub struct ConfiguredStatus;
+
+impl TypeMapKey for ConfiguredStatus {
+    type Value = ();
+}
 
 /// Event types that can trigger an abuse ban.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
