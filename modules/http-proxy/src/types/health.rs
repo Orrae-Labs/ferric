@@ -96,6 +96,19 @@ pub(crate) struct UpstreamHealthCheckConfig {
     pub no_verification: bool,
 }
 
+impl UpstreamHealthCheckConfig {
+    /// The text that a response body has to contain, or `None` if nothing
+    /// checks the body. A HEAD response has none, so `body_match` is unused.
+    #[inline]
+    #[must_use]
+    pub(crate) fn checked_body_text(&self) -> Option<&str> {
+        match self.method {
+            HealthCheckMethod::Get => self.body_match.as_deref(),
+            HealthCheckMethod::Head => None,
+        }
+    }
+}
+
 impl Default for UpstreamHealthCheckConfig {
     #[inline]
     fn default() -> Self {

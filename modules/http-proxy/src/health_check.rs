@@ -13,8 +13,7 @@ use ferron_core::config::ServerConfigurationBlock;
 
 use crate::types::error::with_causes;
 use crate::types::health::{
-    ExpectedStatusCodes, HealthCheckMethod, HealthCheckState, HealthCheckStateMap,
-    UpstreamHealthCheckConfig,
+    ExpectedStatusCodes, HealthCheckState, HealthCheckStateMap, UpstreamHealthCheckConfig,
 };
 use crate::types::upstream::{
     ConnectionSetup, MtlsCredentials, ProxyHeader, ResolvedUpstream, Upstream,
@@ -204,40 +203,69 @@ fn probe_connector<C>(
     }
 }
 
-/// Health check probe result.
-#[derive(Clone, Debug)]
-struct ProbeResult {
-    status_code: Option<u16>,
-    response_time: Duration,
+/// What a backend answered to a probe.
+#[derive(Debug)]
+struct ProbeResponse {
+    status: u16,
+    /// `None` if the body was empty, or not read because nothing checks it.
     body: Option<Vec<u8>>,
-    error: Option<String>,
 }
 
-/// Execute a single health check probe against an upstream.
-///
-/// Returns a `ProbeResult` containing the HTTP status, response time, optional body,
-/// and any error that occurred.
+#[derive(Debug)]
+struct ProbeResult {
+    response_time: Duration,
+    outcome: Result<ProbeResponse, ProbeError>,
+}
+
+/// Why a probe got no complete response.
+#[derive(Debug)]
+enum ProbeError {
+    InvalidUrl(http::uri::InvalidUri),
+    BuildRequest(http::Error),
+    Request(BoxError),
+    Timeout,
+    ReadBody(hyper::Error),
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidUrl(e) => write!(f, "Invalid URL: {e}"),
+            Self::BuildRequest(e) => write!(f, "Failed to build request: {e}"),
+            Self::Request(e) => write!(f, "Request error: {}", with_causes(&**e)),
+            Self::Timeout => f.write_str("Request timeout"),
+            Self::ReadBody(e) => write!(f, "Body read error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ProbeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // `Display` prints the wrapped error, and for `Request` also its causes.
+        match self {
+            Self::InvalidUrl(e) => e.source(),
+            Self::BuildRequest(e) => e.source(),
+            Self::ReadBody(e) => e.source(),
+            Self::Request(_) | Self::Timeout => None,
+        }
+    }
+}
+
 #[inline]
 async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
     let config = &upstream.settings.health_check;
     let start = SystemTime::now();
-    let method = config.method.as_str();
-    let uri = &config.uri;
-    let timeout = config.timeout;
-    let no_verification = config.no_verification;
 
     // The request keeps the hostname as its authority so the `Host` header and
     // the TLS server name stay correct, while the connector is pinned to the
     // address this probe reports on.
-    let full_url = format!("{}{}", upstream.proxy_to.trim_end_matches('/'), uri);
+    let full_url = format!("{}{}", upstream.proxy_to.trim_end_matches('/'), config.uri);
 
-    let result = execute_probe_request(
+    let outcome = execute_probe_request(
         &full_url,
-        method,
-        timeout,
-        config.body_match.as_deref(),
+        config,
         ProbeClientOptions {
-            no_verification,
+            no_verification: config.no_verification,
             mtls: upstream.mtls.clone(),
             pinned: upstream.connect_to,
             unix_socket: upstream.proxy_unix.as_deref(),
@@ -248,21 +276,11 @@ async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
 
     let response_time = start
         .elapsed()
-        .unwrap_or_else(|_| Duration::from_secs(timeout.as_secs() + 1));
+        .unwrap_or_else(|_| Duration::from_secs(config.timeout.as_secs() + 1));
 
-    match result {
-        Ok((status, body)) => ProbeResult {
-            status_code: Some(status),
-            response_time,
-            body,
-            error: None,
-        },
-        Err(e) => ProbeResult {
-            status_code: None,
-            response_time,
-            body: None,
-            error: Some(e),
-        },
+    ProbeResult {
+        response_time,
+        outcome,
     }
 }
 
@@ -287,64 +305,48 @@ struct ProbeClientOptions<'a> {
 #[inline]
 async fn execute_probe_request(
     url: &str,
-    method: &str,
-    timeout: Duration,
-    body_match: Option<&str>,
+    config: &UpstreamHealthCheckConfig,
     client: ProbeClientOptions<'_>,
-) -> Result<(u16, Option<Vec<u8>>), String> {
+) -> Result<ProbeResponse, ProbeError> {
     use bytes::Bytes;
-    use http_body_util::Full;
+    use http_body_util::{BodyExt as _, Full};
     use hyper::Request;
 
-    let url_parsed_result: Result<http::Uri, _> =
-        url.parse().map_err(|e| format!("Invalid URL: {e}"));
-    let url_parsed = match url_parsed_result {
+    let uri = match url.parse::<http::Uri>() {
         Ok(uri) => uri,
-        Err(e) => {
-            if url.contains("://") {
-                return Err(e);
-            }
-            let url = format!("http://{url}");
-            url.parse::<http::Uri>()
-                .map_err(|e| format!("Invalid URL: {e}"))?
-        }
+        Err(e) if url.contains("://") => return Err(ProbeError::InvalidUrl(e)),
+        Err(_without_scheme) => format!("http://{url}")
+            .parse()
+            .map_err(ProbeError::InvalidUrl)?,
     };
 
-    let req = Request::builder()
-        .method(method.to_uppercase().as_str())
-        .uri(url_parsed)
+    let request = Request::builder()
+        .method(config.method.as_str())
+        .uri(uri)
         .header("User-Agent", "Ferron")
         .header("Connection", "close")
         .body(Full::new(Bytes::new()))
-        .map_err(|e| format!("Failed to build request: {e}"))?;
-    let resp = match tokio::time::timeout(timeout, send_probe(client, req)).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => return Err(format!("Request error: {}", with_causes(&*e))),
-        Err(_) => return Err("Request timeout".to_string()),
+        .map_err(ProbeError::BuildRequest)?;
+    let response = match tokio::time::timeout(config.timeout, send_probe(client, request)).await {
+        Ok(response) => response.map_err(ProbeError::Request)?,
+        Err(_elapsed) => return Err(ProbeError::Timeout),
     };
 
-    let status_code = resp.status().as_u16();
+    let status = response.status().as_u16();
 
-    // Only read body when necessary (GET + body_match present). This avoids
-    // allocating and reading the full body when probes do not require it.
-    let body = if method.eq_ignore_ascii_case("GET") && body_match.is_some() {
-        use http_body_util::BodyExt;
-        match resp.collect().await {
-            Ok(body_bytes) => {
-                let bytes = body_bytes.to_bytes();
-                if bytes.is_empty() {
-                    None
-                } else {
-                    Some(bytes.to_vec())
-                }
-            }
-            Err(e) => return Err(format!("Body read error: {e}")),
-        }
+    // This avoids allocating and reading the full body when nothing checks it.
+    let body = if config.checked_body_text().is_some() {
+        let bytes = response
+            .collect()
+            .await
+            .map_err(ProbeError::ReadBody)?
+            .to_bytes();
+        (!bytes.is_empty()).then(|| bytes.to_vec())
     } else {
         None
     };
 
-    Ok((status_code, body))
+    Ok(ProbeResponse { status, body })
 }
 
 type ProbeRequest = hyper::Request<http_body_util::Full<bytes::Bytes>>;
@@ -408,20 +410,19 @@ async fn send_probe(
 
 /// Whether one probe result meets the status, response time and body expectations.
 fn probe_succeeded(config: &UpstreamHealthCheckConfig, result: &ProbeResult) -> bool {
-    result.status_code.is_some_and(|status| {
-        let status_ok = config.expect_status.matches(status);
+    result.outcome.as_ref().is_ok_and(|response| {
+        let status_ok = config.expect_status.matches(response.status);
 
         let time_ok = config
             .response_time_threshold
             .is_none_or(|threshold| result.response_time <= threshold);
 
-        let body_ok = config.method != HealthCheckMethod::Get
-            || config.body_match.as_ref().is_none_or(|body_match| {
-                result
-                    .body
-                    .as_ref()
-                    .is_some_and(|body| String::from_utf8_lossy(body).contains(body_match))
-            });
+        let body_ok = config.checked_body_text().is_none_or(|expected| {
+            response
+                .body
+                .as_ref()
+                .is_some_and(|body| String::from_utf8_lossy(body).contains(expected))
+        });
 
         status_ok && time_ok && body_ok
     })
@@ -473,7 +474,7 @@ fn record_probe_success(
         }
     }
     state.last_success_time = Some(now);
-    state.last_probe_status = result.status_code;
+    state.last_probe_status = result.outcome.as_ref().ok().map(|response| response.status);
     state.last_probe_error = None;
 }
 
@@ -491,13 +492,14 @@ fn record_probe_failure(
 
     if state.is_healthy && state.consecutive_fail_count >= config.consecutive_fails {
         state.is_healthy = false;
-        let error_msg = result.error.clone().unwrap_or_else(|| {
-            format!(
+        let error_msg = match &result.outcome {
+            Ok(response) => format!(
                 "Status {} (expected {})",
-                result.status_code.unwrap_or(0),
+                response.status,
                 expected_status_label(&config.expect_status)
-            )
-        });
+            ),
+            Err(e) => e.to_string(),
+        };
         let (health_attrs, upstream_log_id) = crate::upstream::health_upstream_attrs(upstream);
         event_sink.emit(ferron_observability::Event::Log(
             ferron_observability::LogEvent {
@@ -518,7 +520,7 @@ fn record_probe_failure(
     }
 
     state.last_failure_time = Some(now);
-    state.last_probe_error.clone_from(&result.error);
+    state.last_probe_error = result.outcome.as_ref().err().map(ToString::to_string);
 }
 
 /// Process a probe result and update health check state.
@@ -963,9 +965,11 @@ impl ProbeRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::error::ProxyError;
     use crate::types::health::{HealthCheckMethod, HealthCheckState};
     use dashmap::DashMap;
     use rustc_hash::FxBuildHasher;
+    use tokio::io::AsyncReadExt as _;
 
     fn backend(url: &str) -> Arc<ResolvedUpstream> {
         Arc::new(ResolvedUpstream {
@@ -1007,10 +1011,8 @@ mod tests {
         let upstream = backend("http://localhost:8080");
         let healthy_after = |status: u16| {
             let result = ProbeResult {
-                status_code: Some(status),
                 response_time: Duration::from_millis(1),
-                body: None,
-                error: None,
+                outcome: Ok(ProbeResponse { status, body: None }),
             };
             process_probe_result(
                 &upstream,
@@ -1049,10 +1051,11 @@ mod tests {
         let result = vec![(
             backend("http://localhost:8080"),
             ProbeResult {
-                status_code: Some(500),
                 response_time: Duration::from_millis(100),
-                body: None,
-                error: None,
+                outcome: Ok(ProbeResponse {
+                    status: 500,
+                    body: None,
+                }),
             },
         )];
 
@@ -1093,10 +1096,11 @@ mod tests {
         let fail_result = vec![(
             backend("http://localhost:8080"),
             ProbeResult {
-                status_code: Some(500),
                 response_time: Duration::from_millis(100),
-                body: None,
-                error: None,
+                outcome: Ok(ProbeResponse {
+                    status: 500,
+                    body: None,
+                }),
             },
         )];
         process_probe_result(
@@ -1121,10 +1125,11 @@ mod tests {
         let success_result = vec![(
             backend("http://localhost:8080"),
             ProbeResult {
-                status_code: Some(200),
                 response_time: Duration::from_millis(100),
-                body: None,
-                error: None,
+                outcome: Ok(ProbeResponse {
+                    status: 200,
+                    body: None,
+                }),
             },
         )];
 
@@ -1153,6 +1158,85 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_probe_names_each_cause_once() {
+        // Requirement: the log shows why a probe failed, and a chain of
+        // sources does not repeat what the message already says.
+        use std::error::Error as _;
+
+        let invalid = "http://".parse::<http::Uri>().unwrap_err();
+        let text = format!("Invalid URL: {invalid}");
+        assert_eq!(with_causes(&ProbeError::InvalidUrl(invalid)), text);
+
+        let refused_request = hyper::Request::builder()
+            .method("NOT A METHOD")
+            .body(())
+            .unwrap_err();
+        let text = format!("Failed to build request: {refused_request}");
+        assert_eq!(
+            with_causes(&ProbeError::BuildRequest(refused_request)),
+            text
+        );
+
+        assert_eq!(with_causes(&ProbeError::Timeout), "Request timeout");
+
+        let refused = std::io::Error::other("refused");
+        let request = ProbeError::Request(Box::new(ProxyError::Io(refused)));
+        assert_eq!(request.to_string(), "Request error: IO error: refused");
+        assert!(request.source().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_truncated_body_is_a_body_read_error() {
+        // Requirement: the log tells a response that ends early from a request
+        // that got no response, and names the cause once.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut upstream =
+            (*backend(&format!("http://{}", listener.local_addr().unwrap()))).clone();
+        let settings = Arc::make_mut(&mut upstream.inner.settings);
+        settings.health_check.method = HealthCheckMethod::Get;
+        settings.health_check.body_match = Some("ok".to_string());
+        let upstream = Arc::new(upstream);
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            // Unread bytes would make the close reset the connection.
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert_ne!(stream.read_buf(&mut request).await.unwrap(), 0);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nok")
+                .await
+                .unwrap();
+        };
+
+        let (result, ()) = tokio::join!(probe_upstream(&upstream), serve);
+        assert_eq!(
+            with_causes(&result.outcome.unwrap_err()),
+            "Body read error: error reading a body from connection: \
+             end of file before message length reached"
+        );
+    }
+
+    #[test]
+    fn a_head_probe_ignores_the_expected_body() {
+        // Requirement: `body_match` applies only to GET, as a HEAD response has no body.
+        let result = ProbeResult {
+            response_time: Duration::from_millis(1),
+            outcome: Ok(ProbeResponse {
+                status: 200,
+                body: None,
+            }),
+        };
+        let config = |method| UpstreamHealthCheckConfig {
+            body_match: Some("ok".to_string()),
+            method,
+            ..Default::default()
+        };
+        assert!(probe_succeeded(&config(HealthCheckMethod::Head), &result));
+        assert!(!probe_succeeded(&config(HealthCheckMethod::Get), &result));
+    }
+
+    #[test]
     fn test_response_time_threshold() {
         let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
@@ -1165,10 +1249,11 @@ mod tests {
         let result_fast = vec![(
             backend("http://localhost:8080"),
             ProbeResult {
-                status_code: Some(200),
                 response_time: Duration::from_millis(30),
-                body: None,
-                error: None,
+                outcome: Ok(ProbeResponse {
+                    status: 200,
+                    body: None,
+                }),
             },
         )];
         process_probe_result(
@@ -1189,10 +1274,11 @@ mod tests {
         let result_slow = vec![(
             backend("http://localhost:8080"),
             ProbeResult {
-                status_code: Some(200),
                 response_time: Duration::from_millis(100),
-                body: None,
-                error: None,
+                outcome: Ok(ProbeResponse {
+                    status: 200,
+                    body: None,
+                }),
             },
         )];
         process_probe_result(
@@ -1223,10 +1309,11 @@ mod tests {
         let result = vec![(
             backend("http://localhost:8080"),
             ProbeResult {
-                status_code: Some(200),
                 response_time: Duration::from_millis(50),
-                body: Some(b"status: ok".to_vec()),
-                error: None,
+                outcome: Ok(ProbeResponse {
+                    status: 200,
+                    body: Some(b"status: ok".to_vec()),
+                }),
             },
         )];
         process_probe_result(
@@ -1259,10 +1346,11 @@ mod tests {
         let result = vec![(
             backend("http://localhost:8080"),
             ProbeResult {
-                status_code: Some(200),
                 response_time: Duration::from_millis(50),
-                body: Some(b"status: fail".to_vec()),
-                error: None,
+                outcome: Ok(ProbeResponse {
+                    status: 200,
+                    body: Some(b"status: fail".to_vec()),
+                }),
             },
         )];
         process_probe_result(
@@ -1315,10 +1403,11 @@ mod tests {
         let failure = vec![(
             backend_at("http://backend:3000", "10.0.0.1"),
             ProbeResult {
-                status_code: Some(503),
                 response_time: Duration::from_millis(10),
-                body: None,
-                error: None,
+                outcome: Ok(ProbeResponse {
+                    status: 503,
+                    body: None,
+                }),
             },
         )];
 
@@ -1346,10 +1435,11 @@ mod tests {
         let failure = vec![(
             backend("http://backend:3000"),
             ProbeResult {
-                status_code: Some(503),
                 response_time: Duration::from_millis(10),
-                body: None,
-                error: None,
+                outcome: Ok(ProbeResponse {
+                    status: 503,
+                    body: None,
+                }),
             },
         )];
 
