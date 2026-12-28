@@ -29,7 +29,7 @@ use ferron_core::config::{
 };
 use ferron_core::registry::Registry;
 
-use super::client_auth_conflicts::{Statement, block_name, located_block, statements};
+use super::client_auth_conflicts::{ClientAuthStatement, block_name, located_block, statements};
 use super::tls_resolve::{HostMap, ip_key};
 use super::{
     HostBlock, Listener, TcpPort, applied_tls, client_auth_of, host_policies, merge_host_blocks,
@@ -41,7 +41,7 @@ struct Block<'a> {
     filters: &'a ServerConfigurationHostFilters,
     port: Option<u16>,
     span: Option<&'a ServerConfigurationSpan>,
-    statement: Option<Statement>,
+    statement: Option<ClientAuthStatement>,
 }
 
 impl Block<'_> {
@@ -53,7 +53,6 @@ impl Block<'_> {
         self.filters.host.is_none() && self.filters.ip.is_none()
     }
 
-    /// A warning about what the block states.
     fn warning(&self, message: String) -> ConfigurationValidatorDiagnostic {
         let stated = self.statement.as_ref();
         ConfigurationValidatorDiagnostic {
@@ -102,7 +101,7 @@ pub(crate) struct CheckedListener<'a> {
 /// A `tls` directive that can apply to a host.
 #[derive(Clone, Copy)]
 struct Supplier<'a, 'b> {
-    statement: &'b Statement,
+    statement: &'b ClientAuthStatement,
     /// The block with the directive if it is for an IP address, and not a block
     /// of the host itself.
     address_block: Option<&'b Block<'a>>,
@@ -139,7 +138,7 @@ struct Findings {
 pub(crate) struct SupplierCheck<'a> {
     blocks: Vec<Block<'a>>,
     global_config: &'a ServerConfigurationBlock,
-    global: Option<Statement>,
+    global: Option<ClientAuthStatement>,
     default_https: Option<u16>,
     policy_reader: PolicyReader,
     registry: Option<&'a Registry>,
@@ -159,7 +158,6 @@ struct ListenerView<'a, 'b> {
     policies: HostPolicies,
 }
 
-/// The policies of a host on one port.
 struct PortPolicies {
     port: u16,
     by_address: BTreeMap<Option<IpAddr>, PortPolicy>,
@@ -205,7 +203,7 @@ struct Effective<'a> {
     ip: Option<IpAddr>,
     policy: Arc<ClientAuthPolicy>,
     /// The `tls` directive that it comes from, if there is one.
-    source: Option<&'a Statement>,
+    source: Option<&'a ClientAuthStatement>,
 }
 
 impl Effective<'_> {
@@ -253,7 +251,7 @@ impl<'a> SupplierCheck<'a> {
             .directives
             .get("tls")
             .and_then(|entries| entries.last())
-            .map(|entry| Statement {
+            .map(|entry| ClientAuthStatement {
                 policy: client_auth_of(entry, None, &mut policy_reader),
                 block: located_block("tls", entry.span.as_ref()) + " of the global block",
                 span: entry.span.clone(),
@@ -686,7 +684,7 @@ impl<'a> SupplierCheck<'a> {
         https: Option<&Blocks<'a, 'b>>,
         on_listener: &Blocks<'a, 'b>,
     ) -> (Vec<Supplier<'a, 'b>>, Option<String>) {
-        let supplier = |other: &'b Block<'a>, statement: &'b Statement| Supplier {
+        let supplier = |other: &'b Block<'a>, statement: &'b ClientAuthStatement| Supplier {
             statement,
             address_block: (other.filters.ip.is_some() && !block.is_same_host(other))
                 .then_some(other),
@@ -696,7 +694,7 @@ impl<'a> SupplierCheck<'a> {
         let mut has_own_https = false;
         // Whether one of them is for the address of the block, too.
         let mut has_https_on_address = false;
-        let mut aliases: Vec<&Statement> = Vec::new();
+        let mut aliases: Vec<&ClientAuthStatement> = Vec::new();
         if let Some(https) = https {
             from_https.extend(self.global.iter().map(|statement| Supplier {
                 statement,
@@ -849,7 +847,6 @@ fn find_conflict(
         })
 }
 
-/// The texts about each block in one line.
 fn joined(texts: &BTreeMap<usize, String>) -> String {
     texts
         .values()

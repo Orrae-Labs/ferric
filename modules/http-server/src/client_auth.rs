@@ -234,7 +234,6 @@ pub(crate) enum PolicySource {
     HttpsPortAndLessSpecificBlock,
 }
 
-/// A host block of a listener.
 struct PolicyBlock {
     filters: Arc<ServerConfigurationHostFilters>,
     source: PolicySource,
@@ -250,13 +249,11 @@ struct PolicyBlock {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct RequestPolicy {
-    /// The policy of the hostname in the request.
-    requested: Arc<ClientAuthPolicy>,
+    requested_policy: Arc<ClientAuthPolicy>,
     /// `None` if no host of the listener asks for a client certificate.
     answering: Option<AnsweringBlock>,
 }
 
-/// The most specific host block for a request.
 struct AnsweringBlock {
     filters: Arc<ServerConfigurationHostFilters>,
     /// The policy of the block, whatever the request names.
@@ -270,7 +267,7 @@ impl RequestPolicy {
     /// The policies that a connection has to satisfy, all of them.
     pub(crate) fn policies(&self) -> impl Iterator<Item = &ClientAuthPolicy> {
         let answering = self.answering.as_ref().map(|block| &*block.policy);
-        std::iter::once(&*self.requested).chain(answering)
+        std::iter::once(&*self.requested_policy).chain(answering)
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
@@ -280,7 +277,7 @@ impl RequestPolicy {
     /// Whether the content may depend on who the client is: only if both the
     /// requested host and the block that answers ask for the same certificate.
     pub(crate) fn may_see_identity(&self) -> bool {
-        self.requested.is_enabled()
+        self.requested_policy.is_enabled()
             && self
                 .answering
                 .as_ref()
@@ -338,7 +335,7 @@ impl HostPolicies {
     /// What a request for `hostname` on a connection to `ip` must satisfy, or
     /// `None` if there is no host block for it.
     pub(crate) fn for_request(&self, ip: Option<IpAddr>, hostname: &str) -> Option<RequestPolicy> {
-        let requested = self.lookup(ip, Some(hostname))?;
+        let requested_policy = self.lookup(ip, Some(hostname))?;
         let answering = self
             .has_client_auth
             .then(|| self.blocks.lookup(ip, Some(hostname)))
@@ -348,11 +345,11 @@ impl HostPolicies {
             AnsweringBlock {
                 filters: Arc::clone(filters),
                 policy: policy_on(filters.ip),
-                agrees_on_address: policy_on(ip) == requested,
+                agrees_on_address: policy_on(ip) == requested_policy,
             }
         });
         Some(RequestPolicy {
-            requested,
+            requested_policy,
             answering,
         })
     }

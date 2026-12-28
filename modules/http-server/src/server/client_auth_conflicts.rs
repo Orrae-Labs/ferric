@@ -32,8 +32,7 @@ pub(crate) enum BlockMerging {
     AllPorts,
 }
 
-/// The client authentication that a `tls` directive states.
-pub(super) struct Statement {
+pub(super) struct ClientAuthStatement {
     pub(super) policy: Arc<ClientAuthPolicy>,
     /// The block with the directive.
     pub(super) block: String,
@@ -46,9 +45,9 @@ pub(super) fn statements<'a>(
     port: Option<u16>,
     block: &'a ServerConfigurationBlock,
     policy_reader: &'a mut PolicyReader,
-) -> impl Iterator<Item = Statement> + 'a {
+) -> impl Iterator<Item = ClientAuthStatement> + 'a {
     let entries = block.directives.get("tls").into_iter().flatten();
-    entries.map(move |entry| Statement {
+    entries.map(move |entry| ClientAuthStatement {
         policy: client_auth_of(entry, Some(filters), policy_reader),
         block: located_block(&block_name(filters, port), entry.span.as_ref()),
         span: entry.span.clone(),
@@ -59,11 +58,12 @@ pub(super) fn located_block(name: &str, span: Option<&ServerConfigurationSpan>) 
     format!("`{name}` ({})", format_location(None, span).trim_end())
 }
 
-/// The IP address and the hostname of a host block.
 type Host = (Option<IpAddr>, Option<String>);
 
-/// The port of a block, and what its `tls` directives state.
-type BlockStatements = (Option<u16>, Vec<Statement>);
+struct BlockStatements {
+    port: Option<u16>,
+    statements: Vec<ClientAuthStatement>,
+}
 
 /// Checks that the `tls` directives of the blocks that are merged for a host
 /// state the same client authentication. Only one of them can apply, and with
@@ -94,16 +94,19 @@ pub(crate) fn check_merged_client_auth(
             hosts
                 .entry((filters.ip.map(ip_key), filters.host.clone()))
                 .or_default()
-                .push((port_config.port, statements));
+                .push(BlockStatements {
+                    port: port_config.port,
+                    statements,
+                });
         }
     }
 
     for blocks in hosts.into_values() {
-        let has_block_without_port = blocks.iter().any(|(port, _)| port.is_none());
+        let has_block_without_port = blocks.iter().any(|block| block.port.is_none());
         // By the port, or `None` for the blocks that a block without a port is
         // merged with.
-        let mut merged: BTreeMap<Option<u16>, Statement> = BTreeMap::new();
-        for (port, statements) in blocks {
+        let mut merged: BTreeMap<Option<u16>, ClientAuthStatement> = BTreeMap::new();
+        for BlockStatements { port, statements } in blocks {
             let group = match merging {
                 #[cfg(unix)]
                 BlockMerging::AllPorts => None,
@@ -153,7 +156,10 @@ fn check_global_directives(
     Ok(())
 }
 
-fn conflict(first: &Statement, second: &Statement) -> ConfigurationValidationError {
+fn conflict(
+    first: &ClientAuthStatement,
+    second: &ClientAuthStatement,
+) -> ConfigurationValidationError {
     ConfigurationValidationError::from(format!(
         "Invalid `client_auth` - Ferron merges the host blocks {} and {}, but the first asks for \
          {} and the second for {}. Use the same `client_auth` settings in all `tls` directives of \
