@@ -8,12 +8,15 @@ use ferronconf::{Block, Directive, Span, Statement, Value};
 use kdlite::dom::Node;
 
 use crate::access::{first_value, property, text, text_property};
-use crate::translate::empty_block;
+use crate::translate::{MigrationDiagnostics, empty_block};
 
 const NOWHERE: Span = Span { line: 0, column: 0 };
 
 /// The directives for forwarded authentication.
 const AUTH_TO: [&str; 3] = ["auth_to", "auth_to_copy", "auth_to_no_verification"];
+
+/// The directives for CGI. Only `cgi` turns it on.
+const CGI: [&str; 4] = ["cgi", "cgi_environment", "cgi_extension", "cgi_interpreter"];
 
 /// What a block gets from the blocks around it.
 #[derive(Clone, Default)]
@@ -26,14 +29,24 @@ pub(crate) struct Inherited {
     nearest: HashMap<&'static str, Vec<Node<'static>>>,
     /// Whether an outer block has an `auth_to` in Ferron 3.
     has_auth_to: bool,
+    /// Whether an outer block has CGI on in Ferron 3.
+    has_cgi: bool,
 }
 
 impl Inherited {
     /// Writes the features that `nodes` have directives for, and keeps the settings
     /// for the blocks in this one.
-    pub(crate) fn enter(&mut self, nodes: &[Node<'static>], statements: &mut Vec<Statement>) {
+    pub(crate) fn enter(
+        &mut self,
+        nodes: &[Node<'static>],
+        statements: &mut Vec<Statement>,
+        diagnostics: &mut MigrationDiagnostics,
+    ) {
         if self.take(&AUTH_TO, nodes) {
             self.write_auth_to(statements);
+        }
+        if self.take(&CGI, nodes) {
+            self.write_cgi(statements, diagnostics);
         }
     }
 
@@ -126,6 +139,48 @@ impl Inherited {
         });
         statements.push(directive("auth_to", vec![string(&url)], block));
         self.has_auth_to = true;
+    }
+
+    fn write_cgi(
+        &mut self,
+        statements: &mut Vec<Statement>,
+        diagnostics: &mut MigrationDiagnostics,
+    ) {
+        if !self.is_on("cgi") {
+            if self.has_cgi {
+                statements.push(directive("cgi", vec![boolean(false)], None));
+                self.has_cgi = false;
+            }
+            return;
+        }
+        let mut block = empty_block();
+        for node in self.all("cgi_extension") {
+            let extensions = node.entries.iter().filter_map(|entry| text(&entry.value));
+            let extensions =
+                extensions.map(|name| directive("extension", vec![string(&name)], None));
+            block.statements.extend(extensions);
+        }
+        for node in self.all("cgi_interpreter") {
+            let args = node.entries.iter().map(|entry| {
+                // `#null` turns the interpreter off.
+                text(&entry.value).map_or(boolean(false), |arg| string(&arg))
+            });
+            let interpreter = directive("interpreter", args.collect(), None);
+            block.statements.push(interpreter);
+        }
+        for node in self.all("cgi_environment") {
+            let mut args = node.entries.iter().map(|entry| text(&entry.value));
+            if let (Some(Some(name)), Some(Some(value))) = (args.next(), args.next()) {
+                let args = vec![string(&name), string(&value)];
+                block.statements.push(directive("environment", args, None));
+            } else {
+                diagnostics.warn(
+                    "Directive 'cgi_environment' was ignored because it is missing a name or value.",
+                );
+            }
+        }
+        statements.push(directive("cgi", Vec::new(), Some(block)));
+        self.has_cgi = true;
     }
 }
 

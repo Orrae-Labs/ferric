@@ -19,12 +19,16 @@ use crate::translate::{MigrationDiagnostics, empty_block};
 const NOWHERE: Span = Span { line: 0, column: 0 };
 
 /// Directives about access whose Ferron 3 form a named host does not get from `*`.
-const LOST_IN_NAMED_HOSTS: [&str; 7] = [
+const LOST_IN_NAMED_HOSTS: [&str; 11] = [
     "allow",
     "auth_to",
     "auth_to_copy",
     "auth_to_no_verification",
     "block",
+    "cgi",
+    "cgi_environment",
+    "cgi_extension",
+    "cgi_interpreter",
     "forward_proxy_auth",
     "status",
 ];
@@ -142,7 +146,11 @@ impl ServerAccess {
         access.logins = globals;
         access.allowed = allowed_addresses(&self.globals);
         // The conversion of `globals` writes them.
-        access.inherited.enter(&self.globals, &mut Vec::new());
+        access.inherited.enter(
+            &self.globals,
+            &mut Vec::new(),
+            &mut MigrationDiagnostics::new(),
+        );
 
         let mut ports: Vec<Option<u16>> = name.split(',').map(port_of).collect();
         ports.dedup();
@@ -206,7 +214,7 @@ impl ServerAccess {
 }
 
 impl Access {
-    /// Writes the logins and backends of a block with these `nodes`, and returns the settings
+    /// Writes the logins of a block with these `nodes`, and what `Inherited` has, and returns the settings
     /// for the blocks in it.
     pub(crate) fn enter(
         &self,
@@ -215,7 +223,7 @@ impl Access {
         diagnostics: &mut MigrationDiagnostics,
     ) -> Self {
         let (mut inner, _) = self.write(nodes, statements, diagnostics);
-        inner.inherited.enter(nodes, statements);
+        inner.inherited.enter(nodes, statements, diagnostics);
         inner.report_overlaps(nodes, diagnostics);
         inner
     }

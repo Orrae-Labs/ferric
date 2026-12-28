@@ -390,6 +390,7 @@
 - **Names can't become directives**: `ferron-kdl2ferron` wrote the names of users, conditions, hosts, header placeholders and `rewrite` options as they were. A name with a line break or a brace became other directives in the converted configuration, and a user name with a space became another user. Such a name is now an error.
 - **Address lists in `*` apply to named hosts**: a Ferron 2 `block` or `allow` in `*` also applied to hosts such as `example.com`. In Ferron 3 it doesn't, so the output of `ferron-kdl2ferron` let blocked clients into these hosts, without a warning. The tool now copies the lists into each host that has none of its own.
 - **Forwarded authentication stays on**: `ferron-kdl2ferron` left `auth_to` in `*`, where Ferron 3 doesn't use it for named hosts, so these hosts let everyone in without a warning. It also wrote `auth_to_copy` and `auth_to_no_verification` as `auth_to` blocks without a URL, and dropped the `unix`, `limit` and `idle_timeout` options. Each host now has the one `auth_to`, with its options, that Ferron 2 used.
+- **CGI stays off**: `ferron-kdl2ferron` wrote `cgi_extension`, `cgi_interpreter` and `cgi_environment` as a `cgi` block, which turns CGI on in Ferron 3, also where Ferron 2 had no `cgi` or `cgi #false`. Only `cgi` turns it on now, and each host has the settings that it got from `*` or `globals` in Ferron 2.
 
 #### Configuration formatter
 

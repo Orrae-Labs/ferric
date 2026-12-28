@@ -548,10 +548,10 @@ fn tls_directive_translator(name: &str) -> Option<DirectiveTranslator> {
 
 fn backend_directive_translator(name: &str) -> Option<DirectiveTranslator> {
     let translator: DirectiveTranslator = match name {
-        "cgi" => DirectiveTranslator::Infallible(translate_cgi),
-        "cgi_extension" => DirectiveTranslator::Infallible(translate_cgi_extension),
-        "cgi_interpreter" => DirectiveTranslator::Infallible(translate_cgi_interpreter),
-        "cgi_environment" => DirectiveTranslator::Infallible(translate_cgi_environment),
+        // `Access::enter` writes them.
+        "cgi" | "cgi_extension" | "cgi_interpreter" | "cgi_environment" => {
+            DirectiveTranslator::Infallible(|_, _| {})
+        }
         "scgi" => DirectiveTranslator::Infallible(translate_scgi),
         "scgi_environment" => DirectiveTranslator::Infallible(translate_scgi_environment),
         "fcgi" => DirectiveTranslator::Infallible(translate_fcgi),
@@ -1326,145 +1326,6 @@ fn translate_ocsp_stapling(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
             block: Some(ocsp_block),
             span: ferronconf::Span { line: 0, column: 0 },
         }));
-}
-
-fn translate_cgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext { statements, .. } = ctx;
-    let enabled = node
-        .entries
-        .first()
-        .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
-    if enabled {
-        let cgi_block = ferronconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
-            statements: vec![],
-            span: ferronconf::Span { line: 0, column: 0 },
-        };
-        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-            trailing_comment: None,
-            name: "cgi".to_string(),
-            args: vec![],
-            block: Some(cgi_block),
-            span: ferronconf::Span { line: 0, column: 0 },
-        }));
-    }
-}
-
-fn translate_cgi_extension(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext {
-        nested_directives, ..
-    } = ctx;
-    let extensions = node
-        .entries
-        .iter()
-        .filter_map(|e| kdl_str(&e.value).map(str::to_string))
-        .collect::<Vec<_>>();
-    for ext in extensions {
-        nested_directives
-            .entry("cgi".to_string())
-            .or_insert_with(|| ferronconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
-                statements: vec![],
-                span: ferronconf::Span { line: 0, column: 0 },
-            })
-            .statements
-            .push(ferronconf::Statement::Directive(ferronconf::Directive {
-                trailing_comment: None,
-                name: "extension".to_string(),
-                args: vec![ferronconf::Value::String(
-                    ext,
-                    ferronconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferronconf::Span { line: 0, column: 0 },
-            }));
-    }
-}
-
-fn translate_cgi_interpreter(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext {
-        nested_directives, ..
-    } = ctx;
-    let args = node
-        .entries
-        .iter()
-        .map(|e| match &e.value {
-            kdlite::dom::Value::String(s) => {
-                ferronconf::Value::String(s.to_string(), ferronconf::Span { line: 0, column: 0 })
-            }
-            kdlite::dom::Value::Integer(_)
-            | kdlite::dom::Value::Float(_)
-            | kdlite::dom::Value::Bool(_)
-            | kdlite::dom::Value::Null => {
-                ferronconf::Value::Boolean(false, ferronconf::Span { line: 0, column: 0 })
-            }
-        })
-        .collect::<Vec<_>>();
-    nested_directives
-        .entry("cgi".to_string())
-        .or_insert_with(|| ferronconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
-            statements: vec![],
-            span: ferronconf::Span { line: 0, column: 0 },
-        })
-        .statements
-        .push(ferronconf::Statement::Directive(ferronconf::Directive {
-            trailing_comment: None,
-            name: "interpreter".to_string(),
-            args,
-            block: None,
-            span: ferronconf::Span { line: 0, column: 0 },
-        }));
-}
-
-fn translate_cgi_environment(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext {
-        nested_directives,
-        diagnostics,
-        ..
-    } = ctx;
-    let name = node
-        .entries
-        .first()
-        .and_then(|e| kdl_str(&e.value).map(str::to_string));
-    let value = node
-        .entries
-        .get(1)
-        .and_then(|e| kdl_str(&e.value).map(str::to_string));
-    if let (Some(name), Some(value)) = (name, value) {
-        nested_directives
-            .entry(
-                node.name()
-                    .strip_suffix("_environment")
-                    .unwrap_or_else(|| node.name())
-                    .to_string(),
-            )
-            .or_insert_with(|| ferronconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
-                statements: vec![],
-                span: ferronconf::Span { line: 0, column: 0 },
-            })
-            .statements
-            .push(ferronconf::Statement::Directive(ferronconf::Directive {
-                trailing_comment: None,
-                name: "environment".to_string(),
-                args: vec![
-                    ferronconf::Value::String(name, ferronconf::Span { line: 0, column: 0 }),
-                    ferronconf::Value::String(value, ferronconf::Span { line: 0, column: 0 }),
-                ],
-                block: None,
-                span: ferronconf::Span { line: 0, column: 0 },
-            }));
-    } else {
-        diagnostics.warn(format!(
-            "Directive '{}' was ignored because it is missing a name or value.",
-            node.name()
-        ));
-    }
 }
 
 fn translate_scgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {

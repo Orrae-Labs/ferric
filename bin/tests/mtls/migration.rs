@@ -801,3 +801,69 @@ fn options_of_forwarded_authentication_are_kept_after_a_migration() {
         assert!(config.contains(option), "{config}");
     }
 }
+
+// Requirement: CGI programs run after a migration where they ran in Ferron 2,
+// and nowhere else.
+#[cfg(unix)]
+#[test]
+fn cgi_stays_on_or_off_after_a_migration() {
+    let lab = Lab::new();
+    let root = lab.path().join("www");
+    std::fs::create_dir_all(root.join("cgi-bin")).unwrap();
+    let program = "printf 'Status: 299\\r\\nContent-Type: text/plain\\r\\n\\r\\n'\n";
+    for name in ["a.sh", "cgi-bin/a.sh"] {
+        std::fs::write(root.join(name), program).unwrap();
+    }
+    let root = format!("root \"{}\"", root.display());
+    let interpreter = "cgi_interpreter \".sh\" \"/bin/sh\"";
+    let options =
+        format!("{interpreter}\ncgi_extension \".sh\"\ncgi_environment \"NAME\" \"value\"");
+    let (on, off) = (299, 200);
+    for (blocks, in_directory, elsewhere) in [
+        (
+            format!("localhost:PORT {{\n{root}\n{options}\n}}\n"),
+            off,
+            off,
+        ),
+        (
+            format!("globals {{\n{options}\n}}\nlocalhost:PORT {{\n{root}\n}}\n"),
+            off,
+            off,
+        ),
+        (
+            format!("localhost:PORT {{\n{root}\ncgi #false\n{options}\n}}\n"),
+            off,
+            off,
+        ),
+        (
+            format!("localhost:PORT {{\n{root}\ncgi\n{interpreter}\n}}\n"),
+            on,
+            off,
+        ),
+        (
+            format!("localhost:PORT {{\n{root}\n{options}\ncgi\n}}\n"),
+            on,
+            on,
+        ),
+        // Each directive comes from the nearest block that has it.
+        (
+            format!("globals {{\ncgi\n}}\n* {{\n{options}\n}}\nlocalhost:PORT {{\n{root}\n}}\n"),
+            on,
+            on,
+        ),
+        (
+            format!(
+                "globals {{\ncgi\n}}\n* {{\ncgi #false\n}}\nlocalhost:PORT {{\n{root}\n{options}\n}}\n"
+            ),
+            off,
+            off,
+        ),
+    ] {
+        let requests = [
+            ("/cgi-bin/a.sh", None, in_directory),
+            ("/a.sh", None, elsewhere),
+        ];
+        let warnings = check_requests(&lab, &blocks, &requests);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+}
