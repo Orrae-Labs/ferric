@@ -730,7 +730,7 @@ fn write_matchers(filters: &[Filter], statements: &mut Vec<Statement>) -> Vec<St
                 expr: vec![MatcherExpression {
                     left: Operand::Identifier(variable, NOWHERE),
                     right: Operand::String(pattern.clone(), NOWHERE),
-                    op: op.clone(),
+                    op,
                     span: NOWHERE,
                 }],
                 span: NOWHERE,
