@@ -209,6 +209,7 @@ pub(crate) enum PolicySource {
     HttpsPort,
     /// Both of the above. A Unix socket serves the blocks of all ports, so
     /// either block can be the one that keeps the host private.
+    #[cfg(unix)]
     HttpsPortAndLessSpecificBlock,
 }
 
@@ -262,6 +263,7 @@ impl HostPolicies {
                 PolicySource::Stated(policy) => Some(Arc::clone(policy)),
                 PolicySource::LessSpecificBlock => less_specific,
                 PolicySource::HttpsPort => https().or(less_specific),
+                #[cfg(unix)]
                 PolicySource::HttpsPortAndLessSpecificBlock => https()
                     .filter(|policy| policy.is_enabled())
                     .or(less_specific),

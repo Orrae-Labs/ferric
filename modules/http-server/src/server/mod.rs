@@ -207,6 +207,13 @@ impl Listener {
     }
 
     /// The TCP port, or `None` for Unix sockets.
+    #[cfg_attr(
+        not(unix),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "only Unix has listeners without a port"
+        )
+    )]
     const fn port(self) -> Option<u16> {
         match self {
             Self::Tcp(port) => Some(port.number()),

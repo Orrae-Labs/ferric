@@ -409,6 +409,10 @@ pub(crate) fn discard_connection_to_pool(
 /// can be used again. Returns whether the connection was stored.
 fn release_slot(
     local_limit_key: Option<&Arc<ResolvedUpstream>>,
+    #[cfg_attr(
+        not(unix),
+        expect(unused_variables, reason = "only Unix has a pool for Unix sockets")
+    )]
     is_unix: bool,
     connection: Option<(PoolKey, SendRequestWrapper)>,
 ) -> bool {
@@ -418,8 +422,6 @@ fn release_slot(
         if is_unix {
             return Some(Rc::clone(&pools.unix_pool));
         }
-        #[cfg(not(unix))]
-        let _tcp_only = is_unix;
         Some(Rc::clone(&pools.tcp_pool))
     });
     pool.is_some_and(|pool| pool.release(local_limit_key, connection))

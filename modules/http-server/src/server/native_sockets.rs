@@ -53,7 +53,7 @@ pub(super) enum ConnectionAddr {
         local_address: SocketAddr,
     },
     #[cfg_attr(
-        not(unix),
+        not(any(unix, test)),
         expect(
             dead_code,
             reason = "only the Unix listener creates Unix socket connections"
