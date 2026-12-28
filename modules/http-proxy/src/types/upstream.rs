@@ -79,6 +79,9 @@ pub struct BackendSettings {
 )]
 pub(crate) struct ConnectionSetup {
     /// Offer HTTP/2 as well as HTTP/1.1.
+    // FIXME: `http2` has no effect with `http2_only`, but it still tells
+    // backends apart. Hosts with `http2_only` that differ only in it share
+    // neither connections, the connection limit nor the health of the backend.
     pub http2: bool,
     /// Use HTTP/2 only.
     pub http2_only: bool,

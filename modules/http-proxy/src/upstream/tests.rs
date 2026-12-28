@@ -55,7 +55,7 @@ fn cb_view<'a>(
     config: &'a crate::config::CircuitBreakerConfig,
     sink: &'a ferron_observability::CompositeEventSink,
 ) -> crate::upstream::circuit::CircuitBreaker<'a> {
-    crate::upstream::circuit::CircuitBreaker::new(None, None, config, sink, None, false)
+    crate::upstream::circuit::CircuitBreaker::new(None, None, Some(config), sink, None, false)
 }
 
 fn select_among_all(
@@ -342,15 +342,12 @@ fn test_backend_set_reports_overloaded_exclusions() {
             ..Default::default()
         },
     );
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
-        ..Default::default()
-    };
+    let circuit_breaker = crate::config::CircuitBreakerConfig::default();
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = crate::upstream::circuit::CircuitBreaker::new(
         Some(&circuit_breaker_state),
         None,
-        &circuit_breaker,
+        Some(&circuit_breaker),
         &sink,
         None,
         false,
@@ -402,15 +399,12 @@ fn test_backend_set_reoffers_circuit_refused_backend_on_next_round() {
             ..Default::default()
         },
     );
-    let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
-        ..Default::default()
-    };
+    let circuit_breaker = crate::config::CircuitBreakerConfig::default();
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = crate::upstream::circuit::CircuitBreaker::new(
         Some(&circuit_breaker_state),
         None,
-        &circuit_breaker,
+        Some(&circuit_breaker),
         &sink,
         None,
         false,

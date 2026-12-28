@@ -11,7 +11,7 @@ use hyper::{Request, Response};
 use tokio::io::{AsyncRead, AsyncWrite};
 use zincio_hyper::ZincioIo;
 
-use crate::connections::{PoolKey, PooledConnection};
+use crate::connections::{PoolKey, PooledConnection, Readiness};
 use crate::types::error::{ProxyError, with_causes};
 use crate::types::upstream::ResolvedUpstream;
 
@@ -169,38 +169,28 @@ impl SendRequestWrapper {
         }
     }
 
-    /// Check readiness of the underlying connection.
-    ///
-    /// Returns `(is_ready, should_keep_in_pool)`:
-    /// - `(true, true)`: ready, caller should use `take_inner()` to extract
-    /// - `(false, true)`: not ready yet, keep in pool (connection is alive)
-    /// - `(_, false)`: dead/stale, discard
+    /// A connection that is ready but was idle for longer than `timeout` is dead.
     #[inline]
-    pub(crate) fn check_ready(&self, timeout: Option<Duration>) -> (bool, bool) {
-        let Some(ref inner) = self.inner else {
-            return (false, false);
-        };
-        let closed = match inner {
-            SendRequestInner::Http1(s) => s.is_closed(),
-            SendRequestInner::Http2(s) => s.is_closed(),
-        };
-        let ready = match inner {
-            SendRequestInner::Http1(s) => s.is_ready(),
-            SendRequestInner::Http2(s) => s.is_ready(),
-        };
-        if closed {
-            return (false, false);
+    pub(crate) fn check_ready(&self, timeout: Option<Duration>) -> Readiness {
+        if self.is_closed() {
+            return Readiness::Dead;
         }
-        if ready {
-            if timeout.is_some_and(|t| self.last_used.elapsed() > t) {
-                return (false, false);
-            }
-            return (true, true);
+        let is_ready = match &self.inner {
+            Some(SendRequestInner::Http1(s)) => s.is_ready(),
+            Some(SendRequestInner::Http2(s)) => s.is_ready(),
+            None => false,
+        };
+        if !is_ready {
+            // Intentionally do NOT refresh `last_used` here: it marks the last
+            // actual send, and refreshing on every busy poll would defeat idle
+            // expiry (a perpetually-busy connection would look forever fresh).
+            return Readiness::Busy;
         }
-        // Intentionally do NOT refresh `last_used` here: it marks the last
-        // actual send, and refreshing on every busy poll would defeat idle
-        // expiry (a perpetually-busy connection would look forever fresh).
-        (false, true)
+        if timeout.is_some_and(|t| self.last_used.elapsed() > t) {
+            Readiness::Dead
+        } else {
+            Readiness::Ready
+        }
     }
 
     /// Wait until the connection becomes ready, closed, or the idle timeout elapses.
@@ -365,8 +355,6 @@ pub(crate) struct PoolReturnInfo {
     wrapper: Option<SendRequestWrapper>,
     /// Local limit key, if one was applied.
     local_limit_key: Option<Arc<ResolvedUpstream>>,
-    /// Whether this is a Unix pool connection.
-    is_unix: bool,
 }
 
 impl PoolReturnInfo {
@@ -378,11 +366,7 @@ impl PoolReturnInfo {
     /// upstream key.
     #[inline]
     #[must_use]
-    pub(crate) fn from_item(
-        mut item: PooledConnection,
-        wrapper: SendRequestWrapper,
-        is_unix: bool,
-    ) -> Self {
+    pub(crate) fn from_item(mut item: PooledConnection, wrapper: SendRequestWrapper) -> Self {
         // Disarm accounting; `item` still drops normally (freeing its `Rc`),
         // but no longer touches `outstanding` counts (handled on return).
         let (key, local_limit_key) = item.disarm();
@@ -391,7 +375,6 @@ impl PoolReturnInfo {
             key,
             wrapper: Some(wrapper),
             local_limit_key,
-            is_unix,
         }
     }
 
@@ -416,11 +399,7 @@ impl PoolReturnInfo {
     pub(crate) fn discard(mut self) {
         let _ = self.wrapper.take();
         if let Some(key) = self.key.take() {
-            crate::connections::discard_connection_to_pool(
-                &key,
-                self.local_limit_key.as_ref(),
-                self.is_unix,
-            );
+            crate::connections::discard_connection_to_pool(&key, self.local_limit_key.as_ref());
         }
     }
 }
@@ -437,7 +416,6 @@ impl Drop for PoolReturnInfo {
                 key,
                 wrapper,
                 self.local_limit_key.as_ref(),
-                self.is_unix,
             );
         }
     }

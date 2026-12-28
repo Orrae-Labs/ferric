@@ -36,7 +36,6 @@ impl Default for RetryBudgetConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct CircuitBreakerConfig {
-    pub enabled: bool,
     pub max_fails: u64,
     pub window: Duration,
     pub open_duration: Duration,
@@ -52,7 +51,6 @@ impl Default for CircuitBreakerConfig {
     #[inline]
     fn default() -> Self {
         Self {
-            enabled: true,
             max_fails: 5,
             window: Duration::from_secs(30),
             open_duration: Duration::from_secs(5),
@@ -79,7 +77,8 @@ impl Default for CircuitBreakerConfig {
 pub(crate) struct ProxyConfig {
     pub upstreams: Vec<Upstream>,
     pub algorithm: LoadBalancerAlgorithm,
-    pub circuit_breaker: CircuitBreakerConfig,
+    /// `None` if the circuit breaker is disabled.
+    pub circuit_breaker: Option<CircuitBreakerConfig>,
     pub retry_connection: bool,
     pub max_retries_per_upstream: u32,
     /// Delay between same-upstream retry attempts (plus up to 25% jitter).
@@ -110,7 +109,7 @@ impl Default for ProxyConfig {
         Self {
             upstreams: Vec::new(),
             algorithm: LoadBalancerAlgorithm::TwoRandomChoices,
-            circuit_breaker: CircuitBreakerConfig::default(),
+            circuit_breaker: Some(CircuitBreakerConfig::default()),
             retry_connection: true,
             max_retries_per_upstream: 1,
             retry_interval: Duration::from_millis(200),
@@ -130,6 +129,15 @@ impl Default for ProxyConfig {
             generation: 0,
             ca_bundle: None,
         }
+    }
+}
+
+impl ProxyConfig {
+    /// Zero if the circuit breaker is disabled.
+    pub(crate) fn slow_start_duration(&self) -> Duration {
+        self.circuit_breaker
+            .as_ref()
+            .map_or(Duration::ZERO, |config| config.slow_start_duration)
     }
 }
 

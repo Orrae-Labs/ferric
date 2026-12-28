@@ -38,7 +38,8 @@ pub(super) struct Acquisition {
 pub(crate) struct CircuitBreaker<'a> {
     state: Option<&'a CircuitBreakerStateMap>,
     flapping_state: Option<&'a FlappingStateMap>,
-    config: &'a CircuitBreakerConfig,
+    /// `None` if the circuit breaker is disabled.
+    config: Option<&'a CircuitBreakerConfig>,
     event_sink: &'a ferron_observability::CompositeEventSink,
     event_trace_context: Option<ferron_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
@@ -50,7 +51,7 @@ impl<'a> CircuitBreaker<'a> {
     pub(crate) const fn new(
         state: Option<&'a CircuitBreakerStateMap>,
         flapping_state: Option<&'a FlappingStateMap>,
-        config: &'a CircuitBreakerConfig,
+        config: Option<&'a CircuitBreakerConfig>,
         event_sink: &'a ferron_observability::CompositeEventSink,
         event_trace_context: Option<ferron_observability::EventTraceContext>,
         metrics_resolved_ip: bool,
@@ -73,8 +74,9 @@ impl<'a> CircuitBreaker<'a> {
 
     #[inline]
     #[must_use]
-    pub(super) const fn slow_start_duration(&self) -> Duration {
-        self.config.slow_start_duration
+    pub(super) fn slow_start_duration(&self) -> Duration {
+        self.config
+            .map_or(Duration::ZERO, |config| config.slow_start_duration)
     }
 
     #[inline]
@@ -84,10 +86,7 @@ impl<'a> CircuitBreaker<'a> {
     }
 
     fn refusal(&self, upstream: &Arc<ResolvedUpstream>) -> Option<Refusal> {
-        if !self.config.enabled {
-            return None;
-        }
-
+        let config = self.config?;
         let state = self.state.and_then(|s| s.get(upstream))?;
         match state.status.load() {
             CircuitStatus::Closed => None,
@@ -95,7 +94,7 @@ impl<'a> CircuitBreaker<'a> {
                 let is_open_period_over = state
                     .opened_at
                     .read()
-                    .is_some_and(|opened_at| opened_at.elapsed() >= self.config.open_duration);
+                    .is_some_and(|opened_at| opened_at.elapsed() >= config.open_duration);
                 (!is_open_period_over).then_some(Refusal::CircuitOpen)
             }
             CircuitStatus::HalfOpen => state
@@ -113,16 +112,11 @@ impl<'a> CircuitBreaker<'a> {
         &self,
         upstream: &Arc<ResolvedUpstream>,
     ) -> Option<CircuitReading> {
-        let status = self
-            .config
-            .enabled
-            .then_some(self.state)
-            .flatten()
-            .and_then(|s| s.get(upstream))
-            .map(|s| s.status.load());
-        status.map(|status| CircuitReading {
+        let config = self.config?;
+        let status = self.state?.get(upstream)?.status.load();
+        Some(CircuitReading {
             status,
-            is_flapping: (self.config.flapping_transitions > 0)
+            is_flapping: (config.flapping_transitions > 0)
                 .then_some(self.flapping_state)
                 .flatten()
                 .and_then(|s| s.get(upstream))
@@ -145,11 +139,7 @@ impl<'a> CircuitBreaker<'a> {
             state_changed: false,
         };
 
-        if !self.config.enabled {
-            return admitted_unchanged;
-        }
-
-        let Some(circuit_breaker_state) = self.state else {
+        let (Some(config), Some(circuit_breaker_state)) = (self.config, self.state) else {
             return admitted_unchanged;
         };
 
@@ -161,7 +151,7 @@ impl<'a> CircuitBreaker<'a> {
                     is_entry_created = true;
                     crate::types::circuit::CircuitBreakerState::default()
                 });
-            state.recent_failures = new_recent_failures(self.config.max_fails);
+            state.recent_failures = new_recent_failures(config.max_fails);
             state.downgrade()
         });
 
@@ -171,13 +161,13 @@ impl<'a> CircuitBreaker<'a> {
                 state_changed: is_entry_created,
             },
             CircuitStatus::Open => {
-                let Some(opened_at) = self.open_period_elapsed(&state) else {
+                let Some(opened_at) = Self::open_period_elapsed(config, &state) else {
                     return Acquisition {
                         result: Err(Refusal::CircuitOpen),
                         state_changed: is_entry_created,
                     };
                 };
-                self.enter_half_open(&state, upstream, opened_at);
+                self.enter_half_open(config, &state, upstream, opened_at);
                 Acquisition {
                     result: Ok(()),
                     state_changed: true,
@@ -201,7 +191,10 @@ impl<'a> CircuitBreaker<'a> {
     /// For an open circuit, the time it opened, if the open period has elapsed.
     ///
     /// A missing open time (a rare edge case) is reset to now, so the circuit stays open.
-    fn open_period_elapsed(&self, state: &CircuitBreakerState) -> Option<Instant> {
+    fn open_period_elapsed(
+        config: &CircuitBreakerConfig,
+        state: &CircuitBreakerState,
+    ) -> Option<Instant> {
         let mut opened_at_ref = state.opened_at.upgradable_read();
         if opened_at_ref.is_none() {
             opened_at_ref.with_upgraded(|r| {
@@ -214,12 +207,13 @@ impl<'a> CircuitBreaker<'a> {
         let opened_at = *opened_at_ref;
         drop(opened_at_ref);
         // `None` here means something else cleared the value; the circuit stays closed to new traffic
-        opened_at.filter(|opened_at| opened_at.elapsed() >= self.config.open_duration)
+        opened_at.filter(|opened_at| opened_at.elapsed() >= config.open_duration)
     }
 
     /// Move an open circuit to half-open and emit the transition events.
     fn enter_half_open(
         &self,
+        config: &CircuitBreakerConfig,
         state: &CircuitBreakerState,
         upstream: &Arc<ResolvedUpstream>,
         opened_at: Instant,
@@ -240,7 +234,7 @@ impl<'a> CircuitBreaker<'a> {
         }
         crate::upstream::flapping::record_circuit_transition(
             self.flapping_state,
-            self.config,
+            config,
             upstream,
             Instant::now(),
             self.event_sink,
@@ -290,6 +284,7 @@ impl<'a> CircuitBreaker<'a> {
     /// `old_status` is the state left, or `None` for a circuit created by this failure.
     fn open_circuit(
         &self,
+        config: &CircuitBreakerConfig,
         state: &CircuitBreakerState,
         upstream: &Arc<ResolvedUpstream>,
         now: Instant,
@@ -305,7 +300,7 @@ impl<'a> CircuitBreaker<'a> {
         *state.opened_at.write() = Some(now);
         crate::upstream::flapping::record_circuit_transition(
             self.flapping_state,
-            self.config,
+            config,
             upstream,
             Instant::now(),
             self.event_sink,
@@ -348,8 +343,11 @@ impl<'a> CircuitBreaker<'a> {
         status: u16,
         upstream_time_secs: Option<f64>,
     ) -> bool {
-        let is_5xx_failure = self.config.record_5xx && (500..600).contains(&status);
-        let is_latency_failure = self.config.latency_threshold.is_some_and(|threshold| {
+        let Some(config) = self.config else {
+            return false;
+        };
+        let is_5xx_failure = config.record_5xx && (500..600).contains(&status);
+        let is_latency_failure = config.latency_threshold.is_some_and(|threshold| {
             upstream_time_secs.is_some_and(|t| Duration::from_secs_f64(t) > threshold)
         });
 
@@ -362,11 +360,7 @@ impl<'a> CircuitBreaker<'a> {
 
     /// Returns whether the circuit changed state or was created by this failure.
     pub(crate) fn record_failure(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
-        if !self.config.enabled {
-            return false;
-        }
-
-        let Some(circuit_breaker_state) = self.state else {
+        let (Some(config), Some(circuit_breaker_state)) = (self.config, self.state) else {
             return false;
         };
 
@@ -376,11 +370,12 @@ impl<'a> CircuitBreaker<'a> {
             .get(upstream)
             .filter(|state| {
                 // Keep the existing entry only when its failure queue matches `max_fails`
-                let recent_failures_would_some = self.config.max_fails > 1;
+                let recent_failures_would_some = config.max_fails > 1;
                 if recent_failures_would_some {
-                    state.recent_failures.as_ref().is_some_and(|q| {
-                        q.capacity() == failure_window_capacity(self.config.max_fails)
-                    })
+                    state
+                        .recent_failures
+                        .as_ref()
+                        .is_some_and(|q| q.capacity() == failure_window_capacity(config.max_fails))
                 } else {
                     state.recent_failures.is_none()
                 }
@@ -392,13 +387,14 @@ impl<'a> CircuitBreaker<'a> {
                         is_entry_created = true;
                         crate::types::circuit::CircuitBreakerState::default()
                     });
-                state.recent_failures = new_recent_failures(self.config.max_fails);
+                state.recent_failures = new_recent_failures(config.max_fails);
                 state.downgrade()
             });
 
         match state.status.load() {
             CircuitStatus::HalfOpen => {
                 self.open_circuit(
+                    config,
                     &state,
                     upstream,
                     now,
@@ -421,10 +417,11 @@ impl<'a> CircuitBreaker<'a> {
             CircuitStatus::Closed
                 if state.recent_failures.as_ref().is_none_or(|rf| {
                     rf.force_push(now)
-                        .is_some_and(|timestamp| now.duration_since(timestamp) < self.config.window)
+                        .is_some_and(|timestamp| now.duration_since(timestamp) < config.window)
                 }) =>
             {
                 self.open_circuit(
+                    config,
                     &state,
                     upstream,
                     now,
@@ -433,7 +430,7 @@ impl<'a> CircuitBreaker<'a> {
                         |upstream_id| {
                             format!(
                                 "Upstream {upstream_id} circuit opened after {} failures within {:?}",
-                                self.config.max_fails, self.config.window
+                                config.max_fails, config.window
                             )
                         },
                         "Upstream circuit opened",
@@ -447,11 +444,7 @@ impl<'a> CircuitBreaker<'a> {
 
     /// Returns whether this success closed the circuit.
     fn record_success(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
-        if !self.config.enabled {
-            return false;
-        }
-
-        let Some(circuit_breaker_state) = self.state else {
+        let (Some(config), Some(circuit_breaker_state)) = (self.config, self.state) else {
             return false;
         };
 
@@ -470,7 +463,7 @@ impl<'a> CircuitBreaker<'a> {
         state.half_open_in_flight.store(false, Ordering::Relaxed);
         let half_open_pass_count = state.half_open_pass_count.fetch_add(1, Ordering::Relaxed) + 1;
 
-        if half_open_pass_count >= self.config.consecutive_passes {
+        if half_open_pass_count >= config.consecutive_passes {
             state.status.store(CircuitStatus::Closed);
             *state.opened_at.write() = None;
             state.half_open_pass_count.store(0, Ordering::Relaxed);
@@ -479,7 +472,7 @@ impl<'a> CircuitBreaker<'a> {
             }
             // Record slow-start recovery timestamp so the LB applies a decaying
             // virtual connection penalty, preventing thundering herd.
-            if self.config.slow_start_duration > Duration::ZERO {
+            if config.slow_start_duration > Duration::ZERO {
                 if let Some(ssra) = &state.slow_start_recovery_at {
                     *ssra.write() = Some(Instant::now());
                 } else {
@@ -494,7 +487,7 @@ impl<'a> CircuitBreaker<'a> {
             }
             crate::upstream::flapping::record_circuit_transition(
                 self.flapping_state,
-                self.config,
+                config,
                 upstream,
                 Instant::now(),
                 self.event_sink,
@@ -506,7 +499,7 @@ impl<'a> CircuitBreaker<'a> {
                     level: ferron_observability::LogLevel::Info,
                     message: format!(
                         "Upstream {upstream_id} circuit closed after {} successful half-open request(s)",
-                        self.config.consecutive_passes
+                        config.consecutive_passes
                     ),
                     summary: "Upstream circuit closed".into(),
                     target: crate::LOG_TARGET,

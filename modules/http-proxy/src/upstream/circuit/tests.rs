@@ -41,7 +41,7 @@ fn cb_view<'a>(
     config: &'a crate::config::CircuitBreakerConfig,
     sink: &'a ferron_observability::CompositeEventSink,
 ) -> CircuitBreaker<'a> {
-    CircuitBreaker::new(Some(state), None, config, sink, None, false)
+    CircuitBreaker::new(Some(state), None, Some(config), sink, None, false)
 }
 
 /// What the request gets that moves an open circuit to half-open.
@@ -63,7 +63,6 @@ fn test_circuit_breaker_opens_after_transport_failures() {
         Arc::new(DashMap::with_hasher(FxBuildHasher));
     let upstream = make_upstream("http://backend1");
     let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
         max_fails: 2,
         window: Duration::from_secs(30),
         open_duration: Duration::from_secs(30),
@@ -98,7 +97,6 @@ fn test_backend_set_skips_open_circuit_breaker_backend() {
     let circuit_breaker_state: CircuitBreakerStateMap =
         Arc::new(DashMap::with_hasher(FxBuildHasher));
     let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
         max_fails: 1,
         window: Duration::from_secs(30),
         open_duration: Duration::from_secs(30),
@@ -146,7 +144,6 @@ fn test_try_acquire_delegates_decision_to_is_available() {
         Arc::new(DashMap::with_hasher(FxBuildHasher));
     let upstream = make_upstream("http://backend1");
     let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
         max_fails: 1,
         window: Duration::from_secs(30),
         open_duration: Duration::from_secs(1),
@@ -217,7 +214,6 @@ fn test_circuit_breaker_transitions_to_half_open_and_closes_after_success() {
         Arc::new(DashMap::with_hasher(FxBuildHasher));
     let upstream = make_upstream("http://backend1");
     let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
         max_fails: 1,
         window: Duration::from_secs(30),
         open_duration: Duration::from_secs(1),
@@ -265,7 +261,6 @@ fn test_circuit_breaker_reopens_after_half_open_failure() {
         Arc::new(DashMap::with_hasher(FxBuildHasher));
     let upstream = make_upstream("http://backend1");
     let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
         max_fails: 1,
         window: Duration::from_secs(30),
         open_duration: Duration::from_secs(30),
@@ -313,7 +308,6 @@ fn test_circuit_breaker_ignores_5xx_when_record_5xx_false() {
         Arc::new(DashMap::with_hasher(FxBuildHasher));
     let upstream = make_upstream("http://backend1");
     let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
         max_fails: 1,
         window: Duration::from_secs(30),
         open_duration: Duration::from_secs(30),
@@ -340,7 +334,6 @@ fn test_circuit_breaker_trips_on_5xx_when_record_5xx_true() {
         Arc::new(DashMap::with_hasher(FxBuildHasher));
     let upstream = make_upstream("http://backend1");
     let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
         max_fails: 1,
         window: Duration::from_secs(30),
         open_duration: Duration::from_secs(30),
@@ -367,7 +360,6 @@ fn test_circuit_breaker_trips_on_high_latency() {
         Arc::new(DashMap::with_hasher(FxBuildHasher));
     let upstream = make_upstream("http://backend1");
     let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
         max_fails: 1,
         window: Duration::from_secs(30),
         open_duration: Duration::from_secs(30),
@@ -398,7 +390,6 @@ fn test_circuit_breaker_ignores_latency_when_not_configured() {
         Arc::new(DashMap::with_hasher(FxBuildHasher));
     let upstream = make_upstream("http://backend1");
     let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
         max_fails: 1,
         window: Duration::from_secs(30),
         open_duration: Duration::from_secs(30),
@@ -429,7 +420,6 @@ fn test_circuit_breaker_latency_below_threshold_does_not_trip() {
         Arc::new(DashMap::with_hasher(FxBuildHasher));
     let upstream = make_upstream("http://backend1");
     let circuit_breaker = crate::config::CircuitBreakerConfig {
-        enabled: true,
         max_fails: 1,
         window: Duration::from_secs(30),
         open_duration: Duration::from_secs(30),
@@ -452,4 +442,37 @@ fn test_circuit_breaker_latency_below_threshold_does_not_trip() {
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
     assert!(cb.is_available(&upstream));
+}
+
+#[test]
+fn a_disabled_circuit_breaker_ignores_an_open_circuit_and_records_nothing() {
+    let state: CircuitBreakerStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
+    let open = make_upstream("http://open");
+    let unknown = make_upstream("http://unknown");
+    state.insert(
+        open.clone(),
+        CircuitBreakerState {
+            status: Arc::new(AtomicCircuitStatus::new(CircuitStatus::Open)),
+            opened_at: Arc::new(RwLock::new(Some(Instant::now()))),
+            ..Default::default()
+        },
+    );
+    let config = crate::config::CircuitBreakerConfig::default();
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    let enabled = cb_view(&state, &config, &sink);
+    assert!(!enabled.is_available(&open));
+
+    let disabled = CircuitBreaker::new(Some(&state), None, None, &sink, None, false);
+    assert!(disabled.is_available(&open));
+    assert!(disabled.upstream_state(&open).is_none());
+    assert_eq!(
+        disabled.try_acquire(&unknown),
+        Acquisition {
+            result: Ok(()),
+            state_changed: false,
+        }
+    );
+    assert!(!disabled.record_failure(&unknown));
+    assert!(!disabled.record_response(&unknown, 500, None));
+    assert_eq!(state.len(), 1);
 }

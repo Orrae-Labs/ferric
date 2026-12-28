@@ -382,12 +382,13 @@ fn parse_proxy_block(
             }
             "circuit_breaker" => {
                 if let Some(enabled) = first_flag(entries) {
-                    cfg.circuit_breaker.enabled = enabled;
-                    if enabled
-                        && let Some(children) = entries.first().and_then(|e| e.children.as_ref())
-                    {
-                        parse_circuit_breaker(children, &mut cfg.circuit_breaker);
-                    }
+                    cfg.circuit_breaker = enabled.then(|| {
+                        let mut circuit_breaker = CircuitBreakerConfig::default();
+                        if let Some(children) = entries.first().and_then(|e| e.children.as_ref()) {
+                            parse_circuit_breaker(children, &mut circuit_breaker);
+                        }
+                        circuit_breaker
+                    });
                 }
             }
             "max_retries_per_upstream" => {

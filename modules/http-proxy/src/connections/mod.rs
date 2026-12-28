@@ -24,6 +24,12 @@ use crate::types::upstream::ResolvedUpstream;
 )]
 pub(crate) use stats::*;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::pool::Readiness;
+
 /// What a pooled connection was opened for. A connection is only used again for
 /// an equal key.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -127,8 +133,7 @@ fn record_evictions(thread_id: ThreadId, evicted: Evicted<PoolKey, SendRequestWr
     }
 }
 
-/// Whether a pooled connection is ready, and whether it is worth keeping.
-fn check_ready(key: &PoolKey, connection: &SendRequestWrapper) -> (bool, bool) {
+fn check_ready(key: &PoolKey, connection: &SendRequestWrapper) -> Readiness {
     connection.check_ready(Some(key.upstream.idle_timeout))
 }
 
@@ -332,13 +337,12 @@ pub(crate) fn return_connection_to_pool(
     key: &PoolKey,
     wrapper: SendRequestWrapper,
     local_limit_key: Option<&Arc<ResolvedUpstream>>,
-    is_unix: bool,
 ) {
     if key.generation != current_generation() {
         drop(wrapper);
-        return discard_connection_to_pool(key, local_limit_key, is_unix);
+        return discard_connection_to_pool(key, local_limit_key);
     }
-    let stored = release_slot(local_limit_key, is_unix, Some((key.clone(), wrapper)));
+    let stored = release_slot(&key.upstream, local_limit_key, Some((key.clone(), wrapper)));
     POOL_STATS.record_return(get_tls_thread_id(), &key.upstream, stored);
 }
 
@@ -356,31 +360,19 @@ pub(crate) fn return_connection_to_pool(
 pub(crate) fn discard_connection_to_pool(
     key: &PoolKey,
     local_limit_key: Option<&Arc<ResolvedUpstream>>,
-    is_unix: bool,
 ) {
-    release_slot(local_limit_key, is_unix, None);
+    release_slot(&key.upstream, local_limit_key, None);
     POOL_STATS.record_return(get_tls_thread_id(), &key.upstream, false);
 }
 
 /// Gives a slot back to the pool of this thread, with its connection if that
 /// can be used again. Returns whether the connection was stored.
 fn release_slot(
+    upstream: &ResolvedUpstream,
     local_limit_key: Option<&Arc<ResolvedUpstream>>,
-    #[cfg_attr(
-        not(unix),
-        expect(unused_variables, reason = "only Unix has a pool for Unix sockets")
-    )]
-    is_unix: bool,
     connection: Option<(PoolKey, SendRequestWrapper)>,
 ) -> bool {
-    let pool = TLS_POOLS.with(|tls| {
-        let pools = tls.get()?;
-        #[cfg(unix)]
-        if is_unix {
-            return Some(Rc::clone(&pools.unix_pool));
-        }
-        Some(Rc::clone(&pools.tcp_pool))
-    });
+    let pool = TLS_POOLS.with(|tls| tls.get().map(|pools| Rc::clone(pools.pool_for(upstream))));
     pool.is_some_and(|pool| pool.release(local_limit_key, connection))
 }
 
@@ -508,7 +500,7 @@ mod tests {
         assert_eq!(get_stats_snapshot(&up), (0, 1)); // stats: (idle, outstanding)
 
         let wrapper = conn.inner_mut().take().expect("invalid connection state");
-        let ret_info = crate::send_request::PoolReturnInfo::from_item(conn, wrapper, false);
+        let ret_info = crate::send_request::PoolReturnInfo::from_item(conn, wrapper);
         drop(ret_info);
 
         // There should be one idle connection that's just returned to the pool
@@ -523,7 +515,7 @@ mod tests {
         assert_eq!(get_stats_snapshot(&up), (0, 1)); // stats: (idle, outstanding)
 
         let wrapper = conn.inner_mut().take().expect("invalid connection state");
-        let ret_info = crate::send_request::PoolReturnInfo::from_item(conn, wrapper, false);
+        let ret_info = crate::send_request::PoolReturnInfo::from_item(conn, wrapper);
         ret_info.discard();
 
         // There should be zero idle connections (the connection is discarded earlier)

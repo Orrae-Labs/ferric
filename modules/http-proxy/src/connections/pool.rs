@@ -34,6 +34,49 @@ pub(super) type Pulled<K, L, I> = (PoolItem<K, L, I>, Evicted<K, I>);
 /// An idle connection, if there is one, and the unusable ones found on the way.
 pub(super) type PulledIdle<K, L, I> = (Option<PoolItem<K, L, I>>, Evicted<K, I>);
 
+/// What a pooled connection can be used for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Readiness {
+    /// It can send a request.
+    Ready,
+    /// It is alive, but busy with the end of its last response.
+    Busy,
+    /// It is closed, or was idle for too long.
+    Dead,
+}
+
+/// How many connections a pool may hold, idle and in use together.
+#[derive(Clone, Copy)]
+enum Capacity {
+    Bounded(usize),
+    #[cfg_attr(
+        not(any(unix, test)),
+        expect(dead_code, reason = "only the pool of Unix sockets is unbounded")
+    )]
+    Unbounded,
+}
+
+impl Capacity {
+    const fn is_exceeded_by(self, connections: usize) -> bool {
+        match self {
+            Self::Bounded(limit) => connections > limit,
+            Self::Unbounded => false,
+        }
+    }
+
+    /// Whether one more fits next to this many connections.
+    const fn has_room_beside(self, connections: usize) -> bool {
+        match self {
+            Self::Bounded(limit) => connections < limit,
+            Self::Unbounded => true,
+        }
+    }
+}
+
 /// Wakes one task on the same thread.
 #[derive(Default)]
 struct Signal {
@@ -98,7 +141,7 @@ impl<K: Eq + Hash + Clone, I> IdleConnections<K, I> {
         &mut self,
         key: &K,
         accept_busy: bool,
-        readiness_fn: &impl Fn(&K, &I) -> (bool, bool),
+        readiness_fn: &impl Fn(&K, &I) -> Readiness,
         evicted: &mut Evicted<K, I>,
     ) -> Option<I> {
         let connections = self.by_key.get_mut(key)?;
@@ -108,18 +151,18 @@ impl<K: Eq + Hash + Clone, I> IdleConnections<K, I> {
             let Some((age, connection)) = connections.get(index) else {
                 continue;
             };
-            let (is_ready, should_keep) = readiness_fn(key, connection);
-            if is_ready {
-                found = Some(index);
-                break;
-            }
-            if should_keep {
-                busy = Some(index);
-            } else {
-                self.by_age.remove(age);
-                evicted.push((key.clone(), connections.remove(index).1));
-                // The busy connection comes after the one that was removed.
-                busy = busy.map(|index: usize| index.saturating_sub(1));
+            match readiness_fn(key, connection) {
+                Readiness::Ready => {
+                    found = Some(index);
+                    break;
+                }
+                Readiness::Busy => busy = Some(index),
+                Readiness::Dead => {
+                    self.by_age.remove(age);
+                    evicted.push((key.clone(), connections.remove(index).1));
+                    // The busy connection comes after the one that was removed.
+                    busy = busy.map(|index: usize| index.saturating_sub(1));
+                }
             }
         }
         let taken = found
@@ -157,7 +200,7 @@ impl<K: Eq + Hash + Clone, I> IdleConnections<K, I> {
     fn remove_unusable(
         &mut self,
         scan: usize,
-        readiness_fn: &impl Fn(&K, &I) -> (bool, bool),
+        readiness_fn: &impl Fn(&K, &I) -> Readiness,
     ) -> Option<(K, I)> {
         let age = self.by_age.iter().take(scan).find_map(|(age, key)| {
             let connections = self.by_key.get(key)?;
@@ -165,8 +208,10 @@ impl<K: Eq + Hash + Clone, I> IdleConnections<K, I> {
                 .binary_search_by_key(age, |(age, _)| *age)
                 .ok()?;
             let (_, connection) = connections.get(index)?;
-            let (is_ready, should_keep) = readiness_fn(key, connection);
-            (!is_ready && !should_keep).then_some(*age)
+            match readiness_fn(key, connection) {
+                Readiness::Dead => Some(*age),
+                Readiness::Ready | Readiness::Busy => None,
+            }
         })?;
         self.remove(age)
     }
@@ -197,10 +242,7 @@ struct SlotWaiter {
 struct SingleThreadPoolInner<K, L, I> {
     /// Number of slots in use.
     outstanding: usize,
-    /// Maximum total connections (idle + outstanding).
-    max_size: usize,
-    /// Whether the pool is unbounded (no `max_size` limit).
-    unbounded: bool,
+    capacity: Capacity,
     /// Slots in use per limit key.
     local_outstanding: FxHashMap<L, usize>,
     idle: IdleConnections<K, I>,
@@ -216,12 +258,17 @@ where
     K: Eq + Hash + Clone,
     L: Eq + Hash + Clone,
 {
+    /// The connections that count toward the capacity.
+    fn total_count(&self) -> usize {
+        self.outstanding.saturating_add(self.idle.len())
+    }
+
     fn is_over_capacity(&self) -> bool {
-        !self.unbounded && self.outstanding.saturating_add(self.idle.len()) > self.max_size
+        self.capacity.is_exceeded_by(self.total_count())
     }
 
     const fn is_at_global_limit(&self) -> bool {
-        !self.unbounded && self.outstanding >= self.max_size
+        !self.capacity.has_room_beside(self.outstanding)
     }
 
     /// Whether a local limit is reached for a given limit key.
@@ -337,7 +384,7 @@ where
     #[inline]
     #[must_use]
     pub(super) fn new(capacity: usize) -> Self {
-        Self::with_limit(capacity, false)
+        Self::with_capacity(Capacity::Bounded(capacity))
     }
 
     /// Creates a new connection pool with no maximum capacity.
@@ -345,15 +392,14 @@ where
     #[must_use]
     #[cfg(any(unix, test))]
     pub(super) fn new_unbounded() -> Self {
-        Self::with_limit(0, true)
+        Self::with_capacity(Capacity::Unbounded)
     }
 
-    fn with_limit(max_size: usize, unbounded: bool) -> Self {
+    fn with_capacity(capacity: Capacity) -> Self {
         Self {
             inner: RefCell::new(SingleThreadPoolInner {
                 outstanding: 0,
-                max_size,
-                unbounded,
+                capacity,
                 local_outstanding: FxHashMap::default(),
                 idle: IdleConnections::default(),
                 slot_waiters: FxHashMap::default(),
@@ -364,13 +410,13 @@ where
         }
     }
 
-    /// Updates the pool's maximum capacity, and returns the idle connections
+    /// Bounds the pool to a maximum capacity, and returns the idle connections
     /// that no longer fit.
     ///
     /// Outstanding (in-flight) connections are not affected (they are allowed to complete normally).
     pub(super) fn update_capacity(&self, new_capacity: usize) -> Evicted<K, I> {
         let mut state = self.inner.borrow_mut();
-        state.max_size = new_capacity;
+        state.capacity = Capacity::Bounded(new_capacity);
         let evicted = state.evict_excess_idle();
         let wakers = state.grant_slots();
         drop(state);
@@ -408,8 +454,10 @@ where
     #[cfg(test)]
     #[inline]
     fn max_size(&self) -> Option<usize> {
-        let state = self.inner.borrow();
-        (!state.unbounded).then_some(state.max_size)
+        match self.inner.borrow().capacity {
+            Capacity::Bounded(limit) => Some(limit),
+            Capacity::Unbounded => None,
+        }
     }
 
     /// Gives a slot back, with its connection if that can be used again.
@@ -423,9 +471,7 @@ where
         let mut rejected = None;
         let mut stored = false;
         if let Some((key, connection)) = connection {
-            if state.unbounded
-                || state.outstanding.saturating_add(state.idle.len()) < state.max_size
-            {
+            if state.capacity.has_room_beside(state.total_count()) {
                 if let Some(waiters) = state.idle_waiters.get(&key) {
                     wakers.extend(
                         waiters
@@ -452,7 +498,7 @@ where
     fn pull(
         self: &Rc<Self>,
         key: K,
-        readiness_fn: impl Fn(&K, &I) -> (bool, bool),
+        readiness_fn: impl Fn(&K, &I) -> Readiness,
     ) -> Option<Pulled<K, L, I>> {
         self.pull_with_local_limit(key, None, readiness_fn)
     }
@@ -469,7 +515,7 @@ where
         self: &Rc<Self>,
         key: K,
         local_limit: Option<&(L, usize)>,
-        readiness_fn: impl Fn(&K, &I) -> (bool, bool),
+        readiness_fn: impl Fn(&K, &I) -> Readiness,
     ) -> Option<Pulled<K, L, I>> {
         let has_slot = self.inner.borrow_mut().try_take_slot(local_limit);
         has_slot.then(|| self.fill_slot(key, local_limit.map(|(key, _)| key.clone()), readiness_fn))
@@ -484,7 +530,7 @@ where
         self: &Rc<Self>,
         key: K,
         local_limit: Option<(L, usize)>,
-        readiness_fn: impl Fn(&K, &I) -> (bool, bool),
+        readiness_fn: impl Fn(&K, &I) -> Readiness,
     ) -> Pulled<K, L, I> {
         if !self.inner.borrow_mut().try_take_slot(local_limit.as_ref()) {
             SlotRequest::new(self, local_limit.clone()).granted().await;
@@ -498,7 +544,7 @@ where
         self: &Rc<Self>,
         key: K,
         local_limit_key: Option<L>,
-        readiness_fn: impl Fn(&K, &I) -> (bool, bool),
+        readiness_fn: impl Fn(&K, &I) -> Readiness,
     ) -> Pulled<K, L, I> {
         let mut state = self.inner.borrow_mut();
         let mut evicted = Vec::new();
@@ -538,7 +584,7 @@ where
     pub(super) fn pull_returned(
         self: &Rc<Self>,
         key: &K,
-        readiness_fn: impl Fn(&K, &I) -> (bool, bool),
+        readiness_fn: impl Fn(&K, &I) -> Readiness,
     ) -> PulledIdle<K, L, I> {
         let mut state = self.inner.borrow_mut();
         let mut evicted = Vec::new();
@@ -765,7 +811,9 @@ mod tests {
         let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
 
         // Pull an item (will be None since no connections stored)
-        let (item, _) = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
+        let (item, _) = pool
+            .pull("key1".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
         assert!(item.inner().is_none());
         assert_eq!(pool.outstanding_count(), 1);
 
@@ -783,7 +831,9 @@ mod tests {
         assert_eq!(pool.idle_count(&"key1".to_string()), 1);
 
         // Pull it back
-        let (item, _) = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
+        let (item, _) = pool
+            .pull("key1".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
         assert_eq!(item.inner(), Some(&42));
         assert_eq!(pool.outstanding_count(), 1);
         assert_eq!(pool.idle_count(&"key1".to_string()), 0);
@@ -792,9 +842,13 @@ mod tests {
     #[test]
     fn taking_the_idle_connections_keeps_the_others() {
         let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(2));
-        let (item, _) = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
+        let (item, _) = pool
+            .pull("key1".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
         pool.release(None, Some(("key2".to_string(), 42)));
-        let (other, _) = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
+        let (other, _) = pool
+            .pull("key1".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
 
         let idle = pool.take_idle();
         assert_eq!(idle, [("key2".to_string(), 42)]);
@@ -811,13 +865,17 @@ mod tests {
         assert_eq!(pool.outstanding_count(), 0);
 
         // Fill the pool
-        let first_item = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
-        let second_item = pool.pull("key2".to_string(), |_, _| (true, true)).unwrap();
+        let first_item = pool
+            .pull("key1".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
+        let second_item = pool
+            .pull("key2".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
 
         assert_eq!(pool.outstanding_count(), 2);
 
         // Should be at limit for new connections.
-        let third_item = pool.pull("key3".to_string(), |_, _| (true, true));
+        let third_item = pool.pull("key3".to_string(), |_, _| Readiness::Ready);
         assert!(third_item.is_none());
 
         drop(first_item);
@@ -835,19 +893,19 @@ mod tests {
         // Pull two items with local limit
         let first_item = pool
             .pull_with_local_limit("key1".to_string(), Some(&(limit_key.clone(), 2)), |_, _| {
-                (true, true)
+                Readiness::Ready
             })
             .unwrap();
         let second_item = pool
             .pull_with_local_limit("key1".to_string(), Some(&(limit_key.clone(), 2)), |_, _| {
-                (true, true)
+                Readiness::Ready
             })
             .unwrap();
 
         // Third should fail local limit
         let third_item =
             pool.pull_with_local_limit("key1".to_string(), Some(&(limit_key, 2)), |_, _| {
-                (true, true)
+                Readiness::Ready
             });
         assert!(third_item.is_none());
 
@@ -861,7 +919,9 @@ mod tests {
 
         pool.release(None, Some(("key1".to_string(), 42)));
 
-        let (mut item, _) = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
+        let (mut item, _) = pool
+            .pull("key1".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
         assert_eq!(item.inner_mut().take(), Some(42));
         drop(item);
 
@@ -877,7 +937,9 @@ mod tests {
         // Can pull many items without hitting limit
         let mut items = Vec::new();
         for i in 0..100 {
-            let item = pool.pull(format!("key{i}"), |_, _| (true, true)).unwrap();
+            let item = pool
+                .pull(format!("key{i}"), |_, _| Readiness::Ready)
+                .unwrap();
             items.push(item);
         }
 
@@ -891,16 +953,25 @@ mod tests {
         assert_eq!(pool.max_size(), Some(2));
 
         // Fill the pool
-        let first_item = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
-        let second_item = pool.pull("key2".to_string(), |_, _| (true, true)).unwrap();
-        assert!(pool.pull("key3".to_string(), |_, _| (true, true)).is_none()); // At limit
+        let first_item = pool
+            .pull("key1".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
+        let second_item = pool
+            .pull("key2".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
+        assert!(
+            pool.pull("key3".to_string(), |_, _| Readiness::Ready)
+                .is_none()
+        ); // At limit
 
         // Increase capacity
         pool.update_capacity(5);
         assert_eq!(pool.max_size(), Some(5));
 
         // Should now be able to pull more
-        let third_item = pool.pull("key3".to_string(), |_, _| (true, true)).unwrap();
+        let third_item = pool
+            .pull("key3".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
         drop(first_item);
         drop(second_item);
         drop(third_item);
@@ -930,7 +1001,10 @@ mod tests {
 
         // Pull 5 connections (all outstanding, no idle)
         let _items: Vec<_> = (0..5)
-            .map(|i| pool.pull(format!("key{i}"), |_, _| (true, true)).unwrap())
+            .map(|i| {
+                pool.pull(format!("key{i}"), |_, _| Readiness::Ready)
+                    .unwrap()
+            })
             .collect();
         assert_eq!(pool.outstanding_count(), 5);
         assert_eq!(pool.total_idle_count(), 0);
@@ -950,15 +1024,15 @@ mod tests {
         let limit_key = "upstream-a".to_string();
         let first_item = pool
             .pull_with_local_limit("key1".to_string(), Some(&(limit_key.clone(), 1)), |_, _| {
-                (true, true)
+                Readiness::Ready
             })
             .unwrap();
 
         // Same limit key should be shared across different pool keys.
         assert!(
-            pool.pull_with_local_limit("key2".to_string(), Some(&(limit_key, 1)), |_, _| (
-                true, true
-            ))
+            pool.pull_with_local_limit("key2".to_string(), Some(&(limit_key, 1)), |_, _| {
+                Readiness::Ready
+            })
             .is_none()
         );
 
@@ -973,12 +1047,17 @@ mod tests {
         assert_eq!(pool.total_idle_count(), 1);
 
         // Reusing the idle connection is allowed even though the pool is at capacity.
-        let (item, _) = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
+        let (item, _) = pool
+            .pull("key1".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
         assert_eq!(item.inner(), Some(&7));
         assert_eq!(pool.total_idle_count(), 0);
 
         // But a brand-new connection is still blocked at capacity.
-        assert!(pool.pull("key2".to_string(), |_, _| (true, true)).is_none());
+        assert!(
+            pool.pull("key2".to_string(), |_, _| Readiness::Ready)
+                .is_none()
+        );
 
         drop(item);
         assert_eq!(pool.total_idle_count(), 1);
@@ -992,22 +1071,25 @@ mod tests {
         }
 
         // The least recently used connection makes room.
-        let (first, evicted) = pool.pull("d", |_, _| (true, true)).unwrap();
+        let (first, evicted) = pool.pull("d", |_, _| Readiness::Ready).unwrap();
         assert!(first.inner().is_none());
         assert_eq!(evicted, [("a", 1)]);
 
         // A closed connection goes before a usable one that is older.
         let (_second, evicted) = pool
-            .pull("e", |_, connection| (*connection != 3, *connection != 3))
+            .pull("e", |_, connection| match connection {
+                3 => Readiness::Dead,
+                _ => Readiness::Ready,
+            })
             .unwrap();
         assert_eq!(evicted, [("c", 3)]);
         assert_eq!(pool.idle_count(&"b"), 1);
 
         // Its own idle connection counts already.
-        let (third, evicted) = pool.pull("b", |_, _| (true, true)).unwrap();
+        let (third, evicted) = pool.pull("b", |_, _| Readiness::Ready).unwrap();
         assert_eq!(third.inner(), Some(&2));
         assert_eq!(evicted, []);
-        assert!(pool.pull("b", |_, _| (true, true)).is_none());
+        assert!(pool.pull("b", |_, _| Readiness::Ready).is_none());
     }
 
     #[test]
@@ -1016,7 +1098,7 @@ mod tests {
         for (key, connection) in [("a", 1), ("b", 2), ("c", 3)] {
             pool.release(None, Some((key, connection)));
         }
-        let (_item, evicted) = pool.pull("d", |_, _| (false, false)).unwrap();
+        let (_item, evicted) = pool.pull("d", |_, _| Readiness::Dead).unwrap();
         assert_eq!(evicted, [("a", 1), ("b", 2)]);
         assert_eq!(pool.total_idle_count(), 1);
     }
@@ -1030,13 +1112,13 @@ mod tests {
     fn test_waiters_get_free_slots_in_order() {
         let pool = Rc::new(SingleThreadPool::<&str, &str, u32>::new(2));
         let (first, _) = pool
-            .pull_with_local_limit("a", Some(&("a", 1)), |_, _| (true, true))
+            .pull_with_local_limit("a", Some(&("a", 1)), |_, _| Readiness::Ready)
             .unwrap();
-        let (second, _) = pool.pull("b", |_, _| (true, true)).unwrap();
+        let (second, _) = pool.pull("b", |_, _| Readiness::Ready).unwrap();
 
-        let mut local = Box::pin(pool.wait_and_pull("a", Some(("a", 1)), |_, _| (true, true)));
-        let mut canceled = Box::pin(pool.wait_and_pull("c", None, |_, _| (true, true)));
-        let mut global = Box::pin(pool.wait_and_pull("c", None, |_, _| (true, true)));
+        let mut local = Box::pin(pool.wait_and_pull("a", Some(("a", 1)), |_, _| Readiness::Ready));
+        let mut canceled = Box::pin(pool.wait_and_pull("c", None, |_, _| Readiness::Ready));
+        let mut global = Box::pin(pool.wait_and_pull("c", None, |_, _| Readiness::Ready));
         assert!(poll(local.as_mut()).is_pending());
         assert!(poll(canceled.as_mut()).is_pending());
         assert!(poll(global.as_mut()).is_pending());
@@ -1065,19 +1147,23 @@ mod tests {
         let pool = Rc::new(SingleThreadPool::<&str, &str, u32>::new(5));
         let limit = Some(("a", 2));
         let (mut first, _) = pool
-            .pull_with_local_limit("a", limit.as_ref(), |_, _| (true, true))
+            .pull_with_local_limit("a", limit.as_ref(), |_, _| Readiness::Ready)
             .unwrap();
         let (mut second, _) = pool
-            .pull_with_local_limit("a", limit.as_ref(), |_, _| (true, true))
+            .pull_with_local_limit("a", limit.as_ref(), |_, _| Readiness::Ready)
             .unwrap();
-        assert!(pool.pull_returned(&"a", |_, _| (true, true)).0.is_none());
+        assert!(
+            pool.pull_returned(&"a", |_, _| Readiness::Ready)
+                .0
+                .is_none()
+        );
         let mut returned = Box::pin(pool.returned(&"a"));
         assert!(poll(returned.as_mut()).is_pending());
 
         *first.inner_mut() = Some(1);
         drop(first);
         assert!(poll(returned.as_mut()).is_ready());
-        let mut item = pool.pull_returned(&"a", |_, _| (true, true)).0.unwrap();
+        let mut item = pool.pull_returned(&"a", |_, _| Readiness::Ready).0.unwrap();
         assert_eq!(item.inner(), Some(&1));
         item.take_over_limit(&mut second);
         drop(second);
@@ -1096,10 +1182,12 @@ mod tests {
             .pull_with_local_limit(
                 "key1".to_string(),
                 Some(&("upstream-a".to_string(), 10)),
-                |_, _| (true, true),
+                |_, _| Readiness::Ready,
             )
             .unwrap();
-        let _second = pool.pull("key2".to_string(), |_, _| (true, true)).unwrap();
+        let _second = pool
+            .pull("key2".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
         assert_eq!(pool.outstanding_count(), 2);
         assert_eq!(pool.total_idle_count(), 0);
 
@@ -1110,7 +1198,9 @@ mod tests {
         assert_eq!(pool.total_idle_count(), 0);
 
         // A fresh pull still fits within the freed capacity.
-        let _third = pool.pull("key3".to_string(), |_, _| (true, true)).unwrap();
+        let _third = pool
+            .pull("key3".to_string(), |_, _| Readiness::Ready)
+            .unwrap();
         assert_eq!(pool.outstanding_count(), 2);
     }
 
@@ -1131,7 +1221,7 @@ mod tests {
             .pull_with_local_limit(
                 (Arc::clone(&inner), None),
                 Some(&(Arc::clone(&limit_key), 10)),
-                |_, _| (true, true),
+                |_, _| Readiness::Ready,
             )
             .unwrap();
         assert!(item.inner().is_none());
@@ -1170,7 +1260,9 @@ mod tests {
         let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
 
         {
-            let (mut item, evictions) = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
+            let (mut item, evictions) = pool
+                .pull("key1".to_string(), |_, _| Readiness::Ready)
+                .unwrap();
             assert!(item.inner().is_none());
             assert_eq!(evictions.len(), 0);
             assert_eq!(pool.total_idle_count(), 0);
@@ -1182,7 +1274,9 @@ mod tests {
         assert_eq!(pool.outstanding_count(), 0);
 
         {
-            let (item, evictions) = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
+            let (item, evictions) = pool
+                .pull("key1".to_string(), |_, _| Readiness::Ready)
+                .unwrap();
             assert_eq!(item.inner(), Some(&42));
             assert_eq!(evictions.len(), 0);
             assert_eq!(pool.total_idle_count(), 0);
@@ -1195,9 +1289,9 @@ mod tests {
                     let mut evict = evict.borrow_mut();
                     if *evict {
                         *evict = false;
-                        (false, false)
+                        Readiness::Dead
                     } else {
-                        (true, true)
+                        Readiness::Ready
                     }
                 })
                 .unwrap();
@@ -1225,7 +1319,7 @@ mod tests {
             let inner = Arc::new("key".to_string());
             let weak = Arc::downgrade(&inner);
             let (mut item, _) = pool
-                .pull((Arc::clone(&inner), None), |_, _| (true, true))
+                .pull((Arc::clone(&inner), None), |_, _| Readiness::Ready)
                 .unwrap();
             // Per-request key clone is moved out, like PoolReturnInfo::from_item.
             let (taken_key, _) = item.disarm();

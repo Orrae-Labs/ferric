@@ -228,7 +228,7 @@ fn circuit_breaker<'a>(
     CircuitBreaker::new(
         Some(&shared.circuit_breaker_state),
         Some(&shared.flapping_state),
-        &config.circuit_breaker,
+        config.circuit_breaker.as_ref(),
         event_sink,
         ferron_http::trace_context::current_event_trace_context(ctx),
         config.metrics_resolved_ip,
@@ -461,7 +461,7 @@ async fn proxy_to_backend(
             &shared.flapping_state,
             health_check_state,
             conn_state,
-            config.circuit_breaker.slow_start_duration,
+            config.slow_start_duration(),
         );
     }
 

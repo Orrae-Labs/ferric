@@ -79,7 +79,6 @@ pub(super) fn handle_extended_connect(
     req_extensions: http::Extensions,
     ctx: &HttpContext,
     mut item: PooledConnection,
-    is_unix: bool,
 ) {
     let mut upgrade_request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
     *upgrade_request.extensions_mut() = req_extensions;
@@ -108,7 +107,7 @@ pub(super) fn handle_extended_connect(
     zincio::spawn_detached(async move {
         let _return_info = wrapper
             .filter(super::super::send_request::SendRequestWrapper::multiplexable)
-            .map(|srw| crate::send_request::PoolReturnInfo::from_item(item, srw, is_unix));
+            .map(|srw| crate::send_request::PoolReturnInfo::from_item(item, srw));
         if let Some(upgraded_future) = upgrade_future {
             match upgraded_future.await {
                 Some(upgraded_client) => {

@@ -18,12 +18,19 @@ use crate::types::upstream::{
 };
 use crate::types::upstream::{SrvUpstream, uses_tls};
 
+/// The `connection_timeout` directive.
+enum ConnectTimeout {
+    Default,
+    /// `connection_timeout false`.
+    Disabled,
+    After(Duration),
+}
+
 /// Sub-directives shared by `upstream` and `srv` blocks.
 struct CommonUpstreamOptions {
     limit: Option<usize>,
     idle_timeout: Option<Duration>,
-    connection_timeout: Option<Duration>,
-    connection_timeout_disabled: bool,
+    connection_timeout: ConnectTimeout,
     health_check_config: UpstreamHealthCheckConfig,
     weight: u32,
     priority: u16,
@@ -35,8 +42,7 @@ impl CommonUpstreamOptions {
         Self {
             limit: None,
             idle_timeout: None,
-            connection_timeout: None,
-            connection_timeout_disabled: false,
+            connection_timeout: ConnectTimeout::Default,
             health_check_config: UpstreamHealthCheckConfig::default(),
             weight: 1,
             priority: 0,
@@ -64,9 +70,9 @@ impl CommonUpstreamOptions {
             "connection_timeout" => {
                 if let Some(arg) = first_arg(entries) {
                     if arg.as_boolean() == Some(false) {
-                        self.connection_timeout_disabled = true;
+                        self.connection_timeout = ConnectTimeout::Disabled;
                     } else if let Some(duration) = arg.as_duration() {
-                        self.connection_timeout = Some(duration);
+                        self.connection_timeout = ConnectTimeout::After(duration);
                     }
                 }
             }
@@ -106,11 +112,10 @@ impl CommonUpstreamOptions {
 
     /// Fills in default timeouts and builds the shared upstream settings.
     fn into_parts(self, mtls: Option<Arc<MtlsCredentials>>) -> (UpstreamInner, Vec<IpAddr>) {
-        let connection_timeout = if self.connection_timeout_disabled {
-            self.connection_timeout
-        } else {
-            self.connection_timeout
-                .or(Some(Duration::from_millis(DEFAULT_CONNECTION_TIMEOUT_MS)))
+        let connection_timeout = match self.connection_timeout {
+            ConnectTimeout::Default => Some(Duration::from_millis(DEFAULT_CONNECTION_TIMEOUT_MS)),
+            ConnectTimeout::Disabled => None,
+            ConnectTimeout::After(timeout) => Some(timeout),
         };
         let inner = UpstreamInner {
             limit: self.limit,
@@ -228,4 +233,36 @@ pub(super) fn parse_srv_entry(
     }));
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ferron_core::config::ServerConfigurationValue;
+
+    use super::*;
+
+    #[test]
+    fn connection_timeout_can_be_left_out_disabled_or_set() {
+        let timeout = |argument: Option<ServerConfigurationValue>| {
+            let mut options = CommonUpstreamOptions::new();
+            let entry = ServerConfigurationDirectiveEntry {
+                args: argument.into_iter().collect(),
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            options.apply("connection_timeout", &[entry]).unwrap();
+            options.into_parts(None).0.connection_timeout
+        };
+        assert_eq!(timeout(None), Some(Duration::from_secs(2)));
+        assert_eq!(
+            timeout(Some(ServerConfigurationValue::Boolean(false, None))),
+            None
+        );
+        assert_eq!(
+            timeout(Some(ServerConfigurationValue::String(
+                "5s".to_owned(),
+                None
+            ))),
+            Some(Duration::from_secs(5))
+        );
+    }
 }

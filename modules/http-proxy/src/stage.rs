@@ -136,7 +136,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
                 &self.state.flapping_state,
                 &self.state.active_health_check_state,
                 &self.state.conn_state,
-                config.circuit_breaker.slow_start_duration,
+                config.slow_start_duration(),
             );
         }
 
@@ -713,9 +713,9 @@ impl ReverseProxyStage {
 
         let upstream_attrs = upstream_attributes(metrics, config.metrics_resolved_ip);
 
-        if config.circuit_breaker.enabled {
+        if let Some(circuit_breaker) = &config.circuit_breaker {
             emit_circuit_state_metrics(ctx, metrics, config.metrics_resolved_ip);
-            if config.circuit_breaker.flapping_transitions != 0 {
+            if circuit_breaker.flapping_transitions != 0 {
                 // If flapping transitions are set to 0, flapping detection would be disabled...
                 emit_flapping_state_metrics(ctx, metrics, config.metrics_resolved_ip);
             }

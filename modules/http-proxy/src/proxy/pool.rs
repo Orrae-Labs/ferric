@@ -15,7 +15,7 @@ use zincio_hyper::ZincioIo;
 
 use crate::ProxyMetrics;
 use crate::config::ProxyConfig;
-use crate::connections::{ConnectionManager, PoolKey, PooledConnection};
+use crate::connections::{ConnectionManager, PoolKey, PooledConnection, Readiness};
 use crate::proxy::cached_tls_config;
 use crate::proxy::connect::build_proxy_protocol_header;
 use crate::send_net_io::SendTcpStreamPoll;
@@ -56,11 +56,6 @@ impl PoolTarget<'_> {
             client_ip: self.client_ip,
             generation: self.config.generation,
         }
-    }
-
-    /// Whether the backend is reached over a Unix socket.
-    fn is_unix(&self) -> bool {
-        self.upstream.proxy_unix.is_some()
     }
 }
 
@@ -136,16 +131,16 @@ pub(super) async fn try_send_with_pool(
 ) -> Result<ferron_http::HttpResponse, ProxyError> {
     let mut item = pull_item(target, metrics).await?;
 
-    let (is_ready, should_keep) = item.inner_mut().as_mut().map_or((false, false), |wrapper| {
-        wrapper.check_ready(Some(target.idle_timeout))
-    });
-
-    // A pending (alive but not ready) connection is waited for instead of
-    // establishing a new one in the meantime, to prevent handle exhaustion.
-    let reuse = is_ready
-        || (item.inner().is_some()
-            && should_keep
-            && wait_for_ready(&mut item, target.idle_timeout).await);
+    let readiness = item
+        .inner()
+        .map(|wrapper| wrapper.check_ready(Some(target.idle_timeout)));
+    let reuse = match readiness {
+        Some(Readiness::Ready) => true,
+        // A busy connection is waited for instead of establishing a new one in
+        // the meantime, to prevent handle exhaustion.
+        Some(Readiness::Busy) => wait_for_ready(&mut item, target.idle_timeout).await,
+        Some(Readiness::Dead) | None => false,
+    };
     if reuse && let Some(wrapper) = item.inner_mut().take() {
         metrics.connection_reused = true;
         metrics.pool_hit = true;
@@ -244,17 +239,20 @@ async fn wait_for_returned(target: &PoolTarget<'_>) -> (PooledConnection, SendRe
         let Some(wrapper) = next_item.inner_mut() else {
             continue;
         };
-        let (is_ready, should_keep) = wrapper.check_ready(Some(idle_timeout));
-        // Bound like `wait_for_ready`: never hold the pull loop past
-        // `idle_timeout` for one busy connection. This loop is additionally
-        // raced against establishing a new connection by the caller, so a
-        // timeout here just moves to the next candidate instead of stalling
-        // the request.
-        let ready = is_ready
-            || (should_keep
-                && zincio::time::timeout(idle_timeout, wrapper.wait_ready(Some(idle_timeout)))
+        let ready = match wrapper.check_ready(Some(idle_timeout)) {
+            Readiness::Ready => true,
+            // Bound like `wait_for_ready`: never hold the pull loop past
+            // `idle_timeout` for one busy connection. This loop is additionally
+            // raced against establishing a new connection by the caller, so a
+            // timeout here just moves to the next candidate instead of stalling
+            // the request.
+            Readiness::Busy => {
+                zincio::time::timeout(idle_timeout, wrapper.wait_ready(Some(idle_timeout)))
                     .await
-                    .unwrap_or_default());
+                    .unwrap_or_default()
+            }
+            Readiness::Dead => false,
+        };
         if ready && let Some(wrapper) = next_item.inner_mut().take() {
             return (next_item, wrapper);
         }
@@ -553,7 +551,6 @@ fn build_tracked_response(
 ) -> ferron_http::HttpResponse {
     let (mut parts, body) = response;
     let status = parts.status;
-    let is_unix = target.is_unix();
 
     // For keepalive, we extract the wrapper and create a PoolReturnInfo.
     // This prevents the PoolItem's Drop from running, and instead we manually
@@ -566,7 +563,7 @@ fn build_tracked_response(
         let return_later = !wrapper.multiplexable();
         (
             Some(crate::send_request::PoolReturnInfo::from_item(
-                item, wrapper, is_unix,
+                item, wrapper,
             )),
             return_later,
         )
@@ -647,7 +644,6 @@ async fn send_via_wrapper(
     metrics: &mut ProxyMetrics,
 ) -> Result<ferron_http::HttpResponse, ProxyError> {
     let config = target.config;
-    let is_unix = target.is_unix();
     let extended_connect = wrapper.extended_connect();
     let parts_cloned = clone_idempotent_parts(ctx);
     let mut request = crate::proxy::request::construct_proxy_request(
@@ -701,7 +697,7 @@ async fn send_via_wrapper(
         .flatten()
     {
         Some(ext_req_data) => {
-            handle_extended_connect(body, ext_req_data, extensions, ctx, item, is_unix);
+            handle_extended_connect(body, ext_req_data, extensions, ctx, item);
 
             crate::proxy::response::remove_headers_rfc7230(&mut parts);
 
