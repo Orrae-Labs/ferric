@@ -371,7 +371,7 @@ example.com {
 - Ferron uses affinity only when the target backend is healthy. If the target is unhealthy, Ferron falls back to the configured load balancing algorithm.
 - With `retry_connection` enabled, a failed affinity-targeted backend triggers a retry on another backend.
 - Cookie affinity sets the cookie on the first request when no valid cookie is present.
-- Ferron uses the affinity key with a consistent hash ring for deterministic routing.
+- Ferron uses the affinity key with a consistent hash ring for deterministic routing. If the URL or the `unix` path of an upstream, or the name in `srv`, contains a request variable such as `{{request.host}}`, it uses rendezvous hashing instead. That needs no ring for each value, and also keeps a client on its backend.
 - When backends are added or removed, for example by a DNS change, only the clients of a removed backend and a share of the others for each new backend move. The order of the addresses in a DNS answer does not matter.
 
 ## Priority-based failover

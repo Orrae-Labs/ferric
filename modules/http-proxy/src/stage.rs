@@ -10,7 +10,6 @@ use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_observability::TraceAttributeValue;
 use ferron_observability::{MetricAttributeValue, MetricEvent, MetricType, MetricValue};
-use parking_lot::RwLock;
 
 use crate::ProxyState;
 use crate::config::ProxyConfig;
@@ -19,10 +18,11 @@ use crate::types::circuit::circuit_breaker_state_label;
 use crate::types::error::ProxyError;
 use crate::types::retry_budget::SharedRetryBudget;
 use crate::types::upstream::ResolvedUpstream;
+use crate::upstream::AffinityMap;
 use crate::upstream::circuit::emit_circuit_metric;
 use crate::upstream::flapping::emit_flapping_metric;
+use crate::upstream::lb::LoadBalancerAlgorithmInner;
 use crate::upstream::lb::p2c_ewma;
-use crate::upstream::lb::{ConsistentHashRing, LoadBalancerAlgorithmInner};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -76,7 +76,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
         self.state
             .ensure_health_check_task(&config_key, &config, ctx);
 
-        let (algorithm, ring) = self.algorithm_for(&config_key, &config);
+        let (algorithm, affinity_map) = self.algorithm_for(&config_key, &config, ctx);
 
         // Capture HTTP method before execute_proxy() consumes ctx.req
         let captured_method = ctx
@@ -104,7 +104,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             circuit_breaker_state: Arc::clone(&self.state.circuit_breaker_state),
             flapping_state: Arc::clone(&self.state.flapping_state),
             algorithm: &algorithm,
-            ring: &ring,
+            affinity_map: &affinity_map,
             conn_state: Some(&self.state.conn_state),
             ewma_state: Some(&self.state.ewma_state),
             health_check_state: Some(&self.state.active_health_check_state),
@@ -766,15 +766,13 @@ impl ReverseProxyStage {
         record_span_attributes(ctx, metrics);
     }
 
-    /// Look up (or create) the cached load balancer algorithm and hash ring for a config.
+    /// Look up (or create) the cached load balancer algorithm and affinity map for a config.
     fn algorithm_for(
         &self,
         config_key: &[usize],
         config: &ProxyConfig,
-    ) -> (
-        Arc<LoadBalancerAlgorithmInner>,
-        Arc<RwLock<ConsistentHashRing>>,
-    ) {
+        ctx: &HttpContext,
+    ) -> (Arc<LoadBalancerAlgorithmInner>, Arc<AffinityMap>) {
         self.state.algorithms.load().get(config_key).map_or_else(
             || {
                 self.state
@@ -782,10 +780,11 @@ impl ReverseProxyStage {
                     .load()
                     .entry(config_key.to_vec())
                     .or_insert_with(|| {
+                        let affinity_map =
+                            AffinityMap::new(crate::config::backends_depend_on_request(ctx));
                         (
                             Arc::new(config.algorithm.clone().into()),
-                            // Blank upstream list for now
-                            Arc::new(RwLock::new(ConsistentHashRing::new(&[]))),
+                            Arc::new(affinity_map),
                         )
                     })
                     .clone()

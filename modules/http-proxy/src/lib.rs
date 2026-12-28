@@ -45,7 +45,8 @@ use types::retry_budget::SharedRetryBudget;
 use crate::per_config::{PerConfigCache, TaskRegistry};
 use crate::stage::ReverseProxyStage;
 use crate::types::ConnectionsTrackState;
-use crate::upstream::lb::{ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorithmInner};
+use crate::upstream::AffinityMap;
+use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
 use crate::validator::ProxyConfigurationValidator;
 
 // Re-export low-level send_net_io types for benchmarking and external tools
@@ -70,15 +71,9 @@ static GLOBAL_CONCURRENT_CONNECTIONS: AtomicUsize =
     AtomicUsize::new(DEFAULT_CONCURRENT_CONNECTIONS);
 
 /// Load balancing algorithms per resolved configuration key, each with its
-/// consistent hash ring.
-type AlgorithmCache = DashMap<
-    Vec<usize>,
-    (
-        Arc<LoadBalancerAlgorithmInner>,
-        Arc<RwLock<ConsistentHashRing>>,
-    ),
-    FxBuildHasher,
->;
+/// affinity map.
+type AlgorithmCache =
+    DashMap<Vec<usize>, (Arc<LoadBalancerAlgorithmInner>, Arc<AffinityMap>), FxBuildHasher>;
 
 /// Shared state for the reverse proxy stage.
 ///
@@ -96,7 +91,7 @@ pub struct ProxyState {
     /// Per-backend EWMA latency state for P2C+EWMA load balancing.
     ewma_state: EwmaStateMap,
     /// Load balancing algorithms cached per resolved configuration,
-    /// along with consistent hash ring state.
+    /// along with their affinity maps.
     /// Round-robin counters must remain shared for a given config key.
     algorithms: ArcSwap<AlgorithmCache>,
     /// Active health check state tracking per upstream URL.

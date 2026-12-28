@@ -9,8 +9,7 @@ use std::sync::{Arc, LazyLock};
 use std::{fmt, io};
 
 use ferron_core::config::{
-    ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
-    ServerConfigurationInterpolatedStringPart, ServerConfigurationValue, Variables,
+    ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry, Variables,
 };
 use parking_lot::RwLock;
 use rustls::pki_types::pem::{self, PemObject};
@@ -376,21 +375,7 @@ fn fixed_path(
     entry: &ServerConfigurationDirectiveEntry,
     directive: &'static str,
 ) -> Option<String> {
-    let depends_on_request = entry.args.first().is_some_and(|value| match value {
-        ServerConfigurationValue::InterpolatedString(parts, _) => {
-            parts.iter().any(|part| match part {
-                ServerConfigurationInterpolatedStringPart::Variable(name) => {
-                    !name.starts_with("env.")
-                }
-                ServerConfigurationInterpolatedStringPart::String(_) => false,
-            })
-        }
-        ServerConfigurationValue::String(..)
-        | ServerConfigurationValue::Number(..)
-        | ServerConfigurationValue::Float(..)
-        | ServerConfigurationValue::Boolean(..) => false,
-    });
-    if depends_on_request {
+    if entry.args.first().is_some_and(super::depends_on_request) {
         return None;
     }
     path(entry, directive, &HashMap::new()).ok()
@@ -398,6 +383,10 @@ fn fixed_path(
 
 #[cfg(test)]
 mod tests {
+    use ferron_core::config::{
+        ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
+    };
+
     use super::*;
 
     struct Files {

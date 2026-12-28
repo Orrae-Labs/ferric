@@ -14,7 +14,8 @@ use std::error::Error;
 use std::time::Duration;
 
 use ferron_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+    ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
 };
 
 #[cfg_attr(
@@ -46,6 +47,16 @@ use crate::types::upstream::ProxyHeader;
 const DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS: u64 = 60_000;
 /// Default connection timeout in milliseconds.
 const DEFAULT_CONNECTION_TIMEOUT_MS: u64 = 2_000;
+
+/// The entries of the directive `name` in `block`.
+fn entries_of<'a>(
+    block: Option<&'a ServerConfigurationBlock>,
+    name: &str,
+) -> &'a [ServerConfigurationDirectiveEntry] {
+    block
+        .and_then(|block| block.directives.get(name))
+        .map_or(&[], Vec::as_slice)
+}
 
 /// The first argument of the first entry of a directive.
 fn first_arg(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&ServerConfigurationValue> {
@@ -102,6 +113,49 @@ fn non_negative_usize(number: i64) -> Option<usize> {
     } else {
         Some(usize::try_from(number).unwrap_or(usize::MAX))
     }
+}
+
+/// Whether `value` has a variable other than `env.NAME`.
+fn depends_on_request(value: &ServerConfigurationValue) -> bool {
+    match value {
+        ServerConfigurationValue::InterpolatedString(parts, _) => {
+            parts.iter().any(|part| match part {
+                ServerConfigurationInterpolatedStringPart::Variable(name) => {
+                    !name.starts_with("env.")
+                }
+                ServerConfigurationInterpolatedStringPart::String(_) => false,
+            })
+        }
+        ServerConfigurationValue::String(..)
+        | ServerConfigurationValue::Number(..)
+        | ServerConfigurationValue::Float(..)
+        | ServerConfigurationValue::Boolean(..) => false,
+    }
+}
+
+/// Whether each request can give the `proxy` block other backends.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn backends_depend_on_request(ctx: &ferron_http::HttpContext) -> bool {
+    ctx.configuration
+        .get_entries("proxy", false)
+        .first()
+        .is_some_and(|proxy| upstreams_have_variables(proxy))
+}
+
+fn upstreams_have_variables(proxy: &ServerConfigurationDirectiveEntry) -> bool {
+    let children = proxy.children.as_ref();
+    let upstreams = entries_of(children, "upstream");
+    let sockets = upstreams
+        .iter()
+        .flat_map(|upstream| entries_of(upstream.children.as_ref(), "unix"));
+    std::iter::once(proxy)
+        .chain(upstreams)
+        .chain(entries_of(children, "srv"))
+        .chain(sockets)
+        .any(|entry| entry.args.iter().any(depends_on_request))
 }
 
 /// Parse proxy configuration from a server configuration block.
@@ -436,5 +490,61 @@ mod tests {
             "{}",
             params.decay_half_life_secs
         );
+    }
+
+    /// An entry with one argument, where `{name}` is a variable.
+    fn entry(
+        argument: &str,
+        directives: &[(&str, ServerConfigurationDirectiveEntry)],
+    ) -> ServerConfigurationDirectiveEntry {
+        let parts = argument
+            .split(['{', '}'])
+            .enumerate()
+            .map(|(index, part)| {
+                if index % 2 == 0 {
+                    ServerConfigurationInterpolatedStringPart::String(part.to_owned())
+                } else {
+                    ServerConfigurationInterpolatedStringPart::Variable(part.to_owned())
+                }
+            })
+            .collect();
+        ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::InterpolatedString(parts, None)],
+            children: Some(ServerConfigurationBlock {
+                directives: Arc::new(
+                    directives
+                        .iter()
+                        .map(|(name, entry)| ((*name).to_owned(), vec![entry.clone()]))
+                        .collect(),
+                ),
+                ..ServerConfigurationBlock::default()
+            }),
+            ..ServerConfigurationDirectiveEntry::default()
+        }
+    }
+
+    #[test]
+    fn variables_of_the_request_make_the_backends_depend_on_it() {
+        let blocks = |variable: &str| {
+            let value = entry(&format!("a{{{variable}}}"), &[]);
+            let socket = entry("http://localhost", &[("unix", value.clone())]);
+            [
+                entry("", &[("upstream", value.clone())]),
+                entry("", &[("srv", value.clone())]),
+                entry("", &[("upstream", socket)]),
+                value,
+            ]
+        };
+        for block in blocks("request.header.x_shard") {
+            assert!(upstreams_have_variables(&block), "{block:?}");
+        }
+        for block in blocks("env.BACKEND") {
+            assert!(!upstreams_have_variables(&block), "{block:?}");
+        }
+        // A certificate does not decide which backend a client gets.
+        let certificate = entry("{request.host}.crt", &[]);
+        let upstream = entry("https://a", &[("cert", certificate)]);
+        let block = entry("", &[("upstream", upstream)]);
+        assert!(!upstreams_have_variables(&block));
     }
 }

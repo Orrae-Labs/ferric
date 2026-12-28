@@ -9,8 +9,9 @@ use crate::config::AffinityType;
 use crate::types::ConnectionsTrackState;
 use crate::types::health::HealthCheckStateMap;
 use crate::types::upstream::{ResolvedUpstream, Upstream};
+use crate::upstream::affinity::AffinityMap;
 use crate::upstream::circuit::CircuitBreaker;
-use crate::upstream::lb::{ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorithmInner};
+use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
 
 /// Resolve all upstreams to a flat list of `Arc<ResolvedUpstream>` entries.
 ///
@@ -88,7 +89,7 @@ pub(crate) struct BackendSet<'a> {
     circuit_breaker: CircuitBreaker<'a>,
     affinity_type: Option<&'a AffinityType>,
     affinity_key: Option<&'a [u8]>,
-    ring: &'a parking_lot::RwLock<ConsistentHashRing>,
+    affinity_map: &'a AffinityMap,
     tried: FxHashSet<Arc<ResolvedUpstream>>,
     exclusions: SelectionExclusions,
     metrics_resolved_ip: bool,
@@ -112,7 +113,7 @@ impl<'a> BackendSet<'a> {
         circuit_breaker: CircuitBreaker<'a>,
         affinity_type: Option<&'a AffinityType>,
         affinity_key: Option<&'a [u8]>,
-        ring: &'a parking_lot::RwLock<ConsistentHashRing>,
+        affinity_map: &'a AffinityMap,
         metrics_resolved_ip: bool,
     ) -> Self {
         Self {
@@ -124,7 +125,7 @@ impl<'a> BackendSet<'a> {
             circuit_breaker,
             affinity_type,
             affinity_key,
-            ring,
+            affinity_map,
             metrics_resolved_ip,
             tried: FxHashSet::default(),
             exclusions: SelectionExclusions::default(),
@@ -250,7 +251,7 @@ impl<'a> BackendSet<'a> {
                 key,
                 self.upstreams,
                 unhealthy,
-                self.ring,
+                self.affinity_map,
             );
         }
         None

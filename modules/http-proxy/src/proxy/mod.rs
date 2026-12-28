@@ -13,7 +13,6 @@ use std::sync::Arc;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel};
 use http::StatusCode;
-use parking_lot::RwLock;
 
 use crate::ProxyMetrics;
 use crate::config::ProxyConfig;
@@ -26,8 +25,9 @@ use crate::types::flapping::FlappingStateMap;
 use crate::types::health::HealthCheckStateMap;
 use crate::types::retry_budget::SharedRetryBudget;
 use crate::types::upstream::ResolvedUpstream;
+use crate::upstream::AffinityMap;
 use crate::upstream::circuit::{CircuitBreaker, CircuitBreakerHalfOpenTimeoutGuard};
-use crate::upstream::lb::{ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorithmInner};
+use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
 use crate::upstream::{
     BackendSet, SelectionOutcome, record_backend_response, record_backend_transport_failure,
 };
@@ -113,8 +113,8 @@ pub(crate) struct ProxyShared<'a> {
     pub flapping_state: FlappingStateMap,
     /// Load balancing algorithm state for this configuration.
     pub algorithm: &'a LoadBalancerAlgorithmInner,
-    /// Consistent hash ring for affinity.
-    pub ring: &'a RwLock<ConsistentHashRing>,
+    /// Which backend each affinity key gets.
+    pub affinity_map: &'a AffinityMap,
     /// Connection tracking state, for connection-aware algorithms.
     pub conn_state: Option<&'a ConnectionsTrackState>,
     /// EWMA latency state, for P2C+EWMA.
@@ -592,7 +592,7 @@ pub(crate) async fn execute_proxy(
         ),
         config.affinity.as_ref().map(|t| &t.affinity_type),
         affinity_key.as_deref(),
-        shared.ring,
+        shared.affinity_map,
         config.metrics_resolved_ip,
     );
 

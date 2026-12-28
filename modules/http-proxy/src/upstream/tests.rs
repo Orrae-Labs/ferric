@@ -1,5 +1,4 @@
 use dashmap::DashMap;
-use parking_lot::RwLock;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::sync::Arc;
 
@@ -7,7 +6,7 @@ use crate::types::ConnectionsTrackState;
 use crate::types::affinity::AffinityType;
 use crate::types::health::{HealthCheckState, HealthCheckStateMap};
 use crate::types::upstream::ResolvedUpstream;
-use crate::upstream::affinity::resolve_affinity_index;
+use crate::upstream::affinity::{AffinityMap, resolve_affinity_index};
 use crate::upstream::lb::p2c_ewma::P2cEwmaParams;
 use crate::upstream::lb::selector::select_backend_index;
 use crate::upstream::lb::{
@@ -177,7 +176,7 @@ fn test_select_backend_single_backend() {
 fn test_backend_set_no_upstreams() {
     let algorithm = LoadBalancerAlgorithmInner::Random;
 
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let affinity_map = AffinityMap::new(false);
     let config = crate::config::CircuitBreakerConfig::default();
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&config, &sink);
@@ -190,7 +189,7 @@ fn test_backend_set_no_upstreams() {
         cb,
         None,
         None,
-        &ring,
+        &affinity_map,
         false,
     );
     assert!(backend_set.next_backend().is_none());
@@ -202,7 +201,7 @@ fn test_backend_set_single_backend() {
     let algorithm = LoadBalancerAlgorithmInner::Random;
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
 
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let affinity_map = AffinityMap::new(false);
     let config = crate::config::CircuitBreakerConfig::default();
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&config, &sink);
@@ -215,7 +214,7 @@ fn test_backend_set_single_backend() {
         cb,
         None,
         None,
-        &ring,
+        &affinity_map,
         false,
     );
     let selected = backend_set.next_backend().unwrap();
@@ -240,7 +239,7 @@ fn test_backend_set_filters_unhealthy() {
 
     let algorithm = LoadBalancerAlgorithmInner::Random;
 
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let affinity_map = AffinityMap::new(false);
     let config = crate::config::CircuitBreakerConfig::default();
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&config, &sink);
@@ -253,7 +252,7 @@ fn test_backend_set_filters_unhealthy() {
         cb,
         None,
         None,
-        &ring,
+        &affinity_map,
         false,
     );
     let selected = backend_set.next_backend().unwrap();
@@ -270,7 +269,7 @@ fn test_backend_set_all_healthy() {
     let health_check_state: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let algorithm = LoadBalancerAlgorithmInner::Random;
 
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let affinity_map = AffinityMap::new(false);
     let config = crate::config::CircuitBreakerConfig::default();
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&config, &sink);
@@ -283,7 +282,7 @@ fn test_backend_set_all_healthy() {
         cb,
         None,
         None,
-        &ring,
+        &affinity_map,
         false,
     );
     let selected = backend_set.next_backend().unwrap();
@@ -299,13 +298,22 @@ fn test_backend_set_tracks_tried_backends_and_reports_exclusions() {
         make_upstream("http://backend1"),
         make_upstream("http://backend2"),
     ];
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let affinity_map = AffinityMap::new(false);
     let config = crate::config::CircuitBreakerConfig::default();
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&config, &sink);
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(WeightedRoundRobinState::new());
     let mut backend_set = BackendSet::new(
-        &upstreams, &algorithm, None, None, None, cb, None, None, &ring, false,
+        &upstreams,
+        &algorithm,
+        None,
+        None,
+        None,
+        cb,
+        None,
+        None,
+        &affinity_map,
+        false,
     );
 
     assert_eq!(backend_set.available_count(), 2);
@@ -360,10 +368,19 @@ fn test_backend_set_reports_overloaded_exclusions() {
         None,
         false,
     );
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let affinity_map = AffinityMap::new(false);
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(WeightedRoundRobinState::new());
     let mut backend_set = BackendSet::new(
-        &upstreams, &algorithm, None, None, None, cb, None, None, &ring, false,
+        &upstreams,
+        &algorithm,
+        None,
+        None,
+        None,
+        cb,
+        None,
+        None,
+        &affinity_map,
+        false,
     );
 
     let selected = backend_set.next_backend().unwrap();
@@ -411,10 +428,19 @@ fn test_backend_set_reoffers_circuit_refused_backend_on_next_round() {
         None,
         false,
     );
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let affinity_map = AffinityMap::new(false);
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(WeightedRoundRobinState::new());
     let mut backend_set = BackendSet::new(
-        &upstreams, &algorithm, None, None, None, cb, None, None, &ring, false,
+        &upstreams,
+        &algorithm,
+        None,
+        None,
+        None,
+        cb,
+        None,
+        None,
+        &affinity_map,
+        false,
     );
 
     // Round 1: backend1 is half-open with a busy probe slot, so backend2 wins.
@@ -523,7 +549,7 @@ fn test_resolve_affinity_index_ip_affinity() {
         key,
         &backends,
         &FxHashSet::default(),
-        &RwLock::new(ConsistentHashRing::new(&backends)),
+        &AffinityMap::new(false),
     );
     assert!(idx.is_some());
     assert!(idx.unwrap() < backends.len());
@@ -534,27 +560,27 @@ fn test_resolve_affinity_index_ip_affinity() {
         key,
         &backends,
         &FxHashSet::default(),
-        &RwLock::new(ConsistentHashRing::new(&backends)),
+        &AffinityMap::new(false),
     );
     assert_eq!(idx, idx2);
 }
 
+/// One map with rings, and one for backends that depend on the request.
+fn affinity_maps() -> [AffinityMap; 2] {
+    [false, true].map(AffinityMap::new)
+}
+
 /// The backend that affinity picks for each of 1000 clients.
 fn affinity_backends(
-    ring: &RwLock<ConsistentHashRing>,
+    map: &AffinityMap,
     backends: &[Arc<ResolvedUpstream>],
 ) -> Vec<Arc<ResolvedUpstream>> {
     (0..1000)
         .map(|client| {
             let key = format!("client-{client}");
             let excluded = FxHashSet::default();
-            let index = resolve_affinity_index(
-                &AffinityType::Ip,
-                key.as_bytes(),
-                backends,
-                &excluded,
-                ring,
-            );
+            let index =
+                resolve_affinity_index(&AffinityType::Ip, key.as_bytes(), backends, &excluded, map);
             Arc::clone(&backends[index.unwrap()])
         })
         .collect()
@@ -563,11 +589,12 @@ fn affinity_backends(
 #[test]
 fn affinity_does_not_depend_on_the_order_of_the_backends() {
     let mut backends = ["http://a", "http://b", "http://c"].map(make_upstream);
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
-    let before = affinity_backends(&ring, &backends);
-    for _ in 0..backends.len() {
-        backends.rotate_left(1);
-        assert_eq!(affinity_backends(&ring, &backends), before);
+    for map in affinity_maps() {
+        let before = affinity_backends(&map, &backends);
+        for _ in 0..backends.len() {
+            backends.rotate_left(1);
+            assert_eq!(affinity_backends(&map, &backends), before);
+        }
     }
 }
 
@@ -590,38 +617,99 @@ fn affinity_uses_every_backend_behind_one_url() {
         Arc::new(upstream)
     });
     for backends in [addresses_of_one_name(3), sockets.to_vec()] {
-        let ring = RwLock::new(ConsistentHashRing::new(&[]));
-        let used = affinity_backends(&ring, &backends);
-        for backend in &backends {
-            let clients = used.iter().filter(|used| *used == backend).count();
-            assert!((200..=500).contains(&clients), "{clients} for {backend:?}");
+        for map in affinity_maps() {
+            let used = affinity_backends(&map, &backends);
+            for backend in &backends {
+                let clients = used.iter().filter(|used| *used == backend).count();
+                assert!((200..=500).contains(&clients), "{clients} for {backend:?}");
+            }
         }
     }
 }
 
 #[test]
 fn a_new_address_moves_clients_only_to_itself() {
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
-    let before = affinity_backends(&ring, &addresses_of_one_name(3));
-    let backends = addresses_of_one_name(4);
-    let after = affinity_backends(&ring, &backends);
-    let moved: Vec<_> = before.iter().zip(&after).filter(|(a, b)| a != b).collect();
-    assert!((100..=400).contains(&moved.len()), "{}", moved.len());
-    assert!(moved.iter().all(|(_, new)| **new == backends[3]));
+    for map in affinity_maps() {
+        let before = affinity_backends(&map, &addresses_of_one_name(3));
+        let backends = addresses_of_one_name(4);
+        let after = affinity_backends(&map, &backends);
+        let moved: Vec<_> = before.iter().zip(&after).filter(|(a, b)| a != b).collect();
+        assert!((100..=400).contains(&moved.len()), "{}", moved.len());
+        assert!(moved.iter().all(|(_, new)| **new == backends[3]));
+    }
 }
 
 #[test]
 fn a_replaced_backend_moves_only_its_own_clients() {
     let [a, b, c, d] = ["http://a", "http://b", "http://c", "http://d"].map(make_upstream);
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
-    let before = affinity_backends(&ring, &[a.clone(), b.clone(), c.clone()]);
+    let old_backends = [a.clone(), b.clone(), c.clone()];
     let backends = [a, c, d.clone()];
-    let after = affinity_backends(&ring, &backends);
-    let new_ring = RwLock::new(ConsistentHashRing::new(&backends));
-    assert_eq!(after, affinity_backends(&new_ring, &backends));
-    for (old, new) in before.iter().zip(&after) {
-        assert!(new == old || *old == b || *new == d, "{old:?} -> {new:?}");
+    for (map, unused_map) in affinity_maps().into_iter().zip(affinity_maps()) {
+        let before = affinity_backends(&map, &old_backends);
+        let after = affinity_backends(&map, &backends);
+        assert_eq!(after, affinity_backends(&unused_map, &backends));
+        for (old, new) in before.iter().zip(&after) {
+            assert!(new == old || *old == b || *new == d, "{old:?} -> {new:?}");
+        }
     }
+}
+
+#[test]
+fn affinity_respects_weights_and_exclusions() {
+    let backends = [("http://heavy", 3), ("http://light", 1), ("http://off", 0)]
+        .map(|(url, weight)| make_upstream_with_weight(url, weight));
+    for map in affinity_maps() {
+        let used = affinity_backends(&map, &backends);
+        let heavy = used.iter().filter(|used| **used == backends[0]).count();
+        assert!((650..=850).contains(&heavy), "{heavy}");
+        assert!(!used.contains(&backends[2]));
+
+        let index = |excluded: &[usize]| {
+            let excluded = excluded.iter().copied().collect();
+            resolve_affinity_index(&AffinityType::Ip, b"client", &backends, &excluded, &map)
+        };
+        assert_eq!(index(&[0]), Some(1));
+        assert_eq!(index(&[0, 1]), None);
+    }
+}
+
+#[test]
+fn alternating_backends_do_not_rebuild_the_rings() {
+    let map = AffinityMap::new(false);
+    let rings = || match &map {
+        AffinityMap::Rings(rings) => rings.read().clone(),
+        AffinityMap::Rendezvous => panic!("the backends do not depend on the request"),
+    };
+    let lists: Vec<_> = (1..=4).map(addresses_of_one_name).collect();
+    let select = |backends: &[Arc<ResolvedUpstream>]| {
+        let excluded = FxHashSet::default();
+        resolve_affinity_index(&AffinityType::Ip, b"client", backends, &excluded, &map).unwrap()
+    };
+    let first: Vec<_> = lists.iter().map(|list| select(list)).collect();
+    let built = rings();
+    for _ in 0..3 {
+        let again: Vec<_> = lists.iter().map(|list| select(list)).collect();
+        assert_eq!(again, first);
+    }
+    let same_rings = |rings: &[Arc<ConsistentHashRing>]| {
+        built.len() == rings.len() && built.iter().zip(rings).all(|(a, b)| Arc::ptr_eq(a, b))
+    };
+    assert!(same_rings(&rings()));
+
+    // Neither do settings that do not matter for the ring.
+    let mut backends = lists[3].clone();
+    let mut backend = Arc::unwrap_or_clone(Arc::clone(&backends[0]));
+    backend.inner.limit = Some(1);
+    backends[0] = Arc::new(backend);
+    assert_eq!(select(&backends), first[3]);
+    assert!(same_rings(&rings()));
+
+    // The number of rings stays bounded, and the newest ones stay.
+    for count in 5..=20 {
+        select(&addresses_of_one_name(count));
+    }
+    assert_eq!(rings().len(), built.len());
+    assert!(!rings()[0].needs_rebuild(&addresses_of_one_name(20)));
 }
 
 #[test]

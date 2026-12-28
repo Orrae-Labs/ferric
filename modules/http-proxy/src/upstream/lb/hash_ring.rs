@@ -55,7 +55,7 @@ impl ConsistentHashRing {
 
     /// What places a backend on the ring. Several backends can have one URL:
     /// the addresses of a hostname, or Unix sockets.
-    fn backend_key(backend: &ResolvedUpstream) -> String {
+    pub(in crate::upstream) fn backend_key(backend: &ResolvedUpstream) -> String {
         let mut key = backend.proxy_to.clone();
         if let Some(address) = backend.connect_to {
             let _infallible = write!(key, " {address}");
@@ -138,17 +138,18 @@ impl ConsistentHashRing {
         )
     )]
     pub fn needs_rebuild(&self, backends: &[Arc<ResolvedUpstream>]) -> bool {
-        self.backends != backends
+        // Other settings, such as a client certificate, do not change the ring.
+        self.backends.len() != backends.len()
+            || self.backends.iter().zip(backends).any(|(old, new)| {
+                old.weight != new.weight
+                    || old.connect_to != new.connect_to
+                    || old.proxy_unix != new.proxy_unix
+                    || old.proxy_to != new.proxy_to
+            })
     }
 
+    #[cfg(feature = "fuzz")]
     #[inline]
-    #[cfg_attr(
-        not(feature = "fuzz"),
-        expect(
-            unreachable_pub,
-            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
-        )
-    )]
     pub fn rebuild(&mut self, backends: &[Arc<ResolvedUpstream>]) {
         *self = Self::new(backends);
     }
@@ -272,7 +273,7 @@ mod tests {
             make_upstream("http://backend1"),
             make_upstream("http://backend2"),
         ];
-        let mut ring = ConsistentHashRing::new(&backends);
+        let ring = ConsistentHashRing::new(&backends);
 
         assert!(!ring.needs_rebuild(&backends));
 
@@ -283,7 +284,7 @@ mod tests {
         ];
         assert!(ring.needs_rebuild(&three_backends));
 
-        ring.rebuild(&three_backends);
+        let ring = ConsistentHashRing::new(&three_backends);
         assert!(!ring.needs_rebuild(&three_backends));
     }
 

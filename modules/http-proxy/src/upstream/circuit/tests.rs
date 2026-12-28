@@ -10,10 +10,9 @@ use rustc_hash::FxBuildHasher;
 
 use crate::types::circuit::CircuitBreakerState;
 use crate::types::upstream::ResolvedUpstream;
+use crate::upstream::AffinityMap;
 use crate::upstream::BackendSet;
-use crate::upstream::lb::{
-    ConsistentHashRing, LoadBalancerAlgorithmInner, WeightedRoundRobinState,
-};
+use crate::upstream::lb::{LoadBalancerAlgorithmInner, WeightedRoundRobinState};
 
 use super::*;
 
@@ -123,10 +122,19 @@ fn test_backend_set_skips_open_circuit_breaker_backend() {
 
     let sink = ferron_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&circuit_breaker_state, &circuit_breaker, &sink);
-    let ring = RwLock::new(ConsistentHashRing::new(&[]));
+    let affinity_map = AffinityMap::new(false);
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(WeightedRoundRobinState::new());
     let mut backend_set = BackendSet::new(
-        &upstreams, &algorithm, None, None, None, cb, None, None, &ring, false,
+        &upstreams,
+        &algorithm,
+        None,
+        None,
+        None,
+        cb,
+        None,
+        None,
+        &affinity_map,
+        false,
     );
     let result = backend_set.next_backend().unwrap();
 
