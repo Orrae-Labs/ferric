@@ -1075,6 +1075,9 @@ where
                         }
                         if controls.goaway_sent().is_none() {
                             controls.send_goaway(next_request_id);
+                            // Written before the grace window starts, so it
+                            // arrives before the close.
+                            continue;
                         }
                         if ongoing.is_empty() {
                             // Give the send scheduler a grace window to flush

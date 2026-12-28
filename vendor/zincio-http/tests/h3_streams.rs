@@ -131,20 +131,14 @@ impl Pair {
         reply.read().await.unwrap()
     }
 
-    /// Reads the control stream of the server up to its GOAWAY.
-    async fn goaway(&self) -> u64 {
+    /// Accepts the control stream of the server.
+    async fn control(&self) -> Reply {
         loop {
             let mut stream = self.client.accept_uni().await.unwrap();
             let mut ty = [0xff];
             stream.read_exact(&mut ty).await.unwrap();
-            if ty != [0x00] {
-                continue;
-            }
-            let mut control = Reply::new(stream);
-            loop {
-                if let Some(Frame::Goaway(id)) = control.frame().await.unwrap() {
-                    return id;
-                }
+            if ty == [0x00] {
+                return Reply::new(stream);
             }
         }
     }
@@ -217,6 +211,15 @@ impl Reply {
                 }
                 Err(quinn::ReadError::Reset(code)) => return Err(code.into_inner()),
                 Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    /// Reads a control stream up to its GOAWAY.
+    async fn goaway(&mut self) -> u64 {
+        loop {
+            if let Some(Frame::Goaway(id)) = self.frame().await.unwrap() {
+                return id;
             }
         }
     }
@@ -473,8 +476,9 @@ async fn a_shutdown_answers_accepted_requests_and_rejects_later_ones() {
         let (mut send, accepted) = pair.open(&GET).await;
         send.finish().unwrap();
         started.recv().await.unwrap();
+        let mut control = pair.control().await;
         pair.shutdown.cancel();
-        assert_eq!(pair.goaway().await, 4);
+        assert_eq!(control.goaway().await, 4);
 
         let (send, rejected) = pair.open(&POST).await;
         assert_eq!(rejected.read().await, Err(0x010b));
@@ -499,8 +503,9 @@ async fn a_shutdown_without_requests_accepts_none() {
     within(async {
         let pair = Pair::new(Http3Options::new(), |_| Box::pin(async { respond("ok") })).await;
         let _control = pair.settings().await;
-        pair.shutdown.cancel();
-        assert_eq!(pair.goaway().await, 0);
+        let mut control = pair.control().await;
+        let (id, ()) = tokio::join!(control.goaway(), async { pair.shutdown.cancel() });
+        assert_eq!(id, 0);
         pair.stop().await;
     })
     .await;
