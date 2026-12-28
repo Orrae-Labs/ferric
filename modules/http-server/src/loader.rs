@@ -18,7 +18,7 @@ use crate::client_auth::HttpsPolicies;
 use crate::server::UnixHttpModule;
 use crate::server::{
     BasicHttpModule, BlockMerging, CheckedListener, Listener, PendingReload, SupplierCheck,
-    TcpPort, check_merged_client_auth, https_policies,
+    TcpPort, check_merged_client_auth, check_tls_is_used, https_policies,
 };
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::validator::HttpConfigurationValidator;
@@ -440,6 +440,12 @@ impl ModuleLoader for BasicHttpModuleLoader {
         let Some(port_configs) = config.ports.get("http") else {
             return Ok(Vec::new());
         };
+        // The validators of the blocks skip hosts without a port when the default
+        // HTTP port is disabled.
+        let hosts = port_configs.iter().flat_map(|port| &port.hosts);
+        std::iter::once(&*config.global_config)
+            .chain(hosts.map(|(_, block)| block))
+            .try_for_each(check_tls_is_used)?;
         let port_configs = with_normalized_hostnames(port_configs);
         check_merged_client_auth(&port_configs, block_merging(config))?;
         check_client_auth_suppliers(None, config, &port_configs)

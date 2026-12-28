@@ -4,6 +4,10 @@
 
 use std::fmt::Write as _;
 
+use ferron_core::config::validator::{
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
+    ConfigurationValidatorScopedKey,
+};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::{Registry, RegistryBuilder, StageConstraint};
@@ -19,6 +23,7 @@ use super::native_sockets::{ConnectionAddr, HttpConnection};
 use super::*;
 use crate::handler::ConnectionSecurity;
 use crate::loader::BasicHttpModuleLoader;
+use crate::validator::HttpConfigurationValidator;
 
 /// The address that a host block can name, and one that no block names.
 const BOUND_IP: &str = "192.0.2.1";
@@ -1841,6 +1846,100 @@ fn a_block_on_two_ports_with_different_client_auth_is_refused() {
     ] {
         assert_eq!(validation_error(&config), None, "{config}");
     }
+}
+
+/// The error of the validator that `ferron validate`, a start and a reload run
+/// for each block, without that of the whole configuration.
+fn block_error(block: &ServerConfigurationBlock, is_global: bool) -> Option<String> {
+    struct Accepting;
+    impl ConfigurationValidator for Accepting {
+        fn validate_block(
+            &self,
+            _config: &ServerConfigurationBlock,
+            _ctx: &mut ConfigurationValidatorContext,
+        ) -> Result<(), ConfigurationValidationError> {
+            Ok(())
+        }
+    }
+    let providers = ["test", "manual"].map(|name| {
+        let key = ConfigurationValidatorScopedKey {
+            namespace: "tls",
+            module: name.to_owned(),
+        };
+        let accepting: Box<dyn ConfigurationValidator> = Box::new(Accepting);
+        (key, accepting)
+    });
+    let mut ctx = ConfigurationValidatorContext {
+        used_directives: std::collections::HashSet::new(),
+        is_global,
+        scoped_validators: std::rc::Rc::new(HashMap::from(providers)),
+        diagnostics: Vec::new(),
+        scope: None,
+    };
+    HttpConfigurationValidator
+        .validate_block(block, &mut ctx)
+        .err()
+        .map(|error| error.to_string())
+}
+
+/// Checks that `directives` are refused in the global block and in a host block,
+/// with all `texts` in the error, or accepted without any.
+fn check_directives(directives: &str, texts: &[&str]) {
+    let matcher = "match any {\n request.method == GET\n}";
+    let global = format!("{{\n {directives}\n}}\n{matcher}\n a.test {{\n}}");
+    // Hosts without a port also count when nothing serves them over HTTP.
+    let host =
+        format!("{{\n default_http_port false\n}}\n{matcher}\n a.test {{\n {directives}\n}}");
+    for (config, is_global) in [(global, true), (host, false)] {
+        let parsed = crate::config::testing::parse(&config);
+        let block = if is_global {
+            Arc::clone(&parsed.global_config)
+        } else {
+            Arc::new(parsed.ports["http"][0].hosts[0].1.clone())
+        };
+        for error in [validation_error(&config), block_error(&block, is_global)] {
+            assert_eq!(error.is_some(), !texts.is_empty(), "{error:?}\n{config}");
+            let error = error.unwrap_or_default();
+            for text in texts {
+                assert!(error.contains(text), "{text}: {error}\n{config}");
+            }
+        }
+    }
+}
+
+// Requirement: `tls` applies to a whole host, so it is refused in a block that
+// depends on the request, at any depth and with any settings.
+#[test]
+fn tls_in_a_nested_block_is_refused() {
+    let mtls = tls(REQUIRED);
+    for settings in [
+        mtls.as_str(),
+        &tls(""),
+        "tls false",
+        // Without a provider, which is not the problem here.
+        "tls {\n client_auth\n}",
+    ] {
+        for nested in [
+            "location /admin",
+            "if any",
+            "if_not any",
+            "handle_error 404",
+        ] {
+            let name = format!("`{}` (", nested.split(' ').next().unwrap());
+            let texts = [&*name, "has no effect", "a host block of its own"];
+            let block = format!("{nested} {{\n {settings}\n}}");
+            check_directives(&block, &texts);
+            check_directives(&format!("{mtls}\n {block}"), &texts);
+            for outer in ["location /x", "if any", "if_not any", "handle_error"] {
+                check_directives(&format!("{outer} {{\n if any {{\n {block}\n}}\n}}"), &texts);
+            }
+        }
+    }
+    check_directives(
+        &format!("location /a {{\n {mtls}\n}}\n if any {{\n {mtls}\n}}"),
+        &["`location` (", "`if` ("],
+    );
+    check_directives(&format!("{mtls}\n location /a {{\n root x\n}}"), &[]);
 }
 
 // Requirement: one error names every host that has to change, with the blocks

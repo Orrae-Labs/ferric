@@ -26,6 +26,8 @@ pub(crate) enum BlockDirective {
 }
 
 impl BlockDirective {
+    pub(crate) const ALL: [Self; 4] = [Self::Location, Self::If, Self::IfNot, Self::HandleError];
+
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Location => "location",
@@ -384,17 +386,12 @@ pub(crate) fn check_client_ip_is_unconditional(
     if block.has_directive("client_ip_from_header") {
         return Err(PrepareError::ConditionalClientIp { directive });
     }
-    [
-        BlockDirective::Location,
-        BlockDirective::If,
-        BlockDirective::IfNot,
-        BlockDirective::HandleError,
-    ]
-    .iter()
-    .filter_map(|nested| block.directives.get(nested.name()))
-    .flatten()
-    .filter_map(|entry| entry.children.as_ref())
-    .try_for_each(|children| check_client_ip_is_unconditional(children, directive))
+    BlockDirective::ALL
+        .iter()
+        .filter_map(|nested| block.directives.get(nested.name()))
+        .flatten()
+        .filter_map(|entry| entry.children.as_ref())
+        .try_for_each(|children| check_client_ip_is_unconditional(children, directive))
 }
 
 /// The path or matcher name that is the only argument of a `location`, `if` or

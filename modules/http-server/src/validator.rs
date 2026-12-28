@@ -28,6 +28,8 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
+        // Before the settings of nested `tls` directives, which have no effect.
+        crate::server::check_tls_is_used(config)?;
         if is_global {
             validate_default_ports(config, ctx)?;
             #[cfg(unix)]

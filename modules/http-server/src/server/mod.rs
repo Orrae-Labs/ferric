@@ -58,6 +58,7 @@ mod client_auth_suppliers;
 #[cfg(test)]
 mod client_auth_tests;
 mod common;
+mod ignored_client_auth;
 mod native_sockets;
 mod quic;
 mod tcp;
@@ -75,6 +76,11 @@ pub(crate) use client_auth_conflicts::{BlockMerging, check_merged_client_auth};
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use client_auth_suppliers::{CheckedListener, SupplierCheck};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use ignored_client_auth::check_tls_is_used;
 
 type ObservabilityProviderEntry = (
     Arc<dyn ferron_core::providers::Provider<ObservabilityContext>>,
