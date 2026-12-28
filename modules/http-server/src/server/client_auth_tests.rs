@@ -1235,6 +1235,7 @@ fn served(
                     ConnectionSecurity::Cleartext => String::new(),
                     ConnectionSecurity::Tls { client_auth, .. } => client_auth.to_string(),
                 };
+                let is_http3 = matches!(address, ConnectionAddr::Quic { .. });
                 let answer = answers(&listener.1, address, security, client, &[host]).remove(0);
                 if answer.status == 200 {
                     served.push(Served {
@@ -1243,6 +1244,7 @@ fn served(
                         asked,
                         is_known: answer.identity == "known",
                         certificate,
+                        is_http3,
                     });
                 }
             }
@@ -1258,6 +1260,7 @@ struct Served {
     asked: String,
     is_known: bool,
     certificate: bool,
+    is_http3: bool,
 }
 
 fn trusting_proxy(global: &str) -> String {
@@ -1387,6 +1390,7 @@ enum GeneratedTls {
     Off,
     Public,
     Certificate(&'static str),
+    OptionalCertificate(&'static str),
 }
 
 impl GeneratedTls {
@@ -1396,6 +1400,20 @@ impl GeneratedTls {
             Self::Off => "tls false".to_owned(),
             Self::Public => tls(""),
             Self::Certificate(ca) => tls(&format!("client_auth\n client_auth_ca {ca:?}")),
+            Self::OptionalCertificate(ca) => tls(&format!(
+                "client_auth\n client_auth_required false\n client_auth_ca {ca:?}"
+            )),
+        }
+    }
+
+    /// What a connection must have asked for, if anything.
+    fn needs(self) -> Option<String> {
+        match self {
+            Self::Certificate(ca) => Some(format!("a client certificate of a CA in {ca:?}")),
+            Self::OptionalCertificate(ca) => {
+                Some(format!("an optional client certificate of a CA in {ca:?}"))
+            }
+            Self::None | Self::Off | Self::Public => None,
         }
     }
 }
@@ -1403,18 +1421,33 @@ impl GeneratedTls {
 struct Generated {
     global: GeneratedTls,
     socket: bool,
+    http: Option<u16>,
+    https: Option<u16>,
     blocks: Vec<GeneratedBlock>,
+    /// The start and end of the blocks around a `tls` directive in the last host
+    /// block, if it has one.
+    nested_tls: Option<(&'static str, &'static str)>,
+    /// The hosts to request.
+    requested: Vec<&'static str>,
+}
+
+const NESTED_HOST: &str = "c.a.example.test";
+
+fn is_address(host: &str) -> bool {
+    host.parse::<IpAddr>().is_ok()
 }
 
 /// Whether a block of `host` covers the host `name` on every address.
 fn covers(host: &str, name: &str) -> bool {
-    match (host, name) {
-        ("*", _) => true,
-        (BOUND_IP, _) | (_, "*" | BOUND_IP) => false,
-        _ => host.strip_prefix('*').map_or(host == name, |suffix| {
-            name.strip_prefix('*').unwrap_or(name).ends_with(suffix)
-        }),
+    if host == "*" {
+        return true;
     }
+    if name == "*" || is_address(host) || is_address(name) {
+        return false;
+    }
+    host.strip_prefix('*').map_or(host == name, |suffix| {
+        name.strip_prefix('*').unwrap_or(name).ends_with(suffix)
+    })
 }
 
 impl Generated {
@@ -1431,9 +1464,12 @@ impl Generated {
             GeneratedTls::None,
             GeneratedTls::None,
             GeneratedTls::Certificate("/ca.pem"),
+            GeneratedTls::Certificate("/ca.pem"),
+            GeneratedTls::Public,
             GeneratedTls::Public,
             GeneratedTls::Off,
             GeneratedTls::Certificate("/other-ca.pem"),
+            GeneratedTls::OptionalCertificate("/ca.pem"),
         ];
         let hosts = [
             "*",
@@ -1441,24 +1477,68 @@ impl Generated {
             "*.example.test",
             "a.example.test",
             "a.example.test",
+            "*.a.example.test",
+            NESTED_HOST,
             BOUND_IP,
+            BOUND_IP,
+            OTHER_IP,
         ];
-        let ports = [None, None, Some(443), Some(443), Some(80), Some(8443)];
+        let default_ports = [
+            (Some(80), Some(443)),
+            (Some(80), Some(443)),
+            (Some(80), Some(443)),
+            (Some(8080), Some(8443)),
+            (None, Some(443)),
+            (Some(80), None),
+        ];
+        let ports = [
+            None,
+            None,
+            None,
+            Some(443),
+            Some(443),
+            Some(80),
+            Some(8443),
+            Some(8080),
+        ];
         // Content whose TLS comes from another block, if from any.
         let content = GeneratedBlock {
             host: hosts[choose(3)],
             port: None,
             tls: GeneratedTls::None,
         };
+        let (http, https) = default_ports[choose(default_ports.len())];
+        let nesting = [
+            ("location /x {", "}"),
+            ("if any {", "}"),
+            ("if_not any {", "}"),
+            ("handle_error 404 {", "}"),
+            ("location /x {\n if any {", "}\n }"),
+            ("if_not any {\n location /x {\n handle_error {", "}\n }\n }"),
+        ];
+        let requested = [
+            "a.example.test",
+            "b.example.test",
+            NESTED_HOST,
+            "other.test",
+            BOUND_IP,
+        ];
+        let first_requested = choose(requested.len());
         Self {
-            global: tls[[0, 0, 0, 2, 3][choose(5)]],
-            socket: cfg!(unix) && choose(5) == 0,
+            global: tls[[0, 0, 0, 0, 2, 4, 6, 8][choose(8)]],
+            socket: cfg!(unix) && choose(6) == 0,
+            http,
+            https,
             blocks: std::iter::once(content)
                 .chain((0..2 + choose(3)).map(|_| GeneratedBlock {
                     host: hosts[choose(hosts.len())],
                     port: ports[choose(ports.len())],
                     tls: tls[choose(tls.len())],
                 }))
+                .collect(),
+            nested_tls: (choose(12) == 0).then(|| nesting[choose(nesting.len())]),
+            requested: (0..2)
+                .map(|offset| requested[(first_requested + 2 * offset) % requested.len()])
                 .collect(),
         }
     }
@@ -1469,14 +1549,27 @@ impl Generated {
         } else {
             ""
         };
-        let mut config = trusting_proxy(&format!("{}\n {socket}", self.global.directive()));
+        let port = |port: Option<u16>| port.map_or_else(|| "false".to_owned(), |p| p.to_string());
+        let mut config = trusting_proxy(&format!(
+            "{}\n {socket}\n default_http_port {}\n default_https_port {}",
+            self.global.directive(),
+            port(self.http),
+            port(self.https)
+        ));
+        config.push_str("match any {\n request.method == GET\n}\n");
         for (index, block) in self.blocks.iter().enumerate() {
             let port = block
                 .port
                 .map_or_else(String::new, |port| format!(":{port}"));
+            let nested = self
+                .nested_tls
+                .filter(|_| index + 1 == self.blocks.len())
+                .map_or_else(String::new, |(start, end)| {
+                    format!("{start}\n {}\n {end}", tls(REQUIRED))
+                });
             writeln!(
                 config,
-                "{}{port} {{\n {}\n https_redirect false\n root \"{index}\"\n}}",
+                "{}{port} {{\n {}\n https_redirect false\n root \"{index}\"\n {nested}\n}}",
                 block.host,
                 block.tls.directive()
             )
@@ -1485,10 +1578,10 @@ impl Generated {
         config
     }
 
-    /// The CAs of all `tls` directives that apply to a host in connections on
-    /// the ports that `is_port` accepts: its own, or else the global one and
-    /// those of the blocks that cover it on every address.
-    fn authorities(&self, host: &str, is_port: impl Fn(Option<u16>) -> bool) -> Vec<&'static str> {
+    /// What all `tls` directives that apply to a host need in connections on the
+    /// ports that `is_port` accepts: its own, or else the global one and those of
+    /// the blocks that cover it on every address.
+    fn needs(&self, host: &str, is_port: impl Fn(Option<u16>) -> bool) -> Vec<String> {
         let stated = || {
             self.blocks
                 .iter()
@@ -1506,52 +1599,67 @@ impl Generated {
         };
         applicable
             .into_iter()
-            .filter_map(|tls| match tls {
-                GeneratedTls::Certificate(ca) => Some(ca),
-                GeneratedTls::None | GeneratedTls::Off | GeneratedTls::Public => None,
-            })
+            .filter_map(GeneratedTls::needs)
             .collect()
     }
 
-    /// The CAs whose certificates the content of `block` needs wherever it is
-    /// served, by the rules in the documentation and not by the code that is
-    /// tested.
-    fn authorities_of(&self, block: &GeneratedBlock) -> Vec<&'static str> {
+    /// What the content of `block` needs wherever it is served, by the rules in
+    /// the documentation and not by the code that is tested.
+    fn needs_of(&self, block: &GeneratedBlock) -> Vec<String> {
         if self.socket {
-            return self.authorities(block.host, |_| true);
+            return self.needs(block.host, |_| true);
         }
+        let is_on = |port: Option<u16>, default: Option<u16>| port.is_none() || port == default;
         let is_merged = self
             .blocks
             .iter()
             .any(|other| other.host == block.host && other.port.is_none());
         let on_http = || {
-            self.authorities(block.host, |port| {
-                matches!(port, None | Some(80)) || (is_merged && port == Some(443))
+            self.needs(block.host, |port| {
+                is_on(port, self.http) || (is_merged && port == self.https)
             })
         };
-        let on_https = || self.authorities(block.host, |port| matches!(port, None | Some(443)));
-        match block.port {
-            Some(80) => on_http(),
-            Some(443) => on_https(),
-            Some(_) => self.authorities(block.host, |port| port == block.port),
-            // No automatic certificate is for all hosts.
-            None if block.host == "*" && block.tls == GeneratedTls::None => on_http(),
-            None => [on_http(), on_https()].concat(),
+        let on_https = || self.needs(block.host, |port| is_on(port, self.https));
+        if block.port.is_some() {
+            return if block.port == self.http {
+                on_http()
+            } else if block.port == self.https {
+                on_https()
+            } else {
+                self.needs(block.host, |port| port == block.port)
+            };
         }
+        // No automatic certificate is for all hosts.
+        let is_on_https =
+            self.https.is_some() && (block.host != "*" || block.tls != GeneratedTls::None);
+        let mut needs = Vec::new();
+        if self.http.is_some() {
+            needs.extend(on_http());
+        }
+        if is_on_https {
+            needs.extend(on_https());
+        }
+        needs
     }
 }
 
 // Requirement: no accepted configuration serves the content of a host that any
 // applicable directive protects on a connection that did not ask for its
-// certificate.
+// certificate. A `tls` directive that applies to no host is refused.
 #[test]
 fn no_accepted_configuration_opens_protected_content() {
     let mut accepted = 0;
     let mut protected = 0;
+    let mut over_http3 = 0;
     for seed in 0..600 {
         let generated = Generated::new(seed);
         let config = generated.config();
-        if validation_error(&config).is_some() {
+        let error = validation_error(&config);
+        assert!(
+            generated.nested_tls.is_none() || error.is_some(),
+            "seed {seed}:\n{config}"
+        );
+        if error.is_some() {
             continue;
         }
         for automatic in [false, true] {
@@ -1560,13 +1668,14 @@ fn no_accepted_configuration_opens_protected_content() {
                 continue;
             };
             accepted += 1;
-            for host in ["a.example.test", "b.example.test", "other.test"] {
-                for answer in served(&listeners, host, &["a.example.test"], &[true]) {
+            for host in &generated.requested {
+                let names = ["a.example.test", NESTED_HOST];
+                for answer in served(&listeners, host, &names, &[true]) {
+                    over_http3 += usize::from(answer.is_http3);
                     let index: usize = answer.content.parse().unwrap();
-                    let block = &generated.blocks[index];
-                    for ca in generated.authorities_of(block) {
-                        assert!(
-                            answer.asked.contains(&format!("{ca:?}")),
+                    for needed in generated.needs_of(&generated.blocks[index]) {
+                        assert_eq!(
+                            answer.asked, needed,
                             "seed {seed}: {host} {answer:?}\n{config}"
                         );
                         protected += 1;
@@ -1576,8 +1685,8 @@ fn no_accepted_configuration_opens_protected_content() {
         }
     }
     assert!(
-        accepted >= 300 && protected >= 300,
-        "{accepted} {protected}"
+        accepted >= 300 && protected >= 300 && over_http3 >= 300,
+        "{accepted} {protected} {over_http3}"
     );
 }
 
