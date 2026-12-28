@@ -164,9 +164,9 @@ impl WriteBuf {
         stream: &mut (impl tokio::io::AsyncWrite + Unpin),
     ) -> std::io::Result<()> {
         while !self.slices.is_empty() {
-            let len = self.fill_flattened(FLATTEN_WRITE_LIMIT);
-            stream.write_all(&self.flattened[..len]).await?;
-            self.consume_written(len);
+            // One write at a time: the future can be dropped at any `await`, and bytes that
+            // are already written must not stay queued then.
+            unsafe { self.write_flattened_inner(stream).await? };
         }
         Ok(())
     }

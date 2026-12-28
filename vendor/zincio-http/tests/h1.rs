@@ -1393,3 +1393,59 @@ async fn test_body_moved_between_polls() {
         })
         .await
 }
+
+/// A chunk that arrives while the server waits for the client to read stops the flush. The
+/// response must go on where the flush stopped, with and without vectored writes.
+#[tokio::test]
+async fn test_chunk_during_a_blocked_flush_does_not_repeat_bytes() {
+    for vectored in [true, false] {
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                let (mut client_io, server_io) = tokio::io::duplex(16);
+                let (chunk_tx, chunk_rx) = tokio::sync::mpsc::unbounded_channel::<&'static [u8]>();
+                let chunk_rx = std::cell::RefCell::new(Some(chunk_rx));
+                let options = Http1Options::new()
+                    .header_read_timeout(None)
+                    .send_date_header(false)
+                    .enable_vectored_write(vectored);
+                let server_task =
+                    tokio::task::spawn_local(Http1::new(server_io, options).handle(move |_req| {
+                        let chunk_rx = chunk_rx.borrow_mut().take().unwrap();
+                        async move {
+                            let chunks = futures_util::stream::unfold(chunk_rx, async |mut rx| {
+                                let chunk = Bytes::from_static(rx.recv().await?);
+                                Some((Ok::<_, std::io::Error>(http_body::Frame::data(chunk)), rx))
+                            });
+                            let body = http_body_util::StreamBody::new(Box::pin(chunks));
+                            Ok::<_, std::io::Error>(http::Response::new(body))
+                        }
+                    }));
+
+                client_io
+                    .write_all(b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                chunk_tx.send(b"first").unwrap();
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                }
+                // The pipe holds 16 bytes, so the head is only partly written by now.
+                chunk_tx.send(b"second").unwrap();
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                }
+                drop(chunk_tx);
+
+                let mut response = Vec::new();
+                client_io.read_to_end(&mut response).await.unwrap();
+                assert_eq!(
+                    String::from_utf8(response).unwrap(),
+                    "HTTP/1.1 200 OK\r\nconnection: close\r\ntransfer-encoding: chunked\r\n\r\n\
+                     5\r\nfirst\r\n6\r\nsecond\r\n0\r\n\r\n",
+                    "vectored: {vectored}"
+                );
+                server_task.await.unwrap().unwrap();
+            })
+            .await;
+    }
+}

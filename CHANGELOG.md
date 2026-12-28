@@ -312,6 +312,7 @@
 - **`rewrite` looks for files only below the root**: on Windows, a request path such as `/C:/Windows/win.ini` made the `file` and `directory` options look at that file instead of one in `root`, and with `url_sanitize false`, `..` did so on every system. A client could learn from the answer whether a file exists. Such a path now counts as not found.
 - **`block` and `allow` read IPv4-mapped ranges as IPv4**: a range such as `::ffff:192.0.2.0/120`, or an address such as `::ffff:192.0.2.1`, matched no client, because Ferron compares the IPv4 form of the address. A client in such a `block` got in, and one in such an `allow` did not. Both forms now mean the same.
 - **Request bodies no longer use freed memory**: under some conditions, Ferron could access memory of an HTTP/1.1 or HTTP/2 request body after it was freed. A body now owns everything that it waits on.
+- **An interrupted write goes on where it stopped**: on a stream without vectored writes, an HTTP/1 response could contain some bytes twice if a new part of the body arrived while the client was slow to read. Ferron's own TCP and TLS connections use vectored writes and were not affected.
 
 #### HTTP basic authentication
 
