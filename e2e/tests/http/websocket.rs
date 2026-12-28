@@ -162,7 +162,7 @@ async fn test_ws_binary_message() {
 
     let (mut ws_stream, _) = connect_async(&ctx.ws_url).await.expect("Failed to connect");
 
-    let binary_data: Vec<u8> = (0..1024).map(|i| (i % 256) as u8).collect();
+    let binary_data: Vec<u8> = (0..=u8::MAX).cycle().take(1024).collect();
     ws_stream
         .send(Message::Binary(binary_data.clone().into()))
         .await

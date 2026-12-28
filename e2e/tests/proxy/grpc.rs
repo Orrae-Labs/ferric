@@ -127,7 +127,7 @@ async fn call_say_hello(
     // gRPC message format: compression flag (1 byte) + length (4 bytes) + data
     let mut grpc_message = Vec::with_capacity(5 + request_bytes.len());
     grpc_message.push(0); // no compression
-    grpc_message.extend_from_slice(&(request_bytes.len() as u32).to_be_bytes());
+    grpc_message.extend_from_slice(&u32::try_from(request_bytes.len())?.to_be_bytes());
     grpc_message.extend_from_slice(&request_bytes);
 
     let response = reqwest::Client::builder()
