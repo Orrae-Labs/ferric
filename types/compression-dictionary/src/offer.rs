@@ -14,35 +14,22 @@ pub const USE_AS_DICTIONARY: HeaderName = HeaderName::from_static("use-as-dictio
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 const SEC_FETCH_MODE: HeaderName = HeaderName::from_static("sec-fetch-mode");
 
-/// Why an offered dictionary cannot be used for this request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OfferRefusal {
-    /// The connection is not HTTPS (RFC 9842 section 8).
-    Insecure,
-    /// `Available-Dictionary` is repeated, or is not a SHA-256 sf-binary.
-    Malformed,
-    /// RFC 9842 section 9.3.3 refuses the request.
-    CrossOrigin,
-    /// `Accept-Encoding` lists neither `dcb` nor `dcz` with a weight above 0.
-    EncodingNotAccepted,
+enum_with_all! {
+    /// Why an offered dictionary cannot be used for this request.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    OfferRefusal {
+        /// The connection is not HTTPS (RFC 9842 section 8).
+        Insecure,
+        /// `Available-Dictionary` is repeated, or is not a SHA-256 sf-binary.
+        Malformed,
+        /// RFC 9842 section 9.3.3 refuses the request.
+        CrossOrigin,
+        /// `Accept-Encoding` lists neither `dcb` nor `dcz` with a weight above 0.
+        EncodingNotAccepted,
+    }
 }
 
 impl OfferRefusal {
-    /// Every refusal, in declaration order.
-    pub const ALL: [Self; 4] = {
-        // Exhaustive on purpose: a new variant fails to compile here
-        // until it is named, next to the array it must join.
-        match Self::Insecure {
-            Self::Insecure | Self::Malformed | Self::CrossOrigin | Self::EncodingNotAccepted => {}
-        }
-        [
-            Self::Insecure,
-            Self::Malformed,
-            Self::CrossOrigin,
-            Self::EncodingNotAccepted,
-        ]
-    };
-
     /// The value written to access logs and spans.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

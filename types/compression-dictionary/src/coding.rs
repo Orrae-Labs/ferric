@@ -8,13 +8,17 @@ const DCB_MAGIC: [u8; 4] = [0xff, 0x44, 0x43, 0x42];
 /// (RFC 9842 section 5).
 const DCZ_MAGIC: [u8; 8] = [0x5e, 0x2a, 0x4d, 0x18, 0x20, 0x00, 0x00, 0x00];
 
-/// A dictionary-aware content coding.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum DictionaryCoding {
-    /// `dcb`: Dictionary-Compressed Brotli.
-    Brotli,
-    /// `dcz`: Dictionary-Compressed Zstandard.
-    Zstandard,
+enum_with_all! {
+    /// A dictionary-aware content coding. The declaration order carries no
+    /// preference; the server's preference is `preference_rank` in the
+    /// negotiation module.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    DictionaryCoding {
+        /// `dcz`: Dictionary-Compressed Zstandard.
+        Zstandard,
+        /// `dcb`: Dictionary-Compressed Brotli.
+        Brotli,
+    }
 }
 
 /// Why the start of a `dcb` or `dcz` stream was refused.
@@ -27,10 +31,6 @@ pub enum HeaderError {
 }
 
 impl DictionaryCoding {
-    /// Every coding. The order carries no preference; the server's
-    /// preference is `preference_rank` in the negotiation module.
-    pub const ALL: [Self; 2] = [Self::Zstandard, Self::Brotli];
-
     /// The `Content-Encoding` token, also used as the sidecar extension.
     #[must_use]
     pub const fn token(self) -> &'static str {

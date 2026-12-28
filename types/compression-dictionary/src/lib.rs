@@ -7,6 +7,25 @@
 
 #![forbid(unsafe_code)]
 
+/// Declares a public enum and its `ALL` array from one variant list, so a
+/// variant cannot be missing from `ALL`.
+macro_rules! enum_with_all {
+    (
+        $(#[$attr:meta])*
+        $name:ident { $($(#[$variant_attr:meta])* $variant:ident),+ $(,)? }
+    ) => {
+        $(#[$attr])*
+        pub enum $name {
+            $($(#[$variant_attr])* $variant,)+
+        }
+
+        impl $name {
+            /// Every variant, in declaration order.
+            pub const ALL: [Self; [$(Self::$variant),+].len()] = [$(Self::$variant),+];
+        }
+    };
+}
+
 mod coding;
 mod hash;
 mod negotiate;
