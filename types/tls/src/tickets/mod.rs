@@ -144,45 +144,13 @@ pub fn generate_ticket_key() -> std::io::Result<[u8; TICKET_KEY_RECORD_SIZE]> {
 pub fn generate_initial_ticket_keys(filename: &str, num_keys: usize) -> std::io::Result<()> {
     let num_keys = num_keys.clamp(1, 5);
 
-    let path = Path::new(filename);
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
     let mut data = Vec::with_capacity(num_keys * TICKET_KEY_RECORD_SIZE);
     for _ in 0..num_keys {
         let key = generate_ticket_key()?;
         data.extend_from_slice(&key);
     }
 
-    let tmp_path = path.with_extension("keys.tmp");
-    {
-        let mut file = fs::File::create(&tmp_path)?;
-
-        // Set restrictive permissions on Unix before writing (to prevent compromise
-        // by the unprivileged)
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = file.metadata()?.permissions();
-            perms.set_mode(0o600);
-            file.set_permissions(perms)?;
-        }
-
-        file.write_all(&data)?;
-        file.sync_all()?;
-    }
-
-    fs::rename(&tmp_path, path)?;
-
-    // Sync parent directory to ensure rename is persisted
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        let parent_dir = fs::File::open(parent)?;
-        parent_dir.sync_all().ok(); // Ignore errors on some filesystems
-    }
-
-    Ok(())
+    write_key_file(Path::new(filename), &data)
 }
 
 /// Writes a temporary file and renames it to the target path, so that a crash
@@ -199,12 +167,6 @@ pub fn persist_ticket_keys(filename: &str, keys: &[TicketKey]) -> std::io::Resul
         ));
     }
 
-    let path = Path::new(filename);
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
     let mut data = Vec::with_capacity(keys.len() * TICKET_KEY_RECORD_SIZE);
     for key in keys {
         data.extend_from_slice(&key.key_name);
@@ -212,29 +174,33 @@ pub fn persist_ticket_keys(filename: &str, keys: &[TicketKey]) -> std::io::Resul
         data.extend_from_slice(&key.hmac_key);
     }
 
-    let tmp_path = path.with_extension("keys.tmp");
-    {
-        let mut file = fs::File::create(&tmp_path)?;
+    write_key_file(Path::new(filename), &data)
+}
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = file.metadata()?.permissions();
-            perms.set_mode(0o600);
-            file.set_permissions(perms)?;
-        }
+/// Replaces `path` with a file that holds `data`.
+fn write_key_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        Some(_) | None => Path::new("."),
+    };
+    fs::create_dir_all(directory)?;
 
-        file.write_all(&data)?;
-        file.sync_all()?;
+    // Several hosts and servers can write the same file at the same time, so
+    // each writer has a temporary file of its own. On Unix, it is created with
+    // mode 0600, so that nobody else can open it before the keys are in it.
+    let mut file = tempfile::Builder::new()
+        .prefix(".ticket-keys-")
+        .suffix(".tmp")
+        .tempfile_in(directory)?;
+    file.write_all(data)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+
+    // Without this, a power failure can undo the rename. Not every platform and
+    // file system can sync a directory.
+    if let Ok(directory) = fs::File::open(directory) {
+        directory.sync_all().ok();
     }
-
-    fs::rename(&tmp_path, path)?;
-
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        let parent_dir = fs::File::open(parent)?;
-        parent_dir.sync_all().ok();
-    }
-
     Ok(())
 }
 

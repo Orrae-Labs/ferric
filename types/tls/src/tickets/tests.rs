@@ -647,3 +647,20 @@ fn keys_are_persisted_to_a_file_name_without_a_directory() {
     persist_ticket_keys(&name, std::slice::from_ref(&key)).unwrap();
     assert_eq!(load_ticket_keys(&name).unwrap()[0].key_name, key.key_name);
 }
+
+// Requirement: writers in one directory never touch each other's temporary file.
+#[test]
+fn writing_a_key_file_leaves_other_files_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("host.keys");
+    let path = path.to_str().unwrap();
+    // The name that every writer used.
+    let other = dir.path().join("host.keys.tmp");
+    std::fs::write(&other, "of another writer").unwrap();
+
+    generate_initial_ticket_keys(path, 1).unwrap();
+    persist_ticket_keys(path, &[create_test_ticket_key()]).unwrap();
+
+    assert_eq!(std::fs::read(&other).unwrap(), b"of another writer");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
