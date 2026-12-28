@@ -36,6 +36,14 @@ Stages form the request pipeline. `C` is the context type, for example `HttpCont
 
 Per-request state goes into `ctx.extensions` (`TypeMap`). Threads share stages, so do not store request state in `self`.
 
+A client takes every success for a `CONNECT` request as an open tunnel. A stage that answers a `CONNECT` and takes over the connection has to say so before it returns:
+
+```rust
+ctx.extensions.insert::<ferron_http::connection::OpensTunnel>(());
+```
+
+Without it, the HTTP server replaces a success by `501` and logs a warning. Other responses to a `CONNECT`, such as `403`, need no key. Extended CONNECT, which HTTP/2 clients use for WebSocket, does not use the key: the stage answers with `101 Switching Protocols`, which the client gets as `200`, and any other success becomes `501`.
+
 A stage that keeps responses or other results for later requests needs to know which configuration they belong to. `HttpContext` has two fields for this:
 
 - `configuration_id: Option<ConfigurationId>`: equal for two requests exactly when the same host, `location`, `if`, `if_not` and `handle_error` blocks match them. It stays the same after a reload. It does not cover the directives in the blocks or the values of interpolated strings.
