@@ -3,6 +3,8 @@ use std::{collections::VecDeque, io::IoSlice, ops::Range, pin::Pin};
 use bytes::{Buf, Bytes, BytesMut};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+use crate::{Http1Options, h1::io::within};
+
 const COPIED_CAPACITY: usize = 1024;
 const FLATTEN_WRITE_LIMIT: usize = 16384;
 /// How many segments one vectored write takes. The rest goes out with the next one.
@@ -164,16 +166,16 @@ impl WriteBuf {
     pub(super) async fn write(
         &mut self,
         stream: &mut (impl AsyncWrite + Unpin),
-        use_vectored: bool,
+        options: &Http1Options,
     ) -> std::io::Result<usize> {
         if self.segments.is_empty() {
             return Ok(0);
         }
-        let written = if use_vectored && stream.is_write_vectored() {
-            self.write_vectored(stream).await?
+        let written = if options.enable_vectored_write && stream.is_write_vectored() {
+            within(options.write_timeout, self.write_vectored(stream)).await?
         } else {
             self.fill_flattened();
-            stream.write(&self.flattened).await?
+            within(options.write_timeout, stream.write(&self.flattened)).await?
         };
         if written == 0 {
             return Err(std::io::ErrorKind::WriteZero.into());
@@ -186,10 +188,10 @@ impl WriteBuf {
     pub(super) async fn flush(
         &mut self,
         stream: &mut (impl AsyncWrite + Unpin),
-        use_vectored: bool,
+        options: &Http1Options,
     ) -> std::io::Result<()> {
         while !self.segments.is_empty() {
-            self.write(stream, use_vectored).await?;
+            self.write(stream, options).await?;
         }
         Ok(())
     }
@@ -206,7 +208,7 @@ mod tests {
     use bytes::Bytes;
     use tokio::io::AsyncWrite;
 
-    use super::{VECTORED_WRITE_SEGMENTS, WriteBuf};
+    use super::{Http1Options, VECTORED_WRITE_SEGMENTS, WriteBuf};
 
     /// Takes at most `limit` bytes with each write.
     struct ShortWrites {
@@ -255,6 +257,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_byte_goes_out_once_and_in_order() {
+        let options = Http1Options::new().without_timeouts();
         for vectored in [true, false] {
             for limit in [1, 2, 3, 7, 1000, usize::MAX] {
                 let mut stream = ShortWrites {
@@ -274,16 +277,19 @@ mod tests {
                     expected.extend_from_slice(shared.as_bytes());
                     expected.extend_from_slice(b"\r\n");
                     if round % 5 == 0 {
-                        write_buf.write(&mut stream, true).await.unwrap();
+                        write_buf.write(&mut stream, &options).await.unwrap();
                     }
                     assert_eq!(write_buf.len(), expected.len() - stream.written.len());
                 }
-                write_buf.flush(&mut stream, true).await.unwrap();
+                write_buf.flush(&mut stream, &options).await.unwrap();
                 assert_eq!(write_buf.len(), 0);
                 assert_eq!(stream.written, expected);
 
                 write_buf.push_written(4, |buffer| buffer.extend_from_slice(b"next"));
-                write_buf.flush(&mut stream, false).await.unwrap();
+                write_buf
+                    .flush(&mut stream, &options.clone().enable_vectored_write(false))
+                    .await
+                    .unwrap();
                 expected.extend_from_slice(b"next");
                 assert_eq!(stream.written, expected);
             }
@@ -292,6 +298,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_that_takes_nothing_is_an_error() {
+        let options = Http1Options::new().without_timeouts();
         for vectored in [true, false] {
             let mut stream = ShortWrites {
                 written: Vec::new(),
@@ -300,7 +307,7 @@ mod tests {
             };
             let mut write_buf = WriteBuf::new();
             write_buf.push_static(b"head");
-            let error = write_buf.flush(&mut stream, true).await.unwrap_err();
+            let error = write_buf.flush(&mut stream, &options).await.unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
         }
     }

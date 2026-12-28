@@ -1,37 +1,47 @@
+use std::time::Duration;
+
 use futures_util::FutureExt;
-use http::{HeaderValue, Response, Version, header};
+use http::{HeaderMap, HeaderValue, Response, Version, header};
 use http_body::Body;
 use http_body_util::BodyExt;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::h1::{
-    Http1, WRITE_BUF_BATCH_THRESHOLD, ZerocopyResponse, ZerocopySend, write_chunk_size,
+    Http1Options, WRITE_BUF_BATCH_THRESHOLD, ZerocopyResponse, ZerocopySend, io::within,
+    write_chunk_size, writebuf::WriteBuf,
 };
 
-impl<Io> Http1<Io>
-where
-    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
-{
+/// How much of a file is sent before the write timeout starts again.
+const ZEROCOPY_PART: u64 = 1 << 20;
+
+/// Writes one response to a stream, in which the client may still be sending the request.
+pub(super) struct ResponseWriter<'a, Io> {
+    pub(super) io: Io,
+    pub(super) write_buf: &'a mut WriteBuf,
+    pub(super) options: &'a Http1Options,
+    pub(super) version: Version,
+    pub(super) write_trailers: bool,
+    pub(super) is_head: bool,
+    /// Whether the stream can send a body from a file itself.
+    pub(super) has_zerocopy: bool,
+}
+
+/// What is left of a response after [`ResponseWriter::write`].
+pub(super) struct WrittenResponse {
+    /// The header fields, for the next request.
+    pub(super) headers: HeaderMap,
+    /// The body and its length, if the stream has to send it itself.
+    pub(super) zerocopy: Option<(ZerocopyResponse, u64)>,
+}
+
+impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
     #[inline]
-    pub(crate) async fn write_response<Z: ZerocopySend<Io>>(
-        &mut self,
+    pub(super) async fn write(
+        mut self,
         mut response: Response<
             impl Body<Data = bytes::Bytes, Error = impl std::error::Error> + Unpin,
         >,
-        version: Version,
-        write_trailers: bool,
-        is_head: bool,
-        zerocopy: &mut Z,
-    ) -> Result<(), std::io::Error> {
-        // Date header
-        if self.options.send_date_header {
-            response.headers_mut().insert(
-                header::DATE,
-                HeaderValue::from_str(self.get_date_header_value())
-                    .map_err(|e| std::io::Error::other(e.to_string()))?,
-            );
-        }
-
+    ) -> Result<WrittenResponse, std::io::Error> {
         // If the body has a size hint, set the Content-Length header if it's not already set
         if let Some(suggested_content_length) = response.body().size_hint().exact() {
             let headers = response.headers_mut();
@@ -69,7 +79,7 @@ where
             {}
         }
 
-        let (parts, body, chunked) = if !is_head {
+        let (parts, body, chunked) = if !self.is_head {
             let (parts, body) = response.into_parts();
             (parts, Some(body), chunked)
         } else {
@@ -79,7 +89,7 @@ where
 
         let estimated_head_len = 30 + parts.headers.len() * 30; // Similar to Hyper's heuristic
         self.write_buf.push_written(estimated_head_len, |head| {
-            if version == Version::HTTP_10 {
+            if self.version == Version::HTTP_10 {
                 head.extend_from_slice(b"HTTP/1.0 ");
             } else {
                 head.extend_from_slice(b"HTTP/1.1 ");
@@ -100,45 +110,39 @@ where
             head.extend_from_slice(b"\r\n");
         });
 
-        if !chunked
+        if self.has_zerocopy
+            && !chunked
             && let Some(content_length) = parts
                 .headers
                 .get(header::CONTENT_LENGTH)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.parse::<u64>().ok())
-            && let Some(zero_copy) = parts.extensions.get::<ZerocopyResponse>()
-            && zerocopy.enabled()
+            && let Some(file) = parts.extensions.get::<ZerocopyResponse>()
         {
-            // Zerocopy
-            self.write_buf
-                .flush(&mut self.io, self.options.enable_vectored_write)
-                .await?;
-            zerocopy
-                .send(zero_copy, &mut self.io, content_length)
-                .await?;
-            self.io.flush().await?;
-            let reclaimed_headers = parts.headers;
-            self.cached_headers = Some(reclaimed_headers);
-            return Ok(());
+            self.flush().await?;
+            return Ok(WrittenResponse {
+                zerocopy: Some((file.clone(), content_length)),
+                headers: parts.headers,
+            });
         }
 
         if let Some(mut body) = body {
             let mut trailers_written = false;
             let mut first_chunk = true;
-            while let Some(chunk) = futures_util::select_biased! {
-                // Biased, to not flush the buffer before attempting to read the next chunk
-
-                chunk = body.frame().fuse() => chunk,
-                _ = (async {
-                    if !first_chunk {
-                        let _ = self.write_buf
-                                .flush(&mut self.io, self.options.enable_vectored_write)
-                                .await;
-                        let _ = self.io.flush().await;
-                    }
-                    std::future::pending::<()>().await
-                }).fuse() => unreachable!()
-            } {
+            loop {
+                let chunk = futures_util::select_biased! {
+                    // Biased, to not flush the buffer before attempting to read the next chunk
+                    chunk = body.frame().fuse() => chunk,
+                    error = (async {
+                        if !first_chunk && let Err(error) = self.flush().await {
+                            return error;
+                        }
+                        std::future::pending().await
+                    }).fuse() => return Err(error),
+                };
+                let Some(chunk) = chunk else {
+                    break;
+                };
                 first_chunk = false;
                 let chunk = chunk.map_err(|e| std::io::Error::other(e.to_string()))?;
                 match chunk.into_data() {
@@ -156,10 +160,8 @@ where
                             self.write_buf.push_bytes(data);
                         }
                         while self.write_buf.len() >= WRITE_BUF_BATCH_THRESHOLD {
-                            let bytes_written = self
-                                .write_buf
-                                .write(&mut self.io, self.options.enable_vectored_write)
-                                .await?;
+                            let bytes_written =
+                                self.write_buf.write(&mut self.io, self.options).await?;
                             if bytes_written == 0 {
                                 return Err(std::io::ErrorKind::WriteZero.into());
                             }
@@ -167,7 +169,7 @@ where
                     }
                     Err(chunk) => {
                         if let Ok(trailers) = chunk.into_trailers() {
-                            if write_trailers {
+                            if self.write_trailers {
                                 self.write_buf.push_static(b"0\r\n");
                                 for (name, value) in &trailers {
                                     self.write_buf.push_copy(name.as_str().as_bytes());
@@ -188,13 +190,33 @@ where
                 self.write_buf.push_static(b"0\r\n\r\n");
             }
         }
-        self.write_buf
-            .flush(&mut self.io, self.options.enable_vectored_write)
-            .await?;
-        self.io.flush().await?;
-        let reclaimed_headers = parts.headers;
-        self.cached_headers = Some(reclaimed_headers);
-
-        Ok(())
+        self.flush().await?;
+        Ok(WrittenResponse {
+            headers: parts.headers,
+            zerocopy: None,
+        })
     }
+
+    #[inline]
+    async fn flush(&mut self) -> Result<(), std::io::Error> {
+        self.write_buf.flush(&mut self.io, self.options).await?;
+        within(self.options.write_timeout, self.io.flush()).await
+    }
+}
+
+/// Sends the first `length` bytes of `file`.
+pub(super) async fn send_file<Io: AsyncWrite + Unpin>(
+    zerocopy: &mut impl ZerocopySend<Io>,
+    file: &ZerocopyResponse,
+    length: u64,
+    io: &mut Io,
+    limit: Option<Duration>,
+) -> Result<(), std::io::Error> {
+    let mut left = length;
+    while left > 0 {
+        let part = left.min(ZEROCOPY_PART);
+        within(limit, zerocopy.send(file, io, part)).await?;
+        left -= part;
+    }
+    within(limit, io.flush()).await
 }

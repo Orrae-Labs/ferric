@@ -2,6 +2,8 @@
 
 use std::io::{Read as _, Write as _};
 
+use std::time::{Duration, Instant};
+
 use super::support::{Ferron, connect, free_port};
 use super::{ECHO, GLOBAL};
 
@@ -97,4 +99,21 @@ fn a_line_without_crlf_is_refused() {
     let request = format!("GET / HTTP/1.1\r\nHost: a\n\r\n{NEXT}");
     assert_eq!(server.statuses(&request), ["400"]);
     assert_eq!(server.statuses(&format!("\r\n\r\n{NEXT}")), ["200"]);
+}
+
+// Requirement: a client gets the answer to a request that Ferron answers without its body, also if
+// it waits for the answer before it sends the body.
+#[test]
+fn an_answer_does_not_wait_for_the_body() {
+    let server = Server::start();
+    for fields in [
+        "Content-Length: 3",
+        "Content-Length: 3\r\nExpect: 100-continue",
+        "Transfer-Encoding: chunked",
+    ] {
+        let request = format!("POST / HTTP/1.1\r\nHost: a\r\n{fields}\r\n\r\n");
+        let start = Instant::now();
+        assert_eq!(server.statuses(&request), ["200"], "{fields:?}");
+        assert!(start.elapsed() < Duration::from_secs(5), "{fields:?}");
+    }
 }

@@ -15,7 +15,7 @@ async fn test_get_request() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(
                     http::Response::builder()
@@ -51,7 +51,7 @@ async fn test_post_request() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|req| async {
                 let body = req.into_body().collect().await.unwrap().to_bytes();
                 Ok::<_, http::Error>(
@@ -90,7 +90,7 @@ async fn test_keep_alive() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(
                     http::Response::builder()
@@ -139,7 +139,7 @@ async fn test_connection_close() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(
                     http::Response::builder()
@@ -183,7 +183,7 @@ async fn test_fragmented() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(16);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(
                     http::Response::builder()
@@ -228,7 +228,7 @@ async fn test_fragmented_non_vectored() {
             let server = Http1::new(
                 server_io,
                 Http1Options::new()
-                    .header_read_timeout(None)
+                    .without_timeouts()
                     .enable_vectored_write(false),
             );
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
@@ -272,7 +272,7 @@ async fn test_chunked_response() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(
                     http::Response::builder()
@@ -309,7 +309,7 @@ async fn test_chunked_response_trailers() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 // Construct ody with trailers
                 let mut trailers = http::HeaderMap::new();
@@ -364,7 +364,7 @@ async fn test_chunked_request() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-    let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+    let server = Http1::new(server_io, Http1Options::new().without_timeouts());
     let server_task = tokio::task::spawn_local(server.handle(|req| async {
         let body = req.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&*body, b"Hello, World!");
@@ -397,7 +397,7 @@ async fn test_chunked_request_trailers() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|req| async {
                 let body = req.into_body().collect().await.unwrap();
                 assert!(body.trailers().is_some());
@@ -443,7 +443,7 @@ async fn test_upgrade_request() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-    let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+    let server = Http1::new(server_io, Http1Options::new().without_timeouts());
     let server_task = tokio::task::spawn_local(server.handle(|mut req| async move {
         let upgrade = prepare_upgrade(&mut req);
         tokio::task::spawn_local(async move {
@@ -489,7 +489,7 @@ async fn test_invalid_request_line() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(
                     http::Response::builder()
@@ -524,7 +524,7 @@ async fn test_invalid_headers() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(
                     http::Response::builder()
@@ -559,7 +559,7 @@ async fn test_header_size_limit_exceeded() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|req| async {
                 let _ = req.into_body().collect().await;
                 Ok::<_, http::Error>(
@@ -601,7 +601,7 @@ async fn test_http_pipelining() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|req| async {
                 // Echo the request path so the two pipelined responses are
                 // distinguishable, which is what lets us assert FIFO order.
@@ -668,7 +668,7 @@ async fn test_early_hints_before_final_response() {
             let server = Http1::new(
                 server_io,
                 Http1Options::new()
-                    .header_read_timeout(None)
+                    .without_timeouts()
                     .enable_early_hints(true),
             );
             let server_task = tokio::task::spawn_local(server.handle(|mut req| async {
@@ -721,7 +721,7 @@ async fn test_chunked_with_content_length_is_refused() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(http::Response::new(Full::new(bytes::Bytes::from_static(
                     b"",
@@ -757,7 +757,7 @@ async fn test_chunked_encoding_very_large() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|req| async {
                 let body = req.into_body().collect().await.unwrap().to_bytes();
                 assert_eq!(&*body, b"Hello, World!");
@@ -840,7 +840,7 @@ async fn test_100_continue_body_triggered() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|req| async {
                 let body = req.into_body().collect().await.unwrap().to_bytes();
                 assert_eq!(&*body, b"Hello, World!");
@@ -886,7 +886,7 @@ async fn test_100_continue_response_triggered() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(http::Response::new(Full::new(bytes::Bytes::from_static(
                     b"OK",
@@ -931,7 +931,7 @@ async fn test_100_continue_not_sent_on_error() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                 Ok::<_, http::Error>(http::Response::builder()
                     .status(400)
@@ -972,7 +972,7 @@ async fn test_100_continue_disabled() {
             let server = Http1::new(
                 server_io,
                 Http1Options::new()
-                    .header_read_timeout(None)
+                    .without_timeouts()
                     .send_continue_response(false),
             );
             let server_task = tokio::task::spawn_local(server.handle(|req| async {
@@ -1012,7 +1012,7 @@ async fn test_100_continue_no_duplicate() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|req| async {
                 let body = req.into_body().collect().await.unwrap().to_bytes();
                 assert_eq!(&*body, b"Hello, World!");
@@ -1150,7 +1150,7 @@ mod zerocopy {
                     io: server_io,
                     sent: Rc::clone(&sent),
                 };
-                let server = Http1::new(io, Http1Options::new().header_read_timeout(None))
+                let server = Http1::new(io, Http1Options::new().without_timeouts())
                     .zerocopy_by_io();
                 let server_task = tokio::task::spawn_local(server.handle(|req| async move {
                     let mut response = if req.uri().path() == "/file" {
@@ -1215,7 +1215,7 @@ mod zerocopy {
             let (stream, _) = listener.accept().await.unwrap();
             let server = Http1::new(
                 stream.into_poll().unwrap(),
-                Http1Options::new().header_read_timeout(None),
+                Http1Options::new().without_timeouts(),
             )
             .zerocopy();
             let length = body.len().to_string();
@@ -1244,7 +1244,7 @@ mod zerocopy {
         tokio::task::LocalSet::new()
             .run_until(async move {
                 let (client_io, server_io) = tokio::io::duplex(4096);
-                let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+                let server = Http1::new(server_io, Http1Options::new().without_timeouts());
                 let server_task = tokio::task::spawn_local(server.handle(|_req| async {
                     let mut response = http::Response::builder()
                         .body(Full::new(bytes::Bytes::from_static(b"from the body")))
@@ -1272,7 +1272,7 @@ async fn test_upgrade_downcast_gives_back_the_stream_and_what_was_read() {
         .run_until(async move {
             let (client_io, server_io) = tokio::io::duplex(4096);
 
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let (got_tx, got_rx) = tokio::sync::oneshot::channel();
             let got_tx = std::cell::Cell::new(Some(got_tx));
             let server_task = tokio::task::spawn_local(server.handle(move |mut req| {
@@ -1328,7 +1328,7 @@ async fn test_body_dropped_while_waiting_for_an_unfinished_chunk() {
     tokio::task::LocalSet::new()
         .run_until(async move {
             let (mut client_io, server_io) = tokio::io::duplex(4096);
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|req| async {
                 req.into_body()
                     .collect()
@@ -1360,7 +1360,7 @@ async fn test_body_moved_between_polls() {
     tokio::task::LocalSet::new()
         .run_until(async move {
             let (mut client_io, server_io) = tokio::io::duplex(4096);
-            let server = Http1::new(server_io, Http1Options::new().header_read_timeout(None));
+            let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let (waiting_tx, waiting_rx) = tokio::sync::oneshot::channel();
             let waiting_tx = std::cell::RefCell::new(Some(waiting_tx));
             let server_task = tokio::task::spawn_local(server.handle(move |req| {
@@ -1403,7 +1403,7 @@ async fn test_chunk_during_a_blocked_flush_does_not_repeat_bytes() {
                 let (chunk_tx, chunk_rx) = tokio::sync::mpsc::unbounded_channel::<&'static [u8]>();
                 let chunk_rx = std::cell::RefCell::new(Some(chunk_rx));
                 let options = Http1Options::new()
-                    .header_read_timeout(None)
+                    .without_timeouts()
                     .send_date_header(false)
                     .enable_vectored_write(vectored);
                 let server_task =

@@ -22,7 +22,7 @@ fn serve(
     during_request: impl Fn() + Clone + 'static,
 ) -> (DuplexStream, Served) {
     let (client, server) = tokio::io::duplex(4096);
-    let options = Http1Options::new().header_read_timeout(None);
+    let options = Http1Options::new().without_timeouts();
     let connection = Http1::new(server, options).graceful_shutdown_token(stop.clone());
     let served = tokio::task::spawn_local(connection.handle(move |_request| {
         let during_request = during_request.clone();
@@ -137,7 +137,7 @@ async fn every_decided_close_is_announced() {
                     let stop = CancellationToken::new();
                     let in_handler = stop.clone();
                     let (mut client, server) = tokio::io::duplex(4096);
-                    let options = Http1Options::new().header_read_timeout(None);
+                    let options = Http1Options::new().without_timeouts();
                     let connection =
                         Http1::new(server, options).graceful_shutdown_token(stop.clone());
                     let served = tokio::task::spawn_local(connection.handle(move |_request| {

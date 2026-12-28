@@ -189,6 +189,8 @@ Default: `timeout "5m"`.
 
 This timeout doesn't cover the time before a request. A client has 15 seconds in total to send the PROXY header, if enabled, and to finish the TLS handshake. After that, Ferron closes the connection. On a listener where a host has [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), the limit is 60 seconds, so that a user can choose a certificate or enter a PIN. These limits can't be changed.
 
+Over HTTP/1, Ferron also ends a connection if the client stops in the middle of a request body for 60 seconds, or takes nothing of a response for 5 minutes. Slow transfers that keep moving are not affected, nor is a client that waits for a response. These limits can't be changed either.
+
 ### `options_allowed_methods`
 
 `options_allowed_methods <methods: string>` sets the methods advertised in the `Allow` header for `OPTIONS *` requests. Ferron sends them as a comma-separated list. The directive applies to server-wide `OPTIONS *` only, not to `OPTIONS /path`.

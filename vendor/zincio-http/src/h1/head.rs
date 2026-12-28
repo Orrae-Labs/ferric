@@ -15,6 +15,21 @@ pub(super) enum RequestError {
     Rejected(RequestRejection),
 }
 
+impl RequestError {
+    /// The error for the handler or the server, which can only take an [`std::io::Error`].
+    pub(super) fn to_io_error(&self) -> std::io::Error {
+        match self {
+            Self::Io(error) => std::io::Error::new(error.kind(), error.to_string()),
+            Self::Rejected(RequestRejection::Timeout) => {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, RequestRejection::Timeout)
+            }
+            Self::Rejected(rejection) => {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, *rejection)
+            }
+        }
+    }
+}
+
 impl From<std::io::Error> for RequestError {
     #[inline]
     fn from(error: std::io::Error) -> Self {

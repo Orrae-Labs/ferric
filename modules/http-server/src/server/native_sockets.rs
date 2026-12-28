@@ -109,9 +109,18 @@ pub(super) fn emit_connection_error_metric(
     }));
 }
 
+/// How long an HTTP/1 client may pause in the middle of a request body.
+const HTTP1_BODY_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long an HTTP/1 client may take nothing of a response. The kernel takes nothing for a while
+/// if a slow client has much to catch up with, so this is longer.
+const HTTP1_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(5);
+
 #[inline]
 fn build_http1_options(connection_options: &HttpConnectionOptions) -> Http1Options {
-    Http1Options::default().enable_early_hints(connection_options.h1_enable_early_hints)
+    Http1Options::default()
+        .enable_early_hints(connection_options.h1_enable_early_hints)
+        .body_read_timeout(Some(HTTP1_BODY_READ_TIMEOUT))
+        .write_timeout(Some(HTTP1_WRITE_TIMEOUT))
 }
 
 #[inline]

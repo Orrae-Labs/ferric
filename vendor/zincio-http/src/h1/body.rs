@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     mem::MaybeUninit,
     pin::{Pin, pin},
     str::FromStr,
@@ -85,13 +86,31 @@ pub(super) struct BodyReader<'a, Io> {
     pub(super) body_tx: BodySender,
     /// The signal that asks for the body, if the client waits for that.
     pub(super) send_continue_body: Option<Arc<ContinueSignal>>,
-    pub(super) continue_sent: &'a mut bool,
+    pub(super) continue_sent: &'a Cell<bool>,
+    /// Whether the body need not be read to its end if the handler has dropped it.
+    pub(super) is_optional: &'a Cell<bool>,
+    /// How much more may be dropped without waiting for it.
+    pub(super) discard_budget: usize,
+}
+
+/// Why a body was not read to its end.
+pub(super) enum BodyError {
+    /// The handler does not want the rest, which has not arrived yet.
+    Unwanted,
+    Failed(RequestError),
+}
+
+impl<E: Into<RequestError>> From<E> for BodyError {
+    #[inline]
+    fn from(error: E) -> Self {
+        Self::Failed(error.into())
+    }
 }
 
 impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
-    /// Passes the whole body on to the handler, which sees its end when this drops the sender.
+    /// Passes the whole body on to the handler.
     #[inline]
-    pub(super) async fn read_body(mut self, length: BodyLength) -> Result<(), RequestError> {
+    pub(super) async fn read_body(&mut self, length: BodyLength) -> Result<(), BodyError> {
         match length {
             BodyLength::Fixed(length) => {
                 if length > 0 {
@@ -106,7 +125,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
                         break;
                     }
                     if self.read_data(size).await? > 0 {
-                        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+                        return Err(unexpected_eof());
                     }
                     self.read_chunk_end().await?;
                 }
@@ -126,7 +145,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     /// Passes on the next `length` bytes. Returns how many of them are missing, because the
     /// stream has ended.
     #[inline]
-    async fn read_data(&mut self, length: u64) -> Result<u64, std::io::Error> {
+    async fn read_data(&mut self, length: u64) -> Result<u64, BodyError> {
         let mut missing = length;
         while missing > 0 {
             if self.read_buf.is_empty() && self.fill().await? == 0 {
@@ -144,7 +163,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
 
     /// Reads the line before the data of a chunk.
     #[inline]
-    async fn read_chunk_size(&mut self) -> Result<u64, RequestError> {
+    async fn read_chunk_size(&mut self) -> Result<u64, BodyError> {
         loop {
             if let Some((size, line_length)) = parse_chunk_line(self.read_buf)? {
                 self.read_buf.advance(line_length);
@@ -156,7 +175,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
 
     /// Reads the CRLF after the data of a chunk.
     #[inline]
-    async fn read_chunk_end(&mut self) -> Result<(), RequestError> {
+    async fn read_chunk_end(&mut self) -> Result<(), BodyError> {
         const CRLF: &[u8] = b"\r\n";
         while self.read_buf.len() < CRLF.len() {
             self.fill_or_fail().await?;
@@ -171,7 +190,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     /// Reads the trailer section up to its empty line, which comes whether or not the client
     /// announced trailers (RFC 9112 section 7.1.2).
     #[inline]
-    async fn read_trailers(&mut self) -> Result<Option<HeaderMap>, RequestError> {
+    async fn read_trailers(&mut self) -> Result<Option<HeaderMap>, BodyError> {
         let mut searched = 0;
         let section = loop {
             let section = self
@@ -216,42 +235,60 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     ///
     /// Sends `100 Continue` before, or while it waits, once the handler asks for the body.
     #[inline]
-    async fn fill(&mut self) -> Result<usize, std::io::Error> {
+    async fn fill(&mut self) -> Result<usize, BodyError> {
         loop {
             self.send_wanted_continue().await?;
-            let filled = pin!(fill_buf(&mut self.io, self.read_buf));
-            let Some(signal) = self
-                .send_continue_body
-                .as_ref()
-                .filter(|_| !*self.continue_sent)
-            else {
-                return filled.await;
+            let is_unwanted = || self.is_optional.get() && self.body_tx.is_disconnected();
+            let filled = pin!(async {
+                let mut filled = pin!(fill_buf(&mut self.io, self.read_buf));
+                std::future::poll_fn(|cx| match filled.as_mut().poll(cx) {
+                    Poll::Pending if is_unwanted() => Poll::Ready(Err(BodyError::Unwanted)),
+                    filled => filled.map_err(BodyError::from),
+                })
+                .await
+            });
+            let filled = match &self.send_continue_body {
+                // The client may wait for the handler to ask.
+                Some(signal) if !self.continue_sent.get() => {
+                    match select(pin!(signal.notify.notified()), filled).await {
+                        Either::Left(_) => continue,
+                        Either::Right((filled, _)) => filled?,
+                    }
+                }
+                _ => match self.options.body_read_timeout {
+                    Some(limit) => zincio::time::timeout(limit, filled)
+                        .await
+                        .map_err(|_elapsed| RequestError::Rejected(RequestRejection::Timeout))??,
+                    None => filled.await?,
+                },
             };
-            let wanted = pin!(signal.notify.notified());
-            match select(wanted, filled).await {
-                Either::Left(_) => {}
-                Either::Right((filled, _)) => return filled,
+            if is_unwanted() {
+                self.discard_budget = self
+                    .discard_budget
+                    .checked_sub(filled)
+                    .ok_or(BodyError::Unwanted)?;
             }
+            return Ok(filled);
         }
     }
 
     #[inline]
-    async fn fill_or_fail(&mut self) -> Result<(), std::io::Error> {
+    async fn fill_or_fail(&mut self) -> Result<(), BodyError> {
         if self.fill().await? == 0 {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
+            return Err(unexpected_eof());
         }
         Ok(())
     }
 
     #[inline]
     async fn send_wanted_continue(&mut self) -> Result<(), std::io::Error> {
-        if !*self.continue_sent
+        if !self.continue_sent.get()
             && self
                 .send_continue_body
                 .as_ref()
                 .is_some_and(|signal| signal.is_wanted())
         {
-            *self.continue_sent = true;
+            self.continue_sent.set(true);
             write_100_continue(&mut self.io, self.version).await?;
         }
         Ok(())
@@ -288,6 +325,10 @@ fn parse_chunk_size(digits: &[u8]) -> Option<u64> {
     })?;
     // No client can send more. Everyone who reads this body must be able to hold the number.
     i64::try_from(size).is_ok().then_some(size)
+}
+
+fn unexpected_eof() -> BodyError {
+    std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()
 }
 
 impl<Io> Http1<Io>

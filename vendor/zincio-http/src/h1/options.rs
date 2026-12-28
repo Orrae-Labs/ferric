@@ -17,6 +17,8 @@ pub struct Http1Options {
     pub(crate) max_header_count: usize,
     pub(crate) send_date_header: bool,
     pub(crate) header_read_timeout: Option<std::time::Duration>,
+    pub(crate) body_read_timeout: Option<std::time::Duration>,
+    pub(crate) write_timeout: Option<std::time::Duration>,
     pub(crate) send_continue_response: bool,
     pub(crate) enable_early_hints: bool,
     pub(crate) enable_vectored_write: bool,
@@ -31,6 +33,8 @@ impl Http1Options {
     /// | `max_header_count` | 128 |
     /// | `send_date_header` | `true` |
     /// | `header_read_timeout` | 30 seconds |
+    /// | `body_read_timeout` | 60 seconds |
+    /// | `write_timeout` | 5 minutes |
     /// | `send_continue_response` | `true` |
     /// | `enable_early_hints` | `false` |
     /// | `enable_vectored_write` | `true` |
@@ -40,6 +44,8 @@ impl Http1Options {
             max_header_count: 128,
             send_date_header: true,
             header_read_timeout: Some(std::time::Duration::from_secs(30)),
+            body_read_timeout: Some(std::time::Duration::from_secs(60)),
+            write_timeout: Some(std::time::Duration::from_secs(300)),
             send_continue_response: true,
             enable_early_hints: false,
             enable_vectored_write: true,
@@ -94,6 +100,37 @@ impl Http1Options {
     pub fn header_read_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.header_read_timeout = timeout;
         self
+    }
+
+    /// Sets how long the client may pause while it sends a request body.
+    ///
+    /// The time starts again whenever something arrives, so it does not limit how long an upload
+    /// takes. It does not run while the request handler has not taken what arrived before, nor
+    /// while the client waits for `100 Continue`. After it, the request is refused with
+    /// `408 Request Timeout`, or the connection ends if the response has begun. Pass `None` to
+    /// disable the timeout. Defaults to **60 seconds**.
+    pub fn body_read_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.body_read_timeout = timeout;
+        self
+    }
+
+    /// Sets how long the client may take no byte of a response that is ready to be sent.
+    ///
+    /// The time starts again whenever the stream takes something, so it limits neither how long
+    /// a download takes nor how long the request handler takes. After it, the connection ends.
+    /// Pass `None` to disable the timeout. Defaults to **5 minutes**: the operating system
+    /// may take nothing for a while although the client reads slowly.
+    pub fn write_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.write_timeout = timeout;
+        self
+    }
+
+    /// Disables all timeouts. Without them, a connection does not need the timer of a `zincio`
+    /// runtime.
+    pub fn without_timeouts(self) -> Self {
+        self.header_read_timeout(None)
+            .body_read_timeout(None)
+            .write_timeout(None)
     }
 
     /// Controls whether a `100 Continue` interim response is sent when the

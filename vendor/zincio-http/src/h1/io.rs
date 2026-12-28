@@ -3,6 +3,7 @@ use std::{
     io::IoSlice,
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use bytes::BytesMut;
@@ -72,6 +73,20 @@ impl<Io: AsyncWrite + Unpin> AsyncWrite for SharedIo<'_, '_, Io> {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         self.poll_io(|io| io.poll_shutdown(cx))
     }
+}
+
+/// Waits for `future` for at most `limit`.
+#[inline]
+pub(super) async fn within<T>(
+    limit: Option<Duration>,
+    future: impl Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    let Some(limit) = limit else {
+        return future.await;
+    };
+    zincio::time::timeout(limit, future)
+        .await
+        .unwrap_or_else(|_elapsed| Err(std::io::ErrorKind::TimedOut.into()))
 }
 
 /// Reads what the stream has into `read_buf`, and returns how many bytes, with 0 for its end.

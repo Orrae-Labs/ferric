@@ -52,7 +52,7 @@ async fn serve(parts: &[&str]) -> Served {
             let (mut client, server) = tokio::io::duplex(1 << 16);
             let handled = Rc::new(RefCell::new(Vec::new()));
             let handled_here = Rc::clone(&handled);
-            let options = Http1Options::new().header_read_timeout(None);
+            let options = Http1Options::new().without_timeouts();
             let connection = Http1::new(server, options).handle(move |request| {
                 let handled = Rc::clone(&handled_here);
                 async move {
@@ -330,7 +330,7 @@ async fn a_chunk_is_passed_on_in_parts() {
     LocalSet::new()
         .run_until(async {
             let (mut client, server) = tokio::io::duplex(1 << 16);
-            let options = Http1Options::new().header_read_timeout(None);
+            let options = Http1Options::new().without_timeouts();
             let connection = Http1::new(server, options).handle(|request| async {
                 let part = request.into_body().frame().await.unwrap().unwrap();
                 Ok::<_, Infallible>(Response::new(Full::new(part.into_data().unwrap())))
@@ -343,10 +343,6 @@ async fn a_chunk_is_passed_on_in_parts() {
                 )
                 .await
                 .unwrap();
-            for _ in 0..20 {
-                tokio::task::yield_now().await;
-            }
-            client.write_all(b"tial\r\n0\r\n\r\n").await.unwrap();
             let mut response = Vec::new();
             while !response.ends_with(b"\r\n\r\npar") {
                 let read = tokio::time::timeout(TIMEOUT, client.read_buf(&mut response)).await;
