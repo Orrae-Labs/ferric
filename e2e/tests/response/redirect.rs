@@ -111,11 +111,6 @@ async fn test_trailing_slash_redirect_noindex() {
     let mut config_file = e2e::common::create_temp_file();
 
     e2e::common::create_dir(webroot_dir.path().join("subdir")).unwrap();
-    e2e::common::write_file(
-        webroot_dir.path().join("subdir/index.html"),
-        b"index file content",
-    )
-    .unwrap();
 
     config_file
         .as_file_mut()
@@ -161,6 +156,11 @@ async fn test_trailing_slash_redirect_index() {
     let mut config_file = e2e::common::create_temp_file();
 
     e2e::common::create_dir(webroot_dir.path().join("subdir")).unwrap();
+    e2e::common::write_file(
+        webroot_dir.path().join("subdir/index.html"),
+        b"index file content",
+    )
+    .unwrap();
 
     config_file
         .as_file_mut()
