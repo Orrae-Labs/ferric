@@ -49,7 +49,7 @@ impl ConsistentHashRing {
     }
 
     #[inline]
-    fn effective_weight(weight: u32) -> usize {
+    fn vnode_count(weight: u32) -> usize {
         (weight.min(Self::MAX_EFFECTIVE_WEIGHT) as usize).saturating_mul(Self::VNODES_PER_BACKEND)
     }
 
@@ -68,15 +68,12 @@ impl ConsistentHashRing {
 
     #[inline]
     fn build_nodes(backends: &[Arc<ResolvedUpstream>]) -> Vec<(u64, usize)> {
-        let total_vnodes: usize = backends
-            .iter()
-            .map(|b| Self::effective_weight(b.weight))
-            .sum();
+        let total_vnodes: usize = backends.iter().map(|b| Self::vnode_count(b.weight)).sum();
         let mut nodes = Vec::with_capacity(total_vnodes);
 
         for (idx, backend) in backends.iter().enumerate() {
             let backend_key = Self::backend_key(backend);
-            let vnode_count = Self::effective_weight(backend.weight);
+            let vnode_count = Self::vnode_count(backend.weight);
             for vnode in 0..vnode_count {
                 let key = format!("{backend_key}#{vnode}");
                 let mut h = crate::upstream::get_ahasher();

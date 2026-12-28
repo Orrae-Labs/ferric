@@ -201,35 +201,35 @@ impl<'a> BackendSet<'a> {
             return None;
         }
 
-        let mut unhealthy: FxHashSet<usize> = FxHashSet::default();
+        let mut ineligible: FxHashSet<usize> = FxHashSet::default();
         for (i, u) in self.upstreams.iter().enumerate() {
             if let Some(state_map) = self.health_check_state
                 && !crate::health_check::is_upstream_healthy(state_map, u)
             {
-                unhealthy.insert(i);
+                ineligible.insert(i);
             }
-            if !unhealthy.contains(&i) && self.tried.contains(u) {
-                unhealthy.insert(i);
+            if !ineligible.contains(&i) && self.tried.contains(u) {
+                ineligible.insert(i);
                 self.exclusions.already_tried.push(Arc::clone(u));
             }
         }
 
         // Fast path: single-priority short-circuit.
         // Most configs have a single priority value. Detect this without allocating
-        // the BTreeMap by scanning healthy indices and checking if they share the
+        // the BTreeMap by scanning eligible indices and checking if they share the
         // same priority.
-        let first_healthy_priority = self
+        let first_eligible_priority = self
             .upstreams
             .iter()
             .enumerate()
-            .find(|(i, _)| !unhealthy.contains(i))
+            .find(|(i, _)| !ineligible.contains(i))
             .map(|(_, u)| u.priority);
 
-        let all_same_priority = first_healthy_priority.is_some_and(|p| {
+        let all_same_priority = first_eligible_priority.is_some_and(|p| {
             self.upstreams
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| !unhealthy.contains(i))
+                .filter(|(i, _)| !ineligible.contains(i))
                 .all(|(_, u)| u.priority == p)
         });
 
@@ -239,17 +239,17 @@ impl<'a> BackendSet<'a> {
                 .upstreams
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| !unhealthy.contains(i))
+                .filter(|(i, _)| !ineligible.contains(i))
                 .map(|(i, _)| i)
                 .collect();
 
-            return self.try_select_from_group(&mut group, &mut unhealthy);
+            return self.try_select_from_group(&mut group, &mut ineligible);
         }
 
-        // Multi-priority: Group healthy indices by priority (BTreeMap = sorted by key, lowest first)
+        // Multi-priority: Group eligible indices by priority (BTreeMap = sorted by key, lowest first)
         let mut priority_groups: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
         for (i, u) in self.upstreams.iter().enumerate() {
-            if !unhealthy.contains(&i) {
+            if !ineligible.contains(&i) {
                 priority_groups.entry(u.priority).or_default().push(i);
             }
         }
@@ -257,7 +257,7 @@ impl<'a> BackendSet<'a> {
         // Try each priority group in order (lowest priority value = highest priority)
         for (priority, mut group) in priority_groups {
             // The affinity key has to choose among the backends of this tier.
-            let mut excluded = unhealthy.clone();
+            let mut excluded = ineligible.clone();
             let other_tiers = self.upstreams.iter().enumerate();
             excluded.extend(
                 other_tiers
