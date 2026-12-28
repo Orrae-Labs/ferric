@@ -74,8 +74,8 @@ impl Parser {
     ///
     /// * `tokens` - The token stream from the lexer
     /// * `blank_line_counts` - Blank line counts from the lexer, one per token
-    pub fn new(tokens: Vec<Token>, blank_line_counts: Vec<usize>) -> Parser {
-        Parser {
+    pub fn new(tokens: Vec<Token>, blank_line_counts: Vec<usize>) -> Self {
+        Self {
             tokens,
             pos: 0,
             depth: 0,

@@ -198,43 +198,43 @@ impl Statement {
     /// Useful for error reporting and debugging.
     pub fn span(&self) -> Span {
         match self {
-            Statement::Directive(d) => d.span,
-            Statement::HostBlock(h) => h.span,
-            Statement::MatchBlock(m) => m.span,
-            Statement::GlobalBlock(g) => g.span,
-            Statement::SnippetBlock(s) => s.span,
-            Statement::Comment(_, span) => *span,
+            Self::Directive(d) => d.span,
+            Self::HostBlock(h) => h.span,
+            Self::MatchBlock(m) => m.span,
+            Self::GlobalBlock(g) => g.span,
+            Self::SnippetBlock(s) => s.span,
+            Self::Comment(_, span) => *span,
         }
     }
 
     /// Returns `true` if this statement is a [`Directive`].
     pub fn is_directive(&self) -> bool {
-        matches!(self, Statement::Directive(_))
+        matches!(self, Self::Directive(_))
     }
 
     /// Returns `true` if this statement is a [`HostBlock`].
     pub fn is_host_block(&self) -> bool {
-        matches!(self, Statement::HostBlock(_))
+        matches!(self, Self::HostBlock(_))
     }
 
     /// Returns `true` if this statement is a [`MatchBlock`].
     pub fn is_match_block(&self) -> bool {
-        matches!(self, Statement::MatchBlock(_))
+        matches!(self, Self::MatchBlock(_))
     }
 
     /// Returns `true` if this statement is a global block.
     pub fn is_global_block(&self) -> bool {
-        matches!(self, Statement::GlobalBlock(_))
+        matches!(self, Self::GlobalBlock(_))
     }
 
     /// Returns `true` if this statement is a [`SnippetBlock`].
     pub fn is_snippet_block(&self) -> bool {
-        matches!(self, Statement::SnippetBlock(_))
+        matches!(self, Self::SnippetBlock(_))
     }
 
     /// Returns `true` if this statement is a standalone comment.
     pub fn is_comment(&self) -> bool {
-        matches!(self, Statement::Comment(_, _))
+        matches!(self, Self::Comment(_, _))
     }
 
     /// Returns the trailing comment text if this statement has one.
@@ -565,11 +565,11 @@ impl Value {
     /// Returns the source span of this value.
     pub fn span(&self) -> Span {
         match self {
-            Value::String(_, span) => *span,
-            Value::Integer(_, span) => *span,
-            Value::Float(_, span) => *span,
-            Value::Boolean(_, span) => *span,
-            Value::InterpolatedString(_, span) => *span,
+            Self::String(_, span) => *span,
+            Self::Integer(_, span) => *span,
+            Self::Float(_, span) => *span,
+            Self::Boolean(_, span) => *span,
+            Self::InterpolatedString(_, span) => *span,
         }
     }
 
@@ -580,7 +580,7 @@ impl Value {
     /// `Some(&str)` if this is a `Value::String`, `None` otherwise.
     pub fn as_str(&self) -> Option<&str> {
         match self {
-            Value::String(s, _) => Some(s),
+            Self::String(s, _) => Some(s),
             _ => None,
         }
     }
@@ -592,7 +592,7 @@ impl Value {
     /// `Some(&[StringPart])` if this is a `Value::InterpolatedString`, `None` otherwise.
     pub fn as_interpolated_string(&self) -> Option<&[StringPart]> {
         match self {
-            Value::InterpolatedString(s, _) => Some(s),
+            Self::InterpolatedString(s, _) => Some(s),
             _ => None,
         }
     }
@@ -604,7 +604,7 @@ impl Value {
     /// `Some(i64)` if this is a `Value::Integer`, `None` otherwise.
     pub fn as_i64(&self) -> Option<i64> {
         match self {
-            Value::Integer(i, _) => Some(*i),
+            Self::Integer(i, _) => Some(*i),
             _ => None,
         }
     }
@@ -616,7 +616,7 @@ impl Value {
     /// `Some(f64)` if this is a `Value::Float`, `None` otherwise.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
-            Value::Float(f, _) => Some(*f),
+            Self::Float(f, _) => Some(*f),
             _ => None,
         }
     }
@@ -628,7 +628,7 @@ impl Value {
     /// `Some(bool)` if this is a `Value::Boolean`, `None` otherwise.
     pub fn as_bool(&self) -> Option<bool> {
         match self {
-            Value::Boolean(b, _) => Some(*b),
+            Self::Boolean(b, _) => Some(*b),
             _ => None,
         }
     }
@@ -655,8 +655,8 @@ impl StringPart {
     /// For `Expression`, returns the path wrapped in `{{ }}`.
     pub fn as_str(&self) -> String {
         match self {
-            StringPart::Literal(s) => s.clone(),
-            StringPart::Expression(v) => {
+            Self::Literal(s) => s.clone(),
+            Self::Expression(v) => {
                 let mut expr = String::new();
                 expr.push_str("{{");
                 expr.push_str(&v.join("."));
@@ -684,9 +684,9 @@ impl HostLabels {
     /// Converts these labels to their string representation.
     pub fn as_str(&self) -> String {
         match self {
-            HostLabels::Hostname(labels) => labels.join("."),
-            HostLabels::IpAddr(ip) => ip.to_string(),
-            HostLabels::Wildcard => "*".to_string(),
+            Self::Hostname(labels) => labels.join("."),
+            Self::IpAddr(ip) => ip.to_string(),
+            Self::Wildcard => "*".to_string(),
         }
     }
 }
@@ -819,10 +819,10 @@ impl Operand {
     /// Returns the source span of this operand.
     pub fn span(&self) -> Span {
         match self {
-            Operand::Identifier(_, span) => *span,
-            Operand::String(_, span) => *span,
-            Operand::Integer(_, span) => *span,
-            Operand::Float(_, span) => *span,
+            Self::Identifier(_, span) => *span,
+            Self::String(_, span) => *span,
+            Self::Integer(_, span) => *span,
+            Self::Float(_, span) => *span,
         }
     }
 
@@ -833,7 +833,7 @@ impl Operand {
     /// `Some(&str)` if this is an `Operand::String`, `None` otherwise.
     pub fn as_str(&self) -> Option<&str> {
         match self {
-            Operand::String(s, _) => Some(s),
+            Self::String(s, _) => Some(s),
             _ => None,
         }
     }
@@ -845,7 +845,7 @@ impl Operand {
     /// `Some(&[String])` if this is an `Operand::Identifier`, `None` otherwise.
     pub fn as_identifier(&self) -> Option<&[String]> {
         match self {
-            Operand::Identifier(parts, _) => Some(parts),
+            Self::Identifier(parts, _) => Some(parts),
             _ => None,
         }
     }
@@ -857,7 +857,7 @@ impl Operand {
     /// `Some(i64)` if this is an `Operand::Integer`, `None` otherwise.
     pub fn as_i64(&self) -> Option<i64> {
         match self {
-            Operand::Integer(i, _) => Some(*i),
+            Self::Integer(i, _) => Some(*i),
             _ => None,
         }
     }
@@ -869,7 +869,7 @@ impl Operand {
     /// `Some(f64)` if this is an `Operand::Float`, `None` otherwise.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
-            Operand::Float(f, _) => Some(*f),
+            Self::Float(f, _) => Some(*f),
             _ => None,
         }
     }
@@ -904,21 +904,21 @@ impl Operator {
     /// Returns the string representation of this operator.
     pub fn as_str(&self) -> &'static str {
         match self {
-            Operator::Eq => "==",
-            Operator::NotEq => "!=",
-            Operator::Regex => "~",
-            Operator::NotRegex => "!~",
-            Operator::In => "in",
+            Self::Eq => "==",
+            Self::NotEq => "!=",
+            Self::Regex => "~",
+            Self::NotRegex => "!~",
+            Self::In => "in",
         }
     }
 
     /// Returns `true` if this is a comparison operator (`==` or `!=`).
     pub fn is_comparison(&self) -> bool {
-        matches!(self, Operator::Eq | Operator::NotEq)
+        matches!(self, Self::Eq | Self::NotEq)
     }
 
     /// Returns `true` if this is a regex operator (`~` or `!~`).
     pub fn is_regex(&self) -> bool {
-        matches!(self, Operator::Regex | Operator::NotRegex)
+        matches!(self, Self::Regex | Self::NotRegex)
     }
 }

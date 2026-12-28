@@ -108,7 +108,7 @@ pub(crate) struct Token {
 impl Token {
     /// Creates a token without a lexeme (for punctuation and keywords).
     fn bare(kind: TokenKind, span: Span) -> Self {
-        Token {
+        Self {
             kind,
             lexeme: None,
             span,
@@ -119,7 +119,7 @@ impl Token {
 
     /// Creates a token with a lexeme value.
     fn with_lexeme(kind: TokenKind, lexeme: String, span: Span) -> Self {
-        Token {
+        Self {
             kind,
             lexeme: Some(lexeme),
             span,

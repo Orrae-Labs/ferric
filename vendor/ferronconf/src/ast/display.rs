@@ -36,14 +36,14 @@ impl Statement {
     /// indented for `depth` blocks.
     fn write_indented(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
         match self {
-            Statement::Directive(directive) => directive.write_indented(f, depth),
-            Statement::HostBlock(host_block) => host_block.write_indented(f, depth),
-            Statement::MatchBlock(match_block) => match_block.write_indented(f, depth),
-            Statement::GlobalBlock(block) => block.write_in_braces(f, depth),
-            Statement::SnippetBlock(snippet) => snippet.write_indented(f, depth),
+            Self::Directive(directive) => directive.write_indented(f, depth),
+            Self::HostBlock(host_block) => host_block.write_indented(f, depth),
+            Self::MatchBlock(match_block) => match_block.write_indented(f, depth),
+            Self::GlobalBlock(block) => block.write_in_braces(f, depth),
+            Self::SnippetBlock(snippet) => snippet.write_indented(f, depth),
             // A comment that was read has its `#`.
-            Statement::Comment(text, _) if text.starts_with('#') => f.write_str(text),
-            Statement::Comment(text, _) => write!(f, "# {text}"),
+            Self::Comment(text, _) if text.starts_with('#') => f.write_str(text),
+            Self::Comment(text, _) => write!(f, "# {text}"),
         }
     }
 }
@@ -205,12 +205,12 @@ impl fmt::Display for Value {
         match self {
             // Only a raw string can have braces that are not a variable. It can't
             // have quotes, so text with both can't be written.
-            Value::String(s, _) if s.contains("{{") && !s.contains('"') => write!(f, "r\"{s}\""),
-            Value::String(s, _) => write_quoted(f, s),
-            Value::Integer(i, _) => write!(f, "{i}"),
-            Value::Float(number, _) => write_float(f, *number),
-            Value::Boolean(b, _) => write!(f, "{b}"),
-            Value::InterpolatedString(parts, _) => {
+            Self::String(s, _) if s.contains("{{") && !s.contains('"') => write!(f, "r\"{s}\""),
+            Self::String(s, _) => write_quoted(f, s),
+            Self::Integer(i, _) => write!(f, "{i}"),
+            Self::Float(number, _) => write_float(f, *number),
+            Self::Boolean(b, _) => write!(f, "{b}"),
+            Self::InterpolatedString(parts, _) => {
                 f.write_char('"')?;
                 for part in parts {
                     match part {
@@ -257,10 +257,10 @@ impl fmt::Display for MatcherExpression {
 impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Operand::Identifier(parts, _) => f.write_str(&parts.join(".")),
-            Operand::String(s, _) => write_quoted(f, s),
-            Operand::Integer(i, _) => write!(f, "{i}"),
-            Operand::Float(number, _) => write_float(f, *number),
+            Self::Identifier(parts, _) => f.write_str(&parts.join(".")),
+            Self::String(s, _) => write_quoted(f, s),
+            Self::Integer(i, _) => write!(f, "{i}"),
+            Self::Float(number, _) => write_float(f, *number),
         }
     }
 }
