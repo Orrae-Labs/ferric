@@ -558,8 +558,8 @@ fn unserved_host_block(
         kind: ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
         message: format!(
             "The host block `{protocol} {host}{port}` is for the protocol `{protocol}`, which no \
-             module of this server serves. The word before a space, or \
-             directly before a `*`, is the protocol. For HTTP and HTTPS, use `http` or leave it out"
+             module of this server serves. The word before a space is the protocol, and commas \
+             separate hosts. For HTTP and HTTPS, use `http` or leave it out"
         ),
         span: block.span.clone(),
         scope: None,
