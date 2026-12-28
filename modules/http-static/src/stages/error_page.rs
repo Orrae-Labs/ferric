@@ -141,8 +141,8 @@ async fn placeholder_response(
     let trace_context = ctx.trace_context.as_ref()?;
     let content = zincio::fs::read_to_string(path).await.ok()?;
     let content = content
-        .replace("{{trace.id}}", &trace_context.trace_id)
-        .replace("{{trace.spanid}}", &trace_context.span_id);
+        .replace("{{trace.id}}", &trace_context.trace_id.to_string())
+        .replace("{{trace.spanid}}", &trace_context.span_id.to_string());
     let bytes = Bytes::from(content);
 
     let builder = error_response_builder(ctx, bytes.len());

@@ -103,14 +103,16 @@ impl Stage<HttpErrorContext> for JsonErrorStage {
         let status = ctx.error_code;
         let description = status_description(status);
         let trace_id = if config.trace_id {
-            ctx.trace_context.as_ref().map(|tc| tc.trace_id.as_str())
+            ctx.trace_context.as_ref().map(|tc| tc.trace_id.to_string())
         } else {
             None
         };
 
         let body = match config.format {
-            JsonErrorFormat::Problem => build_problem_json(status, description, &config, trace_id),
-            JsonErrorFormat::Simple => build_simple_json(status, description, trace_id),
+            JsonErrorFormat::Problem => {
+                build_problem_json(status, description, &config, trace_id.as_deref())
+            }
+            JsonErrorFormat::Simple => build_simple_json(status, description, trace_id.as_deref()),
         };
 
         let content_type = match config.format {
@@ -340,8 +342,8 @@ mod tests {
         ctx.error_code = status;
         ctx.configuration = configuration;
         ctx.trace_context = Some(ferron_http::trace_context::TraceContext {
-            trace_id: TRACE_ID.to_string(),
-            span_id: "00f067aa0ba902b7".to_string(),
+            trace_id: TRACE_ID.parse().unwrap(),
+            span_id: "00f067aa0ba902b7".parse().unwrap(),
             sampled: true,
             baggage: None,
             tracestate: None,

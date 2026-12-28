@@ -1,6 +1,7 @@
 use bytes::Bytes;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::pipeline::Pipeline;
+use ferron_http::trace_context::TraceId;
 use ferron_http::{HttpErrorContext, HttpRequest};
 use ferron_observability::{
     CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, LogLevel,
@@ -316,10 +317,14 @@ pub(super) fn builtin_error_response(
     status: u16,
     headers: Option<&HeaderMap>,
     admin_email: Option<String>,
-    trace_id: Option<&str>,
+    trace_id: Option<TraceId>,
 ) -> Response<ResponseBody> {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let body = generate_default_error_page(status, admin_email.as_deref(), trace_id);
+    let body = generate_default_error_page(
+        status,
+        admin_email.as_deref(),
+        trace_id.map(|id| id.to_string()).as_deref(),
+    );
     let mut builder = Response::builder().status(status);
     if let Some(headers) = headers {
         for (name, value) in headers {

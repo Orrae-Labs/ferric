@@ -5,9 +5,72 @@
 //! The [`TraceContext`] is stored in [`HttpContext::extensions`](crate::HttpContext::extensions)
 //! via the [`TraceContextKey`] and is available throughout the request pipeline.
 
+use std::fmt;
+use std::str::FromStr;
+
 use http::HeaderMap;
 use http::header::HeaderValue;
 use rand::Rng;
+
+/// An id of `DIGITS` lowercase hex digits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct HexId<const DIGITS: usize>([u8; DIGITS]);
+
+pub type TraceId = HexId<32>;
+pub type SpanId = HexId<16>;
+
+impl<const DIGITS: usize> HexId<DIGITS> {
+    fn random() -> Self {
+        let mut random_bytes = [0; DIGITS];
+        rand::rng().fill_bytes(&mut random_bytes);
+        Self(random_bytes.map(low_nibble_digit))
+    }
+}
+
+const fn low_nibble_digit(byte: u8) -> u8 {
+    match byte & 0x0f {
+        nibble @ 0..=9 => b'0' + nibble,
+        nibble => b'a' + (nibble - 10),
+    }
+}
+
+/// The text is not as many hex digits as the id has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidHexId;
+
+impl fmt::Display for InvalidHexId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid trace or span id")
+    }
+}
+
+impl std::error::Error for InvalidHexId {}
+
+impl<const DIGITS: usize> FromStr for HexId<DIGITS> {
+    type Err = InvalidHexId;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let digits: [u8; DIGITS] = text.as_bytes().try_into().map_err(|_| InvalidHexId)?;
+        if !digits.iter().all(u8::is_ascii_hexdigit) {
+            return Err(InvalidHexId);
+        }
+        Ok(Self(digits.map(|digit| digit.to_ascii_lowercase())))
+    }
+}
+
+impl<const DIGITS: usize> fmt::Display for HexId<DIGITS> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0
+            .iter()
+            .try_for_each(|&digit| fmt::Write::write_char(f, char::from(digit)))
+    }
+}
+
+impl<const DIGITS: usize> fmt::Debug for HexId<DIGITS> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\"{self}\"")
+    }
+}
 
 /// A W3C Trace Context representation for distributed tracing.
 ///
@@ -15,10 +78,8 @@ use rand::Rng;
 /// and tracestate values. Used to propagate context across service boundaries.
 #[derive(Debug, Clone)]
 pub struct TraceContext {
-    /// 32-character lowercase hex trace ID.
-    pub trace_id: String,
-    /// 16-character lowercase hex span ID.
-    pub span_id: String,
+    pub trace_id: TraceId,
+    pub span_id: SpanId,
     /// Whether this span should be sampled.
     pub sampled: bool,
     /// Optional W3C Baggage value.
@@ -27,12 +88,9 @@ pub struct TraceContext {
     pub tracestate: Option<String>,
 }
 
-#[inline]
-fn is_hex(s: &str) -> bool {
-    s.chars().all(|c| c.is_ascii_hexdigit())
-}
-
 /// Parse a `traceparent` header value into `TraceContext` (without tracestate).
+// FIXME: the W3C recommendation makes version `ff` and ids of only zeros
+// invalid, but they are accepted, as is any text in place of the version.
 #[inline]
 #[must_use]
 pub fn parse_traceparent(s: &str) -> Option<TraceContext> {
@@ -41,43 +99,34 @@ pub fn parse_traceparent(s: &str) -> Option<TraceContext> {
     let [_version, trace_id, parent_id, flags] = parts.as_slice() else {
         return None;
     };
-    let (trace_id, parent_id, flags) = (*trace_id, *parent_id, *flags);
-    if trace_id.len() != 32 || parent_id.len() != 16 || flags.len() != 2 {
-        return None;
-    }
-    if !is_hex(trace_id) || !is_hex(parent_id) || !is_hex(flags) {
+    let trace_id = trace_id.parse().ok()?;
+    let span_id = parent_id.parse().ok()?;
+    if flags.len() != 2 || !flags.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let flags_val = u8::from_str_radix(flags, 16).ok()?;
     let sampled = (flags_val & 0x01) == 0x01;
     Some(TraceContext {
-        trace_id: trace_id.to_lowercase(),
-        span_id: parent_id.to_lowercase(),
+        trace_id,
+        span_id,
         sampled,
         baggage: None,
         tracestate: None,
     })
 }
 
-/// Generate a new random span ID as 16 lowercase hex characters.
 #[inline]
 #[must_use]
-pub fn generate_span_id() -> String {
-    let mut rng = rand::rng();
-    let mut span_bytes = [0u8; 8];
-    rng.fill_bytes(&mut span_bytes);
-    hex::encode(span_bytes)
+pub fn generate_span_id() -> SpanId {
+    SpanId::random()
 }
 
 /// Generate a new traceparent `TraceContext` (version 00) with random ids.
 #[inline]
 #[must_use]
 pub fn generate_traceparent(sampled: bool) -> TraceContext {
-    let mut rng = rand::rng();
-    let mut trace_bytes = [0u8; 16];
-    rng.fill_bytes(&mut trace_bytes);
     TraceContext {
-        trace_id: hex::encode(trace_bytes),
+        trace_id: TraceId::random(),
         span_id: generate_span_id(),
         baggage: None,
         sampled,
@@ -149,31 +198,23 @@ impl TypeMapKey for TraceContextKey {
     type Value = TraceContext;
 }
 
-/// Convert a request trace context into an observability event trace context.
-///
-/// Returns `None` when the trace or span ID does not have the W3C length.
 #[must_use]
 pub fn to_event_trace_context(
     trace_context: &TraceContext,
-) -> Option<ferron_observability::EventTraceContext> {
-    let trace_id: [u8; 32] = trace_context.trace_id.as_bytes().try_into().ok()?;
-    let span_id: [u8; 16] = trace_context.span_id.as_bytes().try_into().ok()?;
-    let baggage = trace_context.baggage.clone();
-    let tracestate = trace_context.tracestate.clone();
-    Some(ferron_observability::EventTraceContext {
-        trace_id,
-        span_id,
-        baggage,
-        tracestate,
+) -> ferron_observability::EventTraceContext {
+    ferron_observability::EventTraceContext {
+        trace_id: trace_context.trace_id.0,
+        span_id: trace_context.span_id.0,
+        baggage: trace_context.baggage.clone(),
+        tracestate: trace_context.tracestate.clone(),
         sampled: Some(trace_context.sampled),
-    })
+    }
 }
 
 pub fn current_event_trace_context(
     ctx: &crate::HttpContext,
 ) -> Option<ferron_observability::EventTraceContext> {
-    ctx.get::<TraceContextKey>()
-        .and_then(to_event_trace_context)
+    ctx.get::<TraceContextKey>().map(to_event_trace_context)
 }
 
 #[cfg(test)]
@@ -184,9 +225,38 @@ mod tests {
     fn test_parse_valid_traceparent() {
         let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         let tc = parse_traceparent(tp).unwrap();
-        assert_eq!(tc.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
-        assert_eq!(tc.span_id, "00f067aa0ba902b7");
+        assert_eq!(tc.trace_id.to_string(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(tc.span_id.to_string(), "00f067aa0ba902b7");
         assert!(tc.sampled);
+    }
+
+    #[test]
+    fn ids_are_lowercase_hex_digits_of_an_exact_count() {
+        let id: SpanId = "00F067AA0ba902b7".parse().unwrap();
+        assert_eq!(id.to_string(), "00f067aa0ba902b7");
+        for text in [
+            "",
+            "00f067aa0ba902b",
+            "00f067aa0ba902b70",
+            "00f067aa0ba902bg",
+        ] {
+            assert_eq!(text.parse::<SpanId>(), Err(InvalidHexId), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_random_nibble_has_its_hex_digit() {
+        let digits: Vec<u8> = (0xf0..=0xff).map(low_nibble_digit).collect();
+        assert_eq!(digits, b"0123456789abcdef");
+    }
+
+    #[test]
+    fn events_carry_the_hex_digits_of_the_ids() {
+        let tc =
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").unwrap();
+        let event = to_event_trace_context(&tc);
+        assert_eq!(&event.trace_id, b"4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(&event.span_id, b"00f067aa0ba902b7");
     }
 
     #[test]
@@ -202,8 +272,8 @@ mod tests {
     #[test]
     fn test_format_traceparent() {
         let tc = TraceContext {
-            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_string(),
-            span_id: "00f067aa0ba902b7".to_string(),
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".parse().unwrap(),
+            span_id: "00f067aa0ba902b7".parse().unwrap(),
             sampled: true,
             baggage: None,
             tracestate: None,
@@ -218,11 +288,16 @@ mod tests {
     #[test]
     fn test_generate_traceparent() {
         let tc = generate_traceparent(true);
-        assert_eq!(tc.trace_id.len(), 32);
-        assert_eq!(tc.span_id.len(), 16);
         assert!(tc.sampled);
-        assert!(is_hex(&tc.trace_id));
-        assert!(is_hex(&tc.span_id));
+        let is_lowercase_hex = |id: &str| {
+            id.bytes()
+                .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        let (trace_id, span_id) = (tc.trace_id.to_string(), tc.span_id.to_string());
+        assert_eq!(trace_id.len(), 32);
+        assert_eq!(span_id.len(), 16);
+        assert!(is_lowercase_hex(&trace_id), "{trace_id}");
+        assert!(is_lowercase_hex(&span_id), "{span_id}");
     }
 
     #[test]
@@ -255,8 +330,8 @@ mod tests {
     fn test_inject_trace_headers() {
         let mut headers = HeaderMap::new();
         let tc = TraceContext {
-            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_string(),
-            span_id: "00f067aa0ba902b7".to_string(),
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".parse().unwrap(),
+            span_id: "00f067aa0ba902b7".parse().unwrap(),
             sampled: false,
             baggage: Some("key=value".to_string()),
             tracestate: Some("conntype=1".to_string()),

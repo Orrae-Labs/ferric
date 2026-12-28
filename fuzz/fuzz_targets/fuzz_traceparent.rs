@@ -9,34 +9,36 @@ fuzz_target!(|input: &[u8]| {
     };
 
     if let Some(tc) = parse_traceparent(s) {
+        let trace_id = tc.trace_id.to_string();
+        let span_id = tc.span_id.to_string();
         // Invariant 1: trace_id must be exactly 32 hex chars
         assert_eq!(
-            tc.trace_id.len(),
+            trace_id.len(),
             32,
             "trace_id must be 32 hex chars, got {}",
-            tc.trace_id.len()
+            trace_id.len()
         );
         // Invariant 2: span_id must be exactly 16 hex chars
         assert_eq!(
-            tc.span_id.len(),
+            span_id.len(),
             16,
             "span_id must be 16 hex chars, got {}",
-            tc.span_id.len()
+            span_id.len()
         );
         // Invariant 3: both must be lowercase hex
         assert!(
-            tc.trace_id
+            trace_id
                 .chars()
                 .all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f')),
             "trace_id must be lowercase hex: {}",
-            tc.trace_id
+            trace_id
         );
         assert!(
-            tc.span_id
+            span_id
                 .chars()
                 .all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f')),
             "span_id must be lowercase hex: {}",
-            tc.span_id
+            span_id
         );
     }
 });

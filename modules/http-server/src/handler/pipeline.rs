@@ -131,7 +131,7 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
         request_span_key.map(|_| super::observability::next_span_key("pipeline"));
     let log_trace_context = ctx
         .get::<trace_context::TraceContextKey>()
-        .and_then(trace_context::to_event_trace_context);
+        .map(trace_context::to_event_trace_context);
 
     if !strip_location_prefix(ctx, path_segments) {
         return;

@@ -244,7 +244,7 @@ impl RequestScope<'_> {
             &self.input.events,
             message,
             self.request_trace_context
-                .and_then(trace_context::to_event_trace_context),
+                .map(trace_context::to_event_trace_context),
             get_error_log_attributes(
                 error_type,
                 detail,
@@ -265,7 +265,7 @@ impl RequestScope<'_> {
             status,
             None,
             admin_email,
-            self.request_trace_context.map(|tc| tc.trace_id.as_str()),
+            self.request_trace_context.map(|tc| tc.trace_id),
         )
     }
 
@@ -604,9 +604,7 @@ pub async fn request_handler(
                     input.hostname.as_deref(),
                 ),
                 external_parent,
-                request_trace_context
-                    .as_ref()
-                    .and_then(to_event_trace_context),
+                request_trace_context.as_ref().map(to_event_trace_context),
                 convert_control_plane_span_links(input.host_control_plane_span_links.as_ref()),
                 input.host_control_plane_metadata.clone(),
             )
@@ -616,9 +614,7 @@ pub async fn request_handler(
     if let (None, Some(ctx)) = (&request_span_key, &mut request_trace_context) {
         ctx.sampled = false;
     }
-    let event_trace_context = request_trace_context
-        .as_ref()
-        .and_then(to_event_trace_context);
+    let event_trace_context = request_trace_context.as_ref().map(to_event_trace_context);
 
     ferron_core::admin::ADMIN_METRICS
         .requests_total
@@ -1057,7 +1053,7 @@ async fn not_found_response(scope: &RequestScope<'_>, ctx: &HttpContext) -> Inne
             404,
             None,
             admin_email,
-            scope.request_trace_context.map(|tc| tc.trace_id.as_str()),
+            scope.request_trace_context.map(|tc| tc.trace_id),
         ),
         ctx.hide_server,
         None,
@@ -1356,7 +1352,7 @@ async fn final_response(
         .extensions
         .get::<trace_context::TraceContextKey>()
         .cloned();
-    let fallback_trace_id = trace_context.as_ref().map(|tc| tc.trace_id.clone());
+    let fallback_trace_id = trace_context.as_ref().map(|tc| tc.trace_id);
     match ctx.res.unwrap_or(HttpResponse::BuiltinError(404, None)) {
         HttpResponse::Custom(response) => Ok(response),
         HttpResponse::BuiltinError(status, headers) => Ok(execute_error_pipeline(
@@ -1374,12 +1370,7 @@ async fn final_response(
         )
         .await
         .unwrap_or_else(|| {
-            builtin_error_response(
-                status,
-                headers.as_ref(),
-                admin_email,
-                fallback_trace_id.as_deref(),
-            )
+            builtin_error_response(status, headers.as_ref(), admin_email, fallback_trace_id)
         })),
         HttpResponse::Abort => Err(io::Error::other("Aborted")),
     }

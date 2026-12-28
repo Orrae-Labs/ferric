@@ -414,8 +414,8 @@ pub(super) fn resolve_request_trace_context(
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
 
-            let parent_trace_id = context.trace_id.clone();
-            let parent_span_id = context.span_id.clone();
+            let parent_trace_id = context.trace_id.to_string();
+            let parent_span_id = context.span_id.to_string();
             let parent_sampled = context.sampled;
             let baggage = context.baggage.clone();
             if has_traces {

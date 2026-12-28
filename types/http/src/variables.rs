@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 
 use crate::HttpContext;
+use crate::trace_context::TraceContextKey;
 
 /// Variable name constants for use in templates and access logs.
 ///
@@ -300,16 +301,12 @@ pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
         ),
         BuiltinVariable::AuthUser => Some(ctx.auth_user.clone().unwrap_or_default()),
         BuiltinVariable::TraceId => Some(
-            crate::trace_context::current_event_trace_context(ctx)
-                .map_or_else(Default::default, |ctx| {
-                    String::from_utf8_lossy(&ctx.trace_id).into_owned()
-                }),
+            ctx.get::<TraceContextKey>()
+                .map_or_default(|trace_context| trace_context.trace_id.to_string()),
         ),
         BuiltinVariable::TraceSpanId => Some(
-            crate::trace_context::current_event_trace_context(ctx)
-                .map_or_else(Default::default, |ctx| {
-                    String::from_utf8_lossy(&ctx.span_id).into_owned()
-                }),
+            ctx.get::<TraceContextKey>()
+                .map_or_default(|trace_context| trace_context.span_id.to_string()),
         ),
         #[cfg(feature = "mtls")]
         BuiltinVariable::MtlsCn => Some(
@@ -405,6 +402,28 @@ mod tests {
             ctx.variables.insert(name.to_string(), "/x".to_string());
             assert_eq!(resolve_variable(name, &ctx).as_deref(), Some("/x"));
         }
+    }
+
+    #[test]
+    fn trace_variables_are_the_hex_ids_or_empty() {
+        let mut ctx = context("/", "");
+        assert_eq!(resolve_variable("trace.id", &ctx).as_deref(), Some(""));
+        assert_eq!(resolve_variable("trace.spanid", &ctx).as_deref(), Some(""));
+
+        ctx.insert::<TraceContextKey>(
+            crate::trace_context::parse_traceparent(
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            resolve_variable("trace.id", &ctx).as_deref(),
+            Some("4bf92f3577b34da6a3ce929d0e0e4736")
+        );
+        assert_eq!(
+            resolve_variable("trace.spanid", &ctx).as_deref(),
+            Some("00f067aa0ba902b7")
+        );
     }
 
     // Requirement: names and values are URL-decoded, the last value counts, and
