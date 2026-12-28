@@ -95,16 +95,15 @@ fn assets_are_compressed_when_stdout_is_closed() {
     let asset = assets.path().join("app.js");
     std::fs::write(&asset, "console.log('hello');\n".repeat(64)).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ferron-precompress"))
-        .arg(assets.path())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
     // Closing the only reader makes every write to the pipe fail with
     // `BrokenPipe` (Rust ignores SIGPIPE).
-    drop(child.stdout.take());
-    let output = child.wait_with_output().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_ferron-precompress"))
+        .arg(assets.path())
+        .stdout(Stdio::from(writer))
+        .output()
+        .unwrap();
 
     assert!(
         output.status.success(),
