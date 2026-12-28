@@ -166,59 +166,73 @@ fn evaluate_matcher_condition(expr: &CompiledMatcherExpr, ctx: &HttpContext) -> 
                 left_val.is_some_and(|left| pattern.is_match(&left)) != *negated
             })
         }
-        CompiledTest::In(right) => {
-            let is_accept_language = is_accept_language(right);
-            match (left_val, resolve_matcher_operand(right, ctx)) {
-                (Some(left), Some(right)) if is_accept_language => accepts_language(&right, &left),
-                (Some(left), Some(right)) => right
+        CompiledTest::In(right) => match (left_val, resolve_matcher_operand(right, ctx)) {
+            (Some(left), Some(list)) => match ListKind::of(right) {
+                ListKind::Languages => accepts_language(&list, &left),
+                ListKind::Weighted => weighted_items(&list)
+                    .any(|(item, is_accepted)| is_accepted && item.eq_ignore_ascii_case(&left)),
+                ListKind::Plain => list
                     .split(',')
                     .any(|item| item.trim().eq_ignore_ascii_case(&left)),
-                (None, _) | (_, None) => false,
-            }
+            },
+            (None, _) | (_, None) => false,
+        },
+    }
+}
+
+/// How `in` reads the items of a list.
+enum ListKind {
+    /// Items are compared as they are.
+    Plain,
+    /// A header with preferences (RFC 9110 section 12.5): items can have parameters.
+    Weighted,
+    /// `Accept-Language`, which also has regional variants.
+    Languages,
+}
+
+impl ListKind {
+    fn of(operand: &ServerConfigurationMatcherOperand) -> Self {
+        let ServerConfigurationMatcherOperand::Identifier(name) = operand else {
+            return Self::Plain;
+        };
+        let Some(header) = name.strip_prefix("request.header.") else {
+            return Self::Plain;
+        };
+        match header.replace('_', "-").to_ascii_lowercase().as_str() {
+            "accept-language" => Self::Languages,
+            "accept" | "accept-encoding" | "accept-charset" | "te" => Self::Weighted,
+            _ => Self::Plain,
         }
     }
 }
 
-/// Whether the operand is the `Accept-Language` request header.
-fn is_accept_language(operand: &ServerConfigurationMatcherOperand) -> bool {
-    match operand {
-        ServerConfigurationMatcherOperand::Identifier(name) => {
-            name.strip_prefix("request.header.").is_some_and(|header| {
-                header
-                    .replace('_', "-")
-                    .eq_ignore_ascii_case("accept-language")
-            })
-        }
-        ServerConfigurationMatcherOperand::String(_)
-        | ServerConfigurationMatcherOperand::Integer(_)
-        | ServerConfigurationMatcherOperand::Float(_) => false,
-    }
+/// The items of a header with preferences, without their parameters, and
+/// whether the client accepts them. An item with `q=0` is not acceptable
+/// (RFC 9110 section 12.4.2).
+fn weighted_items(header: &str) -> impl Iterator<Item = (&str, bool)> {
+    header.split(',').map(|item| {
+        let mut parts = item.split(';').map(str::trim);
+        let name = parts.next().unwrap_or_default();
+        let weight = parts.find_map(|parameter| {
+            let (name, value) = parameter.split_once('=')?;
+            name.eq_ignore_ascii_case("q").then_some(value)
+        });
+        // An unreadable weight gives no permission.
+        let is_accepted =
+            weight.is_none_or(|weight| weight.parse::<f32>().is_ok_and(|weight| weight > 0.0));
+        (name, is_accepted)
+    })
 }
 
 /// Whether an `Accept-Language` value accepts `language`, either itself or in a
-/// regional variant such as `en-US` for `en`. A range with `q=0` is not
-/// acceptable (RFC 9110 section 12.4.2), and one for `language` itself decides
-/// over its variants.
+/// regional variant such as `en-US` for `en`. A range for `language` itself
+/// decides over its variants.
 fn accepts_language(header: &str, language: &str) -> bool {
-    let ranges = || {
-        header.split(',').map(|item| {
-            let mut parts = item.split(';').map(str::trim);
-            let range = parts.next().unwrap_or_default();
-            let weight = parts.find_map(|parameter| {
-                let (name, value) = parameter.split_once('=')?;
-                name.eq_ignore_ascii_case("q").then_some(value)
-            });
-            // An unreadable weight gives no permission.
-            let is_accepted =
-                weight.is_none_or(|weight| weight.parse::<f32>().is_ok_and(|weight| weight > 0.0));
-            (range, is_accepted)
-        })
-    };
-    ranges()
+    weighted_items(header)
         .find(|(range, _)| range.eq_ignore_ascii_case(language))
         .map_or_else(
             || {
-                ranges().any(|(range, is_accepted)| {
+                weighted_items(header).any(|(range, is_accepted)| {
                     is_accepted
                         && range
                             .split_once('-')
@@ -438,6 +452,45 @@ mod tests {
             ] {
                 assert_eq!(is_in(item, right, &ctx), expected, "{item} in {list}");
             }
+        }
+    }
+
+    // Requirement: the parameters of an item are not part of its name, and an
+    // item with `q=0` is not listed (RFC 9110 section 12.4.2).
+    #[test]
+    fn in_ignores_the_parameters_in_negotiation_headers() {
+        for (item, header, value, expected) in [
+            ("br", "Accept-Encoding", "gzip;q=0.8, br;q=1.0", true),
+            ("GZIP", "Accept-Encoding", "gzip ; q=0.8, br", true),
+            ("gzip", "Accept-Encoding", "gzip;q=0, br", false),
+            ("gzip", "Accept-Encoding", "gzip;Q=0.000", false),
+            ("gzip", "Accept-Encoding", "gzip;q=high", false),
+            ("zstd", "Accept-Encoding", "gzip, *", false),
+            ("text/html", "Accept", "text/html;level=1, */*;q=0.1", true),
+            ("text/html", "Accept", "text/html;level=1;q=0", false),
+            (
+                "text/html",
+                "Accept",
+                "text/html;level=1;q=0, text/html",
+                true,
+            ),
+            ("text", "Accept", "text/html", false),
+            ("utf-8", "Accept-Charset", "utf-8;q=0.7", true),
+            ("trailers", "TE", "trailers, deflate;q=0.5", true),
+            ("deflate", "TE", "trailers, deflate;q=0.5", true),
+            ("api", "X-List", "api;q=0.5", false),
+            ("api;q=0", "X-List", "web,api;q=0", true),
+        ] {
+            let mut ctx = make_test_context();
+            let request = http::Request::builder().header(header, value);
+            ctx.req = Some(request.body(HttpRequest::default().into_body()).unwrap());
+            let right =
+                ServerConfigurationMatcherOperand::Identifier(format!("request.header.{header}"));
+            assert_eq!(
+                is_in(item, right, &ctx),
+                expected,
+                "{item} in {header}: {value}"
+            );
         }
     }
 

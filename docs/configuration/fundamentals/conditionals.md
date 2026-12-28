@@ -53,7 +53,11 @@ Operators available inside `match` blocks:
 > [!note]
 > `in` splits the right-hand string on commas and trims each item.
 >
-> With `"{{request.header.accept_language}}"` on the right, `in` matches languages instead. `en` matches `en` as well as a regional variant such as `en-US`. A language with `q=0` is not accepted, and `en;q=0` also excludes the variants of `en`. Any other value on the right is an ordinary list, whatever it looks like: `api` is not in `api-v2,web`.
+> With `"{{request.header.accept_language}}"` on the right, `in` matches languages instead. `en` matches `en` as well as a regional variant such as `en-US`. A language with `q=0` is not accepted, and `en;q=0` also excludes the variants of `en`.
+>
+> The headers `Accept`, `Accept-Encoding`, `Accept-Charset` and `TE` can have parameters after each item. `in` ignores them, except that an item with `q=0` counts as not listed: `br` is in `gzip;q=0.8, br;q=1.0`, but not in `gzip, br;q=0`. Wildcards such as `*` or `text/*` only match themselves.
+>
+> Any other value on the right is an ordinary list, whatever it looks like: `api` is not in `api-v2,web`.
 
 > [!note]
 > All expressions inside one `match` block must pass (AND semantics).
