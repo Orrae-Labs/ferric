@@ -6,7 +6,8 @@ members = [
     "entrypoint",
     "modules/*",
     "types/*",
-    "utils/*"
+    "utils/*",
+    "vendor/*",
 ]
 exclude = [
     "doctest",

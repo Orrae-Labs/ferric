@@ -38,7 +38,7 @@ httpdate = "1.0.3"
 
 [target.'cfg(unix)'.dependencies]
 # Only the unix zero-copy hookup (`util/zerocopy.rs`) uses it.
-zincio-http = { version = "0.4.2", default-features = false, features = [
+zincio-http = { path = "../../vendor/zincio-http", default-features = false, features = [
     "h1",
     "h2",
     "h1-zerocopy",
