@@ -158,19 +158,19 @@ impl BasicAuthStage {
         if is_locked() {
             return Verification::LockedOut;
         }
-        let is_match =
+        let checked =
             zincio::spawn_blocking(move || crate::password_hash::verify_password(&plain, &hash))
-                .await
-                .unwrap_or(false);
+                .await;
         drop(permit);
         // Checked for a mismatch too: a 401 instead of a 429 would tell the client that the
         // password was wrong.
         if is_locked() {
-            Verification::LockedOut
-        } else if is_match {
-            Verification::Match
-        } else {
-            Verification::Mismatch
+            return Verification::LockedOut;
+        }
+        match checked {
+            Ok(true) => Verification::Match,
+            Ok(false) => Verification::Mismatch,
+            Err(_) => Verification::Failed,
         }
     }
 
@@ -233,6 +233,21 @@ impl BasicAuthStage {
         )]);
         ctx.res = Some(HttpResponse::BuiltinError(503, Some(headers)));
         record_auth_result(ctx, AuthResult::Overloaded);
+    }
+
+    /// Answers a request whose password check was lost with a 500. The password may be right,
+    /// so this counts as no failed login.
+    fn reject_failed_verification(ctx: &mut HttpContext) {
+        ctx.events.emit(Event::Log(LogEvent {
+            level: LogLevel::Error,
+            message: "basicauth: the password check did not finish".to_string(),
+            summary: "Basic auth password check failed".into(),
+            target: "ferron-http-basicauth",
+            attributes: Vec::new(),
+            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        }));
+        ctx.res = Some(HttpResponse::BuiltinError(500, None));
+        record_auth_result(ctx, AuthResult::Error);
     }
 
     /// Logs a request of a locked out client and answers it with a 429.
@@ -376,6 +391,10 @@ impl Stage<HttpContext> for BasicAuthStage {
                     Self::reject_overload(ctx);
                     return Ok(StageOutcome::Stop);
                 }
+                Verification::Failed => {
+                    Self::reject_failed_verification(ctx);
+                    return Ok(StageOutcome::Stop);
+                }
                 Verification::Match | Verification::Mismatch => {}
             }
 
@@ -433,6 +452,10 @@ impl Stage<HttpContext> for BasicAuthStage {
                 Self::reject_overload(ctx);
                 Ok(StageOutcome::Stop)
             }
+            Verification::Failed => {
+                Self::reject_failed_verification(ctx);
+                Ok(StageOutcome::Stop)
+            }
         }
     }
 }
@@ -445,6 +468,8 @@ enum Verification {
     LockedOut,
     /// Too many requests wait, so the password was not checked.
     Overloaded,
+    /// The check did not finish, so the password can be right or wrong.
+    Failed,
 }
 
 /// Outcome of a basic authentication check, as recorded in traces and access logs.
@@ -456,6 +481,8 @@ enum AuthResult {
     Failure,
     /// Too many requests waited, so the credentials were not checked.
     Overloaded,
+    /// The password check did not finish.
+    Error,
     /// Credentials matched a configured user.
     Success,
 }
@@ -466,6 +493,7 @@ impl AuthResult {
             Self::Skip => "skip",
             Self::Failure => "failure",
             Self::Overloaded => "overloaded",
+            Self::Error => "error",
             Self::Success => "success",
         }
     }
@@ -773,6 +801,41 @@ mod tests {
                     panic!("expected a 503");
                 };
                 assert_eq!(headers[http::header::RETRY_AFTER], "5");
+            }
+        });
+    }
+
+    /// Loses every task, as a pool does that shuts down or whose task panics.
+    struct LosingPool;
+
+    impl zincio::blocking::BlockingThreadPool for LosingPool {
+        fn spawn(&self, _task: Box<dyn FnOnce() + Send + 'static>) {}
+    }
+
+    // Requirement: a password that Ferron could not check is a server error. It does not
+    // count as a failed login.
+    #[test]
+    fn a_lost_verification_is_not_a_wrong_password() {
+        let rt = zincio::RuntimeBuilder::new()
+            .driver(zincio::DriverKind::Mock)
+            .blocking_pool(Box::new(LosingPool))
+            .build()
+            .expect("failed to build runtime");
+        rt.block_on(async {
+            let stage = BasicAuthStage::new(Arc::default());
+            let config = make_basicauth_config(vec![("alice", "$pbkdf2-sha256$1$c2FsdA$aGFzaA")]);
+            // More than `max_attempts`, also for an unknown user.
+            for user in ["alice", "mallory"].repeat(5) {
+                let mut ctx = make_test_context_with_auth_header(
+                    Some(&make_basic_auth_header(user, "password")),
+                    Some(config.clone()),
+                );
+                assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
+                assert!(matches!(
+                    ctx.res,
+                    Some(HttpResponse::BuiltinError(500, None))
+                ));
+                assert_eq!(ctx.auth_user, None);
             }
         });
     }

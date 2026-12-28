@@ -261,6 +261,7 @@
 - **Parallel guesses no longer get past the lockout**: Ferron checked the lockout only when a request arrived, so a client could send many passwords at once and have all of them tested, however low `max_attempts` was. The lockout is now checked again before and after each password check, and every request of a locked client gets the same `429`.
 - **The queue for password checks is limited**: requests over `basic_auth_concurrency` waited without a limit, so a flood of logins kept every request in memory and made each user wait for all requests before theirs. At most 1024 requests now wait. Ferron answers more with `503 Service Unavailable` and `Retry-After`, and reports them as `overloaded`.
 - **A `window` longer than the uptime no longer turns off the lockout**: on platforms whose clock starts at boot, such as Windows, every failed attempt was discarded as long as `window` was longer than the uptime of the machine, so no client was locked out. The attempts now count.
+- **A lost password check is no longer a wrong password**: when the check itself failed, for example because its worker thread was gone, the user got a 401, and it counted for the lockout and for `brute_force_threshold`. Ferron now answers with a 500, logs an error, records the result `error` and counts nothing.
 
 #### Observability
 
