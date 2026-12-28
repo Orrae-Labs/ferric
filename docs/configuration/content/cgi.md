@@ -231,7 +231,7 @@ How soon Ferron notices depends on the protocol:
 - With HTTP/2, within about a second.
 - With HTTP/1.1, only after the script has sent about 16 KB more, or closes its output. A script that sends nothing more runs until its [`output_timeout`](#output_timeout), so choose a short one if clients can start scripts that take long.
 
-To finish work regardless of the client, complete the response first, or start a separate process for the work in its own session, for example with `setsid`. A process that is only in the background, as with `&` or `nohup`, is stopped with the script.
+To finish work regardless of the client, read the whole upload and complete the response first, or start a separate process for the work in its own session, for example with `setsid`. A process that is only in the background, as with `&` or `nohup`, is stopped with the script.
 
 ## Trace context injection
 
