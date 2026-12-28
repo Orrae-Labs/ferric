@@ -98,11 +98,27 @@ fn quic_server_config(
     rustls_config.alpn_protocols = vec![b"h3".to_vec(), b"h3-29".to_vec()];
 
     let quinn_crypto_config: quinn::crypto::rustls::QuicServerConfig = rustls_config.try_into()?;
+    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quinn_crypto_config));
+    server_config.transport_config(Arc::new(transport_config()));
+    Ok(server_config)
+}
+
+/// The settings of every connection. Each accepted connection gets them from
+/// the server configuration it is accepted with, not from its endpoint.
+fn transport_config() -> quinn::TransportConfig {
     let mut transport_config = quinn::TransportConfig::default();
     transport_config.receive_window(CONNECTION_RECEIVE_WINDOW.into());
-    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quinn_crypto_config));
-    server_config.transport_config(Arc::new(transport_config));
-    Ok(server_config)
+    // Use BBR to optimize for high-latency network links
+    transport_config
+        .congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    // See https://blog.litespeedtech.com/2020/10/19/improve-performance-with-dplpmtud/
+    // Quinn already supports DPLPMTUD, but we set an upper bound to avoid fragmentation,
+    // and because LiteSpeed's benchmarks demonstrate faster timing with upper bound
+    // of 4096 vs. the default of 1472.
+    let mut mtu_config = quinn::MtuDiscoveryConfig::default();
+    mtu_config.upper_bound(4096);
+    transport_config.mtu_discovery_config(Some(mtu_config));
+    transport_config
 }
 
 /// The UDP sockets of one port, which do not serve connections yet.
@@ -233,20 +249,7 @@ fn build_endpoint(
             io::Error::other(format!("Failed to create Quinn crypto config: {error}"))
         })?;
     let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quinn_crypto_config));
-
-    // Use BBR to optimize for high-latency network links
-    let mut transport_config = quinn::TransportConfig::default();
-    transport_config
-        .congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
-    // See https://blog.litespeedtech.com/2020/10/19/improve-performance-with-dplpmtud/
-    // Quinn already supports DPLPMTUD, but we set an upper bound to avoid fragmentation,
-    // and because LiteSpeed's benchmarks demonstrate faster timing with upper bound
-    // of 4096 vs. the default of 1472.
-    let mut mtu_config = quinn::MtuDiscoveryConfig::default();
-    mtu_config.upper_bound(4096);
-    transport_config.mtu_discovery_config(Some(mtu_config));
-
-    server_config.transport_config(Arc::new(transport_config));
+    server_config.transport_config(Arc::new(transport_config()));
 
     let mut endpoint_config = quinn::EndpointConfig::default();
     let cid_runtime = Arc::clone(&quinn_runtime);
@@ -538,10 +541,9 @@ mod tests {
         }
     }
 
-    // Requirement: what a connection can have waiting to be read is limited
-    // for the connection, not only for each stream.
-    #[tokio::test]
-    async fn unread_data_is_limited_per_connection() {
+    /// Connects a client to a server with [`quic_server_config`]. Returns the
+    /// connection as each of them sees it.
+    async fn connect() -> (quinn::Connection, quinn::Connection) {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let cert_der = cert.cert.der().clone();
         let key = rustls::pki_types::PrivateKeyDer::try_from(cert.signing_key.serialize_der());
@@ -570,10 +572,16 @@ mod tests {
         let connecting = client
             .connect_with(client_config, server.local_addr().unwrap(), "localhost")
             .unwrap();
-        let (connection, _server_connection) =
-            tokio::join!(async { connecting.await.unwrap() }, async {
-                server.accept().await.unwrap().await.unwrap()
-            });
+        tokio::join!(async { connecting.await.unwrap() }, async {
+            server.accept().await.unwrap().await.unwrap()
+        })
+    }
+
+    // Requirement: what a connection can have waiting to be read is limited
+    // for the connection, not only for each stream.
+    #[tokio::test]
+    async fn unread_data_is_limited_per_connection() {
+        let (connection, _server_connection) = connect().await;
 
         let chunk = vec![0; 64 * 1024];
         let mut sent = 0;
@@ -592,5 +600,18 @@ mod tests {
         assert_eq!(streams.len(), 30);
         assert!(sent > 8 * 1024 * 1024, "{sent}");
         assert!(sent <= CONNECTION_RECEIVE_WINDOW as usize, "{sent}");
+    }
+
+    // Requirement: accepted connections use BBR, and look for an MTU of up to
+    // 4096 bytes, whatever the endpoint has as its default.
+    #[tokio::test]
+    async fn accepted_connections_have_the_transport_settings() {
+        let (_connection, server_connection) = connect().await;
+        let congestion = server_connection.congestion_state().into_any();
+        assert!(congestion.is::<quinn::congestion::Bbr>());
+
+        let config = quic_server_config(Arc::new(NoCertResolver)).unwrap();
+        let transport = format!("{:?}", config.transport);
+        assert!(transport.contains("upper_bound: 4096"), "{transport}");
     }
 }

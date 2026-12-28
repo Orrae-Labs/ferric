@@ -459,6 +459,7 @@
 - **Cancelled requests are in the access log**: a request that the client cancelled before its response over HTTP/2 or HTTP/3 had no line in the access log and was missing in the metrics, so it was invisible to log-based bans. It now has the status `499`, with the client address and the time that it took. `error_rate_threshold` of `abuse_protection` can count this status. The same applies to HTTP/1.1 uploads that end early.
 - **Stalled downloads end over HTTP/2 and HTTP/3**: a client that asked for a response but never made room for it kept the response, and the file or the connection to the backend behind it, open for as long as it liked. Ferron now cancels such a response after 5 minutes without progress, as it already did over HTTP/1. Slow downloads, event streams and WebSockets are not affected.
 - **Ordinary ends of HTTP/3 connections are not errors**: when a client closed an HTTP/3 connection without an error, the error log had an `HTTP/3 connection error: GeneralProtocol` line, and the connection counted as failed in the metrics. Such a line now means that something went wrong.
+- **HTTP/3 uses BBR and larger packets**: Ferron meant to use the BBR congestion control and packets of up to 4,096 bytes for HTTP/3, but the settings had no effect on connections, which used CUBIC and at most 1,452 bytes. They now apply, which mostly helps on links with a high latency. Packets grow only as far as the path to the client allows.
 
 #### HTTP basic authentication
 
