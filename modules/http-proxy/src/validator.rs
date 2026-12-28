@@ -12,6 +12,7 @@ use ferron_core::config::{
 };
 use http::header::HeaderName;
 
+use crate::config::parse_affinity_entry;
 use crate::config::tls_files::{
     CredentialEntries, TlsFileError, fixed_ca_path, read_ca_bundle, read_credentials,
 };
@@ -125,6 +126,24 @@ fn validate_lb_algorithm(
     Ok(())
 }
 
+/// Checks `affinity` with the parser of the requests, which would fail each of
+/// them. Without a type, Ferron ignores it, so it stays unused.
+fn validate_affinity(
+    block: &ServerConfigurationBlock,
+    sub: &mut std::collections::HashSet<String>,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    if let Some(entry) = block.directives.get("affinity").and_then(|a| a.first())
+        && let Some(affinity_type) = entry.args.first().and_then(|v| v.as_str())
+    {
+        parse_affinity_entry(affinity_type, entry).map_err(|e| {
+            ConfigurationValidationError::from(format!("Invalid `affinity`: {e}"))
+                .with_span(entry_span(entry))
+        })?;
+        sub.insert("affinity".to_string());
+    }
+    Ok(())
+}
+
 fn validate_proxy_block(
     block: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
@@ -132,6 +151,7 @@ fn validate_proxy_block(
     let mut sub = std::collections::HashSet::new();
 
     validate_lb_algorithm(block, ctx, &mut sub)?;
+    validate_affinity(block, &mut sub)?;
     validate_circuit_breaker_directives(block, ctx, &mut sub)?;
     ferron_core::validate_nested!(block, used(sub), retry_connection, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     validate_retry_budget_directives(block, ctx, &mut sub)?;
@@ -768,6 +788,55 @@ mod tests {
                 .collect(),
             ),
             ..ServerConfigurationBlock::default()
+        }
+    }
+
+    /// A block with `affinity` and one directive in the block of that.
+    fn with_affinity(affinity: &str, directive: &str, value: &str) -> ServerConfigurationBlock {
+        let block = |name: &str, value: &str, children| ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    name.to_owned(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args: vec![ServerConfigurationValue::String(value.to_owned(), None)],
+                        children,
+                        span: None,
+                    }],
+                ))
+                .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        block("affinity", affinity, Some(block(directive, value, None)))
+    }
+
+    #[test]
+    fn affinity_is_not_reported_as_unused() {
+        for (affinity, directive, value) in [
+            ("cookie", "name", "sticky"),
+            ("header", "name", "x-user-id"),
+            ("ip", "name", "ignored"),
+            ("hash", "variable", "request.header.x-user-id"),
+        ] {
+            let mut ctx = context();
+            let block = with_affinity(affinity, directive, value);
+            validate_proxy_block(&block, &mut ctx).unwrap();
+            assert!(ctx.diagnostics.is_empty(), "{:?}", ctx.diagnostics);
+        }
+    }
+
+    #[test]
+    fn affinity_that_fails_each_request_is_rejected() {
+        for (affinity, directive, value, reason) in [
+            ("cokie", "name", "sticky", "affinity type"),
+            ("cookie", "samesite", "maybe", "samesite"),
+            ("header", "nam", "x-user-id", "'name'"),
+            ("header", "name", "x user", "header name"),
+            ("hash", "name", "x-user-id", "'variable'"),
+        ] {
+            let block = with_affinity(affinity, directive, value);
+            let error = validate_proxy_block(&block, &mut context()).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
         }
     }
 

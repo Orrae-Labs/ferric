@@ -597,7 +597,6 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - An upstream URL with an uppercase scheme (`HTTPS://`) answers 502.
 - Upstreams with `cert` or `ca` do not resume TLS sessions.
 - A request waits up to 15 s for a DNS server that does not answer, if no earlier records are known.
-- With an `affinity header { ... }` block, Ferron can log that `affinity` is unused although it works.
 - `log` and `http { timeout, protocol_proxy }` inside a `location` have no effect and give no message.
 - With `default_http_port false`, hosts without a port are not validated by the block validators (FIXME in `modules/http-server/src/loader.rs`).
 - A location path with a `.` or `..` segment never matches.
