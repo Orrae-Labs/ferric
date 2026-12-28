@@ -202,7 +202,6 @@ fn take_retry_token(
 ) -> Option<HttpResponse> {
     let budget = scope.shared.retry_budget?;
     if budget.try_consume_retry_token() {
-        budget.record_retry();
         return None;
     }
     metrics.retry_budget_exhausted = true;

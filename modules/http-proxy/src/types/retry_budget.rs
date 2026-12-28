@@ -6,7 +6,6 @@
 //! 503 response to preserve upstream infrastructure.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use ferron_core::cast::u64_to_f64;
@@ -17,6 +16,9 @@ struct Bucket {
     /// Has fractions, as a refill can add less than one token.
     tokens: f64,
     last_refill: Instant,
+    /// Counts the requests that a backend answered, whatever the status.
+    total_requests: u64,
+    total_retries: u64,
 }
 
 impl Bucket {
@@ -31,6 +33,19 @@ impl Bucket {
             self.last_refill = now;
         }
     }
+
+    /// Whether one more retry stays within `max_retry_rate`.
+    ///
+    /// A budget with no answered requests cannot calculate a rate,
+    /// so allow the burst/token bucket to decide. This preserves startup
+    /// behavior while preventing a zero configured rate from deadlocking
+    /// recovery.
+    #[inline]
+    fn retry_rate_allows(&self, max_retry_rate: f64) -> bool {
+        self.total_requests == 0
+            || u64_to_f64(self.total_retries) + 1.0
+                <= max_retry_rate.mul_add(u64_to_f64(self.total_requests), f64::EPSILON)
+    }
 }
 
 #[derive(Debug)]
@@ -42,9 +57,6 @@ struct RetryBudgetState {
     refill_rate: f64,
     /// The most retries, as a share of the answered requests.
     max_retry_rate: f64,
-    /// Counts the requests that a backend answered, whatever the status.
-    total_requests: AtomicU64,
-    total_retries: AtomicU64,
 }
 
 impl RetryBudgetState {
@@ -54,66 +66,42 @@ impl RetryBudgetState {
             bucket: Mutex::new(Bucket {
                 tokens: u64_to_f64(capacity),
                 last_refill: Instant::now(),
+                total_requests: 0,
+                total_retries: 0,
             }),
             capacity,
             refill_rate,
             max_retry_rate: max_retry_rate.clamp(0.0, 1.0),
-            total_requests: AtomicU64::new(0),
-            total_retries: AtomicU64::new(0),
         }
     }
 
-    /// Whether one more retry stays within the configured maximum retry rate.
-    ///
-    /// A budget with no answered requests cannot calculate a rate,
-    /// so allow the burst/token bucket to decide. This preserves startup
-    /// behavior while preventing a zero configured rate from deadlocking
-    /// recovery.
-    #[inline]
-    fn retry_rate_allows(&self) -> bool {
-        let requests = self.total_requests.load(Ordering::Relaxed);
-        if requests == 0 {
-            return true;
-        }
-        let retries = self.total_retries.load(Ordering::Relaxed);
-        u64_to_f64(retries) + 1.0
-            <= self
-                .max_retry_rate
-                .mul_add(u64_to_f64(requests), f64::EPSILON)
-    }
-
-    /// `false` if the retry is refused, as the bucket is empty or the maximum
-    /// retry rate has been reached.
+    /// Counts the retry and takes a token for it. `false` if the retry is
+    /// refused, as the bucket is empty or the maximum retry rate has been
+    /// reached.
     #[inline]
     fn try_consume_retry_token(&self) -> bool {
-        if !self.retry_rate_allows() {
+        // Under one lock, so that requests that fail together cannot all take
+        // the same place.
+        let mut bucket = self.bucket.lock();
+        if !bucket.retry_rate_allows(self.max_retry_rate) {
             return false;
         }
-
-        let mut bucket = self.bucket.lock();
         bucket.refill(self.refill_rate, self.capacity);
-
-        if bucket.tokens >= 1.0 {
-            bucket.tokens -= 1.0;
-            true
-        } else {
-            false
+        if bucket.tokens < 1.0 {
+            return false;
         }
+        bucket.tokens -= 1.0;
+        bucket.total_retries = bucket.total_retries.saturating_add(1);
+        true
     }
 
     /// Counts a request that a backend answered, and deposits a token for it.
     #[inline]
     fn record_request(&self) {
-        self.total_requests.fetch_add(1, Ordering::Relaxed);
-
         let mut bucket = self.bucket.lock();
+        bucket.total_requests = bucket.total_requests.saturating_add(1);
         bucket.refill(self.refill_rate, self.capacity);
         bucket.tokens = (bucket.tokens + 1.0).min(u64_to_f64(self.capacity));
-    }
-
-    #[inline]
-    fn record_retry(&self) {
-        self.total_retries.fetch_add(1, Ordering::Relaxed);
     }
 
     #[inline]
@@ -163,7 +151,8 @@ impl SharedRetryBudget {
         }
     }
 
-    /// `false` if the retry is refused.
+    /// Counts the retry and takes a token for it. `false` if the retry is
+    /// refused.
     #[inline]
     #[must_use]
     pub(crate) fn try_consume_retry_token(&self) -> bool {
@@ -174,11 +163,6 @@ impl SharedRetryBudget {
     #[inline]
     pub(crate) fn record_request(&self) {
         self.inner.record_request();
-    }
-
-    #[inline]
-    pub(crate) fn record_retry(&self) {
-        self.inner.record_retry();
     }
 
     #[inline]
@@ -220,6 +204,10 @@ mod tests {
     #[test]
     fn deposits_tokens_on_success() {
         let budget = RetryBudgetState::new(5, 0.0, 1.0);
+        // As many as the retries, so that the maximum rate leaves room.
+        for _ in 0..5 {
+            budget.record_request();
+        }
         // Drain the bucket
         for _ in 0..5 {
             assert!(budget.try_consume_retry_token());
@@ -251,7 +239,6 @@ mod tests {
         }
         for _ in 0..2 {
             assert!(budget.try_consume_retry_token());
-            budget.record_retry();
         }
         assert!(!budget.try_consume_retry_token());
 
@@ -292,6 +279,35 @@ mod tests {
         assert_eq!(total, 100, "exactly 100 of 200 should succeed");
     }
 
+    // Requirement: requests that fail together get no more retries than those
+    // that fail one after the other.
+    #[test]
+    fn concurrent_failures_share_the_retries_of_the_rate() {
+        const THREADS: usize = 8;
+        for _ in 0..200 {
+            let budget = SharedRetryBudget::new(1_000, 0.0, 0.1);
+            for _ in 0..10 {
+                budget.record_request();
+            }
+            let start = std::sync::Barrier::new(THREADS);
+            let retries: usize = thread::scope(|scope| {
+                let failures: Vec<_> = (0..THREADS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            usize::from(budget.try_consume_retry_token())
+                        })
+                    })
+                    .collect();
+                failures
+                    .into_iter()
+                    .map(|failure| failure.join().unwrap())
+                    .sum()
+            });
+            assert_eq!(retries, 1);
+        }
+    }
+
     #[test]
     fn enforces_maximum_retry_rate() {
         let budget = RetryBudgetState::new(1_000, 1_000.0, 0.1);
@@ -300,7 +316,6 @@ mod tests {
         }
 
         assert!(budget.try_consume_retry_token());
-        budget.record_retry();
         assert!(!budget.try_consume_retry_token());
     }
 

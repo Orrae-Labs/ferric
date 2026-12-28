@@ -211,6 +211,8 @@
 
 - **Circuits stay in the metrics after a reload**: `ferron.proxy.circuit.partial_state` and `ferron.proxy.circuit.open_total` left out a circuit after a reload until it changed its state, so a circuit that stayed open was not counted as open. Ferron now counts it again with the first request that could use the backend. A request that was still running from before the reload could also count a circuit in metrics that nobody reads any more. Such a request now updates the metrics of the configuration in use.
 
+- **`max_retry_rate` also holds when requests fail together**: the `retry_budget` compared the rate before it counted the retry, so requests that failed at the same moment could all get a retry although only one was left. Ferron now does both in one step, which keeps the retries within the configured share when a backend goes down under load.
+
 #### Forward proxy
 
 - **More addresses are denied by default**: without `deny_ips`, clients could reach IPv6 link-local (`fe80::/10`) and `fc00::/8` addresses, multicast, broadcast and other addresses that are not public. The built-in list now covers them, as listed in the forward proxy documentation. A deny list also applies to the IPv4 address inside a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address, which could reach a denied IPv4 address, and an IPv4-mapped range such as `::ffff:10.0.0.0/104` now works. If your clients need one of these ranges, set your own `deny_ips`.
