@@ -488,13 +488,45 @@ fn the_gauges_follow_the_circuit() {
     }
 }
 
+// Requirement: a forgotten circuit leaves the metrics of the host that had it,
+// whichever host's request finds it unused.
 #[test]
 fn a_forgotten_circuit_leaves_the_gauges() {
     let fixture = Fixture::new();
-    fixture.admit(&config(LONG));
-    report_forgotten_circuit(&fixture.sink, &fixture.upstream, false);
-    let closed = fixture.counter("ferron.proxy.circuit.partial_state", Some("closed"));
-    assert_eq!(closed, 0);
+    let config = config(LONG);
+    let other_host = Fixture::new();
+    let gauges = |fixture: &Fixture| {
+        [
+            ("ferron.proxy.circuit.open_total", None),
+            ("ferron.proxy.circuit.partial_state", Some("closed")),
+            ("ferron.proxy.circuit.partial_state", Some("open")),
+        ]
+        .map(|(name, state)| fixture.counter(name, state))
+    };
+    for expected in [[0, 1, 0], [1, 0, 1]] {
+        let admission = fixture.admit(&config);
+        if expected[0] == 1 {
+            fixture.fail(&config, admission);
+        }
+        assert_eq!(gauges(&fixture), expected);
+        let (_, circuit) = fixture.circuits.remove(&fixture.upstream).expect("circuit");
+        report_forgotten_circuit(&other_host.sink, &fixture.upstream, &circuit, false);
+        assert_eq!(gauges(&fixture), [0; 3]);
+        assert_eq!(gauges(&other_host), [0; 3]);
+    }
+
+    // The sinks of a host end with its configuration.
+    fixture.admit(&config);
+    let Fixture {
+        circuits,
+        upstream,
+        recorder,
+        sink,
+    } = fixture;
+    drop((recorder, sink));
+    let (_, circuit) = circuits.remove(&upstream).expect("circuit");
+    report_forgotten_circuit(&other_host.sink, &upstream, &circuit, false);
+    assert_eq!(gauges(&other_host), [0, -1, 0]);
 }
 
 #[test]

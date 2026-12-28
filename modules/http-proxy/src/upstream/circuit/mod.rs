@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::config::CircuitBreakerConfig;
 use crate::types::circuit::{
     Admission, CircuitBreakerState, CircuitBreakerStateMap, CircuitReading, CircuitStatus,
-    CircuitTransition, Refusal,
+    CircuitTransition, CountedIn, Refusal,
 };
 use crate::types::flapping::FlappingStateMap;
 use crate::types::upstream::ResolvedUpstream;
@@ -125,7 +125,7 @@ impl<'a> CircuitBreaker<'a> {
                     })
                     .downgrade()
             })
-            .admit(config.open_duration);
+            .admit(config);
 
         if is_new {
             // The circuit counts as closed until the first transition.
@@ -236,6 +236,12 @@ impl<'a> CircuitBreaker<'a> {
         old: Option<CircuitStatus>,
         new: CircuitStatus,
     ) {
+        if let Some(circuit) = self.state.and_then(|circuits| circuits.get(upstream)) {
+            circuit.set_counted_in(CountedIn {
+                event_sink: self.event_sink.downgrade(),
+                metrics_resolved_ip: self.metrics_resolved_ip,
+            });
+        }
         emit_circuit_transition_metric(
             self.event_sink,
             upstream,
@@ -405,20 +411,39 @@ fn emit_partial_state(
     }));
 }
 
-/// Takes a closed circuit that no longer exists out of the metrics.
+/// Takes a circuit that no longer exists out of the metrics, in the sink that
+/// got its last change. After a reload, that sink can be gone, and `event_sink`
+/// gets the event.
 pub(super) fn report_forgotten_circuit(
     event_sink: &ferron_observability::CompositeEventSink,
     upstream: &Arc<ResolvedUpstream>,
+    circuit: &CircuitBreakerState,
     metrics_resolved_ip: bool,
 ) {
-    emit_partial_state(
-        event_sink,
-        upstream,
-        CircuitStatus::Closed,
-        -1,
-        None,
-        metrics_resolved_ip,
-    );
+    let counted_in = circuit.counted_in();
+    let metrics_resolved_ip = counted_in
+        .as_ref()
+        .map_or(metrics_resolved_ip, |counted_in| {
+            counted_in.metrics_resolved_ip
+        });
+    let own_sink = counted_in.and_then(|counted_in| counted_in.event_sink.upgrade());
+    let event_sink = own_sink.as_ref().unwrap_or(event_sink);
+
+    let status = circuit.status();
+    emit_partial_state(event_sink, upstream, status, -1, None, metrics_resolved_ip);
+    match status {
+        CircuitStatus::Open => emit_circuit_metric(
+            event_sink,
+            upstream,
+            "ferron.proxy.circuit.open_total",
+            ferron_observability::Measurement::UpDownCounter(
+                ferron_observability::SignedOrFloat::I64(-1),
+            ),
+            None,
+            metrics_resolved_ip,
+        ),
+        CircuitStatus::Closed | CircuitStatus::HalfOpen => {}
+    }
 }
 
 /// Reports a half-open trial that ended without a result, because it was

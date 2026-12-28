@@ -43,14 +43,14 @@ pub(crate) struct BackendMemory<'a> {
 }
 
 impl BackendMemory<'_> {
-    /// Removes what is not needed from `now` on. Open circuits, circuits with
-    /// a trial and backends with connections always stay.
+    /// Removes what is not needed from `now` on. Circuits with a trial and
+    /// backends with connections always stay.
     fn forget_unused(self, now: Instant, event_sink: &CompositeEventSink, resolved_ip: bool) {
         if self.circuits.len() > MAX_BACKENDS_KEPT {
             let unused: Vec<Arc<ResolvedUpstream>> = self
                 .circuits
                 .iter()
-                .filter(|circuit| circuit.is_like_new(now))
+                .filter(|circuit| circuit.can_be_forgotten(now))
                 .map(|circuit| Arc::clone(circuit.key()))
                 .collect();
             for upstream in unused {
@@ -59,16 +59,17 @@ impl BackendMemory<'_> {
                     .get(&upstream)
                     .is_some_and(|tracker| Arc::strong_count(&*tracker) > 1);
                 // A request that ends late can still count as a failure.
-                if is_connected
-                    || self
-                        .circuits
-                        .remove_if(&upstream, |_, circuit| circuit.is_like_new(now))
-                        .is_none()
-                {
+                if is_connected {
                     continue;
                 }
+                let Some((_, circuit)) = self
+                    .circuits
+                    .remove_if(&upstream, |_, circuit| circuit.can_be_forgotten(now))
+                else {
+                    continue;
+                };
                 self.flapping.remove(&upstream);
-                report_forgotten_circuit(event_sink, &upstream, resolved_ip);
+                report_forgotten_circuit(event_sink, &upstream, &circuit, resolved_ip);
             }
         }
         if self.connections.len() > MAX_BACKENDS_KEPT {
@@ -154,7 +155,7 @@ mod tests {
         /// tracker of its connection.
         fn request(&self, upstream: &Arc<ResolvedUpstream>) -> (Admission, Arc<()>) {
             let circuit = self.circuits.entry(Arc::clone(upstream)).or_default();
-            let admission = circuit.admit(Duration::ZERO).unwrap().admission;
+            let admission = circuit.admit(&at_once()).unwrap().admission;
             drop(circuit);
             self.flapping
                 .insert(Arc::clone(upstream), FlappingState::with_threshold(3));
@@ -201,6 +202,15 @@ mod tests {
         })
     }
 
+    /// The next request after a failure makes the trial.
+    fn at_once() -> CircuitBreakerConfig {
+        CircuitBreakerConfig {
+            max_fails: 1,
+            open_duration: Duration::ZERO,
+            ..CircuitBreakerConfig::default()
+        }
+    }
+
     fn sink() -> CompositeEventSink {
         CompositeEventSink::new(Vec::new())
     }
@@ -213,10 +223,7 @@ mod tests {
         for index in 0..MANY {
             maps.request(&upstream(&index.to_string()));
         }
-        let config = CircuitBreakerConfig {
-            max_fails: 1,
-            ..CircuitBreakerConfig::default()
-        };
+        let config = at_once();
         let [open, trial, connected, failing, recovering] =
             ["open", "trial", "connected", "failing", "recovering"].map(upstream);
 
@@ -276,6 +283,49 @@ mod tests {
         drop(connection);
     }
 
+    // Requirement: backends that never work do not pile up either, but an open
+    // circuit stays for as long as it refuses requests, and well beyond that.
+    #[test]
+    fn a_circuit_that_is_open_for_long_is_forgotten() {
+        let maps = Maps::default();
+        let config = CircuitBreakerConfig {
+            open_duration: Duration::from_hours(1),
+            ..at_once()
+        };
+        for index in 0..MANY {
+            let upstream = upstream(&index.to_string());
+            let (admission, _) = maps.request(&upstream);
+            maps.circuit(&upstream, |circuit| {
+                circuit.record_failure(admission, &config)
+            });
+        }
+        // A trial that was cancelled leaves the circuit half-open.
+        let half_open = upstream("half-open");
+        let (admission, _) = maps.request(&half_open);
+        maps.circuit(&half_open, |circuit| {
+            circuit.record_failure(admission, &at_once())
+        });
+        let (trial, _) = maps.request(&half_open);
+        maps.circuit(&half_open, |circuit| circuit.release_trial(trial));
+        // A client can take any time for its upload.
+        let in_trial = upstream("trial");
+        let (admission, _) = maps.request(&in_trial);
+        maps.circuit(&in_trial, |circuit| {
+            circuit.record_failure(admission, &at_once())
+        });
+        maps.request(&in_trial);
+
+        let in_minutes = |minutes| Instant::now() + Duration::from_mins(minutes);
+        maps.memory().forget_unused(in_minutes(9), &sink(), false);
+        assert_eq!(maps.circuits.len(), MANY + 2);
+        maps.memory().forget_unused(in_minutes(69), &sink(), false);
+        assert_eq!(maps.circuits.len(), MANY + 1);
+        assert!(!maps.circuits.contains_key(&half_open));
+        maps.memory().forget_unused(in_minutes(71), &sink(), false);
+        assert_eq!(maps.circuits.len(), 1);
+        assert!(maps.circuits.contains_key(&in_trial));
+    }
+
     // Requirement: a configuration with a usual number of backends keeps what
     // it knows about them, however long they are idle.
     #[test]
@@ -293,12 +343,9 @@ mod tests {
     // forgotten does not count in the new circuit of the backend.
     #[test]
     fn a_new_circuit_does_not_know_old_requests() {
-        let config = CircuitBreakerConfig {
-            max_fails: 1,
-            ..CircuitBreakerConfig::default()
-        };
+        let config = at_once();
         let old = CircuitBreakerState::default();
-        let admission = old.admit(Duration::ZERO).unwrap().admission;
+        let admission = old.admit(&config).unwrap().admission;
         let new = CircuitBreakerState::default();
         assert_eq!(new.record_failure(admission, &config), None);
         assert_eq!(new.status(), CircuitStatus::Closed);

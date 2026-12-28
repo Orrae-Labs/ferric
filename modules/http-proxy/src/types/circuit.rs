@@ -162,11 +162,27 @@ impl Trial {
     }
 }
 
-#[derive(Debug)]
+/// How long an open circuit stays after the time when a request may try the
+/// backend again.
+const KEEP_OPEN: Duration = Duration::from_mins(10);
+
+/// How the last change of the status was reported.
+#[derive(Clone)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CountedIn {
+    pub event_sink: ferron_observability::WeakEventSink,
+    pub metrics_resolved_ip: bool,
+}
+
 struct Circuit {
     phase: Phase,
-    /// Until when a closed circuit differs from a new one.
+    /// Until when the circuit must stay, also if no request comes.
     needed_until: Instant,
+    /// Where the metrics count the circuit.
+    counted_in: Option<CountedIn>,
 }
 
 impl Circuit {
@@ -174,6 +190,17 @@ impl Circuit {
         // The sum overflows for the longest times that a directive can set.
         let time = time.min(Duration::from_hours(24 * 365));
         self.needed_until = self.needed_until.max(Instant::now() + time);
+    }
+
+    /// Keeps a circuit that is not closed until long after the next trial is
+    /// due.
+    fn keep_until_retried(&mut self, config: &CircuitBreakerConfig) {
+        self.keep_for(
+            config
+                .open_duration
+                .saturating_add(KEEP_OPEN)
+                .max(config.flapping_window),
+        );
     }
 
     /// Whether `admission` is for the trial in progress.
@@ -204,7 +231,6 @@ impl Circuit {
 ///
 /// Every step takes the lock once, so that requests that arrive together see
 /// one order of the steps. The lock never leaves these methods.
-#[derive(Debug)]
 #[cfg_attr(
     not(feature = "fuzz"),
     expect(
@@ -224,6 +250,7 @@ impl Default for CircuitBreakerState {
                 recovered_at: None,
             },
             needed_until: Instant::now() + KEEP_UNUSED,
+            counted_in: None,
         }))
     }
 }
@@ -267,7 +294,8 @@ impl CircuitBreakerState {
     /// Admits a request, or says why not. An open circuit becomes half-open
     /// once `open_duration` has passed. A trial that takes as long as that loses
     /// its slot to the request, and only counts if it succeeds after all.
-    pub(crate) fn admit(&self, open_duration: Duration) -> Result<Admitted, Refusal> {
+    pub(crate) fn admit(&self, config: &CircuitBreakerConfig) -> Result<Admitted, Refusal> {
+        let open_duration = config.open_duration;
         let mut circuit = self.0.lock();
         let mut replaced_trial = false;
         let transition = match circuit.phase {
@@ -315,6 +343,7 @@ impl CircuitBreakerState {
                 started_at: Instant::now(),
             }),
         };
+        circuit.keep_until_retried(config);
         drop(circuit);
         Ok(Admitted {
             admission: Admission::Trial(ticket),
@@ -363,6 +392,7 @@ impl CircuitBreakerState {
             return None;
         };
         circuit.phase = Phase::Open { opened_at: now };
+        circuit.keep_until_retried(config);
         drop(circuit);
         Some(transition)
     }
@@ -401,14 +431,24 @@ impl CircuitBreakerState {
         Some(CircuitTransition::Closed)
     }
 
-    /// Whether a new circuit would do the same from `now` on. That is never so
-    /// for one that is open or has a trial.
-    pub(crate) fn is_like_new(&self, now: Instant) -> bool {
+    /// Whether nothing is lost without the circuit from `now` on. A closed one
+    /// then does the same as a new one. An open one could have been tried again
+    /// long ago, but no request came. One with a trial always stays.
+    pub(crate) fn can_be_forgotten(&self, now: Instant) -> bool {
         let circuit = self.0.lock();
-        match circuit.phase {
-            Phase::Closed { .. } => circuit.needed_until <= now,
-            Phase::Open { .. } | Phase::HalfOpen { .. } => false,
-        }
+        let has_trial = match circuit.phase {
+            Phase::HalfOpen { trial, .. } => trial.is_some(),
+            Phase::Closed { .. } | Phase::Open { .. } => false,
+        };
+        !has_trial && circuit.needed_until <= now
+    }
+
+    pub(crate) fn set_counted_in(&self, counted_in: CountedIn) {
+        self.0.lock().counted_in = Some(counted_in);
+    }
+
+    pub(crate) fn counted_in(&self) -> Option<CountedIn> {
+        self.0.lock().counted_in.clone()
     }
 
     /// Frees the trial slot if the request with the given admission still

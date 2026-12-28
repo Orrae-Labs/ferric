@@ -332,12 +332,13 @@ fn circuit_with_a_trial() -> (
 ) {
     let config = crate::config::CircuitBreakerConfig {
         max_fails: 1,
+        open_duration: Duration::ZERO,
         ..Default::default()
     };
     let circuit = crate::types::circuit::CircuitBreakerState::default();
-    let admission = circuit.admit(Duration::ZERO).unwrap().admission;
+    let admission = circuit.admit(&config).unwrap().admission;
     circuit.record_failure(admission, &config).unwrap();
-    let trial = circuit.admit(Duration::ZERO).unwrap().admission;
+    let trial = circuit.admit(&config).unwrap().admission;
     (circuit, trial)
 }
 

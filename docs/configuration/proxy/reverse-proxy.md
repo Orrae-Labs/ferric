@@ -59,7 +59,7 @@ example.com {
 
 Hosts that name the same backend share its connections, its circuit breaker and its health only if they also set the same `ca`, `no_verification`, `http2`, `http2_only` and `proxy_header`, and the same directives inside `upstream` or `srv`. A wrong `ca` or a failing `active_check` of one host does not stop requests of a host with other settings. This state survives a reload for settings that stay the same, except the result of the active checks, which start again.
 
-If the URL of a backend contains a request variable, clients decide how many backends there are. Ferron then forgets backends that no request used for a minute, once it knows more than 1024. It keeps those that have an open or half-open circuit, recent failures or active connections.
+If the URL of a backend contains a request variable, clients decide how many backends there are. Ferron then forgets backends that no request used for a minute, once it knows more than 1024. It keeps those that have recent failures or active connections. It also keeps those with an open or half-open circuit, until no request has come for 10 minutes after the end of `open_duration`.
 
 ### Retry budget nested directives
 
