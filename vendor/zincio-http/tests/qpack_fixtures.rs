@@ -225,17 +225,17 @@ fn feed_encoder(
             path.display()
         )
     }) {
-        let parked_case = parked.pop_front().unwrap_or_else(|| {
-            panic!(
-                "decoder unblocked stream {} but no section was parked",
-                section.stream_id
-            )
-        });
-        assert_eq!(
-            section.stream_id, parked_case.stream_id,
-            "unblocked section on stream {} does not match parked stream {}",
-            section.stream_id, parked_case.stream_id
-        );
+        // Streams don't wait for each other, the sections of one do.
+        let parked_case = parked
+            .iter()
+            .position(|case| case.stream_id == section.stream_id)
+            .and_then(|index| parked.remove(index))
+            .unwrap_or_else(|| {
+                panic!(
+                    "decoder unblocked stream {} but no section was parked",
+                    section.stream_id
+                )
+            });
         let expected: Vec<(Bytes, Bytes)> = parked_case
             .headers
             .expect("parked section has expected headers")

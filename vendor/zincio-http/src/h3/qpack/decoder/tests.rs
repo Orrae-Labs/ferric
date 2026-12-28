@@ -280,6 +280,38 @@ fn same_stream_sections_stay_ordered() {
     assert_eq!(hex(&dec.take_decoder_stream()), "8301");
 }
 
+// Requirement: a section is decoded as soon as the table has what it needs
+// (RFC 9204 Section 2.2.1), even if one that arrived earlier on another stream
+// still waits. Only the sections of one stream keep their order.
+#[test]
+fn a_blocked_stream_holds_back_only_itself() {
+    let mut enc = Encoder::new(220, false);
+    let mut first = enc.set_capacity(220).unwrap().to_vec();
+    first.extend_from_slice(&enc.insert_literal(b"a", b"1").unwrap());
+    let second = enc.insert_literal(b"b", b"2").unwrap();
+    let mut section = |name, value| enc.encode_section(0, &[hdr(name, value)]).block;
+    let needs_first = section("a", "1");
+    let needs_second = section("b", "2");
+
+    let mut dec = Decoder::new(220, 8);
+    for (stream_id, block) in [(0, &needs_second), (0, &needs_first), (4, &needs_first)] {
+        assert_eq!(dec.decode_block(block, stream_id, 0), Ok(None));
+    }
+    let ids = |sections: Vec<UnblockedSection>| -> Vec<(u64, Bytes)> {
+        let id = |section: UnblockedSection| (section.stream_id, section.headers[0].0.clone());
+        sections.into_iter().map(id).collect()
+    };
+    let (a, b) = (Bytes::from_static(b"a"), Bytes::from_static(b"b"));
+    assert_eq!(
+        ids(dec.feed_encoder_stream(&first).unwrap()),
+        [(4, a.clone())]
+    );
+    assert_eq!(dec.pending_blocked(), 2);
+    let rest = ids(dec.feed_encoder_stream(&second).unwrap());
+    assert_eq!(rest, [(0, b), (0, a)]);
+    assert_eq!(dec.pending_blocked(), 0);
+}
+
 #[test]
 fn static_only_section_on_populated_table() {
     // A section with no dynamic references announces RIC 0 and decodes

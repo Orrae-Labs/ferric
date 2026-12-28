@@ -30,7 +30,7 @@
 use std::collections::VecDeque;
 
 use bytes::Bytes;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::h3::qpack::error::QpackError;
 use crate::h3::qpack::static_table;
@@ -376,7 +376,7 @@ impl Decoder {
     /// dynamic table updates.
     ///
     /// Returns the field sections that were blocked and can now be decoded,
-    /// in arrival order. The Section Acknowledgment for each is queued in
+    /// in arrival order for each stream. The Section Acknowledgment for each is queued in
     /// the decoder stream, together with a coalesced Insert Count Increment
     /// when the table grew beyond the acknowledged count.
     #[inline]
@@ -411,25 +411,25 @@ impl Decoder {
         self.encoder_stream_pending.drain(..consumed);
 
         // Unblock every field section whose Required Insert Count has been
-        // reached, in arrival order.
-        let mut sections = Vec::with_capacity(self.blocked.len());
-        while let Some(front) = self.blocked.front() {
-            if front.ric > self.dynamic.inserted() {
-                break;
+        // reached, unless an earlier one of its stream still waits.
+        let mut sections = Vec::new();
+        let mut waiting = FxHashSet::default();
+        for section in std::mem::take(&mut self.blocked) {
+            let stream_id = section.stream_id;
+            if section.ric > self.dynamic.inserted() || waiting.contains(&stream_id) {
+                waiting.insert(stream_id);
+                self.blocked.push_back(section);
+                continue;
             }
-            let front = self.blocked.pop_front().expect("front just inspected");
-            self.remove_blocked_section(front.stream_id);
-            let budget = self.remaining_budget(front.stream_id);
-            let (headers, size) = self.decode_ready(&front.buf, budget)?;
-            self.account_section(front.stream_id, size);
-            if front.ric > 0 {
-                self.acknowledge(front.ric);
-                self.emit_section_ack(front.stream_id);
+            self.remove_blocked_section(stream_id);
+            let budget = self.remaining_budget(stream_id);
+            let (headers, size) = self.decode_ready(&section.buf, budget)?;
+            self.account_section(stream_id, size);
+            if section.ric > 0 {
+                self.acknowledge(section.ric);
+                self.emit_section_ack(stream_id);
             }
-            sections.push(UnblockedSection {
-                stream_id: front.stream_id,
-                headers,
-            });
+            sections.push(UnblockedSection { stream_id, headers });
         }
 
         // Coalesced Insert Count Increment (2.2.2.3): the encoder may free
