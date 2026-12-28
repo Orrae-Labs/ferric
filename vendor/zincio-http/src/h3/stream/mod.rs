@@ -1021,8 +1021,7 @@ fn build_request(
         // extended CONNECT has the same target as any other request.
         let scheme = scheme.ok_or(StreamError::Message)?;
         let path = path.ok_or(StreamError::Message)?;
-        let path: &[u8] = if connect { b"" } else { &path };
-        build_uri(&scheme, &authority, path)?
+        build_uri(&scheme, &authority, &path)?
     };
 
     let mut request = Request::new(());
@@ -1037,11 +1036,9 @@ fn build_request(
             return Err(StreamError::Message);
         }
     }
-    if let Some(proto) = protocol
-        .as_deref()
-        .and_then(crate::ext::Protocol::from_bytes)
-    {
-        request.extensions_mut().insert(proto);
+    if let Some(protocol) = protocol {
+        let protocol = crate::ext::Protocol::from_bytes(&protocol).ok_or(StreamError::Message)?;
+        request.extensions_mut().insert(protocol);
     }
     Ok((request, content_length))
 }

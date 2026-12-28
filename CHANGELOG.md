@@ -429,6 +429,7 @@
 - **HTTP/3 uploads no longer hang behind a slow download**: while a response waited for the client to read it, Ferron could not read the request body of the same stream, and could miss the wake-up afterwards. A client that sends its whole body before it reads the response then waited forever.
 - **HTTP/3 shutdown tells clients which requests to retry**: at a shutdown or reload, the `GOAWAY` frame of Ferron named the last accepted request instead of the first one that is not processed. Clients could repeat a request that Ferron was still answering. A later request is now also rejected in both directions, so a client stops sending its body.
 - **Idle HTTP/3 connections are told about a shutdown**: on a connection without a request, Ferron wrote the `GOAWAY` frame only when it closed the connection, so the client did not get it. It is now sent at the start of the shutdown.
+- **WebSocket over HTTP/3 keeps its path**: Ferron dropped the path and query of an extended CONNECT request over HTTP/3 and handled it as a request for `/`. It now uses the requested path, for the choice of `location` blocks and for the backend. A request whose `:protocol` is not a valid name is refused.
 
 #### HTTP basic authentication
 

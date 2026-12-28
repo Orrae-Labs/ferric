@@ -950,8 +950,9 @@ fn lines(fields: &[(&'static str, &'static str)]) -> Vec<(Bytes, Bytes)> {
         .collect()
 }
 
-// Requirement: a request without a mandatory pseudo-header is malformed and
-// resets its stream, also an extended CONNECT (RFC 9114 Section 4.3.1,
+// Requirement: an extended CONNECT reaches the application with its whole
+// target. Without a mandatory pseudo-header it is malformed and resets its
+// stream (RFC 9114 Section 4.3.1,
 // RFC 8441 Section 4).
 #[test]
 fn extended_connect_needs_scheme_authority_and_path() {
@@ -960,9 +961,15 @@ fn extended_connect_needs_scheme_authority_and_path() {
         (":protocol", "websocket"),
         (":scheme", "https"),
         (":authority", "example.com"),
-        (":path", "/chat"),
+        (":path", "/chat?room=1"),
     ];
-    assert!(build_request(lines(&complete), true).is_ok());
+    let (request, _) = build_request(lines(&complete), true).unwrap();
+    assert_eq!(request.uri(), "https://example.com/chat?room=1");
+    let protocol = request.extensions().get::<crate::ext::Protocol>();
+    assert_eq!(
+        protocol.map(crate::ext::Protocol::as_str),
+        Some("websocket")
+    );
     for missing in [":scheme", ":authority", ":path"] {
         let mut fields = complete.to_vec();
         fields.retain(|(name, _)| *name != missing);
@@ -972,6 +979,12 @@ fn extended_connect_needs_scheme_authority_and_path() {
             "without {missing}"
         );
     }
+    let mut fields = complete;
+    fields[1].1 = "web socket";
+    assert_eq!(
+        build_request(lines(&fields), true).unwrap_err(),
+        StreamError::Message
+    );
 }
 
 // Requirement: `content-length` is digits, and different values make the
