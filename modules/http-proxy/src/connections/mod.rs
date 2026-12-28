@@ -166,26 +166,17 @@ pub(crate) fn retire_pooled_connections() {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct PooledConnection {
-    inner: Option<Item>,
+    inner: Item,
 }
 
 impl PooledConnection {
-    /// Creates a pooled connection from pool item
-    const fn new(inner: Item) -> Self {
-        Self { inner: Some(inner) }
-    }
-
-    /// Takes the inner value from the item, preventing it from being returned to the pool.
+    /// Takes the connection out, so that it does not go back to the pool.
     ///
-    /// The pool slot is released when the emptied item drops, and the
-    /// connection is recorded as returned without being stored.
+    /// The slot is released, and recorded as returned without a stored
+    /// connection.
     #[inline]
     pub(crate) fn take(mut self) -> Option<SendRequestWrapper> {
-        let item = self.inner.take()?;
-        if let Some(key) = item.key() {
-            POOL_STATS.record_return(get_tls_thread_id(), &key.upstream, false);
-        }
-        item.take()
+        self.inner.inner_mut().take()
     }
 }
 
@@ -193,46 +184,30 @@ impl std::ops::Deref for PooledConnection {
     type Target = Item;
 
     #[inline]
-    #[expect(
-        clippy::expect_used,
-        reason = "`inner` is `None` only inside `take` and `drop`, which consume or end the value, so `deref` never sees `None`"
-    )]
     fn deref(&self) -> &Self::Target {
-        self.inner
-            .as_ref()
-            .expect("invalid pooled connection state")
+        &self.inner
     }
 }
 
 impl std::ops::DerefMut for PooledConnection {
     #[inline]
-    #[expect(
-        clippy::expect_used,
-        reason = "`inner` is `None` only inside `take` and `drop`, which consume or end the value, so `deref_mut` never sees `None`"
-    )]
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.inner
-            .as_mut()
-            .expect("invalid pooled connection state")
+        &mut self.inner
     }
 }
 
 impl Drop for PooledConnection {
     #[inline]
     fn drop(&mut self) {
-        if let Some(item) = &mut self.inner
-            && item
-                .key()
-                .is_some_and(|key| key.generation != current_generation())
-        {
-            *item.inner_mut() = None;
+        let Some(key) = self.inner.key() else {
+            return;
+        };
+        let upstream = Arc::clone(&key.upstream);
+        if key.generation != current_generation() {
+            *self.inner.inner_mut() = None;
         }
-        if let Some(item) = &mut self.inner
-            && let Some(upstream) = item.key().map(|key| Arc::clone(&key.upstream))
-        {
-            let stored = item.release();
-            POOL_STATS.record_return(get_tls_thread_id(), &upstream, stored);
-        }
+        let stored = self.inner.release();
+        POOL_STATS.record_return(get_tls_thread_id(), &upstream, stored);
     }
 }
 
@@ -340,7 +315,7 @@ impl ConnectionManager {
 
     fn record_pull(upstream: &Arc<ResolvedUpstream>, item: Item) -> PooledConnection {
         POOL_STATS.record_pull(get_tls_thread_id(), upstream, item.inner().is_some());
-        PooledConnection::new(item)
+        PooledConnection { inner: item }
     }
 }
 

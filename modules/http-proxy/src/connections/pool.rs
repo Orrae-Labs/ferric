@@ -695,12 +695,6 @@ pub(crate) struct PoolItem<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> {
 }
 
 impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> PoolItem<K, L, I> {
-    /// Takes the inner value from the item, preventing it from being returned to the pool.
-    #[inline]
-    pub(super) fn take(mut self) -> Option<I> {
-        self.inner.take()
-    }
-
     /// Returns a reference to the inner value.
     #[inline]
     pub(crate) const fn inner(&self) -> Option<&I> {
@@ -867,9 +861,9 @@ mod tests {
 
         pool.release(None, Some(("key1".to_string(), 42)));
 
-        let (item, _) = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
-        let value = item.take().unwrap();
-        assert_eq!(value, 42);
+        let (mut item, _) = pool.pull("key1".to_string(), |_, _| (true, true)).unwrap();
+        assert_eq!(item.inner_mut().take(), Some(42));
+        drop(item);
 
         // Item was taken, should not be in pool
         assert_eq!(pool.idle_count(&"key1".to_string()), 0);
