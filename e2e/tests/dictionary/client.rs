@@ -100,14 +100,19 @@ pub(crate) fn header<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
 
 /// Decodes a delta with independent decoders after checking its RFC 9842
 /// section 4 or 5 header.
-pub(crate) fn decode(token: &str, body: &[u8], dictionary: &[u8], hash: &[u8]) -> Vec<u8> {
+pub(crate) fn decode(
+    token: &str,
+    body: &[u8],
+    dictionary: &[u8],
+    dictionary_hash: &[u8],
+) -> Vec<u8> {
     let mut decoded = Vec::new();
     match token {
         "dcz" => {
             let (magic, rest) = body.split_at(8);
             assert_eq!(magic, [0x5e, 0x2a, 0x4d, 0x18, 0x20, 0x00, 0x00, 0x00]);
             let (header_hash, stream) = rest.split_at(32);
-            assert_eq!(header_hash, hash);
+            assert_eq!(header_hash, dictionary_hash);
             let mut decoder =
                 zstd::stream::read::Decoder::with_ref_prefix(stream, dictionary).unwrap();
             // RFC 9842 section 5: the window must be below 8 MB for a
@@ -121,7 +126,7 @@ pub(crate) fn decode(token: &str, body: &[u8], dictionary: &[u8], hash: &[u8]) -
             let (magic, rest) = body.split_at(4);
             assert_eq!(magic, [0xff, 0x44, 0x43, 0x42]);
             let (header_hash, stream) = rest.split_at(32);
-            assert_eq!(header_hash, hash);
+            assert_eq!(header_hash, dictionary_hash);
             let mut input = stream;
             let mut input_buffer = [0_u8; 4096];
             let mut output_buffer = [0_u8; 4096];

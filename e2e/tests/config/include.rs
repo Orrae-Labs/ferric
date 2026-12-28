@@ -187,12 +187,12 @@ async fn test_include_glob_pattern() {
 
     assert_eq!(response.status(), 200, "Expected 200 OK");
     let headers = response.headers();
-    let val = headers
+    let included_header = headers
         .get("x-included")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     assert_eq!(
-        val, "from-extra-b",
+        included_header, "from-extra-b",
         "Header from second included file should be present"
     );
 }
@@ -283,12 +283,12 @@ include "/etc/extra_b.conf"
 
     assert_eq!(response.status(), 200, "Expected 200 OK");
     let headers = response.headers();
-    let val = headers
+    let included_header = headers
         .get("x-included")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     assert_eq!(
-        val, "from-extra-b",
+        included_header, "from-extra-b",
         "Header from second included file should be present"
     );
 }

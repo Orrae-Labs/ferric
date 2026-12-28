@@ -53,7 +53,8 @@ pub async fn create_ferron_container(
             config_file.to_string_lossy(),
             "/etc/ferron.conf",
         ))
-        .with_env_var("FERRON_ROOT", "/var/www/ferron") // For some tests...
+        // Read by test configurations as `{{env.FERRON_ROOT}}`.
+        .with_env_var("FERRON_ROOT", "/var/www/ferron")
         .start()
         .await
 }

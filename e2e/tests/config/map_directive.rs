@@ -176,7 +176,6 @@ async fn test_map_header_match() {
 
     let client = reqwest::Client::new();
 
-    // Scanner user agent should match
     let response = client
         .get(format!("http://localhost:{}/test.html", port))
         .header("User-Agent", "scanner/1.0")
@@ -186,7 +185,6 @@ async fn test_map_header_match() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.headers().get("X-Is-Scanner").unwrap(), "1");
 
-    // Normal user agent should not match
     let response = client
         .get(format!("http://localhost:{}/test.html", port))
         .header("User-Agent", "Mozilla/5.0")

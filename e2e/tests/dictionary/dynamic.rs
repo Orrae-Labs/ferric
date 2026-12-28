@@ -64,8 +64,7 @@ struct Fixture {
     _key: tempfile::NamedTempFile,
     dictionary: Vec<u8>,
     page: Vec<u8>,
-    /// SHA-256 of `dictionary`.
-    hash: Vec<u8>,
+    dictionary_hash: Vec<u8>,
 }
 
 impl Fixture {
@@ -73,14 +72,13 @@ impl Fixture {
         Self::with_https_directives(test_name, "").await
     }
 
-    /// Like [`Fixture::new`], with `extra` added to the HTTPS host block.
-    async fn with_https_directives(test_name: &str, extra: &str) -> Self {
+    async fn with_https_directives(test_name: &str, https_directives: &str) -> Self {
         common::ensure_crypto_provider();
 
         let dictionary = template(5, 6000);
         let mut page = dictionary.clone();
         page.splice(3000..3040, b"<h1>Second article</h1>".iter().copied());
-        let hash = Sha256::digest(&dictionary).to_vec();
+        let dictionary_hash = Sha256::digest(&dictionary).to_vec();
         let mut dictionary_file = common::create_temp_file();
         dictionary_file
             .as_file_mut()
@@ -123,7 +121,7 @@ impl Fixture {
   dynamic_compressed
   compression_dictionary "/etc/ferron.dict" "{PATTERN}"
   proxy "http://backend:3000"
-{extra}
+{https_directives}
 }}
 "#
                 )
@@ -188,7 +186,7 @@ impl Fixture {
             _key: key_file,
             dictionary,
             page,
-            hash,
+            dictionary_hash,
         }
     }
 
@@ -201,13 +199,13 @@ impl Fixture {
             "available-dictionary",
             format!(
                 ":{}:",
-                base64::engine::general_purpose::STANDARD.encode(&self.hash)
+                base64::engine::general_purpose::STANDARD.encode(&self.dictionary_hash)
             ),
         )
     }
 
     fn dictionary_path(&self) -> String {
-        dictionary_path("/", &self.hash, PATTERN)
+        dictionary_path("/", &self.dictionary_hash, PATTERN)
     }
 
     async fn base_url(&self, scheme: &str, port: u16) -> String {
@@ -234,7 +232,6 @@ impl Fixture {
         etag
     }
 
-    /// `identity_etag` with `suffix` inside its quotes.
     fn encoded_etag(identity_etag: &str, suffix: &str) -> String {
         let tag = identity_etag
             .strip_suffix('"')
@@ -259,12 +256,15 @@ impl Fixture {
             header(headers, "etag"),
             Self::encoded_etag(
                 identity_etag,
-                &format!("-dynamic-{token}-{}", hex(&self.hash))
+                &format!("-dynamic-{token}-{}", hex(&self.dictionary_hash))
             )
         );
         // Encoded while streaming, so the length is not known up front.
         assert!(headers.get("content-length").is_none());
-        assert_eq!(decode(token, body, &self.dictionary, &self.hash), self.page);
+        assert_eq!(
+            decode(token, body, &self.dictionary, &self.dictionary_hash),
+            self.page
+        );
         // The page differs from the dictionary in one short span.
         assert!(body.len() < 200, "{}", body.len());
     }
@@ -491,7 +491,7 @@ async fn a_delta_is_revalidated_through_the_backend() {
     let identity_etag = fixture.identity_etag().await;
     let delta_etag = Fixture::encoded_etag(
         &identity_etag,
-        &format!("-dynamic-dcz-{}", hex(&fixture.hash)),
+        &format!("-dynamic-dcz-{}", hex(&fixture.dictionary_hash)),
     );
     let url = format!("{}{PAGE_PATH}", fixture.base_url("https", 443).await);
     let client = client(Version::HTTP_11);
@@ -553,7 +553,7 @@ async fn the_dictionary_is_served_at_its_link_url_over_https_only() {
     );
     assert!(response.get("content-encoding").is_none());
     assert_eq!(body, fixture.dictionary);
-    assert_eq!(hex(&Sha256::digest(&body)), hex(&fixture.hash));
+    assert_eq!(hex(&Sha256::digest(&body)), hex(&fixture.dictionary_hash));
 
     // Over plain HTTP the path goes to the backend, which has no such route.
     let http = format!(
@@ -587,7 +587,7 @@ async fn the_dictionary_url_is_behind_the_same_authentication_as_its_location() 
     let url = format!(
         "{}{}",
         fixture.base_url("https", 443).await,
-        dictionary_path("/admin/", &fixture.hash, "/admin/*")
+        dictionary_path("/admin/", &fixture.dictionary_hash, "/admin/*")
     );
     let client = client(Version::HTTP_11);
 
