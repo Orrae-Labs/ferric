@@ -2007,3 +2007,22 @@ fn a_protocol_is_for_one_host_of_a_list() {
         ["http localhost:80", "tcp 127.0.0.1", "http ::1:80", "a"]
     );
 }
+
+// Requirement: a value keeps each of its characters, also after a backslash at its start.
+#[test]
+fn a_backslash_at_the_start_of_a_value_stays() {
+    for value in [
+        r"\srv\www",
+        r"\\server\share",
+        r"\ab",
+        r"\a",
+        r"\",
+        r"\é",
+    ] {
+        for text in [format!("root {value}"), format!("root {value} other")] {
+            let config = Config::from_str(&text).unwrap();
+            let args = &config.find_directives("root")[0].args;
+            assert_eq!(args[0].as_str(), Some(value), "{text}");
+        }
+    }
+}

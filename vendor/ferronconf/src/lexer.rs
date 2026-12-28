@@ -240,6 +240,7 @@ impl<'a> Lexer<'a> {
                 let saved_column = self.column;
                 let saved_current = self.current;
                 let saved_next = self.next;
+                let saved_chars = self.chars.clone();
 
                 self.advance(); // skip `\`
 
@@ -269,6 +270,7 @@ impl<'a> Lexer<'a> {
                 self.column = saved_column;
                 self.current = saved_current;
                 self.next = saved_next;
+                self.chars = saved_chars;
             }
 
             break;

@@ -569,6 +569,7 @@
 - **On and off settings accept only booleans**: `no_verification` of OTLP, `brute_force_protection` and `abuse_protection` took any other value, such as `"false"` or `0`, as `true`. For `no_verification "false"`, this turned the certificate check of the OTLP endpoint off. Such a value is now an error, as it already was for other settings.
 - **Lists of hosts are read in full**: Ferron read `localhost, localhost:82 { ... }` as the host `localhost:82` with the protocol `localhost`, so the first host was missing, and `[::1], 127.0.0.1:81 { ... }` got the port `127`. The same happened with other names without a dot and IP addresses in a list. Each host in a list now means the same as in a block of its own, with or without a port. A protocol, as in `http a.example, b.example`, still belongs to the host it is in front of.
 - **Of a repeated directive, the last one counts**: for most directives with one value, such as `root` in a host block, `forward_proxy` or the settings in `tls`, `admin`, `cache` and `cors`, Ferron used the first one in a block. For others it already used the last. It is now always the last one, so a directive after `use <snippet-name>` overrides the one of the snippet. **Check your configuration** if it repeats such a directive, also in several files for the same host.
+- **A backslash at the start of a value is kept with what follows**: Ferron dropped the character after a backslash that starts a value without quotes, so `root \srv\www` was read as `\sv\www`. The value is now read as written.
 
 #### Abuse protection
 
