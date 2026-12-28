@@ -368,8 +368,9 @@ example.com {
 
 ### Affinity behavior
 
-- Ferron uses affinity only when the target backend is healthy. If the target is unhealthy, Ferron falls back to the configured load balancing algorithm.
-- With `retry_connection` enabled, a failed affinity-targeted backend triggers a retry on another backend.
+- A client stays on its backend while that backend is available. Otherwise the affinity key selects another backend, always the same one for the same client. The client returns when its backend is available again. The clients of the other backends do not move.
+- With several [`priority` tiers](#priority-based-failover), the key selects among the backends of the tier in use. If a tier has no available backend, clients stick to a backend of the next tier, and return when the earlier tier is available again.
+- With `retry_connection` enabled, a request that fails on its backend is retried on the backend that the client gets while its own is unavailable. The same applies if the backend has no free connection because of `limit`.
 - Cookie affinity sets the cookie on the first request when no valid cookie is present.
 - Ferron uses the affinity key with a consistent hash ring for deterministic routing. If the URL or the `unix` path of an upstream, or the name in `srv`, contains a request variable such as `{{request.host}}`, it uses rendezvous hashing instead. That needs no ring for each value, and also keeps a client on its backend.
 - When backends are added or removed, for example by a DNS change, only the clients of a removed backend and a share of the others for each new backend move. The order of the addresses in a DNS answer does not matter.
@@ -394,7 +395,7 @@ example.com {
 }
 ```
 
-Ferron tries the primary tier first, then the secondary tier, and so on. Within a tier, the load balancing algorithm selects the backend. Priority chooses the tier. Weight distributes requests within a tier.
+Ferron tries the primary tier first, then the secondary tier, and so on. Within a tier, the load balancing algorithm selects the backend, or the client's key with [session affinity](#session-affinity). Priority chooses the tier. Weight distributes requests within a tier.
 
 For `srv` upstreams, `priority` is an additive offset to DNS SRV priorities. Effective priority is `dns_priority + offset`. If DNS returns priorities 10 and 20, `priority 5` shifts them to 15 and 25.
 

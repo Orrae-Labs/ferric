@@ -95,9 +95,8 @@ fn rendezvous(
 
 /// Resolve an affinity key to a backend index.
 ///
-/// For cookie and header affinity, the key is a backend identifier
-/// (hash of the upstream URL). For IP and hash affinity, the key
-/// is used directly.
+/// The key names the client (for cookie affinity, the random value of the
+/// cookie), not a backend.
 #[inline]
 pub(super) fn resolve_affinity_index(
     affinity_type: &crate::types::affinity::AffinityType,

@@ -207,8 +207,7 @@ impl<'a> BackendSet<'a> {
                 .map(|(i, _)| i)
                 .collect();
 
-            let mut affinity_index = self.resolve_affinity(&unhealthy);
-            return self.try_select_from_group(&mut group, &mut affinity_index, &mut unhealthy);
+            return self.try_select_from_group(&mut group, &mut unhealthy);
         }
 
         // Multi-priority: Group healthy indices by priority (BTreeMap = sorted by key, lowest first)
@@ -219,14 +218,17 @@ impl<'a> BackendSet<'a> {
             }
         }
 
-        // Resolve affinity once across all tiers
-        let mut affinity_index = self.resolve_affinity(&unhealthy);
-
         // Try each priority group in order (lowest priority value = highest priority)
-        for (_priority, mut group) in priority_groups {
-            if let Some(result) =
-                self.try_select_from_group(&mut group, &mut affinity_index, &mut unhealthy)
-            {
+        for (priority, mut group) in priority_groups {
+            // The affinity key has to choose among the backends of this tier.
+            let mut excluded = unhealthy.clone();
+            let other_tiers = self.upstreams.iter().enumerate();
+            excluded.extend(
+                other_tiers
+                    .filter(|(_, u)| u.priority != priority)
+                    .map(|(i, _)| i),
+            );
+            if let Some(result) = self.try_select_from_group(&mut group, &mut excluded) {
                 return Some(result);
             }
         }
@@ -244,13 +246,13 @@ impl<'a> BackendSet<'a> {
     }
 
     #[inline]
-    fn resolve_affinity(&self, unhealthy: &FxHashSet<usize>) -> Option<usize> {
+    fn resolve_affinity(&self, excluded: &FxHashSet<usize>) -> Option<usize> {
         if let (Some(affinity_type), Some(key)) = (self.affinity_type, self.affinity_key) {
             return super::affinity::resolve_affinity_index(
                 affinity_type,
                 key,
                 self.upstreams,
-                unhealthy,
+                excluded,
                 self.affinity_map,
             );
         }
@@ -262,12 +264,13 @@ impl<'a> BackendSet<'a> {
     /// Returns `Some(SelectionOutcome)` if a backend was selected, or `None`
     /// if the group is exhausted (all circuit-open or overloaded). On each
     /// call, the group shrinks as backends are tried.
+    ///
+    /// `excluded` has the index of each backend that is not in `group`.
     #[inline]
     fn try_select_from_group(
         &mut self,
         group: &mut Vec<usize>,
-        affinity_index: &mut Option<usize>,
-        unhealthy: &mut FxHashSet<usize>,
+        excluded: &mut FxHashSet<usize>,
     ) -> Option<SelectionOutcome> {
         loop {
             if group.is_empty() {
@@ -275,11 +278,8 @@ impl<'a> BackendSet<'a> {
             }
 
             // Resolve affinity: find position in group whose original index
-            // matches affinity_index
-            if affinity_index.is_none() {
-                *affinity_index = self.resolve_affinity(unhealthy);
-            }
-            let start_pos = affinity_index.and_then(|aff_idx| {
+            // matches the affinity index
+            let start_pos = self.resolve_affinity(excluded).and_then(|aff_idx| {
                 if group.get(aff_idx) == Some(&aff_idx) {
                     return Some(aff_idx);
                 }
@@ -303,10 +303,7 @@ impl<'a> BackendSet<'a> {
                 (result.index, result.candidate_scores)
             };
             let upstream_idx = group.swap_remove(index);
-            unhealthy.insert(upstream_idx);
-            if start_pos == Some(index) {
-                *affinity_index = None;
-            }
+            excluded.insert(upstream_idx);
             // `group` holds indices into `upstreams`; an out-of-range index is skipped.
             let Some(upstream) = self.upstreams.get(upstream_idx).map(Arc::clone) else {
                 continue;

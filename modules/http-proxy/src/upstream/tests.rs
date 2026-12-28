@@ -673,6 +673,148 @@ fn affinity_respects_weights_and_exclusions() {
     }
 }
 
+/// The backends of `tiers`, with the index of the tier as `priority`.
+fn tiered(tiers: &[&[&str]]) -> Vec<Arc<ResolvedUpstream>> {
+    let in_tier = |(priority, urls): (u16, &&[&str])| {
+        let with_priority = |url: &&str| {
+            let mut upstream = Arc::unwrap_or_clone(make_upstream(url));
+            upstream.inner.priority = priority;
+            Arc::new(upstream)
+        };
+        urls.iter().map(with_priority).collect::<Vec<_>>()
+    };
+    (0..).zip(tiers).flat_map(in_tier).collect()
+}
+
+/// The URLs of the backends that one request of `client` tries, in order.
+fn attempts(
+    map: &AffinityMap,
+    backends: &[Arc<ResolvedUpstream>],
+    unhealthy: &[&str],
+    client: &str,
+) -> Vec<String> {
+    let health: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
+    for backend in backends {
+        let is_healthy = !unhealthy.contains(&backend.proxy_to.as_str());
+        let state = HealthCheckState {
+            is_healthy,
+            ..HealthCheckState::default()
+        };
+        health.insert(Arc::clone(backend), state);
+    }
+    let config = crate::config::CircuitBreakerConfig::default();
+    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    let mut backend_set = BackendSet::new(
+        backends,
+        &LoadBalancerAlgorithmInner::Random,
+        None,
+        None,
+        Some(&health),
+        cb_view(&config, &sink),
+        Some(&AffinityType::Ip),
+        Some(client.as_bytes()),
+        map,
+        false,
+    );
+    std::iter::from_fn(|| backend_set.next_backend())
+        .map(|selected| selected.upstream.proxy_to.clone())
+        .collect()
+}
+
+/// The first backend of each of 1000 clients.
+fn first_attempts(
+    map: &AffinityMap,
+    backends: &[Arc<ResolvedUpstream>],
+    unhealthy: &[&str],
+) -> Vec<String> {
+    (0..1000)
+        .map(|client| {
+            attempts(map, backends, unhealthy, &format!("client-{client}")).swap_remove(0)
+        })
+        .collect()
+}
+
+// Requirement: a client keeps its backend within the tier in use. When the tier
+// fails, clients stick within the next one, and return afterwards.
+#[test]
+fn affinity_chooses_within_the_tier_in_use() {
+    let first: &[&str] = &["http://a", "http://b", "http://c"];
+    let second: &[&str] = &["http://d", "http://e", "http://f"];
+    let backends = tiered(&[first, second]);
+    for map in affinity_maps() {
+        // The first tier is healthy, fails and comes back.
+        for (unhealthy, tier) in [(&[][..], first), (first, second), (&[][..], first)] {
+            let used = first_attempts(&map, &backends, unhealthy);
+            assert_eq!(used, first_attempts(&map, &backends, unhealthy));
+            // Backends of other tiers make no difference.
+            assert_eq!(used, first_attempts(&map, &tiered(&[tier]), &[]));
+            for backend in tier {
+                let clients = used.iter().filter(|used| used == backend).count();
+                assert!((200..=500).contains(&clients), "{clients} for {backend}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unhealthy_backend_moves_only_its_own_clients_within_the_tier() {
+    let backends = tiered(&[
+        &["http://a", "http://b", "http://c"],
+        &["http://d", "http://e"],
+    ]);
+    for map in affinity_maps() {
+        let before = first_attempts(&map, &backends, &[]);
+        let after = first_attempts(&map, &backends, &["http://b"]);
+        for (old, new) in before.iter().zip(&after) {
+            assert_eq!(old == "http://b", old != new, "{old} -> {new}");
+            assert!(["http://a", "http://c"].contains(&new.as_str()), "{new}");
+        }
+    }
+}
+
+// Requirement: the retries of a request go through the tiers in the same order
+// each time, so a client also sticks while no check has marked a backend.
+#[test]
+fn retries_with_affinity_have_a_fixed_order() {
+    let backends = tiered(&[
+        &["http://a", "http://b", "http://c"],
+        &["http://d", "http://e"],
+    ]);
+    for map in affinity_maps() {
+        for client in 0..100 {
+            let client = format!("client-{client}");
+            let tried = attempts(&map, &backends, &[], &client);
+            assert_eq!(tried.len(), backends.len());
+            assert_eq!(tried, attempts(&map, &backends, &[], &client));
+            assert!(
+                tried
+                    .iter()
+                    .skip(3)
+                    .all(|url| ["http://d", "http://e"].contains(&url.as_str()))
+            );
+            // The next attempt gets the backend that the client has if the
+            // first one is down.
+            let first = tried.first().unwrap();
+            let without_first = attempts(&map, &backends, &[first.as_str()], &client);
+            assert_eq!(tried.get(1), without_first.first());
+        }
+    }
+}
+
+// Requirement: with one tier, the ring alone decides, as in all releases that
+// have it. Anything else would move sessions with an upgrade.
+#[test]
+fn one_tier_uses_the_whole_ring() {
+    let backends = [("http://a", 1), ("http://b", 3), ("http://c", 2)]
+        .map(|(url, weight)| make_upstream_with_weight(url, weight));
+    let ring = ConsistentHashRing::new(&backends);
+    let used = first_attempts(&AffinityMap::new(false), &backends, &[]);
+    for (client, used) in used.iter().enumerate() {
+        let index = ring.get(format!("client-{client}").as_bytes(), &FxHashSet::default());
+        assert_eq!(*used, backends[index.unwrap()].proxy_to);
+    }
+}
+
 #[test]
 fn alternating_backends_do_not_rebuild_the_rings() {
     let map = AffinityMap::new(false);

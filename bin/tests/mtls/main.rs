@@ -10,6 +10,7 @@
     reason = "a failed step must fail the test"
 )]
 
+mod affinity;
 mod reload;
 mod support;
 
