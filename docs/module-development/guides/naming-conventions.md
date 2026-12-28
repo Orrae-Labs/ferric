@@ -34,9 +34,9 @@ Examples:
 
 ```ferron
 {
-    example_header hello-world
-    hello_path /greet
-    echo_server {
+    admin_email admin@example.com
+    strict_hosts
+    admin {
         listen "127.0.0.1:9090"
     }
 }
