@@ -100,7 +100,7 @@ async fn fetch_reloaded(client: &reqwest::Client, port: u16, cookie: &str) -> St
 }
 
 async fn fetch(client: &reqwest::Client, port: u16, cookie: Option<&str>) -> String {
-    let mut request = client.get(format!("http://localhost:{}/", port));
+    let mut request = client.get(format!("http://localhost:{port}/"));
     if let Some(cookie) = cookie {
         request = request.header(reqwest::header::COOKIE, format!("ab_variant={cookie}"));
     }
@@ -304,7 +304,7 @@ async fn test_canary_ferron_sets_sticky_cookie() {
     // First request without a cookie: Ferron assigns a variant and sets the
     // affinity cookie on the response.
     let first = client
-        .get(format!("http://localhost:{}/", port))
+        .get(format!("http://localhost:{port}/"))
         .send()
         .await
         .unwrap();
@@ -318,7 +318,7 @@ async fn test_canary_ferron_sets_sticky_cookie() {
     assert!(first_body == "STABLE CONTENT" || first_body == "NEXT CONTENT");
     let key = first_cookie
         .strip_prefix("ab_variant=")
-        .and_then(|v| v.split_once(";"))
+        .and_then(|v| v.split_once(';'))
         .map(|(k, _)| k)
         .expect("unexpected Set-Cookie format")
         .to_string();
@@ -327,7 +327,7 @@ async fn test_canary_ferron_sets_sticky_cookie() {
 
     // A second request without a cookie gets a different random key.
     let second_cookie = client
-        .get(format!("http://localhost:{}/", port))
+        .get(format!("http://localhost:{port}/"))
         .send()
         .await
         .unwrap()
@@ -342,7 +342,7 @@ async fn test_canary_ferron_sets_sticky_cookie() {
     // do not trigger a new Set-Cookie (there's no need to).
     for _ in 0..3 {
         let response = client
-            .get(format!("http://localhost:{}/", port))
+            .get(format!("http://localhost:{port}/"))
             .header(reqwest::header::COOKIE, format!("ab_variant={key}"))
             .send()
             .await

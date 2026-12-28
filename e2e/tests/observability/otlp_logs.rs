@@ -52,7 +52,7 @@ async fn test_otlp_logs_exported() {
     // A 200 response produces an access log; a malformed HTTP request
     // produces a "Request error" log through the pre-handler error path.
     let _ = client
-        .get(format!("http://localhost:{}/basic.txt", http_port))
+        .get(format!("http://localhost:{http_port}/basic.txt"))
         .send()
         .await
         .unwrap();
@@ -60,7 +60,7 @@ async fn test_otlp_logs_exported() {
     sock.write_all(b"GARBAGE\r\n\r\n").unwrap();
     drop(sock);
 
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
     poll_received(&client, &received_url, |json| {
         json["logs"].as_array().is_some_and(|logs| {
             logs.iter().any(|log| {

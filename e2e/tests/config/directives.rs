@@ -79,7 +79,7 @@ async fn test_host_configuration() {
     .unwrap();
 
     let response = client
-        .get(format!("http://localhost:{}/basic.txt", port))
+        .get(format!("http://localhost:{port}/basic.txt"))
         .header("Host", "ferron")
         .send()
         .await
@@ -89,7 +89,7 @@ async fn test_host_configuration() {
     assert_eq!(response.text().await.unwrap(), basic_content);
 
     let response = client
-        .get(format!("http://localhost:{}/phpmyadmin", port))
+        .get(format!("http://localhost:{port}/phpmyadmin"))
         .header("Host", "ferron")
         .send()
         .await
@@ -98,7 +98,7 @@ async fn test_host_configuration() {
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
 
     let response = client
-        .get(format!("http://localhost:{}/phpmyadmin/index.php", port))
+        .get(format!("http://localhost:{port}/phpmyadmin/index.php"))
         .header("Host", "ferron")
         .send()
         .await
@@ -107,7 +107,7 @@ async fn test_host_configuration() {
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
 
     let response = client
-        .get(format!("http://localhost:{}/wp-login.php", port))
+        .get(format!("http://localhost:{port}/wp-login.php"))
         .header("Host", "ferron")
         .send()
         .await
@@ -116,7 +116,7 @@ async fn test_host_configuration() {
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
 
     let response = client
-        .get(format!("http://localhost:{}/basic.txt", port))
+        .get(format!("http://localhost:{port}/basic.txt"))
         .header("Host", "ferron")
         .header("User-Agent", "somescanner/0.0.0")
         .send()
@@ -126,7 +126,7 @@ async fn test_host_configuration() {
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
 
     let response = client
-        .get(format!("http://localhost:{}/missing.txt", port))
+        .get(format!("http://localhost:{port}/missing.txt"))
         .header("Host", "ferron")
         .send()
         .await

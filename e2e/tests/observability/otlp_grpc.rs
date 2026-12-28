@@ -59,12 +59,12 @@ async fn test_otlp_grpc_exported() {
     let client = reqwest::Client::new();
 
     let _ = client
-        .get(format!("http://localhost:{}/does-not-exist", http_port))
+        .get(format!("http://localhost:{http_port}/does-not-exist"))
         .send()
         .await
         .unwrap();
 
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
     poll_received(&client, &received_url, |json| {
         json.get("spans")
             .and_then(|spans| spans.as_array())

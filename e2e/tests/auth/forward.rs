@@ -66,7 +66,7 @@ impl FAuthTestContext {
         let webroot_dir = e2e::common::create_temp_dir();
         let mut config_file = e2e::common::create_temp_file();
 
-        let network = format!("e2e-test-fauth-{}", test_name);
+        let network = format!("e2e-test-fauth-{test_name}");
 
         let auth_backend = create_auth_backend_container(&network).await.unwrap();
 
@@ -86,7 +86,7 @@ impl FAuthTestContext {
             .await
             .unwrap();
         let client = reqwest::Client::new();
-        let base_url = format!("http://localhost:{}", port);
+        let base_url = format!("http://localhost:{port}");
 
         tokio::time::sleep(Duration::from_millis(150)).await;
 
@@ -181,13 +181,13 @@ async fn test_fauth_failure_403() {
 async fn test_fauth_failure_403_with_proxy() {
     let ctx = FAuthTestContext::new(
         "failure-403-proxy",
-        r#"
+        r"
 *:80 {
     auth_to http://auth-backend:9090/auth/forbidden
 
     proxy http://auth-backend:9090
 }
-"#,
+",
     )
     .await;
 
@@ -224,7 +224,7 @@ async fn test_fauth_failure_500() {
 async fn test_fauth_header_copy() {
     let ctx = FAuthTestContext::new(
         "header-copy",
-        r#"
+        r"
 *:80 {
     auth_to http://auth-backend:9090/auth/check-header-added {
         copy X-Custom-Header
@@ -232,7 +232,7 @@ async fn test_fauth_header_copy() {
 
     proxy http://auth-backend:9090
 }
-"#,
+",
     )
     .await;
 
@@ -252,7 +252,7 @@ async fn test_fauth_header_copy() {
 async fn test_fauth_copy_drops_client_values() {
     let ctx = FAuthTestContext::new(
         "copy-drops-client-values",
-        r#"
+        r"
 *:80 {
     auth_to http://auth-backend:9090/auth/ok {
         copy X-Auth-User X-Auth-Groups
@@ -260,7 +260,7 @@ async fn test_fauth_copy_drops_client_values() {
 
     proxy http://auth-backend:9090
 }
-"#,
+",
     )
     .await;
 
@@ -389,7 +389,7 @@ async fn test_fauth_connection_refused() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}", port))
+        .get(format!("http://localhost:{port}"))
         .send()
         .await
         .unwrap();
@@ -495,7 +495,7 @@ async fn test_fauth_runs_before_cache() {
 async fn test_fauth_client_cannot_set_copied_headers() {
     let ctx = FAuthTestContext::new(
         "copied-headers",
-        r#"
+        r"
 *:80 {
     auth_to http://auth-backend:9090/auth/ok {
         copy X-Auth-User
@@ -508,7 +508,7 @@ async fn test_fauth_client_cannot_set_copied_headers() {
 
     proxy http://auth-backend:9090
 }
-"#,
+",
     )
     .await;
 

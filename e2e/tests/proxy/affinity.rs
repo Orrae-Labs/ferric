@@ -23,7 +23,7 @@ async fn create_backend_container(
         .with_network(network)
         .with_hostname(alias);
     if let Some(backend_name) = name {
-        builder = builder.with_env_var("BACKEND_NAME", backend_name)
+        builder = builder.with_env_var("BACKEND_NAME", backend_name);
     }
     builder.start().await
 }
@@ -102,7 +102,7 @@ ferron-affinity-cookie:80 {
         .unwrap();
 
     let resp1 = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .header("Host", "ferron-affinity-cookie")
         .send()
         .await
@@ -118,7 +118,7 @@ ferron-affinity-cookie:80 {
     // Subsequent requests should work correctly
     for _ in 0..5 {
         let resp = client
-            .get(format!("http://localhost:{}/whoami", port))
+            .get(format!("http://localhost:{port}/whoami"))
             .header("Host", "ferron-affinity-cookie")
             .send()
             .await

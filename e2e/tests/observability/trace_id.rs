@@ -40,7 +40,7 @@ async fn test_trace_id_header_default() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .send()
         .await
         .unwrap();
@@ -60,8 +60,7 @@ async fn test_trace_id_header_default() {
     let trace_id = trace_id.unwrap();
     assert!(
         !trace_id.is_empty(),
-        "Expected non-empty trace ID, got: {:?}",
-        trace_id
+        "Expected non-empty trace ID, got: {trace_id:?}"
     );
 
     container.stop().await.unwrap();
@@ -103,7 +102,7 @@ async fn test_trace_id_custom_header_name() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .send()
         .await
         .unwrap();
@@ -128,8 +127,7 @@ async fn test_trace_id_custom_header_name() {
     let trace_id = trace_id.unwrap();
     assert!(
         !trace_id.is_empty(),
-        "Expected non-empty trace ID in X-Request-ID, got: {:?}",
-        trace_id
+        "Expected non-empty trace ID in X-Request-ID, got: {trace_id:?}"
     );
 
     container.stop().await.unwrap();
@@ -171,7 +169,7 @@ async fn test_trace_id_reflect_request() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .send()
         .await
         .unwrap();
@@ -183,7 +181,7 @@ async fn test_trace_id_reflect_request() {
     );
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .header("x-ferron-trace-reflect", "1")
         .send()
         .await
@@ -204,8 +202,7 @@ async fn test_trace_id_reflect_request() {
     let trace_id = trace_id.unwrap();
     assert!(
         !trace_id.is_empty(),
-        "Expected non-empty trace ID, got: {:?}",
-        trace_id
+        "Expected non-empty trace ID, got: {trace_id:?}"
     );
 
     container.stop().await.unwrap();
@@ -245,7 +242,7 @@ async fn test_trace_id_disabled() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .send()
         .await
         .unwrap();
@@ -296,7 +293,7 @@ async fn test_trace_id_unique_per_request() {
 
     for _ in 0..5 {
         let response = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .send()
             .await
             .unwrap();
@@ -318,8 +315,7 @@ async fn test_trace_id_unique_per_request() {
     assert_eq!(
         unique_count,
         trace_ids.len(),
-        "Expected all trace IDs to be unique, got: {:?}",
-        trace_ids
+        "Expected all trace IDs to be unique, got: {trace_ids:?}"
     );
 
     container.stop().await.unwrap();
@@ -370,7 +366,7 @@ untrusted.example.com:80 {
     let incoming_traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     let trace_id_for = |host: &'static str| {
-        let url = format!("http://localhost:{}/test.txt", port);
+        let url = format!("http://localhost:{port}/test.txt");
         let client = client.clone();
         async move {
             client

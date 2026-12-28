@@ -59,14 +59,14 @@ async fn test_otlp_metrics_exported() {
 
     for _ in 0..3 {
         let _ = client
-            .get(format!("http://localhost:{}/basic.txt", http_port))
+            .get(format!("http://localhost:{http_port}/basic.txt"))
             .send()
             .await
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
 
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
     let payload = poll_received(&client, &received_url, |json| {
         find_metric(json, "ferron.http.server.request_count").is_some()
     })

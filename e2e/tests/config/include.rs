@@ -88,7 +88,7 @@ async fn test_include_extra_config() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("{}/index.html", ferron_addr))
+        .get(format!("{ferron_addr}/index.html"))
         .send()
         .await
         .expect("Failed to send request");

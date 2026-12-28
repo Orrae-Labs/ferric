@@ -87,7 +87,7 @@ async fn test_pipeline_timeout() {
         .unwrap();
 
     let response = client
-        .get(format!("http://localhost:{}/unstable?sleep=5000", port))
+        .get(format!("http://localhost:{port}/unstable?sleep=5000"))
         .send()
         .await
         .unwrap();
@@ -95,10 +95,7 @@ async fn test_pipeline_timeout() {
     if response.status() != reqwest::StatusCode::REQUEST_TIMEOUT {
         let stdout = e2e::common::stdout_text(&ferron).await;
         let stderr = e2e::common::stderr_text(&ferron).await;
-        println!(
-            "--- Ferron stdout ---\n{}\n--- Ferron stderr ---\n{}\n---",
-            stdout, stderr
-        );
+        println!("--- Ferron stdout ---\n{stdout}\n--- Ferron stderr ---\n{stderr}\n---");
     }
 
     assert_eq!(response.status(), reqwest::StatusCode::REQUEST_TIMEOUT);

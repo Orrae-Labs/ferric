@@ -1,6 +1,6 @@
-//! Inspired by nginx-tests body.t and body_chunked.t:
-//! https://github.com/nginx/nginx-tests/blob/master/body.t
-//! https://github.com/nginx/nginx-tests/blob/master/body_chunked.t
+//! Inspired by nginx-tests body.t and `body_chunked.t`:
+//! <https://github.com/nginx/nginx-tests/blob/master/body.t>
+//! <https://github.com/nginx/nginx-tests/blob/master/body_chunked.t>
 
 use std::io::Write;
 
@@ -85,7 +85,7 @@ async fn test_proxy_small_post_body() {
 
     let body = "Hello from the client!";
     let response = client
-        .post(format!("http://localhost:{}/echo-body", port))
+        .post(format!("http://localhost:{port}/echo-body"))
         .header("Content-Type", "text/plain")
         .body(body)
         .send()
@@ -135,7 +135,7 @@ async fn test_proxy_large_post_body() {
 
     let body = "X".repeat(16384);
     let response = client
-        .post(format!("http://localhost:{}/echo-body", port))
+        .post(format!("http://localhost:{port}/echo-body"))
         .header("Content-Type", "text/plain")
         .body(body.clone())
         .send()
@@ -213,7 +213,7 @@ async fn test_proxy_chunked_post_body() {
 
     let response = String::from_utf8_lossy(&response_bytes);
     let Some((_, response_body)) = response.split_once("\r\n\r\n") else {
-        panic!("Could not find response body separator in: {}", response);
+        panic!("Could not find response body separator in: {response}");
     };
     assert_eq!(
         response_body.trim(),
@@ -258,7 +258,7 @@ async fn test_proxy_put_body() {
 
     let body = "PUT body content";
     let response = client
-        .put(format!("http://localhost:{}/echo-body", port))
+        .put(format!("http://localhost:{port}/echo-body"))
         .header("Content-Type", "text/plain")
         .body(body)
         .send()
@@ -304,7 +304,7 @@ async fn test_proxy_empty_body() {
     let client = reqwest::Client::new();
 
     let response = client
-        .post(format!("http://localhost:{}/echo-body", port))
+        .post(format!("http://localhost:{port}/echo-body"))
         .header("Content-Type", "text/plain")
         .body("")
         .send()

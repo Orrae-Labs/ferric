@@ -105,7 +105,7 @@ async fn test_circuit_breaker_trips_on_slow_upstream() {
         .unwrap();
 
     let response1 = client
-        .get(format!("http://localhost:{}/unstable?sleep=500", port))
+        .get(format!("http://localhost:{port}/unstable?sleep=500"))
         .send()
         .await
         .unwrap();
@@ -117,7 +117,7 @@ async fn test_circuit_breaker_trips_on_slow_upstream() {
 
     // Second request should go to backend-fast because backend-slow's circuit is open.
     let response2 = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();
@@ -178,7 +178,7 @@ async fn test_circuit_breaker_does_not_trip_without_latency_threshold() {
     // Send multiple slow requests, without latency_threshold, the circuit should never trip.
     for _ in 0..3 {
         let response = client
-            .get(format!("http://localhost:{}/unstable?sleep=200", port))
+            .get(format!("http://localhost:{port}/unstable?sleep=200"))
             .send()
             .await
             .unwrap();
@@ -244,7 +244,7 @@ async fn test_circuit_breaker_latency_half_open_recovery() {
         .unwrap();
 
     let response = client
-        .get(format!("http://localhost:{}/unstable?sleep=500", port))
+        .get(format!("http://localhost:{port}/unstable?sleep=500"))
         .send()
         .await
         .unwrap();
@@ -254,7 +254,7 @@ async fn test_circuit_breaker_latency_half_open_recovery() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let response = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();
@@ -264,7 +264,7 @@ async fn test_circuit_breaker_latency_half_open_recovery() {
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
 
     let response = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();

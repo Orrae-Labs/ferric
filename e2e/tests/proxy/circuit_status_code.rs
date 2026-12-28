@@ -105,7 +105,7 @@ async fn test_circuit_breaker_trips_on_5xx_with_record_5xx() {
         .unwrap();
 
     let response1 = client
-        .get(format!("http://localhost:{}/status?code=503", port))
+        .get(format!("http://localhost:{port}/status?code=503"))
         .send()
         .await
         .unwrap();
@@ -116,7 +116,7 @@ async fn test_circuit_breaker_trips_on_5xx_with_record_5xx() {
 
     // Second request should go to backend-b because backend-a's circuit is open.
     let response2 = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();
@@ -177,7 +177,7 @@ async fn test_circuit_breaker_does_not_trip_on_5xx_without_record_5xx() {
     // Send multiple 5xx requests, without record_5xx, the circuit should never trip.
     for _ in 0..5 {
         let response = client
-            .get(format!("http://localhost:{}/status?code=503", port))
+            .get(format!("http://localhost:{port}/status?code=503"))
             .send()
             .await
             .unwrap();
@@ -186,7 +186,7 @@ async fn test_circuit_breaker_does_not_trip_on_5xx_without_record_5xx() {
 
     // The backend should still be reachable
     let response = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();
@@ -248,7 +248,7 @@ async fn test_circuit_breaker_does_not_record_4xx() {
     // Send 4xx responses, should NOT trip the circuit
     for _ in 0..5 {
         let response = client
-            .get(format!("http://localhost:{}/status?code=404", port))
+            .get(format!("http://localhost:{port}/status?code=404"))
             .send()
             .await
             .unwrap();
@@ -257,7 +257,7 @@ async fn test_circuit_breaker_does_not_record_4xx() {
 
     // Backend should still be reachable with 200 OK
     let response = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();
@@ -331,7 +331,7 @@ async fn test_circuit_breaker_various_5xx_codes() {
 
     // Request 1 (round_robin + backend): returns 500, failure count: 1
     let response = client
-        .get(format!("http://localhost:{}/status?code=500", port))
+        .get(format!("http://localhost:{port}/status?code=500"))
         .send()
         .await
         .unwrap();
@@ -345,7 +345,7 @@ async fn test_circuit_breaker_various_5xx_codes() {
     // Request 2 (round_robin + fallback): returns 502, not a failure for backend.
     // This also verifies the fallback works correctly.
     let response = client
-        .get(format!("http://localhost:{}/status?code=502", port))
+        .get(format!("http://localhost:{port}/status?code=502"))
         .send()
         .await
         .unwrap();
@@ -355,7 +355,7 @@ async fn test_circuit_breaker_various_5xx_codes() {
 
     // Request 3 (round_robin + backend): returns 500, failure count: 2, circuit trips
     let response = client
-        .get(format!("http://localhost:{}/status?code=500", port))
+        .get(format!("http://localhost:{port}/status?code=500"))
         .send()
         .await
         .unwrap();
@@ -367,7 +367,7 @@ async fn test_circuit_breaker_various_5xx_codes() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     let response = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();
@@ -432,7 +432,7 @@ async fn test_circuit_breaker_5xx_half_open_recovery() {
         .unwrap();
 
     let response = client
-        .get(format!("http://localhost:{}/status?code=503", port))
+        .get(format!("http://localhost:{port}/status?code=503"))
         .send()
         .await
         .unwrap();
@@ -441,7 +441,7 @@ async fn test_circuit_breaker_5xx_half_open_recovery() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let response = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();
@@ -451,7 +451,7 @@ async fn test_circuit_breaker_5xx_half_open_recovery() {
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 
     let response = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();

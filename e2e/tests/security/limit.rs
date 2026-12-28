@@ -44,19 +44,19 @@ async fn test_rate_limiting_basic() {
 
     for _ in 0..5 {
         client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .send()
             .await
             .ok();
         client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .send()
             .await
             .ok();
     }
 
     let response = client
-        .get(format!("http://localhost:{}/basic.txt", port))
+        .get(format!("http://localhost:{port}/basic.txt"))
         .send()
         .await
         .unwrap();
@@ -110,24 +110,24 @@ async fn test_rate_limiting_basic_throttle() {
             let client = client.clone();
             tokio::spawn(async move {
                 client
-                    .get(format!("http://localhost:{}/test.txt", port))
+                    .get(format!("http://localhost:{port}/test.txt"))
                     .send()
                     .await
                     .ok();
                 client
-                    .get(format!("http://localhost:{}/test.txt", port))
+                    .get(format!("http://localhost:{port}/test.txt"))
                     .send()
                     .await
                     .ok();
             });
         } else {
             client
-                .get(format!("http://localhost:{}/test.txt", port))
+                .get(format!("http://localhost:{port}/test.txt"))
                 .send()
                 .await
                 .ok();
             client
-                .get(format!("http://localhost:{}/test.txt", port))
+                .get(format!("http://localhost:{port}/test.txt"))
                 .send()
                 .await
                 .ok();
@@ -154,7 +154,7 @@ async fn test_rate_limiting_basic_throttle() {
 
     let start = std::time::Instant::now();
     let response = client
-        .get(format!("http://localhost:{}/basic.txt", port))
+        .get(format!("http://localhost:{port}/basic.txt"))
         .send()
         .await
         .unwrap();

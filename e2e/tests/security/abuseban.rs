@@ -40,14 +40,14 @@ async fn test_abuse_protection_does_not_block_normal_traffic() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .send()
         .await
         .unwrap();
@@ -55,7 +55,7 @@ async fn test_abuse_protection_does_not_block_normal_traffic() {
 
     let mut handles = Vec::new();
     for _ in 0..10 {
-        let url = format!("http://localhost:{}/test.txt", port);
+        let url = format!("http://localhost:{port}/test.txt");
         let cl = client.clone();
         handles.push(tokio::spawn(async move { cl.get(&url).send().await }));
     }
@@ -110,7 +110,7 @@ async fn test_abuse_protection_blocks_rate_limit_abusers() {
         .await
         .unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let url = format!("http://localhost:{}/data.txt", port);
+    let url = format!("http://localhost:{port}/data.txt");
 
     let resp = client.get(&url).send().await.unwrap();
     assert_eq!(resp.status(), 200, "first request should pass");
@@ -176,21 +176,21 @@ async fn test_abuse_protection_blocks_error_rate_abusers() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
     let resp = client
-        .get(format!("http://localhost:{}/nonexistent.txt", port))
+        .get(format!("http://localhost:{port}/nonexistent.txt"))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 404, "first 404 request should pass");
 
     let resp = client
-        .get(format!("http://localhost:{}/another-nonexistent.txt", port))
+        .get(format!("http://localhost:{port}/another-nonexistent.txt"))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 404, "second 404 request should pass");
 
     let resp = client
-        .get(format!("http://localhost:{}/yet-another.txt", port))
+        .get(format!("http://localhost:{port}/yet-another.txt"))
         .send()
         .await
         .unwrap();
@@ -208,7 +208,7 @@ async fn test_abuse_protection_blocks_error_rate_abusers() {
 
     // Existing file should also be blocked while banned
     let resp = client
-        .get(format!("http://localhost:{}/exists.txt", port))
+        .get(format!("http://localhost:{port}/exists.txt"))
         .send()
         .await
         .unwrap();

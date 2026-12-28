@@ -51,7 +51,7 @@ async fn test_routing_bypass() {
 
     // Smoke test
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .send()
         .await
         .unwrap();
@@ -59,7 +59,7 @@ async fn test_routing_bypass() {
 
     // Normal case
     let response = client
-        .get(format!("http://localhost:{}/private/test.txt", port))
+        .get(format!("http://localhost:{port}/private/test.txt"))
         .send()
         .await
         .unwrap();
@@ -67,13 +67,13 @@ async fn test_routing_bypass() {
 
     // Potential bypass edge cases
     let response = client
-        .get(format!("http://localhost:{}/private%2Ftest.txt", port))
+        .get(format!("http://localhost:{port}/private%2Ftest.txt"))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
     let response = client
-        .get(format!("http://localhost:{}/private%2F..%2Ftest.txt", port))
+        .get(format!("http://localhost:{port}/private%2F..%2Ftest.txt"))
         .send()
         .await
         .unwrap();
@@ -81,8 +81,7 @@ async fn test_routing_bypass() {
     // A guard on another location is not skipped either.
     let response = client
         .get(format!(
-            "http://localhost:{}/public/..%2Fprivate/test.txt",
-            port
+            "http://localhost:{port}/public/..%2Fprivate/test.txt"
         ))
         .send()
         .await
@@ -164,7 +163,7 @@ isolated.example.com:80 {
 
     // The named host serves static files instead of proxying.
     let response = client
-        .get(format!("http://localhost:{}/index.html", port))
+        .get(format!("http://localhost:{port}/index.html"))
         .header("Host", "isolated.example.com")
         .send()
         .await
@@ -174,7 +173,7 @@ isolated.example.com:80 {
 
     // Other hosts are still proxied through the wildcard host.
     let response = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .header("Host", "other.example.com")
         .send()
         .await

@@ -100,7 +100,7 @@ async fn test_access_log_per_host_interpolation() {
 
     for _ in 0..5 {
         let resp = client
-            .get(format!("http://localhost:{}/", port))
+            .get(format!("http://localhost:{port}/"))
             .header("Host", "host1.example.com")
             .send()
             .await
@@ -108,7 +108,7 @@ async fn test_access_log_per_host_interpolation() {
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
         let resp = client
-            .get(format!("http://localhost:{}/", port))
+            .get(format!("http://localhost:{port}/"))
             .header("Host", "host2.example.com")
             .send()
             .await
@@ -197,7 +197,7 @@ async fn test_access_log_env_variable_interpolation() {
 
     for _ in 0..5 {
         let resp = client
-            .get(format!("http://localhost:{}/", port))
+            .get(format!("http://localhost:{port}/"))
             .send()
             .await
             .unwrap();

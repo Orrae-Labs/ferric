@@ -1,4 +1,4 @@
-//! Inspired by nginx-tests map.t: https://github.com/nginx/nginx-tests/blob/master/map.t
+//! Inspired by nginx-tests map.t: <https://github.com/nginx/nginx-tests/blob/master/map.t>
 
 use std::io::Write;
 
@@ -50,7 +50,7 @@ async fn test_map_exact_match() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/foo.html", port))
+        .get(format!("http://localhost:{port}/foo.html"))
         .send()
         .await
         .unwrap();
@@ -58,7 +58,7 @@ async fn test_map_exact_match() {
     assert_eq!(response.headers().get("X-Map-Value").unwrap(), "bar");
 
     let response = client
-        .get(format!("http://localhost:{}/baz.html", port))
+        .get(format!("http://localhost:{port}/baz.html"))
         .send()
         .await
         .unwrap();
@@ -66,7 +66,7 @@ async fn test_map_exact_match() {
     assert_eq!(response.headers().get("X-Map-Value").unwrap(), "qux");
 
     let response = client
-        .get(format!("http://localhost:{}/other.html", port))
+        .get(format!("http://localhost:{port}/other.html"))
         .send()
         .await
         .unwrap();
@@ -118,7 +118,7 @@ async fn test_map_regex_match() {
 
     // The map is evaluated even when the file does not exist.
     let response = client
-        .get(format!("http://localhost:{}/users/42.html", port))
+        .get(format!("http://localhost:{port}/users/42.html"))
         .send()
         .await
         .unwrap();
@@ -126,7 +126,7 @@ async fn test_map_regex_match() {
     assert_eq!(response.headers().get("X-User-ID").unwrap(), "42");
 
     let response = client
-        .get(format!("http://localhost:{}/other.html", port))
+        .get(format!("http://localhost:{port}/other.html"))
         .send()
         .await
         .unwrap();
@@ -177,7 +177,7 @@ async fn test_map_header_match() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/test.html", port))
+        .get(format!("http://localhost:{port}/test.html"))
         .header("User-Agent", "scanner/1.0")
         .send()
         .await
@@ -186,7 +186,7 @@ async fn test_map_header_match() {
     assert_eq!(response.headers().get("X-Is-Scanner").unwrap(), "1");
 
     let response = client
-        .get(format!("http://localhost:{}/test.html", port))
+        .get(format!("http://localhost:{port}/test.html"))
         .header("User-Agent", "Mozilla/5.0")
         .send()
         .await

@@ -160,7 +160,7 @@ ferron-weighted-round-robin:80 {
                 match backend_order {
                     BackendOrder::Alternating => {
                         let response = client
-                            .get(format!("http://localhost:{}/whoami", port))
+                            .get(format!("http://localhost:{port}/whoami"))
                             .header("Host", host)
                             .send()
                             .await
@@ -176,7 +176,7 @@ ferron-weighted-round-robin:80 {
                     }
                     BackendOrder::Any => {
                         let response = client
-                            .get(format!("http://localhost:{}/", port))
+                            .get(format!("http://localhost:{port}/"))
                             .header("Host", host)
                             .send()
                             .await

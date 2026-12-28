@@ -48,7 +48,7 @@ async fn test_ratelimit_zone_global_shared() {
     let mut allowed = 0;
     for _ in 0..5 {
         let resp = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .header("Host", "host-a.example.com")
             .send()
             .await
@@ -59,7 +59,7 @@ async fn test_ratelimit_zone_global_shared() {
     }
     for _ in 0..15 {
         let resp = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .header("Host", "host-b.example.com")
             .send()
             .await
@@ -131,7 +131,7 @@ host-b.example.com:80 {
     let mut host_a_allowed = 0;
     for _ in 0..15 {
         let resp = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .header("Host", "host-a.example.com")
             .send()
             .await
@@ -145,7 +145,7 @@ host-b.example.com:80 {
     let mut host_b_allowed = 0;
     for _ in 0..10 {
         let resp = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .header("Host", "host-b.example.com")
             .send()
             .await
@@ -220,7 +220,7 @@ host-b.example.com:80 {
     let mut allowed = 0;
     for _ in 0..5 {
         let resp = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .header("Host", "host-a.example.com")
             .send()
             .await
@@ -231,7 +231,7 @@ host-b.example.com:80 {
     }
     for _ in 0..15 {
         let resp = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .header("Host", "host-b.example.com")
             .send()
             .await
@@ -301,7 +301,7 @@ host-b.example.com:80 {
     let mut host_a_allowed = 0;
     for _ in 0..15 {
         let resp = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .header("Host", "host-a.example.com")
             .send()
             .await
@@ -314,7 +314,7 @@ host-b.example.com:80 {
     let mut host_b_allowed = 0;
     for _ in 0..15 {
         let resp = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .header("Host", "host-b.example.com")
             .send()
             .await

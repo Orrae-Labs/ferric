@@ -100,7 +100,7 @@ async fn test_priority_failover_basic() {
 
     for _ in 0..10 {
         let response = client
-            .get(format!("http://localhost:{}/whoami", port))
+            .get(format!("http://localhost:{port}/whoami"))
             .send()
             .await
             .unwrap();
@@ -163,7 +163,7 @@ async fn test_priority_within_tier() {
     let mut seen_b = false;
     for _ in 0..10 {
         let response = client
-            .get(format!("http://localhost:{}/whoami", port))
+            .get(format!("http://localhost:{port}/whoami"))
             .send()
             .await
             .unwrap();
@@ -231,7 +231,7 @@ async fn test_priority_failover_across_tiers() {
     // Primary is unreachable (port 3999), should fail over to secondary on port 3000
     for _ in 0..10 {
         let response = client
-            .get(format!("http://localhost:{}/whoami", port))
+            .get(format!("http://localhost:{port}/whoami"))
             .send()
             .await
             .unwrap();
@@ -296,7 +296,7 @@ async fn test_priority_failover_circuit_breaker() {
 
     for _ in 0..5 {
         let response = client
-            .get(format!("http://localhost:{}/whoami", port))
+            .get(format!("http://localhost:{port}/whoami"))
             .send()
             .await
             .unwrap();

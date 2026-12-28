@@ -35,7 +35,7 @@ async fn test_string_replacement() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .send()
         .await
         .unwrap();

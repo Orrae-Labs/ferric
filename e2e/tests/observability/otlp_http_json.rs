@@ -50,12 +50,12 @@ async fn test_otlp_http_json_exported() {
     let client = reqwest::Client::new();
 
     let _ = client
-        .get(format!("http://localhost:{}/basic.txt", http_port))
+        .get(format!("http://localhost:{http_port}/basic.txt"))
         .send()
         .await
         .unwrap();
 
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
     let payload = poll_received(&client, &received_url, |json| {
         json.get("spans")
             .and_then(|spans| spans.as_array())

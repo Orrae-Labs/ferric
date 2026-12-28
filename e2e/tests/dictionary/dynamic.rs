@@ -219,7 +219,7 @@ impl Fixture {
         format!("{scheme}://localhost:{port}")
     }
 
-    /// The backend's ETag for the page, from a response with no coding.
+    /// The backend's `ETag` for the page, from a response with no coding.
     async fn identity_etag(&self) -> String {
         let url = format!("{}{PAGE_PATH}", self.base_url("https", 443).await);
         let headers = [
@@ -519,7 +519,7 @@ async fn a_delta_is_revalidated_through_the_backend() {
     assert_eq!(status, StatusCode::NOT_MODIFIED);
     assert_eq!(header(&response, "etag"), delta_etag);
     assert_dynamic_vary(&response);
-    assert!(body.is_empty());
+    assert_eq!(body, b"");
 }
 
 #[tokio::test]

@@ -44,7 +44,7 @@ async fn test_error_page_custom_404() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("{}/nonexistent.html", ferron_addr))
+        .get(format!("{ferron_addr}/nonexistent.html"))
         .send()
         .await
         .expect("Failed to send request");
@@ -100,7 +100,7 @@ async fn test_error_page_normal_request_unaffected() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("{}/index.html", ferron_addr))
+        .get(format!("{ferron_addr}/index.html"))
         .send()
         .await
         .expect("Failed to send request");

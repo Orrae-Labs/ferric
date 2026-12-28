@@ -184,7 +184,7 @@ async fn https_request(port: u16, client_config: Arc<rustls::ClientConfig>) -> s
         let server_name = ServerName::try_from("localhost").map_err(|e| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!("invalid dnsname: {}", e),
+                format!("invalid dnsname: {e}"),
             )
         })?;
 
@@ -193,7 +193,7 @@ async fn https_request(port: u16, client_config: Arc<rustls::ClientConfig>) -> s
         tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
 
         let conn = ClientConnection::new(client_config, server_name)
-            .map_err(|e| std::io::Error::other(format!("tls conn error: {}", e)))?;
+            .map_err(|e| std::io::Error::other(format!("tls conn error: {e}")))?;
         let mut stream = StreamOwned::new(conn, tcp);
 
         stream.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
@@ -248,7 +248,7 @@ async fn poll_quic_staple(port: u16) -> Option<Vec<u8>> {
 
         let Ok(_connection) = client_endpoint
             .connect(
-                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), port)),
+                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
                 "localhost",
             )
             .unwrap()
@@ -344,8 +344,8 @@ fn verify_ocsp_response(
     server_cert_path: &Path,
     ca_cert_path: &Path,
 ) -> Result<(), String> {
-    let ocsp_resp: OcspResponse = der::decode(response_der)
-        .map_err(|e| format!("Failed to decode OCSP response: {:?}", e))?;
+    let ocsp_resp: OcspResponse =
+        der::decode(response_der).map_err(|e| format!("Failed to decode OCSP response: {e:?}"))?;
 
     let response_bytes = ocsp_resp
         .bytes
@@ -358,7 +358,7 @@ fn verify_ocsp_response(
     }
 
     let basic: BasicOcspResponse = der::decode(&response_bytes.response)
-        .map_err(|e| format!("Failed to decode BasicOcspResponse: {:?}", e))?;
+        .map_err(|e| format!("Failed to decode BasicOcspResponse: {e:?}"))?;
 
     let single = basic
         .tbs_response_data
@@ -368,25 +368,24 @@ fn verify_ocsp_response(
         .ok_or_else(|| "No SingleResponse in OCSP response".to_string())?;
 
     let server_pem = std::fs::read(server_cert_path)
-        .map_err(|e| format!("Failed to read server cert: {:?}", e))?;
+        .map_err(|e| format!("Failed to read server cert: {e:?}"))?;
     let (_, server_pem) =
-        x509_parser::pem::parse_x509_pem(&server_pem).map_err(|e| format!("Parse PEM: {:?}", e))?;
+        x509_parser::pem::parse_x509_pem(&server_pem).map_err(|e| format!("Parse PEM: {e:?}"))?;
     let (_, server_cert) = parse_x509_certificate(&server_pem.contents)
-        .map_err(|e| format!("parse server cert DER: {:?}", e))?;
+        .map_err(|e| format!("parse server cert DER: {e:?}"))?;
 
     let ca_pem =
-        std::fs::read(ca_cert_path).map_err(|e| format!("Failed to read CA cert: {:?}", e))?;
+        std::fs::read(ca_cert_path).map_err(|e| format!("Failed to read CA cert: {e:?}"))?;
     let (_, ca_pem) =
-        x509_parser::pem::parse_x509_pem(&ca_pem).map_err(|e| format!("Parse PEM: {:?}", e))?;
+        x509_parser::pem::parse_x509_pem(&ca_pem).map_err(|e| format!("Parse PEM: {e:?}"))?;
     let (_, ca_cert) = parse_x509_certificate(&ca_pem.contents)
-        .map_err(|e| format!("parse CA cert DER: {:?}", e))?;
+        .map_err(|e| format!("parse CA cert DER: {e:?}"))?;
 
     let ocsp_serial = single.cert_id.serial_number.to_string();
     let server_serial = server_cert.tbs_certificate.serial.to_string();
     if ocsp_serial != server_serial {
         return Err(format!(
-            "Serial mismatch: ocsp={} cert={}",
-            ocsp_serial, server_serial
+            "Serial mismatch: ocsp={ocsp_serial} cert={server_serial}"
         ));
     }
 

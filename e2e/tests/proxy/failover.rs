@@ -1,4 +1,4 @@
-//! Inspired by nginx-tests proxy_next_upstream.t: https://github.com/nginx/nginx-tests/blob/master/proxy_next_upstream.t
+//! Inspired by nginx-tests `proxy_next_upstream.t`: <https://github.com/nginx/nginx-tests/blob/master/proxy_next_upstream.t>
 
 use std::io::Write;
 
@@ -97,7 +97,7 @@ async fn test_failover_on_connection_refused() {
     // All requests should succeed because of retry
     for _ in 0..5 {
         let response = client
-            .get(format!("http://localhost:{}/whoami", port))
+            .get(format!("http://localhost:{port}/whoami"))
             .send()
             .await
             .unwrap();
@@ -150,12 +150,12 @@ async fn test_failover_disabled() {
 
     // With retry disabled, hitting the failing backend should return 502
     let response1 = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();
     let response2 = client
-        .get(format!("http://localhost:{}/whoami", port))
+        .get(format!("http://localhost:{port}/whoami"))
         .send()
         .await
         .unwrap();
@@ -210,7 +210,7 @@ async fn test_retry_budget_not_consumed_without_failover() {
 
     for _ in 0..15 {
         let response = client
-            .get(format!("http://localhost:{}/whoami", port))
+            .get(format!("http://localhost:{port}/whoami"))
             .send()
             .await
             .unwrap();
@@ -273,14 +273,14 @@ async fn test_retry_budget_enforces_max_retry_rate() {
     let mut refused = 0;
     for _ in 0..20 {
         let response = client
-            .get(format!("http://localhost:{}/whoami", port))
+            .get(format!("http://localhost:{port}/whoami"))
             .send()
             .await
             .unwrap();
         match response.status() {
             reqwest::StatusCode::OK => succeeded += 1,
             reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::SERVICE_UNAVAILABLE => {
-                refused += 1
+                refused += 1;
             }
             status => panic!("unexpected status {status}"),
         }

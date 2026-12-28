@@ -52,12 +52,12 @@ async fn test_otlp_native_histograms_explicit() {
     let client = reqwest::Client::new();
 
     let _ = client
-        .get(format!("http://localhost:{}/basic.txt", http_port))
+        .get(format!("http://localhost:{http_port}/basic.txt"))
         .send()
         .await
         .unwrap();
 
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
     let payload = poll_received(&client, &received_url, |json| {
         find_metric(json, "http.server.request.duration")
             .is_some_and(|metric| metric["kind"] == "histogram")

@@ -79,10 +79,7 @@ async fn create_otlp_container(
                 if attempts >= 3 {
                     return Err(err);
                 }
-                eprintln!(
-                    "otlp container start attempt {} failed: {:?}, retrying...",
-                    attempts, err
-                );
+                eprintln!("otlp container start attempt {attempts} failed: {err:?}, retrying...");
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
         }

@@ -202,13 +202,12 @@ fn generate_bind9_named_conf_tmpl(
     let mut conf = String::new();
 
     conf.push_str(&format!(
-        r#"key "{}" {{
+        r#"key "{tsig_key_name}" {{
     algorithm HMAC-SHA256;
-    secret "{}";
+    secret "{tsig_key_secret}";
 }};
 
-"#,
-        tsig_key_name, tsig_key_secret
+"#
     ));
 
     conf.push_str(
@@ -256,14 +255,13 @@ fn generate_bind9_named_conf_tmpl(
 
     for domain in domains {
         conf.push_str(&format!(
-            r#"zone "{}" {{
+            r#"zone "{domain}" {{
     type primary;
-    file "/etc/bind/zones/db.{}";
-    allow-update {{ key "{}"; }};
+    file "/etc/bind/zones/db.{domain}";
+    allow-update {{ key "{tsig_key_name}"; }};
 }};
 
-"#,
-            domain, domain, tsig_key_name
+"#
         ));
     }
 
@@ -296,7 +294,6 @@ fn generate_bind9_zone_file(domain: &str) -> String {
 ; Wildcard record for DNS-01 challenges
 *   IN  TXT "placeholder"
 "#,
-        domain = domain,
     )
 }
 
@@ -306,7 +303,7 @@ fn generate_custom_resolv_conf(
 ) -> String {
     let mut conf = String::new();
 
-    conf.push_str(&format!("nameserver {}\n", bind9_container_ip));
+    conf.push_str(&format!("nameserver {bind9_container_ip}\n"));
 
     if let Some(domains) = search_domains
         && !domains.is_empty()
@@ -501,26 +498,20 @@ async fn test_acme_common(
   console_log
 }}
 
-{} {{
+{hostname} {{
   tls {{
     provider acme
-    cache "{}"
+    cache "{cache_path}"
     directory "https://pebble:14000/dir"
     no_verification true
-    challenge "{}"
-    {}
-    {}
-    {}
+    challenge "{challenge_type}"
+    {extra_host_config}
+    {csr_ferron_config}
+    {dns_provider_config}
   }}
   root "/var/www/ferron"
 }}
-"#,
-                hostname,
-                cache_path,
-                challenge_type,
-                extra_host_config,
-                csr_ferron_config,
-                dns_provider_config
+"#
             )
             .as_bytes(),
         )
@@ -532,7 +523,7 @@ async fn test_acme_common(
     )
     .unwrap();
 
-    let network = format!("e2e-test-ferronacme-{}", hostname);
+    let network = format!("e2e-test-ferronacme-{hostname}");
 
     let dns = match &challenge {
         Challenge::Http01 | Challenge::TlsAlpn01 => None,
@@ -582,7 +573,7 @@ async fn test_acme_common(
     };
     if let Some(requested_key) = requested_key {
         let tcp_socket = tokio::net::TcpStream::connect((
-            std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
             port,
         ))
         .await
@@ -905,7 +896,7 @@ async fn test_acme_http01_shared_cache_two_nodes() {
         .write_all(
             format!(
                 r#"
-{} {{
+{hostname} {{
   tls {{
     provider acme
     cache "/var/cache/ferron-acme"
@@ -915,8 +906,7 @@ async fn test_acme_http01_shared_cache_two_nodes() {
   }}
   root "/var/www/ferron"
 }}
-"#,
-                hostname
+"#
             )
             .as_bytes(),
         )

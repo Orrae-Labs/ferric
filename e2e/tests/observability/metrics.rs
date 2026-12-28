@@ -87,12 +87,12 @@ async fn test_prometheus_metrics_exposed() {
     let client = reqwest::Client::new();
 
     let _ = client
-        .get(format!("http://localhost:{}/basic.txt", http_port))
+        .get(format!("http://localhost:{http_port}/basic.txt"))
         .send()
         .await
         .unwrap();
 
-    let metrics_url = format!("http://localhost:{}/metrics", metrics_port);
+    let metrics_url = format!("http://localhost:{metrics_port}/metrics");
     poll_metrics(&client, &metrics_url)
         .await
         .expect("Prometheus /metrics did not expose any metrics");

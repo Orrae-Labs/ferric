@@ -113,7 +113,7 @@ echo "Hello, World!";
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    let response = reqwest::get(format!("http://localhost:{}/", port))
+    let response = reqwest::get(format!("http://localhost:{port}/"))
         .await
         .unwrap();
 
@@ -185,7 +185,7 @@ echo "Hello, World!"
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    let response = reqwest::get(format!("http://localhost:{}/cgi-bin/index.cgi", port))
+    let response = reqwest::get(format!("http://localhost:{port}/cgi-bin/index.cgi"))
         .await
         .unwrap();
 
@@ -249,7 +249,7 @@ echo "Hello after sleep";
     let client_clone = client.clone();
     let req_future = tokio::spawn(async move {
         client_clone
-            .get(format!("http://localhost:{}/", port))
+            .get(format!("http://localhost:{port}/"))
             .send()
             .await
     });

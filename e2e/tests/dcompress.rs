@@ -42,7 +42,7 @@ async fn test_dynamic_compression_gzip() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/small.txt", port))
+        .get(format!("http://localhost:{port}/small.txt"))
         .header("Accept-Encoding", "gzip")
         .send()
         .await
@@ -93,7 +93,7 @@ async fn test_dynamic_compression_deflate() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/small.txt", port))
+        .get(format!("http://localhost:{port}/small.txt"))
         .header("Accept-Encoding", "deflate")
         .send()
         .await
@@ -144,7 +144,7 @@ async fn test_dynamic_compression_brotli() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/small.txt", port))
+        .get(format!("http://localhost:{port}/small.txt"))
         .header("Accept-Encoding", "br")
         .send()
         .await
@@ -194,7 +194,7 @@ async fn test_dynamic_compression_zstd() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/small.txt", port))
+        .get(format!("http://localhost:{port}/small.txt"))
         .header("Accept-Encoding", "zstd")
         .send()
         .await
@@ -411,8 +411,8 @@ async fn test_dynamic_compression_honors_no_transform() {
 }
 
 /// A client revalidating a compressed response from a proxied backend
-/// sends the compressed ETag. The backend gets its own ETag back, answers
-/// `304 Not Modified`, and the client gets the compressed ETag again.
+/// sends the compressed `ETag`. The backend gets its own `ETag` back, answers
+/// `304 Not Modified`, and the client gets the compressed `ETag` again.
 #[tokio::test]
 async fn test_dynamic_compression_revalidates_through_the_backend() {
     common::ensure_crypto_provider();

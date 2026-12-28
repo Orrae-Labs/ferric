@@ -1,4 +1,4 @@
-//! Inspired by nginx-tests http_keepalive.t.
+//! Inspired by nginx-tests `http_keepalive.t`.
 
 use std::io::Write;
 use std::time::Duration;
@@ -66,7 +66,7 @@ impl KeepaliveTestContext {
 
         let mut config_file = common::create_temp_file();
 
-        let network = format!("e2e-test-keepalive-{}", test_name);
+        let network = format!("e2e-test-keepalive-{test_name}");
 
         let backend = create_backend_container(&network).await.unwrap();
 
@@ -87,8 +87,8 @@ impl KeepaliveTestContext {
             .unwrap();
 
         let client = reqwest::Client::new();
-        let base_url = format!("http://localhost:{}", port);
-        let metrics_url = format!("http://localhost:{}/metrics", metrics_port);
+        let base_url = format!("http://localhost:{port}");
+        let metrics_url = format!("http://localhost:{metrics_port}/metrics");
 
         Self {
             _backend: backend,
@@ -216,8 +216,7 @@ async fn test_keepalive_disabled_creates_separate_connections() {
 
     assert!(
         metrics_body.contains("ferron_proxy_connection_reused=\"0\""),
-        "Expected requests over unpooled connections. Metrics:\n{}",
-        metrics_body
+        "Expected requests over unpooled connections. Metrics:\n{metrics_body}"
     );
 
     let reused_count = metrics_body
@@ -227,7 +226,6 @@ async fn test_keepalive_disabled_creates_separate_connections() {
 
     assert_eq!(
         reused_count, 0,
-        "Expected no connection reuse when keepalive is disabled. Metrics:\n{}",
-        metrics_body
+        "Expected no connection reuse when keepalive is disabled. Metrics:\n{metrics_body}"
     );
 }

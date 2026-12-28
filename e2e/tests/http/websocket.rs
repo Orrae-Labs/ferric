@@ -1,4 +1,4 @@
-//! Inspired by nginx-tests proxy_websocket.t.
+//! Inspired by nginx-tests `proxy_websocket.t`.
 
 use std::io::Write;
 use std::time::Duration;
@@ -69,7 +69,7 @@ impl WsTestContext {
 
         let mut config_file = common::create_temp_file();
 
-        let network = format!("e2e-test-ws-{}", test_name);
+        let network = format!("e2e-test-ws-{test_name}");
 
         let backend = create_backend_container(&network).await.unwrap();
 
@@ -84,7 +84,7 @@ impl WsTestContext {
             .await
             .unwrap();
 
-        let ws_url = format!("ws://localhost:{}/echo", port);
+        let ws_url = format!("ws://localhost:{port}/echo");
 
         Self {
             _backend: backend,
@@ -142,7 +142,7 @@ async fn test_ws_large_text_frame() {
             let received: &str = &text;
             assert_eq!(received, large_msg.as_str());
         }
-        other => panic!("Expected Text message, got {:?}", other),
+        other => panic!("Expected Text message, got {other:?}"),
     }
 
     ws_stream.send(Message::Close(None)).await.ok();
@@ -179,7 +179,7 @@ async fn test_ws_binary_message() {
             let received: &[u8] = &data;
             assert_eq!(received, binary_data.as_slice());
         }
-        other => panic!("Expected Binary message, got {:?}", other),
+        other => panic!("Expected Binary message, got {other:?}"),
     }
 
     ws_stream.send(Message::Close(None)).await.ok();
@@ -200,7 +200,7 @@ async fn test_ws_multiple_messages() {
     let (mut ws_stream, _) = connect_async(&ctx.ws_url).await.expect("Failed to connect");
 
     for i in 0..10 {
-        let msg = format!("message-{}", i);
+        let msg = format!("message-{i}");
         ws_stream
             .send(Message::Text(msg.clone().into()))
             .await
@@ -217,7 +217,7 @@ async fn test_ws_multiple_messages() {
                 let received: &str = &text;
                 assert_eq!(received, msg.as_str());
             }
-            other => panic!("Expected Text message for iteration {}, got {:?}", i, other),
+            other => panic!("Expected Text message for iteration {i}, got {other:?}"),
         }
     }
 
@@ -254,7 +254,7 @@ async fn test_ws_close_handshake() {
             let received: &str = &text;
             assert_eq!(received, "before-close");
         }
-        other => panic!("Expected Text message, got {:?}", other),
+        other => panic!("Expected Text message, got {other:?}"),
     }
 
     // Initiate close with a close code

@@ -360,9 +360,9 @@ async fn a_range_request_gets_identity_bytes() {
 
 /// RFC 9110 section 13.1.2: `If-None-Match` is evaluated against the
 /// selected representation. With a usable offer that is the delta, so the
-/// delta's own ETag matches and the plain file's does not.
+/// delta's own `ETag` matches and the plain file's does not.
 ///
-/// This replaces a test that expected a full `200` for the delta's own ETag,
+/// This replaces a test that expected a full `200` for the delta's own `ETag`,
 /// which pinned the bug: the precondition was checked before the delta was
 /// chosen.
 #[tokio::test]
@@ -397,7 +397,7 @@ async fn revalidation_compares_with_the_selected_delta() {
         assert_eq!(status, StatusCode::NOT_MODIFIED, "{if_none_match}");
         assert_eq!(header(&response, "etag"), delta_etag);
         assert_dictionary_vary(&response);
-        assert!(body.is_empty());
+        assert_eq!(body, b"");
     }
 
     // The same condition on POST fails, and the 412 names the delta.

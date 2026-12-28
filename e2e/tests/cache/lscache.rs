@@ -136,7 +136,7 @@ impl LSCacheTestContext {
         Self {
             _backend: backend,
             _ferron: ferron,
-            base_url: format!("http://localhost:{}", port),
+            base_url: format!("http://localhost:{port}"),
             client: reqwest::Client::new(),
             _config_file: config_file,
         }
@@ -1203,8 +1203,7 @@ async fn test_lscache_purge_stale_flag() {
         .to_string();
     assert!(
         cache_status.contains("revalidated"),
-        "Cache-Status should be revalidated after a stale purge, got: {}",
-        cache_status
+        "Cache-Status should be revalidated after a stale purge, got: {cache_status}"
     );
     assert_eq!(resp.text().await.unwrap(), "stale-v2");
 }

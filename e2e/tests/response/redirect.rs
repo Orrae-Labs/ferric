@@ -70,7 +70,7 @@ async fn test_redirecting() {
         .unwrap();
 
     let response = client
-        .get(format!("http://localhost:{}/", port))
+        .get(format!("http://localhost:{port}/"))
         .send()
         .await
         .unwrap();
@@ -126,7 +126,7 @@ async fn test_trailing_slash_redirect_disabled() {
         .build()
         .unwrap();
     let response = client
-        .get(format!("http://localhost:{}/subdir", port))
+        .get(format!("http://localhost:{port}/subdir"))
         .send()
         .await
         .unwrap();
@@ -134,14 +134,12 @@ async fn test_trailing_slash_redirect_disabled() {
 
     assert!(
         status != 301 && status != 308 && status != 302,
-        "trailing_slash_redirect false should prevent redirect, got status: {}",
-        status
+        "trailing_slash_redirect false should prevent redirect, got status: {status}"
     );
 
     assert!(
         status == 200 || status == 403,
-        "Expected 200 (directory listing/index) or 403 (if disabled), got: {}",
-        status
+        "Expected 200 (directory listing/index) or 403 (if disabled), got: {status}"
     );
 }
 
@@ -186,7 +184,7 @@ async fn test_trailing_slash_redirect_noindex() {
         .build()
         .unwrap();
     let response = client
-        .get(format!("http://localhost:{}/subdir", port))
+        .get(format!("http://localhost:{port}/subdir"))
         .send()
         .await
         .unwrap();
@@ -194,8 +192,7 @@ async fn test_trailing_slash_redirect_noindex() {
 
     assert!(
         status == 301 || status == 308 || status == 302 || status == 307,
-        "Expected a redirect (301/308/302/307), got status: {}",
-        status
+        "Expected a redirect (301/308/302/307), got status: {status}"
     );
 }
 
@@ -235,7 +232,7 @@ async fn test_trailing_slash_redirect_index() {
         .build()
         .unwrap();
     let response = client
-        .get(format!("http://localhost:{}/subdir", port))
+        .get(format!("http://localhost:{port}/subdir"))
         .send()
         .await
         .unwrap();
@@ -243,7 +240,6 @@ async fn test_trailing_slash_redirect_index() {
 
     assert!(
         status == 301 || status == 308 || status == 302 || status == 307,
-        "Expected a redirect (301/308/302/307), got status: {}",
-        status,
+        "Expected a redirect (301/308/302/307), got status: {status}",
     );
 }

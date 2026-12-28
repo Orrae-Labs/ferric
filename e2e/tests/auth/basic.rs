@@ -44,7 +44,7 @@ async fn test_http_auth_success() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .basic_auth("test", Some("test"))
         .send()
         .await
@@ -98,7 +98,7 @@ async fn test_http_auth_failure() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .basic_auth("test", Some("wrong_password"))
         .send()
         .await
@@ -164,7 +164,7 @@ async fn test_http_auth_too_many_attempts() {
         reqwest::StatusCode::TOO_MANY_REQUESTS,
     ] {
         let response = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .basic_auth("test", Some("wrong_password"))
             .send()
             .await

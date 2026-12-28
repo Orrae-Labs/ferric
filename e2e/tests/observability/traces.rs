@@ -51,7 +51,7 @@ async fn test_otlp_traces_exported() {
     let client = reqwest::Client::new();
 
     let _ = client
-        .get(format!("http://localhost:{}/basic.txt", http_port))
+        .get(format!("http://localhost:{http_port}/basic.txt"))
         .send()
         .await
         .unwrap();
@@ -59,7 +59,7 @@ async fn test_otlp_traces_exported() {
     // Assert on the decoded span, not just on payload counts: wait for the
     // request span itself to arrive so stage spans from earlier batches do
     // not end the poll early.
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
     poll_received(&client, &received_url, |json| {
         json.get("spans")
             .and_then(|spans| spans.as_array())
@@ -162,12 +162,12 @@ unsampled.example.com:80 {
         .unwrap();
 
     let client = reqwest::Client::new();
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
 
     // The host with `trace_sampling always_off` must not export anything.
     for _ in 0..5 {
         let _ = client
-            .get(format!("http://localhost:{}/basic.txt", http_port))
+            .get(format!("http://localhost:{http_port}/basic.txt"))
             .header("Host", "unsampled.example.com")
             .send()
             .await
@@ -177,7 +177,7 @@ unsampled.example.com:80 {
     // Control: a span of the sampled host, finished after the requests above,
     // reaches the collector.
     let _ = client
-        .get(format!("http://localhost:{}/control.txt", http_port))
+        .get(format!("http://localhost:{http_port}/control.txt"))
         .header("Host", "sampled.example.com")
         .send()
         .await

@@ -90,7 +90,7 @@ async fn test_same_upstream_retry_default_succeeds() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("http://localhost:{}/unstable?unsafe=true", port))
+        .get(format!("http://localhost:{port}/unstable?unsafe=true"))
         .send()
         .await
         .unwrap();
@@ -140,7 +140,7 @@ async fn test_same_upstream_retry_disabled_fails() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("http://localhost:{}/unstable?unsafe=true", port))
+        .get(format!("http://localhost:{port}/unstable?unsafe=true"))
         .send()
         .await
         .unwrap();
@@ -188,7 +188,7 @@ async fn test_same_upstream_retry_two_recovers() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("http://localhost:{}/unstable?unsafe=true", port))
+        .get(format!("http://localhost:{port}/unstable?unsafe=true"))
         .send()
         .await
         .unwrap();
@@ -239,7 +239,7 @@ async fn test_same_upstream_retry_non_idempotent_no_retry() {
     let client = reqwest::Client::new();
     // POST to /unsafe always destroys the socket; non-idempotent must not be retried
     let response = client
-        .post(format!("http://localhost:{}/unsafe", port))
+        .post(format!("http://localhost:{port}/unsafe"))
         .body("hello")
         .send()
         .await

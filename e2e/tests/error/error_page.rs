@@ -1,4 +1,4 @@
-//! Inspired by nginx-tests http_error_page.t: https://github.com/nginx/nginx-tests/blob/master/http_error_page.t
+//! Inspired by nginx-tests `http_error_page.t`: <https://github.com/nginx/nginx-tests/blob/master/http_error_page.t>
 
 use std::io::Write;
 
@@ -53,7 +53,7 @@ async fn test_error_page_cascading() {
         .unwrap();
 
     let response = client
-        .get(format!("http://localhost:{}/nonexistent.html", port))
+        .get(format!("http://localhost:{port}/nonexistent.html"))
         .send()
         .await
         .unwrap();
@@ -72,7 +72,7 @@ async fn test_error_page_cascading() {
     assert_eq!(location, "/fallback.html");
 
     let response = client
-        .get(format!("http://localhost:{}/fallback.html", port))
+        .get(format!("http://localhost:{port}/fallback.html"))
         .send()
         .await
         .unwrap();

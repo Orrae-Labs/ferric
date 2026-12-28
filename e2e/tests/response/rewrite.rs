@@ -82,7 +82,7 @@ async fn test_url_rewriting() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/", port))
+        .get(format!("http://localhost:{port}/"))
         .send()
         .await
         .unwrap();
@@ -91,7 +91,7 @@ async fn test_url_rewriting() {
     assert_eq!(response.text().await.unwrap(), "test content");
 
     let response = client
-        .get(format!("http://localhost:{}/basic", port))
+        .get(format!("http://localhost:{port}/basic"))
         .send()
         .await
         .unwrap();
@@ -100,7 +100,7 @@ async fn test_url_rewriting() {
     assert_eq!(response.text().await.unwrap(), "test content");
 
     let response = client
-        .get(format!("http://localhost:{}/chain/foo", port))
+        .get(format!("http://localhost:{port}/chain/foo"))
         .send()
         .await
         .unwrap();

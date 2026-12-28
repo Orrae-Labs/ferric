@@ -83,7 +83,7 @@ async fn test_url_canonicalization_rejects_null_bytes() {
     );
 
     let response = client
-        .get(format!("{}/path%00/file", ferron_addr))
+        .get(format!("{ferron_addr}/path%00/file"))
         .send()
         .await
         .expect("Failed to send request");
@@ -95,7 +95,7 @@ async fn test_url_canonicalization_rejects_null_bytes() {
     );
 
     let response = client
-        .get(format!("{}/path%2500/file", ferron_addr))
+        .get(format!("{ferron_addr}/path%2500/file"))
         .send()
         .await
         .expect("Failed to send request");
@@ -142,7 +142,7 @@ async fn test_url_canonicalization_rejects_triple_encoding() {
     // %25252F: triply-encoded "/" (%25 -> %, %25 -> %, %2F -> /)
     // Ferron should reject this as excessive encoding
     let response = client
-        .get(format!("{}/path%25252Ftest", ferron_addr))
+        .get(format!("{ferron_addr}/path%25252Ftest"))
         .send()
         .await
         .expect("Failed to send request");
@@ -154,7 +154,7 @@ async fn test_url_canonicalization_rejects_triple_encoding() {
     );
 
     let response = client
-        .get(format!("{}/path%252Ftest", ferron_addr))
+        .get(format!("{ferron_addr}/path%252Ftest"))
         .send()
         .await
         .expect("Failed to send request");
@@ -202,8 +202,7 @@ async fn test_url_canonicalization_rejects_literal_control_chars() {
 
     assert_eq!(
         status, 400,
-        "Literal tab in path should be rejected with 400, got: {}",
-        status
+        "Literal tab in path should be rejected with 400, got: {status}"
     );
 
     // Send raw HTTP with literal null byte (0x00) in path
@@ -239,8 +238,7 @@ async fn test_url_canonicalization_rejects_literal_control_chars() {
 
     assert_eq!(
         status, 400,
-        "Literal null byte in path should be rejected with 400, got: {}",
-        status
+        "Literal null byte in path should be rejected with 400, got: {status}"
     );
 }
 
@@ -287,8 +285,7 @@ async fn test_multiple_host_headers_rejected() {
 
     assert_eq!(
         status, 400,
-        "Multiple Host headers should be rejected with 400, got: {}\nFull response: {}",
-        status, response
+        "Multiple Host headers should be rejected with 400, got: {status}\nFull response: {response}"
     );
 }
 
@@ -335,7 +332,6 @@ async fn test_host_header_trailing_dot_normalized() {
 
     assert_eq!(
         status, 200,
-        "Host with trailing dot should be normalized and served correctly, got: {}\nFull response: {}",
-        status, response
+        "Host with trailing dot should be normalized and served correctly, got: {status}\nFull response: {response}"
     );
 }

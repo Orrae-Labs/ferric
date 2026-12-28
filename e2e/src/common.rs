@@ -75,6 +75,7 @@ fn log_text(log: Result<Vec<u8>, TestcontainersError>) -> String {
 }
 
 #[cfg(unix)]
+#[must_use]
 pub fn create_temp_dir() -> tempfile::TempDir {
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits(0o000).unwrap());
     tempfile::Builder::new()
@@ -89,6 +90,7 @@ pub fn create_temp_dir() -> tempfile::TempDir {
 }
 
 #[cfg(unix)]
+#[must_use]
 pub fn create_temp_file() -> tempfile::NamedTempFile {
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits(0o000).unwrap());
     tempfile::Builder::new()

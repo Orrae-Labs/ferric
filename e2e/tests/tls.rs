@@ -162,7 +162,7 @@ async fn test_tls_http_1() {
         .unwrap();
 
     let response = client
-        .get(format!("https://localhost:{}/", port))
+        .get(format!("https://localhost:{port}/"))
         .send()
         .await
         .unwrap();
@@ -226,7 +226,7 @@ async fn test_tls_http_2() {
         .unwrap();
 
     let response = client
-        .get(format!("https://localhost:{}/", port))
+        .get(format!("https://localhost:{port}/"))
         .send()
         .await
         .unwrap();
@@ -306,7 +306,7 @@ async fn test_tls_http_3() {
 
     let conn = client_endpoint
         .connect(
-            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), port)),
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
             "localhost",
         )
         .unwrap()
@@ -321,7 +321,7 @@ async fn test_tls_http_3() {
 
     let request = async move {
         let req = http::Request::builder()
-            .uri(format!("https://localhost:{}/", port))
+            .uri(format!("https://localhost:{port}/"))
             .body(())
             .unwrap();
         let mut stream = send_request.send_request(req).await?;
@@ -915,7 +915,7 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
 
     // 1. First connection to get a ticket
     let connector = TlsConnector::from(client_config.clone());
-    let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{}", port))
+    let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
         .await
         .unwrap();
     let domain = ServerName::try_from("localhost").unwrap();
@@ -943,7 +943,7 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
         );
     }
     // 2. Second connection to verify resumption
-    let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{}", port))
+    let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
         .await
         .unwrap();
     let mut tls_stream = connector.connect(domain, stream).await.unwrap();
@@ -1028,7 +1028,7 @@ async fn test_tls_session_tickets_auto_rotate_enabled() {
 
     // 1. First connection to get a ticket
     let connector = TlsConnector::from(client_config.clone());
-    let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{}", port))
+    let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
         .await
         .unwrap();
     let domain = ServerName::try_from("localhost").unwrap();
@@ -1044,7 +1044,7 @@ async fn test_tls_session_tickets_auto_rotate_enabled() {
 
     // 2. Second connection to verify resumption
     {
-        let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{}", port))
+        let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
             .await
             .unwrap();
         let mut tls_stream = connector.connect(domain.clone(), stream).await.unwrap();
@@ -1058,7 +1058,7 @@ async fn test_tls_session_tickets_auto_rotate_enabled() {
 
     // At this point, initial session ticket key is rotated away...
     {
-        let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{}", port))
+        let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
             .await
             .unwrap();
         let mut tls_stream = connector.connect(domain, stream).await.unwrap();

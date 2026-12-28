@@ -91,7 +91,7 @@ async fn test_retry_interval_recovers() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("http://localhost:{}/unstable?unsafe=true", port))
+        .get(format!("http://localhost:{port}/unstable?unsafe=true"))
         .send()
         .await
         .unwrap();

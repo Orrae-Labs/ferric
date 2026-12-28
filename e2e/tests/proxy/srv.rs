@@ -122,7 +122,7 @@ zone "." {{
         .unwrap();
 
     let zone_file = format!(
-        r#"$TTL 300
+        r"$TTL 300
 @   IN  SOA bind9. admin.backend.test. (
             2024051901  ; serial
             3600        ; refresh
@@ -135,7 +135,7 @@ zone "." {{
 
 _http._tcp.backend.test. IN SRV 10 60 3000 backend.backend.test.
 backend.backend.test. IN A {backend_ip}
-"#
+"
     );
 
     std::fs::write(
@@ -153,7 +153,7 @@ backend.backend.test. IN A {backend_ip}
         .get_host_port_ipv4(ContainerPort::Tcp(53))
         .await
         .unwrap();
-    println!("--- BIND9 IP: {}, Port: {} ---", bind9_ip_str, bind9_port);
+    println!("--- BIND9 IP: {bind9_ip_str}, Port: {bind9_port} ---");
 
     resolv_conf
         .as_file_mut()
@@ -169,13 +169,13 @@ backend.backend.test. IN A {backend_ip}
     ferron_config
         .as_file_mut()
         .write_all(
-            br#"
+            br"
 *:80 {
   proxy {
     srv _http._tcp.backend.test
   }
 }
-"#,
+",
         )
         .unwrap();
 
@@ -277,7 +277,7 @@ zone "." {{
     // SRV record with priority 10 (higher priority = lower number)
     // and priority 20 (lower priority = higher number)
     let zone_file = format!(
-        r#"$TTL 300
+        r"$TTL 300
 @   IN  SOA bind9. admin.priority.test. (
             2024051901  ; serial
             3600        ; refresh
@@ -292,7 +292,7 @@ _http._tcp.priority.test. IN SRV 10 60 3000 backend-high.priority.test.
 _http._tcp.priority.test. IN SRV 20 60 3000 backend-low.priority.test.
 backend-high.priority.test. IN A {backend1_ip}
 backend-low.priority.test. IN A {backend2_ip}
-"#
+"
     );
 
     std::fs::write(
@@ -319,13 +319,13 @@ backend-low.priority.test. IN A {backend2_ip}
     ferron_config
         .as_file_mut()
         .write_all(
-            br#"
+            br"
 *:80 {
   proxy {
     srv _http._tcp.priority.test
   }
 }
-"#,
+",
         )
         .unwrap();
 

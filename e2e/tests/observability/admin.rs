@@ -74,14 +74,14 @@ async fn test_admin_status_and_config() {
     let client = reqwest::Client::new();
 
     let resp = client
-        .get(format!("http://localhost:{}/health", admin_port))
+        .get(format!("http://localhost:{admin_port}/health"))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
     let resp = client
-        .get(format!("http://localhost:{}/status", admin_port))
+        .get(format!("http://localhost:{admin_port}/status"))
         .send()
         .await
         .unwrap();
@@ -93,7 +93,7 @@ async fn test_admin_status_and_config() {
     assert!(json.get("config_file_mtime").is_some());
 
     let resp = client
-        .get(format!("http://localhost:{}/config", admin_port))
+        .get(format!("http://localhost:{admin_port}/config"))
         .send()
         .await
         .unwrap();
@@ -103,7 +103,7 @@ async fn test_admin_status_and_config() {
     assert!(json.get("ports").is_some());
 
     let resp = client
-        .post(format!("http://localhost:{}/reload", admin_port))
+        .post(format!("http://localhost:{admin_port}/reload"))
         .send()
         .await
         .unwrap();

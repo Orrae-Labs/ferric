@@ -36,15 +36,13 @@ async fn create_ferron_container(
 async fn wait_until_ready(port: u16, send: &[u8], expected: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
-        if std::time::Instant::now() > deadline {
-            panic!("Timed out waiting for container on port {port}");
-        }
-        let mut stream = match TcpStream::connect(("127.0.0.1", port)).await {
-            Ok(s) => s,
-            Err(_) => {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                continue;
-            }
+        assert!(
+            std::time::Instant::now() <= deadline,
+            "Timed out waiting for container on port {port}"
+        );
+        let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            continue;
         };
         if stream.write_all(send).await.is_err() {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -309,10 +307,7 @@ async fn test_proxy_protocol_malformed_rejected() {
         Err(elapsed) => panic!("Expected connection to be dropped, but it stayed open: {elapsed}"),
         Ok(Ok(n)) => {
             let resp = String::from_utf8_lossy(&buf[..n]);
-            panic!(
-                "Expected connection to be dropped, but got response ({} bytes): {}",
-                n, resp
-            );
+            panic!("Expected connection to be dropped, but got response ({n} bytes): {resp}");
         }
     }
 }

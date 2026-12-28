@@ -57,15 +57,11 @@ async fn test_early_hints_h1() {
         }
     }
     let response = String::from_utf8_lossy(&response_bytes);
-    println!(
-        "--- RAW RESPONSE ---\n{}\n--- END RAW RESPONSE ---",
-        response
-    );
+    println!("--- RAW RESPONSE ---\n{response}\n--- END RAW RESPONSE ---");
 
     assert!(
         response.contains("HTTP/1.1 103 Early Hints"),
-        "Should contain 103 Early Hints, got: {}",
-        response
+        "Should contain 103 Early Hints, got: {response}"
     );
     assert!(
         response

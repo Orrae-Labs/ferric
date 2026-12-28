@@ -1,4 +1,4 @@
-//! Inspired by nginx-tests http_method.t: https://github.com/nginx/nginx-tests/blob/master/http_method.t
+//! Inspired by nginx-tests `http_method.t`: <https://github.com/nginx/nginx-tests/blob/master/http_method.t>
 
 use std::io::Write;
 
@@ -81,7 +81,7 @@ async fn test_method_get() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("http://localhost:{}/method", port))
+        .get(format!("http://localhost:{port}/method"))
         .send()
         .await
         .unwrap();
@@ -124,7 +124,7 @@ async fn test_method_head() {
 
     let client = reqwest::Client::new();
     let response = client
-        .head(format!("http://localhost:{}/method", port))
+        .head(format!("http://localhost:{port}/method"))
         .send()
         .await
         .unwrap();
@@ -171,7 +171,7 @@ async fn test_method_post() {
 
     let client = reqwest::Client::new();
     let response = client
-        .post(format!("http://localhost:{}/method", port))
+        .post(format!("http://localhost:{port}/method"))
         .body("test body")
         .send()
         .await
@@ -217,7 +217,7 @@ async fn test_method_options() {
     let response = client
         .request(
             reqwest::Method::OPTIONS,
-            format!("http://localhost:{}/method", port),
+            format!("http://localhost:{port}/method"),
         )
         .send()
         .await

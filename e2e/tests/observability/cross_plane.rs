@@ -57,12 +57,12 @@ async fn test_control_plane_global_metadata_in_traces() {
     let client = reqwest::Client::new();
 
     let _ = client
-        .get(format!("http://localhost:{}/index.html", http_port))
+        .get(format!("http://localhost:{http_port}/index.html"))
         .send()
         .await
         .unwrap();
 
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
     poll_received(&client, &received_url, |json| {
         json["spans"].as_array().is_some_and(|spans| {
             spans.iter().any(|span| {
@@ -140,13 +140,13 @@ example.com:80 {
     let client = reqwest::Client::new();
 
     let _ = client
-        .get(format!("http://localhost:{}/index.html", http_port))
+        .get(format!("http://localhost:{http_port}/index.html"))
         .header("Host", "example.com")
         .send()
         .await
         .unwrap();
 
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
     poll_received(&client, &received_url, |json| {
         json["spans"].as_array().is_some_and(|spans| {
             spans
@@ -215,12 +215,12 @@ async fn test_control_plane_span_links_in_traces() {
     let client = reqwest::Client::new();
 
     let _ = client
-        .get(format!("http://localhost:{}/index.html", http_port))
+        .get(format!("http://localhost:{http_port}/index.html"))
         .send()
         .await
         .unwrap();
 
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
     poll_received(&client, &received_url, |json| {
         json["spans"].as_array().is_some_and(|spans| {
             spans

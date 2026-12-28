@@ -91,7 +91,7 @@ impl StaticTestContext {
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
-        let base_url = format!("http://localhost:{}", port);
+        let base_url = format!("http://localhost:{port}");
         let client = reqwest::Client::builder()
             .no_gzip()
             .no_brotli()
@@ -360,7 +360,7 @@ async fn test_etags() {
     let response = ctx
         .client
         .get(format!("{}/basic.txt", ctx.base_url))
-        .header(header::IF_NONE_MATCH, format!("{}, \"something\"", etag))
+        .header(header::IF_NONE_MATCH, format!("{etag}, \"something\""))
         .send()
         .await
         .unwrap();
@@ -566,7 +566,7 @@ async fn test_multipart_range_content() {
 
     let boundary = content_type.split("boundary=").nth(1).unwrap().to_string();
 
-    let parts: Vec<&str> = body_str.split(&format!("--{}", boundary)).collect();
+    let parts: Vec<&str> = body_str.split(&format!("--{boundary}")).collect();
     // parts[0] = preamble (empty), parts[last] = "--\r\n" (epilogue)
     // Intermediate parts are actual range data
 
@@ -574,7 +574,7 @@ async fn test_multipart_range_content() {
         let trimmed = part.trim_start_matches("\r\n");
         if let Some(body_section) = trimmed.split_once("\r\n\r\n") {
             let part_body = body_section.1.trim_end_matches("\r\n");
-            assert!(!part_body.is_empty(), "part {} should have content", i);
+            assert!(!part_body.is_empty(), "part {i} should have content");
         }
     }
 }

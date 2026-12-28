@@ -119,15 +119,11 @@ async fn test_forward_proxy_connect_port_80() {
 
     let stderr = e2e::common::stderr_text(&ctx.ferron).await;
     let stdout = e2e::common::stdout_text(&ctx.ferron).await;
-    eprintln!(
-        "--- Ferron stdout:\n{}\n--- Ferron stderr:\n{}\n--- END",
-        stdout, stderr
-    );
+    eprintln!("--- Ferron stdout:\n{stdout}\n--- Ferron stderr:\n{stderr}\n--- END");
 
     assert!(
         response.starts_with("HTTP/1.1 200"),
-        "CONNECT tunnel should return 200, got: {}",
-        response
+        "CONNECT tunnel should return 200, got: {response}"
     );
 
     let http_request = "GET / HTTP/1.1\r\nHost: backend:3000\r\nConnection: close\r\n\r\n";

@@ -92,7 +92,7 @@ async fn test_log_rotation_basic() {
 
     for _ in 0..20 {
         let resp = client
-            .get(format!("http://localhost:{}/", port))
+            .get(format!("http://localhost:{port}/"))
             .send()
             .await
             .unwrap();
@@ -155,7 +155,7 @@ async fn test_log_rotation_keep_limit() {
 
     for _ in 0..50 {
         let resp = client
-            .get(format!("http://localhost:{}/", port))
+            .get(format!("http://localhost:{port}/"))
             .send()
             .await
             .unwrap();
@@ -213,7 +213,7 @@ async fn test_log_rotation_keep_zero() {
 
     for _ in 0..30 {
         let resp = client
-            .get(format!("http://localhost:{}/", port))
+            .get(format!("http://localhost:{port}/"))
             .send()
             .await
             .unwrap();
@@ -261,7 +261,7 @@ async fn test_log_rotation_disabled() {
 
     for _ in 0..10 {
         let resp = client
-            .get(format!("http://localhost:{}/", port))
+            .get(format!("http://localhost:{port}/"))
             .send()
             .await
             .unwrap();

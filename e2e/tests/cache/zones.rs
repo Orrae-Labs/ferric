@@ -90,7 +90,7 @@ async fn test_cache_zone_global_shared() {
     let client = reqwest::Client::new();
 
     let resp = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .header("Host", "host-a.example.com")
         .send()
         .await
@@ -110,7 +110,7 @@ async fn test_cache_zone_global_shared() {
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"host-a-content");
 
     let resp = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .header("Host", "host-a.example.com")
         .send()
         .await
@@ -126,7 +126,7 @@ async fn test_cache_zone_global_shared() {
     assert!(is_cache_hit(&resp), "expected hit, got: {cache_status}");
 
     let resp = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .header("Host", "host-b.example.com")
         .send()
         .await
@@ -146,7 +146,7 @@ async fn test_cache_zone_global_shared() {
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"host-b-content");
 
     let resp = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .header("Host", "host-b.example.com")
         .send()
         .await
@@ -226,7 +226,7 @@ async fn test_cache_zone_per_host_opt_out() {
 
     // host-a caches in the global zone
     let resp = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .header("Host", "host-a.example.com")
         .send()
         .await
@@ -235,7 +235,7 @@ async fn test_cache_zone_per_host_opt_out() {
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"global-zone");
 
     let resp = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .header("Host", "host-a.example.com")
         .send()
         .await
@@ -254,7 +254,7 @@ async fn test_cache_zone_per_host_opt_out() {
 
     // host-b caches in its own per-host zone (opted out via max_entries)
     let resp = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .header("Host", "host-b.example.com")
         .send()
         .await
@@ -263,7 +263,7 @@ async fn test_cache_zone_per_host_opt_out() {
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"per-host-zone");
 
     let resp = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .header("Host", "host-b.example.com")
         .send()
         .await
@@ -345,7 +345,7 @@ async fn test_cache_zone_named_shared() {
     let client = reqwest::Client::new();
 
     let resp = client
-        .get(format!("http://localhost:{}/page.txt", port))
+        .get(format!("http://localhost:{port}/page.txt"))
         .header("Host", "host-a.example.com")
         .send()
         .await
@@ -365,7 +365,7 @@ async fn test_cache_zone_named_shared() {
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"named-zone-a");
 
     let resp = client
-        .get(format!("http://localhost:{}/page.txt", port))
+        .get(format!("http://localhost:{port}/page.txt"))
         .header("Host", "host-a.example.com")
         .send()
         .await
@@ -384,7 +384,7 @@ async fn test_cache_zone_named_shared() {
 
     // host-b shares the named zone but has its own cache key.
     let resp = client
-        .get(format!("http://localhost:{}/page.txt", port))
+        .get(format!("http://localhost:{port}/page.txt"))
         .header("Host", "host-b.example.com")
         .send()
         .await
@@ -404,7 +404,7 @@ async fn test_cache_zone_named_shared() {
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"named-zone-b");
 
     let resp = client
-        .get(format!("http://localhost:{}/page.txt", port))
+        .get(format!("http://localhost:{port}/page.txt"))
         .header("Host", "host-b.example.com")
         .send()
         .await
@@ -474,7 +474,7 @@ async fn test_cache_zone_per_host_default() {
     let client = reqwest::Client::new();
 
     let resp = client
-        .get(format!("http://localhost:{}/item.txt", port))
+        .get(format!("http://localhost:{port}/item.txt"))
         .header("Host", "host-a.example.com")
         .send()
         .await
@@ -483,7 +483,7 @@ async fn test_cache_zone_per_host_default() {
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"isolated-a");
 
     let resp = client
-        .get(format!("http://localhost:{}/item.txt", port))
+        .get(format!("http://localhost:{port}/item.txt"))
         .header("Host", "host-a.example.com")
         .send()
         .await
@@ -502,7 +502,7 @@ async fn test_cache_zone_per_host_default() {
 
     // host-b has its own per-host zone.
     let resp = client
-        .get(format!("http://localhost:{}/item.txt", port))
+        .get(format!("http://localhost:{port}/item.txt"))
         .header("Host", "host-b.example.com")
         .send()
         .await
@@ -511,7 +511,7 @@ async fn test_cache_zone_per_host_default() {
     assert_eq!(resp.bytes().await.unwrap().as_ref(), b"isolated-b");
 
     let resp = client
-        .get(format!("http://localhost:{}/item.txt", port))
+        .get(format!("http://localhost:{port}/item.txt"))
         .header("Host", "host-b.example.com")
         .send()
         .await

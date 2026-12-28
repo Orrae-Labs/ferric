@@ -74,14 +74,14 @@ async fn test_cache_persistence_survives_restart() {
             .await
             .unwrap();
 
-    common::write_file(webroot_dir.path().join("test.txt"), "persist-v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"persist-v1").unwrap();
 
     let client = reqwest::Client::new();
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    let url = format!("http://localhost:{}/test.txt", port);
+    let url = format!("http://localhost:{port}/test.txt");
 
     let response = client
         .get(&url)
@@ -139,7 +139,7 @@ async fn test_cache_persistence_survives_restart() {
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    let url = format!("http://localhost:{}/test.txt", port);
+    let url = format!("http://localhost:{port}/test.txt");
 
     // The entry must be restored from disk, meaning a cache hit without touching
     // the origin file (the file is gone, so a miss would fail).

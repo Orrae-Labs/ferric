@@ -83,7 +83,7 @@ async fn test_cache_hit() {
         .await
         .unwrap();
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v1").unwrap();
     let response = reqwest::get(format!(
         "http://localhost:{}/test.txt",
         container
@@ -101,7 +101,7 @@ async fn test_cache_hit() {
     );
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v2").unwrap();
     let response = reqwest::get(format!(
         "http://localhost:{}/test.txt",
         container
@@ -153,7 +153,7 @@ async fn test_private_scope_requires_identity_not_ip() {
 
     // Two clients on the same public IP with no identifying cookie must not
     // share private data...
-    common::write_file(webroot_dir.path().join("private.txt"), "one".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("private.txt"), b"one").unwrap();
     let first = reqwest::get(format!("{base_url}private.txt"))
         .await
         .unwrap();
@@ -164,7 +164,7 @@ async fn test_private_scope_requires_identity_not_ip() {
     );
     assert_eq!(&*first.bytes().await.unwrap(), b"one");
 
-    common::write_file(webroot_dir.path().join("private.txt"), "two".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("private.txt"), b"two").unwrap();
     let second = reqwest::get(format!("{base_url}private.txt"))
         .await
         .unwrap();
@@ -203,7 +203,7 @@ async fn test_cache_expiry() {
         .await
         .unwrap();
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v1").unwrap();
     let response = reqwest::get(format!(
         "http://localhost:{}/test.txt",
         container
@@ -223,7 +223,7 @@ async fn test_cache_expiry() {
 
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v2").unwrap();
     let response = reqwest::get(format!(
         "http://localhost:{}/test.txt",
         container
@@ -269,7 +269,7 @@ async fn test_cache_only_if_cached() {
         .await
         .unwrap();
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v1").unwrap();
     let client = reqwest::Client::new();
     let url = format!(
         "http://localhost:{}/test.txt",
@@ -339,7 +339,7 @@ async fn test_cache_request_max_age_revalidates() {
         .await
         .unwrap();
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v1").unwrap();
     let client = reqwest::Client::new();
     let url = format!(
         "http://localhost:{}/test.txt",
@@ -356,7 +356,7 @@ async fn test_cache_request_max_age_revalidates() {
     // max-age=0 forces revalidation while the stored entry is still fresh.
     // Sleep so the rewritten file gets a new Last-Modified timestamp.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v2").unwrap();
     let response = client
         .get(&url)
         .header("Cache-Control", "max-age=0")
@@ -400,8 +400,8 @@ async fn test_cache_request_no_store() {
         .await
         .unwrap();
 
-    common::write_file(webroot_dir.path().join("cached.txt"), "v1".as_bytes()).unwrap();
-    common::write_file(webroot_dir.path().join("fresh.txt"), "f1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("cached.txt"), b"v1").unwrap();
+    common::write_file(webroot_dir.path().join("fresh.txt"), b"f1").unwrap();
     let client = reqwest::Client::new();
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
@@ -409,7 +409,7 @@ async fn test_cache_request_no_store() {
         .unwrap();
 
     let response = client
-        .get(format!("http://localhost:{}/cached.txt", port))
+        .get(format!("http://localhost:{port}/cached.txt"))
         .send()
         .await
         .unwrap();
@@ -418,7 +418,7 @@ async fn test_cache_request_no_store() {
 
     // A no-store request still serves the fresh stored entry (RFC 9111 section 5.2.1.5).
     let response = client
-        .get(format!("http://localhost:{}/cached.txt", port))
+        .get(format!("http://localhost:{port}/cached.txt"))
         .header("Cache-Control", "no-store")
         .send()
         .await
@@ -429,7 +429,7 @@ async fn test_cache_request_no_store() {
 
     // A no-store request that misses is forwarded but its response is not stored.
     let response = client
-        .get(format!("http://localhost:{}/fresh.txt", port))
+        .get(format!("http://localhost:{port}/fresh.txt"))
         .header("Cache-Control", "no-store")
         .send()
         .await
@@ -444,7 +444,7 @@ async fn test_cache_request_no_store() {
 
     // The following request misses again: the no-store response left no entry.
     let response = client
-        .get(format!("http://localhost:{}/fresh.txt", port))
+        .get(format!("http://localhost:{port}/fresh.txt"))
         .send()
         .await
         .unwrap();
@@ -509,13 +509,13 @@ async fn test_cache_purge_authorization() {
         .await
         .unwrap();
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v1").unwrap();
     let client = reqwest::Client::new();
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    let url = || format!("http://localhost:{}/test.txt", port);
+    let url = || format!("http://localhost:{port}/test.txt");
     let purge = |host: &str| {
         client
             .request(reqwest::Method::from_bytes(b"PURGE").unwrap(), url())
@@ -616,13 +616,13 @@ async fn test_cache_purge_scoped_to_requesting_host() {
         .await
         .unwrap();
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v1").unwrap();
     let client = reqwest::Client::new();
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    let url = format!("http://localhost:{}/test.txt", port);
+    let url = format!("http://localhost:{port}/test.txt");
 
     let get = |host: &str| client.get(&url).header("Host", host).send();
     let purge = |host: &str| {
@@ -874,13 +874,13 @@ async fn test_cache_propagation_purge_requires_shared_secret() {
         .await
         .unwrap();
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v1").unwrap();
     let client = reqwest::Client::new();
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    let url = format!("http://localhost:{}/test.txt", port);
+    let url = format!("http://localhost:{port}/test.txt");
 
     let propagated_purge = |secret: Option<&str>| {
         let mut request = client
@@ -965,7 +965,7 @@ async fn test_cache_vary() {
         .await
         .unwrap();
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v1").unwrap();
     let response = reqwest::Client::new()
         .get(format!(
             "http://localhost:{}/test.txt",
@@ -986,7 +986,7 @@ async fn test_cache_vary() {
     );
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v2").unwrap();
     let response = reqwest::Client::new()
         .get(format!(
             "http://localhost:{}/test.txt",
@@ -1063,10 +1063,10 @@ async fn test_cache_vary_cookies() {
             .unwrap()
     );
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v1").unwrap();
 
     let response = client
-        .get(format!("{}/test.txt", base_url))
+        .get(format!("{base_url}/test.txt"))
         .header("Cookie", "session_id=abc")
         .send()
         .await
@@ -1080,7 +1080,7 @@ async fn test_cache_vary_cookies() {
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
     let response = client
-        .get(format!("{}/test.txt", base_url))
+        .get(format!("{base_url}/test.txt"))
         .header("Cookie", "session_id=abc")
         .send()
         .await
@@ -1090,10 +1090,10 @@ async fn test_cache_vary_cookies() {
     assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v2").unwrap();
 
     let response = client
-        .get(format!("{}/test.txt", base_url))
+        .get(format!("{base_url}/test.txt"))
         .header("Cookie", "session_id=xyz")
         .send()
         .await
@@ -1106,9 +1106,9 @@ async fn test_cache_vary_cookies() {
     );
     assert_eq!(&*response.bytes().await.unwrap(), b"v2");
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v3".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v3").unwrap();
     let response = client
-        .get(format!("{}/test.txt", base_url))
+        .get(format!("{base_url}/test.txt"))
         .send()
         .await
         .unwrap();
@@ -1121,7 +1121,7 @@ async fn test_cache_vary_cookies() {
     assert_eq!(&*response.bytes().await.unwrap(), b"v3");
 
     let response = client
-        .get(format!("{}/test.txt", base_url))
+        .get(format!("{base_url}/test.txt"))
         .header("Cookie", "session_id=abc")
         .send()
         .await
@@ -1171,10 +1171,10 @@ async fn test_cache_vary_cookies_multiple() {
             .unwrap()
     );
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v1".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v1").unwrap();
 
     let response = client
-        .get(format!("{}/test.txt", base_url))
+        .get(format!("{base_url}/test.txt"))
         .header("Cookie", "lang=en; theme=dark")
         .send()
         .await
@@ -1188,7 +1188,7 @@ async fn test_cache_vary_cookies_multiple() {
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
     let response = client
-        .get(format!("{}/test.txt", base_url))
+        .get(format!("{base_url}/test.txt"))
         .header("Cookie", "lang=en; theme=dark")
         .send()
         .await
@@ -1198,9 +1198,9 @@ async fn test_cache_vary_cookies_multiple() {
     assert!(is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v1");
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v2".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v2").unwrap();
     let response = client
-        .get(format!("{}/test.txt", base_url))
+        .get(format!("{base_url}/test.txt"))
         .header("Cookie", "lang=en; theme=light")
         .send()
         .await
@@ -1213,9 +1213,9 @@ async fn test_cache_vary_cookies_multiple() {
     );
     assert_eq!(&*response.bytes().await.unwrap(), b"v2");
 
-    common::write_file(webroot_dir.path().join("test.txt"), "v3".as_bytes()).unwrap();
+    common::write_file(webroot_dir.path().join("test.txt"), b"v3").unwrap();
     let response = client
-        .get(format!("{}/test.txt", base_url))
+        .get(format!("{base_url}/test.txt"))
         .header("Cookie", "lang=fr; theme=dark")
         .send()
         .await
@@ -1229,7 +1229,7 @@ async fn test_cache_vary_cookies_multiple() {
     assert_eq!(&*response.bytes().await.unwrap(), b"v3");
 
     let response = client
-        .get(format!("{}/test.txt", base_url))
+        .get(format!("{base_url}/test.txt"))
         .header("Cookie", "lang=en; theme=dark")
         .send()
         .await
@@ -1272,7 +1272,7 @@ impl CacheRevalidationTestContext {
 
         let mut config_file = common::create_temp_file();
 
-        let network = format!("e2e-test-cache-etag-{}", test_name);
+        let network = format!("e2e-test-cache-etag-{test_name}");
         let backend = create_backend_container(&network).await.unwrap();
 
         config_file
@@ -1317,7 +1317,7 @@ impl CacheRevalidationTestContext {
         Self {
             backend,
             _ferron: ferron,
-            base_url: format!("http://localhost:{}", port),
+            base_url: format!("http://localhost:{port}"),
             client: reqwest::Client::new(),
         }
     }
@@ -1356,8 +1356,7 @@ impl CacheRevalidationTestContext {
             .unwrap();
         let resp = reqwest::Client::new()
             .post(format!(
-                "http://localhost:{}/cache-etag/update?id={}",
-                backend_port, id
+                "http://localhost:{backend_port}/cache-etag/update?id={id}"
             ))
             .send()
             .await
@@ -1406,8 +1405,7 @@ async fn test_cache_etag_revalidation_304() {
         .to_string();
     assert!(
         cache_status_header.contains("revalidated"),
-        "Expected revalidated Cache-Status, got: {}",
-        cache_status_header
+        "Expected revalidated Cache-Status, got: {cache_status_header}"
     );
     assert_eq!(resp.text().await.unwrap(), "v1");
 }
@@ -1480,8 +1478,7 @@ async fn test_cache_no_cache_triggers_revalidation() {
         .to_string();
     assert!(
         cache_status.contains("revalidated"),
-        "Expected revalidated Cache-Status for no-cache, got: {}",
-        cache_status
+        "Expected revalidated Cache-Status for no-cache, got: {cache_status}"
     );
     assert_eq!(
         resp.text().await.unwrap(),
@@ -1519,8 +1516,7 @@ async fn test_cache_stale_while_revalidate() {
     // entry.
     let resp = backend
         .post(format!(
-            "http://localhost:{}/cache-swr/update?id=swr-test",
-            backend_port
+            "http://localhost:{backend_port}/cache-swr/update?id=swr-test"
         ))
         .send()
         .await
@@ -1528,8 +1524,7 @@ async fn test_cache_stale_while_revalidate() {
     assert!(resp.status().is_success());
     let resp = backend
         .post(format!(
-            "http://localhost:{}/cache-swr/slow?id=swr-test",
-            backend_port
+            "http://localhost:{backend_port}/cache-swr/slow?id=swr-test"
         ))
         .send()
         .await
@@ -1591,13 +1586,11 @@ async fn test_cache_stale_while_revalidate() {
 
     assert!(
         leader_status.contains("revalidated"),
-        "leader Cache-Status should be revalidated, got: {}",
-        leader_status
+        "leader Cache-Status should be revalidated, got: {leader_status}"
     );
     assert!(
         follower_status.contains("stale-while-revalidate"),
-        "follower Cache-Status should be stale-while-revalidate, got: {}",
-        follower_status
+        "follower Cache-Status should be stale-while-revalidate, got: {follower_status}"
     );
 }
 
@@ -1624,8 +1617,7 @@ async fn test_cache_stale_if_error() {
         .unwrap();
     let resp = reqwest::Client::new()
         .post(format!(
-            "http://localhost:{}/cache-sie/error?id=sie-test",
-            backend_port
+            "http://localhost:{backend_port}/cache-sie/error?id=sie-test"
         ))
         .send()
         .await
@@ -1654,13 +1646,11 @@ async fn test_cache_stale_if_error() {
         .to_string();
     assert!(
         cache_status_header.contains("stale-if-error"),
-        "Cache-Status should label stale-if-error, got: {}",
-        cache_status_header
+        "Cache-Status should label stale-if-error, got: {cache_status_header}"
     );
     assert!(
         !cache_status_header.contains("stale-while-revalidate"),
-        "Cache-Status must not mislabel SIE as stale-while-revalidate, got: {}",
-        cache_status_header
+        "Cache-Status must not mislabel SIE as stale-while-revalidate, got: {cache_status_header}"
     );
 
     assert_eq!(

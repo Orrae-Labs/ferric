@@ -121,7 +121,7 @@ zone "." {
         .unwrap();
 
     let zone_file = format!(
-        r#"$TTL 1
+        r"$TTL 1
 @   IN  SOA bind9. admin.dns.test. (
             2024051901  ; serial
             3600        ; refresh
@@ -133,11 +133,11 @@ zone "." {
     IN  NS  bind9.
 
 backend.dns.test. IN A {backend_ip}
-"#
+"
     );
 
     let alt_zone_file = format!(
-        r#"$TTL 1
+        r"$TTL 1
 @   IN  SOA bind9. admin.dns.test. (
             2024051901  ; serial
             3600        ; refresh
@@ -149,7 +149,7 @@ backend.dns.test. IN A {backend_ip}
     IN  NS  bind9.
 
 backend.dns.test. IN A {another_backend_ip}
-"#
+"
     );
 
     std::fs::write(zones_dir.path().join("db.dns.test"), zone_file.as_bytes()).unwrap();
@@ -173,13 +173,13 @@ backend.dns.test. IN A {another_backend_ip}
     ferron_config
         .as_file_mut()
         .write_all(
-            br#"
+            br"
 *:80 {
   proxy {
     upstream http://backend.dns.test:3000
   }
 }
-"#,
+",
         )
         .unwrap();
 

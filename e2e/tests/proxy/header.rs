@@ -104,21 +104,14 @@ async fn test_proxy_header_end_to_end() {
     if !response.contains("403") {
         let stdout = e2e::common::stdout_text(&ferron_a).await;
         let stderr = e2e::common::stderr_text(&ferron_a).await;
-        println!(
-            "--- Ferron A stdout ---\n{}\n--- Ferron A stderr ---\n{}\n---",
-            stdout, stderr
-        );
+        println!("--- Ferron A stdout ---\n{stdout}\n--- Ferron A stderr ---\n{stderr}\n---");
 
         let stdout_b = e2e::common::stdout_text(&ferron_b).await;
         let stderr_b = e2e::common::stderr_text(&ferron_b).await;
-        println!(
-            "--- Ferron B stdout ---\n{}\n--- Ferron B stderr ---\n{}\n---",
-            stdout_b, stderr_b
-        );
+        println!("--- Ferron B stdout ---\n{stdout_b}\n--- Ferron B stderr ---\n{stderr_b}\n---");
     }
     assert!(
         response.contains("403"),
-        "Should be blocked by Ferron B, got: {}",
-        response
+        "Should be blocked by Ferron B, got: {response}"
     );
 }

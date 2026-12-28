@@ -24,7 +24,7 @@ async fn create_statsd_container(
 async fn generate_requests(client: &reqwest::Client, http_port: u16) {
     for _ in 0..3 {
         let _ = client
-            .get(format!("http://localhost:{}/basic.txt", http_port))
+            .get(format!("http://localhost:{http_port}/basic.txt"))
             .send()
             .await
             .unwrap();
@@ -91,7 +91,7 @@ async fn test_statsd_metrics_emitted_datadog() {
     let client = reqwest::Client::new();
     generate_requests(&client, http_port).await;
 
-    let received_url = format!("http://localhost:{}/received", statsd_http_port);
+    let received_url = format!("http://localhost:{statsd_http_port}/received");
 
     // Counter with the configured prefix and `c` type.
     let payload = wait_for_datagram(
@@ -114,15 +114,13 @@ async fn test_statsd_metrics_emitted_datadog() {
         joined
             .lines()
             .any(|l| l.ends_with("|h") || l.contains("|h|#")),
-        "no `h` histogram datagram received, got:\n{}",
-        joined
+        "no `h` histogram datagram received, got:\n{joined}"
     );
 
     // Tags are present in datadog mode.
     assert!(
         joined.contains("|#"),
-        "no DogStatsD tags received, got:\n{}",
-        joined
+        "no DogStatsD tags received, got:\n{joined}"
     );
 
     statsd.stop().await.unwrap();
@@ -171,7 +169,7 @@ async fn test_statsd_vanilla_mode() {
     let client = reqwest::Client::new();
     generate_requests(&client, http_port).await;
 
-    let received_url = format!("http://localhost:{}/received", statsd_http_port);
+    let received_url = format!("http://localhost:{statsd_http_port}/received");
 
     let payload = wait_for_datagram(
         &client,
@@ -191,14 +189,12 @@ async fn test_statsd_vanilla_mode() {
     // Histogram with the vanilla `ms` timer type.
     assert!(
         joined.lines().any(|l| l.ends_with("|ms")),
-        "no `ms` timer datagram received, got:\n{}",
-        joined
+        "no `ms` timer datagram received, got:\n{joined}"
     );
 
     assert!(
         !joined.contains("|#"),
-        "unexpected DogStatsD tags in vanilla mode, got:\n{}",
-        joined
+        "unexpected DogStatsD tags in vanilla mode, got:\n{joined}"
     );
 
     statsd.stop().await.unwrap();
@@ -262,7 +258,7 @@ async fn test_statsd_baggage_promotion() {
 
     for _ in 0..3 {
         let _ = client
-            .get(format!("http://localhost:{}/basic.txt", http_port))
+            .get(format!("http://localhost:{http_port}/basic.txt"))
             .header("baggage", "tenant.id=acme,other=skip")
             .send()
             .await
@@ -270,7 +266,7 @@ async fn test_statsd_baggage_promotion() {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
 
-    let received_url = format!("http://localhost:{}/received", statsd_http_port);
+    let received_url = format!("http://localhost:{statsd_http_port}/received");
 
     let payload = wait_for_datagram(&client, &received_url, "tenant.id:acme")
         .await
@@ -285,8 +281,7 @@ async fn test_statsd_baggage_promotion() {
 
     assert!(
         !joined.contains("other:skip"),
-        "unpromoted baggage leaked as a tag, got:\n{}",
-        joined
+        "unpromoted baggage leaked as a tag, got:\n{joined}"
     );
 
     statsd.stop().await.unwrap();

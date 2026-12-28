@@ -88,7 +88,7 @@ async fn test_cgi_hello_world() {
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    let response = reqwest::get(format!("http://localhost:{}/cgi-bin/hello.cgi", port))
+    let response = reqwest::get(format!("http://localhost:{port}/cgi-bin/hello.cgi"))
         .await
         .unwrap();
 

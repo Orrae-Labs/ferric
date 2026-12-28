@@ -81,7 +81,7 @@ async fn test_rate_limiting_redis_basic() {
     let mut rejected = 0;
     for _ in 0..4 {
         let response = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .send()
             .await
             .expect("request failed");
@@ -140,7 +140,7 @@ async fn test_rate_limiting_redis_fail_open() {
 
     for _ in 0..3 {
         let response = client
-            .get(format!("http://localhost:{}/test.txt", port))
+            .get(format!("http://localhost:{port}/test.txt"))
             .send()
             .await
             .expect("request failed");

@@ -84,7 +84,7 @@ async fn wait_for_socket_in_container(
 // missing exit code counts as a refused connection, and so does an exec error.
 async fn exec_curl_tcp_should_fail(container: &ContainerAsync<GenericImage>, port: u16) -> bool {
     use testcontainers::core::ExecCommand;
-    let url = format!("http://127.0.0.1:{}/", port);
+    let url = format!("http://127.0.0.1:{port}/");
     let exec = ExecCommand::new(vec!["curl", "-s", "--connect-timeout", "2", &url]);
     match container.exec(exec).await {
         Ok(r) => {
@@ -164,8 +164,7 @@ while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
                 std::time::Duration::from_secs(10)
             )
             .await,
-            "Unix socket should appear at {} inside container",
-            container_socket_path
+            "Unix socket should appear at {container_socket_path} inside container"
         );
 
         assert!(
@@ -185,13 +184,11 @@ while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
 
         assert_eq!(
             code, 200,
-            "Expected 200 over Unix socket, got {} stderr={}",
-            code, stderr
+            "Expected 200 over Unix socket, got {code} stderr={stderr}"
         );
         assert!(
             body.contains("hello from unix absolute"),
-            "Body mismatch: {}",
-            body
+            "Body mismatch: {body}"
         );
 
         container.stop().await.unwrap();
@@ -265,8 +262,7 @@ while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
                 std::time::Duration::from_secs(10)
             )
             .await,
-            "Relative Unix socket should be canonicalized and appear at {}",
-            container_socket_path
+            "Relative Unix socket should be canonicalized and appear at {container_socket_path}"
         );
 
         // curl resolves --unix-socket relative to its CWD, but we use absolute inside

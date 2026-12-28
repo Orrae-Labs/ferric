@@ -87,7 +87,7 @@ impl GRpcRProxyTestContext {
         )
         .unwrap();
 
-        let network = format!("e2e-test-grpc-rproxy-{}", test_name);
+        let network = format!("e2e-test-grpc-rproxy-{test_name}");
 
         let backend = create_backend_grpc_container(&network, cert_dir.path())
             .await
@@ -135,10 +135,7 @@ async fn call_say_hello(
         .danger_accept_invalid_certs(true)
         .danger_accept_invalid_hostnames(true)
         .build()?
-        .post(format!(
-            "https://{}:{}/helloworld.Greeter/SayHello",
-            host, port
-        ))
+        .post(format!("https://{host}:{port}/helloworld.Greeter/SayHello"))
         .header("Content-Type", "application/grpc")
         .body(grpc_message)
         .send()
@@ -146,7 +143,7 @@ async fn call_say_hello(
 
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("gRPC request failed with status: {}", status).into());
+        return Err(format!("gRPC request failed with status: {status}").into());
     }
 
     let body_bytes = response.bytes().await?;
@@ -223,11 +220,11 @@ async fn test_grpc_multiple_requests() {
     let ctx = GRpcRProxyTestContext::new("multi-request", config).await;
 
     for i in 0..5 {
-        let name = format!("User{}", i);
+        let name = format!("User{i}");
         let response = call_say_hello("localhost".to_string(), ctx.ferron_port, name.clone())
             .await
-            .unwrap_or_else(|e| panic!("Request {} failed: {}", i, e));
+            .unwrap_or_else(|e| panic!("Request {i} failed: {e}"));
 
-        assert_eq!(response, format!("Hello {}", name));
+        assert_eq!(response, format!("Hello {name}"));
     }
 }

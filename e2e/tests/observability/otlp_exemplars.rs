@@ -66,13 +66,13 @@ async fn test_otlp_exemplars() {
     let client = reqwest::Client::new();
 
     let _ = client
-        .get(format!("http://localhost:{}/basic.txt", http_port))
+        .get(format!("http://localhost:{http_port}/basic.txt"))
         .header("traceparent", format!("00-{TRACE_ID}-{SPAN_ID}-01"))
         .send()
         .await
         .unwrap();
 
-    let received_url = format!("http://localhost:{}/received", otlp_port);
+    let received_url = format!("http://localhost:{otlp_port}/received");
     if poll_received(&client, &received_url, |json| {
         json["metrics"].as_array().is_some_and(|metrics| {
             metrics

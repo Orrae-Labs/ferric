@@ -84,10 +84,7 @@ async fn wait_for_ferron_tcp_ready(port: u16) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
-    panic!(
-        "Ferron test container did not become reachable on port {}",
-        port
-    );
+    panic!("Ferron test container did not become reachable on port {port}");
 }
 
 async fn wait_for_ferron_ready_route(port: u16, ferron: &ContainerAsync<GenericImage>) {
@@ -108,8 +105,7 @@ async fn wait_for_ferron_ready_route(port: u16, ferron: &ContainerAsync<GenericI
     let stderr = e2e::common::stderr_text(ferron).await;
 
     panic!(
-        "Ferron test container did not become ready at {}\nstdout:\n{}\n\nstderr:\n{}",
-        url, stdout, stderr
+        "Ferron test container did not become ready at {url}\nstdout:\n{stdout}\n\nstderr:\n{stderr}"
     );
 }
 
@@ -139,7 +135,7 @@ impl RProxyTestContext {
         )
         .unwrap();
 
-        let network = format!("e2e-test-rproxy-{}", test_name);
+        let network = format!("e2e-test-rproxy-{test_name}");
 
         let backend = create_backend_container(&network, cert_dir.path(), "backend", "backend", 0)
             .await
@@ -185,8 +181,8 @@ impl RProxyTestContext {
             .await
             .unwrap();
         let client = reqwest::Client::new();
-        let base_url = format!("http://localhost:{}", port);
-        let ws_url = format!("ws://localhost:{}/echo", port);
+        let base_url = format!("http://localhost:{port}");
+        let ws_url = format!("ws://localhost:{port}/echo");
 
         wait_for_ferron_tcp_ready(port).await;
 
@@ -226,7 +222,7 @@ impl CircuitBreakerTestContext {
         )
         .unwrap();
 
-        let network = format!("e2e-test-rproxy-cb-{}", test_name);
+        let network = format!("e2e-test-rproxy-cb-{test_name}");
 
         let mut backend_containers = Vec::new();
         for (hostname, backend_name, unstable_fails) in backends {
@@ -259,7 +255,7 @@ impl CircuitBreakerTestContext {
         Self {
             _backends: backend_containers,
             ferron,
-            base_url: format!("http://localhost:{}", port),
+            base_url: format!("http://localhost:{port}"),
             client: reqwest::Client::new(),
             _cert_dir: cert_dir,
             _config_file: config_file,
@@ -337,8 +333,7 @@ async fn test_x_forwarded_for() {
     assert!(!ip.is_empty(), "IP should not be empty");
     assert!(
         ip.parse::<std::net::IpAddr>().is_ok(),
-        "Response should be a valid IP address: {}",
-        ip
+        "Response should be a valid IP address: {ip}"
     );
     assert_ne!(
         ip.parse::<std::net::IpAddr>().unwrap(),
@@ -644,7 +639,7 @@ async fn test_proxy_http2_only() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/version", port))
+        .get(format!("http://localhost:{port}/version"))
         .send()
         .await
         .unwrap();
@@ -735,13 +730,13 @@ async fn test_proxy_keepalive_metrics() {
 
     for _ in 0..10 {
         let _ = client
-            .get(format!("http://localhost:{}/", port))
+            .get(format!("http://localhost:{port}/"))
             .send()
             .await
             .unwrap();
     }
 
-    let metrics_url = format!("http://localhost:{}/metrics", metrics_port);
+    let metrics_url = format!("http://localhost:{metrics_port}/metrics");
     if let Err(last_body) = poll_for_reused_connection(&client, &metrics_url).await {
         panic!("Connection was not reused according to metrics. Metrics body: {last_body}");
     }
@@ -766,8 +761,7 @@ async fn test_hop_by_hop_headers_stripped() {
     let body = response.text().await.unwrap();
     assert!(
         body.is_empty(),
-        "Keep-Alive header should have been stripped, got: {}",
-        body
+        "Keep-Alive header should have been stripped, got: {body}"
     );
 
     let response = ctx
@@ -781,8 +775,7 @@ async fn test_hop_by_hop_headers_stripped() {
     let body = response.text().await.unwrap();
     assert!(
         body.is_empty(),
-        "TE header should have been stripped, got: {}",
-        body
+        "TE header should have been stripped, got: {body}"
     );
 
     let response = ctx
@@ -799,7 +792,6 @@ async fn test_hop_by_hop_headers_stripped() {
     let body = response.text().await.unwrap();
     assert!(
         body.is_empty(),
-        "Transfer-Encoding header should have been stripped, got: {}",
-        body
+        "Transfer-Encoding header should have been stripped, got: {body}"
     );
 }

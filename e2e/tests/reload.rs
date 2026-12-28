@@ -77,7 +77,7 @@ async fn test_config_reload() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .send()
         .await
         .unwrap();
@@ -112,7 +112,7 @@ async fn test_config_reload() {
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
     let response = client
-        .get(format!("http://localhost:{}/test.txt", port))
+        .get(format!("http://localhost:{port}/test.txt"))
         .send()
         .await
         .unwrap();
