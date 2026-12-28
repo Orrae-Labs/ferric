@@ -215,9 +215,17 @@ fn connections(
         }
     }
     if config.quic_tls_resolver.is_some() && port.is_some() {
-        connections.extend(addresses(true).into_iter().flat_map(|address| {
-            server_names().map(move |server_name| {
-                (
+        for address in addresses(true) {
+            for server_name in server_names() {
+                // Without a certificate, the handshake fails. The hosts that
+                // have one over HTTP/3 also have one over TCP.
+                if tls_resolver
+                    .lookup(address.local_ip(), server_name.as_deref())
+                    .is_none()
+                {
+                    continue;
+                }
+                connections.push((
                     address.clone(),
                     ConnectionSecurity::Tls {
                         server_name,
@@ -225,9 +233,9 @@ fn connections(
                         peer_identity: None,
                         params: None,
                     },
-                )
-            })
-        }));
+                ));
+            }
+        }
     }
     connections
 }
@@ -820,7 +828,7 @@ fn cleartext_listeners_know_the_hosts_with_client_auth() {
              port.wild.test:80 {{\n root /x\n}}
              port-off.wild.test:80 {{\n tls false\n}}
              other.test {{\n root /x\n}}
-             port.test:80 {{\n root /x\n}}",
+             port.test:80 {{\n tls false\n}}",
             tls("")
         );
         let listeners = listeners(&registry(false), &config);
@@ -1262,7 +1270,7 @@ fn a_public_name_does_not_open_the_content_of_another_block() {
             (mtls.as_str(), String::new()),
         ] {
             for redirect in [false, true] {
-                for plain in ["", "public.example.test:80 {\n root plain\n}"] {
+                for plain in ["", "public.example.test:80 {\n tls false\n root plain\n}"] {
                     for socket in [false, cfg!(unix)] {
                         let socket_directive = if socket { "unix \"/run/x.sock\"" } else { "" };
                         let config = format!(
@@ -1385,17 +1393,15 @@ struct Generated {
     blocks: Vec<GeneratedBlock>,
 }
 
-/// How specific a block of `host` is for `name`, or `None` if it is for others.
-/// Blocks for an address are left out, as they supply no TLS on every address.
-fn specificity(host: &str, name: &str) -> Option<usize> {
-    let is_match = match host {
-        "*" => true,
-        BOUND_IP => false,
+/// Whether a block of `host` covers the host `name` on every address.
+fn covers(host: &str, name: &str) -> bool {
+    match (host, name) {
+        ("*", _) => true,
+        (BOUND_IP, _) | (_, "*" | BOUND_IP) => false,
         _ => host.strip_prefix('*').map_or(host == name, |suffix| {
             name.strip_prefix('*').unwrap_or(name).ends_with(suffix)
         }),
-    };
-    is_match.then_some(if host == "*" { 0 } else { host.len() })
+    }
 }
 
 impl Generated {
@@ -1444,14 +1450,6 @@ impl Generated {
         }
     }
 
-    fn without_global(&self) -> Self {
-        Self {
-            global: GeneratedTls::None,
-            socket: self.socket,
-            blocks: self.blocks.clone(),
-        }
-    }
-
     fn config(&self) -> String {
         let socket = if self.socket {
             "unix \"/run/x.sock\""
@@ -1474,63 +1472,65 @@ impl Generated {
         config
     }
 
-    /// The `tls` directive that a host without one gets on `is_port`: that of
-    /// the most specific block that covers it on every address.
-    fn supplied(&self, name: &str, is_port: impl Fn(Option<u16>) -> bool) -> GeneratedTls {
-        self.blocks
-            .iter()
-            .filter(|block| is_port(block.port) && block.tls != GeneratedTls::None)
-            .filter_map(|block| Some((specificity(block.host, name)?, block.tls)))
-            .max_by_key(|(specificity, _)| *specificity)
-            .map_or(self.global, |(_, tls)| tls)
+    /// The CAs of all `tls` directives that apply to a host in connections on
+    /// the ports that `is_port` accepts: its own, or else the global one and
+    /// those of the blocks that cover it on every address.
+    fn authorities(&self, host: &str, is_port: impl Fn(Option<u16>) -> bool) -> Vec<&'static str> {
+        let stated = || {
+            self.blocks
+                .iter()
+                .filter(|block| is_port(block.port) && block.tls != GeneratedTls::None)
+        };
+        let own: Vec<_> = stated().filter(|block| block.host == host).collect();
+        let covering = stated().filter(|block| covers(block.host, host));
+        let applicable: Vec<_> = if own.is_empty() {
+            covering
+                .map(|block| block.tls)
+                .chain([self.global])
+                .collect()
+        } else {
+            own.into_iter().map(|block| block.tls).collect()
+        };
+        applicable
+            .into_iter()
+            .filter_map(|tls| match tls {
+                GeneratedTls::Certificate(ca) => Some(ca),
+                GeneratedTls::None | GeneratedTls::Off | GeneratedTls::Public => None,
+            })
+            .collect()
     }
 
-    /// The CA whose certificates the content of `block` needs on the port of
-    /// `listener`, by the rules in the documentation and not by the code that is
-    /// tested. A `tls` directive for port 80 counts only there.
-    fn authority(&self, block: &GeneratedBlock, listener: Option<u16>) -> Option<&'static str> {
-        let is_default = |port| matches!(port, None | Some(80 | 443));
-        let mut same_host = self.blocks.iter().filter(|other| other.host == block.host);
-        let has_no_port = self.socket
-            || same_host
-                .clone()
-                .any(|other| other.port.is_none() && is_default(block.port));
-        let own = same_host.find(|other| {
-            other.tls != GeneratedTls::None
-                && (self.socket
-                    || other.port == block.port
-                    || (has_no_port
-                        && (matches!(other.port, None | Some(443)) || other.port == listener)))
-        });
-        let name = if block.host == BOUND_IP {
-            "*"
-        } else {
-            block.host
+    /// The CAs whose certificates the content of `block` needs wherever it is
+    /// served, by the rules in the documentation and not by the code that is
+    /// tested.
+    fn authorities_of(&self, block: &GeneratedBlock) -> Vec<&'static str> {
+        if self.socket {
+            return self.authorities(block.host, |_| true);
+        }
+        let is_merged = self
+            .blocks
+            .iter()
+            .any(|other| other.host == block.host && other.port.is_none());
+        let on_http = || {
+            self.authorities(block.host, |port| {
+                matches!(port, None | Some(80)) || (is_merged && port == Some(443))
+            })
         };
-        let on_https = |port| matches!(port, None | Some(443));
-        let tls = own.map_or_else(
-            || {
-                if has_no_port {
-                    return self.supplied(name, on_https);
-                }
-                // Only `tls` directives of host blocks count on a named port.
-                let on_port = |port: Option<u16>| {
-                    port == block.port || (port.is_none() && is_default(block.port))
-                };
-                self.without_global().supplied(name, on_port)
-            },
-            |own| own.tls,
-        );
-        match tls {
-            GeneratedTls::Certificate(ca) => Some(ca),
-            GeneratedTls::None | GeneratedTls::Off | GeneratedTls::Public => None,
+        let on_https = || self.authorities(block.host, |port| matches!(port, None | Some(443)));
+        match block.port {
+            Some(80) => on_http(),
+            Some(443) => on_https(),
+            Some(_) => self.authorities(block.host, |port| port == block.port),
+            // No automatic certificate is for all hosts.
+            None if block.host == "*" && block.tls == GeneratedTls::None => on_http(),
+            None => [on_http(), on_https()].concat(),
         }
     }
 }
 
-// Requirement: whatever blocks a configuration has, it is refused, or the
-// content of a block that needs a client certificate is served only on
-// connections that asked for one of the same CA.
+// Requirement: no accepted configuration serves the content of a host that any
+// applicable directive protects on a connection that did not ask for its
+// certificate.
 #[test]
 fn no_accepted_configuration_opens_protected_content() {
     let mut accepted = 0;
@@ -1541,7 +1541,6 @@ fn no_accepted_configuration_opens_protected_content() {
         if validation_error(&config).is_some() {
             continue;
         }
-        let without_global = generated.without_global();
         for automatic in [false, true] {
             // Without ACME, a configuration can still be refused here.
             let Ok(listeners) = load(&registry(automatic), &config) else {
@@ -1552,20 +1551,13 @@ fn no_accepted_configuration_opens_protected_content() {
                 for answer in served(&listeners, host, &["a.example.test"], &[true]) {
                     let index: usize = answer.content.parse().unwrap();
                     let block = &generated.blocks[index];
-                    // The global `tls` directive is for blocks without a port.
-                    let settings = if block.port == Some(443) {
-                        &without_global
-                    } else {
-                        &generated
-                    };
-                    let Some(ca) = settings.authority(block, answer.port) else {
-                        continue;
-                    };
-                    assert!(
-                        answer.asked.contains(&format!("{ca:?}")),
-                        "seed {seed}: {host} {answer:?}\n{config}"
-                    );
-                    protected += 1;
+                    for ca in generated.authorities_of(block) {
+                        assert!(
+                            answer.asked.contains(&format!("{ca:?}")),
+                            "seed {seed}: {host} {answer:?}\n{config}"
+                        );
+                        protected += 1;
+                    }
                 }
             }
         }
@@ -1697,6 +1689,157 @@ fn different_suppliers_of_a_host_are_named() {
             assert_ne!(own_tls, config);
             assert_eq!(validation_error(&own_tls), None, "{own_tls}");
         }
+    }
+}
+
+// Requirement: the global `client_auth` does not apply to a block with a port,
+// so such a block has to say what it needs. The error names each of them.
+#[test]
+fn blocks_that_the_global_client_auth_does_not_cover_are_refused() {
+    let mtls = tls(REQUIRED);
+    let open = tls("");
+    let other_ca = tls("client_auth\n client_auth_ca \"/other-ca.pem\"");
+    for block in [
+        "*:443",
+        "app.test:443",
+        "app.test:80",
+        "app.test:8443",
+        "192.0.2.2:443",
+    ] {
+        for others in [
+            String::new(),
+            "* {\n root x\n}".to_owned(),
+            format!("other.test:443 {{\n {open}\n}}"),
+            // Clients can only connect to an address with a block of its own.
+            format!("192.0.2.3 {{\n {open}\n}}"),
+            // A block that covers the host, but asks for something else.
+            format!("*:80 {{\n {open}\n}}\n *:8443 {{\n {other_ca}\n}}"),
+        ] {
+            let config =
+                |own: &str| format!("{{\n {mtls}\n}}\n {others}\n {block} {{\n {own}\n root y\n}}");
+            if block == "app.test:80" && others.starts_with("* {") {
+                // `*` covers it on this port, with the global `client_auth`.
+                assert_eq!(validation_error(&config("")), None);
+                let listeners = listeners(&registry(false), &config(""));
+                let served = served(&listeners, "app.test", &["app.test"], &[true]);
+                assert!(served.is_empty(), "{served:?}");
+                continue;
+            }
+            let error = validation_error(&config(""))
+                .unwrap_or_else(|| panic!("accepted:\n{}", config("")));
+            assert!(error.contains(&format!("`{block}` (")), "{error}");
+            for text in [
+                "of the global block asks for",
+                "does not apply to a host block with a port",
+                "`tls { ... client_auth }`",
+                "`tls false`",
+            ] {
+                assert!(error.contains(text), "{error}");
+            }
+            for own in [&mtls, &open, &other_ca, "tls false"] {
+                // The address must not open the content of `*` either.
+                let is_other_error = block == "192.0.2.2:443" && others.starts_with("* {");
+                let error = validation_error(&config(own));
+                assert!(
+                    error.is_none()
+                        || (is_other_error
+                            && error.is_some_and(|error| !error.contains("with a port"))),
+                    "{}",
+                    config(own)
+                );
+            }
+        }
+    }
+
+    let error = validation_error(&format!(
+        "{{\n {mtls}\n}}\n a.test:443 {{\n}}\n b.test:8080 {{\n}}\n c.test {{\n}}"
+    ))
+    .unwrap();
+    assert!(error.contains("`a.test:443` ("), "{error}");
+    assert!(error.contains("`b.test:8080` ("), "{error}");
+    assert!(!error.contains("c.test"), "{error}");
+}
+
+// Requirement: without ACME, a host without a `tls` directive is not on the
+// HTTPS port, so the block for this port does not have the global directive. This
+// is only known when the configuration is loaded.
+#[test]
+fn blocks_without_the_global_client_auth_are_refused_on_load() {
+    let config = |own: &str| {
+        format!(
+            "{{\n {}\n}}\n a.test {{\n {own}\n root x\n}}\n a.test:443 {{\n root y\n}}",
+            tls(REQUIRED)
+        )
+    };
+    assert_eq!(validation_error(&config("")), None);
+    load(&registry(true), &config("")).unwrap();
+    let error = load(&registry(false), &config("")).err().unwrap();
+    assert!(error.contains("`a.test:443` ("), "{error}");
+    assert!(error.contains("does not apply to a host block with a port"));
+    load(&registry(false), &config(&tls(REQUIRED))).unwrap();
+}
+
+// Requirement: a block without a port is served on both default ports, so its
+// content must not need a client certificate on one of them only.
+#[test]
+fn a_block_on_two_ports_with_different_client_auth_is_refused() {
+    let mtls = tls(REQUIRED);
+    let open = tls("");
+    let other_ca = tls("client_auth\n client_auth_ca \"/other-ca.pem\"");
+    for (on_http, others, blocks) in [
+        // An automatic certificate asks for no client certificate.
+        (mtls.as_str(), String::new(), vec!["b.test", "b.test:80"]),
+        (
+            &mtls,
+            format!("*:443 {{\n {other_ca}\n}}"),
+            vec!["b.test", "b.test:80", "*:443"],
+        ),
+        (
+            "tls false",
+            format!("*:443 {{\n {mtls}\n}}"),
+            vec!["b.test", "b.test:80", "*:443"],
+        ),
+        (
+            &open,
+            format!("{{\n {mtls}\n}}"),
+            vec!["b.test", "b.test:80", "tls"],
+        ),
+    ] {
+        let config = |own: &str| {
+            format!("{others}\n b.test:80 {{\n {on_http}\n}}\n b.test {{\n {own}\n root x\n}}")
+        };
+        let error = validation_error(&config("")).unwrap_or_else(|| panic!("{}", config("")));
+        for block in blocks {
+            assert!(error.contains(&format!("`{block}` (")), "{block}: {error}");
+        }
+        assert!(error.contains("on both default ports"), "{error}");
+        // With a `tls` directive, the block says what its content needs.
+        assert_eq!(
+            validation_error(&config(on_http)),
+            None,
+            "{}",
+            config(on_http)
+        );
+    }
+
+    for config in [
+        // Separate blocks, separate content.
+        format!("b.test:80 {{\n {mtls}\n}}\n b.test:443 {{\n {open}\n}}\n c.test {{\n}}"),
+        format!("b.test:80 {{\n tls false\n}}\n b.test:443 {{\n {mtls}\n}}"),
+        format!("b.test:8443 {{\n {mtls}\n}}\n b.test {{\n}}"),
+        // The settings are the same on both ports.
+        format!("b.test:80 {{\n {mtls}\n}}\n b.test {{\n}}\n *:443 {{\n {mtls}\n}}"),
+        format!("b.test:443 {{\n {mtls}\n}}\n b.test {{\n}}"),
+        // Only one port serves it.
+        format!("{{\n default_https_port false\n}}\n b.test:80 {{\n {mtls}\n}}\n b.test {{\n}}"),
+        format!("*:80 {{\n {mtls}\n}}\n * {{\n root x\n}}"),
+        // Public sites with an automatic certificate.
+        format!(
+            "a.test {{\n}}\n a.test:80 {{\n tls false\n}}\n b.test:443 {{\n}}
+             *:8080 {{\n}}\n mtls.test {{\n {mtls}\n}}"
+        ),
+    ] {
+        assert_eq!(validation_error(&config), None, "{config}");
     }
 }
 

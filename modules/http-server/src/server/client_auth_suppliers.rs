@@ -9,6 +9,11 @@
 //! covers it on some connections only, because its content is open on the
 //! others. If a host has the `client_auth` of the block for an IP address
 //! nowhere, for example because of an automatic certificate, there is a warning.
+//!
+//! Two other cases are refused, because `client_auth` is stated but would not
+//! protect the content. The global `tls` directive does not apply to a block with
+//! a port. A block without a port is served on both default ports, and one of
+//! them can have a `client_auth` that the other has not.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -111,11 +116,19 @@ struct Findings {
     aliases: BTreeMap<usize, String>,
     /// Hosts that have the `client_auth` of a block on some connections only.
     conflicts: BTreeMap<usize, String>,
+    /// Blocks with a port, to which the global `client_auth` does not apply.
+    without_global: BTreeMap<usize, String>,
+    /// Blocks without a port that need other certificates on the default HTTP
+    /// port than on the default HTTPS port.
+    differing_ports: BTreeMap<usize, String>,
     /// Blocks for IP addresses, with the hosts that do not have their
     /// `client_auth`.
     unprotected: BTreeMap<usize, BTreeMap<usize, String>>,
     /// Blocks for IP addresses that let more clients in than `*`.
     inherited: BTreeMap<usize, String>,
+    /// The policies of each block without a port on the default port that was
+    /// checked first, for the comparison with the other one.
+    on_first_port: BTreeMap<usize, PortPolicies>,
 }
 
 /// The blocks of a configuration, for the check of each listener.
@@ -133,11 +146,83 @@ pub(crate) struct SupplierCheck<'a> {
     findings: Findings,
 }
 
+/// What one listener does with its blocks.
+struct ListenerView<'a, 'b> {
+    listener: Listener,
+    explicit_hosts: &'b [ServerConfigurationHostFilters],
+    serves_tls: bool,
+    /// The addresses that clients can connect to.
+    addresses: Vec<Option<IpAddr>>,
+    on_listener: Blocks<'a, 'b>,
+    /// The blocks on the default HTTPS port.
+    on_https: Blocks<'a, 'b>,
+    policies: HostPolicies,
+}
+
+/// The policies of a host on one port.
+struct PortPolicies {
+    port: u16,
+    by_address: BTreeMap<Option<IpAddr>, PortPolicy>,
+}
+
+struct PortPolicy {
+    policy: Arc<ClientAuthPolicy>,
+    /// What the policy comes from, for messages.
+    description: String,
+}
+
+impl PortPolicies {
+    fn new(port: u16, effective: &[Effective<'_>]) -> Self {
+        let by_address = effective
+            .iter()
+            .map(|effective| {
+                let policy = PortPolicy {
+                    policy: Arc::clone(&effective.policy),
+                    description: effective.describe(),
+                };
+                (effective.ip, policy)
+            })
+            .collect();
+        Self { port, by_address }
+    }
+
+    /// The difference to another port on the same address, if there is one.
+    fn difference(&self, other: &Self) -> Option<String> {
+        self.by_address.iter().find_map(|(ip, own)| {
+            let other_policy = other.by_address.get(ip)?;
+            (own.policy != other_policy.policy).then(|| {
+                format!(
+                    "on port {}, {}, and on port {}, {}",
+                    self.port, own.description, other.port, other_policy.description
+                )
+            })
+        })
+    }
+}
+
 /// A policy that a host has on some of its addresses.
 struct Effective<'a> {
+    ip: Option<IpAddr>,
     policy: Arc<ClientAuthPolicy>,
     /// The `tls` directive that it comes from, if there is one.
     source: Option<&'a Statement>,
+}
+
+impl Effective<'_> {
+    fn describe(&self) -> String {
+        let policy = &self.policy;
+        self.source.map_or_else(
+            || {
+                let example = if policy.is_enabled() {
+                    ""
+                } else {
+                    ", for example with an automatic certificate"
+                };
+                format!("Ferron would serve the host with {policy}{example}")
+            },
+            |source| format!("{} asks for {policy}", source.block),
+        )
+    }
 }
 
 impl<'a> SupplierCheck<'a> {
@@ -236,55 +321,24 @@ impl<'a> SupplierCheck<'a> {
             Listener::Unix => true,
         });
         let on_https = self.blocks_on(|port| port.is_none() || port == self.default_https);
-        let addresses = Self::addresses(listener, [&on_listener, &on_https]);
+        let mut addresses = Self::addresses(listener, [&on_listener, &on_https]);
+        addresses.retain(|ip| is_reachable(*ip));
+        let view = ListenerView {
+            listener,
+            explicit_hosts,
+            serves_tls: !applied.is_empty(),
+            addresses: addresses.into_iter().collect(),
+            on_listener,
+            on_https,
+            policies,
+        };
 
         for (index, block) in self.blocks.iter().enumerate() {
             // A block without a port is not on the HTTPS listener if nothing gives
             // it TLS there.
             let is_served = hosts.iter().any(|(filters, _)| filters == block.filters);
-            if !is_served || !contains(&on_listener, block) {
-                continue;
-            }
-            let host_listener = listener.for_host(block.filters, explicit_hosts);
-            let https = match host_listener {
-                Listener::Tcp(TcpPort::Explicit { .. }) => None,
-                Listener::Tcp(TcpPort::Default { .. }) => Some(&on_https),
-                #[cfg(unix)]
-                Listener::Unix => Some(&on_https),
-            };
-            let host = block.filters.host.as_deref();
-            let mut suppliers = Vec::new();
-            let mut effective = Vec::new();
-            for &ip in &addresses {
-                let is_other_block = block.filters.ip.map_or_else(
-                    || ip.is_some() && has_block_for(&on_listener, ip, block),
-                    |own| Some(ip_key(own)) != ip,
-                );
-                if is_other_block || !is_reachable(ip) {
-                    continue;
-                }
-                let (found, alias) = self.suppliers(block, ip, https, &on_listener);
-                if let Some(alias) = alias {
-                    findings.aliases.entry(index).or_insert(alias);
-                }
-                let policy = policies.lookup(ip, host).unwrap_or_default();
-                let source = found
-                    .iter()
-                    .map(|supplier| supplier.statement)
-                    .rfind(|statement| statement.policy == policy);
-                effective.push(Effective { policy, source });
-                suppliers.extend(found);
-            }
-            // Such a block can only serve plain HTTP, so it is public by design.
-            let is_plain_http = applied.is_empty()
-                && host_listener.is_explicit()
-                && self.blocks.iter().all(|other| {
-                    other.filters.host != block.filters.host || other.port == block.port
-                });
-            if let Some(conflict) = find_conflict(block, &suppliers, &effective, is_plain_http) {
-                findings.conflicts.entry(index).or_insert(conflict);
-            } else {
-                self.find_unprotected(index, &suppliers, &effective, &mut findings);
+            if is_served && contains(&view.on_listener, block) {
+                self.check_block(index, block, &view, &mut findings);
             }
         }
 
@@ -294,9 +348,104 @@ impl<'a> SupplierCheck<'a> {
                 && block.directives.keys().any(|name| name != "tls")
         });
         if has_default_directives {
-            self.find_inherited(&on_listener, &policies, &mut findings);
+            self.find_inherited(&view.on_listener, &view.policies, &mut findings);
         }
         self.findings = findings;
+    }
+
+    /// Checks a block that is served on the listener.
+    fn check_block(
+        &self,
+        index: usize,
+        block: &Block<'a>,
+        view: &ListenerView<'a, '_>,
+        findings: &mut Findings,
+    ) {
+        let host_listener = view.listener.for_host(block.filters, view.explicit_hosts);
+        let https = match host_listener {
+            Listener::Tcp(TcpPort::Explicit { .. }) => None,
+            Listener::Tcp(TcpPort::Default { .. }) => Some(&view.on_https),
+            #[cfg(unix)]
+            Listener::Unix => Some(&view.on_https),
+        };
+        let host = block.filters.host.as_deref();
+        let mut suppliers = Vec::new();
+        let mut effective = Vec::new();
+        for &ip in &view.addresses {
+            let is_other_block = block.filters.ip.map_or_else(
+                || ip.is_some() && has_block_for(&view.on_listener, ip, block),
+                |own| Some(ip_key(own)) != ip,
+            );
+            if is_other_block {
+                continue;
+            }
+            let (found, alias) = self.suppliers(block, ip, https, &view.on_listener);
+            if let Some(alias) = alias {
+                findings.aliases.entry(index).or_insert(alias);
+            }
+            let policy = view.policies.lookup(ip, host).unwrap_or_default();
+            let source = found
+                .iter()
+                .map(|supplier| supplier.statement)
+                .rfind(|statement| statement.policy == policy);
+            effective.push(Effective { ip, policy, source });
+            suppliers.extend(found);
+        }
+
+        if host_listener.is_explicit()
+            && let Some(policy) = self.find_without_global(block, &effective, view)
+        {
+            findings.without_global.entry(index).or_insert(policy);
+            return;
+        }
+        if let Listener::Tcp(TcpPort::Default { port, .. }) = view.listener {
+            find_differing_port(index, block, PortPolicies::new(port, &effective), findings);
+        }
+        // Such a block can only serve plain HTTP, so it is public by design.
+        let is_plain_http = !view.serves_tls
+            && host_listener.is_explicit()
+            && self
+                .blocks
+                .iter()
+                .all(|other| other.filters.host != block.filters.host || other.port == block.port);
+        if let Some(conflict) = find_conflict(block, &suppliers, &effective, is_plain_http) {
+            findings.conflicts.entry(index).or_insert(conflict);
+        } else {
+            self.find_unprotected(index, &suppliers, &effective, findings);
+        }
+    }
+
+    /// Describes what a block with a port and without a `tls` directive has
+    /// instead of the `client_auth` of the global block.
+    fn find_without_global(
+        &self,
+        block: &Block<'_>,
+        effective: &[Effective<'_>],
+        view: &ListenerView<'_, '_>,
+    ) -> Option<String> {
+        let global = self.global.as_ref()?;
+        let has_own_statement = || {
+            self.blocks.iter().any(|other| {
+                other.statement.is_some()
+                    && block.is_same_host(other)
+                    && contains(&view.on_listener, other)
+            })
+        };
+        if block.port.is_none() || !global.policy.is_enabled() || has_own_statement() {
+            return None;
+        }
+        let mut policies: Vec<_> = effective
+            .iter()
+            .map(|effective| Arc::clone(&effective.policy))
+            .collect();
+        if policies.is_empty() {
+            // Clients can reach no address of the block yet. It has these
+            // settings when another block makes one reachable.
+            let host = block.filters.host.as_deref();
+            policies.extend(view.policies.lookup(block.filters.ip, host));
+        }
+        let other = policies.iter().find(|policy| **policy != global.policy)?;
+        Some(format!("{} would ask for {other}", block.name()))
     }
 
     /// Finds blocks for an IP address with `client_auth` that does not apply to
@@ -407,12 +556,18 @@ impl<'a> SupplierCheck<'a> {
         let Findings {
             aliases,
             mut conflicts,
+            without_global,
+            differing_ports,
             unprotected,
             inherited,
+            on_first_port: _,
         } = self.findings;
         // The difference between the loopback addresses explains these.
         conflicts.retain(|index, _| !aliases.contains_key(index));
-        let first = aliases.keys().chain(conflicts.keys()).min();
+        let first = [&aliases, &conflicts, &without_global, &differing_ports]
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .min();
         if let Some(first) = first {
             let mut parts = vec!["Invalid `client_auth`".to_owned()];
             if !aliases.is_empty() {
@@ -432,6 +587,33 @@ impl<'a> SupplierCheck<'a> {
                      `tls {{ provider acme }}` or `tls {{ provider local }}`. Use `tls false` if it \
                      only serves plain HTTP",
                     joined(&conflicts)
+                ));
+            }
+            if let Some(global) = self.global.as_ref().filter(|_| !without_global.is_empty()) {
+                parts.push(format!(
+                    "{} asks for {}, but the global `tls` directive does not apply to a host block \
+                     with a port. Without a `tls` directive, {}. Give each of these host blocks a \
+                     `tls` directive of its own: `tls {{ ... client_auth }}`, with a `provider` and \
+                     the settings that it needs, if it needs a client certificate. To serve it \
+                     openly on purpose, use `tls false`, or for example `tls {{ provider acme }}` or \
+                     `tls {{ provider local }}`",
+                    global.block,
+                    global.policy,
+                    without_global
+                        .values()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            if !differing_ports.is_empty() {
+                parts.push(format!(
+                    "Ferron serves the content of a host block without a port on both default \
+                     ports, so they need the same `client_auth` settings. {}. Put one `tls` \
+                     directive with the settings that the content needs in the host block without \
+                     a port, and remove those of the same host for a default port, or give the \
+                     content its own hostname",
+                    joined(&differing_ports)
                 ));
             }
             let message = parts.join(" - ");
@@ -587,6 +769,27 @@ fn has_block_for(blocks: &Blocks<'_, '_>, ip: Option<IpAddr>, block: &Block<'_>)
         });
     });
     is_found
+}
+
+/// Compares a block without a port with itself on the other default port.
+fn find_differing_port(
+    index: usize,
+    block: &Block<'_>,
+    policies: PortPolicies,
+    findings: &mut Findings,
+) {
+    // With a `tls` directive, the block says itself what its content needs.
+    if block.port.is_some() || block.statement.is_some() {
+        return;
+    }
+    let Some(first) = findings.on_first_port.get(&index) else {
+        findings.on_first_port.insert(index, policies);
+        return;
+    };
+    if let Some(difference) = first.difference(&policies) {
+        let difference = format!("For {}, {difference}", block.name());
+        findings.differing_ports.insert(index, difference);
+    }
 }
 
 /// Whether the host of `block` would have the `client_auth` of one of its
