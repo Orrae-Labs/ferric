@@ -238,6 +238,8 @@ Numbers support integers and decimals:
 number ::= ( '-' | '+' )? DIGIT+ ( '.' DIGIT+ )?
 ```
 
+An integer has 64 bits with a sign. A decimal is rounded to the nearest 64-bit floating point number. A number that doesn't fit is an error.
+
 **Examples:** `80`, `443`, `1.5`, `-10`
 
 ### 5.3 Booleans

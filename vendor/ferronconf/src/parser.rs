@@ -185,64 +185,39 @@ impl Parser {
         })
     }
 
-    fn parse_integer(text: &str, span: Span) -> Result<i64, ParseError> {
-        text.parse::<i64>().map_err(|_| ParseError {
-            message: "Invalid number".into(),
-            span,
-        })
-    }
-
-    fn parse_decimal(
-        integer: i64,
-        decimal_text: &str,
-        negative: bool,
-        span: Span,
-    ) -> Result<f64, ParseError> {
-        let decimal = Self::parse_integer(decimal_text, span)?;
-        let number = integer as f64 + decimal as f64 / 10.0_f64.powi(decimal_text.len() as i32);
-        Ok(if negative { -number } else { number })
-    }
-
+    /// Reads the number that starts with `integer_text`, together with its fraction.
     fn parse_number_literal(
         &mut self,
         integer_text: &str,
         span: Span,
-        _negative: bool,
     ) -> Result<ParsedNumber, ParseError> {
-        let (negative, digits) = if let Some(rest) = integer_text.strip_prefix('-') {
-            (true, rest)
-        } else if let Some(rest) = integer_text.strip_prefix('+') {
-            (false, rest)
-        } else {
-            (false, integer_text)
+        let invalid = || ParseError {
+            message: "Invalid number".into(),
+            span,
         };
-        let integer = Self::parse_integer(digits, span)?;
-
-        if self.check_dotted_rest() {
-            let rest = &self.peek().lexeme.as_deref().unwrap()[1..];
-            if rest.chars().all(|c| c.is_ascii_digit()) {
-                let token = self.advance_owned();
-                let decimal_text = Self::token_text(&token)?;
-                let decimal_text = decimal_text.strip_prefix('.').ok_or_else(|| ParseError {
-                    message: "Invalid number".into(),
-                    span: token.span,
-                })?;
-                let number = Self::parse_decimal(integer, decimal_text, negative, token.span)?;
-                Ok(ParsedNumber::Float(number))
-            } else {
-                Ok(ParsedNumber::Integer(if negative {
-                    -integer
-                } else {
-                    integer
-                }))
-            }
-        } else {
-            Ok(ParsedNumber::Integer(if negative {
-                -integer
-            } else {
-                integer
-            }))
+        let fraction = self
+            .peek()
+            .lexeme
+            .as_deref()
+            .and_then(|lexeme| lexeme.strip_prefix('.'))
+            .filter(|digits| {
+                self.check_dotted_rest() && digits.chars().all(|c| c.is_ascii_digit())
+            });
+        let Some(fraction) = fraction else {
+            let integer = integer_text.parse().map_err(|_| invalid())?;
+            return Ok(ParsedNumber::Integer(integer));
+        };
+        if fraction.is_empty() {
+            return Err(invalid());
         }
+        let number: f64 = format!("{integer_text}.{fraction}")
+            .parse()
+            .map_err(|_| invalid())?;
+        if number.is_infinite() {
+            return Err(invalid());
+        }
+        self.advance();
+        Ok(ParsedNumber::Float(number))
     }
 
     fn is_value_start(&self) -> bool {
@@ -347,7 +322,7 @@ impl Parser {
                     message: "Missing token text for Number".into(),
                     span,
                 })?;
-                match self.parse_number_literal(integer_text, span, false)? {
+                match self.parse_number_literal(integer_text, span)? {
                     ParsedNumber::Integer(integer) => Ok(Operand::Integer(integer, span)),
                     ParsedNumber::Float(number) => Ok(Operand::Float(number, span)),
                 }
@@ -652,7 +627,7 @@ impl Parser {
                     }
                     Ok(Value::String(full, span))
                 } else {
-                    match self.parse_number_literal(integer_text, span, false)? {
+                    match self.parse_number_literal(integer_text, span)? {
                         ParsedNumber::Integer(integer) => Ok(Value::Integer(integer, span)),
                         ParsedNumber::Float(number) => Ok(Value::Float(number, span)),
                     }

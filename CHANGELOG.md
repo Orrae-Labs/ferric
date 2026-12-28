@@ -581,6 +581,7 @@
 - **Text that Ferron cannot read is an error**: Ferron left out characters that it did not expect, so `_admin` in a block with user names became the user `admin`, `john.doe` became the user `john`, and `:8080 { ... }` became a host with the name `8080`. A string without a closing quote went on to the end of the file. All of these are now syntax errors. **Check your configuration** with `ferron validate` before you upgrade.
 - **Very deep nesting is an error**: a configuration file with thousands of nested blocks, or a chain of thousands of snippets that use each other, ended Ferron with a stack overflow, also at a reload. Blocks, including those of the snippets used in them, can now be nested up to 100 levels deep, and up to 100 files can include each other in a chain.
 - **Long files with top-level directives are read in time**: for each directive without a value, the parser looked through the rest of the file for a host block, so a generated file with 200,000 of them took minutes to read. The time now grows with the length of the file.
+- **Exact numbers**: A number with many digits after the point, such as `3.14159265358979323846`, and the smallest integer `-9223372036854775808` are accepted. Decimals are rounded to the nearest value that can be stored.
 
 #### Abuse protection
 

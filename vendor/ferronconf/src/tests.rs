@@ -2236,3 +2236,27 @@ fn many_statements_are_read_in_time() {
         );
     }
 }
+
+#[test]
+fn numbers_are_read_exactly() {
+    let smallest = "a -9223372036854775808";
+    let config = Config::from_str(smallest).unwrap();
+    assert_eq!(
+        config.find_directives("a")[0].args[0].as_i64(),
+        Some(i64::MIN)
+    );
+    for (text, expected) in [
+        ("0.3", 0.3),
+        ("-0.7", -0.7),
+        ("+1.005", 1.005),
+        ("2.236067977499789696409173", 2.236_067_977_499_79),
+        ("9223372036854775808.5", 9_223_372_036_854_775_808.0),
+    ] {
+        let config = Config::from_str(&format!("a {text}")).unwrap();
+        let number = config.find_directives("a")[0].args[0].as_f64();
+        assert_eq!(number, Some(expected), "{text}");
+    }
+    for text in ["1.", "9223372036854775808", "-9223372036854775809"] {
+        assert!(Config::from_str(&format!("a {text}")).is_err(), "{text}");
+    }
+}
