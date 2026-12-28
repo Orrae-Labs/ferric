@@ -270,6 +270,7 @@
 - **On-the-fly compression uses the coding that the client prefers, also with `precompressed`**: when `precompressed` was on and no pre-compressed file existed, Ferron compressed the file with the coding that the client wanted least. For `Accept-Encoding: br, gzip;q=0.5` it now uses `br`.
 - **An open file is not shared between different `root` directories**: Ferron keeps recently used files open for 200 ms and checked symlinks only when it opened a file. With `root /srv/a/link` on one host, where `link` is a symlink, and `root /srv/a` on another one, a request to the second host could get a file through `link` with `disable_symlinks true`, if the first host had just served it. In the other direction, the second host's refusal could give the first one a `403`. Open files and errors now belong to one `root`.
 - **Files that the symlink check can't examine are refused**: with `disable_symlinks true` or `if_not_owner`, a path component whose metadata couldn't be read counted as "not a symlink", and a path outside `root` was not checked at all. Ferron now answers with the error, or with `403 Forbidden` for a path outside `root`.
+- **`disable_symlinks if_not_owner` refuses symlinks on Windows**: Ferron can compare owners only on Unix. On other platforms, `if_not_owner` is documented to refuse every symlink, but allowed all of them, also those that lead out of `root`.
 
 #### HTTP basic authentication
 

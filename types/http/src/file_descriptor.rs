@@ -506,6 +506,25 @@ fn open_directory_fallback(
     file_result
 }
 
+/// Whether the user that owns the symlink `path` also owns its target, as with
+/// `disable_symlinks if_not_owner` of NGINX.
+#[cfg(unix)]
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
+async fn has_owner_of_target(path: &Path, symlink: &zincio::fs::Metadata) -> bool {
+    zincio::fs::metadata(path)
+        .await
+        .is_ok_and(|target| symlink.uid() == target.uid())
+}
+
+/// Files have no owner to compare here, so no symlink is allowed.
+#[cfg(not(unix))]
+fn has_owner_of_target(_path: &Path, _symlink: &zincio::fs::Metadata) -> std::future::Ready<bool> {
+    std::future::ready(false)
+}
+
 /// Checks every component of `path` below `root` for symlinks, unless `mode`
 /// allows them all.
 ///
@@ -548,19 +567,11 @@ async fn check_symlinks_in_path(path: &Path, root: &Path, mode: SymlinkMode) -> 
                 ));
             }
             SymlinkMode::IfNotOwner => {
-                // The UID check is Unix-specific, skip it on other platforms
-                // Based on NGINX disable_symlinks if_not_owner (UID comparison basically)
-                #[cfg(unix)]
-                {
-                    let same_owner = zincio::fs::metadata(&current)
-                        .await
-                        .is_ok_and(|canonical| metadata.uid() == canonical.uid());
-                    if !same_owner {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "different-owner symlinks not allowed",
-                        ));
-                    }
+                if !has_owner_of_target(&current, &metadata).await {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "different-owner symlinks not allowed",
+                    ));
                 }
             }
             SymlinkMode::Off => {} // Already checked above
@@ -724,5 +735,27 @@ mod tests {
             check_symlinks_in_path(&root.join("nul\0byte"), root, SymlinkMode::On).await
         });
         assert_eq!(checked.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    // Requirement: `if_not_owner` allows a symlink whose target has the same
+    // owner on Unix, and none on other platforms.
+    #[test]
+    fn if_not_owner_allows_symlinks_only_where_owners_can_be_compared() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("f"), "content").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("f", root.join("link")).unwrap();
+        // Needs the privilege to create symlinks, which not every user has.
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file("f", root.join("link")).is_err() {
+            return;
+        }
+        let allowed = block_on(async move {
+            check_symlinks_in_path(&root.join("link"), &root, SymlinkMode::IfNotOwner)
+                .await
+                .is_ok()
+        });
+        assert_eq!(allowed, cfg!(unix));
     }
 }
