@@ -128,15 +128,15 @@ pub(crate) struct RedisBackend {
     client: redis::Client,
     key_prefix: String,
     timeout: Duration,
-    /// Lazily-initialized shared connection manager.
+    /// Lazily-initialized shared connection manager. Each call uses a clone of it,
+    /// so that concurrent calls share the connection without waiting for each other.
     ///
     /// Clones share the same cell via `Arc`, so all backend instances built
     /// from one config reuse a single auto-reconnecting connection instead of
     /// handshaking per request. Initialization runs on the secondary Tokio
     /// runtime (see `try_consume`), where `ConnectionManager` can spawn its
     /// background task.
-    manager:
-        std::sync::Arc<tokio::sync::OnceCell<tokio::sync::Mutex<redis::aio::ConnectionManager>>>,
+    manager: std::sync::Arc<tokio::sync::OnceCell<redis::aio::ConnectionManager>>,
 }
 
 impl RedisBackend {
@@ -177,27 +177,25 @@ impl RedisBackend {
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
 
         let op = async move {
-            let mutex = backend
+            let mut manager = backend
                 .manager
                 .get_or_try_init(|| async {
-                    let manager = backend
+                    backend
                         .client
                         .get_connection_manager()
                         .await
-                        .map_err(RedisBackendError::Connect)?;
-                    Ok::<_, RedisBackendError>(tokio::sync::Mutex::new(manager))
+                        .map_err(RedisBackendError::Connect)
                 })
-                .await?;
-            let mut guard = mutex.lock().await;
+                .await?
+                .clone();
             let invoke_result: Result<(i32, i64), _> = TOKEN_BUCKET_SCRIPT
                 .key(redis_key)
                 .arg(i64::try_from(capacity).unwrap_or(i64::MAX))
                 .arg(refill_rate)
                 .arg(now_ms)
                 .arg(ttl_ms)
-                .invoke_async(&mut *guard)
+                .invoke_async(&mut manager)
                 .await;
-            drop(guard);
             let (allowed, retry_after_ms) = invoke_result.map_err(RedisBackendError::Script)?;
             Ok(if allowed == 1 {
                 RateLimitDecision::Allowed
@@ -314,6 +312,73 @@ mod tests {
             backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
             RateLimitDecision::Allowed
         );
+    }
+
+    /// Reads one command (an array of bulk strings) and returns its arguments.
+    async fn read_command(
+        reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    ) -> Option<Vec<String>> {
+        use tokio::io::AsyncBufReadExt;
+
+        let mut lines = reader.lines();
+        let count: usize = lines
+            .next_line()
+            .await
+            .ok()??
+            .strip_prefix('*')?
+            .parse()
+            .ok()?;
+        let mut args = Vec::new();
+        for _ in 0..count {
+            lines.next_line().await.ok()??;
+            args.push(lines.next_line().await.ok()??);
+        }
+        Some(args)
+    }
+
+    // Requirement: one slow check does not hold up the others. The server here
+    // answers no check before it has got all of them.
+    #[tokio::test]
+    async fn checks_do_not_wait_for_each_other() {
+        use tokio::io::AsyncWriteExt;
+
+        const CHECKS: usize = 4;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}/0", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = stream.into_split();
+            let mut reader = tokio::io::BufReader::new(reader);
+            let mut checks = 0;
+            while let Some(args) = read_command(&mut reader).await {
+                if args.first().is_some_and(|name| name == "EVALSHA") {
+                    checks += 1;
+                    if checks == CHECKS {
+                        writer
+                            .write_all("*2\r\n:1\r\n:0\r\n".repeat(CHECKS).as_bytes())
+                            .await
+                            .unwrap();
+                    }
+                } else {
+                    writer.write_all(b"+OK\r\n").await.unwrap();
+                }
+            }
+        });
+
+        let backend = RedisBackend::new(&url, "p:".into(), Duration::from_secs(5)).unwrap();
+        let checks: Vec<_> = (0..CHECKS)
+            .map(|index| {
+                let backend = backend.clone();
+                tokio::spawn(
+                    async move { backend.try_consume(&format!("k{index}"), 1, 1.0, 60).await },
+                )
+            })
+            .collect();
+        for check in checks {
+            std::assert_matches!(check.await.unwrap(), Ok(RateLimitDecision::Allowed));
+        }
+        server.abort();
     }
 
     #[tokio::test]
