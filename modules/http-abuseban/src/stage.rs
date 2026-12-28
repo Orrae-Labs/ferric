@@ -12,7 +12,7 @@ use std::sync::Arc;
 use typemap_rev::Entry;
 
 use crate::config::{AbuseProtection, parse_abuse_protection_config};
-use crate::registry::{AbuseRegistry, BanCheck};
+use crate::registry::{AbuseRegistry, BanCheck, RequestCounts};
 
 /// HTTP pipeline stage that checks for IP bans and rejects banned clients.
 #[expect(
@@ -33,6 +33,11 @@ impl AbuseProtectionStage {
             return StageOutcome::Continue;
         };
 
+        let has_caused_ban = context
+            .extensions
+            .entry::<RequestCounts>()
+            .or_default()
+            .has_caused_ban();
         let protection: &AbuseProtection = match context.extensions.entry::<AbuseProtection>() {
             Entry::Occupied(mut slot) => {
                 slot.insert(parsed);
@@ -51,6 +56,8 @@ impl AbuseProtectionStage {
 
         match protection {
             AbuseProtection::Disabled => {}
+            // The second run for `handle_error` of a request that passed the check before.
+            AbuseProtection::Enabled { .. } if has_caused_ban => {}
             AbuseProtection::Enabled {
                 registry_config,
                 log_rejections,
@@ -733,44 +740,154 @@ mod tests {
         );
     }
 
+    fn entry(
+        argument: Option<ServerConfigurationValue>,
+        children: Option<ServerConfigurationBlock>,
+    ) -> Vec<ServerConfigurationDirectiveEntry> {
+        vec![ServerConfigurationDirectiveEntry {
+            args: Vec::from_iter(argument),
+            children,
+            span: None,
+        }]
+    }
+
+    fn block<const COUNT: usize>(
+        directives: [(&str, Vec<ServerConfigurationDirectiveEntry>); COUNT],
+    ) -> ServerConfigurationBlock {
+        let directives = directives.map(|(name, entries)| (name.to_owned(), entries));
+        ServerConfigurationBlock {
+            directives: Arc::new(FxHashMap::from_iter(directives)),
+            ..Default::default()
+        }
+    }
+
+    /// `abuse_protection` that bans at this number of responses with the status 503.
+    fn error_rate_layer(events: i64) -> Arc<ServerConfigurationBlock> {
+        let threshold = block([
+            (
+                "events",
+                entry(Some(ServerConfigurationValue::Number(events, None)), None),
+            ),
+            (
+                "status_codes",
+                entry(
+                    Some(ServerConfigurationValue::String("503".to_owned(), None)),
+                    None,
+                ),
+            ),
+        ]);
+        let settings = block([("error_rate_threshold", entry(None, Some(threshold)))]);
+        Arc::new(block([("abuse_protection", entry(None, Some(settings)))]))
+    }
+
+    /// `abuse_event`, with a ban at this number of events if there is one.
+    fn event_layer(events: Option<i64>) -> Arc<ServerConfigurationBlock> {
+        let name = ServerConfigurationValue::String("probe".to_owned(), None);
+        let abuse_event = ("abuse_event", entry(Some(name), None));
+        let Some(events) = events else {
+            return Arc::new(block([abuse_event]));
+        };
+        let threshold = block([
+            (
+                "events",
+                entry(Some(ServerConfigurationValue::Number(events, None)), None),
+            ),
+            (
+                "window",
+                entry(
+                    Some(ServerConfigurationValue::String("60s".to_owned(), None)),
+                    None,
+                ),
+            ),
+        ]);
+        let settings = block([("custom_threshold", entry(None, Some(threshold)))]);
+        Arc::new(block([
+            abuse_event,
+            ("abuse_protection", entry(None, Some(settings))),
+        ]))
+    }
+
+    /// Sends requests that get a 503, which a `handle_error` block with the layers of `second`
+    /// handles again. Returns the number of the first request that was refused at once.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+    )]
+    async fn first_banned_request(
+        first: &LayeredConfiguration,
+        second: &LayeredConfiguration,
+    ) -> Option<usize> {
+        let stage = AbuseProtectionStage::new(Arc::new(AbuseRegistry::new()));
+        for request in 1..=10 {
+            let mut ctx = make_context("192.0.2.1:12345".parse().unwrap(), first.clone());
+            if stage.run(&mut ctx).await.unwrap() == StageOutcome::Stop {
+                return Some(request);
+            }
+            ctx.res = Some(HttpResponse::BuiltinError(503, None));
+            stage.run_inverse(&mut ctx).await.unwrap();
+
+            ctx.configuration = second.clone();
+            ctx.res = None;
+            assert_eq!(
+                stage.run(&mut ctx).await.unwrap(),
+                StageOutcome::Continue,
+                "request {request} was banned by itself"
+            );
+            ctx.res = Some(HttpResponse::BuiltinError(503, None));
+            stage.run_inverse(&mut ctx).await.unwrap();
+        }
+        None
+    }
+
+    // Requirement: a request counts once for a threshold when the pipeline runs again for
+    // `handle_error`, and a threshold that only this block has counts it, too.
+    #[tokio::test]
+    async fn a_second_run_does_not_count_the_request_again() {
+        let configuration = |layers: Vec<Arc<ServerConfigurationBlock>>| {
+            let mut configuration = LayeredConfiguration::new();
+            for layer in layers {
+                configuration.add_layer(layer);
+            }
+            configuration
+        };
+        for (first, second, banned) in [
+            (vec![error_rate_layer(4)], vec![error_rate_layer(4)], 5),
+            (vec![], vec![error_rate_layer(4)], 5),
+            (vec![error_rate_layer(4)], vec![error_rate_layer(2)], 3),
+            (vec![event_layer(Some(4))], vec![event_layer(Some(4))], 5),
+            (vec![event_layer(None)], vec![event_layer(Some(4))], 5),
+        ] {
+            // Without a protection of its own, the first run checks for no ban.
+            let bare = Arc::new(block([(
+                "abuse_protection",
+                entry(None, Some(ServerConfigurationBlock::default())),
+            )]));
+            let host = configuration([vec![bare], first].concat());
+            let error = configuration(second);
+            assert_eq!(first_banned_request(&host, &error).await, Some(banned));
+        }
+    }
+
+    // Requirement: the second run refuses a client that another request got banned meanwhile.
+    #[tokio::test]
+    async fn a_second_run_still_checks_for_a_ban() {
+        let registry = Arc::new(AbuseRegistry::new());
+        let stage = AbuseProtectionStage::new(Arc::clone(&registry));
+        let address = "192.0.2.1:12345".parse().unwrap();
+        let mut ctx = make_context(address, make_config_with_abuse());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
+        assert_eq!(ban_test_addr(&registry, 60), address);
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
+    }
+
     // Requirement: a client is not banned for the error status of a `status` rule, but is for the
     // same status from anything else.
     #[tokio::test]
     async fn a_configured_status_is_no_error() {
         for is_configured in [true, false] {
-            let registry = Arc::new(AbuseRegistry::new());
-            let stage = AbuseProtectionStage::new(Arc::clone(&registry));
-            let entry = |argument, children| ServerConfigurationDirectiveEntry {
-                args: Vec::from_iter(argument),
-                children,
-                span: None,
-            };
-            let block = |directives| ServerConfigurationBlock {
-                directives: Arc::new(FxHashMap::from_iter(directives)),
-                ..Default::default()
-            };
-            let threshold = block(vec![
-                (
-                    "events".to_owned(),
-                    vec![entry(Some(ServerConfigurationValue::Number(1, None)), None)],
-                ),
-                (
-                    "status_codes".to_owned(),
-                    vec![entry(
-                        Some(ServerConfigurationValue::String("503".to_owned(), None)),
-                        None,
-                    )],
-                ),
-            ]);
-            let settings = block(vec![(
-                "error_rate_threshold".to_owned(),
-                vec![entry(None, Some(threshold))],
-            )]);
+            let stage = AbuseProtectionStage::new(Arc::new(AbuseRegistry::new()));
             let mut config = LayeredConfiguration::new();
-            config.add_layer(Arc::new(block(vec![(
-                "abuse_protection".to_owned(),
-                vec![entry(None, Some(settings))],
-            )])));
+            config.add_layer(error_rate_layer(1));
             let address: SocketAddr = "192.0.2.1:12345".parse().unwrap();
 
             let mut ctx = make_context(address, config.clone());

@@ -27,6 +27,7 @@ redis = { version = "1", default-features = false, features = [
     "script",
     "connection-manager",
 ] }
+typemap_rev = "0.4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "time", "net", "io-util"] }

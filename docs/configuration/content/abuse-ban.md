@@ -155,6 +155,8 @@ Ferron tracks events per IP address and per event type:
 
 Events sit in a sliding window. When the count inside the window reaches the threshold, Ferron bans the IP.
 
+A request counts at most once for each kind of event and each list of `status_codes`, also when a `handle_error` block handles it again. Ferron checks for a ban again before that block runs, but a request that causes a ban still gets its answer. A threshold that only the block has counts the request, too.
+
 ### Ban mechanics
 
 Bans have these properties:

@@ -1651,6 +1651,7 @@ dependencies = [
  "redis",
  "rustc-hash",
  "tokio",
+ "typemap_rev",
  "zincio",
 ]
 

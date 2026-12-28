@@ -727,5 +727,4 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - The environment directives of `scgi` and `fcgi` in separate blocks replace each other.
 - `rewrite` checks whether a file exists with the percent-encoded path. (from reading)
 - Ferron does not start with its default listeners if the system has IPv6 turned off.
-- A `404` that `handle_error` answers without a `status` rule may count twice for `error_rate_threshold`. (from reading)
 - kdl2ferron does not report a redirect in `globals` or `*` around a login of a host.

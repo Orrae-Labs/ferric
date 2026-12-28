@@ -22,6 +22,7 @@ use ferron_observability::{
 };
 use http::{HeaderMap, HeaderValue};
 use parking_lot::Mutex;
+use typemap_rev::TypeMapKey;
 
 use crate::backends::runtime::sleep_for_throttle;
 use crate::backends::{MemoryBackend, RateLimitDecision, RedisBackend, RedisBackendError};
@@ -245,23 +246,34 @@ impl RateLimitEngine {
         let backend_config = parse_backend_config(&ctx.configuration);
         let backend_label = backend_config.label();
 
-        // After a timeout, the other rules don't wait for Redis as well.
-        let mut has_redis_timed_out = false;
+        let earlier = ctx.remove::<CheckedRules>();
+        let mut progress = Progress {
+            has_redis_timed_out: false,
+            earlier: earlier
+                .filter(|earlier| earlier.zone_id == zone_id && earlier.backend == backend_config)
+                .map_or_else(Vec::new, |earlier| earlier.rules),
+            checked: Vec::new(),
+        };
+        let mut response = None;
         for config in &rules {
             let scope = RuleScope {
                 zone_id: &zone_id,
                 config,
                 backend_label,
             };
-            let response = self
-                .check_rule(ctx, &scope, &backend_config, &mut has_redis_timed_out)
+            response = self
+                .check_rule(ctx, &scope, &backend_config, &mut progress)
                 .await;
             if response.is_some() {
-                return response;
+                break;
             }
         }
-
-        None
+        ctx.insert::<CheckedRules>(CheckedRules {
+            zone_id,
+            backend: backend_config,
+            rules: progress.checked,
+        });
+        response
     }
 
     /// Checks one rule: consumes a token of each key (throttling if configured) and records
@@ -275,13 +287,25 @@ impl RateLimitEngine {
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
         backend_config: &BackendConfig,
-        has_redis_timed_out: &mut bool,
+        progress: &mut Progress,
     ) -> Option<HttpResponse> {
         let keys = scope.config.key.extract(ctx);
         if keys.is_empty() {
             return None;
         }
         let fingerprint = Self::rule_fingerprint(scope.config);
+        let deny_status = scope.config.deny_status;
+        let is_same = |rule: &&CheckedRule| rule.fingerprint == fingerprint && rule.keys == keys;
+        if let Some(earlier) = progress.earlier.iter().find(is_same) {
+            return match earlier.outcome {
+                RuleOutcome::Passed { .. } => None,
+                RuleOutcome::Denied { retry_after_secs } => {
+                    // Only the block of the second run may have the threshold.
+                    Self::report_abuse(ctx, scope.config);
+                    Some(Self::make_response(deny_status, retry_after_secs))
+                }
+            };
+        }
         let outcome = match backend_config {
             BackendConfig::Memory => {
                 self.check_memory_rule(ctx, scope, &fingerprint, &keys)
@@ -294,17 +318,24 @@ impl RateLimitEngine {
                     redis_config,
                     &fingerprint,
                     &keys,
-                    has_redis_timed_out,
+                    &mut progress.has_redis_timed_out,
                 )
                 .await
             }
         };
+        progress.checked.push(CheckedRule {
+            fingerprint,
+            keys,
+            outcome,
+        });
         match outcome {
             RuleOutcome::Passed { throttled } => {
                 Self::emit_passed(ctx, scope, throttled);
                 None
             }
-            RuleOutcome::Denied(response) => Some(response),
+            RuleOutcome::Denied { retry_after_secs } => {
+                Some(Self::make_response(deny_status, retry_after_secs))
+            }
         }
     }
 
@@ -325,13 +356,17 @@ impl RateLimitEngine {
 
         let Ok(decision) = backend.try_consume(keys) else {
             Self::emit_at_capacity(ctx, scope);
-            return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
+            return RuleOutcome::Denied {
+                retry_after_secs: 1.0,
+            };
         };
         let outcome = match decision {
             RateLimitDecision::Allowed => TokenOutcome::Taken { throttled: false },
             RateLimitDecision::Denied { .. } if config.throttle => {
                 let Ok(throttled) = backend.consume_throttled(keys).await else {
-                    return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
+                    return RuleOutcome::Denied {
+                        retry_after_secs: 1.0,
+                    };
                 };
                 TokenOutcome::Taken { throttled }
             }
@@ -396,7 +431,9 @@ impl RateLimitEngine {
                 }
                 // Fail-closed: deny. Documented for high-security endpoints.
                 Self::emit_rejected_for_backend_error(ctx, scope);
-                return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
+                return RuleOutcome::Denied {
+                    retry_after_secs: 1.0,
+                };
             }
         };
         let outcome = match decision {
@@ -453,10 +490,7 @@ impl RateLimitEngine {
                 let key = keys.get(key_index).map_or("", String::as_str);
                 let lookup_key = lookup_keys.get(key_index).map_or("", String::as_str);
                 self.emit_rejection(ctx, scope, key, fingerprint, lookup_key, retry_after_secs);
-                RuleOutcome::Denied(Self::make_response(
-                    scope.config.deny_status,
-                    retry_after_secs,
-                ))
+                RuleOutcome::Denied { retry_after_secs }
             }
         }
     }
@@ -473,7 +507,9 @@ impl RateLimitEngine {
         if fail_open {
             return RuleOutcome::Passed { throttled };
         }
-        RuleOutcome::Denied(Self::make_response(scope.config.deny_status, 1.0))
+        RuleOutcome::Denied {
+            retry_after_secs: 1.0,
+        }
     }
 
     /// Records a rejection because the bucket registry is at capacity.
@@ -590,20 +626,7 @@ impl RateLimitEngine {
             trace_context: current_event_trace_context(ctx),
         }));
 
-        // Emit abuse event so the abuse protection module can track
-        // repeated rate limit violations and potentially ban the IP.
-        if let (Some(recorder), Some(ip)) = (
-            get_global_abuse_recorder(),
-            ctx.remote_address.map(|a| a.ip()),
-        ) {
-            let abuse_event = AbuseEvent::new(
-                AbuseEventType::RateLimitExceeded,
-                ip,
-                format!("Rate limit {} req/s exceeded", config.rate),
-                50,
-            );
-            recorder.record_event(&abuse_event, ctx);
-        }
+        Self::report_abuse(ctx, config);
 
         scope.insert_span_attributes(ctx, "rejected");
         ctx.get_span_attributes().insert(
@@ -623,6 +646,23 @@ impl RateLimitEngine {
             "ferron.ratelimit.retry_after_secs".into(),
             CustomAccessLogField::U64(f64_to_u64_saturating(retry_after.ceil())),
         );
+    }
+
+    /// Emits an abuse event so that the abuse protection module can track repeated rate limit
+    /// violations and potentially ban the IP. It counts one for each request.
+    fn report_abuse(ctx: &HttpContext, config: &RateLimitConfig) {
+        if let (Some(recorder), Some(ip)) = (
+            get_global_abuse_recorder(),
+            ctx.remote_address.map(|a| a.ip()),
+        ) {
+            let abuse_event = AbuseEvent::new(
+                AbuseEventType::RateLimitExceeded,
+                ip,
+                format!("Rate limit {} req/s exceeded", config.rate),
+                50,
+            );
+            recorder.record_event(&abuse_event, ctx);
+        }
     }
 
     /// Records a request that got a token (possibly after throttling).
@@ -755,12 +795,40 @@ fn find_rule_backend<'a, V>(
 /// `{error}` next to an `error` binding looks like a missed format argument.
 const ERROR_UNIT: &str = "{error}";
 
+/// What a check of the rules of a request goes through.
+struct Progress {
+    /// After a timeout, the other rules don't wait for Redis as well.
+    has_redis_timed_out: bool,
+    /// The rules that the first run checked, if this is the second one.
+    earlier: Vec<CheckedRule>,
+    checked: Vec<CheckedRule>,
+}
+
+/// The rules that a request was checked with. The pipeline runs again for `handle_error`, and a
+/// request takes one token of a bucket.
+struct CheckedRules {
+    zone_id: RateLimitZoneId,
+    backend: BackendConfig,
+    rules: Vec<CheckedRule>,
+}
+
+impl TypeMapKey for CheckedRules {
+    type Value = Self;
+}
+
+struct CheckedRule {
+    fingerprint: String,
+    keys: Vec<String>,
+    outcome: RuleOutcome,
+}
+
 /// Result of checking one rule.
+#[derive(Clone, Copy)]
 enum RuleOutcome {
     /// The keys have a token (or the backend failed open), after a throttle wait when `throttled`.
     Passed { throttled: bool },
-    /// The rule denied the request with this response.
-    Denied(HttpResponse),
+    /// The rule denied the request. The client can try again after this time.
+    Denied { retry_after_secs: f64 },
 }
 
 /// Whether a rule took a token for each key of the request.

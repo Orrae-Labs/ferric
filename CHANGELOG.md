@@ -573,6 +573,7 @@
 - **Every spelling of the whole address space gives a warning**: an `allowlist` such as `::0/0` exempts all clients as `::/0` does, but `ferron doctor` reported only the exact texts `0.0.0.0/0` and `::/0`.
 - **Events no longer scan all clients**: each rate limit violation, failed login or counted error response looked at every client with recent events, so an attack from many addresses made each of its requests more expensive. An event now removes at most 32 clients whose events have expired.
 - **`status` rules ban nobody**: the answer of a `status` rule with a `body`, such as a maintenance page with `status 503`, counted for `error_rate_threshold`, so clients that asked for it got banned. Ferron no longer counts the answer of a `status` rule.
+- **`handle_error` does not count an event twice**: with a `handle_error` block, Ferron handles a failed request again and counted its error response or `abuse_event` a second time. With `error_rate_threshold { events 4 }`, a client was banned from its third `404` on instead of its fifth request. A request now counts once for each threshold. A threshold that is only in the `handle_error` block still counts.
 
 #### Rate limiting
 
@@ -590,6 +591,7 @@
 - **A Redis server that hangs delays a request only once**: with several `rate_limit` rules, each of them waited for the full `timeout`. Each rule still has its own `timeout`. After the first rule that times out, Ferron does not ask Redis for the remaining rules of the request, and `fail_open` decides about them. A `timeout` above 500 ms now also works: the Redis client gave up after 500 ms. The names of the keys in Redis have changed, so all buckets start full after the upgrade.
 - **Rate limits that can't work in Redis are reported at startup**: if the Redis user may not run the script for the limits, every request passed without a limit with `fail_open`, which is the default. Ferron now runs the script once at startup and after a reload, and logs an error if it can't.
 - **Rate limits work again soon after a Redis failover**: when the Redis server or a firewall in between went away without closing the connection, Ferron kept waiting on the old connection for up to about 15 minutes, and with `fail_open`, which is the default, all requests passed without a limit. If a check times out and the server then gives no answer for 3 seconds, Ferron now opens a new connection. A Redis that is only slow keeps its connection. All rules on one Redis server now share a connection; before, each rule had its own.
+- **`handle_error` does not use a second token**: a request that a `handle_error` block handled again took two tokens from the bucket of the same `rate_limit`, so clients that ran into errors got a `429` after about half of the allowed requests. It now takes one. A limit that is only in the `handle_error` block still applies.
 
 #### Local TLS
 

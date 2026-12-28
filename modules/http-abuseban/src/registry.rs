@@ -8,8 +8,9 @@ use ferron_http::util::expiry_queue::ExpiryQueue;
 use parking_lot::Mutex;
 use rustc_hash::FxBuildHasher;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use typemap_rev::TypeMapKey;
 
 use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder, EventResult};
 
@@ -138,12 +139,11 @@ impl EventTracker {
         }
     }
 
-    /// Records an event at `now` that a threshold with `window` counts.
-    fn record(&mut self, now: Instant, window: Duration) {
+    /// Keeps the events that a threshold with `window` counts at `now`.
+    fn keep(&mut self, now: Instant, window: Duration) {
         self.keep_for = self.keep_for.max(window);
         let keep_for = self.keep_for;
         self.events.retain(|&t| is_within(now, t, keep_for));
-        self.events.push(now);
     }
 
     fn count(&self, now: Instant, window: Duration) -> usize {
@@ -182,6 +182,40 @@ struct TrackerKey {
 enum TrackedThreshold {
     Event(AbuseEventType),
     ErrorRate { status_codes: Box<[u16]> },
+}
+
+/// What one request already did to the counters. The pipeline runs again for `handle_error`,
+/// and each threshold counts a request at most once.
+#[derive(Debug, Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RequestCounts {
+    /// The thresholds that counted the request. [`AbuseRecorder`] has only a shared context.
+    counted: Mutex<Vec<TrackedThreshold>>,
+    has_caused_ban: AtomicBool,
+}
+
+impl RequestCounts {
+    /// Whether the request itself caused a ban. It passed the check, so its second run does too.
+    pub(crate) fn has_caused_ban(&self) -> bool {
+        self.has_caused_ban.load(Ordering::Relaxed)
+    }
+
+    /// Whether `threshold` counts the request for the first time.
+    fn is_first(&self, threshold: &TrackedThreshold) -> bool {
+        let mut counted = self.counted.lock();
+        let is_first = !counted.contains(threshold);
+        if is_first {
+            counted.push(threshold.clone());
+        }
+        is_first
+    }
+}
+
+impl TypeMapKey for RequestCounts {
+    type Value = Self;
 }
 
 /// Central abuse registry: tracks bans and event thresholds.
@@ -347,14 +381,26 @@ impl AbuseRegistry {
         }
     }
 
-    /// Record an abuse event and check thresholds.
-    ///
-    /// Returns `EventResult::BanTriggered` if the event caused a threshold to be met,
-    /// otherwise returns `EventResult::Recorded`.
+    /// Records the only event of a request.
+    #[cfg(test)]
     pub(crate) fn record_event_with_config(
         &self,
         event: &AbuseEvent,
         config: &AbuseRegistryConfig,
+    ) -> EventResult {
+        self.record_event_of_request(event, config, &RequestCounts::default())
+    }
+
+    /// Record an abuse event and check thresholds. A threshold that `counts` has already is
+    /// checked, but does not count the event.
+    ///
+    /// Returns `EventResult::BanTriggered` if the event caused a threshold to be met,
+    /// otherwise returns `EventResult::Recorded`.
+    fn record_event_of_request(
+        &self,
+        event: &AbuseEvent,
+        config: &AbuseRegistryConfig,
+        counts: &RequestCounts,
     ) -> EventResult {
         // Allowlisted IPs are never tracked or banned
         if Self::is_allowlisted(event.ip.to_canonical(), config) {
@@ -371,7 +417,7 @@ impl AbuseRegistry {
 
         // Handle error rate events separately since they need status code matching
         if event.event_type == AbuseEventType::ErrorRate {
-            return self.record_error_rate_event(event, config);
+            return self.record_error_rate_event(event, config, counts);
         }
 
         self.evict_stale_trackers(Instant::now());
@@ -390,7 +436,7 @@ impl AbuseRegistry {
             return EventResult::Recorded;
         }
 
-        self.record_tracked_event(key, &thresholds, event, config)
+        self.record_tracked_event(key, &thresholds, event, config, counts)
     }
 
     /// Records one event in the tracker under `key` and bans the client once
@@ -404,7 +450,9 @@ impl AbuseRegistry {
         thresholds: &[&EventThreshold],
         event: &AbuseEvent,
         config: &AbuseRegistryConfig,
+        counts: &RequestCounts,
     ) -> EventResult {
+        let is_first = counts.is_first(&key.threshold);
         let (mut tracker, is_new) = match self.event_trackers.entry(key) {
             Entry::Occupied(tracker) => (tracker, false),
             Entry::Vacant(slot) => (slot.insert_entry(EventTracker::new()), true),
@@ -417,7 +465,10 @@ impl AbuseRegistry {
             .map(|t| window(t))
             .max()
             .unwrap_or_default();
-        tracker.get_mut().record(now, longest_window);
+        tracker.get_mut().keep(now, longest_window);
+        if is_first {
+            tracker.get_mut().events.push(now);
+        }
         if is_new {
             let stale_after = tracker.get().stale_after(now);
             self.tracker_expiry
@@ -445,6 +496,7 @@ impl AbuseRegistry {
         // The empty tracker stays until its key in the queue is due. Without it, the
         // next event would queue the key a second time.
         tracker.get_mut().events = Vec::new();
+        counts.has_caused_ban.store(true, Ordering::Relaxed);
 
         EventResult::BanTriggered
     }
@@ -454,6 +506,7 @@ impl AbuseRegistry {
         &self,
         event: &AbuseEvent,
         config: &AbuseRegistryConfig,
+        counts: &RequestCounts,
     ) -> EventResult {
         let Some(status_code) = event.status_code else {
             return EventResult::Recorded;
@@ -484,7 +537,7 @@ impl AbuseRegistry {
                     status_codes: status_codes.into(),
                 },
             };
-            match self.record_tracked_event(key, &thresholds, event, config) {
+            match self.record_tracked_event(key, &thresholds, event, config, counts) {
                 EventResult::BanTriggered => return EventResult::BanTriggered,
                 EventResult::Recorded => {}
             }
@@ -527,7 +580,12 @@ impl AbuseRecorder for AbuseRegistry {
         let result = match ctx.extensions.get::<AbuseProtection>() {
             Some(AbuseProtection::Enabled {
                 registry_config, ..
-            }) => self.record_event_with_config(event, registry_config),
+            }) => {
+                // The stage adds the counts together with the protection.
+                let without_stage = RequestCounts::default();
+                let counts = ctx.get::<RequestCounts>().unwrap_or(&without_stage);
+                self.record_event_of_request(event, registry_config, counts)
+            }
             Some(AbuseProtection::Disabled) | None => EventResult::Recorded,
         };
 
@@ -1027,7 +1085,9 @@ mod tests {
             (&stale_key, Duration::from_mins(1)),
         ] {
             let mut tracker = EventTracker::new();
-            tracker.record(Instant::now(), window);
+            let now = Instant::now();
+            tracker.keep(now, window);
+            tracker.events.push(now);
             registry
                 .tracker_expiry
                 .lock()
@@ -1080,7 +1140,8 @@ mod tests {
                 .checked_sub(Duration::from_secs(100))
                 .unwrap();
             for _ in 0..2 {
-                tracker.record(earlier, Duration::from_secs(300));
+                tracker.keep(earlier, Duration::from_secs(300));
+                tracker.events.push(earlier);
             }
             registry.event_trackers.insert(
                 TrackerKey {

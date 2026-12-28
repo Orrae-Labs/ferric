@@ -85,7 +85,7 @@ Each key gets its own bucket:
 
 - Capacity is `rate + burst` tokens, and the bucket starts full.
 - Ferron refills `rate` tokens per second, lazily on each request.
-- Each request consumes one token.
+- Each request consumes one token. If a `handle_error` block handles it again, a limit that already checked the request gives the same answer and takes no other token. A limit that only this block has still applies.
 
 When the bucket is empty, Ferron rejects the request with `deny_status`. The response carries `Retry-After` with the number of seconds to wait.
 

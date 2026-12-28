@@ -368,6 +368,42 @@ async fn a_repeated_header_uses_the_limit_of_every_value() {
     }
 }
 
+// Requirement: a request takes one token of a bucket when the pipeline runs again for
+// `handle_error`, and gets the same answer. A limit that only this block has counts, too.
+#[tokio::test]
+async fn a_second_run_takes_no_token_again() {
+    let passed = |outcome| outcome == StageOutcome::Continue;
+    let limit = |rate| make_rate_limit_config(rate, 0);
+    for (first, second, expected) in [
+        (
+            limit(2),
+            limit(2),
+            [(true, true), (true, true), (false, false)],
+        ),
+        (
+            LayeredConfiguration::new(),
+            limit(2),
+            [(true, true), (true, true), (true, false)],
+        ),
+        (
+            limit(3),
+            limit(1),
+            [(true, true), (true, false), (true, false)],
+        ),
+    ] {
+        let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
+        for expected in expected {
+            let mut ctx = make_test_context("192.0.2.1:12345", Some(first.clone()));
+            let first_outcome = passed(stage.run(&mut ctx).await.unwrap());
+            ctx.configuration = second.clone();
+            ctx.res = None;
+            let second_outcome = passed(stage.run(&mut ctx).await.unwrap());
+            assert_eq!((first_outcome, second_outcome), expected);
+            assert_eq!(ctx.res.is_some(), !second_outcome);
+        }
+    }
+}
+
 /// A layer with this `rate_limit_backend` block.
 fn backend_layer(backend: ServerConfigurationBlock) -> Arc<ServerConfigurationBlock> {
     let entry = ServerConfigurationDirectiveEntry {
