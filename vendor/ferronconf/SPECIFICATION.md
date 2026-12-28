@@ -412,6 +412,7 @@ The reference parser reports errors with:
 - Characters `.`, `:`, `*`, `-`, `+`, `/`, `%`, `&`, `?`, `@` are absorbed into bare strings or numbers; they no longer have dedicated tokens.
 - The `*` wildcard in host patterns produces a `StringBare("*")` token.
 - Commas (`,`) and semicolons (`;`) between tokens are discarded by the lexer.
+- Any other character that no token can start with is a lexer error, and so is a string without a closing quote. A byte order mark at the start of a file is skipped.
 - IPv6 addresses use `[`/`]` as bracket tokens. `:8080` after `]` is a `StringBare` token.
 - `[` and `]` are structural at line start (for IPv6 host patterns) but part of bare strings in directive arguments.
 - Each token records a `had_whitespace` flag indicating whether whitespace preceded it. This is used by the parser for adjacency validation.

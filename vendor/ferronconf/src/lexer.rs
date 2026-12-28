@@ -327,7 +327,19 @@ impl<'a> Lexer<'a> {
         s
     }
 
-    fn read_string(&mut self) -> Result<String, LexerError> {
+    /// Skips the closing `"` of a string that started at `start`.
+    fn end_string(&mut self, start: Span) -> Result<(), LexerError> {
+        if self.current.is_none() {
+            return Err(LexerError {
+                message: "The string has no closing quote".into(),
+                span: start,
+            });
+        }
+        self.advance();
+        Ok(())
+    }
+
+    fn read_string(&mut self, start: Span) -> Result<String, LexerError> {
         let mut s = String::new();
 
         self.advance(); // skip opening "
@@ -372,11 +384,11 @@ impl<'a> Lexer<'a> {
             self.advance();
         }
 
-        self.advance(); // closing "
+        self.end_string(start)?;
         Ok(s)
     }
 
-    fn read_raw_string(&mut self) -> String {
+    fn read_raw_string(&mut self, start: Span) -> Result<String, LexerError> {
         let mut s = String::new();
 
         self.advance(); // skip opening "
@@ -389,8 +401,8 @@ impl<'a> Lexer<'a> {
             self.advance();
         }
 
-        self.advance(); // closing "
-        s
+        self.end_string(start)?;
+        Ok(s)
     }
 
     fn read_comment(&mut self) -> String {
@@ -508,12 +520,12 @@ impl<'a> Lexer<'a> {
 
                 Some('r') if self.peek() == Some('"') => {
                     self.advance(); // skip 'r', now at '"'
-                    let value = self.read_raw_string();
+                    let value = self.read_raw_string(span)?;
                     Ok(Token::with_lexeme(TokenKind::StringRaw, value, span))
                 }
 
                 Some('"') => {
-                    let value = self.read_string()?;
+                    let value = self.read_string(span)?;
                     Ok(Token::with_lexeme(TokenKind::StringQuoted, value, span))
                 }
 
@@ -603,11 +615,22 @@ impl<'a> Lexer<'a> {
 
                 None => Ok(Token::bare(TokenKind::EOF, span)),
 
-                skipped => {
-                    self.has_pending_comma |= skipped == Some(',');
+                Some(',') => {
+                    self.has_pending_comma = true;
                     self.advance();
                     continue;
                 }
+
+                // Some editors start a file with a byte order mark.
+                Some('\u{feff}') if span.line == 1 && span.column == 1 => {
+                    self.advance();
+                    continue;
+                }
+
+                Some(other) => Err(LexerError {
+                    message: format!("Unexpected character {other:?}"),
+                    span,
+                }),
             }?;
 
             token.had_whitespace = had_whitespace;

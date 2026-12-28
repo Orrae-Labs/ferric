@@ -118,6 +118,8 @@ match api_request {
 > [!note]
 > A raw string does not support interpolation (`{{...}}`). Use a normal string when you need variable substitution.
 
+The name of a directive starts with a letter and has only letters, digits, `_` and `-`. A name such as `_admin` or `john.doe`, and a string without a closing quote, cause a parse error.
+
 ## Line continuations
 
 End a line with `\` to continue a directive on the next line. Indent the continuation:

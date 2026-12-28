@@ -576,6 +576,7 @@
 - **A backslash at the start of a value is kept with what follows**: Ferron dropped the character after a backslash that starts a value without quotes, so `root \srv\www` was read as `\sv\www`. The value is now read as written.
 - **Comments in a list of hosts are accepted**: a comment after a host, as in `a.example, # main site` with the next host on its own line, was a syntax error. `ferron-fmt` puts such comments before the block.
 - **Values after brackets or a variable stay apart**: Ferron joined a value in brackets with the next one, so `allow [::1] 192.0.2.1` meant the text `[::1]:192.0.2.1`, and `http://[::1]:80 b` meant `http://[::1]:80b`. After `{{variable}}`, a value without quotes was read as a new directive, and a path after an address without a port, as in `http://[::1]/path`, was lost. Such values are now read as written. Text that directly follows `}}` without quotes, brackets without an end and `[::1]80` without a colon are syntax errors.
+- **Text that Ferron cannot read is an error**: Ferron left out characters that it did not expect, so `_admin` in a block with user names became the user `admin`, `john.doe` became the user `john`, and `:8080 { ... }` became a host with the name `8080`. A string without a closing quote went on to the end of the file. All of these are now syntax errors. **Check your configuration** with `ferron validate` before you upgrade.
 
 #### Abuse protection
 

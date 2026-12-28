@@ -1797,7 +1797,7 @@ fn test_raw_string_backslash_literal() {
 
 #[test]
 fn test_raw_string_empty() {
-    let input = r#"directive r""#;
+    let input = "directive r\"\"";
     let config = Config::from_str(input).expect("empty raw string should parse");
     let d = config.find_directives("directive")[0];
     assert_eq!(d.get_string_arg(0), Some(""));
@@ -2113,4 +2113,28 @@ fn values_that_are_not_clear_are_refused() {
     ] {
         assert!(Config::from_str(text).is_err(), "{text}");
     }
+}
+
+// Requirement: no part of a file is left out without an error.
+#[test]
+fn text_that_cannot_be_read_is_refused() {
+    for (text, message) in [
+        ("_admin on", "Unexpected character '_'"),
+        ("a.test {\n    /srv\n}\n", "Unexpected character '/'"),
+        (":8080 {\n}\n", "Unexpected character ':'"),
+        ("a.test {\n    john.doe on\n}\n", "after the name `john`"),
+        ("a.test {\n    a:b\n}\n", "after the name `a`"),
+        ("root \"/srv", "no closing quote"),
+        ("root r\"/srv", "no closing quote"),
+        ("a on\n\u{feff}b on", "Unexpected character '\\u{feff}'"),
+    ] {
+        let error = Config::from_str(text).unwrap_err().to_string();
+        assert!(error.contains(message), "{text}: {error}");
+    }
+}
+
+#[test]
+fn a_byte_order_mark_at_the_start_is_skipped() {
+    let config = Config::from_str("\u{feff}root /srv").unwrap();
+    assert_eq!(config.find_directives("root").len(), 1);
 }

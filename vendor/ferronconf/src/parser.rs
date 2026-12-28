@@ -652,6 +652,13 @@ impl Parser {
         })?;
         let mut args = Vec::new();
 
+        if self.check_adjacent(TokenKind::StringBare) {
+            return Err(ParseError {
+                message: format!("Unexpected text after the name `{name}`"),
+                span: self.peek().span,
+            });
+        }
+
         while self.is_value_start() {
             // Reject adjacent value tokens without whitespace between them.
             // This prevents silent token jamming (e.g. `"a""a"`, `+3.5+3.5`).
