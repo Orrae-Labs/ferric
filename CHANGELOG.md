@@ -427,6 +427,7 @@
 - **HTTP/3 requests must match their `Content-Length`**: Ferron accepted a request over HTTP/3 whose body was longer or shorter than its `Content-Length`, or whose `Content-Length` was not a number or had different values. Such a request is now malformed: its stream is reset with `H3_MESSAGE_ERROR`, and a body error reaches the backend or the application as an error instead of a normal end.
 - **HTTP/3 responses do not wait for the client settings**: a request of a client that sent no `SETTINGS` frame stayed open without a response and without a time limit. Ferron now answers at once, and uses header compression with a dynamic table only after the settings arrive.
 - **HTTP/3 uploads no longer hang behind a slow download**: while a response waited for the client to read it, Ferron could not read the request body of the same stream, and could miss the wake-up afterwards. A client that sends its whole body before it reads the response then waited forever.
+- **HTTP/3 shutdown tells clients which requests to retry**: at a shutdown or reload, the `GOAWAY` frame of Ferron named the last accepted request instead of the first one that is not processed. Clients could repeat a request that Ferron was still answering. A later request is now also rejected in both directions, so a client stops sending its body.
 
 #### HTTP basic authentication
 

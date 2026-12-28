@@ -111,6 +111,18 @@ impl ControlError {
     }
 }
 
+impl ControlError {
+    /// Whether the peer only took its critical streams down, which a client
+    /// may do once the connection shuts down.
+    #[inline]
+    pub(crate) fn is_teardown(&self) -> bool {
+        matches!(
+            self,
+            ControlError::Transport(_) | ControlError::ClosedCriticalStream
+        )
+    }
+}
+
 impl From<TransportError> for ControlError {
     #[inline]
     fn from(err: TransportError) -> Self {
@@ -201,6 +213,7 @@ pub(crate) struct ControlStreams {
     settings_received: bool,
     max_push_id: Option<u64>,
     goaway_sent: Option<u64>,
+    goaway_received: Option<u64>,
 
     events: VecDeque<ControlEvent>,
 }
@@ -230,6 +243,7 @@ impl ControlStreams {
             settings_received: false,
             max_push_id: None,
             goaway_sent: None,
+            goaway_received: None,
             events: VecDeque::new(),
         }
     }
@@ -282,7 +296,7 @@ impl ControlStreams {
     }
 
     /// Whether a GOAWAY has been sent; the driver then rejects request
-    /// streams above the announced ID and closes with `H3_NO_ERROR` once
+    /// streams from the announced ID on and closes with `H3_NO_ERROR` once
     /// they drain.
     #[inline]
     pub(crate) fn shutting_down(&self) -> bool {
@@ -365,7 +379,7 @@ impl ControlStreams {
     }
 
     /// Queues a GOAWAY frame for the control stream and remembers `id` as
-    /// the last request stream this endpoint will process. Only the first
+    /// the first request stream this endpoint will not process. Only the first
     /// GOAWAY is sent; later calls are no-ops.
     #[inline]
     pub(crate) fn send_goaway(&mut self, id: u64) {
@@ -730,6 +744,11 @@ impl ControlStreams {
                     .push_back(ControlEvent::Settings(self.peer.clone()));
             }
             Frame::Goaway(id) => {
+                // RFC 9114 Section 5.2: a later GOAWAY must not raise the ID.
+                if self.goaway_received.is_some_and(|previous| id > previous) {
+                    return Err(ControlError::Id);
+                }
+                self.goaway_received = Some(id);
                 self.events.push_back(ControlEvent::Goaway { id });
             }
             Frame::MaxPushId(id) => {

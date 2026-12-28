@@ -131,6 +131,24 @@ impl Pair {
         reply.read().await.unwrap()
     }
 
+    /// Reads the control stream of the server up to its GOAWAY.
+    async fn goaway(&self) -> u64 {
+        loop {
+            let mut stream = self.client.accept_uni().await.unwrap();
+            let mut ty = [0xff];
+            stream.read_exact(&mut ty).await.unwrap();
+            if ty != [0x00] {
+                continue;
+            }
+            let mut control = Reply::new(stream);
+            loop {
+                if let Some(Frame::Goaway(id)) = control.frame().await.unwrap() {
+                    return id;
+                }
+            }
+        }
+    }
+
     /// The code that the server closes the connection with.
     async fn close_code(&self) -> u64 {
         match self.client.closed().await {
@@ -427,6 +445,62 @@ async fn a_body_is_read_while_the_response_waits() {
         send.finish().unwrap();
         assert_eq!(read.recv().await.unwrap(), Ok(LEN as u64));
         assert_eq!(reply.read().await.unwrap().1.len(), LEN);
+        pair.stop().await;
+    })
+    .await;
+}
+
+// Requirement: at a shutdown, the requests that were accepted are answered.
+// The GOAWAY names the first request that is not, and such a request is
+// rejected in both directions, so the client knows that it can retry it (RFC
+// 9114 Sections 4.1.1 and 5.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shutdown_answers_accepted_requests_and_rejects_later_ones() {
+    within(async {
+        let (finish, may_finish) = kanal::bounded_async::<()>(1);
+        let (started_tx, started) = kanal::bounded_async::<()>(1);
+        let pair = Pair::new(Http3Options::new(), move |_| {
+            let may_finish = may_finish.clone();
+            let started_tx = started_tx.clone();
+            Box::pin(async move {
+                started_tx.send(()).await.unwrap();
+                may_finish.recv().await.unwrap();
+                respond("ok")
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let (mut send, accepted) = pair.open(&GET).await;
+        send.finish().unwrap();
+        started.recv().await.unwrap();
+        pair.shutdown.cancel();
+        assert_eq!(pair.goaway().await, 4);
+
+        let (send, rejected) = pair.open(&POST).await;
+        assert_eq!(rejected.read().await, Err(0x010b));
+        assert_eq!(
+            send.stopped().await.unwrap().map(quinn::VarInt::into_inner),
+            Some(0x010b)
+        );
+
+        finish.send(()).await.unwrap();
+        assert_eq!(
+            accepted.read().await.unwrap(),
+            ("200".into(), b"ok".to_vec())
+        );
+        pair.stop().await;
+    })
+    .await;
+}
+
+// Requirement: a GOAWAY of a server that accepted nothing says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shutdown_without_requests_accepts_none() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |_| Box::pin(async { respond("ok") })).await;
+        let _control = pair.settings().await;
+        pair.shutdown.cancel();
+        assert_eq!(pair.goaway().await, 0);
         pair.stop().await;
     })
     .await;

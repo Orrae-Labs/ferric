@@ -666,3 +666,23 @@ fn forbidden_frames_on_the_control_stream_are_refused_from_their_type() {
         }
     }
 }
+
+// Requirement: a later GOAWAY can lower the ID, not raise it (RFC 9114
+// Section 5.2).
+#[test]
+fn a_goaway_with_a_higher_id_is_an_id_error() {
+    for (ids, code) in [([8, 8, 4], None), ([8, 4, 8], Some(0x0108))] {
+        let mut plane = ControlStreams::new(LocalSettings::default());
+        let mut conn = MockConn::new();
+        let mut peer = MockStream::new(conn.log.clone());
+        peer.feed(&control_wire(&[
+            settings_frame(&LocalSettings::default().to_frame()),
+            Frame::Goaway(ids[0]),
+            Frame::Goaway(ids[1]),
+            Frame::Goaway(ids[2]),
+        ]));
+        conn.peer_unis.push_back(Box::new(peer));
+        let error = drain_events(&mut plane, &mut conn).err();
+        assert_eq!(error.map(|error| error.h3_code()), code, "{ids:?}");
+    }
+}

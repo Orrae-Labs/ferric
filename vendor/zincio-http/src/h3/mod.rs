@@ -908,7 +908,9 @@ where
             // triggered the close carried more context than its code.
             let mut closing_detail: Option<String> = None;
             let mut outcome: Option<Result<(), std::io::Error>> = None;
-            let mut last_request_id = 0u64;
+            // The lowest request stream that has not been accepted yet: a
+            // GOAWAY names the first request that is not processed.
+            let mut next_request_id = 0u64;
 
             // Bring up the control plane (control stream plus QPACK
             // encoder/decoder streams) and write the initial SETTINGS.
@@ -1039,7 +1041,7 @@ where
                                 Poll::Ready(Ok(Some(_))) => {}
                                 Poll::Ready(Ok(None)) => {}
                                 Poll::Ready(Err(err)) => {
-                                    if shutdown {
+                                    if shutdown && err.is_teardown() {
                                         control_dead = true;
                                         break;
                                     }
@@ -1072,7 +1074,7 @@ where
                             )));
                         }
                         if controls.goaway_sent().is_none() {
-                            controls.send_goaway(last_request_id);
+                            controls.send_goaway(next_request_id);
                         }
                         if ongoing.is_empty() {
                             // Give the send scheduler a grace window to flush
@@ -1104,7 +1106,6 @@ where
                         match conn.poll_accept(cx) {
                             Poll::Ready(Ok(Some(stream))) => {
                                 let id = stream.id();
-                                last_request_id = last_request_id.max(id);
                                 if let Some(sleep) = accept_sleep.as_mut() {
                                     if let Some(timeout) = options.accept_timeout {
                                         sleep.reset(Instant::now() + timeout);
@@ -1115,18 +1116,22 @@ where
                                     accept_sleep = None;
                                 }
                                 if shutdown
-                                    && (controls.goaway_sent().is_none()
-                                        || id > controls.goaway_sent().unwrap_or(u64::MAX))
+                                    && controls.goaway_sent().is_none_or(|goaway| id >= goaway)
                                 {
-                                    // A request after our GOAWAY: reject it
-                                    // (RFC 9114 Section 5.2).
+                                    // A request after our GOAWAY: reject both
+                                    // directions, so the client can retry it
+                                    // (RFC 9114 Sections 4.1.1 and 5.2).
                                     let mut rejected = RequestStream::new(
                                         stream,
                                         shared.clone(),
                                         enable_connect_protocol,
                                     );
                                     let _ = rejected.poll_reset(cx, H3_REQUEST_REJECTED);
+                                    let _ = rejected.poll_stop_sending(cx, H3_REQUEST_REJECTED);
                                 } else {
+                                    // Client-initiated bidirectional streams
+                                    // are 4 apart (RFC 9000 Section 2.1).
+                                    next_request_id = next_request_id.max(id.saturating_add(4));
                                     let (end_tx, end_rx) = oneshot::async_channel();
                                     ongoing.push(end_rx);
                                     let request_stream =
