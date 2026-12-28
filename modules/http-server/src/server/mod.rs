@@ -2445,8 +2445,7 @@ no-tls-block.wild.example:443 {
             "*.pub.test",
             "a.b.pub.test",
             "*.b.pub.test",
-            "x.*.pub.test",
-            "*.*.multi.test",
+            "*.multi.test",
             "test",
             "pub.test",
         ]

@@ -158,6 +158,8 @@ Host blocks appear only at the top level. These selectors are supported:
 
 The protocol defaults to `http`. An HTTP host block without a port uses port `80`.
 
+A wildcard hostname matches every name below it, so `*.example.org` matches `www.example.org` and `a.b.example.org`, but not `example.org`. The `*` must be the whole first label. Ferron refuses to load other patterns, such as `www.*.org` or `*.*.example.org`.
+
 Hostnames are case-insensitive. A hostname without an explicit port starts two listeners. One listens on port `80` for HTTP. The other listens on port `443` for HTTPS with automatic ACME TLS.
 
 ## Includes and snippets

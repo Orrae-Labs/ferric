@@ -67,25 +67,22 @@ impl<T> HostnameRadixTree<T> {
     }
 
     /// A leading `*` label makes `value` apply to the names below the rest of
-    /// `matcher`, and not to that name itself.
+    /// `matcher`, and not to that name itself. Any other `*` is a label like the
+    /// others; `NormalizedPorts` refuses it in a configuration.
     #[inline]
     pub(super) fn insert(&mut self, matcher: &str, value: T) {
-        let mut labels: Vec<&str> = Vec::new();
-        let mut is_wildcard = false;
-        for part in matcher.split('.').rev() {
-            if part.is_empty() {
-                continue;
-            }
-            if part == "*" {
-                is_wildcard = true;
-                continue;
-            }
-            if is_wildcard {
-                is_wildcard = false;
-                labels.push("*");
-            }
-            labels.push(part);
-        }
+        let below = if matcher == "*" {
+            Some("")
+        } else {
+            matcher.strip_prefix("*.")
+        };
+        let is_wildcard = below.is_some();
+        let labels: Vec<&str> = below
+            .unwrap_or(matcher)
+            .split('.')
+            .rev()
+            .filter(|label| !label.is_empty())
+            .collect();
 
         let mut current_node = &mut self.root;
         let mut remaining = labels.as_slice();

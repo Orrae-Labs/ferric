@@ -1,6 +1,7 @@
 use std::ops::Deref;
 
 use ferron_core::config::ServerConfigurationPort;
+use ferron_core::config::validator::ConfigurationValidationError;
 
 /// Host blocks with their hostnames as requests are looked up: in lowercase and
 /// without a trailing dot.
@@ -11,17 +12,38 @@ use ferron_core::config::ServerConfigurationPort;
 pub(crate) struct NormalizedPorts(Vec<ServerConfigurationPort>);
 
 impl NormalizedPorts {
-    pub(crate) fn new(port_configs: &[ServerConfigurationPort]) -> Self {
+    /// # Errors
+    ///
+    /// Returns an error for a hostname with a `*` that is not the whole name or
+    /// the whole first label.
+    pub(crate) fn new(
+        port_configs: &[ServerConfigurationPort],
+    ) -> Result<Self, ConfigurationValidationError> {
         let mut port_configs = port_configs.to_vec();
         for port_config in &mut port_configs {
-            for (filters, _) in &mut port_config.hosts {
+            for (filters, block) in &mut port_config.hosts {
                 if let Some(host) = &mut filters.host {
-                    *host = host.trim_end_matches('.').to_ascii_lowercase();
+                    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+                    if !is_supported_pattern(&normalized) {
+                        return Err(ConfigurationValidationError::from(format!(
+                            "Unsupported host `{host}`: a `*` can only be the whole name or the \
+                             whole first label, as in `*.example.com`, which matches every name \
+                             below `example.com`"
+                        ))
+                        .with_span(block.span.clone()));
+                    }
+                    *host = normalized;
                 }
             }
         }
-        Self(port_configs)
+        Ok(Self(port_configs))
     }
+}
+
+/// Whether a normalized hostname is a plain name, `*.` and a plain name, or `*`.
+fn is_supported_pattern(host: &str) -> bool {
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    host == "*" || !name.contains('*')
 }
 
 impl Deref for NormalizedPorts {
@@ -29,5 +51,29 @@ impl Deref for NormalizedPorts {
 
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a `*` is only accepted where it matches what it says. The
+    // JSON format can give names that `ferronconf` reads in another way.
+    #[test]
+    fn only_a_whole_leading_label_is_a_wildcard() {
+        for (host, expected) in [
+            ("*", true),
+            ("*.example.test", true),
+            ("example.test", true),
+            ("", true),
+            ("x.*.example.test", false),
+            ("*.*", false),
+            ("example.*", false),
+            ("www*.example.test", false),
+            ("*www.example.test", false),
+            ("**", false),
+        ] {
+            assert_eq!(is_supported_pattern(host), expected, "{host}");
+        }
     }
 }

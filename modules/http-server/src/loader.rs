@@ -505,15 +505,19 @@ impl ModuleLoader for BasicHttpModuleLoader {
         let Some(port_configs) = config.ports.get("http") else {
             return Ok(Vec::new());
         };
+        let normalized_ports = NormalizedPorts::new(port_configs)?;
         // The validators of the blocks skip hosts without a port when the default
         // HTTP port is disabled.
         let hosts = port_configs.iter().flat_map(|port| &port.hosts);
         std::iter::once(&*config.global_config)
             .chain(hosts.map(|(_, block)| block))
             .try_for_each(check_tls_is_used)?;
-        let port_configs = NormalizedPorts::new(port_configs);
-        check_merged_client_auth(&port_configs, &config.global_config, block_merging(config))?;
-        check_client_auth_suppliers(None, config, &port_configs)
+        check_merged_client_auth(
+            &normalized_ports,
+            &config.global_config,
+            block_merging(config),
+        )?;
+        check_client_auth_suppliers(None, config, &normalized_ports)
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
@@ -596,7 +600,7 @@ impl BasicHttpModuleLoader {
     ) -> Result<NewListeners, Box<dyn std::error::Error>> {
         let mut new = NewListeners::default();
         if let Some(port_configs) = config.ports.get("http") {
-            let port_configs = &NormalizedPorts::new(port_configs);
+            let port_configs = &NormalizedPorts::new(port_configs)?;
             // Validation assumes that automatic certificates are available. In
             // a build without their provider, the block for an IP address
             // supplies TLS instead. The warnings are known from validation.
@@ -1193,8 +1197,55 @@ mod tests {
         let configuration = crate::config::testing::parse(
             "Example.TEST:80 {\n root /upper\n}\nexample.test {\n root /lower\n}\n",
         );
-        let hosts = hosts_of_all_ports(&NormalizedPorts::new(&configuration.ports["http"]));
+        let hosts =
+            hosts_of_all_ports(&NormalizedPorts::new(&configuration.ports["http"]).unwrap());
         assert_eq!(values_at(&hosts, "root", "/"), ["/lower", "/upper"]);
+    }
+
+    // Requirement: a hostname with a `*` that is not the whole first label is
+    // refused, on validation and on load, as it would match other names than
+    // it says.
+    #[test]
+    fn unsupported_wildcard_hosts_are_refused() {
+        let build = |config: &ServerConfiguration| {
+            let registry = Arc::new(ferron_core::registry::RegistryBuilder::new().build());
+            BasicHttpModuleLoader::default()
+                .build_listeners(&registry, config)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        };
+        for host in ["x.*.example.test", "*.*.example.test", "*.*", "example.*"] {
+            for port in ["", ":8080"] {
+                let config =
+                    crate::config::testing::parse(&format!("{host}{port} {{\n root /a\n}}\n"));
+                let error = BasicHttpModuleLoader::default()
+                    .validate_configuration(&config)
+                    .err()
+                    .unwrap_or_else(|| panic!("{host}{port} is accepted"));
+                assert!(error.to_string().contains(&format!("`{host}`")), "{error}");
+                assert!(error.span.is_some(), "{host}");
+                let error = build(&config).unwrap_err();
+                assert!(error.contains(&format!("`{host}`")), "{error}");
+            }
+        }
+        for host in [
+            "*",
+            "*.example.test",
+            "*.EXAMPLE.test.",
+            "*.a.b.example.test",
+            "example.test",
+            "localhost",
+            "127.0.0.1",
+            "[2001:db8::1]",
+        ] {
+            let config = crate::config::testing::parse(&format!("{host}:8080 {{\n root /a\n}}\n"));
+            let result = BasicHttpModuleLoader::default().validate_configuration(&config);
+            assert!(
+                result.is_ok(),
+                "{host}: {:?}",
+                result.err().map(|e| e.to_string())
+            );
+        }
     }
 
     // Requirement: on a socket, which has no port, every block of a host
