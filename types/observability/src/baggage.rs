@@ -36,8 +36,7 @@ pub struct BaggageKeyPromotion {
     pub baggage_key: String,
     /// The OpenTelemetry attribute name to use. Defaults to `baggage_key` if None.
     pub attribute_name: Option<String>,
-    /// Which signals to emit this attribute on. Defaults to `ALL` if not set.
-    pub signals: Option<SignalSet>,
+    pub signals: SignalSet,
     /// Maximum distinct values for metrics before dropping. None means no cap.
     pub max_distinct: Option<usize>,
 }
@@ -88,10 +87,7 @@ impl BaggageKeyPromotion {
 
     #[must_use]
     pub const fn applies_to(&self, signal: SignalSet) -> bool {
-        match self.signals {
-            Some(signals) => signals.contains(signal),
-            None => true,
-        }
+        self.signals.contains(signal)
     }
 }
 
@@ -270,13 +266,13 @@ mod tests {
             BaggageKeyPromotion {
                 baggage_key: "tenant.id".to_string(),
                 attribute_name: None,
-                signals: None,
+                signals: SignalSet::ALL,
                 max_distinct: None,
             },
             BaggageKeyPromotion {
                 baggage_key: "user.role".to_string(),
                 attribute_name: Some("ferron.user_role".to_string()),
-                signals: None,
+                signals: SignalSet::ALL,
                 max_distinct: None,
             },
         ];
@@ -297,7 +293,7 @@ mod tests {
         let promotions = vec![BaggageKeyPromotion {
             baggage_key: "tenant.id".to_string(),
             attribute_name: None,
-            signals: Some(SignalSet::TRACES),
+            signals: SignalSet::TRACES,
             max_distinct: None,
         }];
         let extracted_logs = extract_promoted_keys("tenant.id=acme", &promotions, SignalSet::LOGS);
@@ -326,7 +322,7 @@ mod tests {
         let promo = BaggageKeyPromotion {
             baggage_key: "key".to_string(),
             attribute_name: None,
-            signals: None,
+            signals: SignalSet::ALL,
             max_distinct: None,
         };
         assert_eq!(promo.effective_attribute_name(), "key");
@@ -334,7 +330,7 @@ mod tests {
         let promo2 = BaggageKeyPromotion {
             baggage_key: "key".to_string(),
             attribute_name: Some("custom.name".to_string()),
-            signals: None,
+            signals: SignalSet::ALL,
             max_distinct: None,
         };
         assert_eq!(promo2.effective_attribute_name(), "custom.name");

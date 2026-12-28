@@ -407,13 +407,13 @@ fn start_span_promotes_baggage_per_signal() {
         BaggageKeyPromotion {
             baggage_key: "tenant.id".to_string(),
             attribute_name: None,
-            signals: None,
+            signals: SignalSet::ALL,
             max_distinct: None,
         },
         BaggageKeyPromotion {
             baggage_key: "user.role".to_string(),
             attribute_name: Some("ferron.user_role".to_string()),
-            signals: Some(SignalSet::LOGS),
+            signals: SignalSet::LOGS,
             max_distinct: None,
         },
     ];
@@ -816,7 +816,7 @@ fn build_log_record_promotes_baggage() {
     let promotions = vec![BaggageKeyPromotion {
         baggage_key: "tenant.id".to_string(),
         attribute_name: Some("ferron.tenant".to_string()),
-        signals: None,
+        signals: SignalSet::ALL,
         max_distinct: None,
     }];
     let event = LogEvent {
@@ -1277,7 +1277,7 @@ fn cache_key_distinguishes_backend_wide_settings() {
     other_baggage.baggage_promotions = vec![BaggageKeyPromotion {
         baggage_key: "tenant.id".to_string(),
         attribute_name: None,
-        signals: None,
+        signals: SignalSet::ALL,
         max_distinct: None,
     }];
     assert_ne!(base, crate::config_cache_key(&other_baggage));

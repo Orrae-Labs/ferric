@@ -178,7 +178,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
         promotions.push(BaggageKeyPromotion {
             baggage_key: baggage_key.to_string(),
             attribute_name,
-            signals: Some(SignalSet::METRICS),
+            signals: SignalSet::METRICS,
             max_distinct,
         });
     }

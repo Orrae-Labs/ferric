@@ -950,7 +950,7 @@ mod tests {
                 baggage_promotions: vec![BaggageKeyPromotion {
                     baggage_key: "tenant.id".to_string(),
                     attribute_name: None,
-                    signals: Some(SignalSet::METRICS),
+                    signals: SignalSet::METRICS,
                     max_distinct: None,
                 }],
             },
@@ -1249,11 +1249,11 @@ mod tests {
         };
         assert_eq!(tenant.baggage_key, "tenant.id");
         assert_eq!(tenant.attribute_name.as_deref(), Some("tenant"));
-        assert_eq!(tenant.signals, Some(SignalSet::METRICS));
+        assert_eq!(tenant.signals, SignalSet::METRICS);
         assert_eq!(tenant.max_distinct, Some(5));
         assert_eq!(role.baggage_key, "user.role");
         assert_eq!(role.attribute_name, None);
-        assert_eq!(role.signals, Some(SignalSet::METRICS));
+        assert_eq!(role.signals, SignalSet::METRICS);
         assert_eq!(role.max_distinct, None);
     }
 

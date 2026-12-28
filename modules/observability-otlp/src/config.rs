@@ -243,7 +243,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
             .and_then(|v| v.as_str())
             .map(std::string::ToString::to_string);
 
-        let signals = children.and_then(parse_signal_set);
+        let signals = children.map_or(SignalSet::ALL, parse_signal_set);
 
         let max_distinct = BaggageKeyPromotion::parse_max_distinct(children);
 
@@ -258,29 +258,25 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
     promotions
 }
 
-/// Parse a `signals` directive value into a `SignalSet`.
-/// The value can be a single signal name or multiple args.
+/// The signals that the arguments of a `signals` directive name, or every signal
+/// if they name none.
 #[inline]
-fn parse_signal_set(children: &ServerConfigurationBlock) -> Option<SignalSet> {
-    let entries = children.directives.get("signals")?;
-    let entry = entries.first()?;
-    if entry.args.is_empty() {
-        return None;
-    }
-    let mut set = SignalSet::empty();
-    for arg in &entry.args {
-        if let Some(name) = arg.as_str() {
-            match name {
-                "traces" => set = set.insert(SignalSet::TRACES),
-                "logs" => set = set.insert(SignalSet::LOGS),
-                "metrics" => set = set.insert(SignalSet::METRICS),
-                _ => {}
-            }
-        }
-    }
-    if set == SignalSet::empty() {
-        None
+fn parse_signal_set(children: &ServerConfigurationBlock) -> SignalSet {
+    let named = children
+        .directives
+        .get("signals")
+        .and_then(|entries| entries.first())
+        .into_iter()
+        .flat_map(|entry| &entry.args)
+        .fold(SignalSet::empty(), |set, arg| match arg.as_str() {
+            Some("traces") => set.insert(SignalSet::TRACES),
+            Some("logs") => set.insert(SignalSet::LOGS),
+            Some("metrics") => set.insert(SignalSet::METRICS),
+            Some(_) | None => set,
+        });
+    if named == SignalSet::empty() {
+        SignalSet::ALL
     } else {
-        Some(set)
+        named
     }
 }
