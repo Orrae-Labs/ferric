@@ -112,7 +112,7 @@ async fn the_framing_of_a_response_fits_its_body() {
     const CODING: (&str, &str) = ("transfer-encoding", "chunked");
     const LENGTH: (&str, &str) = ("content-length", "4");
     type Fields = &'static [(&'static str, &'static str)];
-    let cases: [(Fields, bool, &str); 14] = [
+    let cases: [(Fields, bool, &str); 15] = [
         (&[], false, CHUNKED),
         (&[], true, FIXED),
         (&[CODING], false, CHUNKED),
@@ -126,8 +126,10 @@ async fn the_framing_of_a_response_fits_its_body() {
         (&[LENGTH, CODING], false, CHUNKED),
         (&[("content-length", "2"), CODING], false, CHUNKED),
         (&[("content-length", "2"), CODING], true, FIXED),
-        (&[LENGTH, LENGTH], false, CHUNKED),
-        (&[("content-length", "+4")], false, CHUNKED),
+        // RFC 9110 section 8.6: the same length again means nothing else.
+        (&[LENGTH, LENGTH], false, FIXED),
+        (&[("content-length", "4, 4")], false, FIXED),
+        (&[("content-length", "+4"), CODING], false, CHUNKED),
     ];
     for (fields, is_length_known, expected) in cases {
         let (text, served) = exchange(REQUEST, move || {
@@ -149,6 +151,57 @@ async fn the_framing_of_a_response_fits_its_body() {
             format!("HTTP/1.1 200 OK\r\n{expected}"),
             "{fields:?} {is_length_known}"
         );
+    }
+}
+
+// Requirement: RFC 9110 section 8.6. A server must not send a length that it knows to be wrong. If
+// the handler contradicts itself, nobody knows which body it means.
+#[tokio::test]
+async fn an_unclear_length_becomes_an_error() {
+    const REQUESTS: &str = "GET / HTTP/1.1\r\nHost: a\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    for lengths in [
+        &["4", "9"][..],
+        &["4, 9"],
+        &["4", "+4"],
+        &["+4"],
+        &["-4"],
+        &["four"],
+        &[""],
+        &["4,"],
+        &["18446744073709551616"],
+    ] {
+        for method in ["GET", "HEAD"] {
+            for status in [200, 304] {
+                let requests = REQUESTS.replace("GET", method);
+                let (text, served) = exchange(&requests, move || {
+                    let fields: Vec<_> = lengths.iter().map(|l| ("content-length", *l)).collect();
+                    response(status, &fields, full("body"))
+                })
+                .await;
+                assert_eq!(
+                    text,
+                    "HTTP/1.1 500 Internal Server Error\r\nconnection: close\r\n\
+                     content-length: 0\r\n\r\n",
+                    "{method} {status} {lengths:?}"
+                );
+                assert_eq!(served.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
+        }
+    }
+}
+
+// Requirement: RFC 9110 section 8.6. The length of a response without a body is still one number.
+#[tokio::test]
+async fn a_repeated_length_without_a_body_is_sent_once() {
+    for (method, status) in [("HEAD", 200), ("GET", 304)] {
+        let request = REQUEST.replace("GET", method);
+        let (text, served) = exchange(&request, move || {
+            let lengths = [("content-length", "9"), ("content-length", "9")];
+            response(status, &lengths, full(""))
+        })
+        .await;
+        served.unwrap();
+        assert_eq!(text.matches("content-length: 9\r\n").count(), 1, "{text}");
     }
 }
 

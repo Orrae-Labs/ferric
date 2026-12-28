@@ -12,6 +12,7 @@ pub use zerocopy::*;
 
 use std::{
     cell::{Cell, RefCell},
+    convert::Infallible,
     future::{Future as _, poll_fn},
     mem::MaybeUninit,
     pin::pin,
@@ -21,7 +22,7 @@ use std::{
 
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::FutureExt;
-use http::{HeaderMap, HeaderValue, Request, Response, Version, header};
+use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, Version, header};
 use http_body::Body;
 use http_body_util::Empty;
 use tokio::io::AsyncWriteExt as _;
@@ -278,7 +279,9 @@ where
         if self.options.send_date_header {
             self.date.insert(response.headers_mut());
         }
-        let framing = set_framing(&mut response, Version::HTTP_11, false, false);
+        let Ok(framing) = set_framing(&mut response, Version::HTTP_11, false, false) else {
+            return;
+        };
         let writer = ResponseWriter {
             io: &mut self.io,
             write_buf: &mut self.write_buf,
@@ -523,7 +526,7 @@ where
             let is_body_passed_on = Cell::new(false);
             let is_handler_waiting = Cell::new(false);
             let client_end = Cell::new(None);
-            let written = {
+            let written = 'written: {
                 let mut reader = BodyReader {
                     io: SharedIo(&io),
                     read_buf: &mut self.read_buf,
@@ -673,7 +676,11 @@ where
                             .into_iter()
                             .flatten()
                             .any(CancellationToken::is_cancelled);
-                        let framing = set_framing(&mut response, version, is_head, is_upgrade);
+                        let framing = match set_framing(&mut response, version, is_head, is_upgrade)
+                        {
+                            Ok(framing) => framing,
+                            Err(error) => break 'written Some(Err(error)),
+                        };
                         if is_shutting_down
                             || framing == Framing::UntilClose
                             || !is_body_complete
@@ -739,7 +746,7 @@ where
                                     // After that, the body breaks off for the task.
                                     let _late = within(self.options.close_timeout, passed_on).await;
                                 }
-                                Some((written, is_upgrade))
+                                Some(Ok((written, is_upgrade)))
                             }
                             Err(error) => return ConnectionEnd::Broken(error),
                         }
@@ -747,7 +754,7 @@ where
                 }
             };
             let body_state = body_state.into_inner();
-            let Some((written, is_upgrade)) = written else {
+            let Some(written) = written else {
                 return match body_state {
                     BodyState::Failed(error @ RequestError::Rejected(_)) => {
                         self.refuse(error, error_fn).await
@@ -757,6 +764,18 @@ where
                         ConnectionEnd::Orderly
                     }
                 };
+            };
+            let (written, is_upgrade) = match written {
+                Ok(written) => written,
+                Err(error) => {
+                    let mut response = Response::new(Empty::<Bytes>::new());
+                    *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+                    self.reject(async { Ok::<_, Infallible>(response) }).await;
+                    return ConnectionEnd::Early(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("the handler gave a response without a clear length: {error}"),
+                    )));
+                }
             };
             if let Some(body) = written.zerocopy
                 && let Err(error) =

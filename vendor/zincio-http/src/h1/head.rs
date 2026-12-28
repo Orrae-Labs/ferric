@@ -147,25 +147,55 @@ pub(super) fn body_length(
     Ok(BodyLength::Chunked)
 }
 
-/// The length that `headers` give, if they give exactly one.
-#[inline]
-pub(super) fn content_length_of(headers: &HeaderMap) -> Option<u64> {
-    let mut lengths = headers.get_all(CONTENT_LENGTH).iter();
-    let length = lengths.next()?;
-    if lengths.next().is_some() {
-        return None;
+/// Finds the length that the handler has set for a response, and leaves one plain field of it.
+///
+/// The same length can be there more than once (RFC 9110 section 8.6).
+pub(super) fn normalize_content_length(
+    headers: &mut HeaderMap,
+) -> Result<Option<u64>, FramingError> {
+    let mut fields = headers.get_all(CONTENT_LENGTH).iter();
+    let Some(first) = fields.next() else {
+        return Ok(None);
+    };
+    if fields.next().is_none()
+        && let Ok(length) = content_length(first)
+    {
+        return Ok(Some(length));
     }
-    content_length(length).ok()
+    let mut same_length = None;
+    for field in headers.get_all(CONTENT_LENGTH) {
+        let field = field
+            .to_str()
+            .map_err(|_value| FramingError::InvalidContentLength)?;
+        for length in field.split(',') {
+            let length = parse_content_length(length.trim_matches([' ', '\t']))?;
+            if same_length.is_some_and(|same| same != length) {
+                return Err(FramingError::SeveralContentLengths);
+            }
+            same_length = Some(length);
+        }
+    }
+    if let Some(length) = same_length {
+        headers.insert(CONTENT_LENGTH, length.into());
+    }
+    Ok(same_length)
 }
 
 fn content_length(value: &HeaderValue) -> Result<u64, FramingError> {
     value
         .to_str()
-        .ok()
-        // `parse` alone would accept a sign.
-        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
-        .and_then(|value| value.parse().ok())
-        .ok_or(FramingError::InvalidContentLength)
+        .map_err(|_value| FramingError::InvalidContentLength)
+        .and_then(parse_content_length)
+}
+
+fn parse_content_length(value: &str) -> Result<u64, FramingError> {
+    // `parse` alone would accept a sign.
+    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(FramingError::InvalidContentLength);
+    }
+    value
+        .parse()
+        .map_err(|_number| FramingError::InvalidContentLength)
 }
 
 /// Checks that there is one `Host` that everyone reads the same (RFC 9112 section 3.2).

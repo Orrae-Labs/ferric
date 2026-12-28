@@ -6,9 +6,12 @@ use http_body::Body;
 use http_body_util::BodyExt;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use crate::h1::{
-    Http1Options, WRITE_BUF_BATCH_THRESHOLD, ZerocopyResponse, ZerocopySend,
-    head::content_length_of, io::within, write_chunk_size, writebuf::WriteBuf,
+use crate::{
+    FramingError,
+    h1::{
+        Http1Options, WRITE_BUF_BATCH_THRESHOLD, ZerocopyResponse, ZerocopySend,
+        head::normalize_content_length, io::within, write_chunk_size, writebuf::WriteBuf,
+    },
 };
 
 /// How much of a file is sent with one system call, at most.
@@ -214,6 +217,8 @@ pub(super) enum Framing {
 
 /// Decides how `response` ends, and sets the header fields that say so (RFC 9112 section 6).
 ///
+/// Fails if the handler has set different or malformed lengths.
+///
 /// `starts_upgrade` tells that the stream belongs to another protocol after the header section.
 #[inline]
 pub(super) fn set_framing(
@@ -221,7 +226,7 @@ pub(super) fn set_framing(
     version: Version,
     is_head: bool,
     starts_upgrade: bool,
-) -> Framing {
+) -> Result<Framing, FramingError> {
     let known_length = response.body().size_hint().exact();
     let status = response.status();
     let headers = response.headers_mut();
@@ -232,13 +237,15 @@ pub(super) fn set_framing(
     }
     if starts_upgrade || is_without_body(status) {
         // A 304 may tell the length of the body that the client already has.
-        if status != StatusCode::NOT_MODIFIED {
+        if status == StatusCode::NOT_MODIFIED {
+            normalize_content_length(headers)?;
+        } else {
             headers.remove(header::CONTENT_LENGTH);
         }
-        return Framing::HeadOnly;
+        return Ok(Framing::HeadOnly);
     }
 
-    let set_length = content_length_of(headers);
+    let set_length = normalize_content_length(headers)?;
     let framing = match set_length.or(known_length) {
         // The handler can leave the body out, so its length says nothing about the one for GET.
         Some(0) if is_head && set_length.is_none() => {
@@ -264,7 +271,7 @@ pub(super) fn set_framing(
             Framing::Chunked
         }
     };
-    if is_head { Framing::HeadOnly } else { framing }
+    Ok(if is_head { Framing::HeadOnly } else { framing })
 }
 
 /// Whether a response always ends with its header section, because of its status
