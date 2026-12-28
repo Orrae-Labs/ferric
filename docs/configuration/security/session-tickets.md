@@ -45,7 +45,7 @@ example.com {
 
 With `auto_rotate`, Ferron does the following:
 
-- Creates the file with initial keys when the file does not exist.
+- Creates the file with initial keys when the file does not exist. Of several servers that start on an empty shared volume, one creates the file, and the others wait for it, for at most 5 seconds.
 - Rotates the keys every `rotation_interval`, counted from the time the key file was last written, so restarts and reloads don't put a rotation off. Each rotation adds a new key at the front of the file. If another server sharing the file has already added a newer key, Ferron uses that key instead of adding one.
 - Keeps up to `max_keys` keys, the current key included, in memory and in the file. The older keys still decrypt tickets, so a ticket stays usable for `max_keys - 1` rotation intervals. Ferron tells clients that lifetime for new tickets, but at most 7 days, the limit of TLS 1.3. Without `auto_rotate`, it tells them 7 days.
 - Holds a lock on the file `<file>.lock` next to the key file while it rotates the keys, so that servers and hosts that share the key file don't overwrite each other's new key. Ferron creates the lock file and leaves it there. While another server holds the lock, Ferron goes on with its current keys and tries again at the next ticket. If it still can't get the lock after another `rotation_interval`, it logs one warning. Then look for a server that hangs, or for a lock that the network file system has kept. If the file system has no locks, Ferron rotates without one and logs a warning.

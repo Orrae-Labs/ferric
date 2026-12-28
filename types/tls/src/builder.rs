@@ -16,7 +16,7 @@ use crate::config::{
 };
 
 use crate::tickets::{
-    TicketKeyRotationConfig, TicketKeyRotator, generate_initial_ticket_keys, load_ticket_keys,
+    TicketKeyRotationConfig, TicketKeyRotator, create_ticket_keys, load_ticket_keys,
     validate_ticket_keys, validate_ticket_keys_file,
 };
 
@@ -283,17 +283,12 @@ fn build_ticketer(rot_config: Option<TicketKeyRotationConfig>) -> Option<Arc<dyn
         if rot_config.rotation_interval.is_none() {
             ferron_core::log_warn!(
                 "Ticket keys file {} does not exist and auto-rotation is disabled; \
-                TLS session tickets will not be used",
+                TLS session tickets use random keys in memory",
                 rot_config.file
             );
             return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
         }
-        ferron_core::log_info!(
-            "Generating initial ticket keys at {} ({} keys)",
-            rot_config.file,
-            rot_config.max_keys
-        );
-        if let Err(e) = generate_initial_ticket_keys(&rot_config.file, rot_config.max_keys) {
+        if let Err(e) = create_ticket_keys(&rot_config.file, rot_config.max_keys) {
             ferron_core::log_warn!("Failed to generate initial ticket keys: {e}");
             return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
         }

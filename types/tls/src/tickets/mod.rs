@@ -29,7 +29,7 @@ use std::fs::TryLockError;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::{fmt, fs};
 
 use parking_lot::{Mutex, RwLock, RwLockReadGuard};
@@ -323,6 +323,13 @@ pub fn persist_ticket_keys(filename: &str, keys: &[TicketKey]) -> std::io::Resul
     write_key_file(Path::new(filename), &data)
 }
 
+fn directory_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        Some(_) | None => Path::new("."),
+    }
+}
+
 /// The file that `path` stands for, which is `path` itself unless it is a
 /// symbolic link. The file does not have to exist.
 fn link_target(path: &Path) -> std::io::Result<PathBuf> {
@@ -354,15 +361,15 @@ fn written_at(filename: &str, now: u64) -> u64 {
         .map_or(now, |time| time.as_secs().min(now))
 }
 
-/// Takes the lock that everyone who rotates the keys in `filename` holds from
-/// reading the file until it is replaced. Dropping the result releases it.
+/// Takes the lock that everyone who rotates or creates the keys in `filename`
+/// holds from reading the file until it is replaced. Dropping the result releases it.
 ///
 /// The lock is on a file of its own, as the key file is a new one after each
 /// rotation and network file systems cannot lock a directory.
 fn lock_key_file(filename: &str) -> Result<fs::File, TryLockError> {
-    let mut path = link_target(Path::new(filename))
-        .map_err(TryLockError::Error)?
-        .into_os_string();
+    let path = link_target(Path::new(filename)).map_err(TryLockError::Error)?;
+    fs::create_dir_all(directory_of(&path)).map_err(TryLockError::Error)?;
+    let mut path = path.into_os_string();
     path.push(".lock");
     let mut options = fs::OpenOptions::new();
     options.create(true).truncate(false).write(true);
@@ -374,14 +381,57 @@ fn lock_key_file(filename: &str) -> Result<fs::File, TryLockError> {
     Ok(file)
 }
 
+/// Creates the key file with `num_keys` random keys, unless another instance
+/// does so first.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be written, or if another instance holds
+/// the lock on it for several seconds.
+pub(crate) fn create_ticket_keys(filename: &str, num_keys: usize) -> std::io::Result<()> {
+    create_ticket_keys_within(filename, num_keys, Duration::from_secs(5))
+}
+
+/// As [`create_ticket_keys`], but waits for the lock for `patience`.
+fn create_ticket_keys_within(
+    filename: &str,
+    num_keys: usize,
+    patience: Duration,
+) -> std::io::Result<()> {
+    let start = Instant::now();
+    let _lock = loop {
+        match lock_key_file(filename) {
+            Ok(lock) => break Some(lock),
+            Err(TryLockError::WouldBlock) if start.elapsed() < patience => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("another process holds the lock {filename}.lock"),
+                ));
+            }
+            Err(TryLockError::Error(error)) => {
+                ferron_core::log_warn!(
+                    "Cannot lock the TLS session ticket key file {filename}: {error}. If another \
+                     server creates it at the same time, the servers can have different keys"
+                );
+                break None;
+            }
+        }
+    };
+    if Path::new(filename).exists() {
+        return Ok(());
+    }
+    ferron_core::log_info!("Generating initial ticket keys at {filename} ({num_keys} keys)");
+    generate_initial_ticket_keys(filename, num_keys)
+}
+
 /// Replaces the file that `path` stands for with one that holds `data`. A
 /// symbolic link stays, so that others who use its target get the keys too.
 fn write_key_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let path = &link_target(path)?;
-    let directory = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        Some(_) | None => Path::new("."),
-    };
+    let directory = directory_of(path);
     fs::create_dir_all(directory)?;
 
     // Several hosts and servers can write the same file at the same time, so

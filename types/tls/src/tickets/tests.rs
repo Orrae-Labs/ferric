@@ -744,6 +744,43 @@ fn rotators_that_share_a_file_do_not_lose_a_key() {
     }
 }
 
+// Requirement: servers that start at once on an empty volume have equal keys.
+#[test]
+fn servers_that_start_together_create_one_key_file() {
+    for round in 0..50 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("volume/first.keys");
+        let path = path.to_str().unwrap();
+        let start = std::sync::Barrier::new(4);
+        let loaded = std::thread::scope(|scope| {
+            let threads = [(); 4].map(|()| {
+                scope.spawn(|| {
+                    start.wait();
+                    create_ticket_keys(path, 3).unwrap();
+                    TicketKey::hash_all(&load_ticket_keys(path).unwrap())
+                })
+            });
+            threads.map(|thread| thread.join().unwrap())
+        });
+        assert!(
+            loaded.iter().all(|keys| *keys == loaded[0]),
+            "round {round}"
+        );
+    }
+}
+
+// Requirement: a lock that nobody releases does not keep Ferron from starting.
+#[test]
+fn creating_a_key_file_does_not_wait_forever() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("locked.keys");
+    let path = path.to_str().unwrap();
+    let _lock = lock_key_file(path).unwrap();
+    let error = create_ticket_keys_within(path, 3, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(!Path::new(path).exists());
+}
+
 // Requirement: a handshake does not wait for the server that writes the file.
 #[test]
 fn a_rotation_is_put_off_while_the_key_file_is_locked() {
