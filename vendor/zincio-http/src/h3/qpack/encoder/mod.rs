@@ -81,6 +81,15 @@ const LITERAL_LITERAL_NAME: u8 = 0b0010_0000;
 /// be sent as literal field lines with the N bit set (RFC 9204 Section 7.1).
 const NEVER_INDEXED: [&[u8]; 3] = [b"authorization", b"proxy-authorization", b"cookie"];
 
+/// The largest dynamic table this encoder keeps, in bytes. The decoder may
+/// allow any size, and it is this endpoint that pays for the table.
+const MAX_TABLE_CAPACITY: u64 = 4096;
+
+/// How many field sections with dynamic references may wait for their
+/// acknowledgment. Each one is remembered until the decoder acknowledges it,
+/// which it may never do; beyond this, sections do without the table.
+const MAX_UNACKNOWLEDGED_SECTIONS: usize = 1024;
+
 /// Result of encoding one field section: the encoded field section carried on
 /// the request/response stream, and any encoder stream instructions queued
 /// while encoding it.
@@ -97,8 +106,12 @@ pub struct EncodedSection {
 pub struct Encoder {
     dynamic: DynamicTable,
     /// Upper bound on the dynamic table capacity allowed by the decoder's
-    /// SETTINGS_QPACK_MAX_TABLE_CAPACITY (RFC 9204 Section 5).
+    /// SETTINGS_QPACK_MAX_TABLE_CAPACITY (RFC 9204 Section 5). The encoded
+    /// Required Insert Count depends on it (Section 4.5.1.1), whatever
+    /// capacity is used.
     max_capacity: u64,
+    /// The capacity this encoder uses: at most [`MAX_TABLE_CAPACITY`].
+    table_capacity: u64,
     /// Maximum number of streams an encoder is permitted to block while
     /// decompressing QPACK headers, determined by SETTINGS_QPACK_BLOCKED_STREAMS
     max_blocked: u64,
@@ -110,11 +123,12 @@ pub struct Encoder {
     /// the decoder (RFC 9204 Section 2.1.4). Absolute indexes below it are
     /// acknowledged and can be evicted.
     known_received: u64,
-    /// Smallest absolute index referenced by each unacknowledged field
-    /// section that has dynamic references, in send order (RFC 9204
+    /// Stream, smallest absolute index referenced and Required Insert Count
+    /// of each unacknowledged field section that has dynamic references, in
+    /// send order (RFC 9204
     /// Sections 2.1.1 and 4.4.1). A section is freed by a Section
     /// Acknowledgment for its stream or by a Stream Cancellation.
-    pending_refs: VecDeque<(u64, u64)>,
+    pending_refs: VecDeque<(u64, u64, u64)>,
     /// Cached minimum of `pending_refs` second values (`u64::MAX` when empty).
     /// Avoids `O(N_pending)` scan per header insertion in `evictable_floor`.
     cached_min_pending: u64,
@@ -134,6 +148,7 @@ impl Encoder {
         Self {
             dynamic: DynamicTable::new(0),
             max_capacity,
+            table_capacity: max_capacity.min(MAX_TABLE_CAPACITY),
             max_blocked: u64::MAX,
             blocked_by_stream: rustc_hash::FxHashMap::default(),
             huffman,
@@ -152,6 +167,7 @@ impl Encoder {
         Self {
             dynamic: DynamicTable::new(0),
             max_capacity,
+            table_capacity: max_capacity.min(MAX_TABLE_CAPACITY),
             max_blocked,
             blocked_by_stream: rustc_hash::FxHashMap::default(),
             huffman,
@@ -183,7 +199,7 @@ impl Encoder {
         self.cached_min_pending = self
             .pending_refs
             .iter()
-            .map(|(_, min_ref)| *min_ref)
+            .map(|(_, min_ref, _)| *min_ref)
             .min()
             .unwrap_or(u64::MAX);
     }
@@ -239,7 +255,13 @@ impl Encoder {
         headers: &[(Bytes, Bytes)],
         base: u64,
     ) -> EncodedSection {
-        let usable = self.max_capacity >= 32;
+        let usable =
+            self.table_capacity >= 32 && self.pending_refs.len() < MAX_UNACKNOWLEDGED_SECTIONS;
+        // Whether the section may refer to entries the decoder has not
+        // acknowledged, which can block its stream (RFC 9204 Section 2.1.2).
+        let can_block = self.blocked_by_stream.contains_key(&stream_id)
+            || (self.blocked_by_stream.len() as u64) < self.max_blocked;
+        let referable = |abs: &u64| *abs < self.known_received || can_block;
         let mut encoder_stream = Vec::new();
 
         let mut block = Vec::new();
@@ -265,9 +287,11 @@ impl Encoder {
             // Preserve the corresponding name matches so the literal path
             // below does not repeat either table scan.
             let dynamic_match = usable.then(|| self.dynamic.find_full_or_name(name, value));
-            if usable && let Some(abs) = dynamic_match.and_then(|(full, _)| full) {
-                self.encode_indexed(abs, base, &mut block, &mut ric, &mut min_rel_ref);
-                continue;
+            if usable {
+                if let Some(abs) = dynamic_match.and_then(|(full, _)| full).filter(referable) {
+                    self.encode_indexed(abs, base, &mut block, &mut ric, &mut min_rel_ref);
+                    continue;
+                }
             }
             let static_match = static_table::find_full_or_name(name, value);
             if let Some(idx) = static_match.0 {
@@ -276,31 +300,33 @@ impl Encoder {
                 continue;
             }
 
-            if usable && let Some(abs) = dynamic_match.and_then(|(_, name)| name) {
-                if abs >= base {
-                    // Post-Base name reference (4.5.5). Only reachable on
-                    // the vector path, which fixes Base below the insert
-                    // count.
-                    self.encode_literal_post_base_name_ref(
-                        abs,
-                        base,
-                        value,
-                        &mut block,
-                        &mut ric,
-                        &mut min_rel_ref,
-                    );
-                } else {
-                    // Literal with Name Reference, dynamic table (T=0).
-                    self.encode_literal_with_name_ref(
-                        abs,
-                        base,
-                        value,
-                        &mut block,
-                        &mut ric,
-                        &mut min_rel_ref,
-                    );
+            if usable {
+                if let Some(abs) = dynamic_match.and_then(|(_, name)| name).filter(referable) {
+                    if abs >= base {
+                        // Post-Base name reference (4.5.5). Only reachable on
+                        // the vector path, which fixes Base below the insert
+                        // count.
+                        self.encode_literal_post_base_name_ref(
+                            abs,
+                            base,
+                            value,
+                            &mut block,
+                            &mut ric,
+                            &mut min_rel_ref,
+                        );
+                    } else {
+                        // Literal with Name Reference, dynamic table (T=0).
+                        self.encode_literal_with_name_ref(
+                            abs,
+                            base,
+                            value,
+                            &mut block,
+                            &mut ric,
+                            &mut min_rel_ref,
+                        );
+                    }
+                    continue;
                 }
-                continue;
             }
             if let Some(idx) = static_match.1 {
                 // Literal with Name Reference, static table (T=1).
@@ -320,14 +346,12 @@ impl Encoder {
             let safe = self.dynamic.inserted() - self.dynamic.len() as u64
                 + self.dynamic.would_evict(size)
                 <= boundary;
-            // Respect SETTINGS_QPACK_BLOCKED_STREAMS setting and limit possibly blocked streams...
-            let can_block = (self.blocked_by_stream.len() as u64) < self.max_blocked;
-            if usable && size <= self.max_capacity && safe && can_block {
+            if usable && size <= self.table_capacity && safe && can_block {
                 // Set Dynamic Table Capacity (4.3.1), emitted lazily right
                 // before the first insert of this section.
-                if self.dynamic.capacity() != self.max_capacity {
-                    integer::encode(&mut encoder_stream, self.max_capacity, 5, SET_CAPACITY);
-                    self.dynamic.set_capacity(self.max_capacity);
+                if self.dynamic.capacity() != self.table_capacity {
+                    integer::encode(&mut encoder_stream, self.table_capacity, 5, SET_CAPACITY);
+                    self.dynamic.set_capacity(self.table_capacity);
                 }
                 let abs = self.dynamic.next_absolute();
                 // Insert with Literal Name (4.3.3): the name length uses a
@@ -347,7 +371,7 @@ impl Encoder {
         // until the decoder acknowledges it (Section 4.4.1).
         if ric > 0 {
             let min_ref = min_rel_ref.unwrap_or(0);
-            self.pending_refs.push_back((stream_id, min_ref));
+            self.pending_refs.push_back((stream_id, min_ref, ric));
             *self.blocked_by_stream.entry(stream_id).or_insert(0) += 1;
             if min_ref < self.cached_min_pending {
                 self.cached_min_pending = min_ref;
@@ -586,11 +610,11 @@ impl Encoder {
 
     /// Sets the dynamic table capacity (4.3.1), evicting as needed. Returns
     /// the instruction, or `None` when the capacity is unchanged, exceeds
-    /// the decoder's maximum, or the reduction would evict entries the
+    /// the decoder's or this encoder's maximum, or the reduction would evict entries the
     /// decoder still needs (RFC 9204 Section 2.1.1).
     #[inline]
     pub fn set_capacity(&mut self, capacity: u64) -> Option<Bytes> {
-        if capacity > self.max_capacity || capacity == self.dynamic.capacity() {
+        if capacity > self.table_capacity || capacity == self.dynamic.capacity() {
             return None;
         }
         if capacity < self.dynamic.capacity() {
@@ -666,10 +690,13 @@ impl Encoder {
                 if let Some(pos) = self
                     .pending_refs
                     .iter()
-                    .position(|(id, _)| *id == stream_id)
+                    .position(|(id, _, _)| *id == stream_id)
                 {
-                    let removed_min = self.pending_refs[pos].1;
+                    let (_, removed_min, ric) = self.pending_refs[pos];
                     self.pending_refs.remove(pos);
+                    // The decoder has all entries of the section (RFC 9204
+                    // Section 2.1.4).
+                    self.known_received = self.known_received.max(ric);
                     self.blocked_by_stream
                         .entry(stream_id)
                         .and_modify(|count| *count = count.saturating_sub(1));
@@ -681,7 +708,7 @@ impl Encoder {
                         self.cached_min_pending = self
                             .pending_refs
                             .iter()
-                            .map(|(_, min_ref)| *min_ref)
+                            .map(|(_, min_ref, _)| *min_ref)
                             .min()
                             .unwrap_or(u64::MAX);
                     }
@@ -693,13 +720,13 @@ impl Encoder {
                 let stream_id = integer::decode(instr, &mut off, 6, header)
                     .map_err(|_| QpackError::DecoderStream)?;
                 let prev_len = self.pending_refs.len();
-                self.pending_refs.retain(|(id, _)| *id != stream_id);
+                self.pending_refs.retain(|(id, _, _)| *id != stream_id);
                 self.blocked_by_stream.remove(&stream_id);
                 if self.pending_refs.len() != prev_len {
                     self.cached_min_pending = self
                         .pending_refs
                         .iter()
-                        .map(|(_, min_ref)| *min_ref)
+                        .map(|(_, min_ref, _)| *min_ref)
                         .min()
                         .unwrap_or(u64::MAX);
                 }

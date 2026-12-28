@@ -1,4 +1,5 @@
 use super::*;
+use crate::h3::qpack::Decoder;
 
 #[inline]
 fn hdr(name: &str, value: &str) -> (Bytes, Bytes) {
@@ -23,24 +24,25 @@ fn decoder_stream_section_ack_classifies_high_stream_id() {
     // 64 (RFC 9204 Section 4.4.1).
     let mut enc = Encoder::new(256, false);
     enc.encode_section(64, &[hdr("a", "b")]);
-    assert!(enc.pending_refs.iter().any(|(id, _)| *id == 64));
+    assert!(enc.pending_refs.iter().any(|(id, _, _)| *id == 64));
     // 0xC0: Section Acknowledgment, Stream ID 64.
     assert!(enc.feed_decoder_stream(&[0xC0]).is_ok());
-    assert!(!enc.pending_refs.iter().any(|(id, _)| *id == 64));
+    assert!(!enc.pending_refs.iter().any(|(id, _, _)| *id == 64));
 
     // Stream Cancellation for a low stream ID (0x44 = Stream ID 4)
     // frees its pending reference.
-    enc.encode_section(4, &[hdr("a", "b")]);
-    assert!(enc.pending_refs.iter().any(|(id, _)| *id == 4));
+    enc.encode_section(4, &[hdr("c", "d")]);
+    assert!(enc.pending_refs.iter().any(|(id, _, _)| *id == 4));
     assert!(enc.feed_decoder_stream(&[0x44]).is_ok());
-    assert!(!enc.pending_refs.iter().any(|(id, _)| *id == 4));
+    assert!(!enc.pending_refs.iter().any(|(id, _, _)| *id == 4));
 
-    // Insert Count Increment (0x01 = increment 1) is accepted once the
-    // encoder has inserted at least one entry.
-    let inserted = enc.dynamic.inserted();
-    assert!(inserted >= 1);
+    // Insert Count Increment (0x01 = increment 1): the acknowledged section
+    // covered the first entry, the increment covers the second, and there is
+    // no third one.
+    assert_eq!((enc.known_received, enc.dynamic.inserted()), (1, 2));
     assert!(enc.feed_decoder_stream(&[0x01]).is_ok());
-    assert_eq!(enc.known_received, 1);
+    assert_eq!(enc.known_received, 2);
+    assert!(enc.feed_decoder_stream(&[0x01]).is_err());
 }
 
 #[test]
@@ -508,16 +510,16 @@ fn decoder_stream_integers_past_the_prefix_are_read_whole() {
     let fields: Vec<_> = (0..70).map(|i| hdr(&format!("x-field-{i}"), "v")).collect();
     let _ = enc.encode_section(200, &fields);
     assert!(enc.dynamic.inserted() >= 70, "{}", enc.dynamic.inserted());
-    let had_refs = enc.pending_refs.iter().any(|(id, _)| *id == 200);
+    let had_refs = enc.pending_refs.iter().any(|(id, _, _)| *id == 200);
     let mut instructions = Vec::new();
-    integer::encode(&mut instructions, 200, 7, 0x80);
     integer::encode(&mut instructions, 70, 6, 0x00);
-    assert_eq!(hex(&instructions), "ff493f07");
+    integer::encode(&mut instructions, 200, 7, 0x80);
+    assert_eq!(hex(&instructions), "3f07ff49");
     enc.feed_decoder_stream(&instructions).unwrap();
     assert_eq!(enc.known_received, 70);
     if had_refs {
         assert!(
-            enc.pending_refs.iter().all(|(id, _)| *id != 200),
+            enc.pending_refs.iter().all(|(id, _, _)| *id != 200),
             "the acknowledgment freed nothing"
         );
     }
@@ -550,4 +552,73 @@ fn encoder_should_not_block_too_much() {
             "unexpected insert instructions for dynamic table in the encoder stream"
         );
     }
+}
+
+/// A header section of one field that is not in the static table.
+fn field(name: String, value: &str) -> [(Bytes, Bytes); 1] {
+    [(name.into(), Bytes::copy_from_slice(value.as_bytes()))]
+}
+
+// Requirement: the dynamic table stays small, whatever the decoder allows,
+// and the decoder still understands the sections (RFC 9204 Section 4.5.1.1:
+// the Required Insert Count is encoded with the maximum it announced).
+#[test]
+fn the_dynamic_table_is_limited() {
+    const ALLOWED: u64 = 1 << 20;
+    let mut encoder = Encoder::with_max_blocked(ALLOWED, 100, true);
+    let mut decoder = Decoder::new(ALLOWED, 100);
+    let value = "v".repeat(100);
+    for i in 0..1000 {
+        let headers = field(format!("x-{i}"), &value);
+        let section = encoder.encode_section_with_ack_base(i * 4, &headers);
+        decoder
+            .feed_encoder_stream(&section.encoder_stream)
+            .unwrap();
+        let decoded = decoder.decode_block(&section.block, i * 4, 0).unwrap();
+        assert_eq!(decoded.as_deref(), Some(&headers[..]));
+        encoder
+            .feed_decoder_stream(&decoder.take_decoder_stream())
+            .unwrap();
+        assert!(encoder.dynamic.size() <= MAX_TABLE_CAPACITY);
+    }
+    assert!(encoder.dynamic.inserted() > 100, "the table is in use");
+}
+
+// Requirement: a decoder that acknowledges nothing cannot make the encoder
+// remember every section.
+#[test]
+fn unacknowledged_sections_are_limited() {
+    let mut encoder = Encoder::with_max_blocked(4096, u64::MAX, true);
+    for i in 0..3000 {
+        let headers = field("x-name".into(), "value");
+        encoder.encode_section_with_ack_base(i * 4, &headers);
+    }
+    assert_eq!(encoder.pending_refs.len(), MAX_UNACKNOWLEDGED_SECTIONS);
+}
+
+// Requirement: no more streams than the decoder allows can be blocked, also
+// by a reference to an entry that another stream inserted. An acknowledged
+// section makes its entries safe to use (RFC 9204 Sections 2.1.2 and 2.1.4).
+#[test]
+fn the_blocked_stream_limit_covers_references() {
+    let mut encoder = Encoder::with_max_blocked(4096, 1, true);
+    let mut decoder = Decoder::new(4096, 1);
+    let headers = field("x-name".into(), "value");
+    let first = encoder.encode_section_with_ack_base(0, &headers);
+    let second = encoder.encode_section_with_ack_base(4, &headers);
+    // The encoder stream is late: only the first stream waits for it.
+    assert_eq!(decoder.decode_block(&first.block, 0, 0), Ok(None));
+    assert_eq!(
+        decoder.decode_block(&second.block, 4, 0),
+        Ok(Some(headers.to_vec()))
+    );
+    // A Section Acknowledgment for stream 0.
+    encoder.feed_decoder_stream(&[0x80]).unwrap();
+    let third = encoder.encode_section_with_ack_base(8, &headers);
+    assert!(third.encoder_stream.is_empty() && third.block.len() < second.block.len());
+    decoder.feed_encoder_stream(&first.encoder_stream).unwrap();
+    assert_eq!(
+        decoder.decode_block(&third.block, 8, 0),
+        Ok(Some(headers.to_vec()))
+    );
 }

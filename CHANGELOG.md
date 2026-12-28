@@ -432,6 +432,7 @@
 - **WebSocket over HTTP/3 keeps its path**: Ferron dropped the path and query of an extended CONNECT request over HTTP/3 and handled it as a request for `/`. It now uses the requested path, for the choice of `location` blocks and for the backend. A request whose `:protocol` is not a valid name is refused.
 - **HTTP/3 requests need one clear target**: Ferron now resets the stream of an HTTP/3 request with `H3_MESSAGE_ERROR` when `:authority` and `Host` name different hosts, when the host is empty or contains user information, when `:path` does not start with `/` (except `*` for `OPTIONS`) or contains `#`, and when a `CONNECT` request names no port. A request with `Host` instead of `:authority` is now accepted.
 - **Tunnels over HTTP/3 work and end**: after an accepted `CONNECT` request over HTTP/3 (a tunnel or a WebSocket), the last data before the end could be lost, a write that had to wait was not always continued, and the task of a closed tunnel kept a worker thread busy. Both directions now carry all data, each one can end on its own, and the task ends with the tunnel.
+- **HTTP/3 header compression uses little memory per connection**: the dynamic table for response headers was as large as the client allowed, and Ferron remembered each response whose headers the client did not acknowledge. The table is now limited to 4 KiB and the unacknowledged responses to 1024. Ferron also no longer refers to table entries in more streams than the client allows to wait for them, which could make a client close the connection.
 
 #### HTTP basic authentication
 
