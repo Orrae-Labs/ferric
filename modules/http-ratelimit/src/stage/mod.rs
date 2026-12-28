@@ -45,10 +45,10 @@ const MAX_REJECTION_LOG_KEYS: usize = 10_000;
 /// Shared rate limit engine that manages backends per scope.
 ///
 /// The engine is created once during module loading and shared across all
-/// stage invocations. It maintains one backend per unique
-/// (zone, rule fingerprint, backend fingerprint) triple so that hosts in
-/// different zones get isolated state and different Redis URLs don't share
-/// clients.
+/// stage invocations. It maintains one in-memory backend per unique
+/// (zone, rule fingerprint) pair so that hosts in different zones get isolated
+/// state, and one Redis backend per configured server. In Redis, the keys keep
+/// zones and rules apart.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -56,8 +56,8 @@ const MAX_REJECTION_LOG_KEYS: usize = 10_000;
 pub(crate) struct RateLimitEngine {
     /// In-memory backends by zone and rule fingerprint.
     memory_backends: Mutex<RuleBackends<MemoryBackend>>,
-    /// Redis backends by backend fingerprint, zone and rule fingerprint.
-    redis_backends: Mutex<HashMap<String, RuleBackends<Arc<RedisBackend>>>>,
+    /// Redis backends by backend fingerprint.
+    redis_backends: Mutex<HashMap<String, Arc<RedisBackend>>>,
     /// Last rejection-log time per zone, rule fingerprint and lookup key.
     /// Bounds transition-log volume: a key logs at most once per
     /// suppression window while it stays over limit.
@@ -130,20 +130,15 @@ impl RateLimitEngine {
         backend
     }
 
+    /// The backend for a Redis server. All rules share it and its connection, so that
+    /// a new connection works for all of them at once.
     fn redis_backend(
         &self,
-        zone_id: &RateLimitZoneId,
-        fingerprint: &str,
         redis_config: &RedisConfig,
     ) -> Result<Arc<RedisBackend>, RedisBackendError> {
         let backend_fingerprint = redis_config.fingerprint();
 
-        if let Some(existing) = self
-            .redis_backends
-            .lock()
-            .get(&backend_fingerprint)
-            .and_then(|backends| find_rule_backend(backends, zone_id, fingerprint))
-        {
+        if let Some(existing) = self.redis_backends.lock().get(&backend_fingerprint) {
             return Ok(existing.clone());
         }
 
@@ -161,10 +156,6 @@ impl RateLimitEngine {
             .redis_backends
             .lock()
             .entry(backend_fingerprint)
-            .or_default()
-            .entry(zone_id.clone())
-            .or_default()
-            .entry(fingerprint.to_owned())
             .or_insert_with(|| Arc::new(backend))
             .clone())
     }
@@ -376,7 +367,7 @@ impl RateLimitEngine {
             let error = RedisBackendError::Timeout;
             return Self::backend_failure(ctx, scope, fail_open, &error, false);
         }
-        let backend = match self.redis_backend(scope.zone_id, fingerprint, redis_config) {
+        let backend = match self.redis_backend(redis_config) {
             Ok(b) => b,
             Err(e) => {
                 // Invalid backend config (e.g. redis without URL).

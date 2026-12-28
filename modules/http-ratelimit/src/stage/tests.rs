@@ -10,6 +10,7 @@ use ferron_observability::CompositeEventSink;
 use http::Request;
 use http_body_util::{BodyExt, Empty};
 use rustc_hash::FxHashMap;
+use std::sync::atomic::Ordering;
 
 fn make_test_context(remote_address: &str, config: Option<LayeredConfiguration>) -> HttpContext {
     let req: HttpRequest = Request::builder()
@@ -436,8 +437,12 @@ async fn a_refused_request_uses_no_tokens_in_redis() {
 /// Rules in the order in which they are checked, on the Redis server at `url`.
 fn redis_rules(rates: &[u64], url: &str, timeout: &str) -> LayeredConfiguration {
     let mut backend = make_backend_block("redis", Some(url), Some(true), None);
+    let timeout = timeout.parse().map_or_else(
+        |_| ServerConfigurationValue::String(timeout.to_string(), None),
+        |millis| ServerConfigurationValue::Number(millis, None),
+    );
     let timeout = ServerConfigurationDirectiveEntry {
-        args: vec![ServerConfigurationValue::String(timeout.to_string(), None)],
+        args: vec![timeout],
         children: None,
         span: None,
     };
@@ -459,8 +464,8 @@ async fn a_slow_redis_is_asked_for_every_rule() {
         // The client library has a limit of its own, which is shorter.
         (&[1][..], 700, "2s"),
     ] {
-        let url = slow_server(Duration::from_millis(delay), 1).await;
-        let config = redis_rules(rates, &url, timeout);
+        let server = slow_server(Duration::from_millis(delay), 1).await;
+        let config = redis_rules(rates, &server.url, timeout);
         assert_eq!(run_with_values(&config, &[&[]]).await, [false], "{rates:?}");
     }
 }
@@ -473,7 +478,7 @@ async fn a_hanging_redis_costs_one_timeout() {
     for url in [
         // It hangs before and after the connection is set up.
         format!("redis://{}/0", hanging.local_addr().unwrap()),
-        slow_server(Duration::from_hours(1), 1).await,
+        slow_server(Duration::from_hours(1), 1).await.url,
     ] {
         let config = redis_rules(&[4, 3, 2, 1], &url, "1s");
         let started = Instant::now();
@@ -484,6 +489,59 @@ async fn a_hanging_redis_costs_one_timeout() {
             "{elapsed:?}"
         );
     }
+}
+
+/// Whether a request passes.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+)]
+async fn passes(stage: &RateLimitStage, config: &LayeredConfiguration) -> bool {
+    let mut ctx = make_test_context("192.0.2.1:12345", Some(config.clone()));
+    stage.run(&mut ctx).await.unwrap() == StageOutcome::Continue
+}
+
+// Requirement: when the server doesn't answer on a connection any more, for
+// example after a failover behind one address, all rules work again within a few
+// seconds, with one new connection and no longer waits for the requests.
+#[tokio::test]
+async fn a_dead_redis_connection_is_replaced() {
+    let server = slow_server(Duration::ZERO, 1).await;
+    let config = redis_rules(&[4, 3, 2, 1], &server.url, "200");
+    let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
+    assert!(!passes(&stage, &config).await);
+
+    server.is_first_dead.store(true, Ordering::Relaxed);
+    let died = Instant::now();
+    loop {
+        let started = Instant::now();
+        let passed = tokio::join!(
+            passes(&stage, &config),
+            passes(&stage, &config),
+            passes(&stage, &config),
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        if passed == (false, false, false) {
+            break;
+        }
+        assert!(died.elapsed() < Duration::from_secs(8), "still dead");
+    }
+    assert!(!passes(&stage, &config).await);
+    assert_eq!(server.connections.load(Ordering::Relaxed), 2);
+}
+
+// Requirement: a server that answers too late, but does answer, keeps its connection.
+#[tokio::test]
+async fn a_slow_redis_keeps_its_connection() {
+    let server = slow_server(Duration::from_millis(500), 1).await;
+    let config = redis_rules(&[1], &server.url, "200");
+    let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        assert!(passes(&stage, &config).await);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    assert_eq!(server.connections.load(Ordering::Relaxed), 1);
 }
 
 // Requirement: the same value twice is one value, and uses one token.

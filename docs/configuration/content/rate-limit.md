@@ -133,6 +133,8 @@ example.com {
 
 Each check of a rule has its own `timeout`, so a request with several rules can take longer in total while Redis is slow. After the first check that times out, Ferron doesn't ask Redis for the remaining rules of the request, and `fail_open` decides about them. A Redis server that hangs thus delays a request only once.
 
+If the server then gives no answer for 3 seconds, Ferron opens a new connection in the background, uses it once Redis answers on it, and logs a warning. After a failover behind the same address, the limits thus work again within a few seconds.
+
 Redis Cluster is not supported without a proxy, because Ferron doesn't follow the slots of a cluster: a rule can then fail, and with `fail_open`, which is on by default, its requests pass without a limit.
 
 Redis uses the same token bucket rules as memory, through an atomic Lua script: capacity `rate + burst`, refill `rate` per second, and key TTL `bucket_ttl`. The script uses the clock of the Redis server, so the clocks of the Ferron instances don't need to match.

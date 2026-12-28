@@ -6,8 +6,13 @@
 //! requires Tokio); callers on primary `zincio` threads are bridged via the
 //! captured handle in `super::runtime`.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use parking_lot::Mutex;
+use redis::aio::ConnectionManager;
+use tokio::sync::OnceCell;
 
 use super::RateLimitDecision;
 use super::runtime::try_get_secondary_handle;
@@ -228,15 +233,38 @@ pub(crate) struct RedisBackend {
     client: redis::Client,
     key_prefix: String,
     timeout: Duration,
-    /// Lazily-initialized shared connection manager. Each call uses a clone of it,
-    /// so that concurrent calls share the connection without waiting for each other.
-    ///
-    /// Clones share the same cell via `Arc`, so all backend instances built
-    /// from one config reuse a single auto-reconnecting connection instead of
-    /// handshaking per request. Initialization runs on the secondary Tokio
-    /// runtime (see `try_consume`), where `ConnectionManager` can spawn its
-    /// background task.
-    manager: std::sync::Arc<tokio::sync::OnceCell<redis::aio::ConnectionManager>>,
+    connection: Arc<SharedConnection>,
+}
+
+/// The connection that all clones of a backend share, so that concurrent calls
+/// don't wait for each other and requests don't connect again each time.
+///
+/// It is opened on the secondary Tokio runtime (see `try_consume`), where
+/// `ConnectionManager` can spawn its background task.
+#[derive(Default)]
+struct SharedConnection {
+    /// The cell is replaced as a whole when the connection gives no answers any more.
+    manager: Mutex<Arc<OnceCell<ConnectionManager>>>,
+    /// Whether a task checks the connection now.
+    is_checking: AtomicBool,
+}
+
+/// How long a connection may give no answer, after a check timed out, before it is
+/// replaced. A server that is only slow answers within this time.
+const MAX_SILENCE: Duration = Duration::from_secs(3);
+
+/// Most time for opening a new connection in place of a silent one.
+const MAX_RECONNECT_TIME: Duration = Duration::from_secs(5);
+
+/// Waits until the server answers, also with an error.
+async fn wait_for_answer(manager: &mut ConnectionManager) -> Result<(), redis::RedisError> {
+    match redis::cmd("PING")
+        .query_async::<redis::Value>(manager)
+        .await
+    {
+        Err(error) if error.is_io_error() => Err(error),
+        Ok(_) | Err(_) => Ok(()),
+    }
 }
 
 impl RedisBackend {
@@ -259,13 +287,58 @@ impl RedisBackend {
             client,
             key_prefix,
             timeout,
-            manager: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+            connection: Arc::default(),
         })
     }
 
     /// The server without the credentials, for the log.
     fn address(&self) -> String {
         self.client.get_connection_info().addr().to_string()
+    }
+
+    async fn connect(&self) -> Result<ConnectionManager, RedisBackendError> {
+        // The library would give up on an answer after 500 ms, also when the
+        // configured timeout is longer.
+        let config = redis::aio::ConnectionManagerConfig::new().set_response_timeout(None);
+        self.client
+            .get_connection_manager_with_config(config)
+            .await
+            .map_err(RedisBackendError::Connect)
+    }
+
+    /// Replaces the connection if the server gives no answer on it, but does on a new
+    /// one. `ConnectionManager` only connects again after an error. When the server or a
+    /// firewall goes away without closing the connection, the system reports one after
+    /// up to 15 minutes, and every check would time out until then.
+    ///
+    /// Requests don't wait for this, and only one task does it at a time.
+    async fn replace_silent_connection(self) {
+        let cell = Arc::clone(&self.connection.manager.lock());
+        let is_silent = match cell.get().cloned() {
+            // After an error, the manager connects again on its own.
+            Some(mut manager) => tokio::time::timeout(MAX_SILENCE, wait_for_answer(&mut manager))
+                .await
+                .is_err(),
+            None => true,
+        };
+        if is_silent {
+            let connect = async {
+                let mut manager = self.connect().await?;
+                wait_for_answer(&mut manager)
+                    .await
+                    .map_err(RedisBackendError::Connect)?;
+                Ok::<_, RedisBackendError>(manager)
+            };
+            // If this fails, the next check that times out tries again.
+            if let Ok(Ok(manager)) = tokio::time::timeout(MAX_RECONNECT_TIME, connect).await {
+                *self.connection.manager.lock() = Arc::new(OnceCell::new_with(Some(manager)));
+                ferron_core::log_warn!(
+                    "The Redis server at {} gave rate limiting no answer on its connection, so a new one is used",
+                    self.address()
+                );
+            }
+        }
+        self.connection.is_checking.store(false, Ordering::Release);
     }
 
     async fn execute(
@@ -283,21 +356,8 @@ impl RedisBackend {
 
         let timeout = backend.timeout;
         let op = async move {
-            let mut manager = backend
-                .manager
-                .get_or_try_init(|| async {
-                    // The library would give up on an answer after 500 ms, also when the
-                    // configured timeout is longer.
-                    let config =
-                        redis::aio::ConnectionManagerConfig::new().set_response_timeout(None);
-                    backend
-                        .client
-                        .get_connection_manager_with_config(config)
-                        .await
-                        .map_err(RedisBackendError::Connect)
-                })
-                .await?
-                .clone();
+            let cell = Arc::clone(&backend.connection.manager.lock());
+            let mut manager = cell.get_or_try_init(|| backend.connect()).await?.clone();
             let invoke_result: Result<(i32, i64, usize, i32), _> = TOKEN_BUCKET_SCRIPT
                 .key(redis_keys)
                 .arg(i64::try_from(capacity).unwrap_or(i64::MAX))
@@ -338,7 +398,17 @@ impl RedisBackend {
         refill_rate: f64,
         ttl_secs: u64,
     ) -> Result<RateLimitDecision, RedisBackendError> {
-        let fut = Self::execute(self.clone(), keys, capacity, refill_rate, ttl_secs);
+        let backend = self.clone();
+        let fut = async move {
+            let decision =
+                Self::execute(backend.clone(), keys, capacity, refill_rate, ttl_secs).await;
+            if decision.as_ref().is_err_and(RedisBackendError::is_timeout)
+                && !backend.connection.is_checking.swap(true, Ordering::Acquire)
+            {
+                tokio::spawn(backend.replace_silent_connection());
+            }
+            decision
+        };
 
         match try_get_secondary_handle() {
             Some(handle) => handle.spawn(fut).await.map_err(RedisBackendError::Join)?,
