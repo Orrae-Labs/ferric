@@ -33,10 +33,6 @@ hyper-rustls = { version = "0.27", default-features = false, features = [
     "http1",
     "http2",
 ] }
-rustls = { version = "0.23", default-features = false, features = [
-    "std",
-    "aws_lc_rs",
-] }
 serde_json = "1"
 crc32fast = "1.4" # Here, CRC32 is used for verifying snapshot integrity as checksums, not cryptographic hashing, and so it should be allowed for these purposes even under FIPS 140-3
 xxhash-rust = { version = "0.8", features = [

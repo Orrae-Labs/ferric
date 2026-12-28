@@ -1368,7 +1368,6 @@ dependencies = [
  "parking_lot",
  "quick_cache",
  "rustc-hash",
- "rustls",
  "serde_json",
  "subtle",
  "tempfile",
