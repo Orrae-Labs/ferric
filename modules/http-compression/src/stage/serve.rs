@@ -36,6 +36,7 @@ impl Stage<HttpContext> for DictionaryServingStage {
             "dynamic_compression",
             "https_redirect",
             "rewrite",
+            "http_response",
             "abuse_protection",
             "rate_limit",
             "basicauth",

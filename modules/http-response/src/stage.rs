@@ -397,6 +397,9 @@ impl Stage<HttpContext> for StatusContentStage {
     fn constraints(&self) -> Vec<StageConstraint> {
         vec![
             StageConstraint::After("http_response".to_string()),
+            // Without the login modules in the build, nothing else orders these two.
+            StageConstraint::After("abuse_protection".to_string()),
+            StageConstraint::After("rate_limit".to_string()),
             StageConstraint::After("basicauth".to_string()),
             StageConstraint::After("forwarded_auth".to_string()),
             StageConstraint::Before("cache".to_string()),
@@ -441,6 +444,8 @@ impl Stage<HttpContext> for EarlyHintsStage {
     fn constraints(&self) -> Vec<StageConstraint> {
         vec![
             StageConstraint::After("http_response".to_string()),
+            StageConstraint::After("abuse_protection".to_string()),
+            StageConstraint::After("rate_limit".to_string()),
             // The links tell about content that needs the login.
             StageConstraint::After("basicauth".to_string()),
             StageConstraint::After("forwarded_auth".to_string()),

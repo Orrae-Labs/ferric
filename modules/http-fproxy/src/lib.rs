@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use ferron_core::Module;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::RegistryBuilder;
+use ferron_core::registry::{RegistryBuilder, StageConstraint};
 use ferron_core::runtime::Runtime;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
@@ -213,10 +213,23 @@ impl Stage<HttpContext> for ForwardProxyStage {
         "forward_proxy"
     }
 
-    fn constraints(&self) -> Vec<ferron_core::registry::StageConstraint> {
-        vec![ferron_core::registry::StageConstraint::Before(
-            "reverse_proxy".to_string(),
-        )]
+    fn constraints(&self) -> Vec<StageConstraint> {
+        // Each of these is optional in a build, so none of them can stand in for another.
+        [
+            "client_ip_from_header",
+            "https_redirect",
+            "http_response",
+            "abuse_protection",
+            "rate_limit",
+            "basicauth",
+            "forwarded_auth",
+        ]
+        .into_iter()
+        .map(|name| StageConstraint::After(name.to_owned()))
+        .chain(std::iter::once(StageConstraint::Before(
+            "reverse_proxy".to_owned(),
+        )))
+        .collect()
     }
 
     fn is_applicable(

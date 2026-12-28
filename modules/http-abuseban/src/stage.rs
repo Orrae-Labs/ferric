@@ -270,6 +270,7 @@ impl Stage<HttpContext> for AbuseProtectionStage {
             StageConstraint::Before("cache".to_string()),
             StageConstraint::Before("rate_limit".to_string()),
             StageConstraint::Before("basicauth".to_string()),
+            StageConstraint::Before("reverse_proxy".to_string()),
         ]
     }
 

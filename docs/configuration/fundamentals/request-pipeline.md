@@ -39,7 +39,7 @@ Stages run in a fixed partial order. The list below shows the typical sequence f
 10. Abuse protection, rate limiting, authentication (`basic_auth`, forwarded auth), and then `status` rules that give content and `early_hints`.
 11. Cache lookup.
 12. Compression dictionary URLs (`compression_dictionary`), over HTTPS.
-13. Content stages. Only one responds. Ferron tries forward proxy, reverse proxy, CGI, FastCGI, SCGI, static files, directory listings, and error pages in constraint order.
+13. Content stages. Only one responds. Ferron tries forward proxy, reverse proxy, CGI, FastCGI, SCGI, static files, directory listings, and error pages in constraint order. HTTPS redirects, response control, abuse protection, rate limiting, and authentication come before them also in a build without some of the modules.
 14. Post response work. It includes dynamic compression, header changes, response body replacement, and custom log fields (`log_field`).
 
 > [!note]

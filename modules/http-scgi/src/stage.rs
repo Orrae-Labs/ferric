@@ -33,7 +33,11 @@ impl Stage<HttpContext> for ScgiStage {
             ferron_core::registry::StageConstraint::Before("reverse_proxy".to_string()),
             ferron_core::registry::StageConstraint::After("forward_proxy".to_string()),
             // Without the forward proxy in the build, nothing else orders these.
+            ferron_core::registry::StageConstraint::After("client_ip_from_header".to_string()),
+            ferron_core::registry::StageConstraint::After("https_redirect".to_string()),
             ferron_core::registry::StageConstraint::After("http_response".to_string()),
+            ferron_core::registry::StageConstraint::After("abuse_protection".to_string()),
+            ferron_core::registry::StageConstraint::After("rate_limit".to_string()),
             ferron_core::registry::StageConstraint::After("basicauth".to_string()),
             ferron_core::registry::StageConstraint::After("forwarded_auth".to_string()),
         ]
