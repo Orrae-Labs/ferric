@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use cegla_fcgi::client::FcgiResponse;
+use cegla_fcgi::client::{FcgiResponse, read_error_output};
 use ferron_core::pipeline::{PipelineError, StageOutcome};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
@@ -15,7 +15,7 @@ use ferron_observability::{
 };
 use http::Response;
 use http_body_util::BodyExt;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::AsyncRead;
 
 use crate::ProxyBody;
 use crate::client::{ClientError, FcgiClient};
@@ -289,16 +289,12 @@ fn respond_service_unavailable(http: &mut HttpContext, err: &std::io::Error, bac
 }
 
 /// Reads the backend's stderr in the background and logs and counts it if it is not blank.
-fn spawn_stderr_logger<S>(events: CompositeEventSink, mut stderr: S)
+fn spawn_stderr_logger<S>(events: CompositeEventSink, stderr: S)
 where
     S: AsyncRead + Unpin + 'static,
 {
     zincio::spawn_detached(async move {
-        let mut stderr_string = String::new();
-        stderr
-            .read_to_string(&mut stderr_string)
-            .await
-            .unwrap_or_default();
+        let stderr_string = read_error_output(stderr).await;
         let stderr_string_trimmed = stderr_string.trim();
         if !stderr_string_trimmed.is_empty() {
             events.emit(Event::Log(LogEvent {

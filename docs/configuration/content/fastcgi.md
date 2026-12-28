@@ -270,7 +270,7 @@ No per-module configuration is required. Trace context injection depends on whet
 ### Logs
 
 - `ERROR`: a connection to the backend fails. The message includes the connection error.
-- `WARN`: the backend writes to stderr. The message includes the trimmed stderr output.
+- `WARN`: the backend writes to stderr. The message includes the trimmed stderr output, up to 64 KiB.
 
 | Event                       | Level | Attributes                                                               |
 | --------------------------- | ----- | ------------------------------------------------------------------------ |

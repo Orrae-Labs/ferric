@@ -10,7 +10,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-pub use cegla::client::CgiBuilder;
+pub use cegla::client::{CgiBuilder, read_error_output};
 use cegla::{
     CgiEnvironment, CgiIncoming,
     client::{CgiRequest, CgiResponseInner, convert_to_http_response},

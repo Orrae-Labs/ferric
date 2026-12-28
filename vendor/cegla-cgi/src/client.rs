@@ -2,7 +2,7 @@
 
 use std::{ffi::OsStr, path::PathBuf};
 
-pub use cegla::client::CgiBuilder;
+pub use cegla::client::{CgiBuilder, read_error_output};
 
 use cegla::{
     CgiEnvironment, CgiIncoming,

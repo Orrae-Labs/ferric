@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use cegla_cgi::client::CgiOutput;
+use cegla_cgi::client::{CgiOutput, read_error_output};
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
@@ -14,7 +14,6 @@ use ferron_observability::{
 use http::Response;
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
-use tokio::io::AsyncReadExt;
 
 use crate::config::{CgiConfiguration, InterpreterSetting};
 use crate::output_timeout::{ActiveBody, Activity, emit_timeout};
@@ -138,12 +137,8 @@ impl Stage<HttpFileContext> for CgiStage {
         if let Some(exit_code) = exit_code_option.filter(|code| !code.success()) {
             let exit_code_str = exit_code_label(exit_code);
             emit_failure_metric(ctx, exit_code_str.clone());
-            if let Some(mut stderr) = stderr {
-                let mut stderr_string = String::new();
-                stderr
-                    .read_to_string(&mut stderr_string)
-                    .await
-                    .unwrap_or_default();
+            if let Some(stderr) = stderr {
+                let stderr_string = read_error_output(stderr).await;
                 let trace_context =
                     ferron_http::trace_context::current_event_trace_context(&ctx.http);
                 emit_stderr_events(&ctx.http.events, &stderr_string, trace_context);
@@ -154,12 +149,8 @@ impl Stage<HttpFileContext> for CgiStage {
 
         let events = ctx.http.events.clone();
         zincio::spawn_detached(async move {
-            if let Some(mut stderr) = stderr {
-                let mut stderr_string = String::new();
-                stderr
-                    .read_to_string(&mut stderr_string)
-                    .await
-                    .unwrap_or_default();
+            if let Some(stderr) = stderr {
+                let stderr_string = read_error_output(stderr).await;
                 emit_stderr_events(&events, &stderr_string, None);
             }
         });

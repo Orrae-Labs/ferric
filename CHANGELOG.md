@@ -520,6 +520,7 @@
 - **`PATH_TRANSLATED` is a path in the document root**: for `/a.php/b/c`, applications got the path of the script and then the path info, such as `/srv/a.php/b/c`. It is now `/srv/b/c`, as RFC 3875 section 4.1.6 defines it.
 - **A program never gets the end of an upload that breaks off**: when the client disconnected during an upload, a CGI program got the normal end of its standard input shortly before Ferron stopped it, so it could store or process a part of a file as the whole. Ferron now closes the standard input only after the program has ended.
 - **Uploads without a length work**: for a request body without `Content-Length`, such as a chunked upload, SCGI applications got `CONTENT_LENGTH` 0, and CGI and FastCGI applications got none. Many of them, PHP included, then see no body or an incomplete one. Ferron now reads such a body into memory and sets the real `CONTENT_LENGTH`. A body of more than 1 MiB gets `411 Length Required`. Change the limit with the new `request_buffer` in the `cgi`, `fcgi`, `fcgi_php` or `scgi` block.
+- **Error output of any size and encoding is logged**: Ferron kept everything that a CGI script or FastCGI application wrote to stderr in memory until its end, and logged nothing if a part of it was not valid UTF-8. It now logs the first 64 KiB and replaces invalid characters.
 
 #### FastCGI
 

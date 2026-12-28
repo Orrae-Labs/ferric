@@ -235,7 +235,7 @@ No per-module configuration is required. Trace context injection depends only on
 
 ### Logs
 
-Ferron logs a `WARN` message when a CGI script exits with a non-zero status and writes output to stderr. The message includes the trimmed stderr content.
+Ferron logs a `WARN` message when a CGI script exits with a non-zero status and writes output to stderr. The message includes the trimmed stderr content, up to 64 KiB.
 
 | Event                | Level | Attributes                                                         |
 | -------------------- | ----- | ------------------------------------------------------------------ |
