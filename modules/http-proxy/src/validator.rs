@@ -94,17 +94,17 @@ fn validate_lb_algorithm(
         let mut sub = std::collections::HashSet::new();
         ferron_core::validate_nested!(algo_children, used(sub), alpha, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _)]);
         ferron_core::validate_nested!(algo_children, used(sub), connection_penalty, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _)]);
-        if block.directives.contains_key("decay_half_life") {
+        if algo_children.directives.contains_key("decay_half_life") {
             sub.insert("decay_half_life".to_string());
         }
-        validate_duration(block, "decay_half_life")?;
-        if block.directives.contains_key("default_ewma") {
+        validate_duration(algo_children, "decay_half_life")?;
+        if algo_children.directives.contains_key("default_ewma") {
             sub.insert("default_ewma".to_string());
         }
-        validate_duration(block, "default_ewma")?;
+        validate_duration(algo_children, "default_ewma")?;
 
         ferron_core::check_unused_subdirectives!(
-            block,
+            algo_children,
             sub,
             &mut ctx.diagnostics,
             ctx.scope.clone()
@@ -1151,6 +1151,41 @@ mod tests {
                 .to_string();
             assert!(error.contains(replacement), "{error}");
             validate_proxy_block(&valid, &mut context()).unwrap();
+        }
+    }
+
+    // Requirement: the settings in the block of `algorithm` are checked, and only those.
+    #[test]
+    fn settings_of_p2c_ewma_are_checked() {
+        let algorithm = |name: &str, value: &str| {
+            let block = |name: &str, value: &str, children| ServerConfigurationBlock {
+                directives: Arc::new(
+                    std::iter::once((
+                        name.to_owned(),
+                        vec![ServerConfigurationDirectiveEntry {
+                            args: vec![ServerConfigurationValue::String(value.to_owned(), None)],
+                            children,
+                            span: None,
+                        }],
+                    ))
+                    .collect(),
+                ),
+                ..ServerConfigurationBlock::default()
+            };
+            block("algorithm", "p2c_ewma", Some(block(name, value, None)))
+        };
+        for (name, value, reports) in [
+            ("decay_half_life", "20s", 0),
+            ("default_ewma", "1s", 0),
+            ("half_life", "20s", 1),
+        ] {
+            let mut ctx = context();
+            validate_proxy_block(&algorithm(name, value), &mut ctx).unwrap();
+            assert_eq!(ctx.diagnostics.len(), reports, "{:?}", ctx.diagnostics);
+        }
+        for name in ["decay_half_life", "default_ewma"] {
+            let error = validate_proxy_block(&algorithm(name, "soon"), &mut context());
+            assert!(error.unwrap_err().to_string().contains(name));
         }
     }
 
