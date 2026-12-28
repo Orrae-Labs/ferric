@@ -320,8 +320,9 @@ fn uploads_that_clients_break_off_do_not_open_the_circuit() {
                 cancel_http2(http2_port, || backend.wait_for_uploads(uploads))
             })
             .collect();
-        wait_until("the edge logged each upload", || {
-            edge.log().matches("Send request failed").count() >= 8
+        // A cancelled stream ends its request, which then logs nothing itself.
+        wait_until("the edge got each cancellation", || {
+            edge.log().matches("reset by peer").count() == 4
         });
         assert_ok(&get(http1_port, "app.example", &[]), "ok");
     }

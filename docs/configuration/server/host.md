@@ -229,6 +229,8 @@ The `early_hints` block sets the links. See [Response control](/docs/configurati
 
 Ferron closes an HTTP/2 connection that has had no open request for 60 seconds, and one whose client takes none of the data that Ferron has to send for 60 seconds. A client has 30 seconds to complete the headers of a request once it has started to send them. Requests that take longer, such as uploads, event streams and WebSockets, keep their connection open. These limits can't be changed.
 
+When a client cancels an HTTP/2 request, Ferron stops working on it. The request may then have no line in the access log. The error log has a line for the cancelled stream, unless a connection has many: it logs 20 at once, then one a second, with the number of those left out.
+
 `h2_initial_window_size` limits how much of a request body waits in memory while the backend or handler is not ready for more. The client gets room for more as the data is read, so the value does not limit the size of uploads. A higher value can make uploads faster over connections with a high latency. All requests of a connection share a window of four times this value, and at least 1 MiB. With `0`, clients can't send HTTP/2 request bodies at all.
 
 `h2_max_frame_size` limits the frames that a client may send. Ferron closes a connection that sends a larger one.
