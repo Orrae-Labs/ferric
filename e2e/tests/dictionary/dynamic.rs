@@ -16,7 +16,9 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-use crate::client::{assert_dictionary_vary, client, decode, get, get_h3, header, hex, script};
+use crate::client::{
+    DeltaCoding, assert_dictionary_vary, client, decode, get, get_h3, header, hex, script,
+};
 use e2e::common;
 
 /// The backend route that answers with the value of the `x-page` header.
@@ -241,7 +243,14 @@ impl Fixture {
 
     /// Asserts a `dcz` or `dcb` response: the headers RFC 9842 requires,
     /// a streamed body, and that the body decodes to the page.
-    fn assert_delta(&self, token: &str, identity_etag: &str, headers: &HeaderMap, body: &[u8]) {
+    fn assert_delta(
+        &self,
+        coding: DeltaCoding,
+        identity_etag: &str,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) {
+        let token = coding.token();
         assert_eq!(header(headers, "content-encoding"), token);
         assert_dynamic_vary(headers);
         assert_eq!(
@@ -262,7 +271,7 @@ impl Fixture {
         // Encoded while streaming, so the length is not known up front.
         assert!(headers.get("content-length").is_none());
         assert_eq!(
-            decode(token, body, &self.dictionary, &self.dictionary_hash),
+            decode(coding, body, &self.dictionary, &self.dictionary_hash),
             self.page
         );
         // The page differs from the dictionary in one short span.
@@ -285,7 +294,7 @@ async fn dcz_over_http_1_1_and_http_2() {
             get(&client(version), url.clone(), &headers).await;
         assert_eq!(status, StatusCode::OK, "{version:?}");
         assert_eq!(served_version, version);
-        fixture.assert_delta("dcz", &identity_etag, &response, &body);
+        fixture.assert_delta(DeltaCoding::Dcz, &identity_etag, &response, &body);
     }
 }
 
@@ -305,7 +314,7 @@ async fn dcz_over_http_3() {
     ];
     let (status, response, body) = get_h3(port, PAGE_PATH, &headers).await;
     assert_eq!(status, StatusCode::OK);
-    fixture.assert_delta("dcz", &identity_etag, &response, &body);
+    fixture.assert_delta(DeltaCoding::Dcz, &identity_etag, &response, &body);
 }
 
 #[tokio::test]
@@ -320,7 +329,7 @@ async fn dcb_when_only_brotli_is_accepted() {
     ];
     let (status, _, response, body) = get(&client(Version::HTTP_11), url, &headers).await;
     assert_eq!(status, StatusCode::OK);
-    fixture.assert_delta("dcb", &identity_etag, &response, &body);
+    fixture.assert_delta(DeltaCoding::Dcb, &identity_etag, &response, &body);
 }
 
 #[tokio::test]

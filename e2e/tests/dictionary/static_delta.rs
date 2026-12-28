@@ -18,7 +18,9 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-use crate::client::{assert_dictionary_vary, client, decode, get, get_h3, header, hex, script};
+use crate::client::{
+    DeltaCoding, assert_dictionary_vary, client, decode, get, get_h3, header, hex, script,
+};
 use e2e::common;
 
 const OLD_NAME: &str = "app.0c1d2e3f.js";
@@ -155,8 +157,8 @@ impl Fixture {
         )
     }
 
-    fn sidecar(&self, token: &str) -> Vec<u8> {
-        let name = format!("{NEW_NAME}.{}.{token}", hex(&self.old_hash));
+    fn sidecar(&self, coding: DeltaCoding) -> Vec<u8> {
+        let name = format!("{NEW_NAME}.{}.{}", hex(&self.old_hash), coding.token());
         std::fs::read(self.webroot.path().join("js").join(name)).unwrap()
     }
 
@@ -180,7 +182,8 @@ impl Fixture {
 
     /// Asserts a `dcz` or `dcb` response: headers, the exact sidecar bytes,
     /// and that the body decodes to the new file.
-    fn assert_delta(&self, token: &str, headers: &HeaderMap, body: &[u8]) {
+    fn assert_delta(&self, coding: DeltaCoding, headers: &HeaderMap, body: &[u8]) {
+        let token = coding.token();
         assert_eq!(header(headers, "content-encoding"), token);
         assert_dictionary_vary(headers);
         let etag = header(headers, "etag");
@@ -193,8 +196,8 @@ impl Fixture {
             header(headers, "use-as-dictionary"),
             "match=\"/js/app.*.js\""
         );
-        assert_eq!(body, self.sidecar(token));
-        assert_eq!(decode(token, body, &self.old, &self.old_hash), self.new);
+        assert_eq!(body, self.sidecar(coding));
+        assert_eq!(decode(coding, body, &self.old, &self.old_hash), self.new);
     }
 }
 
@@ -244,7 +247,7 @@ async fn dcz_delta_over_http_1_1_and_http_2() {
             get(&client(version), url.clone(), &offer).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(served_version, version);
-        fixture.assert_delta("dcz", &headers, &body);
+        fixture.assert_delta(DeltaCoding::Dcz, &headers, &body);
         assert_eq!(
             header(&headers, "content-length"),
             body.len().to_string(),
@@ -269,7 +272,7 @@ async fn dcz_delta_over_http_3() {
     ];
     let (status, headers, body) = get_h3(port, NEW_PATH, &offer).await;
     assert_eq!(status, StatusCode::OK);
-    fixture.assert_delta("dcz", &headers, &body);
+    fixture.assert_delta(DeltaCoding::Dcz, &headers, &body);
 }
 
 #[tokio::test]
@@ -282,7 +285,7 @@ async fn dcb_delta_when_only_brotli_is_accepted() {
     ];
     let (status, _, headers, body) = get(&client(Version::HTTP_11), url, &offer).await;
     assert_eq!(status, StatusCode::OK);
-    fixture.assert_delta("dcb", &headers, &body);
+    fixture.assert_delta(DeltaCoding::Dcb, &headers, &body);
 }
 
 #[tokio::test]
@@ -417,7 +420,7 @@ async fn revalidation_compares_with_the_selected_delta() {
     // The plain file's ETag does not name the delta, so the delta is sent.
     let (status, _, response, body) = get(&client, url.clone(), &with(&plain_etag)).await;
     assert_eq!(status, StatusCode::OK);
-    fixture.assert_delta("dcz", &response, &body);
+    fixture.assert_delta(DeltaCoding::Dcz, &response, &body);
 
     // The dcz delta's ETag does not name the dcb delta, so a client that now
     // only accepts dcb gets the full dcb delta.
@@ -428,7 +431,7 @@ async fn revalidation_compares_with_the_selected_delta() {
     ];
     let (status, _, response, body) = get(&client, url.clone(), &headers).await;
     assert_eq!(status, StatusCode::OK);
-    fixture.assert_delta("dcb", &response, &body);
+    fixture.assert_delta(DeltaCoding::Dcb, &response, &body);
 
     // Control: without an offer the plain file is selected, and its ETag
     // matches.
@@ -467,7 +470,7 @@ async fn head_gets_the_delta_headers_without_a_body() {
     assert_eq!(header(response.headers(), "content-encoding"), "dcz");
     assert_eq!(
         header(response.headers(), "content-length"),
-        fixture.sidecar("dcz").len().to_string()
+        fixture.sidecar(DeltaCoding::Dcz).len().to_string()
     );
     assert_dictionary_vary(response.headers());
     assert!(

@@ -98,17 +98,33 @@ pub(crate) fn header<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
         .unwrap()
 }
 
+/// The dictionary content codings of RFC 9842.
+#[derive(Clone, Copy)]
+pub(crate) enum DeltaCoding {
+    Dcz,
+    Dcb,
+}
+
+impl DeltaCoding {
+    pub(crate) fn token(self) -> &'static str {
+        match self {
+            Self::Dcz => "dcz",
+            Self::Dcb => "dcb",
+        }
+    }
+}
+
 /// Decodes a delta with independent decoders after checking its RFC 9842
 /// section 4 or 5 header.
 pub(crate) fn decode(
-    token: &str,
+    coding: DeltaCoding,
     body: &[u8],
     dictionary: &[u8],
     dictionary_hash: &[u8],
 ) -> Vec<u8> {
     let mut decoded = Vec::new();
-    match token {
-        "dcz" => {
+    match coding {
+        DeltaCoding::Dcz => {
             let (magic, rest) = body.split_at(8);
             assert_eq!(magic, [0x5e, 0x2a, 0x4d, 0x18, 0x20, 0x00, 0x00, 0x00]);
             let (header_hash, stream) = rest.split_at(32);
@@ -122,7 +138,7 @@ pub(crate) fn decode(
             decoder.window_log_max(22).unwrap();
             decoder.read_to_end(&mut decoded).unwrap();
         }
-        "dcb" => {
+        DeltaCoding::Dcb => {
             let (magic, rest) = body.split_at(4);
             assert_eq!(magic, [0xff, 0x44, 0x43, 0x42]);
             let (header_hash, stream) = rest.split_at(32);
@@ -139,7 +155,6 @@ pub(crate) fn decode(
             )
             .unwrap();
         }
-        other => panic!("unexpected coding {other}"),
     }
     decoded
 }
