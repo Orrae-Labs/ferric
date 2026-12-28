@@ -391,6 +391,7 @@
 - **Address lists in `*` apply to named hosts**: a Ferron 2 `block` or `allow` in `*` also applied to hosts such as `example.com`. In Ferron 3 it doesn't, so the output of `ferron-kdl2ferron` let blocked clients into these hosts, without a warning. The tool now copies the lists into each host that has none of its own.
 - **Forwarded authentication stays on**: `ferron-kdl2ferron` left `auth_to` in `*`, where Ferron 3 doesn't use it for named hosts, so these hosts let everyone in without a warning. It also wrote `auth_to_copy` and `auth_to_no_verification` as `auth_to` blocks without a URL, and dropped the `unix`, `limit` and `idle_timeout` options. Each host now has the one `auth_to`, with its options, that Ferron 2 used.
 - **CGI stays off**: `ferron-kdl2ferron` wrote `cgi_extension`, `cgi_interpreter` and `cgi_environment` as a `cgi` block, which turns CGI on in Ferron 3, also where Ferron 2 had no `cgi` or `cgi #false`. Only `cgi` turns it on now, and each host has the settings that it got from `*` or `globals` in Ferron 2.
+- **What `*` turns off stays off**: with `directory_listing`, `forward_proxy` or `trust_x_forwarded_for` on in `globals` and off in `*`, the output of `ferron-kdl2ferron` had them on for named hosts, which use `globals` but not `*` in Ferron 3. `trust_x_forwarded_for #false` was dropped everywhere, so the addresses that `block` and `allow` compare could come from the client. Named hosts now get these settings from `*`, as in Ferron 2.
 
 #### Configuration formatter
 

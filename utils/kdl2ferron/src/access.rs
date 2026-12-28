@@ -19,7 +19,7 @@ use crate::translate::{MigrationDiagnostics, empty_block};
 const NOWHERE: Span = Span { line: 0, column: 0 };
 
 /// Directives about access whose Ferron 3 form a named host does not get from `*`.
-const LOST_IN_NAMED_HOSTS: [&str; 11] = [
+const LOST_IN_NAMED_HOSTS: [&str; 14] = [
     "allow",
     "auth_to",
     "auth_to_copy",
@@ -29,8 +29,11 @@ const LOST_IN_NAMED_HOSTS: [&str; 11] = [
     "cgi_environment",
     "cgi_extension",
     "cgi_interpreter",
+    "directory_listing",
+    "forward_proxy",
     "forward_proxy_auth",
     "status",
+    "trust_x_forwarded_for",
 ];
 
 #[derive(Clone)]

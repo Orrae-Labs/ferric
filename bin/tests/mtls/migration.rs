@@ -266,7 +266,7 @@ const HASH: &str =
 const ALICE: Option<&str> = Some("Authorization: Basic YWxpY2U6ZmFrZQ==");
 const BOB: Option<&str> = Some("Authorization: Basic Ym9iOmZha2U=");
 
-/// Sends each request to the converted configuration, in which `PORT`, `ALICE`
+/// Sends each request, with an optional header line, to the converted configuration, in which `PORT`, `ALICE`
 /// and `BOB` stand for the port and for two `user` directives. Returns the
 /// warnings.
 fn check_requests(lab: &Lab, kdl: &str, requests: &[(&str, Option<&str>, u16)]) -> Vec<String> {
@@ -864,6 +864,63 @@ fn cgi_stays_on_or_off_after_a_migration() {
             ("/a.sh", None, elsewhere),
         ];
         let warnings = check_requests(&lab, &blocks, &requests);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+}
+
+// Requirement: what `*` turns off for named hosts is off after a migration, also
+// if `globals` turns it on.
+#[test]
+fn features_that_every_host_turns_off_stay_off_after_a_migration() {
+    let lab = Lab::new();
+    let root = lab.path().join("www");
+    std::fs::create_dir_all(&root).unwrap();
+    let host = format!("localhost:PORT {{\nroot \"{}\"\n}}\n", root.display());
+    let listing = [("/", None)];
+    for (every_host, expected) in [("directory_listing #false", 403), ("", 200)] {
+        let kdl = format!("globals {{\ndirectory_listing\n}}\n* {{\n{every_host}\n}}\n{host}");
+        let requests = listing.map(|(path, header)| (path, header, expected));
+        let warnings = check_requests(&lab, &kdl, &requests);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    let open = "forward_proxy {\nallow_domains \"127.0.0.1\"\nallow_ports 9\n}";
+    let through_proxy = [("http://127.0.0.1:9/", None, 404)];
+    let kdl = format!("globals {{\n{open}\n}}\n* {{\nforward_proxy #false\n}}\n{host}");
+    let warnings = check_requests(&lab, &kdl, &through_proxy);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+// Requirement: the address lists look at the same client address after a
+// migration as in Ferron 2.
+#[test]
+fn trust_in_forwarded_addresses_stays_the_same_after_a_migration() {
+    let lab = Lab::new();
+    let blocked = Some("X-Forwarded-For: 192.0.2.1");
+    let lists = "block \"192.0.2.1\"\nstatus 200";
+    for (blocks, expected) in [
+        (
+            format!("* {{\ntrust_x_forwarded_for\n}}\nlocalhost:PORT {{\n{lists}\n}}\n"),
+            403,
+        ),
+        (
+            format!("globals {{\ntrust_x_forwarded_for\n}}\nlocalhost:PORT {{\n{lists}\n}}\n"),
+            403,
+        ),
+        (
+            "globals {\ntrust_x_forwarded_for\n}\nlocalhost:PORT {\ntrust_x_forwarded_for #false\nallow \"192.0.2.1\"\nstatus 200\n}\n".to_owned(),
+            403,
+        ),
+        (
+            "globals {\ntrust_x_forwarded_for\n}\n* {\ntrust_x_forwarded_for #false\n}\nlocalhost:PORT {\nallow \"192.0.2.1\"\nstatus 200\n}\n".to_owned(),
+            403,
+        ),
+        (
+            "localhost:PORT {\ntrust_x_forwarded_for #false\nallow \"127.0.0.1\"\nstatus 200\n}\n".to_owned(),
+            200,
+        ),
+    ] {
+        let warnings = check_requests(&lab, &blocks, &[("/", blocked, expected)]);
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 }

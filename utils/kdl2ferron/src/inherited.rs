@@ -18,6 +18,8 @@ const AUTH_TO: [&str; 3] = ["auth_to", "auth_to_copy", "auth_to_no_verification"
 /// The directives for CGI. Only `cgi` turns it on.
 const CGI: [&str; 4] = ["cgi", "cgi_environment", "cgi_extension", "cgi_interpreter"];
 
+const TRUST_X_FORWARDED_FOR: &str = "trust_x_forwarded_for";
+
 /// What a block gets from the blocks around it.
 #[derive(Clone, Default)]
 #[expect(
@@ -31,6 +33,8 @@ pub(crate) struct Inherited {
     has_auth_to: bool,
     /// Whether an outer block has CGI on in Ferron 3.
     has_cgi: bool,
+    /// Whether an outer block reads the client address from `X-Forwarded-For`.
+    has_client_ip_from_header: bool,
 }
 
 impl Inherited {
@@ -47,6 +51,9 @@ impl Inherited {
         }
         if self.take(&CGI, nodes) {
             self.write_cgi(statements, diagnostics);
+        }
+        if self.take(&[TRUST_X_FORWARDED_FOR], nodes) {
+            self.write_client_ip_from_header(statements);
         }
     }
 
@@ -181,6 +188,25 @@ impl Inherited {
         }
         statements.push(directive("cgi", Vec::new(), Some(block)));
         self.has_cgi = true;
+    }
+
+    fn write_client_ip_from_header(&mut self, statements: &mut Vec<Statement>) {
+        let is_on = self.is_on(TRUST_X_FORWARDED_FOR);
+        if !is_on && !self.has_client_ip_from_header {
+            return;
+        }
+        // Without a `trusted_proxy`, Ferron 3 ignores the header.
+        let block = is_on.then(|| {
+            let mut block = empty_block();
+            let everyone = vec![string("0.0.0.0/0"), string("::/0")];
+            block
+                .statements
+                .push(directive("trusted_proxy", everyone, None));
+            block
+        });
+        let header = vec![string("x-forwarded-for")];
+        statements.push(directive("client_ip_from_header", header, block));
+        self.has_client_ip_from_header = is_on;
     }
 }
 

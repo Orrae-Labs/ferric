@@ -558,7 +558,7 @@ fn backend_directive_translator(name: &str) -> Option<DirectiveTranslator> {
         "fcgi_php" => DirectiveTranslator::Infallible(translate_fcgi_php),
         "fcgi_extension" => DirectiveTranslator::Infallible(translate_fcgi_extension),
         "fcgi_environment" => DirectiveTranslator::Infallible(translate_fcgi_environment),
-        "trust_x_forwarded_for" => DirectiveTranslator::Infallible(translate_trust_x_forwarded_for),
+        "trust_x_forwarded_for" => DirectiveTranslator::Infallible(|_, _| {}), // `Access::enter` writes it
         "status" => DirectiveTranslator::Fallible(translate_status),
         "user" => DirectiveTranslator::Infallible(|_, _| {}), // `Access::enter` writes it
         "block" => DirectiveTranslator::Infallible(translate_block),
@@ -1551,40 +1551,6 @@ fn translate_fcgi_environment(node: &kdlite::dom::Node<'static>, ctx: &mut Block
             "Directive '{}' was ignored because it is missing a name or value.",
             node.name()
         ));
-    }
-}
-
-fn translate_trust_x_forwarded_for(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
-    let BlockContext { statements, .. } = ctx;
-    let enabled = node
-        .entries
-        .first()
-        .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
-    if enabled {
-        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-            trailing_comment: None,
-            name: "client_ip_from_header".to_string(),
-            args: vec![ferronconf::Value::String(
-                "x-forwarded-for".to_string(),
-                ferronconf::Span { line: 0, column: 0 },
-            )],
-            block: Some(ferronconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
-                statements: vec![ferronconf::Statement::Directive(ferronconf::Directive {
-                    trailing_comment: None,
-                    name: "trusted_proxy".to_string(),
-                    args: vec![ferronconf::Value::String(
-                        "0.0.0.0/0".to_string(),
-                        ferronconf::Span { line: 0, column: 0 },
-                    )],
-                    block: None,
-                    span: ferronconf::Span { line: 0, column: 0 },
-                })],
-                span: ferronconf::Span { line: 0, column: 0 },
-            }),
-            span: ferronconf::Span { line: 0, column: 0 },
-        }));
     }
 }
 
