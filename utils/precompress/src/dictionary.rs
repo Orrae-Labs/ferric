@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -635,23 +636,25 @@ fn write_atomically(path: &Path, content: &[u8]) -> Result<(), PathError> {
             .create_new(true)
             .open(&temporary)
         {
-            Ok(file) => break (temporary, file),
+            Ok(file) => {
+                // The error that led here is the one reported. A temporary
+                // file left behind is skipped by later runs, which ignore
+                // `.tmp-` files.
+                let remove_on_failure = DropGuard::new(temporary, |temporary| {
+                    let _earlier_error_is_reported = fs::remove_file(&temporary);
+                });
+                break (remove_on_failure, file);
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(PathError::new(&temporary, error)),
         }
     };
     let written = file.write_all(content).and_then(|()| file.sync_all());
     drop(file);
-    if let Err(source) = written {
-        // The write error is the one reported. A temporary file left behind
-        // is skipped by later runs, which ignore `.tmp-` files.
-        let _write_error_is_reported = fs::remove_file(&temporary);
-        return Err(PathError::new(&temporary, source));
-    }
-    fs::rename(&temporary, path).map_err(|source| {
-        let _rename_error_is_reported = fs::remove_file(&temporary);
-        PathError::new(path, source)
-    })
+    written.map_err(|source| PathError::new(&temporary, source))?;
+    fs::rename(&*temporary, path).map_err(|source| PathError::new(path, source))?;
+    let _renamed_away = DropGuard::dismiss(temporary);
+    Ok(())
 }
 
 fn remove_if_present(path: &Path) -> Result<(), PathError> {
@@ -699,6 +702,22 @@ mod tests {
             .map(|entry| entry.expect("entry").file_name())
             .collect();
         assert_eq!(left, [path.file_name().expect("name")]);
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        // A file cannot be renamed over a directory.
+        let path = directory.path().join("app.3f9a1c2b.js.aa.dcz");
+        fs::create_dir(&path).expect("mkdir");
+
+        let error = write_atomically(&path, b"delta").expect_err("refused");
+        assert_eq!(error.path, path);
+        let left: Vec<_> = fs::read_dir(directory.path())
+            .expect("listed")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        assert_eq!(left, [path]);
     }
 
     const OLD_NAME: &str = "app.0c1d2e3f.js";
