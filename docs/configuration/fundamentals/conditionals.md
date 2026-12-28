@@ -93,7 +93,7 @@ example.com {
 }
 ```
 
-With `if` and a matcher for what is denied, a matcher that can't be evaluated lets the request through. Don't take a pattern from a value that the client chooses, such as a request header.
+With `if` and a matcher for what is denied, a matcher that can't be evaluated lets the request through. Don't take a pattern from a value that the client chooses, such as a request header. Ferron logs a warning for each `!~` with a pattern from a variable.
 
 ## Built-in variables
 

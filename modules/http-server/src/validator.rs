@@ -7,7 +7,8 @@ use ferron_core::config::validator::{
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationMatcherExpr,
-    ServerConfigurationMatcherOperand, ServerConfigurationValue,
+    ServerConfigurationMatcherOperand, ServerConfigurationMatcherOperator,
+    ServerConfigurationValue,
 };
 use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
 
@@ -473,6 +474,13 @@ fn condition_warning(name: &str, expr: &ServerConfigurationMatcherExpr) -> Optio
         ServerConfigurationMatcherOperand::String(text) if is_variable_name(text) => Some(format!(
             "Matcher '{name}' compares with the text `{text}`, not with the variable of that name; to use the variable, write \"{{{{{text}}}}}\""
         )),
+        ServerConfigurationMatcherOperand::Identifier(variable)
+            if expr.op == ServerConfigurationMatcherOperator::NotRegex =>
+        {
+            Some(format!(
+                "Matcher '{name}' takes the pattern of `!~` from the variable `{variable}`; the condition is not met when the variable is unset or is no valid pattern, so an `if` block that denies access can be passed"
+            ))
+        }
         ServerConfigurationMatcherOperand::String(_)
         | ServerConfigurationMatcherOperand::Identifier(_)
         | ServerConfigurationMatcherOperand::Integer(_)
@@ -673,6 +681,27 @@ mod tests {
             messages.extend(ctx.diagnostics.into_iter().map(|d| d.message));
         }
         Ok(messages)
+    }
+
+    // Requirement: `ferron validate` tells when a client could keep `!~` from
+    // being met with a pattern that does not compile.
+    #[test]
+    fn a_variable_pattern_of_not_regex_is_reported() {
+        for (condition, warned) in [
+            ("remote.ip !~ \"{{request.header.x_pattern}}\"", true),
+            ("remote.ip !~ \"^10\"", false),
+            ("remote.ip ~ \"{{request.header.x_pattern}}\"", false),
+            ("remote.ip != \"{{request.header.x_pattern}}\"", false),
+        ] {
+            for directive in ["if", "if_not"] {
+                let messages = warnings(&format!(
+                    "match test {{\n{condition}\n}}\nexample.com:80 {{\n{directive} test {{\nstatus 403\n}}\n}}"
+                ))
+                .unwrap();
+                let is_reported = messages.iter().any(|m| m.contains("`!~`"));
+                assert_eq!(is_reported, warned, "{directive} {condition}: {messages:?}");
+            }
+        }
     }
 
     // Requirement: `ferron validate` tells when a condition compares with the
