@@ -396,6 +396,34 @@ fn a_trial_without_a_result_makes_room_for_the_next_one() {
     assert!(fixture.pass(&config, trial));
 }
 
+// Requirement: a trial that does not end cannot keep the backend away from
+// everyone, and has no say once another request has its slot.
+#[test]
+fn a_trial_that_takes_too_long_is_replaced() {
+    let fixture = Fixture::new();
+    let config = config(Duration::ZERO);
+    let admission = fixture.admit(&config);
+    fixture.fail(&config, admission);
+
+    let slow = fixture.admit(&config);
+    assert_eq!(fixture.refusal(&config), Refusal::TrialSlotBusy);
+    assert!(!fixture.breaker(&config).is_available(&fixture.upstream));
+    std::thread::sleep(Duration::from_millis(1100));
+
+    assert!(fixture.breaker(&config).is_available(&fixture.upstream));
+    let next = fixture.admit(&config);
+    assert_eq!(fixture.logs("Upstream half-open trial timed out"), 1);
+    assert_eq!(fixture.refusal(&config), Refusal::TrialSlotBusy);
+
+    assert!(!fixture.fail(&config, slow));
+    assert!(!fixture.pass(&config, slow));
+    drop(fixture.guard(slow));
+    assert_eq!(fixture.logs("Upstream half-open trial timed out"), 1);
+    assert_eq!(fixture.refusal(&config), Refusal::TrialSlotBusy);
+    assert!(fixture.pass(&config, next));
+    assert_eq!(fixture.status(), CircuitStatus::Closed);
+}
+
 // Requirement: `open_total` is 1 while the circuit is open and 0 otherwise, and
 // `partial_state` counts each circuit in its present state.
 #[test]

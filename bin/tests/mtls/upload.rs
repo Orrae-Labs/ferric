@@ -4,6 +4,7 @@ use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use super::support::{Ferron, Response, connect, exchange, free_port, get, wait_until};
 use super::{GLOBAL, Lab, assert_ok, upstream};
@@ -28,7 +29,10 @@ struct Backend {
 
 impl Backend {
     fn start(upload: Upload) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::start_on(TcpListener::bind("127.0.0.1:0").unwrap(), upload)
+    }
+
+    fn start_on(listener: TcpListener, upload: Upload) -> Self {
         let address = listener.local_addr().unwrap();
         let uploads = Arc::new(AtomicUsize::new(0));
         let started = Arc::clone(&uploads);
@@ -186,6 +190,31 @@ fn uploads_that_clients_break_off_do_not_open_the_circuit() {
         });
         assert_ok(&get(http1_port, "app.example", &[]), "ok");
     }
+}
+
+// Requirement: one client cannot keep a backend that works again away from the
+// others.
+#[test]
+fn a_slow_upload_does_not_hold_the_trial_forever() {
+    let lab = Lab::new();
+    // Nothing listens on the port at first.
+    let address = SocketAddr::from(([127, 0, 0, 1], free_port()));
+    let proxy = format!(
+        "circuit_breaker {{\nmax_fails 1\nopen_duration \"1s\"\n}}\nupstream \"http://{address}\""
+    );
+    let (port, _http2_port, _edge) = edge(&lab, &proxy);
+    let status = || get(port, "app.example", &[]).status;
+    assert_ne!(status(), 200);
+    assert_eq!(status(), 503);
+
+    let backend = Backend::start_on(TcpListener::bind(address).unwrap(), Upload::Read);
+    std::thread::sleep(Duration::from_millis(1200));
+    let mut trial = connect(port).unwrap();
+    trial.write_all(POST.as_bytes()).unwrap();
+    backend.wait_for_uploads(1);
+    assert_eq!(status(), 503);
+    wait_until("another request makes the trial", || status() == 200);
+    drop(trial);
 }
 
 #[test]

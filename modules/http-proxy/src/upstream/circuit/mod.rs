@@ -132,12 +132,20 @@ impl<'a> CircuitBreaker<'a> {
             self.emit_status_change(upstream, None, CircuitStatus::Closed);
         }
         let mut state_changed = is_new;
-        let result = admitted.map(|(admission, transition)| {
-            if let Some(transition) = transition {
+        let result = admitted.map(|admitted| {
+            if admitted.replaced_trial {
+                report_trial_timeout(
+                    self.event_sink,
+                    upstream,
+                    self.event_trace_context.as_ref(),
+                    self.metrics_resolved_ip,
+                );
+            }
+            if let Some(transition) = admitted.transition {
                 state_changed = true;
                 self.report(config, upstream, transition);
             }
-            admission
+            admitted.admission
         });
         Acquisition {
             result,
@@ -395,6 +403,35 @@ fn emit_circuit_transition_metric(
     }));
 }
 
+/// Reports a half-open trial that ended without a result, because it was
+/// cancelled or took too long.
+fn report_trial_timeout(
+    event_sink: &ferron_observability::CompositeEventSink,
+    upstream: &Arc<ResolvedUpstream>,
+    trace_context: Option<&ferron_observability::EventTraceContext>,
+    metrics_resolved_ip: bool,
+) {
+    let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
+    event_sink.emit(ferron_observability::Event::Log(
+        ferron_observability::LogEvent {
+            level: ferron_observability::LogLevel::Warn,
+            message: format!("Upstream {upstream_id} half-open trial timed out, releasing slot"),
+            summary: "Upstream half-open trial timed out".into(),
+            target: crate::LOG_TARGET,
+            attributes: log_attributes,
+            trace_context: trace_context.cloned(),
+        },
+    ));
+    emit_circuit_metric(
+        event_sink,
+        upstream,
+        "ferron.proxy.circuit.half_open_timeouts",
+        ferron_observability::Measurement::Counter(ferron_observability::UnsignedOrFloat::U64(1)),
+        trace_context.cloned(),
+        metrics_resolved_ip,
+    );
+}
+
 /// Frees the trial slot that a request holds when the request ends without a
 /// result for the circuit, also when it is cancelled.
 #[expect(
@@ -449,31 +486,13 @@ impl Drop for TrialGuard<'_> {
             .circuits
             .get(self.upstream)
             .is_some_and(|circuit| circuit.release_trial(self.admission));
-        if !was_held || self.is_request_over {
-            return;
+        if was_held && !self.is_request_over {
+            report_trial_timeout(
+                &self.event_sink,
+                self.upstream,
+                self.event_trace_context.as_ref(),
+                self.metrics_resolved_ip,
+            );
         }
-        let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(self.upstream);
-        self.event_sink.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Warn,
-                message: format!(
-                    "Upstream {upstream_id} half-open trial timed out, releasing slot"
-                ),
-                summary: "Upstream half-open trial timed out".into(),
-                target: crate::LOG_TARGET,
-                attributes: log_attributes,
-                trace_context: self.event_trace_context.clone(),
-            },
-        ));
-        emit_circuit_metric(
-            &self.event_sink,
-            self.upstream,
-            "ferron.proxy.circuit.half_open_timeouts",
-            ferron_observability::Measurement::Counter(ferron_observability::UnsignedOrFloat::U64(
-                1,
-            )),
-            self.event_trace_context.clone(),
-            self.metrics_resolved_ip,
-        );
     }
 }

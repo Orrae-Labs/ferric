@@ -79,6 +79,23 @@ pub(crate) enum Admission {
     Trial(Ticket),
 }
 
+/// The least time that a trial gets before another request may take its place,
+/// also if `open_duration` is shorter.
+const MIN_TRIAL_TIME: Duration = Duration::from_secs(1);
+
+/// A request that the circuit breaker let through.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct Admitted {
+    pub admission: Admission,
+    pub transition: Option<CircuitTransition>,
+    /// Whether the request took the trial slot of one that took too long.
+    pub replaced_trial: bool,
+}
+
 /// A change of the status of a circuit, for the events that report it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
@@ -114,8 +131,22 @@ enum Phase {
     HalfOpen {
         passes: u64,
         /// The trial in progress.
-        trial: Option<Ticket>,
+        trial: Option<Trial>,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Trial {
+    ticket: Ticket,
+    started_at: Instant,
+}
+
+impl Trial {
+    /// Whether the trial still keeps other requests away. A request without
+    /// an end, such as a slow upload, must not do so forever.
+    fn is_in_time(self, open_duration: Duration) -> bool {
+        self.started_at.elapsed() < open_duration.max(MIN_TRIAL_TIME)
+    }
 }
 
 #[derive(Debug)]
@@ -133,7 +164,9 @@ impl Circuit {
     /// Whether `admission` is for the trial in progress.
     fn holds_trial(&self, admission: Admission) -> bool {
         match (&self.phase, admission) {
-            (Phase::HalfOpen { trial, .. }, Admission::Trial(ticket)) => *trial == Some(ticket),
+            (Phase::HalfOpen { trial, .. }, Admission::Trial(ticket)) => {
+                trial.is_some_and(|trial| trial.ticket == ticket)
+            }
             (Phase::HalfOpen { .. }, Admission::Unchecked | Admission::Closed(_))
             | (Phase::Closed { .. } | Phase::Open { .. }, _) => false,
         }
@@ -199,21 +232,33 @@ impl CircuitBreakerState {
             Phase::Open { opened_at } => {
                 (opened_at.elapsed() < open_duration).then_some(Refusal::CircuitOpen)
             }
-            Phase::HalfOpen { trial, .. } => trial.is_some().then_some(Refusal::TrialSlotBusy),
+            Phase::HalfOpen { trial, .. } => trial
+                .is_some_and(|trial| trial.is_in_time(open_duration))
+                .then_some(Refusal::TrialSlotBusy),
         }
     }
 
     /// Admits a request, or says why not. An open circuit becomes half-open
-    /// once `open_duration` has passed.
-    pub(crate) fn admit(
-        &self,
-        open_duration: Duration,
-    ) -> Result<(Admission, Option<CircuitTransition>), Refusal> {
+    /// once `open_duration` has passed. A trial that takes as long as that loses
+    /// its slot to the request, and its result no longer counts.
+    pub(crate) fn admit(&self, open_duration: Duration) -> Result<Admitted, Refusal> {
         let mut circuit = self.0.lock();
+        let mut replaced_trial = false;
         let transition = match circuit.phase {
-            Phase::Closed { period, .. } => return Ok((Admission::Closed(period), None)),
-            Phase::HalfOpen { trial: Some(_), .. } => return Err(Refusal::TrialSlotBusy),
-            Phase::HalfOpen { trial: None, .. } => None,
+            Phase::Closed { period, .. } => {
+                return Ok(Admitted {
+                    admission: Admission::Closed(period),
+                    transition: None,
+                    replaced_trial,
+                });
+            }
+            Phase::HalfOpen { trial, .. } => {
+                if trial.is_some_and(|trial| trial.is_in_time(open_duration)) {
+                    return Err(Refusal::TrialSlotBusy);
+                }
+                replaced_trial = trial.is_some();
+                None
+            }
             Phase::Open { opened_at } => {
                 let open_for = opened_at.elapsed();
                 if open_for < open_duration {
@@ -229,10 +274,17 @@ impl CircuitBreakerState {
         let ticket = circuit.next_ticket();
         circuit.phase = Phase::HalfOpen {
             passes,
-            trial: Some(ticket),
+            trial: Some(Trial {
+                ticket,
+                started_at: Instant::now(),
+            }),
         };
         drop(circuit);
-        Ok((Admission::Trial(ticket), transition))
+        Ok(Admitted {
+            admission: Admission::Trial(ticket),
+            transition,
+            replaced_trial,
+        })
     }
 
     /// Records that the backend failed a request with the given admission.

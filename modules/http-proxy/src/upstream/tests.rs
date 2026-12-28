@@ -335,9 +335,9 @@ fn circuit_with_a_trial() -> (
         ..Default::default()
     };
     let circuit = crate::types::circuit::CircuitBreakerState::default();
-    let (admission, _) = circuit.admit(Duration::ZERO).unwrap();
+    let admission = circuit.admit(Duration::ZERO).unwrap().admission;
     circuit.record_failure(admission, &config).unwrap();
-    let (trial, _) = circuit.admit(Duration::ZERO).unwrap();
+    let trial = circuit.admit(Duration::ZERO).unwrap().admission;
     (circuit, trial)
 }
 
