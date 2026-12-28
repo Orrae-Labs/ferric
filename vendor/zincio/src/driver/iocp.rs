@@ -238,7 +238,10 @@ impl IocpDriver {
     #[inline]
     fn duration_to_timeout_ms(timeout: Option<Duration>) -> u32 {
         match timeout {
-            Some(timeout) => timeout.as_millis().min(u128::from(u32::MAX)) as u32,
+            // Rounded up, or the runtime would spin through the last millisecond.
+            Some(timeout) => {
+                u32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(u32::MAX)
+            }
             None => u32::MAX,
         }
     }

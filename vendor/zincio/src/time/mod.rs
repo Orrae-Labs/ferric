@@ -81,6 +81,10 @@ pub fn interval_at(
 mod tests {
     use super::*;
     use crate::driver::AnyDriver;
+    use std::cell::Cell;
+    use std::future::poll_fn;
+    use std::rc::Rc;
+    use std::task::Poll;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -119,5 +123,44 @@ mod tests {
             let missed = interval.tick().await;
             assert!(missed >= 10); // - at least 10 ticks per 1 ms
         });
+    }
+
+    // Requirement: a task that is always ready does not hold up the timers of the others.
+    #[test]
+    fn timers_fire_on_a_busy_runtime() {
+        const DELAY: Duration = Duration::from_millis(300);
+        const LIMIT: Duration = Duration::from_secs(5);
+        let rt = crate::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .expect("a runtime");
+        let elapsed = rt.block_on(async {
+            let start = Instant::now();
+            let is_done = Rc::new(Cell::new(false));
+            crate::spawn({
+                let is_done = Rc::clone(&is_done);
+                async move {
+                    while !is_done.get() && start.elapsed() < LIMIT {
+                        let mut has_yielded = false;
+                        poll_fn(|cx| {
+                            if std::mem::replace(&mut has_yielded, true) {
+                                return Poll::Ready(());
+                            }
+                            cx.waker().wake_by_ref();
+                            Poll::Pending
+                        })
+                        .await;
+                    }
+                }
+            });
+            // The root future is polled on its own, so this waits in a task.
+            crate::spawn(async move {
+                sleep(DELAY).await;
+                is_done.set(true);
+            })
+            .await;
+            start.elapsed()
+        });
+        assert!(elapsed >= DELAY && elapsed < DELAY * 3 / 2, "{elapsed:?}");
     }
 }

@@ -12,7 +12,7 @@ use std::{
 use crate::executor::current_timer;
 use crate::timer::{Timer, TimerHandle};
 
-/// Behavior for zero-duration sleeps (duration < 1 ms).
+/// Behavior for sleeps whose deadline is over at the first poll.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZeroBehavior {
     /// Complete immediately (default).
@@ -36,7 +36,7 @@ pub struct Sleep {
     /// For zero-duration sleeps we may schedule a one-shot yield; track whether
     /// that yield has been scheduled so the subsequent poll completes.
     yield_scheduled: Cell<bool>,
-    /// How to behave for durations below the timer resolution (less than 1ms).
+    /// How to behave if the deadline is over at the first poll.
     zero_behavior: ZeroBehavior,
     /// The absolute deadline when this sleep should complete.
     deadline: Instant,
@@ -112,8 +112,7 @@ impl Sleep {
         }
     }
 
-    /// Handles a submission that was woken immediately by the timer driver
-    /// (duration rounded to zero or similar).
+    /// Handles a deadline that is over before the timer was submitted.
     fn handle_immediate_wakeup(&self, cx: &mut Context<'_>) -> Poll<()> {
         match self.zero_behavior {
             ZeroBehavior::Immediate => {
@@ -170,14 +169,14 @@ impl Future for Sleep {
         // Check if the deadline has actually been reached.
         if Instant::now() >= this.deadline {
             this.fired.set(true);
-            // Drop the handle (we'll also attempt to cancel it in Drop if it remains).
-            this.handle = None;
+            // Another waker was faster than the timer, which would wake the task once more.
+            if let Some(handle) = this.handle.take() {
+                timer_rc.cancel(handle);
+            }
             return Poll::Ready(());
         }
 
-        // Spurious wakeup: the timer might have woken us up early, or another
-        // waker woke the task. Re-register the waker to ensure we get woken up
-        // again.
+        // Another waker woke the task. Register the current one.
         let Some(handle) = this.handle.take() else {
             return Poll::Pending;
         };
@@ -190,7 +189,7 @@ impl Future for Sleep {
             this.handle = Some(handle);
             Poll::Pending
         } else {
-            // Timer driver woke us immediately (duration rounded to 0 or similar).
+            // The deadline has just been reached.
             this.fired.set(true);
             Poll::Ready(())
         }
