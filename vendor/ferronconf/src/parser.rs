@@ -492,10 +492,7 @@ impl Parser {
             if token.kind == TokenKind::RBracket {
                 return Ok(text);
             }
-            let is_content = is_adjacent(&token, TokenKind::StringBare)
-                || is_adjacent(&token, TokenKind::Number)
-                || is_adjacent(&token, TokenKind::Boolean);
-            if !is_content {
+            if !is_adjacent_text(&token) {
                 return error("Expected ']' after the text in brackets", token.span);
             }
             text.push_str(&token.lexeme);
@@ -506,6 +503,10 @@ impl Parser {
         let span = self.peek().span;
         let mut hosts = Vec::new();
         while hosts.is_empty() || can_start_host(self.peek().kind) {
+            let next = self.peek();
+            if !hosts.is_empty() && !next.had_whitespace && !next.had_comma {
+                return error("Hosts must be separated by commas", next.span);
+            }
             hosts.push(self.parse_host_pattern()?);
             while let Some(comment) = self.take_comment() {
                 comments.push(comment);
@@ -527,6 +528,7 @@ impl Parser {
             let next = self.peek();
             let is_protocol = labels.len() == 1
                 && port.is_none()
+                && next.had_whitespace
                 && !next.had_comma
                 && matches!(
                     next.kind,
@@ -565,10 +567,8 @@ impl Parser {
             return error("Invalid host label", first.span);
         }
         let mut text = first.lexeme;
-        // The lexer splits a host behind its first label.
-        while let Some(rest) = self.take_if(|token| {
-            is_adjacent(token, TokenKind::StringBare) && token.lexeme.starts_with(['.', ':'])
-        }) {
+        // The lexer splits a host behind its first label, and behind digits at its start.
+        while let Some(rest) = self.take_if(is_adjacent_text) {
             text.push_str(&rest.lexeme);
         }
         let (host, port) = match text.split_once(':') {
@@ -661,6 +661,13 @@ fn is_adjacent(token: &Token, kind: TokenKind) -> bool {
     token.kind == kind && !token.had_whitespace && !token.had_comma
 }
 
+/// Whether the token is more of the text without quotes before it.
+fn is_adjacent_text(token: &Token) -> bool {
+    is_adjacent(token, TokenKind::StringBare)
+        || is_adjacent(token, TokenKind::Number)
+        || is_adjacent(token, TokenKind::Boolean)
+}
+
 /// Whether the token is the rest of a name or number that the lexer split at its first dot.
 fn is_dotted_rest(token: &Token) -> bool {
     is_adjacent(token, TokenKind::StringBare) && token.lexeme.starts_with('.')
@@ -713,6 +720,15 @@ fn parse_port(text: &str, span: Span) -> Result<u16, ParseError> {
 fn host_labels(labels: Vec<String>, span: Span) -> Result<HostLabels, ParseError> {
     if labels == ["*"] {
         return Ok(HostLabels::Wildcard);
+    }
+    let is_label = |label: &String| {
+        label == "*"
+            || label
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+    };
+    if !labels.iter().all(is_label) {
+        return error("Invalid host label", span);
     }
     if let [a, b, c, d] = labels.as_slice() {
         if let (Ok(a), Ok(b), Ok(c), Ok(d)) = (a.parse(), b.parse(), c.parse(), d.parse()) {

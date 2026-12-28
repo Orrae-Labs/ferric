@@ -535,8 +535,8 @@ fn push_unused_directive_diagnostics(
 }
 
 /// The error for the first host block with a protocol that no module serves.
-/// Without it, a mistyped host such as `www*.example.com`, which is read as the
-/// protocol `www` and the host `*.example.com`, would silently be left out.
+/// Without it, a host with a mistyped protocol, such as `https example.com`, would silently
+/// be left out.
 fn unserved_host_block(
     config: &ferron_core::config::ServerConfiguration,
     is_served: impl Fn(&str) -> bool,

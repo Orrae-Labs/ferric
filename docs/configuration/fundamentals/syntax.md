@@ -165,7 +165,7 @@ Host blocks appear only at the top level. These selectors are supported:
 - `*:8080`: explicit port for the entire server
 - `*`: wildcard for the entire server at the default ports
 
-The protocol defaults to `http`, which also covers HTTPS. Ferron refuses a host block with a protocol that no module serves. This also catches names such as `www*.example.org`, which Ferron reads as the protocol `www` and the host `*.example.org`. An HTTP host block without a port uses port `80`.
+The protocol defaults to `http`, which also covers HTTPS. Ferron refuses a host block with a protocol that no module serves. A `*` can only be a whole label of a name, so `www*.example.org` is refused as well. An HTTP host block without a port uses port `80`.
 
 A wildcard hostname matches every name below it, so `*.example.org` matches `www.example.org` and `a.b.example.org`, but not `example.org`. The `*` must be the whole first label. Ferron refuses to load other patterns, such as `www.*.org` or `*.*.example.org`.
 

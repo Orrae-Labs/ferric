@@ -2354,3 +2354,28 @@ match x {
     };
     assert_eq!(block.blank_lines_before, [(2, 1), (3, 1)].into());
 }
+
+#[test]
+fn hosts_can_start_with_digits() {
+    for host in [
+        "1and1.example",
+        "3com",
+        "0.pool.example:81",
+        "2true.example",
+    ] {
+        let config = Config::from_str(&format!("{host}, http {host} {{ }}")).unwrap();
+        assert_eq!(
+            config.find_host_blocks()[0].get_host_patterns(),
+            [host.to_string(), format!("http {host}")]
+        );
+    }
+    for text in [
+        "tcp[::1] { }",
+        "a:80[::1] { }",
+        "a.b[::1] { }",
+        "www*.example { }",
+        "a/b { }",
+    ] {
+        assert!(Config::from_str(text).is_err(), "{text}");
+    }
+}
