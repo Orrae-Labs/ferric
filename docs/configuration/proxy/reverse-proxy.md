@@ -533,7 +533,7 @@ example.com {
 | `keepalive`        | `[bool: boolean]` | Enable HTTP keep-alive connection pooling.                                                                                                   | `true`  |
 | `http2`            | `[bool: boolean]` | Enable HTTP/2 for upstream connections.                                                                                                      | `false` |
 | `http2_only`       | `[bool: boolean]` | Use only HTTP/2 for upstream connections.                                                                                                    | `false` |
-| `intercept_errors` | `[bool: boolean]` | Replace upstream 4xx and 5xx responses with Ferron error pages. When `false`, Ferron passes the upstream body and headers through unchanged. | `false` |
+| `intercept_errors` | `[bool: boolean]` | Replace upstream 4xx and 5xx responses with Ferron error pages. To use the HTTP/1.x connection again, Ferron reads the rest of the replaced body, and closes the connection if that takes longer than 1 second or is more than 256 KiB. When `false`, Ferron passes the upstream body and headers through unchanged. | `false` |
 
 ### TLS
 

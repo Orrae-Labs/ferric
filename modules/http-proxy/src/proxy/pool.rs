@@ -30,6 +30,13 @@ use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProto
 
 use super::ext_connect::{ExtendedConnectRequestBody, handle_extended_connect};
 
+/// How much of the body of a replaced error response is read.
+const MAX_DRAINED_BYTES: u64 = 256 * 1024;
+
+/// How long the body of a replaced error response is read. The connection
+/// counts toward the limits of the pool until then.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// The backend a pooled send targets, and how to reach it.
 pub(super) struct PoolTarget<'a> {
     pub config: &'a ProxyConfig,
@@ -547,6 +554,39 @@ fn clone_idempotent_parts(ctx: &mut HttpContext) -> Option<http::request::Parts>
     }
 }
 
+/// Reads a body that nobody needs up to its end, so that its connection can be
+/// used again. Gives up when a new connection is cheaper than the rest of the
+/// body, and returns whether it reached the end.
+#[expect(
+    clippy::future_not_send,
+    reason = "the connection and the timer belong to the thread of the request"
+)]
+async fn drain_body<B>(mut body: B) -> bool
+where
+    B: Body<Data = bytes::Bytes> + Unpin,
+{
+    let mut left = MAX_DRAINED_BYTES;
+    if body.size_hint().lower() > left {
+        return false;
+    }
+    let drain = async {
+        while let Some(frame) = body.frame().await {
+            let Ok(frame) = frame else {
+                return false;
+            };
+            let length = frame.data_ref().map_or(0, bytes::Bytes::len);
+            let Some(rest) = left.checked_sub(ferron_core::cast::usize_to_u64(length)) else {
+                return false;
+            };
+            left = rest;
+        }
+        true
+    };
+    zincio::time::timeout(DRAIN_TIMEOUT, drain)
+        .await
+        .unwrap_or(false)
+}
+
 /// Builds the client response for an ordinary (not upgraded) backend
 /// response: hands the connection back to the pool when the body ends,
 /// tracks truncation, and applies `intercept_errors`.
@@ -586,11 +626,11 @@ fn build_tracked_response(
             && !body.is_end_stream()
         {
             // The connection can be reused only after the body is drained.
-            zincio::spawn(async move {
-                let _pool_return_info = pool_return_info;
-                let mut body = body;
-                while body.frame().await.is_some_and(|f| f.is_ok()) {
-                    // Just discard the body...
+            zincio::spawn_detached(async move {
+                if drain_body(body).await {
+                    drop(pool_return_info);
+                } else {
+                    pool_return_info.discard();
                 }
             });
         }
@@ -853,6 +893,33 @@ mod tests {
         let delay = Duration::from_millis(5);
         let ((), waited) = with_wait_time(tokio::time::sleep(delay)).await;
         assert!(waited.is_some());
+    }
+
+    #[test]
+    fn a_body_is_drained_only_if_it_ends_soon() {
+        use futures_util::stream;
+        use hyper::body::Frame;
+
+        type FrameResult = Result<Frame<bytes::Bytes>, std::io::Error>;
+        let drained = |frames: stream::LocalBoxStream<'static, FrameResult>| {
+            zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(drain_body(http_body_util::StreamBody::new(frames)))
+        };
+        let chunk = |size: usize| Ok(Frame::data(bytes::Bytes::from(vec![0; size])));
+        let max = usize::try_from(MAX_DRAINED_BYTES).unwrap();
+
+        assert!(drained(Box::pin(stream::empty())));
+        assert!(drained(Box::pin(stream::iter([chunk(max - 1), chunk(1)]))));
+        assert!(!drained(Box::pin(stream::iter([chunk(max), chunk(1)]))));
+        assert!(!drained(Box::pin(stream::repeat_with(move || chunk(1024)))));
+        assert!(!drained(Box::pin(stream::pending())));
+        assert!(!drained(Box::pin(stream::iter([
+            chunk(1),
+            Err(std::io::Error::other("reset")),
+        ]))));
     }
 
     #[test]

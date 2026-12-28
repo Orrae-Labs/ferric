@@ -12,6 +12,7 @@
 
 mod affinity;
 mod connection;
+mod intercept;
 mod migration;
 mod reload;
 mod support;

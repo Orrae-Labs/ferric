@@ -185,6 +185,7 @@
 - **Old health probes end with a reload**: a probe that was in progress during a reload kept running, and its result could mark a backend of the new configuration as unhealthy.
 - **`Connection` works as specified**: Ferron ignored the headers that a client names in `Connection`, so `Connection: X-Foo` still sent `X-Foo` to the backend. In a response, only the first `Connection` line counted, and headers of the backend that the second line named reached the client. Ferron now removes all named headers in both directions, before it adds its own. A client cannot remove `Host`, `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, or a header that `request_header` or `auth_to` sets.
 - **WebSocket upgrades with two `Connection` lines work**: `Connection: keep-alive` followed by `Connection: Upgrade` lost the upgrade, and a header such as `Connection: x-upgrade` was treated as one. An `Upgrade` header without `Connection: upgrade` is no longer forwarded.
+- **`intercept_errors` no longer keeps connections of a stalled backend**: Ferron read the body of a replaced error response to its end, however long that took. A backend that stalled or sent an endless body kept the connection and its place in `limit` and `proxy_concurrent_conns` for good. Ferron now closes the connection when the body has not ended after 1 second or 256 KiB.
 
 #### Forward proxy
 
