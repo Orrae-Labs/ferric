@@ -591,7 +591,7 @@ fn emit_retry_metrics(
 fn emit_pool_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, upstream_attrs: &MetricAttributes) {
     let counters = [
         (
-            metrics.pool_hit,
+            metrics.connection_reused,
             "ferron.proxy.pool.hit",
             "{request}",
             "A pooled connection was available immediately.",
@@ -601,12 +601,6 @@ fn emit_pool_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, upstream_attrs: 
             "ferron.proxy.pool.miss",
             "{request}",
             "No pooled connection was available; a new connection was established.",
-        ),
-        (
-            metrics.upstream_response_truncated,
-            "ferron.proxy.upstream.response_truncated",
-            crate::metrics::UNIT_RESPONSE,
-            "Upstream responses that ended before the declared Content-Length.",
         ),
     ];
     for (happened, name, unit, description) in counters {

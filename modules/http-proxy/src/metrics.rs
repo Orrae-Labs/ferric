@@ -51,10 +51,6 @@ pub(crate) type CircuitBreakerMetrics = Vec<(
     Option<types::circuit::CircuitReading>,
 )>;
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each bool records one independent per-request observation; they are not a state machine"
-)]
 pub struct ProxyMetrics {
     pub selected_backends: rustc_hash::FxHashSet<Arc<types::upstream::ResolvedUpstream>>,
     pub final_selected_backend: Option<Arc<types::upstream::ResolvedUpstream>>,
@@ -75,14 +71,10 @@ pub struct ProxyMetrics {
     pub retry_budget_tokens: Option<f64>,
     pub request_method: Option<&'static str>,
     pub method_idempotent: Option<bool>,
-    pub pool_hit: bool,
     pub pool_miss: bool,
     pub connect_time_secs: f64,
     pub ttfb_secs: f64,
     pub selected_score: Option<f64>,
-    pub upstream_response_truncated: bool,
-    pub upstream_bytes_received: Option<u64>,
-    pub upstream_content_length: Option<u64>,
 }
 
 impl Default for ProxyMetrics {
@@ -116,14 +108,10 @@ impl ProxyMetrics {
             retry_budget_tokens: None,
             request_method: None,
             method_idempotent: None,
-            pool_hit: false,
             pool_miss: false,
             connect_time_secs: 0.0,
             ttfb_secs: 0.0,
             selected_score: None,
-            upstream_response_truncated: false,
-            upstream_bytes_received: None,
-            upstream_content_length: None,
         }
     }
 }

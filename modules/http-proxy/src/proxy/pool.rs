@@ -143,7 +143,6 @@ pub(super) async fn try_send_with_pool(
     };
     if reuse && let Some(wrapper) = item.inner_mut().take() {
         metrics.connection_reused = true;
-        metrics.pool_hit = true;
         return send_via_wrapper(
             ctx,
             target,
@@ -172,7 +171,6 @@ pub(super) async fn try_send_with_pool(
             pooled_item.take_over_limit(&mut item);
             drop(item);
             metrics.connection_reused = true;
-            metrics.pool_hit = true;
             send_via_wrapper(ctx, target, wrapper, pooled_item, tracked_connection, true, metrics)
                 .await
         },
