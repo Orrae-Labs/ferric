@@ -441,6 +441,10 @@ impl ConnectionDriver {
     {
         let mut connection_future = std::pin::pin!(connection_future);
         let connection_result = tokio::select! {
+            // An HTTP/2 connection never sends a response that becomes ready
+            // together with the shutdown. So it first handles what is ready,
+            // and then gets the shutdown, in one poll.
+            biased;
             result = &mut connection_future => result,
             () = self.shutdown_token.cancelled() => {
                 graceful_shutdown.cancel();
@@ -658,4 +662,45 @@ where
             "HTTP/2",
         )
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+
+    // Requirement: a response that is ready when the connection has to end is
+    // still sent. An HTTP/2 connection loses it if it sees the end first.
+    #[test]
+    fn a_connection_handles_what_is_ready_before_it_ends() {
+        // Without a fixed order, one try can succeed by chance.
+        for _ in 0..64 {
+            let driver = ConnectionDriver {
+                conn_addr: ConnectionAddr::Tcp {
+                    remote_address: ([127, 0, 0, 1], 1).into(),
+                    local_address: ([127, 0, 0, 1], 2).into(),
+                },
+                connection_options: HttpConnectionOptions::default(),
+                shutdown_token: CancellationToken::new(),
+                reload_token: CancellationToken::new(),
+            };
+            driver.shutdown_token.cancel();
+            let graceful_shutdown = CancellationToken::new();
+            let mut is_response_sent = false;
+            let connection = std::future::poll_fn(|_| {
+                if graceful_shutdown.is_cancelled() {
+                    return Poll::Ready(Ok::<_, std::io::Error>(()));
+                }
+                is_response_sent = true;
+                Poll::Pending
+            });
+            let events = CompositeEventSink::new(Vec::new());
+            let served =
+                std::pin::pin!(driver.run(connection, &graceful_shutdown, &events, "test"))
+                    .poll(&mut Context::from_waker(Waker::noop()));
+            assert!(served.is_ready());
+            assert!(is_response_sent);
+        }
+    }
 }
