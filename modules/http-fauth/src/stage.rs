@@ -8,7 +8,7 @@ use ferron_core::registry::StageConstraint;
 use ferron_http::HttpContext;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::cgi::reads_as;
-use ferron_http::client_ip::ClientIpFromHeaderConfig;
+use ferron_http::client_ip::{CLIENT_ADDRESS_HEADERS, ClientIpFromHeaderConfig};
 use ferron_http::field_list::append_list_element;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
@@ -28,18 +28,6 @@ use crate::{ConnpoolItem, ConnpoolKey, ProxyBody};
 pub(crate) struct ForwardedAuthenticationStage {
     client: Arc<ForwardedAuthClient>,
 }
-
-/// Headers that state the client address. Only a trusted proxy may send them.
-const CLIENT_ADDRESS_HEADERS: &[&str] = &[
-    "x-forwarded-for",
-    "x-real-ip",
-    "forwarded",
-    "x-client-ip",
-    "x-cluster-client-ip",
-    "true-client-ip",
-    "cf-connecting-ip",
-    "fastly-client-ip",
-];
 
 /// Headers that describe the original request. Ferron sets the first four itself. Some auth
 /// backends prefer the others, which `request_header` can set.
@@ -184,7 +172,7 @@ impl ForwardedAuthenticationStage {
         // for some of them on every listener (a Unix socket has no addresses).
         Self::remove_client_headers(headers, ORIGINAL_REQUEST_HEADERS);
         if !from_trusted_proxy {
-            Self::remove_client_headers(headers, CLIENT_ADDRESS_HEADERS);
+            Self::remove_client_headers(headers, &CLIENT_ADDRESS_HEADERS);
         }
         if let Some(host) = original_request.headers().get(http::header::HOST) {
             headers.insert("x-forwarded-host", host.clone());

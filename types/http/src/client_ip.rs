@@ -14,6 +14,18 @@ use ferron_core::config::ServerConfigurationDirectiveEntry;
 
 use crate::HttpContext;
 
+/// Headers that state the client address. Only a trusted proxy may send them.
+pub const CLIENT_ADDRESS_HEADERS: [&str; 8] = [
+    "x-forwarded-for",
+    "x-real-ip",
+    "forwarded",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+];
+
 /// Which header to read the client IP from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClientIpHeader {

@@ -593,7 +593,10 @@ example.com {
 
 ### Request headers
 
-Ferron does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferron removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferron ignores `Host`, `Content-Length`, `Transfer-Encoding`, `Forwarded`, `X-Real-IP` and `X-Forwarded-*` in `Connection`, because every server needs them. An HTTP/2 backend gets `TE: trailers` if the client sent it, because gRPC servers can require it.
+Ferron does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferron removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferron ignores `Host`, `Content-Length`, `Transfer-Encoding`, `X-Forwarded-*` and the headers with the client address in `Connection`, because every server needs them. Those are `Forwarded`, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`. An HTTP/2 backend gets `TE: trailers` if the client sent it, because gRPC servers can require it.
+
+> [!warning]
+> If a proxy other than Ferron is in front of Ferron, it must not pass on the `Connection` header of its client. Otherwise a client can name any other header that this proxy adds, such as one with a user name, and Ferron removes it.
 
 Ferron forwards an upgrade to any protocol except another version of HTTP, such as `h2c`. The rules of Ferron would not apply to requests inside such a connection. The request itself goes to the backend without `Upgrade` and `HTTP2-Settings`. To use HTTP/2 to a backend, set `http2` or `http2_only`.
 

@@ -199,6 +199,7 @@
 - **HTTP/2 backends get `TE: trailers`**: Ferron dropped the `TE` header of every request. gRPC clients send `TE: trailers`, and some gRPC servers refuse requests without it. Ferron now sends exactly `te: trailers` to an HTTP/2 backend if the client sent that value, and nothing else of `TE`.
 - **`dns_servers` accepts a comma at the end**: Ferron refused a value such as `"192.0.2.1,"`, because of the empty entry after the comma. It now skips empty entries. It still refuses a value with commas but no address.
 - **A reload always replaces the certificate files of requests**: if the path of `cert`, `key` or `ca` contained a request variable, and a request read the files while a reload took place, Ferron could keep the old files and use them after the reload. It now keeps only files that were read after it.
+- **More headers with the client address are safe from `Connection`**: behind a proxy that passes on the `Connection` header of its client, a client could name `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` or `Fastly-Client-IP` there, and Ferron removed the header that the proxy had set. Ferron now ignores these names in `Connection`, like `X-Forwarded-For`.
 
 #### Forward proxy
 

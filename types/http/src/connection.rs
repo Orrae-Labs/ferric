@@ -2,6 +2,7 @@
 
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 
+use crate::client_ip::CLIENT_ADDRESS_HEADERS;
 use crate::field_list::token_list_of_lines;
 
 /// Removes the header fields that the `Connection` header names, and their
@@ -66,12 +67,13 @@ fn is_kept(option: &[u8]) -> bool {
         "transfer-encoding",
         "upgrade",
     ];
-    const NOT_FOR_ONE_CONNECTION: [&str; 4] = ["content-length", "forwarded", "host", "x-real-ip"];
+    const NOT_FOR_ONE_CONNECTION: [&str; 2] = ["content-length", "host"];
     const FORWARDED_PREFIX: &[u8] = b"x-forwarded-";
 
     HANDLED_BY_THE_RECIPIENT
         .iter()
         .chain(&NOT_FOR_ONE_CONNECTION)
+        .chain(&CLIENT_ADDRESS_HEADERS)
         .any(|name| option.eq_ignore_ascii_case(name.as_bytes()))
         || option
             .get(..FORWARDED_PREFIX.len())
@@ -129,6 +131,11 @@ mod tests {
             ("x-forwarded-proto", b"https"),
             ("x-forwarded-client-cert", b"Hash=1"),
             ("x-real-ip", b"192.0.2.1"),
+            ("x-client-ip", b"192.0.2.1"),
+            ("x-cluster-client-ip", b"192.0.2.1"),
+            ("true-client-ip", b"192.0.2.1"),
+            ("cf-connecting-ip", b"192.0.2.1"),
+            ("fastly-client-ip", b"192.0.2.1"),
             ("proxy-authorization", b"Basic eA=="),
         ]);
         let names: Vec<HeaderName> = protected.keys().cloned().collect();
