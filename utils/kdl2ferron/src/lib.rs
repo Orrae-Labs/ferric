@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod client_certificates;
+mod host_tls;
 mod read_kdl;
 mod translate;
 
@@ -33,7 +34,7 @@ pub fn convert_file(input: &Path) -> anyhow::Result<Conversion> {
     let mut diagnostics = MigrationDiagnostics::new();
     let mut converted = translate(&document, &mut HashMap::new(), &mut diagnostics)
         .map_err(|error| anyhow::anyhow!("Error converting the server configuration: {error}"))?;
-    client_certificates::apply_to_hosts(&mut converted, &mut diagnostics);
+    host_tls::apply_to_hosts(&mut converted, &mut diagnostics);
 
     let mut config = String::new();
     for todo in diagnostics.todos {

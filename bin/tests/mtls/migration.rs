@@ -4,7 +4,7 @@ use std::process::Command;
 
 use ferron_kdl2ferron::{Conversion, convert_file};
 
-use crate::support::{Ca, Ferron, free_port, get_tls};
+use crate::support::{Ca, Ferron, Identity, free_port, get_tls};
 use crate::{GLOBAL, Lab};
 
 fn convert(lab: &Lab, kdl: &str) -> Conversion {
@@ -91,6 +91,92 @@ fn client_certificates_are_required_after_a_migration() {
             );
         }
     }
+}
+
+// Requirement: a host on another port keeps the TLS settings that Ferron 2 took
+// from `*` or `globals`, with and without client certificates.
+#[test]
+fn hosts_on_other_ports_keep_tls_after_a_migration() {
+    let lab = Lab::new();
+    let tls_of = |identity: &Identity| {
+        let (cert, key) = (identity.cert.display(), identity.key.display());
+        format!("tls \"{cert}\" \"{key}\"")
+    };
+    let tls = tls_of(&lab.server);
+    let other_tls = tls_of(&Ca::new(lab.path(), "other").server());
+    let file = format!("tls_client_certificate \"{}\"", lab.ca.cert.display());
+    let known = lab.ca.client("known");
+    let port = free_port();
+    let cases = [
+        format!("* {{\n{tls}\n}}\nlocalhost:{port} {{\nstatus 200\n}}"),
+        format!("globals {{\n{tls}\n}}\nlocalhost:{port} {{\nstatus 200\n}}"),
+        format!("* {{\n{tls}\n}}\napp.test,localhost:{port} {{\nstatus 200\n}}"),
+        format!("* {{\n{tls}\n}}\n*:{port} {{\nstatus 200\n}}"),
+        // The nearest block counts, and only for the hosts on its port.
+        format!(
+            "* {{\n{other_tls}\n}}\n*:{port} {{\n{tls}\n}}\n\
+             app.test,localhost:{port} {{\nstatus 200\n}}"
+        ),
+        format!(
+            "globals {{\n{other_tls}\n}}\n* {{\n{tls}\n}}\nlocalhost:{port} {{\nstatus 200\n}}"
+        ),
+    ];
+    for (case, hosts) in cases.iter().enumerate() {
+        for is_required in [false, true] {
+            let setting = if is_required { file.as_str() } else { "" };
+            let (http, https) = (free_port(), free_port());
+            let kdl = format!(
+                "globals {{\ndefault_http_port {http}\ndefault_https_port {https}\n{setting}\n}}\n{hosts}\n"
+            );
+            let Conversion { config, warnings } = convert(&lab, &kdl);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_valid(&lab, &config);
+            let config = format!("{GLOBAL}\n{config}");
+            let name = format!("port-{case}-{is_required}");
+            let _ferron = Ferron::start(lab.path(), &name, port, &config);
+            let status = |identity| {
+                let response = get_tls(port, &lab.ca.roots(), identity, "localhost", &[]);
+                response.ok().map(|response| response.status)
+            };
+            assert_eq!(status(Some(&known)), Some(200), "{config}");
+            let without_certificate = (!is_required).then_some(200);
+            assert_eq!(status(None), without_certificate, "{config}");
+        }
+    }
+}
+
+// Requirement: `auto_tls #false` keeps a host on another port away from the
+// automatic certificate of the server, and the tool says that the host does not
+// ask for client certificates. A certificate in a file still applies.
+#[test]
+fn a_host_without_automatic_tls_stays_so_after_a_migration() {
+    let lab = Lab::new();
+    let file = format!("tls_client_certificate \"{}\"", lab.ca.cert.display());
+    let host_with = |globals: &str| {
+        let kdl = format!(
+            "globals {{\n{file}\n{globals}\n}}\n* {{\nauto_tls\n}}\n\
+             app.test:8443 {{\nauto_tls #false\nstatus 200\n}}\n"
+        );
+        let Conversion { config, warnings } = convert(&lab, &kdl);
+        assert_valid(&lab, &config);
+        let host = config.split_once("app.test:8443 {").unwrap().1.to_owned();
+        (host, warnings)
+    };
+    let (host, warnings) = host_with("");
+    let message = "NOT enforced on `app.test:8443`";
+    assert!(
+        warnings.iter().any(|warning| warning.contains(message)),
+        "{warnings:?}"
+    );
+    assert!(!host.contains("tls"), "{host}");
+
+    let (cert, key) = (lab.server.cert.display(), lab.server.key.display());
+    let (host, warnings) = host_with(&format!("tls \"{cert}\" \"{key}\""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        host.contains("provider \"manual\"") && host.contains("client_auth true"),
+        "{host}"
+    );
 }
 
 // Requirement: a host that gets its certificate automatically keeps asking for

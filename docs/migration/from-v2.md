@@ -315,6 +315,8 @@ example.com {
 
 The migration tool writes these settings into every host that has a `tls` block or gets its certificate automatically. If a host has no `tls` block that they can go into, the tool prints a warning and writes a `TODO` comment, because Ferron 3 doesn't ask for client certificates there.
 
+In Ferron 3, a `tls` block in `*` covers only the hosts on the default ports. In Ferron 2, it also covered hosts such as `example.com:8443`. The migration tool copies the block into such hosts, so that they keep using TLS. If the hosts of one block had different certificates, each group gets a block of its own.
+
 ### Observability / logging
 
 Ferron 2 had separate `log`, `error_log`, `otlp_logs`, and `log_format` directives. Ferron 3 consolidates these under the `observability` block:

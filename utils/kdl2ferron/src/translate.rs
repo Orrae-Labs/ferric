@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::client_certificates;
+use crate::host_tls;
 use crate::read_kdl::read_kdl_file;
 
 const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
@@ -660,7 +661,9 @@ fn translate_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) 
 
 fn translate_auto_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
-        nested_directives, ..
+        nested_directives,
+        statements,
+        ..
     } = ctx;
     let enabled = node
         .entries
@@ -686,6 +689,14 @@ fn translate_auto_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
                 block: None,
                 span: ferronconf::Span { line: 0, column: 0 },
             }));
+    } else {
+        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
+            trailing_comment: None,
+            name: host_tls::AUTO_TLS_OFF.to_string(),
+            args: vec![],
+            block: None,
+            span: ferronconf::Span { line: 0, column: 0 },
+        }));
     }
 }
 

@@ -1,15 +1,20 @@
 //! Client certificates, which Ferron 2 sets for the whole server and Ferron 3
 //! for each host with TLS.
 
-use ferronconf::{Block, Config, Directive, HostBlock, HostLabels, Span, Statement, Value};
+use ferronconf::{Block, Directive, HostBlock, HostLabels, Span, Statement, Value};
 
+use crate::host_tls::{Server, has_port, tls_blocks};
 use crate::translate::{MigrationDiagnostics, empty_block};
 
 const NOWHERE: Span = Span { line: 0, column: 0 };
 
 /// What a `tls_client_certificate` directive asks for.
 #[derive(Clone)]
-enum ClientCertificates {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ClientCertificates {
     Off,
     /// Every client needs a certificate from this `client_auth_ca`.
     Required(Value),
@@ -24,7 +29,7 @@ impl ClientCertificates {
     }
 }
 
-/// Moves the client certificate settings to the `tls` blocks that supply the
+/// Adds the client certificate settings to the `tls` blocks that supply the
 /// certificates of the hosts, as only those count in Ferron 3.
 ///
 /// Ferron 2 ignored the setting in other places than `globals` and `*`. If only
@@ -34,40 +39,38 @@ impl ClientCertificates {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn apply_to_hosts(config: &mut Config, diagnostics: &mut MigrationDiagnostics) {
+pub(crate) fn require(servers: &mut [Server], diagnostics: &mut MigrationDiagnostics) {
     let mut of_globals = None;
     let mut of_every_host = None;
     let mut has_shared_tls = false;
-    let mut own_settings = Vec::new();
-    for statement in &mut config.statements {
-        let Some((block, host)) = server_block(statement) else {
+    for server in &mut *servers {
+        let setting = &server.client_certificates;
+        let Some((block, host)) = server_block(&mut server.statement) else {
             continue;
         };
-        let own = take_setting(block);
         match host {
-            None => of_globals = of_globals.or_else(|| own.clone()),
-            Some(HostKind::Every) => of_every_host = of_every_host.or_else(|| own.clone()),
-            Some(HostKind::AutomaticTls | HostKind::Other) => {}
+            None => of_globals = of_globals.or_else(|| setting.clone()),
+            Some(HostKind::Every) => {
+                of_every_host = of_every_host.or_else(|| setting.clone());
+            }
+            Some(HostKind::AutomaticTls | HostKind::Other) => continue,
         }
-        if matches!(host, None | Some(HostKind::Every)) {
-            has_shared_tls |= tls_blocks(block).next().is_some();
-        }
-        own_settings.push(own);
+        has_shared_tls |= tls_blocks(block).next().is_some();
     }
     let of_server = of_every_host
         .or(of_globals)
         .and_then(ClientCertificates::required_ca);
 
-    let mut own_settings = own_settings.into_iter();
     let mut is_enforced = false;
-    for statement in &mut config.statements {
-        let names = host_names(statement);
-        let Some((block, host)) = server_block(statement) else {
+    for server in servers {
+        let names = host_names(&server.statement);
+        // The `tls` block of `*` covers only the default ports.
+        let is_inherited = has_shared_tls && of_server.is_some() && !has_port(&server.statement);
+        let own = server.client_certificates.take();
+        let own = own.and_then(ClientCertificates::required_ca);
+        let Some((block, host)) = server_block(&mut server.statement) else {
             continue;
         };
-        let own = own_settings.next().flatten();
-        let own = own.and_then(ClientCertificates::required_ca);
-        let is_inherited = has_shared_tls && of_server.is_some();
         let Some(ca) = of_server.clone().or(own) else {
             continue;
         };
@@ -185,18 +188,13 @@ fn host_names(statement: &Statement) -> String {
     names.collect::<Vec<_>>().join(", ")
 }
 
-fn tls_blocks(block: &mut Block) -> impl Iterator<Item = &mut Block> {
-    block.statements.iter_mut().filter_map(|statement| {
-        let Statement::Directive(directive) = statement else {
-            return None;
-        };
-        directive.block.as_mut().filter(|_| directive.name == "tls")
-    })
-}
-
 /// Removes the client certificate settings from the `tls` blocks in `block`,
 /// and the `tls` blocks that had no others. The first setting counts.
-fn take_setting(block: &mut Block) -> Option<ClientCertificates> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn take_setting(block: &mut Block) -> Option<ClientCertificates> {
     let mut setting = None;
     block.statements.retain_mut(|statement| {
         let Statement::Directive(directive) = statement else {
