@@ -21,6 +21,7 @@ rustc-hash = "2"
 ferron-core = { path = "../../core" }
 ferron-http = { path = "../../types/http", features = ["abuse"] }
 ferron-observability = { path = "../../types/observability" }
+typemap_rev = "0.4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
