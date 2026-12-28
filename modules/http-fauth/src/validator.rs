@@ -62,6 +62,19 @@ impl ConfigurationValidator for ForwardedAuthenticationConfigurationValidator {
                 }
             }
 
+            for entry in config.directives.get("auth_to").into_iter().flatten() {
+                let is_off = matches!(
+                    entry.args.first(),
+                    Some(ServerConfigurationValue::Boolean(false, _))
+                );
+                if is_off && entry.children.is_some() {
+                    return Err(ConfigurationValidationError::from(
+                        "Invalid `auth_to` - `auth_to false` turns authentication off, so it takes no block",
+                    )
+                    .with_span(entry_span(entry)));
+                }
+            }
+
             validate_directive!(config, used_directives, auth_to, optional args(1) => [ServerConfigurationValue::Boolean(_, _) | ServerConfigurationValue::InterpolatedString(_, _) | ServerConfigurationValue::String(_, _)], {
                 let mut sub = std::collections::HashSet::new();
                 validate_nested!(auth_to, used(sub), url, args(1) => [ServerConfigurationValue::InterpolatedString(_, _) | ServerConfigurationValue::String(_, _)]);
@@ -206,6 +219,32 @@ mod tests {
         ServerConfigurationBlock {
             directives: Arc::new(std::iter::once((name.to_string(), vec![entry])).collect()),
             ..Default::default()
+        }
+    }
+
+    // Requirement: a block after `false`, which would have no effect, is refused.
+    #[test]
+    fn auth_to_false_takes_no_block() {
+        for (is_on, has_block, is_valid) in [
+            (false, true, false),
+            (false, false, true),
+            (true, true, true),
+        ] {
+            let url = directive("url", &["http://localhost/"], None);
+            let mut config = directive("auth_to", &[], has_block.then_some(url));
+            for entry in Arc::make_mut(&mut config.directives).values_mut().flatten() {
+                entry.args = vec![ServerConfigurationValue::Boolean(is_on, None)];
+            }
+            let mut ctx = ferron_core::config::validator::ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            let result =
+                ForwardedAuthenticationConfigurationValidator.validate_block(&config, &mut ctx);
+            assert_eq!(result.is_ok(), is_valid, "{is_on} {has_block}");
         }
     }
 
