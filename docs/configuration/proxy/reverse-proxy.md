@@ -25,7 +25,7 @@ description: "Reverse proxy, load balancing, upstream backends, header manipulat
 | `retry_interval`           | `<duration>`       | Delay between same-upstream retries, plus up to 25% jitter. Masks brief backend restarts such as Docker Compose recreates or Apache graceful reloads. `"0s"` retries immediately.                                                     | `"0.2s"`     |
 | `metrics_resolved_ip`      | `[bool: boolean]`  | Include `ferron.proxy.backend_resolved_ip` in proxy metrics and access logs. `false` identifies backends by configured URL and optional Unix socket path, which keeps cardinality low. `true` gives each resolved IP its own label.   | `false`      |
 
-Every backend-scoped proxy metric also carries `ferron.proxy.dns_status`: `resolved`, `nxdomain`, `dns_error`, `logical_dns`, or `static`. The value set is fixed, so it does not raise cardinality like the resolved address does. Ferron reports it regardless of `metrics_resolved_ip`.
+Every backend-scoped proxy metric also carries `ferron.proxy.dns_status`: `resolved`, `logical_dns`, or `static`. The value set is fixed, so it does not raise cardinality like the resolved address does. Ferron reports it regardless of `metrics_resolved_ip`.
 
 `max_retries_per_upstream` retries only requests it can replay. Each retry consumes a `retry_budget` token when the budget is enabled. Set it to `0` to disable same-upstream retries and fail over immediately.
 
