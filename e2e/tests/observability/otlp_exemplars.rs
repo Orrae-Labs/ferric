@@ -75,7 +75,7 @@ async fn test_otlp_exemplars() {
         .unwrap();
 
     let received_url = format!("http://localhost:{}/received", otlp_port);
-    let payload = match poll_received(&client, &received_url, |json| {
+    if poll_received(&client, &received_url, |json| {
         json["metrics"].as_array().is_some_and(|metrics| {
             metrics
                 .iter()
@@ -86,30 +86,18 @@ async fn test_otlp_exemplars() {
         })
     })
     .await
+    .is_none()
     {
-        Some(payload) => payload,
-        None => {
-            let dump = client
-                .get(&received_url)
-                .send()
-                .await
-                .unwrap()
-                .text()
-                .await
-                .unwrap();
-            panic!("OTLP collector did not export metric exemplars; /received: {dump}");
-        }
-    };
-
-    let _exemplar = payload["metrics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|metric| metric["name"] == "http.server.request.duration")
-        .flat_map(|metric| metric["points"].as_array().into_iter().flatten())
-        .flat_map(|point| point["exemplars"].as_array().into_iter().flatten())
-        .find(|exemplar| exemplar["trace_id"] == TRACE_ID)
-        .expect("exemplar must carry the request trace ID");
+        let dump = client
+            .get(&received_url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        panic!("OTLP collector did not export metric exemplars; /received: {dump}");
+    }
 
     ferron.stop().await.unwrap();
     otlp.stop().await.unwrap();

@@ -62,7 +62,7 @@ async fn test_otlp_traces_exported() {
     // request span itself to arrive so stage spans from earlier batches do
     // not end the poll early.
     let received_url = format!("http://localhost:{}/received", otlp_port);
-    let payload = poll_received(&client, &received_url, |json| {
+    poll_received(&client, &received_url, |json| {
         json.get("spans")
             .and_then(|spans| spans.as_array())
             .is_some_and(|spans| {
@@ -77,19 +77,6 @@ async fn test_otlp_traces_exported() {
     })
     .await
     .expect("OTLP collector did not receive traces");
-
-    let spans = payload["spans"].as_array().unwrap();
-    assert!(
-        spans.iter().any(|span| span["name"] == "ferron.request"),
-        "expected a decoded ferron.request span: {spans:?}"
-    );
-    // The decoded span carries the path as an attribute.
-    assert!(
-        spans.iter().any(|span| span["attributes"]
-            .get("url.full")
-            .is_some_and(|path| { path.as_str().is_some_and(|path| path.contains("basic.txt")) })),
-        "expected a span with url.full=/basic.txt: {spans:?}"
-    );
 
     ferron.stop().await.unwrap();
     otlp.stop().await.unwrap();
@@ -158,6 +145,7 @@ unsampled.example.com:80 {
         .unwrap();
 
     crate::common::write_file(files.webroot.path().join("basic.txt"), b"hello").unwrap();
+    crate::common::write_file(files.webroot.path().join("control.txt"), b"hello").unwrap();
 
     let network = "e2e-test-otlp-traces-per-host";
 
@@ -178,26 +166,6 @@ unsampled.example.com:80 {
     let client = reqwest::Client::new();
     let received_url = format!("http://localhost:{}/received", otlp_port);
 
-    // Baseline: the sampled host exports its request span.
-    let _ = client
-        .get(format!("http://localhost:{}/basic.txt", http_port))
-        .header("Host", "sampled.example.com")
-        .send()
-        .await
-        .unwrap();
-
-    let payload = poll_received(&client, &received_url, |json| {
-        !spans_for_service(json, "e2e-otlp-sampled").is_empty()
-    })
-    .await
-    .expect("OTLP collector did not receive traces for the sampled host");
-
-    let sampled_spans = spans_for_service(&payload, "e2e-otlp-sampled").len();
-    assert!(
-        sampled_spans > 0,
-        "expected the sampled host to export spans: {payload:?}"
-    );
-
     // The host with `trace_sampling always_off` must not export anything.
     for _ in 0..5 {
         let _ = client
@@ -208,7 +176,26 @@ unsampled.example.com:80 {
             .unwrap();
     }
 
-    // Wait past the export interval so a leaked span would have been flushed.
+    // Control: a span of the sampled host, finished after the requests above,
+    // reaches the collector.
+    let _ = client
+        .get(format!("http://localhost:{}/control.txt", http_port))
+        .header("Host", "sampled.example.com")
+        .send()
+        .await
+        .unwrap();
+    poll_received(&client, &received_url, |json| {
+        spans_for_service(json, "e2e-otlp-sampled")
+            .iter()
+            .any(|span| {
+                span["name"] == "ferron.request" && span["attributes"]["url.full"] == "/control.txt"
+            })
+    })
+    .await
+    .expect("OTLP collector did not receive traces for the sampled host");
+
+    // The unsampled host has its own exporter, so the control span does not
+    // order its exports: wait past its export interval as well.
     tokio::time::sleep(std::time::Duration::from_secs(4)).await;
 
     let after = client
@@ -224,10 +211,6 @@ unsampled.example.com:80 {
         spans_for_service(&after, "e2e-otlp-unsampled").is_empty(),
         "expected no exported spans for the host with `trace_sampling always_off`: {:?}",
         spans_for_service(&after, "e2e-otlp-unsampled")
-    );
-    assert!(
-        spans_for_service(&after, "e2e-otlp-sampled").len() >= sampled_spans,
-        "expected the sampled host to keep exporting spans: {after:?}"
     );
 
     ferron.stop().await.unwrap();

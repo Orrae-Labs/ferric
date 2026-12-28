@@ -130,10 +130,10 @@ async fn test_method_head() {
         .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    // HEAD response should have Content-Length but no body
-    assert!(
-        response.headers().get("content-length").is_some(),
-        "HEAD response should have Content-Length"
+    assert_eq!(
+        response.headers()["content-length"],
+        "HEAD".len().to_string(),
+        "HEAD response should have the Content-Length of the backend's body"
     );
 
     ferron.stop().await.unwrap();

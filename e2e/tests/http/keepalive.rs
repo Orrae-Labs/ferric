@@ -100,7 +100,10 @@ impl KeepaliveTestContext {
         }
     }
 
-    async fn wait_for_metrics(&self, condition: impl Fn(&str) -> bool) -> String {
+    /// # Errors
+    ///
+    /// Returns the last scraped body when `condition` does not hold in time.
+    async fn wait_for_metrics(&self, condition: impl Fn(&str) -> bool) -> Result<String, String> {
         let mut last_body = String::new();
         for _ in 0..60 {
             if let Ok(resp) = self.client.get(&self.metrics_url).send().await
@@ -108,14 +111,23 @@ impl KeepaliveTestContext {
                 && let Ok(body) = resp.text().await
             {
                 if condition(&body) {
-                    return body;
+                    return Ok(body);
                 }
                 last_body = body;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        last_body
+        Err(last_body)
     }
+}
+
+fn proxied_request_count(metrics_body: &str) -> f64 {
+    metrics_body
+        .lines()
+        .filter(|line| line.starts_with("ferron_proxy_requests_total{"))
+        .filter_map(|line| line.split_once("} "))
+        .filter_map(|(_, sample)| sample.split_whitespace().next()?.parse::<f64>().ok())
+        .sum()
 }
 
 #[tokio::test]
@@ -152,18 +164,12 @@ async fn test_keepalive_reuses_connection() {
         .unwrap();
     assert_eq!(resp2.status(), 200);
 
-    let metrics_body = ctx
-        .wait_for_metrics(|body| {
-            body.contains("ferron_proxy_requests")
-                && body.contains("ferron_proxy_connection_reused=\"1\"")
-        })
-        .await;
-
-    assert!(
-        metrics_body.contains("ferron_proxy_connection_reused=\"1\""),
-        "Connection was not reused according to metrics. Metrics body: {}",
-        metrics_body
-    );
+    ctx.wait_for_metrics(|body| {
+        body.contains("ferron_proxy_requests")
+            && body.contains("ferron_proxy_connection_reused=\"1\"")
+    })
+    .await
+    .expect("Connection was not reused according to metrics");
 }
 
 #[tokio::test]
@@ -200,10 +206,16 @@ async fn test_keepalive_disabled_creates_separate_connections() {
         .unwrap();
     assert_eq!(resp2.status(), 200);
 
-    // Wait for metrics, all connections should show connection_reused="0"
     let metrics_body = ctx
-        .wait_for_metrics(|body| body.contains("ferron_proxy_requests"))
-        .await;
+        .wait_for_metrics(|body| proxied_request_count(body) >= 2.0)
+        .await
+        .expect("Metrics did not count both proxied requests");
+
+    assert!(
+        metrics_body.contains("ferron_proxy_connection_reused=\"0\""),
+        "Expected requests over unpooled connections. Metrics:\n{}",
+        metrics_body
+    );
 
     let reused_count = metrics_body
         .lines()

@@ -69,7 +69,7 @@ async fn test_otlp_grpc_exported() {
         .unwrap();
 
     let received_url = format!("http://localhost:{}/received", otlp_port);
-    let payload = poll_received(&client, &received_url, |json| {
+    poll_received(&client, &received_url, |json| {
         json.get("spans")
             .and_then(|spans| spans.as_array())
             .is_some_and(|spans| spans.iter().any(|span| span["name"] == "ferron.request"))
@@ -81,12 +81,6 @@ async fn test_otlp_grpc_exported() {
     })
     .await
     .expect("OTLP collector did not receive gRPC exports");
-
-    let spans = payload["spans"].as_array().unwrap();
-    assert!(
-        spans.iter().any(|span| span["name"] == "ferron.request"),
-        "expected a gRPC-transported ferron.request span: {spans:?}"
-    );
 
     ferron.stop().await.unwrap();
     otlp.stop().await.unwrap();

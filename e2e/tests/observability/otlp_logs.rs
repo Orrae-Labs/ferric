@@ -63,43 +63,18 @@ async fn test_otlp_logs_exported() {
     drop(sock);
 
     let received_url = format!("http://localhost:{}/received", otlp_port);
-    let payload = poll_received(&client, &received_url, |json| {
-        json.get("logs")
-            .and_then(|logs| logs.as_array())
-            .is_some_and(|logs| {
-                logs.iter().any(|log| {
-                    log["severity_text"] == "ERROR"
-                        && log["body"]
-                            .as_str()
-                            .is_some_and(|body| body.contains("Request error"))
-                })
-            })
+    poll_received(&client, &received_url, |json| {
+        json["logs"].as_array().is_some_and(|logs| {
+            logs.iter().any(|log| {
+                log["severity_text"] == "ERROR"
+                    && log["body"]
+                        .as_str()
+                        .is_some_and(|body| body.contains("Request error"))
+            }) && logs.iter().any(|log| log["scope"] == "ferron.access")
+        })
     })
     .await
-    .expect("OTLP collector did not export log records");
-
-    let logs = payload["logs"].as_array().unwrap();
-
-    let has_error = logs.iter().any(|log| {
-        log["severity_text"] == "ERROR"
-            && log["body"]
-                .as_str()
-                .is_some_and(|body| body.contains("Request error"))
-    });
-    assert!(
-        has_error,
-        "expected a decoded 'Request error' log record: {logs:?}"
-    );
-
-    let has_access = logs.iter().any(|log| {
-        log["scope"]
-            .as_str()
-            .is_some_and(|scope| scope == "ferron.access")
-    });
-    assert!(
-        has_access,
-        "expected a decoded ferron.access log record: {logs:?}"
-    );
+    .expect("OTLP collector did not export both the error and the access log records");
 
     ferron.stop().await.unwrap();
     otlp.stop().await.unwrap();

@@ -11,7 +11,8 @@ use testcontainers::{
 };
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async, tungstenite::protocol::Message,
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::protocol::{CloseFrame, Message, frame::coding::CloseCode},
 };
 
 use crate::common;
@@ -257,21 +258,19 @@ async fn test_ws_close_handshake() {
     }
 
     // Initiate close with a close code
+    let close_frame = CloseFrame {
+        code: CloseCode::Normal,
+        reason: "test close".into(),
+    };
     ws_stream
-        .send(Message::Close(Some(
-            tokio_tungstenite::tungstenite::protocol::CloseFrame {
-                code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
-                reason: "test close".into(),
-            },
-        )))
+        .send(Message::Close(Some(close_frame.clone())))
         .await
         .expect("Failed to send close");
 
-    // The backend should echo the close frame back
-    // After close, the stream should end
-    find_message(&mut ws_stream, Message::is_close)
+    let echoed_close = find_message(&mut ws_stream, Message::is_close)
         .await
         .expect("Did not receive close frame from backend");
+    assert_eq!(echoed_close, Message::Close(Some(close_frame)));
 }
 
 #[tokio::test]

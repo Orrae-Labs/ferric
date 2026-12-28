@@ -6,6 +6,13 @@ use crate::otlp_setup::{
     create_ferron_container, create_otlp_container, create_test_files, find_metric, poll_received,
 };
 
+fn latest_metric<'a>(payload: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
+    payload["metrics"]
+        .as_array()?
+        .iter()
+        .rfind(|metric| metric["name"] == name)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_otlp_metrics_exported() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -87,8 +94,19 @@ async fn test_otlp_metrics_exported() {
         "request duration sum must be positive"
     );
 
-    // Active requests return to zero after the request completes.
-    let active = find_metric(&payload, "http.server.active_requests").unwrap();
+    // Requirement: the active request count returns to zero once every request
+    // has completed. The collector appends each export, so the last one is the
+    // current reading.
+    let payload = poll_received(&client, &received_url, |json| {
+        latest_metric(json, "http.server.active_requests").is_some_and(|active| {
+            active["points"].as_array().is_some_and(|points| {
+                !points.is_empty() && points.iter().all(|point| point["value"] == 0)
+            })
+        })
+    })
+    .await
+    .expect("http.server.active_requests did not return to zero");
+    let active = latest_metric(&payload, "http.server.active_requests").unwrap();
     assert_eq!(active["kind"], "sum");
     assert_eq!(active["is_monotonic"], serde_json::Value::Bool(false));
 

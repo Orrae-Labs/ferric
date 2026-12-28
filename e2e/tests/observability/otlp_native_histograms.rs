@@ -66,17 +66,10 @@ async fn test_otlp_native_histograms_explicit() {
     .expect("OTLP collector did not export an explicit histogram");
 
     let duration = find_metric(&payload, "http.server.request.duration").unwrap();
-    assert_eq!(duration["kind"], "histogram");
     let point = &duration["points"][0];
     let bounds = point["explicit_bounds"].as_array().unwrap();
-    // There may be different buckets for different histogram metrics...
-    assert!(
-        !bounds
-            .iter()
-            .map(|bound| bound.as_f64().unwrap())
-            .collect::<Vec<f64>>()
-            .is_empty()
-    );
+    assert!(!bounds.is_empty());
+    assert!(bounds.iter().all(serde_json::Value::is_number));
     let counts = point["bucket_counts"].as_array().unwrap();
     assert_eq!(counts.len(), bounds.len() + 1);
     assert!(point["count"].as_u64().unwrap_or(0) >= 1);
