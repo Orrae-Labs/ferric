@@ -41,6 +41,8 @@ TCP URLs must include a host and a port. Unix socket paths must be absolute.
 
 When the connection fails, for example with connection refused or an unreachable host, Ferron logs an error and returns `503 Service Unavailable`. The request stops there: later stages, such as `proxy`, don't run.
 
+Ferron returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB.
+
 ### `environment`
 
 | Nested directive | Arguments                        | Description                                                    | Default |

@@ -48,7 +48,20 @@ pub trait Child {
     fn try_status(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
 }
 
-/// Executes a CGI program, returning the response and error streams.
+/// What a CGI program sent.
+pub struct CgiOutput<C: Child> {
+    /// The response, or why the output is not a valid one.
+    pub response: Result<http::Response<CgiIncoming<CgiResponseInner<C::Stdout>>>, std::io::Error>,
+    pub stderr: Option<C::Stderr>,
+    /// The exit status, if the program exited by the end of the response head.
+    pub status: Option<std::process::ExitStatus>,
+}
+
+/// Executes a CGI program until the end of its response head.
+///
+/// # Errors
+///
+/// Returns an error when the program cannot be started.
 pub async fn execute_cgi<B, R>(
     request: http::Request<B>,
     runtime: R,
@@ -56,14 +69,7 @@ pub async fn execute_cgi<B, R>(
     args: &[&OsStr],
     env: CgiBuilder,
     cwd: Option<PathBuf>,
-) -> Result<
-    (
-        http::Response<CgiIncoming<CgiResponseInner<<R::Child as Child>::Stdout>>>,
-        Option<<R::Child as Child>::Stderr>,
-        Option<std::process::ExitStatus>,
-    ),
-    std::io::Error,
->
+) -> Result<CgiOutput<R::Child>, std::io::Error>
 where
     B: Body + 'static,
     B::Data: AsRef<[u8]> + Send + 'static,
@@ -86,9 +92,10 @@ where
         let _ = tokio::io::copy(&mut cgi_data_reader, &mut stdin).await;
     });
 
-    Ok((
-        convert_to_http_response(stdout).await?,
+    let response = convert_to_http_response(stdout).await;
+    Ok(CgiOutput {
+        response,
         stderr,
-        child.try_status()?,
-    ))
+        status: child.try_status()?,
+    })
 }

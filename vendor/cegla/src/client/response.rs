@@ -1,150 +1,129 @@
-use std::io::Error;
+use std::io::{Error, ErrorKind};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use memchr::memchr2;
-use smallvec::SmallVec;
+use bytes::{Buf, BytesMut};
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 
 use crate::CgiIncoming;
 
-/// Constant defining the capacity of the response buffer
-const RESPONSE_BUFFER_CAPACITY: usize = 16384;
+/// The longest response head that is accepted.
+const MAX_HEAD_LENGTH: usize = 16384;
 
-/// Converts a CGI-like server response stream into an HTTP response
+/// How much is read at once while the end of the head is not known.
+const READ_LENGTH: usize = 4096;
+
+const MAX_HEADERS: usize = 128;
+
+/// Converts the output of a program into an HTTP response
+///
+/// # Errors
+///
+/// Returns an error when reading fails, and when the output does not start with a complete and
+/// valid head of at most 16 KiB.
 pub async fn convert_to_http_response<R>(
-    stream: R,
-) -> Result<http::Response<CgiIncoming<CgiResponseInner<R>>>, std::io::Error>
+    mut stream: R,
+) -> Result<http::Response<CgiIncoming<CgiResponseInner<R>>>, Error>
 where
     R: AsyncRead + Unpin + 'static,
 {
-    let mut cgi_response_inner = CgiResponseInner::new(stream);
-    let mut headers = [httparse::EMPTY_HEADER; 128];
+    let mut received = BytesMut::new();
+    let head_length = read_head(&mut stream, &mut received).await?;
+    let head = received.split_to(head_length);
 
-    let obtained_head = cgi_response_inner.get_head().await?;
-    if !obtained_head.is_empty() {
-        httparse::parse_headers(obtained_head, &mut headers)
-            .map_err(|e| std::io::Error::other(format!("HTTP response error: {e}")))?;
-    }
+    let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+    let httparse::Status::Complete((_, headers)) = httparse::parse_headers(&head, &mut headers)
+        .map_err(|error| invalid_response(&error.to_string()))?
+    else {
+        return Err(invalid_response("the head is incomplete"));
+    };
 
     let mut response_builder = http::Response::builder();
     let mut status_code = 200;
     for header in headers {
-        if header == httparse::EMPTY_HEADER {
-            // No more headers
-            break;
-        }
-        let mut is_status_header = false;
-
-        match &header.name.to_lowercase() as &str {
-            "location" if !(300..=399).contains(&status_code) => {
-                // Implicitly set status code to 302 if Location header is present
-                status_code = 302;
+        if header.name.eq_ignore_ascii_case("status") {
+            if let Some(code) = parse_status(header.value) {
+                status_code = code;
             }
-            "status" => {
-                is_status_header = true;
-                let header_value_str = String::from_utf8_lossy(header.value);
-                let mut split_status = header_value_str.split(" ");
-                let mut status_code_str = split_status.next();
-                let mut had_http_version = false;
-                while status_code_str.is_some_and(|c| {
-                    if !had_http_version && c.starts_with("HTTP/") {
-                        had_http_version = true;
-                        return true;
-                    }
-                    c.is_empty()
-                }) {
-                    // Discard HTTP versions and empty strings
-                    status_code_str = split_status.next();
-                }
-                if let Some(parsed_status_code) =
-                    status_code_str.and_then(|s| s.parse::<u16>().ok())
-                {
-                    status_code = parsed_status_code;
-                }
-            }
-            _ => (),
+            continue;
         }
-
-        if !is_status_header {
-            // Status header is CGI-specific
-            response_builder = response_builder.header(header.name, header.value);
+        if header.name.eq_ignore_ascii_case("location") && !(300..=399).contains(&status_code) {
+            // Implicitly set status code to 302 if Location header is present
+            status_code = 302;
         }
+        response_builder = response_builder.header(header.name, header.value);
     }
-
-    response_builder = response_builder.status(status_code);
 
     response_builder
-        .body(CgiIncoming::new(cgi_response_inner))
-        .map_err(|e| std::io::Error::other(format!("HTTP response error: {e}")))
+        .status(status_code)
+        .body(CgiIncoming::new(CgiResponseInner { received, stream }))
+        .map_err(|error| invalid_response(&error.to_string()))
 }
 
-/// Struct representing an inner CGI response
-pub struct CgiResponseInner<R>
+fn invalid_response(reason: &str) -> Error {
+    Error::new(
+        ErrorKind::InvalidData,
+        format!("invalid response of the application: {reason}"),
+    )
+}
+
+/// The code of a `Status` header, which can start with an HTTP version.
+fn parse_status(value: &[u8]) -> Option<u16> {
+    let value = std::str::from_utf8(value).ok()?;
+    let mut words = value.split_ascii_whitespace();
+    let first = words.next()?;
+    let code = if first.starts_with("HTTP/") {
+        words.next()?
+    } else {
+        first
+    };
+    code.parse().ok()
+}
+
+/// Reads until `received` holds the whole head, and returns the length of the head with the
+/// empty line that ends it.
+///
+/// # Errors
+///
+/// Returns an error when reading fails, and when the head is too long or does not end.
+async fn read_head<R>(stream: &mut R, received: &mut BytesMut) -> Result<usize, Error>
 where
     R: AsyncRead + Unpin,
 {
+    loop {
+        // The last line can be cut off anywhere in the bytes that end the head.
+        let searched = received.len().saturating_sub(2);
+        received.reserve(READ_LENGTH);
+        if stream.read_buf(received).await? == 0 {
+            return Err(invalid_response("it ended before the end of its head"));
+        }
+        let unsearched = received.get(searched..).unwrap_or_default();
+        match find_head_end(unsearched).map(|end| searched.saturating_add(end)) {
+            Some(length) if length <= MAX_HEAD_LENGTH => return Ok(length),
+            None if received.len() < MAX_HEAD_LENGTH => {}
+            Some(_) | None => return Err(invalid_response("its head is longer than 16 KiB")),
+        }
+    }
+}
+
+/// The index after the first empty line, where lines end with CRLF or just LF.
+fn find_head_end(output: &[u8]) -> Option<usize> {
+    memchr::memchr_iter(b'\n', output).find_map(|index| {
+        let next_line = index.checked_add(1)?;
+        match output.get(next_line..)? {
+            [b'\n', ..] => next_line.checked_add(1),
+            [b'\r', b'\n', ..] => next_line.checked_add(2),
+            _ => None,
+        }
+    })
+}
+
+/// The body of a response: what was read after the head, then the rest of the stream.
+pub struct CgiResponseInner<R> {
+    received: BytesMut,
     stream: R,
-    response_buf: SmallVec<[u8; RESPONSE_BUFFER_CAPACITY]>,
-    response_head_length: Option<usize>,
 }
 
-impl<R> CgiResponseInner<R>
-where
-    R: AsyncRead + Unpin,
-{
-    /// Constructor to create a new CgiResponseInner instance
-    fn new(stream: R) -> Self {
-        Self {
-            stream,
-            response_buf: SmallVec::with_capacity(RESPONSE_BUFFER_CAPACITY),
-            response_head_length: None,
-        }
-    }
-
-    /// Asynchronous method to get the response headers
-    async fn get_head(&mut self) -> Result<&[u8], Error> {
-        let mut temp_buf = [0u8; RESPONSE_BUFFER_CAPACITY];
-        let to_parse_length;
-
-        loop {
-            // Read data from the stream into the temporary buffer
-            let read_bytes = self.stream.read(&mut temp_buf).await?;
-
-            // If no bytes are read, return an empty response head
-            if read_bytes == 0 {
-                self.response_head_length = Some(0);
-                return Ok::<&[u8], _>(&[0u8; 0]);
-            }
-
-            // If the response buffer exceeds the capacity, return an empty response head
-            if self.response_buf.len() + read_bytes > RESPONSE_BUFFER_CAPACITY {
-                self.response_head_length = Some(0);
-                return Ok::<&[u8], _>(&[0u8; 0]);
-            }
-
-            // Determine the starting point for searching the "\r\n\r\n" sequence
-            let begin_search = self.response_buf.len().saturating_sub(3);
-            self.response_buf.extend_from_slice(&temp_buf[..read_bytes]);
-
-            // Search for the "\r\n\r\n" sequence in the response buffer
-            if let Some((separator_index, separator_len)) =
-                search_header_body_separator(&self.response_buf[begin_search..])
-            {
-                to_parse_length = begin_search + separator_index + separator_len;
-                break;
-            }
-        }
-
-        // Set the length of the response header
-        self.response_head_length = Some(to_parse_length);
-
-        // Return the response header as a byte slice
-        Ok(&self.response_buf[..to_parse_length])
-    }
-}
-
-// Implementation of AsyncRead for the CgiResponseInner struct
 impl<R> AsyncRead for CgiResponseInner<R>
 where
     R: AsyncRead + Unpin,
@@ -155,187 +134,106 @@ where
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        // If the response header length is known and the buffer contains more data than the header length
-        if let Some(response_head_length) = self.response_head_length {
-            if self.response_buf.len() > response_head_length {
-                let remaining_data = &self.response_buf[response_head_length..];
-                let to_read = remaining_data.len().min(buf.remaining());
-                buf.put_slice(&remaining_data[..to_read]);
-                self.response_head_length = Some(response_head_length + to_read);
-                return Poll::Ready(Ok(()));
-            }
+        if self.received.has_remaining() {
+            let length = self.received.len().min(buf.remaining());
+            buf.put_slice(&self.received.split_to(length));
+            return Poll::Ready(Ok(()));
         }
-
-        // Create a temporary buffer to hold the data to be consumed
-        let stream = Pin::new(&mut self.stream);
-        match stream.poll_read(cx, buf) {
-            Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
-            other => other,
-        }
+        Pin::new(&mut self.stream).poll_read(cx, buf)
     }
-}
-
-/// Searches for the header/body separator in a given slice.
-/// Returns the index of the separator and the length of the separator.
-#[inline]
-fn search_header_body_separator(slice: &[u8]) -> Option<(usize, usize)> {
-    if slice.len() < 2 {
-        // Slice too short
-        return None;
-    }
-    let mut last_chars: SmallVec<[u8; 4]> = SmallVec::with_capacity(4);
-    let mut index = 0;
-    while let Some(found_index) = memchr2(b'\r', b'\n', &slice[index..]) {
-        if found_index > 0 {
-            // Not "\n\n", "\r\n\r\n", "\r\r", nor "\n\n"...
-            last_chars.clear();
-        }
-        let ch = slice[index + found_index];
-        if last_chars.get(last_chars.len().saturating_sub(1)) == Some(&ch) {
-            // "\n\n" or "\r\r"
-            return Some((index + found_index - 1, 2));
-        } else {
-            last_chars.push(ch);
-        }
-        if last_chars.len() == 4 {
-            // "\r\n\r\n" or "\n\r\n\r"
-            return Some((index + found_index - 3, 4));
-        }
-        index += found_index + 1;
-        if index >= slice.len() {
-            break;
-        }
-    }
-    None
 }
 
 #[cfg(test)]
 mod tests {
+    use http_body_util::BodyExt;
+
     use super::*;
-    use http_body_util::BodyDataStream;
-    use tokio::io::AsyncReadExt;
-    use tokio_util::io::StreamReader;
 
+    /// Converts output that arrives in the given parts, and returns the head and the body.
+    async fn convert(parts: &[&[u8]]) -> Result<(http::response::Parts, Vec<u8>), Error> {
+        let (mut program, output) = tokio::io::duplex(1);
+        let parts: Vec<Vec<u8>> = parts.iter().map(|part| part.to_vec()).collect();
+        let program = tokio::spawn(async move {
+            for part in parts {
+                if tokio::io::AsyncWriteExt::write_all(&mut program, &part)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let response = convert_to_http_response(output).await;
+        let (parts, body) = response?.into_parts();
+        let body = body.collect().await?.to_bytes().to_vec();
+        program.await.unwrap();
+        Ok((parts, body))
+    }
+
+    // Requirement: the head ends at the first empty line, however lines end and wherever the
+    // output is split, and all bytes after it are the body.
     #[tokio::test]
-    async fn test_get_head() {
-        let data = b"Content-Type: text/plain\r\n\r\n";
-        let stream = data.as_slice();
-        let response = convert_to_http_response(stream).await.unwrap();
+    async fn the_first_empty_line_ends_the_head() {
+        for end in ["\n\n", "\r\n\r\n", "\n\r\n", "\r\n\n"] {
+            let output = format!("Content-Type: text/plain{end}\n\nHello\r\n\r\n");
+            let whole = convert_to_http_response(std::io::Cursor::new(output.clone())).await;
+            let whole = whole.unwrap().into_body().collect().await.unwrap();
+            assert_eq!(whole.to_bytes(), "\n\nHello\r\n\r\n", "{end:?}");
 
-        assert_eq!(
-            response
-                .headers()
-                .get(http::header::CONTENT_TYPE)
-                .unwrap()
-                .as_bytes(),
-            b"text/plain"
-        );
+            let (head, body) = convert(&[output.as_bytes()]).await.unwrap();
+            assert_eq!(head.headers["content-type"], "text/plain", "{end:?}");
+            assert_eq!(body, b"\n\nHello\r\n\r\n", "{end:?}");
+        }
     }
 
     #[tokio::test]
-    async fn test_get_head_and_body() {
-        let data = b"Content-Type: text/plain\r\n\r\nHello, world!";
-        let stream = data.as_slice();
-        let response = convert_to_http_response(stream).await.unwrap();
-        let (parts, body) = response.into_parts();
+    async fn a_head_can_be_empty() {
+        for output in ["\n\nbody", "\r\n\r\nbody"] {
+            let (head, body) = convert(&[output.as_bytes()]).await.unwrap();
+            assert_eq!(head.status, 200);
+            assert!(head.headers.is_empty());
+            assert_eq!(body, b"body");
+        }
+    }
 
-        assert_eq!(
-            parts
-                .headers
-                .get(http::header::CONTENT_TYPE)
-                .unwrap()
-                .as_bytes(),
-            b"text/plain"
-        );
-
-        let mut buf = Vec::new();
-        StreamReader::new(BodyDataStream::new(body))
-            .read_to_end(&mut buf)
+    // Requirement: headers never become the body of a successful response.
+    #[tokio::test]
+    async fn an_incomplete_or_too_long_head_is_refused() {
+        let head = |length: usize| {
+            let name = "Set-Cookie: ";
+            let end = "\r\n\r\n";
+            format!("{name}{}{end}", "a".repeat(length - name.len() - end.len()))
+        };
+        let (longest, body) = convert(&[head(MAX_HEAD_LENGTH).as_bytes(), b"body"])
             .await
             .unwrap();
-        assert_eq!(&buf, b"Hello, world!");
+        assert!(longest.headers.contains_key("set-cookie"));
+        assert_eq!(body, b"body");
+
+        for output in [
+            head(MAX_HEAD_LENGTH + 1),
+            "a".repeat(MAX_HEAD_LENGTH * 2),
+            "Set-Cookie: secret\r\n".to_string(),
+            "no header\n\nbody".to_string(),
+            String::new(),
+        ] {
+            let error = convert(&[output.as_bytes()]).await.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+        }
     }
 
     #[tokio::test]
-    async fn test_inner_get_head() {
-        let data = b"Content-Type: text/plain\r\n\r\n";
-        let mut stream = data.as_slice();
-        let mut response = CgiResponseInner::new(&mut stream);
-
-        let head = response.get_head().await.unwrap();
-        assert_eq!(head, b"Content-Type: text/plain\r\n\r\n");
-    }
-
-    #[tokio::test]
-    async fn test_inner_get_head_nn() {
-        let data = b"Content-Type: text/plain\n\n";
-        let mut stream = data.as_slice();
-        let mut response = CgiResponseInner::new(&mut stream);
-
-        let head = response.get_head().await.unwrap();
-        assert_eq!(head, b"Content-Type: text/plain\n\n");
-    }
-
-    #[tokio::test]
-    async fn test_inner_get_head_empty() {
-        let data = b"\r\n\r\n";
-        let mut stream = data.as_slice();
-        let mut response = CgiResponseInner::new(&mut stream);
-
-        let head = response.get_head().await.unwrap();
-        assert_eq!(head, b"\r\n\r\n");
-    }
-
-    #[tokio::test]
-    async fn test_inner_get_head_empty_nn() {
-        let data = b"\n\n";
-        let mut stream = data.as_slice();
-        let mut response = CgiResponseInner::new(&mut stream);
-
-        let head = response.get_head().await.unwrap();
-        assert_eq!(head, b"\n\n");
-    }
-
-    #[tokio::test]
-    async fn test_inner_get_head_large_headers() {
-        let data = b"Content-Type: text/plain\r\n";
-        let large_header = vec![b'A'; RESPONSE_BUFFER_CAPACITY + 10]
-            .into_iter()
-            .collect::<Vec<u8>>();
-        let bytes = [data.as_slice(), &large_header].concat();
-        let mut stream = bytes.as_slice();
-        let mut response = CgiResponseInner::new(&mut stream);
-
-        let result = response.get_head().await;
-        assert_eq!(result.unwrap().len(), 0);
-
-        // Consume the remaining data to avoid panicking
-        let mut remaining_data = vec![0u8; RESPONSE_BUFFER_CAPACITY + 10];
-        let _ = response.stream.read(&mut remaining_data).await;
-    }
-
-    #[tokio::test]
-    async fn test_inner_get_head_premature_eof() {
-        let data = b"Content-Type: text/plain\r\n";
-        let mut stream = data.as_slice();
-        let mut response = CgiResponseInner::new(&mut stream);
-
-        let result = response.get_head().await;
-        assert_eq!(result.unwrap().len(), 0);
-    }
-
-    #[tokio::test]
-    async fn test_inner_poll_read() {
-        let data = b"Content-Type: text/plain\r\n\r\nHello, world!";
-        let mut stream = data.as_slice();
-        let mut response = CgiResponseInner::new(&mut stream);
-
-        let head = response.get_head().await.unwrap();
-        assert_eq!(head, b"Content-Type: text/plain\r\n\r\n");
-
-        let mut buf = vec![0u8; 13];
-        let n = response.read(&mut buf).await.unwrap();
-        assert_eq!(n, 13);
-        assert_eq!(&buf[..n], b"Hello, world!");
+    async fn the_status_header_sets_the_status() {
+        for (status, code) in [
+            ("404 Not Found", 404),
+            ("404", 404),
+            ("HTTP/1.1  404 Not Found", 404),
+            ("unknown", 200),
+        ] {
+            let output = format!("Status: {status}\n\n");
+            let (head, _) = convert(&[output.as_bytes()]).await.unwrap();
+            assert_eq!(head.status, code, "{status}");
+            assert!(!head.headers.contains_key("status"));
+        }
     }
 }

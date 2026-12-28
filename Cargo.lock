@@ -505,7 +505,6 @@ dependencies = [
  "http-body-util",
  "httparse",
  "memchr",
- "smallvec",
  "tokio",
  "tokio-util",
 ]

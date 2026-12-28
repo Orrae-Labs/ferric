@@ -685,7 +685,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_handshake() {
-        let mock_data = make_mock_response(b"faked");
+        let mock_data = make_mock_response(b"Status: 200\n\nfaked");
         let mock_io = MockIo {
             read_buf: mock_data,
             write_buf: Vec::new(),
@@ -777,7 +777,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_request_id_allocation() {
-        let mock_data = make_mock_response(b"faked");
+        let mock_data = make_mock_response(b"Status: 200\n\nfaked");
         let mock_io = MockIo {
             read_buf: mock_data,
             write_buf: Vec::new(),
@@ -797,7 +797,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_keepalive_flag() {
-        let mock_data = make_mock_response(b"faked");
+        let mock_data = make_mock_response(b"Status: 200\n\nfaked");
         let mock_io = MockIo {
             read_buf: mock_data,
             write_buf: Vec::new(),
@@ -897,7 +897,7 @@ mod tests {
         let mut mock_data = Vec::new();
 
         // Stdout
-        let stdout = Record::new(RecordType::Stdout.as_u8(), 1, b"OK".to_vec());
+        let stdout = Record::new(RecordType::Stdout.as_u8(), 1, b"\r\n\r\nOK".to_vec());
         mock_data.extend_from_slice(&stdout.encode().unwrap());
 
         // Stderr (error message)
@@ -1005,7 +1005,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_connection_cleanup() {
-        let mock_data = make_mock_response(b"faked");
+        let mock_data = make_mock_response(b"Status: 200\n\nfaked");
         let mock_io = MockIo {
             read_buf: mock_data,
             write_buf: Vec::new(),

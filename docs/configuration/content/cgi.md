@@ -90,6 +90,8 @@ Ferron also drops request headers whose name contains a character other than let
 
 Ferron sets the working directory to the directory that contains the script file. If a script exits with a non-zero status, Ferron returns `500 Internal Server Error`. It trims the stderr output and logs a `WARN` message.
 
+Ferron returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB.
+
 ### `output_timeout`
 
 | Nested directive | Arguments                 | Description                                                      | Default                               |

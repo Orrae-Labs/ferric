@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use cegla_cgi::client::CgiOutput;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
@@ -120,12 +121,13 @@ impl Stage<HttpFileContext> for CgiStage {
             respond_with_timeout(ctx);
             return Ok(StageOutcome::Stop);
         };
-        let (response, stderr, exit_code_option) =
-            result.map_err(|e| PipelineError::custom(e.to_string()))?;
+        let CgiOutput {
+            response,
+            stderr,
+            status: exit_code_option,
+        } = result.map_err(|e| PipelineError::custom(e.to_string()))?;
 
         let process_duration = process_start.elapsed().as_secs_f64();
-
-        let response = tracked_response(response, is_head, guard, activity, &ctx.http.events);
 
         if let Some(exit_code) = exit_code_option.filter(|code| !code.success()) {
             let exit_code_str = exit_code_label(exit_code);
@@ -155,6 +157,10 @@ impl Stage<HttpFileContext> for CgiStage {
                 emit_stderr_events(&events, &stderr_string, None);
             }
         });
+
+        // Dropping the guard stops a program that still runs.
+        let response = response.map_err(|e| PipelineError::custom(e.to_string()))?;
+        let response = tracked_response(response, is_head, guard, activity, &ctx.http.events);
 
         let status_code = response.status().as_u16();
         ctx.http.res = Some(HttpResponse::Custom(response));
@@ -999,6 +1005,32 @@ mod tests {
                 }
                 panic!("the program still runs");
             });
+    }
+
+    // Requirement: a program that dies or answers without a complete head is an error, not an
+    // empty or broken page.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_without_a_response_head_is_an_error() {
+        use super::*;
+
+        for output in ["", "printf 'Set-Cookie: secret\\n'\n"] {
+            let program = format!("#!/bin/sh\n{output}");
+            let (_root, mut ctx) = program_request(&program, http::Method::GET, &[]);
+            zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    ctx.file = Some(
+                        ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                            .await
+                            .unwrap(),
+                    );
+                    assert!(CgiStage.run(&mut ctx).await.is_err(), "{output}");
+                    assert!(ctx.http.res.is_none());
+                });
+        }
     }
 
     // Requirement: a program can go on after a complete response, also when
