@@ -59,7 +59,10 @@ pub struct ConnectionOptions {
     pub max_concurrent_streams: u32,
     /// `SETTINGS_INITIAL_WINDOW_SIZE`: per-stream DATA credit we start with.
     pub initial_stream_window_size: u32,
-    /// Connection-level DATA credit we start with (RFC 9113 Section 6.9.1).
+    /// Connection-level DATA credit of the peer. Announced with a
+    /// WINDOW_UPDATE when it is above the initial 65,535 octets, which is the
+    /// least it can be (RFC 9113 Section 6.9.2). What this endpoint may send
+    /// is up to the peer.
     pub initial_connection_window_size: u32,
     /// Largest frame (payload) we send or receive (`SETTINGS_MAX_FRAME_SIZE`).
     pub max_frame_size: u32,
@@ -96,8 +99,6 @@ impl Default for ConnectionOptions {
             send_date_header: true,
             max_concurrent_streams: 100,
             initial_stream_window_size: DEFAULT_INITIAL_WINDOW_SIZE,
-            // RFC 9113 Section 6.9.1: the connection window starts at
-            // 65535; the peer raises it with WINDOW_UPDATE.
             initial_connection_window_size: DEFAULT_CONNECTION_WINDOW_SIZE,
             max_frame_size: DEFAULT_MAX_FRAME_SIZE as u32,
             max_header_list_size: DEFAULT_MAX_HEADER_LIST_SIZE,
@@ -398,7 +399,6 @@ where
             .set_max_header_list_size(self.opts.max_header_list_size as usize);
         self.decoder
             .set_max_frame_size(self.opts.max_frame_size as usize);
-        self.conn_window = self.opts.initial_connection_window_size as i64;
         // Resolved CONTINUATION-flood limit (CVE-2024-27919); `Http2Options`
         // already applies the safe default when none was configured.
         self.max_continuation_frames = options.max_continuation_frames;
@@ -449,6 +449,13 @@ where
                 },
             ],
         );
+        let raise = self
+            .opts
+            .initial_connection_window_size
+            .saturating_sub(DEFAULT_CONNECTION_WINDOW_SIZE);
+        if raise > 0 {
+            self.writer.write_window_update(&mut self.out, 0, raise);
+        }
         self.flush().await?;
 
         let wake_rx = self.wake_rx.clone();

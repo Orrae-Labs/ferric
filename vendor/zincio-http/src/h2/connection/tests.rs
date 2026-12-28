@@ -1120,3 +1120,69 @@ fn streams_opened_during_a_shutdown_are_decoded_and_ignored() {
         "{decoded:?}"
     );
 }
+
+#[test]
+fn the_connection_send_window_starts_at_65535() {
+    // RFC 9113 Section 6.9.2: neither endpoint's settings change it, only the
+    // peer's WINDOW_UPDATE. Our own option is what the peer may send.
+    for window in [0, 65_535, 1 << 20] {
+        let script = client_script(|writer, out| {
+            writer.write_settings(
+                out,
+                &[Setting {
+                    id: 0x04,
+                    value: 1 << 20,
+                }],
+            );
+            writer.write_headers(out, 1, true, true, None, &get_block(&[]));
+        });
+        let script = [CLIENT_PREFACE, &script].concat();
+        let reply = zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let (mut client, server) = tokio::io::duplex(1 << 20);
+                let server = zincio::spawn(
+                    Connection::new(server, Some(Duration::from_secs(5))).handle(
+                        Arc::new(|_: Request<Incoming>| {
+                            let body = http_body_util::Full::new(Bytes::from(vec![0; 200_000]));
+                            std::future::ready(Ok::<_, std::io::Error>(Response::new(body)))
+                        }),
+                        ConnectionOptions {
+                            initial_connection_window_size: window,
+                            ..Default::default()
+                        },
+                    ),
+                );
+                tokio::io::AsyncWriteExt::write_all(&mut client, &script)
+                    .await
+                    .unwrap();
+                let mut reply = Vec::new();
+                let read = zincio::time::timeout(
+                    Duration::from_millis(200),
+                    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut reply),
+                )
+                .await;
+                assert!(read.is_err(), "the server waits for the window");
+                drop(client);
+                let served = zincio::time::timeout(Duration::from_secs(2), server).await;
+                assert!(served.is_ok(), "server did not finish");
+                reply
+            });
+        let mut sent = 0;
+        let mut announced = 0;
+        for frame in decode_frames(&reply) {
+            match frame {
+                Frame::Data { data, .. } => sent += data.len(),
+                Frame::WindowUpdate {
+                    stream_id: 0,
+                    increment,
+                } => announced += increment,
+                _ => {}
+            }
+        }
+        assert_eq!(sent, 65_535, "with a window of {window}");
+        assert_eq!(announced, window.saturating_sub(65_535));
+    }
+}
