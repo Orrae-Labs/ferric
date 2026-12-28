@@ -74,7 +74,7 @@ impl Parser {
     ///
     /// * `tokens` - The token stream from the lexer
     /// * `blank_line_counts` - Blank line counts from the lexer, one per token
-    pub fn new(tokens: Vec<Token>, blank_line_counts: Vec<usize>) -> Self {
+    pub const fn new(tokens: Vec<Token>, blank_line_counts: Vec<usize>) -> Self {
         Self {
             tokens,
             pos: 0,
@@ -1056,7 +1056,7 @@ impl Parser {
     }
 
     /// Whether a token can be a part of a host pattern, other than its `[`.
-    fn is_host_part(kind: TokenKind) -> bool {
+    const fn is_host_part(kind: TokenKind) -> bool {
         matches!(
             kind,
             TokenKind::Identifier
@@ -1071,7 +1071,7 @@ impl Parser {
     }
 
     /// Whether a token can come after a part of a host pattern.
-    fn can_follow_host_part(kind: TokenKind) -> bool {
+    const fn can_follow_host_part(kind: TokenKind) -> bool {
         matches!(
             kind,
             TokenKind::LBracket

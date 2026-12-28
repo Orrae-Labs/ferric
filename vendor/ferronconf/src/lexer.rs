@@ -107,7 +107,7 @@ pub(crate) struct Token {
 
 impl Token {
     /// Creates a token without a lexeme (for punctuation and keywords).
-    fn bare(kind: TokenKind, span: Span) -> Self {
+    const fn bare(kind: TokenKind, span: Span) -> Self {
         Self {
             kind,
             lexeme: None,
@@ -118,7 +118,7 @@ impl Token {
     }
 
     /// Creates a token with a lexeme value.
-    fn with_lexeme(kind: TokenKind, lexeme: String, span: Span) -> Self {
+    const fn with_lexeme(kind: TokenKind, lexeme: String, span: Span) -> Self {
         Self {
             kind,
             lexeme: Some(lexeme),
@@ -183,6 +183,7 @@ impl<'a> Lexer<'a> {
     /// # Arguments
     ///
     /// * `input` - The source code to tokenize
+    #[must_use]
     pub fn new(input: &'a str) -> Self {
         let mut chars = input.chars();
         let current = chars.next();
@@ -215,7 +216,7 @@ impl<'a> Lexer<'a> {
         self.next = self.chars.next();
     }
 
-    fn peek(&self) -> Option<char> {
+    const fn peek(&self) -> Option<char> {
         self.next
     }
 
@@ -285,6 +286,7 @@ impl<'a> Lexer<'a> {
     /// Returns the blank line counts collected during lexing.
     ///
     /// Each entry corresponds to the token at the same index in the token stream.
+    #[must_use]
     pub fn into_blank_line_counts(self) -> Vec<usize> {
         self.blank_line_counts
     }
@@ -422,7 +424,7 @@ impl<'a> Lexer<'a> {
         s
     }
 
-    fn is_bare_string_char(c: char) -> bool {
+    const fn is_bare_string_char(c: char) -> bool {
         !c.is_whitespace() && !matches!(c, '{' | '}' | '"' | '#' | '[' | ']' | ',' | ';')
     }
 
@@ -445,7 +447,7 @@ impl<'a> Lexer<'a> {
     ///
     /// Bare strings are only allowed after certain token types to avoid
     /// ambiguity with host blocks.
-    fn allow_bare_string(&self) -> bool {
+    const fn allow_bare_string(&self) -> bool {
         matches!(
             self.prev_token,
             Some(TokenKind::Identifier)

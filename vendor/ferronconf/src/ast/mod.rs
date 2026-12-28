@@ -74,6 +74,7 @@ impl Config {
     /// let roots = config.find_directives("root");
     /// assert_eq!(roots.len(), 2);
     /// ```
+    #[must_use]
     pub fn find_directives(&self, name: &str) -> Vec<&Directive> {
         self.statements
             .iter()
@@ -106,6 +107,7 @@ impl Config {
     /// let hosts = config.find_host_blocks();
     /// assert_eq!(hosts.len(), 1);
     /// ```
+    #[must_use]
     pub fn find_host_blocks(&self) -> Vec<&HostBlock> {
         self.statements
             .iter()
@@ -134,6 +136,7 @@ impl Config {
     /// let matchers = config.find_match_blocks();
     /// assert_eq!(matchers.len(), 1);
     /// ```
+    #[must_use]
     pub fn find_match_blocks(&self) -> Vec<&MatchBlock> {
         self.statements
             .iter()
@@ -196,7 +199,8 @@ impl Statement {
     /// Returns the source span (line and column) of this statement.
     ///
     /// Useful for error reporting and debugging.
-    pub fn span(&self) -> Span {
+    #[must_use]
+    pub const fn span(&self) -> Span {
         match self {
             Self::Directive(d) => d.span,
             Self::HostBlock(h) => h.span,
@@ -208,32 +212,38 @@ impl Statement {
     }
 
     /// Returns `true` if this statement is a [`Directive`].
-    pub fn is_directive(&self) -> bool {
+    #[must_use]
+    pub const fn is_directive(&self) -> bool {
         matches!(self, Self::Directive(_))
     }
 
     /// Returns `true` if this statement is a [`HostBlock`].
-    pub fn is_host_block(&self) -> bool {
+    #[must_use]
+    pub const fn is_host_block(&self) -> bool {
         matches!(self, Self::HostBlock(_))
     }
 
     /// Returns `true` if this statement is a [`MatchBlock`].
-    pub fn is_match_block(&self) -> bool {
+    #[must_use]
+    pub const fn is_match_block(&self) -> bool {
         matches!(self, Self::MatchBlock(_))
     }
 
     /// Returns `true` if this statement is a global block.
-    pub fn is_global_block(&self) -> bool {
+    #[must_use]
+    pub const fn is_global_block(&self) -> bool {
         matches!(self, Self::GlobalBlock(_))
     }
 
     /// Returns `true` if this statement is a [`SnippetBlock`].
-    pub fn is_snippet_block(&self) -> bool {
+    #[must_use]
+    pub const fn is_snippet_block(&self) -> bool {
         matches!(self, Self::SnippetBlock(_))
     }
 
     /// Returns `true` if this statement is a standalone comment.
-    pub fn is_comment(&self) -> bool {
+    #[must_use]
+    pub const fn is_comment(&self) -> bool {
         matches!(self, Self::Comment(_, _))
     }
 
@@ -241,7 +251,8 @@ impl Statement {
     ///
     /// Trailing comments are stored in the `Config`'s `trailing_comments` map.
     /// This method is a convenience for the common case.
-    pub fn trailing_comment(&self) -> Option<&str> {
+    #[must_use]
+    pub const fn trailing_comment(&self) -> Option<&str> {
         None
     }
 }
@@ -294,6 +305,7 @@ impl Directive {
     ///     assert_eq!(d.get_string_arg(0), Some("example.com"));
     /// }
     /// ```
+    #[must_use]
     pub fn get_string_arg(&self, index: usize) -> Option<&str> {
         self.args.get(index).and_then(|arg| {
             if let Value::String(s, _) = arg {
@@ -313,6 +325,7 @@ impl Directive {
     /// # Returns
     ///
     /// `Some(i64)` if the argument exists and is an integer, `None` otherwise.
+    #[must_use]
     pub fn get_integer_arg(&self, index: usize) -> Option<i64> {
         self.args.get(index).and_then(|arg| {
             if let Value::Integer(i, _) = arg {
@@ -332,6 +345,7 @@ impl Directive {
     /// # Returns
     ///
     /// `Some(bool)` if the argument exists and is a boolean, `None` otherwise.
+    #[must_use]
     pub fn get_boolean_arg(&self, index: usize) -> Option<bool> {
         self.args.get(index).and_then(|arg| {
             if let Value::Boolean(b, _) = arg {
@@ -343,7 +357,8 @@ impl Directive {
     }
 
     /// Returns `true` if this directive has a nested block.
-    pub fn has_block(&self) -> bool {
+    #[must_use]
+    pub const fn has_block(&self) -> bool {
         self.block.is_some()
     }
 }
@@ -375,11 +390,13 @@ pub struct MatchBlock {
 
 impl MatchBlock {
     /// Returns `true` if this match block contains any expressions.
-    pub fn has_expressions(&self) -> bool {
+    #[must_use]
+    pub const fn has_expressions(&self) -> bool {
         !self.expr.is_empty()
     }
 
     /// Returns a slice of all matcher expressions in this block.
+    #[must_use]
     pub fn get_expressions(&self) -> &[MatcherExpression] {
         &self.expr
     }
@@ -419,6 +436,7 @@ impl HostBlock {
     /// # Returns
     ///
     /// A vector of strings like `"http example.com"` or `"*.example.com:443"`.
+    #[must_use]
     pub fn get_host_patterns(&self) -> Vec<String> {
         self.hosts.iter().map(|hp| hp.as_full_str()).collect()
     }
@@ -432,6 +450,7 @@ impl HostBlock {
     /// # Returns
     ///
     /// `true` if any of the block's hosts match the given host.
+    #[must_use]
     pub fn matches_host(&self, host: &str) -> bool {
         self.hosts.iter().any(|hp| hp.as_str() == host)
     }
@@ -479,7 +498,8 @@ pub struct Block {
 
 impl Block {
     /// Returns the source span of this block.
-    pub fn span(&self) -> Span {
+    #[must_use]
+    pub const fn span(&self) -> Span {
         self.span
     }
 
@@ -492,6 +512,7 @@ impl Block {
     /// # Returns
     ///
     /// A vector of references to matching directives.
+    #[must_use]
     pub fn find_directives(&self, name: &str) -> Vec<&Directive> {
         self.statements
             .iter()
@@ -518,6 +539,7 @@ impl Block {
     /// # Returns
     ///
     /// `Some(&Directive)` if found, `None` otherwise.
+    #[must_use]
     pub fn find_directive(&self, name: &str) -> Option<&Directive> {
         self.statements.iter().find_map(|stmt| {
             if let Statement::Directive(directive) = stmt {
@@ -563,7 +585,8 @@ pub enum Value {
 
 impl Value {
     /// Returns the source span of this value.
-    pub fn span(&self) -> Span {
+    #[must_use]
+    pub const fn span(&self) -> Span {
         match self {
             Self::String(_, span) => *span,
             Self::Integer(_, span) => *span,
@@ -578,6 +601,7 @@ impl Value {
     /// # Returns
     ///
     /// `Some(&str)` if this is a `Value::String`, `None` otherwise.
+    #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s, _) => Some(s),
@@ -590,6 +614,7 @@ impl Value {
     /// # Returns
     ///
     /// `Some(&[StringPart])` if this is a `Value::InterpolatedString`, `None` otherwise.
+    #[must_use]
     pub fn as_interpolated_string(&self) -> Option<&[StringPart]> {
         match self {
             Self::InterpolatedString(s, _) => Some(s),
@@ -602,7 +627,8 @@ impl Value {
     /// # Returns
     ///
     /// `Some(i64)` if this is a `Value::Integer`, `None` otherwise.
-    pub fn as_i64(&self) -> Option<i64> {
+    #[must_use]
+    pub const fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Integer(i, _) => Some(*i),
             _ => None,
@@ -614,7 +640,8 @@ impl Value {
     /// # Returns
     ///
     /// `Some(f64)` if this is a `Value::Float`, `None` otherwise.
-    pub fn as_f64(&self) -> Option<f64> {
+    #[must_use]
+    pub const fn as_f64(&self) -> Option<f64> {
         match self {
             Self::Float(f, _) => Some(*f),
             _ => None,
@@ -626,7 +653,8 @@ impl Value {
     /// # Returns
     ///
     /// `Some(bool)` if this is a `Value::Boolean`, `None` otherwise.
-    pub fn as_bool(&self) -> Option<bool> {
+    #[must_use]
+    pub const fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Boolean(b, _) => Some(*b),
             _ => None,
@@ -653,6 +681,7 @@ impl StringPart {
     ///
     /// For `Literal`, returns the literal text.
     /// For `Expression`, returns the path wrapped in `{{ }}`.
+    #[must_use]
     pub fn as_str(&self) -> String {
         match self {
             Self::Literal(s) => s.clone(),
@@ -682,6 +711,7 @@ pub enum HostLabels {
 
 impl HostLabels {
     /// Converts these labels to their string representation.
+    #[must_use]
     pub fn as_str(&self) -> String {
         match self {
             Self::Hostname(labels) => labels.join("."),
@@ -727,6 +757,7 @@ impl HostPattern {
     ///     assert_eq!(hb.hosts[0].as_str(), "example.com:443");
     /// }
     /// ```
+    #[must_use]
     pub fn as_str(&self) -> String {
         let mut pattern = self.labels.as_str();
         if let Some(port) = self.port {
@@ -748,6 +779,7 @@ impl HostPattern {
     ///     assert_eq!(hb.hosts[0].as_full_str(), "http example.com");
     /// }
     /// ```
+    #[must_use]
     pub fn as_full_str(&self) -> String {
         let mut pattern = String::new();
         if let Some(protocol) = &self.protocol {
@@ -780,22 +812,26 @@ pub struct MatcherExpression {
 
 impl MatcherExpression {
     /// Returns the source span of this expression.
-    pub fn span(&self) -> Span {
+    #[must_use]
+    pub const fn span(&self) -> Span {
         self.span
     }
 
     /// Returns `true` if this is an equality (`==`) expression.
-    pub fn is_equality(&self) -> bool {
+    #[must_use]
+    pub const fn is_equality(&self) -> bool {
         matches!(self.op, Operator::Eq)
     }
 
     /// Returns `true` if this is an inequality (`!=`) expression.
-    pub fn is_inequality(&self) -> bool {
+    #[must_use]
+    pub const fn is_inequality(&self) -> bool {
         matches!(self.op, Operator::NotEq)
     }
 
     /// Returns `true` if this is a regex (`~` or `!~`) expression.
-    pub fn is_regex(&self) -> bool {
+    #[must_use]
+    pub const fn is_regex(&self) -> bool {
         matches!(self.op, Operator::Regex | Operator::NotRegex)
     }
 }
@@ -817,7 +853,8 @@ pub enum Operand {
 
 impl Operand {
     /// Returns the source span of this operand.
-    pub fn span(&self) -> Span {
+    #[must_use]
+    pub const fn span(&self) -> Span {
         match self {
             Self::Identifier(_, span) => *span,
             Self::String(_, span) => *span,
@@ -831,6 +868,7 @@ impl Operand {
     /// # Returns
     ///
     /// `Some(&str)` if this is an `Operand::String`, `None` otherwise.
+    #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s, _) => Some(s),
@@ -843,6 +881,7 @@ impl Operand {
     /// # Returns
     ///
     /// `Some(&[String])` if this is an `Operand::Identifier`, `None` otherwise.
+    #[must_use]
     pub fn as_identifier(&self) -> Option<&[String]> {
         match self {
             Self::Identifier(parts, _) => Some(parts),
@@ -855,7 +894,8 @@ impl Operand {
     /// # Returns
     ///
     /// `Some(i64)` if this is an `Operand::Integer`, `None` otherwise.
-    pub fn as_i64(&self) -> Option<i64> {
+    #[must_use]
+    pub const fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Integer(i, _) => Some(*i),
             _ => None,
@@ -867,7 +907,8 @@ impl Operand {
     /// # Returns
     ///
     /// `Some(f64)` if this is an `Operand::Float`, `None` otherwise.
-    pub fn as_f64(&self) -> Option<f64> {
+    #[must_use]
+    pub const fn as_f64(&self) -> Option<f64> {
         match self {
             Self::Float(f, _) => Some(*f),
             _ => None,
@@ -902,7 +943,8 @@ pub enum Operator {
 
 impl Operator {
     /// Returns the string representation of this operator.
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Eq => "==",
             Self::NotEq => "!=",
@@ -913,12 +955,14 @@ impl Operator {
     }
 
     /// Returns `true` if this is a comparison operator (`==` or `!=`).
-    pub fn is_comparison(&self) -> bool {
+    #[must_use]
+    pub const fn is_comparison(&self) -> bool {
         matches!(self, Self::Eq | Self::NotEq)
     }
 
     /// Returns `true` if this is a regex operator (`~` or `!~`).
-    pub fn is_regex(&self) -> bool {
+    #[must_use]
+    pub const fn is_regex(&self) -> bool {
         matches!(self, Self::Regex | Self::NotRegex)
     }
 }
