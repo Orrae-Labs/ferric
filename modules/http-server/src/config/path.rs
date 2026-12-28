@@ -11,7 +11,7 @@
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn path_segments(path: &str) -> Vec<String> {
-    percent_decode(path.as_bytes())
+    urlencoding::decode_binary(path.as_bytes())
         .split(|&byte| matches!(byte, b'/' | b'\\'))
         .filter(|segment| !segment.is_empty())
         .map(|segment| {
@@ -26,31 +26,6 @@ pub(crate) fn path_segments(path: &str) -> Vec<String> {
             name
         })
         .collect()
-}
-
-/// Decodes every `%XX` once, from left to right.
-fn percent_decode(mut rest: &[u8]) -> Vec<u8> {
-    let mut decoded = Vec::with_capacity(rest.len());
-    while let Some((&byte, tail)) = rest.split_first() {
-        rest = tail;
-        if byte == b'%'
-            && let Some((&digits, after)) = tail.split_first_chunk::<2>()
-            && let Some(value) = decode_hex(digits)
-        {
-            decoded.push(value);
-            rest = after;
-        } else {
-            decoded.push(byte);
-        }
-    }
-    decoded
-}
-
-fn decode_hex(digits: [u8; 2]) -> Option<u8> {
-    let mut value = [0];
-    hex::decode_to_slice(digits, &mut value).ok()?;
-    let [value] = value;
-    Some(value)
 }
 
 #[cfg(test)]
@@ -76,6 +51,8 @@ mod tests {
             ("/100%", vec!["100%"]),
             ("/%4", vec!["%4"]),
             ("/%zz", vec!["%zz"]),
+            ("/%%41", vec!["%A"]),
+            ("/%4%41", vec!["%4A"]),
             ("/x%ff%C5", vec!["x%FF%C5"]),
         ] {
             assert_eq!(path_segments(path), segments, "{path}");
