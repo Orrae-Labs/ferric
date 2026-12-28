@@ -80,13 +80,18 @@ impl VerificationSlots {
     }
 }
 
-/// Key of the stored hash that the password of this request does not match, or `None` if the
-/// configuration did not have the user. The pipeline runs again for `handle_error`, and one
-/// attempt counts once.
-struct FailedLogin;
+/// The failed login of this request. The pipeline runs again for `handle_error`, and each limit
+/// counts one attempt once.
+struct FailedLogin {
+    /// The hash that the password does not match, or `None` if the configuration did not have
+    /// the user.
+    stored_hash: Option<String>,
+    /// The limits that counted it, if brute-force protection was on.
+    counted_by: Option<BruteForceLimits>,
+}
 
 impl TypeMapKey for FailedLogin {
-    type Value = Option<String>;
+    type Value = Self;
 }
 
 /// Pipeline stage that enforces HTTP Basic Authentication.
@@ -413,11 +418,10 @@ impl Stage<HttpContext> for BasicAuthStage {
             return Ok(StageOutcome::Stop);
         };
         let stored_hash = config.password_hash(&username, ctx);
-        if ctx.get::<FailedLogin>() == Some(&stored_hash) {
-            ctx.res = Some(Self::make_auth_challenge_response(ctx, config.realm));
-            record_auth_result(ctx, AuthResult::Failure);
-            return Ok(StageOutcome::Stop);
-        }
+        let earlier = ctx.get::<FailedLogin>();
+        let is_checked = earlier.is_some_and(|login| login.stored_hash == stored_hash);
+        let is_counted = earlier.is_some_and(|login| login.counted_by == config.brute_force);
+        let counting = engine.as_deref().filter(|_| !is_counted);
         let ip = ctx.remote_address.map(|a| a.ip().to_canonical());
 
         // Only apply IP-based brute-force protection when a client IP is known
@@ -426,37 +430,28 @@ impl Stage<HttpContext> for BasicAuthStage {
             ip.zip(engine.as_deref())
                 .is_some_and(|(ip, engine)| engine.is_locked(ip, Instant::now()))
         };
-        if is_locked() {
+        // This request itself can have locked the client.
+        if !(is_checked && is_counted) && is_locked() {
             Self::reject_locked_client(ctx, engine.as_deref(), ip);
             return Ok(StageOutcome::Stop);
         }
 
-        let Some(stored_hash) = stored_hash else {
-            match self.verify_password("test", FAKE_HASH, is_locked).await {
-                Verification::LockedOut => {
-                    Self::reject_locked_client(ctx, engine.as_deref(), ip);
-                    return Ok(StageOutcome::Stop);
-                }
-                Verification::Overloaded => {
-                    Self::reject_overload(ctx);
-                    return Ok(StageOutcome::Stop);
-                }
-                Verification::Failed => {
-                    Self::reject_failed_verification(ctx);
-                    return Ok(StageOutcome::Stop);
-                }
-                Verification::Match | Verification::Mismatch => {}
+        // An unknown user costs a check as well, so that the time tells no user names.
+        let checked = match &stored_hash {
+            _ if is_checked => Verification::Mismatch,
+            Some(stored_hash) => {
+                self.verify_password(&password, stored_hash, is_locked)
+                    .await
             }
-
-            Self::reject_unknown_user(ctx, engine.as_deref(), ip, &username, config.realm);
-            ctx.insert::<FailedLogin>(None);
-            return Ok(StageOutcome::Stop);
+            None => match self.verify_password("test", FAKE_HASH, is_locked).await {
+                Verification::Match => Verification::Mismatch,
+                other @ (Verification::Mismatch
+                | Verification::LockedOut
+                | Verification::Overloaded
+                | Verification::Failed) => other,
+            },
         };
-
-        match self
-            .verify_password(&password, &stored_hash, is_locked)
-            .await
-        {
+        match checked {
             Verification::Match => {
                 ctx.events.emit(Event::Log(LogEvent {
                     level: LogLevel::Debug,
@@ -473,8 +468,16 @@ impl Stage<HttpContext> for BasicAuthStage {
                 Ok(StageOutcome::Continue)
             }
             Verification::Mismatch => {
-                Self::reject_wrong_password(ctx, engine.as_deref(), ip, &username, config.realm);
-                ctx.insert::<FailedLogin>(Some(stored_hash));
+                let reject = if stored_hash.is_some() {
+                    Self::reject_wrong_password
+                } else {
+                    Self::reject_unknown_user
+                };
+                reject(ctx, counting, ip, &username, config.realm);
+                ctx.insert::<FailedLogin>(FailedLogin {
+                    stored_hash,
+                    counted_by: config.brute_force,
+                });
                 Ok(StageOutcome::Stop)
             }
             Verification::LockedOut => {
@@ -992,6 +995,57 @@ mod tests {
                 "$pbkdf2-sha256$1$c2FsdHNhbHQ$VOXPETF6Rd9XkFFDfSCLc5Dvz8sP5fAnraBdWuFL7Vk",
             )]);
             assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
+        });
+    }
+
+    // Requirement: a second password of a `handle_error` block does not count the request again
+    // for the same limits, but a limit that only this block has counts it.
+    #[test]
+    fn each_limit_counts_a_request_once() {
+        let rt = zincio::RuntimeBuilder::new()
+            .driver(zincio::DriverKind::Mock)
+            .default_blocking_pool(64)
+            .build()
+            .expect("failed to build runtime");
+        rt.block_on(async {
+            let config = |hash, protection| {
+                let arguments = vec![ServerConfigurationValue::Boolean(protection, None)];
+                let entry = ServerConfigurationDirectiveEntry {
+                    args: arguments,
+                    children: None,
+                    span: None,
+                };
+                make_basicauth_config_with(
+                    vec![("alice", hash)],
+                    FxHashMap::from_iter([("brute_force_protection".to_owned(), vec![entry])]),
+                )
+            };
+            let [hash, other_hash] = [
+                "$pbkdf2-sha256$1$c2FsdA$aGFzaA",
+                "$pbkdf2-sha256$1$c2FsdA$b3RoZXI",
+            ];
+            for (first, second) in [
+                (config(hash, true), config(other_hash, true)),
+                (config(hash, false), config(hash, true)),
+            ] {
+                let stage = BasicAuthStage::new(Arc::default());
+                let auth_header = make_basic_auth_header("alice", "wrong");
+                let mut statuses = Vec::new();
+                for _ in 0..6 {
+                    let mut ctx =
+                        make_test_context_with_auth_header(Some(&auth_header), Some(first.clone()));
+                    stage.run(&mut ctx).await.unwrap();
+                    ctx.res = None;
+                    ctx.configuration = second.clone();
+                    stage.run(&mut ctx).await.unwrap();
+                    let Some(HttpResponse::BuiltinError(status, _)) = ctx.res else {
+                        panic!("expected a refusal");
+                    };
+                    statuses.push(status);
+                }
+                assert_eq!(statuses[..4], [401; 4]);
+                assert_eq!(statuses[5], 429);
+            }
         });
     }
 

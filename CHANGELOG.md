@@ -399,7 +399,7 @@
 - **The queue for password checks is limited**: requests over `basic_auth_concurrency` waited without a limit, so a flood of logins kept every request in memory and made each user wait for all requests before theirs. At most 1024 requests now wait. Ferron answers more with `503 Service Unavailable` and `Retry-After`, and reports them as `overloaded`.
 - **A `window` longer than the uptime no longer turns off the lockout**: on platforms whose clock starts at boot, such as Windows, every failed attempt was discarded as long as `window` was longer than the uptime of the machine, so no client was locked out. The attempts now count.
 - **A lost password check is no longer a wrong password**: when the check itself failed, for example because its worker thread was gone, the user got a 401, and it counted for the lockout and for `brute_force_threshold`. Ferron now answers with a 500, logs an error, records the result `error` and counts nothing.
-- **`handle_error` does not count a login twice**: with a `handle_error` block for `401`, Ferron handles the request again and checked the password again, so one wrong password counted as two failed logins, and a client was locked out after half of `max_attempts`. It now counts once.
+- **`handle_error` does not count a login twice**: with a `handle_error` block for `401`, Ferron handles the request again and checked the password again, so one wrong password counted as two failed logins, and a client was locked out after half of `max_attempts`. It now counts once, also if the block has a `basic_auth` with another password, which Ferron still checks.
 
 #### Observability
 

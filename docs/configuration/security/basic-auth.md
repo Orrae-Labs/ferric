@@ -116,7 +116,7 @@ Ferron supports these hash formats:
 
 ### brute_force_protection block
 
-Brute-force protection is enabled by default. Each request counts at most once, also when a `handle_error` block handles it again.
+Brute-force protection is enabled by default. Each request counts at most once for the same limits, also when a `handle_error` block handles it again. If that block has another password for the user, Ferron checks it as well.
 
 | Nested directive   | Type         | Default | Description                                                |
 | ------------------ | ------------ | ------- | ---------------------------------------------------------- |
