@@ -8,7 +8,7 @@ use ferron_core::config::{
 use http::Method;
 use http::header::HeaderName;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

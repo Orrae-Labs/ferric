@@ -1496,6 +1496,7 @@ dependencies = [
  "rustls",
  "tokio",
  "tokio-rustls",
+ "typemap_rev",
  "zincio",
  "zincio-hyper",
 ]

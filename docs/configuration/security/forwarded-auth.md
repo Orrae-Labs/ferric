@@ -211,7 +211,7 @@ To choose a limit, estimate the longest queue that is still served in time: limi
 4. It adds the other forwarding headers: `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Uri`, `X-Forwarded-Method`, `X-Real-IP`, and `Forwarded`. The address headers are left out when the listener knows no client address, such as a Unix socket.
 5. It sends the request to the backend through the connection pool.
 6. On a `2xx` response, it removes the client's values of the `copy` headers, copies the backend's values to the original request, and continues the pipeline.
-7. On a `4xx` or `5xx` response, it returns the backend response to the client. With `intercept_errors`, it returns a custom error response instead. The pipeline stops.
+7. On a `4xx` or `5xx` response, it returns the backend response to the client. With `intercept_errors`, it returns a custom error response instead. The pipeline stops. If a `handle_error` block then handles the request again, Ferron does not ask this backend a second time.
 
 ## Examples
 

@@ -14,6 +14,7 @@ use ferron_http::span::HttpContextSpanExt;
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
 use http::Request;
 use http_body_util::{BodyExt, Empty};
+use typemap_rev::TypeMapKey;
 
 use crate::client::{ConnectionError, ForwardedAuthClient, TrackedBody};
 use crate::config::{
@@ -461,6 +462,14 @@ fn remove_uncopied_headers(
     }
 }
 
+/// Key of the backend that refused this request, and the status of its response. The pipeline
+/// runs again for `handle_error`, and the backend can count each request as a failed login.
+struct RefusedByBackend;
+
+impl TypeMapKey for RefusedByBackend {
+    type Value = (ForwardedAuthConfig, u16);
+}
+
 /// Answers with the auth backend's response (or its status as a built-in error page) and
 /// records the failure.
 fn on_auth_failure(
@@ -475,6 +484,7 @@ fn on_auth_failure(
             auth_status.as_u16(),
             None,
         ));
+        ctx.insert::<RefusedByBackend>((config.clone(), auth_status.as_u16()));
     } else {
         ctx.res = Some(ferron_http::HttpResponse::Custom(auth_response.map(
             |body| {
@@ -563,6 +573,12 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
 
         let mut copied = Vec::new();
         for config in &configs {
+            if let Some((refusing, status)) = ctx.get::<RefusedByBackend>()
+                && refusing == config
+            {
+                ctx.res = Some(ferron_http::HttpResponse::BuiltinError(*status, None));
+                return Ok(StageOutcome::Stop);
+            }
             match self.send_auth_request(ctx, config, &mut copied).await? {
                 StageOutcome::Continue => {}
                 StageOutcome::Stop => return Ok(StageOutcome::Stop),
@@ -897,6 +913,61 @@ mod tests {
                 assert!(matches!(&response, HttpResponse::Custom(r) if r.status() == 403));
                 assert_eq!(connections.load(Ordering::Relaxed), 2);
             });
+    }
+
+    // Requirement: the run for `handle_error` gives the refusal again without a second request to
+    // the backend, but asks another backend.
+    #[test]
+    fn a_second_run_does_not_ask_the_backend_again() {
+        use ferron_core::config::ServerConfigurationValue;
+        use ferron_http::HttpResponse;
+        use std::sync::atomic::Ordering;
+
+        let intercepting = |url: &str| {
+            let mut layer = (*auth_to_layer(
+                ServerConfigurationValue::String(url.to_owned(), None),
+                "X-A",
+            ))
+            .clone();
+            for entry in Arc::make_mut(&mut layer.directives).values_mut().flatten() {
+                if let Some(block) = &mut entry.children {
+                    Arc::make_mut(&mut block.directives).insert(
+                        "intercept_errors".to_owned(),
+                        vec![ferron_core::config::ServerConfigurationDirectiveEntry {
+                            args: Vec::new(),
+                            children: None,
+                            span: None,
+                        }],
+                    );
+                }
+            }
+            let mut configuration = ferron_core::config::layer::LayeredConfiguration::new();
+            configuration.add_layer(Arc::new(layer));
+            configuration
+        };
+        let (url, connections) = refusing_backend();
+        let (other_url, other_connections) = refusing_backend();
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                // The unread refusal takes its connection out of use, so each request opens one.
+                let client = Arc::new(ForwardedAuthClient::new(None));
+                let stage = ForwardedAuthenticationStage::new(client);
+                let mut ctx = context(&[]);
+                for url in [&url, &url, &other_url] {
+                    ctx.configuration = intercepting(url);
+                    ctx.res = None;
+                    assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
+                    assert!(matches!(
+                        ctx.res,
+                        Some(HttpResponse::BuiltinError(403, None))
+                    ));
+                }
+            });
+        assert_eq!(connections.load(Ordering::Relaxed), 1);
+        assert_eq!(other_connections.load(Ordering::Relaxed), 1);
     }
 
     #[test]

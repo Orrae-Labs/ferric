@@ -27,6 +27,7 @@ anyhow = "1.0.102"
 parking_lot = "0.12"
 pin-project-lite = "0.2"
 tokio = "1.52.1"
+typemap_rev = "0.4"
 
 [lints]
 workspace = true
