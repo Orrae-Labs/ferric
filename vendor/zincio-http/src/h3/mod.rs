@@ -741,12 +741,11 @@ where
         && !continue_sent
         && !response.status().is_client_error()
         && !response.status().is_server_error()
+        && let Err(error) = send_interim_response(stream, StatusCode::CONTINUE).await
     {
-        if let Err(error) = send_interim_response(stream, StatusCode::CONTINUE).await {
-            report(stream_error_callback, stream_id, &error);
-            abort(stream).await;
-            return Served::Aborted;
-        }
+        report(stream_error_callback, stream_id, &error);
+        abort(stream).await;
+        return Served::Aborted;
     }
 
     let (response_parts, mut response_body) = response.into_parts();
@@ -767,12 +766,12 @@ where
         return Served::Aborted;
     }
 
-    if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade {
-        if upgraded.load(Ordering::Relaxed) {
-            let (upgraded, tunnel) = self::upgrade::pair(recv_stream, conn_state);
-            let _ = upgrade_tx.send(Upgraded::new(upgraded, None));
-            return Served::Tunnel(tunnel);
-        }
+    if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade
+        && upgraded.load(Ordering::Relaxed)
+    {
+        let (upgraded, tunnel) = self::upgrade::pair(recv_stream, conn_state);
+        let _ = upgrade_tx.send(Upgraded::new(upgraded, None));
+        return Served::Tunnel(tunnel);
     }
 
     if !response_is_end_stream && !is_head {

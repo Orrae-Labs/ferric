@@ -352,15 +352,15 @@ impl ControlStreams {
 
     #[inline]
     fn poll_write_queued(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ControlError>> {
-        if let Some(stream) = self.out_control.as_mut() {
-            if !self.control_buf.is_empty() {
-                ready!(
-                    stream
-                        .poll_send(cx, &self.control_buf)
-                        .map_err(ControlError::from)?
-                );
-                self.control_buf.clear();
-            }
+        if let Some(stream) = self.out_control.as_mut()
+            && !self.control_buf.is_empty()
+        {
+            ready!(
+                stream
+                    .poll_send(cx, &self.control_buf)
+                    .map_err(ControlError::from)?
+            );
+            self.control_buf.clear();
         }
         if let Some(stream) = self.out_encoder.as_mut() {
             while let Some(bytes) = self.encoder_pending.front() {
