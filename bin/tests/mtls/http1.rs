@@ -364,3 +364,96 @@ fn a_transfer_coding_overrides_the_length_of_a_backend_response() {
         );
     }
 }
+
+/// A backend that answers each request with `body` in one chunk.
+fn start_chunked_backend(body: &str) -> u16 {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\
+         Connection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+        body.len()
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = [0; 1024];
+            // Ferron can also open a connection without a request.
+            if stream.read(&mut head).is_ok_and(|read| read > 0) {
+                // The answer to HEAD ends after its header section.
+                let end = if head.starts_with(b"HEAD ") {
+                    response.find("\r\n\r\n").unwrap() + 4
+                } else {
+                    response.len()
+                };
+                stream.write_all(&response.as_bytes()[..end]).unwrap();
+            }
+        }
+    });
+    port
+}
+
+// Requirement: RFC 9112 section 6.1. An HTTP/1.0 client never gets a transfer coding. A body of
+// unknown length ends with the connection, whoever produced it.
+#[test]
+fn an_http_1_0_client_never_gets_a_transfer_coding() {
+    let text = "hello world ".repeat(10_000);
+    let backend = start_chunked_backend(&text);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file.txt"), &text).unwrap();
+    let port = free_port();
+    let proxy = format!("proxy \"http://127.0.0.1:{backend}\"");
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\nroot \"{}\"\nlocation \"/proxied\" {{\n{proxy}\n}}\n\
+         location \"/compressed\" {{\ndynamic_compressed\n{proxy}\n}}\n}}\n",
+        dir.path().display()
+    );
+    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    let exchange = |method: &str, path: &str, version: &str| {
+        let mut stream = connect(port).unwrap();
+        let request = format!(
+            "{method} {path} HTTP/{version}\r\nHost: a\r\nAccept-Encoding: gzip\r\n\
+             Connection: {}\r\n\r\n",
+            // Without a length, only the response to GET has to end the connection.
+            if (method, version) == ("GET", "1.0") {
+                "keep-alive"
+            } else {
+                "close"
+            }
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        let end = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let body = response.split_off(end);
+        (String::from_utf8(response).unwrap().to_lowercase(), body)
+    };
+    for (path, is_gzip) in [
+        ("/file.txt", true),
+        ("/compressed", true),
+        ("/proxied", false),
+    ] {
+        // The same body has an unknown length: HTTP/1.1 needs chunks for it.
+        let (head, _) = exchange("GET", path, "1.1");
+        assert!(head.contains("transfer-encoding: chunked\r\n"), "{head}");
+
+        for method in ["GET", "HEAD"] {
+            let (head, body) = exchange(method, path, "1.0");
+            assert!(head.starts_with("http/1.0 200 "), "{method} {path}: {head}");
+            assert!(!head.contains("transfer-encoding"), "{path}: {head}");
+            assert!(!head.contains("content-length"), "{path}: {head}");
+            assert!(head.contains("connection: close\r\n"), "{path}: {head}");
+            if method == "HEAD" {
+                assert_eq!(body, b"", "{path}");
+            } else if is_gzip {
+                assert!(head.contains("content-encoding: gzip\r\n"), "{head}");
+                assert_eq!(body[..2], [0x1f, 0x8b], "{path}");
+                // gzip ends with the size of the content.
+                let size = u32::try_from(text.len()).unwrap().to_le_bytes();
+                assert_eq!(body[body.len() - 4..], size, "{path}");
+            } else {
+                assert_eq!(body, text.as_bytes(), "{path}");
+            }
+        }
+    }
+}
