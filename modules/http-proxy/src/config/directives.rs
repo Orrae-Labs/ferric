@@ -144,18 +144,15 @@ pub(crate) fn parse_affinity_entry(
         }
         "ip" => AffinityType::Ip,
         "hash" => {
-            let mut variable: Option<String> = None;
-            if let Some(block) = &entry.children {
-                for (name, entries) in block.directives.iter() {
-                    if name.as_str() == "variable"
-                        && let Some(name) = first_str(entries)
-                    {
-                        variable = Some(name.to_string());
-                    }
-                }
+            let variable = entry
+                .children
+                .as_ref()
+                .and_then(|block| block.directives.get("variable"))
+                .and_then(|entries| first_str(entries))
+                .ok_or("hash affinity requires a 'variable' subdirective")?;
+            AffinityType::Hash {
+                variable: variable.to_owned(),
             }
-            let variable = variable.ok_or("hash affinity requires a 'variable' subdirective")?;
-            AffinityType::Hash { variable }
         }
         _ => {
             return Err(format!(

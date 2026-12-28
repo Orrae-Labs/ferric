@@ -109,6 +109,13 @@ struct IdleConnections<K, I> {
     next_age: u64,
 }
 
+/// What a search for a connection found, as ages.
+struct UsableSearch {
+    usable: Option<u64>,
+    /// The dead connections that the search passed.
+    dead: Vec<u64>,
+}
+
 impl<K, I> Default for IdleConnections<K, I> {
     fn default() -> Self {
         Self {
@@ -144,36 +151,38 @@ impl<K: Eq + Hash + Clone, I> IdleConnections<K, I> {
         readiness_fn: &impl Fn(&K, &I) -> Readiness,
         evicted: &mut Evicted<K, I>,
     ) -> Option<I> {
-        let connections = self.by_key.get_mut(key)?;
-        let mut busy = None;
-        let mut found = None;
-        for index in (0..connections.len()).rev() {
-            let Some((age, connection)) = connections.get(index) else {
-                continue;
-            };
+        let UsableSearch { usable, dead } = self.find_usable(key, accept_busy, readiness_fn);
+        evicted.extend(dead.into_iter().filter_map(|age| self.remove(age)));
+        let (_, connection) = self.remove(usable?)?;
+        Some(connection)
+    }
+
+    /// Finds the most recently used connection of `key` that is ready, or else
+    /// the least recently used busy one if `accept_busy` is set.
+    fn find_usable(
+        &self,
+        key: &K,
+        accept_busy: bool,
+        readiness_fn: &impl Fn(&K, &I) -> Readiness,
+    ) -> UsableSearch {
+        let mut dead = Vec::new();
+        let mut oldest_busy = None;
+        for (age, connection) in self.by_key.get(key).into_iter().flatten().rev() {
             match readiness_fn(key, connection) {
                 Readiness::Ready => {
-                    found = Some(index);
-                    break;
+                    return UsableSearch {
+                        usable: Some(*age),
+                        dead,
+                    };
                 }
-                Readiness::Busy => busy = Some(index),
-                Readiness::Dead => {
-                    self.by_age.remove(age);
-                    evicted.push((key.clone(), connections.remove(index).1));
-                    // The busy connection comes after the one that was removed.
-                    busy = busy.map(|index: usize| index.saturating_sub(1));
-                }
+                Readiness::Busy => oldest_busy = Some(*age),
+                Readiness::Dead => dead.push(*age),
             }
         }
-        let taken = found
-            .or_else(|| busy.filter(|_| accept_busy))
-            .map(|index| connections.remove(index));
-        if connections.is_empty() {
-            self.by_key.remove(key);
+        UsableSearch {
+            usable: oldest_busy.filter(|_| accept_busy),
+            dead,
         }
-        let (age, connection) = taken?;
-        self.by_age.remove(&age);
-        Some(connection)
     }
 
     /// Removes the connection with the given age.
@@ -1090,6 +1099,32 @@ mod tests {
         assert_eq!(third.inner(), Some(&2));
         assert_eq!(evicted, []);
         assert!(pool.pull("b", |_, _| Readiness::Ready).is_none());
+    }
+
+    #[test]
+    fn a_busy_connection_is_taken_only_if_none_is_ready() {
+        let mut idle = IdleConnections::default();
+        for connection in [1, 2, 3, 4] {
+            idle.push("a", connection);
+        }
+        let mut evicted = Vec::new();
+        let mut take = |accept_busy, readiness: [Readiness; 4]| {
+            let readiness_fn = |_: &&str, connection: &usize| readiness[*connection - 1];
+            let taken = idle.take(&"a", accept_busy, &readiness_fn, &mut evicted);
+            (taken, std::mem::take(&mut evicted))
+        };
+        let (ready, busy, dead) = (Readiness::Ready, Readiness::Busy, Readiness::Dead);
+
+        // The search stops at the ready connection.
+        assert_eq!(
+            take(true, [dead, ready, busy, dead]),
+            (Some(2), vec![("a", 4)])
+        );
+        assert_eq!(take(false, [busy, dead, busy, dead]), (None, vec![]));
+        assert_eq!(take(true, [busy, dead, busy, dead]), (Some(1), vec![]));
+        assert_eq!(take(true, [dead, dead, dead, dead]), (None, vec![("a", 3)]));
+        assert!(idle.by_key.is_empty());
+        assert!(idle.by_age.is_empty());
     }
 
     #[test]
