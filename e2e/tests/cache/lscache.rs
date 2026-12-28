@@ -48,6 +48,47 @@ async fn create_ferron_container(
         .await
 }
 
+fn test_network(test_name: &str) -> String {
+    format!("e2e-test-lscache-{test_name}")
+}
+
+struct ControlPlane {
+    _container: ContainerAsync<GenericImage>,
+    received_url: String,
+}
+
+impl ControlPlane {
+    async fn start(test_name: &str) -> Self {
+        common::ensure_crypto_provider();
+
+        let image = common::build_mock_control_plane_image().await.unwrap();
+        let container = image
+            .with_exposed_port(ContainerPort::Tcp(9090))
+            .with_wait_for(WaitFor::message_on_stdout(
+                "Mock control-plane listening on port 9090",
+            ))
+            .with_network(test_network(test_name))
+            .with_hostname("control-plane")
+            .start()
+            .await
+            .unwrap();
+        let port = container
+            .get_host_port_ipv4(ContainerPort::Tcp(9090))
+            .await
+            .unwrap();
+        Self {
+            _container: container,
+            received_url: format!("http://localhost:{port}/received"),
+        }
+    }
+
+    async fn received_webhooks(&self) -> Vec<serde_json::Value> {
+        let response = reqwest::get(&self.received_url).await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        response.json().await.unwrap()
+    }
+}
+
 struct LSCacheTestContext {
     _backend: ContainerAsync<GenericImage>,
     _ferron: ContainerAsync<GenericImage>,
@@ -61,7 +102,7 @@ impl LSCacheTestContext {
 
         let mut config_file = common::create_temp_file();
 
-        let network = format!("e2e-test-lscache-{}", test_name);
+        let network = test_network(test_name);
 
         let backend = create_backend_container(&network).await.unwrap();
 
@@ -1487,29 +1528,7 @@ async fn test_lscache_purge_propagation_loop_prevention() {
     assert_eq!(resp.text().await.unwrap(), "after-propagated-purge");
 }
 
-#[tokio::test]
-async fn test_lscache_purge_propagation_outbound_webhook() {
-    common::ensure_crypto_provider();
-
-    let mut config_file = common::create_temp_file();
-
-    let network = "e2e-test-lscache-propagation-webhook";
-
-    let _backend = create_backend_container(network).await.unwrap();
-
-    let control_plane_image = common::build_mock_control_plane_image().await.unwrap();
-    let control_plane = control_plane_image
-        .with_exposed_port(ContainerPort::Tcp(9090))
-        .with_wait_for(WaitFor::message_on_stdout(
-            "Mock control-plane listening on port 9090",
-        ))
-        .with_network(network)
-        .with_hostname("control-plane")
-        .start()
-        .await
-        .unwrap();
-
-    let config = r#"
+const PURGE_PROPAGATION_CONFIG: &str = r#"
 *:80 {
   proxy "http://backend:3000"
   cache {
@@ -1526,57 +1545,29 @@ async fn test_lscache_purge_propagation_outbound_webhook() {
 }
 "#;
 
-    config_file
-        .as_file_mut()
-        .write_all(config.as_bytes())
-        .unwrap();
+#[tokio::test]
+async fn test_lscache_purge_propagation_outbound_webhook() {
+    let test_name = "propagation-webhook";
+    let control_plane = ControlPlane::start(test_name).await;
+    let ctx = LSCacheTestContext::new(test_name, PURGE_PROPAGATION_CONFIG).await;
 
-    let ferron = create_ferron_container(network, config_file.path())
-        .await
-        .unwrap();
-
-    let port = ferron
-        .get_host_port_ipv4(ContainerPort::Tcp(80))
-        .await
-        .unwrap();
-    let base_url = format!("http://localhost:{}", port);
-    let client = reqwest::Client::new();
-
-    let cp_port = control_plane
-        .get_host_port_ipv4(ContainerPort::Tcp(9090))
-        .await
-        .unwrap();
-    let cp_url = format!("http://localhost:{}", cp_port);
-
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-
-    let resp = client
-        .get(format!("{}/webhook-test", base_url))
-        .header("X-Test-Cache-Control", "public,max-age=60")
-        .header("X-Test-Body", "cached")
-        .send()
-        .await
-        .unwrap();
+    let resp = ctx
+        .get_with_headers(
+            "/webhook-test",
+            &[
+                ("X-Test-Cache-Control", "public,max-age=60"),
+                ("X-Test-Body", "cached"),
+            ],
+        )
+        .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
-    let method = Method::from_bytes(b"PURGE").unwrap();
-    let resp = client
-        .request(method, format!("{}/webhook-test", base_url))
-        .send()
-        .await
-        .unwrap();
+    let resp = ctx.purge("/webhook-test").await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
-    // Query the mock control-plane's /received endpoint to verify the webhook
-    let resp = client
-        .get(format!("{}/received", cp_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let webhooks: Vec<serde_json::Value> = resp.json().await.unwrap();
+    let webhooks = control_plane.received_webhooks().await;
     assert!(
         !webhooks.is_empty(),
         "Expected at least one webhook to the control-plane"
