@@ -443,8 +443,8 @@ fn unknown_uni_stream_type_is_discarded() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
     let mut unknown = MockStream::new(conn.log.clone());
+    // It stays open, and the control stream is still read.
     unknown.feed(&[0x42, 0x01, 0x00]);
-    unknown.finish();
     conn.peer_unis.push_back(Box::new(unknown));
     let mut control = MockStream::new(conn.log.clone());
     control.feed(&control_wire(&[settings_frame(
@@ -454,7 +454,7 @@ fn unknown_uni_stream_type_is_discarded() {
 
     let events = drain_events(&mut plane, &mut conn).expect("no error");
     assert!(matches!(events.first(), Some(ControlEvent::Settings(_))));
-    assert!(plane.in_discard.is_none(), "discard stream drained");
+    assert!(plane.pending_uni.is_none());
 }
 
 #[test]
@@ -507,7 +507,7 @@ fn multi_byte_uni_stream_type_is_classified_incrementally() {
     sink.lock().push_back(None);
     let events = drain_events(&mut plane, &mut conn).expect("no error");
     assert!(events.is_empty());
-    assert!(plane.in_discard.is_none(), "discard stream drained");
+    assert!(plane.pending_uni.is_none());
 }
 
 #[test]

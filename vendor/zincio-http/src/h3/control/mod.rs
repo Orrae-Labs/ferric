@@ -20,7 +20,7 @@
 //! Rules enforced here, all from RFC 9114 Section 6.2: a second control
 //! stream, a push stream (server side), or a duplicate QPACK stream is
 //! `H3_STREAM_CREATION_ERROR`; an unknown (including reserved/grease) stream
-//! type is ignored, its data drained and discarded (never a connection
+//! type is ignored, reading it is aborted (never a connection
 //! error); the first frame of the control stream must be SETTINGS
 //! (`H3_MISSING_SETTINGS` otherwise);
 //! a second SETTINGS or any DATA/HEADERS/PUSH_PROMISE on the control
@@ -203,11 +203,6 @@ pub(crate) struct ControlStreams {
     in_encoder: Option<Box<dyn UniStream>>,
     in_decoder: Option<Box<dyn UniStream>>,
     pending_uni: Option<PendingUni>,
-    // A uni stream of unknown (or reserved, i.e. grease) type: drained and
-    // discarded (RFC 9114 Section 6.2: recipients of unknown stream types
-    // MUST discard the data or abort reading, and MUST NOT treat them as a
-    // connection error of any kind).
-    in_discard: Option<Box<dyn UniStream>>,
 
     // The connection's QPACK codecs, shared with the request streams. The
     // decoder's capacity is fixed by our own SETTINGS; the encoder is
@@ -242,7 +237,6 @@ impl ControlStreams {
             in_encoder: None,
             in_decoder: None,
             pending_uni: None,
-            in_discard: None,
             shared,
             settings_received: false,
             max_push_id: None,
@@ -613,23 +607,6 @@ impl ControlStreams {
                 }
             }
 
-            // Drain a stream of unknown type: its semantics are unknown,
-            // so every byte is discarded until it ends or is reset (RFC
-            // 9114 Section 6.2). Only one discard stream is serviced at a
-            // time; when it ends, the next poll accepts the peer's next
-            // stream.
-            if let Some(stream) = self.in_discard.as_mut() {
-                match stream.poll_recv(cx) {
-                    Poll::Ready(Ok(Some(_))) => progressed = true,
-                    Poll::Ready(Ok(None) | Err(TransportError::Reset { .. })) => {
-                        self.in_discard = None;
-                        progressed = true;
-                    }
-                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err.into())),
-                    Poll::Pending => {}
-                }
-            }
-
             if !progressed {
                 return Poll::Pending;
             }
@@ -728,11 +705,13 @@ impl ControlStreams {
                     self.in_decoder = Some(stream);
                 }
                 _ => {
-                    // Unknown or reserved (grease) stream type: its data
-                    // has no meaning to us, so it is discarded as it
-                    // arrives (RFC 9114 Section 6.2). This is never a
-                    // connection error.
-                    self.in_discard = Some(stream);
+                    // Unknown or reserved (grease) stream type. It is not
+                    // read, as it may stay open, and other streams wait
+                    // behind it (RFC 9114 Section 6.2). This is never a
+                    // connection error, so neither is a failure to stop it.
+                    let mut stream = stream;
+                    let _: Poll<Result<(), TransportError>> =
+                        stream.poll_stop_sending(cx, H3Error::StreamCreation.code());
                 }
             }
             return Poll::Ready(Ok(()));

@@ -832,3 +832,22 @@ async fn unknown_and_unused_streams_do_not_close_the_connection() {
     })
     .await;
 }
+
+// Requirement: a stream of an unknown type that stays open does not keep the
+// server from reading the control stream that follows, and the client is told
+// that nobody reads it (RFC 9114 Section 6.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_unknown_stream_does_not_block_the_control_stream() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |_| Box::pin(async { respond("ok") })).await;
+        let mut unknown = pair.client.open_uni().await.unwrap();
+        unknown.write_all(&[0x21, 0x00]).await.unwrap();
+        let stopped = unknown.stopped().await.unwrap();
+        assert_eq!(stopped.map(quinn::VarInt::into_inner), Some(0x0103));
+        let mut control = pair.client.open_uni().await.unwrap();
+        // A control stream has to start with SETTINGS, not with GOAWAY.
+        control.write_all(&[0x00, 0x07, 0x01, 0x00]).await.unwrap();
+        assert_eq!(pair.close_code().await, 0x010a);
+    })
+    .await;
+}

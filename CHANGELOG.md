@@ -438,6 +438,7 @@
 - **HTTP/3 accepts every valid length encoding**: Ferron closed an HTTP/3 connection with `H3_FRAME_ERROR` when a client wrote a frame type or length with more bytes than necessary, which QUIC allows.
 - **HTTP/3 tolerates streams that a client opens and drops**: Ferron closed an HTTP/3 connection when the client ended or reset a unidirectional stream before its type arrived, or reset a stream of an unknown type. Such streams are now ignored.
 - **`h3_*` settings that cannot be used are refused**: `h3_qpack_max_table_capacity` above 1073741823, and `h3_qpack_blocked_streams` or `h3_max_field_section_size` above 4611686018427387903, broke every HTTP/3 connection. They are now a configuration error, and `ferron validate` reports them.
+- **HTTP/3 clients that open streams of unknown types**: such a stream kept Ferron from reading the control stream and the compression streams that the client opened after it. Ferron now stops the unknown stream and reads the others.
 
 #### HTTP basic authentication
 
