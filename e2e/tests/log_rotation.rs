@@ -110,7 +110,7 @@ async fn test_log_rotation_basic() {
         "Expected rotated log file access.log.1 to exist after generating enough requests"
     );
 
-    let rotated_content = std::fs::read_to_string(access_log_1).unwrap_or_default();
+    let rotated_content = std::fs::read_to_string(access_log_1).expect("Failed to read log file");
     assert!(
         !rotated_content.is_empty(),
         "Rotated log file should contain log entries"
@@ -279,7 +279,7 @@ async fn test_log_rotation_disabled() {
         "Expected no rotated files when rotation is disabled"
     );
 
-    let content = std::fs::read_to_string(access_log).unwrap_or_default();
+    let content = std::fs::read_to_string(access_log).expect("Failed to read log file");
     assert!(!content.is_empty(), "Log file should contain entries");
 
     container.stop().await.unwrap();

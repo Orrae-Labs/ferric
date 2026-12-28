@@ -144,8 +144,8 @@ async fn test_access_log_per_host_interpolation() {
         "Expected host2.example.com/access.log to exist"
     );
 
-    let host1_content = std::fs::read_to_string(&host1_log).unwrap_or_default();
-    let host2_content = std::fs::read_to_string(&host2_log).unwrap_or_default();
+    let host1_content = std::fs::read_to_string(&host1_log).expect("Failed to read log file");
+    let host2_content = std::fs::read_to_string(&host2_log).expect("Failed to read log file");
     assert!(
         !host1_content.is_empty(),
         "Host1 log file should contain entries"
@@ -217,7 +217,7 @@ async fn test_access_log_env_variable_interpolation() {
 
     tokio::time::sleep(std::time::Duration::from_millis(500)).await; // Wait until logs flush
 
-    let content = std::fs::read_to_string(&log_file).unwrap_or_default();
+    let content = std::fs::read_to_string(&log_file).expect("Failed to read log file");
     assert!(!content.is_empty(), "Log file should contain entries");
 
     container.stop().await.unwrap();

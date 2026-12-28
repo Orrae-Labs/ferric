@@ -169,6 +169,112 @@ async fn create_ferron_container(
         .await
 }
 
+fn client_config_with_verifier(verifier: OcspRecorder) -> rustls::ClientConfig {
+    rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth()
+}
+
+async fn https_request(port: u16, client_config: Arc<rustls::ClientConfig>) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || {
+        use rustls::StreamOwned;
+        use rustls::client::ClientConnection;
+        use std::io::Read;
+        use std::net::TcpStream;
+
+        let server_name = ServerName::try_from("localhost").map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid dnsname: {}", e),
+            )
+        })?;
+
+        let tcp = TcpStream::connect(("127.0.0.1", port))?;
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+        tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
+
+        let conn = ClientConnection::new(client_config, server_name)
+            .map_err(|e| std::io::Error::other(format!("tls conn error: {}", e)))?;
+        let mut stream = StreamOwned::new(conn, tcp);
+
+        stream.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+
+        let mut response = Vec::new();
+        let read_result = stream.read_to_end(&mut response);
+        if response.is_empty() {
+            read_result?;
+        }
+        Ok(())
+    })
+    .await
+    .expect("spawn_blocking failed")
+}
+
+async fn poll_tcp_staple(port: u16, attempts: usize) -> Option<Vec<u8>> {
+    let recorder = Arc::new(Mutex::new(None));
+    let client_config = Arc::new(client_config_with_verifier(OcspRecorder::new(
+        recorder.clone(),
+    )));
+
+    for _ in 0..attempts {
+        let _retried_on_error = https_request(port, client_config.clone()).await;
+
+        let staple = recorder.lock().take();
+        if staple.is_some() {
+            return staple;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+
+    None
+}
+
+async fn poll_quic_staple(port: u16) -> Option<Vec<u8>> {
+    let recorder = Arc::new(Mutex::new(None));
+
+    // The first handshake may only trigger the server's background OCSP fetch.
+    for _ in 0..10 {
+        let mut tls_config = client_config_with_verifier(OcspRecorder::new(recorder.clone()));
+        tls_config.enable_early_data = true;
+        tls_config.alpn_protocols = vec![b"h3".to_vec()];
+
+        let mut client_endpoint =
+            h3_quinn::quinn::Endpoint::client("0.0.0.0:0".parse().unwrap()).unwrap();
+
+        let client_config = quinn::ClientConfig::new(Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls_config).unwrap(),
+        ));
+        client_endpoint.set_default_client_config(client_config);
+
+        let Ok(_connection) = client_endpoint
+            .connect(
+                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), port)),
+                "localhost",
+            )
+            .unwrap()
+            .await
+        else {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            continue;
+        };
+
+        // Give verifier a moment to run and record OCSP bytes
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        let staple = recorder.lock().take();
+        if staple.is_some() {
+            return staple;
+        }
+
+        client_endpoint.wait_idle().await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+
+    None
+}
+
 #[tokio::test]
 async fn test_ocsp_stapling_quic() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -230,68 +336,11 @@ async fn test_ocsp_stapling_quic() {
         .await
         .unwrap();
 
-    let recorder = Arc::new(Mutex::new(None));
-
-    // Try multiple times, because the first handshake may trigger the background fetch.
-    let mut saw_staple = false;
-    for _ in 0..10 {
-        let mut tls_config = rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(OcspRecorder::new(recorder.clone())))
-            .with_no_client_auth();
-
-        tls_config.enable_early_data = true;
-        tls_config.alpn_protocols = vec![b"h3".to_vec()];
-
-        let mut client_endpoint =
-            h3_quinn::quinn::Endpoint::client("0.0.0.0:0".parse().unwrap()).unwrap();
-
-        let client_config = quinn::ClientConfig::new(Arc::new(
-            quinn::crypto::rustls::QuicClientConfig::try_from(tls_config).unwrap(),
-        ));
-        client_endpoint.set_default_client_config(client_config);
-
-        let conn = client_endpoint
-            .connect(
-                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), port)),
-                "localhost",
-            )
-            .unwrap()
-            .await;
-
-        if conn.is_err() {
-            // Could be temporary; wait and retry
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            continue;
-        }
-
-        let _conn = conn.unwrap();
-
-        // Give verifier a moment to run and record OCSP bytes
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
-        if let Some(bytes) = recorder.lock().clone()
-            && !bytes.is_empty()
-        {
-            saw_staple = true;
-            break;
-        }
-
-        client_endpoint.wait_idle().await;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    }
-
-    assert!(
-        saw_staple,
-        "Expected to see an OCSP stapled response after retries"
-    );
-
-    if let Some(bytes) = recorder.lock().clone() {
-        verify_ocsp_response(&bytes, &server_cert, &cert_dir.path().join("ca.crt"))
-            .expect("OCSP response verification failed");
-    } else {
-        panic!("OCSP recorder has no bytes");
-    }
+    let staple = poll_quic_staple(port)
+        .await
+        .expect("Expected to see an OCSP stapled response after retries");
+    verify_ocsp_response(&staple, &server_cert, &cert_dir.path().join("ca.crt"))
+        .expect("OCSP response verification failed");
 
     ferron.stop().await.unwrap();
 }
@@ -423,76 +472,11 @@ async fn test_ocsp_stapling_tcp() {
     let ca_file = cert_dir.path().join("ca.crt");
     assert!(ca_file.exists(), "ca.crt should exist for verification");
 
-    let recorder = Arc::new(Mutex::new(None));
-    let verifier = Arc::new(OcspRecorder::new(recorder.clone()));
-    let client_config = Arc::new(
-        rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth(),
-    );
-
-    let mut saw_staple = false;
-    for _ in 0..25 {
-        let client_cfg = client_config.clone();
-        let port_copy = port;
-        // Perform blocking TCP+TLS handshake in a spawn_blocking to avoid blocking the async runtime
-        // This could be done with `tokio_rustls` though, but it's not strictly needed,
-        // since it's test code after all...
-        let _res = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            use rustls::StreamOwned;
-            use rustls::client::ClientConnection;
-            use std::io::{Read, Write};
-            use std::net::TcpStream;
-
-            let server_name = ServerName::try_from("localhost").map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("invalid dnsname: {}", e),
-                )
-            })?;
-
-            let tcp = TcpStream::connect(("127.0.0.1", port_copy))?;
-            tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-            tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
-
-            let conn = ClientConnection::new(client_cfg, server_name)
-                .map_err(|e| std::io::Error::other(format!("tls conn error: {}", e)))?;
-            let mut stream = StreamOwned::new(conn, tcp);
-
-            stream.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
-
-            let mut buf = Vec::new();
-            let res = stream.read_to_end(&mut buf);
-            if buf.is_empty() {
-                res?;
-            }
-            Ok(())
-        })
+    let staple = poll_tcp_staple(port, 25)
         .await
-        .expect("spawn_blocking failed");
-
-        if let Some(bytes) = recorder.lock().clone()
-            && !bytes.is_empty()
-        {
-            saw_staple = true;
-            break;
-        }
-
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-
-    assert!(
-        saw_staple,
-        "Expected OCSP stapled response visible via rustls client"
-    );
-
-    if let Some(bytes) = recorder.lock().clone() {
-        verify_ocsp_response(&bytes, &server_cert, &cert_dir.path().join("ca.crt"))
-            .expect("OCSP response verification failed");
-    } else {
-        panic!("OCSP recorder has no bytes");
-    }
+        .expect("Expected OCSP stapled response visible via rustls client");
+    verify_ocsp_response(&staple, &server_cert, &cert_dir.path().join("ca.crt"))
+        .expect("OCSP response verification failed");
 
     ferron.stop().await.unwrap();
 }
@@ -561,54 +545,10 @@ async fn test_ocsp_stapling_down() {
     // Simulate "taking the OCSP stapler down"
     ocsp.stop().await.unwrap();
 
-    let recorder = Arc::new(Mutex::new(None));
-    let verifier = Arc::new(OcspRecorder::new(recorder.clone()));
-    let client_config = Arc::new(
-        rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth(),
-    );
-
-    let client_cfg = client_config.clone();
-    let port_copy = port;
-    // Perform blocking TCP+TLS handshake in a spawn_blocking to avoid blocking the async runtime
-    // This could be done with `tokio_rustls` though, but it's not strictly needed,
-    // since it's test code after all...
-    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        use rustls::StreamOwned;
-        use rustls::client::ClientConnection;
-        use std::io::{Read, Write};
-        use std::net::TcpStream;
-
-        let server_name = ServerName::try_from("localhost").map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("invalid dnsname: {}", e),
-            )
-        })?;
-
-        let tcp = TcpStream::connect(("127.0.0.1", port_copy))?;
-        tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-        tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
-
-        let conn = ClientConnection::new(client_cfg, server_name)
-            .map_err(|e| std::io::Error::other(format!("tls conn error: {}", e)))?;
-        let mut stream = StreamOwned::new(conn, tcp);
-
-        stream.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
-
-        let mut buf = Vec::new();
-        let res = stream.read_to_end(&mut buf);
-        if buf.is_empty() {
-            res?;
-        }
-
-        Ok(())
-    })
-    .await
-    .expect("spawn_blocking failed")
-    .expect("HTTPS request failed");
+    let client_config = client_config_with_verifier(OcspRecorder::default());
+    https_request(port, Arc::new(client_config))
+        .await
+        .expect("HTTPS request failed");
 
     // TLS should still work even if OCSP stapling is down
 
@@ -678,67 +618,10 @@ async fn test_ocsp_stapling_signature_forgery() {
     let ca_file = cert_dir.path().join("ca.crt");
     assert!(ca_file.exists(), "ca.crt should exist for verification");
 
-    let recorder = Arc::new(Mutex::new(None));
-    let verifier = Arc::new(OcspRecorder::new(recorder.clone()));
-    let client_config = Arc::new(
-        rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth(),
-    );
-
-    let mut saw_staple = false;
-    for _ in 0..4 {
-        let client_cfg = client_config.clone();
-        let port_copy = port;
-        // Perform blocking TCP+TLS handshake in a spawn_blocking to avoid blocking the async runtime
-        // This could be done with `tokio_rustls` though, but it's not strictly needed,
-        // since it's test code after all...
-        let _res = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            use rustls::StreamOwned;
-            use rustls::client::ClientConnection;
-            use std::io::{Read, Write};
-            use std::net::TcpStream;
-
-            let server_name = ServerName::try_from("localhost").map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("invalid dnsname: {}", e),
-                )
-            })?;
-
-            let tcp = TcpStream::connect(("127.0.0.1", port_copy))?;
-            tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-            tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
-
-            let conn = ClientConnection::new(client_cfg, server_name)
-                .map_err(|e| std::io::Error::other(format!("tls conn error: {}", e)))?;
-            let mut stream = StreamOwned::new(conn, tcp);
-
-            stream.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
-
-            let mut buf = Vec::new();
-            let res = stream.read_to_end(&mut buf);
-            if buf.is_empty() {
-                res?;
-            }
-            Ok(())
-        })
-        .await
-        .expect("spawn_blocking failed");
-
-        if let Some(bytes) = recorder.lock().clone()
-            && !bytes.is_empty()
-        {
-            saw_staple = true;
-            break;
-        }
-
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-
+    // FIXME: this also passes when every handshake fails, because `poll_tcp_staple` drops the errors.
+    let staple = poll_tcp_staple(port, 4).await;
     assert!(
-        !saw_staple,
+        staple.is_none(),
         "Expected OCSP stapled response rejected due to forgery"
     );
 
@@ -808,76 +691,11 @@ async fn test_ocsp_stapling_intermediate_signer() {
     let ca_file = cert_dir.path().join("ca.crt");
     assert!(ca_file.exists(), "ca.crt should exist for verification");
 
-    let recorder = Arc::new(Mutex::new(None));
-    let verifier = Arc::new(OcspRecorder::new(recorder.clone()));
-    let client_config = Arc::new(
-        rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth(),
-    );
-
-    let mut saw_staple = false;
-    for _ in 0..25 {
-        let client_cfg = client_config.clone();
-        let port_copy = port;
-        // Perform blocking TCP+TLS handshake in a spawn_blocking to avoid blocking the async runtime
-        // This could be done with `tokio_rustls` though, but it's not strictly needed,
-        // since it's test code after all...
-        let _res = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            use rustls::StreamOwned;
-            use rustls::client::ClientConnection;
-            use std::io::{Read, Write};
-            use std::net::TcpStream;
-
-            let server_name = ServerName::try_from("localhost").map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("invalid dnsname: {}", e),
-                )
-            })?;
-
-            let tcp = TcpStream::connect(("127.0.0.1", port_copy))?;
-            tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-            tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
-
-            let conn = ClientConnection::new(client_cfg, server_name)
-                .map_err(|e| std::io::Error::other(format!("tls conn error: {}", e)))?;
-            let mut stream = StreamOwned::new(conn, tcp);
-
-            stream.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
-
-            let mut buf = Vec::new();
-            let res = stream.read_to_end(&mut buf);
-            if buf.is_empty() {
-                res?;
-            }
-            Ok(())
-        })
+    let staple = poll_tcp_staple(port, 25)
         .await
-        .expect("spawn_blocking failed");
-
-        if let Some(bytes) = recorder.lock().clone()
-            && !bytes.is_empty()
-        {
-            saw_staple = true;
-            break;
-        }
-
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-
-    assert!(
-        saw_staple,
-        "Expected OCSP stapled response visible via rustls client"
-    );
-
-    if let Some(bytes) = recorder.lock().clone() {
-        verify_ocsp_response(&bytes, &server_cert, &cert_dir.path().join("ca.crt"))
-            .expect("OCSP response verification failed");
-    } else {
-        panic!("OCSP recorder has no bytes");
-    }
+        .expect("Expected OCSP stapled response visible via rustls client");
+    verify_ocsp_response(&staple, &server_cert, &cert_dir.path().join("ca.crt"))
+        .expect("OCSP response verification failed");
 
     ferron.stop().await.unwrap();
 }

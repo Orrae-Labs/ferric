@@ -132,7 +132,7 @@ async fn test_intercept_errors_true() {
         .expect("request failed");
 
     assert_eq!(resp.status(), 503, "Expected 503 Service Unavailable");
-    let body = resp.text().await.unwrap_or_default();
+    let body = resp.text().await.expect("Failed to read response body");
     assert!(
         !body.contains("unstable"),
         "With intercept_errors true, body should NOT contain backend content ('unstable'), got: {body}"
@@ -149,7 +149,7 @@ async fn test_intercept_errors_true() {
         .await
         .expect("request failed");
     assert_eq!(resp.status(), 404, "Expected 404 Not Found");
-    let body = resp.text().await.unwrap_or_default();
+    let body = resp.text().await.expect("Failed to read response body");
     assert!(
         !body.contains("Cannot GET"),
         "With intercept_errors true, body should NOT contain Express 404 body, got: {body}"
@@ -174,7 +174,7 @@ async fn test_intercept_errors_default_passthrough() {
         .expect("request failed");
 
     assert_eq!(resp.status(), 503, "Expected 503 Service Unavailable");
-    let body = resp.text().await.unwrap_or_default();
+    let body = resp.text().await.expect("Failed to read response body");
     assert!(
         body.contains("unstable"),
         "Without intercept_errors, body should contain backend content ('unstable'), got: {body}"
@@ -187,7 +187,7 @@ async fn test_intercept_errors_default_passthrough() {
         .await
         .expect("request failed");
     assert_eq!(resp.status(), 404, "Expected 404 Not Found");
-    let body = resp.text().await.unwrap_or_default();
+    let body = resp.text().await.expect("Failed to read response body");
     assert!(
         body.contains("Cannot GET"),
         "Without intercept_errors, body should contain Express 404 body ('Cannot GET'), got: {body}"
@@ -213,7 +213,7 @@ async fn test_intercept_errors_successful_requests_unaffected() {
         .await
         .expect("request failed");
     assert_eq!(resp.status(), 200, "Expected 200 OK");
-    let body = resp.text().await.unwrap_or_default();
+    let body = resp.text().await.expect("Failed to read response body");
     assert_eq!(
         body.trim(),
         "Hello, World!",
@@ -227,7 +227,7 @@ async fn test_intercept_errors_successful_requests_unaffected() {
         .await
         .expect("request failed");
     assert_eq!(resp.status(), 200, "Expected 200 OK");
-    let body = resp.text().await.unwrap_or_default();
+    let body = resp.text().await.expect("Failed to read response body");
     assert_eq!(
         body.trim(),
         "backend",

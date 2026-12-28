@@ -13,7 +13,7 @@ async fn exec_curl_unix(
     socket_path: &str,
     host: &str,
     uri: &str,
-) -> Result<(i64, String, String), Box<dyn std::error::Error>> {
+) -> Result<(u16, String, String), Box<dyn std::error::Error>> {
     use testcontainers::core::ExecCommand;
 
     let url = format!("http://{host}{uri}");
@@ -32,18 +32,24 @@ async fn exec_curl_unix(
     let mut result = container.exec(exec).await?;
     let stdout = result.stdout_to_vec().await?;
     let stderr = result.stderr_to_vec().await?;
-    let _exit_code = result.exit_code().await?.unwrap_or(-1);
+    let exit_code = result.exit_code().await?;
 
-    let stdout_str = String::from_utf8_lossy(&stdout).to_string();
+    let stdout_str = String::from_utf8_lossy(&stdout);
     let stderr_str = String::from_utf8_lossy(&stderr).to_string();
 
-    // curl -w prints http_code on last line
-    let mut lines: Vec<&str> = stdout_str.lines().collect();
-    let code_str = lines.pop().unwrap_or("0");
-    let code: i64 = code_str.parse().unwrap_or(0);
-    let body = lines.join("\n");
+    if exit_code != Some(0) {
+        return Err(format!("curl exited with {exit_code:?}, stderr={stderr_str}").into());
+    }
 
-    Ok((code, body, stderr_str))
+    // curl -w prints http_code on last line
+    let (body, code_str) = stdout_str
+        .rsplit_once('\n')
+        .ok_or_else(|| format!("curl printed no status line: {stdout_str:?}"))?;
+    let code = code_str
+        .parse()
+        .map_err(|e| format!("invalid curl status {code_str:?}: {e}"))?;
+
+    Ok((code, body.to_string(), stderr_str))
 }
 
 async fn exec_test_socket_exists(
@@ -74,6 +80,8 @@ async fn wait_for_socket_in_container(
     false
 }
 
+// FIXME: this can pass without testing the port. The exec does not wait for curl to exit, so a
+// missing exit code counts as a refused connection, and so does an exec error.
 async fn exec_curl_tcp_should_fail(container: &ContainerAsync<GenericImage>, port: u16) -> bool {
     use testcontainers::core::ExecCommand;
     let url = format!("http://127.0.0.1:{}/", port);

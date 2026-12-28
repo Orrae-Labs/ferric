@@ -133,7 +133,7 @@ async fn test_buffer() {
         .expect("Request failed");
 
     assert_eq!(resp.status(), 200, "Expected 200 OK");
-    let body = resp.text().await.unwrap_or_default();
+    let body = resp.text().await.expect("Failed to read response body");
     assert_eq!(
         body.trim(),
         "Hello, World!",
