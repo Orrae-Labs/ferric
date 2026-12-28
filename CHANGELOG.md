@@ -453,6 +453,7 @@
 - **Unused and stalled HTTP/2 connections are closed**: Ferron closes an HTTP/2 connection after 60 seconds without an open request, or when the client takes none of the data that waits for it for 60 seconds. Clients that send request headers in parts have 30 seconds to complete them, now also for requests without a body. These limits were missing before. Long uploads, event streams and WebSockets are not affected.
 - **The limits on HTTP/2 resets are rates**: Ferron closed an HTTP/2 connection after 20 requests that the client had cancelled before their response, counted over its whole life, so a busy connection ended after ordinary cancellations. It now allows 100 at once and gives back up to 33 a second. Requests that Ferron has to reset because the client broke the protocol count too, and refused requests count towards the limit of 1,024 for such errors, which refills in the same way.
 - **HTTP/2 frames without data are limited**: Ferron closes an HTTP/2 connection that sends more than 1,000 empty data frames at once, or more than 100 a second for longer, without ending the request.
+- **A client can't fill the log with HTTP/2 stream errors**: each refused or failed HTTP/2 request logged a line. Ferron now logs the first 20 errors of a connection and then one a second, and adds the number of errors that it left out.
 
 #### HTTP basic authentication
 

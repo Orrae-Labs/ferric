@@ -1568,3 +1568,21 @@ fn empty_data_frames_are_limited() {
         }
     }
 }
+
+#[test]
+fn a_flood_of_stream_errors_is_reported_in_few_lines() {
+    let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let (_client, server) = tokio::io::duplex(1 << 16);
+    let sink = reports.clone();
+    let mut conn = Connection::new(server, None).with_stream_error_callback(Arc::new(
+        move |error: std::io::Error| sink.lock().push(error.to_string()),
+    ));
+    for id in 0..500 {
+        conn.report_stream_error(id, "refused");
+    }
+    conn.report_unreported();
+    let reports = reports.lock();
+    assert_eq!(reports.len(), 21, "{reports:?}");
+    assert!(reports[0].contains("stream 0 "), "{}", reports[0]);
+    assert!(reports[20].contains("480 more"), "{}", reports[20]);
+}

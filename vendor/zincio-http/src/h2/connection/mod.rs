@@ -49,6 +49,10 @@ pub(super) const DEFAULT_UNANSWERED_RESETS: usize = 100;
 /// second.
 const EMPTY_DATA_BURST: u64 = 1000;
 const EMPTY_DATA_PER_SECOND: u64 = 100;
+/// How many stream failures of a connection are reported in a burst, and then
+/// each second.
+const REPORT_BURST: u64 = 20;
+const REPORTS_PER_SECOND: u64 = 1;
 /// How long a connection stays open without a stream by default.
 pub(super) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the peer may take none of our output by default.
@@ -287,6 +291,10 @@ pub struct Connection<Io> {
     frame_buffer: Vec<u8>,
     /// Invoked with a [`std::io::Error`] whenever a stream fails.
     stream_error_callback: Option<crate::StreamErrorCallback>,
+    /// Limits how many stream failures are reported.
+    reports: RateBudget,
+    /// The failures that were not reported.
+    unreported: u64,
     /// First connection-level protocol error seen (set by [`Connection::goaway`]).
     connection_error: Option<std::io::Error>,
 }
@@ -355,6 +363,8 @@ where
             date_cache: Arc::new(DateCache::new()),
             frame_buffer: Vec::new(),
             stream_error_callback: None,
+            reports: RateBudget::new(REPORT_BURST, REPORTS_PER_SECOND, Instant::now()),
+            unreported: 0,
             connection_error: None,
         }
     }
@@ -377,15 +387,35 @@ where
         self
     }
 
-    /// Reports a stream failure to the configured callback, if any.
+    /// Reports a stream failure to the configured callback, if any. A client
+    /// can cause many, so most of a flood are only counted.
     #[inline]
-    pub(crate) fn report_stream_error(&self, stream_id: u32, message: impl Into<String>) {
-        if let Some(callback) = self.stream_error_callback.as_ref() {
-            let error = crate::stream_error_io_error(format!(
-                "HTTP/2 stream {stream_id} error: {}",
-                message.into()
-            ));
-            callback(error);
+    pub(crate) fn report_stream_error(&mut self, stream_id: u32, message: impl Into<String>) {
+        let Some(callback) = self.stream_error_callback.as_ref() else {
+            return;
+        };
+        if !self.reports.take(Instant::now()) {
+            self.unreported = self.unreported.saturating_add(1);
+            return;
+        }
+        let message = message.into();
+        let mut text = format!("HTTP/2 stream {stream_id} error: {message}");
+        if self.unreported > 0 {
+            let count = std::mem::take(&mut self.unreported);
+            text.push_str(&format!(" ({count} more before this one)"));
+        }
+        callback(crate::stream_error_io_error(text));
+    }
+
+    /// Reports how many failures were only counted, when the connection ends.
+    fn report_unreported(&mut self) {
+        if self.unreported > 0
+            && let Some(callback) = self.stream_error_callback.as_ref()
+        {
+            let count = std::mem::take(&mut self.unreported);
+            callback(crate::stream_error_io_error(format!(
+                "HTTP/2 connection ended with {count} more stream errors"
+            )));
         }
     }
 
@@ -434,6 +464,23 @@ where
     #[inline]
     pub async fn handle<F, Fut, ResB, ResBE, ResE>(
         mut self,
+        request_fn: Arc<F>,
+        options: ConnectionOptions,
+    ) -> std::io::Result<()>
+    where
+        F: Fn(Request<Incoming>) -> Fut + 'static,
+        Fut: Future<Output = Result<Response<ResB>, ResE>> + 'static,
+        ResB: Body<Data = Bytes, Error = ResBE> + Unpin + 'static,
+        ResBE: std::error::Error + 'static,
+        ResE: std::error::Error + 'static,
+    {
+        let result = self.serve(request_fn, options).await;
+        self.report_unreported();
+        result
+    }
+
+    async fn serve<F, Fut, ResB, ResBE, ResE>(
+        &mut self,
         request_fn: Arc<F>,
         options: ConnectionOptions,
     ) -> std::io::Result<()>
