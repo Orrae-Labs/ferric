@@ -12,6 +12,8 @@ use testcontainers::{
 
 mod common;
 
+const RELOADED_HEADER: &str = "x-config-reloaded";
+
 async fn create_ferron_container(
     webroot_dir: &Path,
     config_file: &Path,
@@ -37,7 +39,7 @@ async fn create_ferron_container(
         .await
 }
 
-fn canary_config(variant_entries: &str) -> String {
+fn canary_config(variant_entries: &str, host_directives: &str) -> String {
     format!(
         r#"
 *:80 {{
@@ -45,11 +47,56 @@ fn canary_config(variant_entries: &str) -> String {
     affinity cookie ab_variant
     {variant_entries}
   }}
+  {host_directives}
   root "/var/www/ferron/{{{{canary.variant}}}}"
   index index.html
 }}
 "#
     )
+}
+
+async fn reload_with_variants(
+    container: &ContainerAsync<GenericImage>,
+    config_file: &mut tempfile::NamedTempFile,
+    variant_entries: &str,
+) {
+    let config = canary_config(
+        variant_entries,
+        &format!("header {RELOADED_HEADER} \"yes\""),
+    );
+    config_file.as_file_mut().seek(SeekFrom::Start(0)).unwrap();
+    config_file.as_file_mut().set_len(0).unwrap();
+    config_file
+        .as_file_mut()
+        .write_all(config.as_bytes())
+        .unwrap();
+
+    testcontainers::bollard::Docker::connect_with_local_defaults()
+        .unwrap()
+        .kill_container(
+            container.id(),
+            Some(KillContainerOptionsBuilder::new().signal("SIGHUP").build()),
+        )
+        .await
+        .unwrap();
+}
+
+/// Repeats the request until the configuration of [`reload_with_variants`]
+/// answers it.
+async fn fetch_reloaded(client: &reqwest::Client, port: u16, cookie: &str) -> String {
+    for _ in 0..100 {
+        let response = client
+            .get(format!("http://localhost:{port}/"))
+            .header(reqwest::header::COOKIE, format!("ab_variant={cookie}"))
+            .send()
+            .await
+            .expect("a reload must not refuse or drop requests");
+        if response.headers().contains_key(RELOADED_HEADER) {
+            return response.text().await.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("Ferron did not serve the rewritten configuration");
 }
 
 async fn fetch(client: &reqwest::Client, port: u16, cookie: Option<&str>) -> String {
@@ -68,7 +115,7 @@ async fn test_canary_sticky_cookie_affinity() {
     let mut config_file = common::create_temp_file();
     config_file
         .as_file_mut()
-        .write_all(canary_config("variant stable 50\n    variant next 50").as_bytes())
+        .write_all(canary_config("variant stable 50\n    variant next 50", "").as_bytes())
         .unwrap();
 
     let container = create_ferron_container(webroot_dir.path(), config_file.path())
@@ -112,7 +159,7 @@ async fn test_canary_ip_fallback_without_cookie() {
     let mut config_file = common::create_temp_file();
     config_file
         .as_file_mut()
-        .write_all(canary_config("variant stable 50\n    variant next 50").as_bytes())
+        .write_all(canary_config("variant stable 50\n    variant next 50", "").as_bytes())
         .unwrap();
 
     let container = create_ferron_container(webroot_dir.path(), config_file.path())
@@ -141,7 +188,7 @@ async fn test_canary_reload_preserves_affinity() {
     let mut config_file = common::create_temp_file();
     config_file
         .as_file_mut()
-        .write_all(canary_config("variant stable 90\n    variant next 10").as_bytes())
+        .write_all(canary_config("variant stable 90\n    variant next 10", "").as_bytes())
         .unwrap();
 
     let container = create_ferron_container(webroot_dir.path(), config_file.path())
@@ -157,24 +204,14 @@ async fn test_canary_reload_preserves_affinity() {
     let before = fetch(&client, port, Some(cookie)).await;
     assert!(before == "STABLE CONTENT" || before == "NEXT CONTENT");
 
-    config_file.as_file_mut().seek(SeekFrom::Start(0)).unwrap();
-    config_file.as_file_mut().set_len(0).unwrap();
-    config_file
-        .as_file_mut()
-        .write_all(canary_config("variant stable 90\n    variant next 10").as_bytes())
-        .unwrap();
+    reload_with_variants(
+        &container,
+        &mut config_file,
+        "variant stable 90\n    variant next 10",
+    )
+    .await;
 
-    testcontainers::bollard::Docker::connect_with_local_defaults()
-        .unwrap()
-        .kill_container(
-            container.id(),
-            Some(KillContainerOptionsBuilder::new().signal("SIGHUP").build()),
-        )
-        .await
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-
-    assert_eq!(fetch(&client, port, Some(cookie)).await, before);
+    assert_eq!(fetch_reloaded(&client, port, cookie).await, before);
 
     container.stop().await.unwrap();
 }
@@ -187,7 +224,7 @@ async fn test_canary_reload_weight_change_moves_few_keys() {
     let mut config_file = common::create_temp_file();
     config_file
         .as_file_mut()
-        .write_all(canary_config("variant stable 50\n    variant next 50").as_bytes())
+        .write_all(canary_config("variant stable 50\n    variant next 50", "").as_bytes())
         .unwrap();
 
     let container = create_ferron_container(webroot_dir.path(), config_file.path())
@@ -208,26 +245,16 @@ async fn test_canary_reload_weight_change_moves_few_keys() {
         collected
     };
 
-    config_file.as_file_mut().seek(SeekFrom::Start(0)).unwrap();
-    config_file.as_file_mut().set_len(0).unwrap();
-    config_file
-        .as_file_mut()
-        .write_all(canary_config("variant stable 55\n    variant next 45").as_bytes())
-        .unwrap();
-
-    testcontainers::bollard::Docker::connect_with_local_defaults()
-        .unwrap()
-        .kill_container(
-            container.id(),
-            Some(KillContainerOptionsBuilder::new().signal("SIGHUP").build()),
-        )
-        .await
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    reload_with_variants(
+        &container,
+        &mut config_file,
+        "variant stable 55\n    variant next 45",
+    )
+    .await;
 
     let mut unchanged = 0;
     for (cookie, variant) in cookies.iter().zip(before.iter()) {
-        if &fetch(&client, port, Some(cookie)).await == variant {
+        if &fetch_reloaded(&client, port, cookie).await == variant {
             unchanged += 1;
         }
     }
@@ -261,7 +288,7 @@ async fn test_canary_ferron_sets_sticky_cookie() {
     config_file
         .as_file_mut()
         .write_all(
-            canary_config("set_cookie\n    variant stable 50\n    variant next 50").as_bytes(),
+            canary_config("set_cookie\n    variant stable 50\n    variant next 50", "").as_bytes(),
         )
         .unwrap();
 
