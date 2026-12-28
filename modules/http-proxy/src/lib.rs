@@ -32,13 +32,12 @@ pub mod fuzz {
     };
 }
 
-use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use ferron_observability::build_composite_sink;
-use parking_lot::RwLock;
 use rustc_hash::FxBuildHasher;
 use types::retry_budget::SharedRetryBudget;
 
@@ -83,7 +82,7 @@ type AlgorithmCache =
 pub struct ProxyState {
     /// Connection pool manager, lazily initialized on first use so we can
     /// read the global `concurrent_conns` limit from config first.
-    conn_manager: RwLock<Option<Arc<crate::connections::ConnectionManager>>>,
+    conn_manager: OnceLock<Arc<crate::connections::ConnectionManager>>,
     /// Circuit breaker state tracking per upstream.
     circuit_breaker_state: types::circuit::CircuitBreakerStateMap,
     /// Connection tracking state for LeastConnections/TwoRandomChoices.
@@ -109,7 +108,7 @@ impl ProxyState {
     #[inline]
     fn new() -> Self {
         Self {
-            conn_manager: RwLock::new(None),
+            conn_manager: OnceLock::new(),
             circuit_breaker_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
             conn_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
             ewma_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
@@ -141,23 +140,12 @@ impl ProxyState {
     /// Get or create the connection manager using the globally configured limit.
     #[inline]
     fn get_conn_manager(&self) -> Arc<crate::connections::ConnectionManager> {
-        let guard = self.conn_manager.read();
-        if let Some(cm) = &*guard {
-            return Arc::clone(cm);
-        }
-        drop(guard);
-
-        let mut guard = self.conn_manager.write();
-        if let Some(cm) = &*guard {
-            return Arc::clone(cm);
-        }
-
-        let limit = GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
-        let cm = Arc::new(crate::connections::ConnectionManager::with_global_limit(
-            limit,
-        ));
-        *guard = Some(Arc::clone(&cm));
-        cm
+        Arc::clone(self.conn_manager.get_or_init(|| {
+            let limit = GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
+            Arc::new(crate::connections::ConnectionManager::with_global_limit(
+                limit,
+            ))
+        }))
     }
 
     /// Spawn health check task for the given config (idempotent).
