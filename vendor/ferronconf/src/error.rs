@@ -98,7 +98,7 @@ impl fmt::Display for ParseErrorKind {
             }
             Self::ExpectedValue { found } => write!(f, "Expected a value, got {found}"),
             Self::ExpectedVariableName { found } => {
-                write!(f, "Expected the name of a variable and '}}}}', got {found}")
+                write!(f, "Expected the name of a variable, got {found}")
             }
             Self::BlocksTooDeep => {
                 write!(f, "Blocks are nested deeper than {MAX_BLOCK_DEPTH} levels")

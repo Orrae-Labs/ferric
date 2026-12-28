@@ -2251,6 +2251,12 @@ fn values_of(config: &Config) -> String {
 
 // Requirement: blank lines are counted for the statement after them, with each kind of line end.
 #[test]
+fn a_comment_ends_before_all_carriage_returns() {
+    let config = Config::from_str("# a\r\r\nb # c \r\r").unwrap();
+    assert_eq!(config.to_string(), "# a\n\nb # c ");
+}
+
+#[test]
 fn blank_lines_are_counted() {
     for (text, expected) in [
         ("a\n\n\nb\nc", [Some(2), None]),
@@ -2453,4 +2459,27 @@ fn a_directive_is_not_a_host_of_the_block_on_the_next_line() {
         hosts.find_host_blocks()[0].get_host_patterns(),
         ["a.example", "b.example", "c.example"]
     );
+}
+
+// Requirement: a variable without quotes is the one that is written there, or an error.
+#[test]
+fn the_name_of_a_variable_has_no_whitespace() {
+    for (text, name) in [
+        ("a {{ env.HOME }}", "{{env.HOME}}"),
+        ("a {{env.x/y.z}}", "{{env.x/y.z}}"),
+        (r#"a "{{x\"y}}""#, "{{x\"y}}"),
+    ] {
+        let config = Config::from_str(text).unwrap();
+        let value = &config.find_directives("a")[0].args[0];
+        let [part @ StringPart::Expression(path)] = value.as_interpolated_string().unwrap() else {
+            panic!("no variable in {text}");
+        };
+        assert_eq!(part.as_str(), name);
+        assert_eq!(path.len(), name.split('.').count(), "{path:?}");
+        let read_back = Config::from_str(&config.to_string()).unwrap();
+        assert_eq!(config, read_back);
+    }
+    for text in ["a {{ b c }}", "a {{ }}", "a {{b, c}}"] {
+        assert!(Config::from_str(text).is_err(), "{text}");
+    }
 }

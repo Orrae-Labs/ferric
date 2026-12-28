@@ -379,21 +379,16 @@ impl Parser {
 
     /// Reads the name of a variable and the `}}` after it.
     fn parse_variable(&mut self) -> Result<Vec<String>, ParseError> {
-        let mut path = Vec::new();
-        loop {
-            let token = self.take();
-            if token.kind == TokenKind::InterpEnd {
-                return Ok(path);
-            } else if token.kind == TokenKind::Identifier {
-                path.push(token.lexeme);
-            } else if token.kind == TokenKind::StringBare {
-                path.extend(split_path(&token.lexeme));
-            } else {
-                return Err(
-                    ParseErrorKind::ExpectedVariableName { found: token.kind }.at(token.span)
-                );
-            }
+        let first = self.take();
+        if !matches!(first.kind, TokenKind::Identifier | TokenKind::StringBare) {
+            return Err(ParseErrorKind::ExpectedVariableName { found: first.kind }.at(first.span));
         }
+        let mut name = first.lexeme;
+        while let Some(rest) = self.take_if(is_adjacent_text) {
+            name.push_str(&rest.lexeme);
+        }
+        self.expect(TokenKind::InterpEnd)?;
+        Ok(split_path(&name).collect())
     }
 
     /// Reads a number, or text that starts with one, such as `192.0.2.1:80`.

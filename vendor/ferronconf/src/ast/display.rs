@@ -240,7 +240,7 @@ impl fmt::Display for Value {
                 for part in parts {
                     match part {
                         StringPart::Literal(literal) => write_escaped(f, literal)?,
-                        StringPart::Expression(path) => write!(f, "{{{{{}}}}}", path.join("."))?,
+                        StringPart::Expression(_) => write_escaped(f, &part.as_str())?,
                     }
                 }
                 f.write_char('"')

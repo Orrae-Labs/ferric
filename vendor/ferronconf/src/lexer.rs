@@ -238,9 +238,7 @@ impl<'a> Lexer<'a> {
             && !gap.has_newline
             && self.previous_line == self.cursor.position.line;
         let mut text = self.cursor.take_while(|c| c != '\n');
-        if text.ends_with('\r') {
-            text.pop();
-        }
+        text.truncate(text.trim_end_matches('\r').len());
         let kind = if is_behind_token {
             TokenKind::TrailingComment
         } else {
