@@ -398,8 +398,13 @@ impl<'a> SupplierCheck<'a> {
             findings.without_global.entry(index).or_insert(policy);
             return;
         }
-        if let Listener::Tcp(TcpPort::Default { port, .. }) = view.listener {
-            find_differing_port(index, block, PortPolicies::new(port, &effective), findings);
+        match view.listener {
+            Listener::Tcp(TcpPort::Default { port, .. }) => {
+                find_differing_port(index, block, PortPolicies::new(port, &effective), findings);
+            }
+            Listener::Tcp(TcpPort::Explicit { .. }) => {}
+            #[cfg(unix)]
+            Listener::Unix => {}
         }
         // Such a block can only serve plain HTTP, so it is public by design.
         let is_plain_http = !view.serves_tls

@@ -90,7 +90,7 @@ impl ClientAuthPolicy {
     /// this policy.
     pub(crate) fn admits_more_than(&self, other: &Self) -> bool {
         match (self, other) {
-            (_, Self::Disabled) => false,
+            (Self::Disabled | Self::Enabled(_), Self::Disabled) => false,
             (Self::Disabled, Self::Enabled(_)) => true,
             (Self::Enabled(own), Self::Enabled(other)) => {
                 own.authorities != other.authorities || (other.required && !own.required)
@@ -320,9 +320,13 @@ impl HostPolicies {
         filters: &ServerConfigurationHostFilters,
         source: PolicySource,
     ) {
-        if let PolicySource::Stated(policy) = &source {
-            self.has_client_auth |= policy.is_enabled();
-        }
+        self.has_client_auth |= match &source {
+            PolicySource::Stated(policy) => policy.is_enabled(),
+            // These have the policy of `https` or of a block that states one.
+            PolicySource::LessSpecificBlock | PolicySource::HttpsPort => false,
+            #[cfg(unix)]
+            PolicySource::HttpsPortAndLessSpecificBlock => false,
+        };
         let block = PolicyBlock {
             filters: Arc::new(filters.clone()),
             source,
