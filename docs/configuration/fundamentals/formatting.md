@@ -13,7 +13,7 @@ description: "Using ferron-fmt to format, check, and style Ferron configuration 
 `ferron-fmt` parses a configuration file and rewrites it with consistent formatting. It handles:
 
 - Indentation: configurable width and style (spaces or tabs).
-- Quote style: bare when possible, always double-quoted, or always bare.
+- Quote style: bare when possible, or always double-quoted.
 - Blank lines: normalization with a configurable maximum.
 - Trailing newline: optional.
 - Directive sorting: optional alphabetical order within blocks.
@@ -77,7 +77,7 @@ ferron-fmt --check ferron.conf && echo "Formatted" || echo "Needs formatting"
 | ------------------------ | -------- | ------------------------------------------------------ |
 | `--indent-width <n>`     | `4`      | Number of spaces per indentation level                 |
 | `--indent-style <style>` | `spaces` | Indentation style: `spaces` or `tabs`                  |
-| `--quote-style <style>`  | `auto`   | Quote style: `auto`, `always-double`, or `always-bare` |
+| `--quote-style <style>`  | `auto`   | Quote style: `auto` or `always-double`                 |
 | `--no-normalize-quotes`  | none     | Preserve original quoting style instead of normalizing |
 | `--max-blank-lines <n>`  | `2`      | Maximum number of consecutive blank lines to preserve  |
 | `--no-trailing-newline`  | none     | Do not add a trailing newline at the end of the file   |
@@ -158,26 +158,6 @@ example.com {
     }
 }
 ```
-
-### Always bare
-
-```bash
-ferron-fmt --quote-style always-bare ferron.conf
-```
-
-```ferron
-example.com {
-    root /var/www/html
-    tls {
-        provider manual
-        cert /etc/ssl/cert.pem
-        key /etc/ssl/key.pem
-    }
-}
-```
-
-> [!note]
-> `always-bare` fails when a value cannot be written as a bare string, for example a value with spaces or special characters.
 
 ## Preserving original quoting
 
