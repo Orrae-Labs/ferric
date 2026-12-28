@@ -8,6 +8,13 @@ export const meta = {
   ],
 }
 
+// Routing: a cheaper model reads and lists; the stronger one edits and reviews. Set explicitly so
+// that the session's own model and effort never leak into a stage.
+const FIND = { model: 'sonnet', effort: 'medium' }
+const FIX_MECHANICAL = { model: 'opus', effort: 'low' }
+const FIX_REDESIGN = { model: 'opus', effort: 'medium' }
+const VERIFY = { model: 'opus', effort: 'high' }
+
 const REPO = '/home/user/ferron-strict'
 const STD = '/home/user/ferron/.local/rust-standards/rust-practices.md'
 const CM = '/tmp/claude-0/s/072262639398/scratchpad/cm.sh'
@@ -127,6 +134,7 @@ Rules:
 - Before each commit run cargo fmt --all in ${REPO} (and in e2e/ or fuzz/ when you touched them), then these checks for every crate you touched, and fix any failure or revert that change with git checkout:
 ${u.crates.map(c => checksFor(c).map(x => `    ${x}`).join('\n')).join('\n')}
   If you touched another crate, run clippy -p and test -p for it too. Do not run e2e tests or workspace-wide gates. Do not delete or rename tests except to remove edit history from a name; you may add tests.
+- Work in few turns, because every turn re-reads your whole context: read all the files you need in one or two calls, make all the edits for a commit in one call, and chain fmt, clippy and test in one command with output cut to the failures (for example 2>&1 | tail -n 40, with set -o pipefail so a failure still shows). This never excuses skipping a check.
 - End with a clean tree (git status --porcelain empty). Report each commit's sha, crate, section and summary, and every skipped finding.`
 
 const verifyPrompt = (u, fixed) => `You are a fresh, skeptical reviewer. Read-only: do not edit files and do not run cargo. In ${REPO}, review these commits, made to bring crates ${crateList(u)} up to the Rust standard ${STD}. Read the standard first.
@@ -143,14 +151,14 @@ Be concrete with file and line. If a commit is fine, return ok=true with no prob
 
 let fixChain = Promise.resolve()
 const serialFix = (u, f) => {
-  const run = fixChain.then(() => agent(fixPrompt(u, f), { label: `fix:${u.label}`, phase: 'Fix', schema: FIXED }))
+  const run = fixChain.then(() => agent(fixPrompt(u, f), { label: `fix:${u.label}`, phase: 'Fix', schema: FIXED, ...(f.findings.some(x => x.kind === 'redesign') ? FIX_REDESIGN : FIX_MECHANICAL) }))
   fixChain = run.catch(() => null)
   return run
 }
 
 const results = await pipeline(
   args.units,
-  u => agent(findPrompt(u), { label: `find:${u.label}`, phase: 'Find', schema: FINDINGS }),
+  u => agent(findPrompt(u), { label: `find:${u.label}`, phase: 'Find', schema: FINDINGS, ...FIND }),
   (f, u) => {
     const actionable = f.findings.filter(x => x.kind !== 'behaviour')
     log(`${u.label}: ${f.findings.length} findings (${actionable.length} actionable)`)
@@ -159,7 +167,7 @@ const results = await pipeline(
   },
   r => {
     if (!r || !r.fixed || !r.fixed.commits.length) return { ...r, verdicts: { verdicts: [] } }
-    return agent(verifyPrompt(r.u, r.fixed), { label: `verify:${r.u.label}`, phase: 'Verify', schema: VERDICTS, effort: 'high' })
+    return agent(verifyPrompt(r.u, r.fixed), { label: `verify:${r.u.label}`, phase: 'Verify', schema: VERDICTS, ...VERIFY })
       .then(v => ({ ...r, verdicts: v }))
   },
 )

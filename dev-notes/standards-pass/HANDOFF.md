@@ -4,7 +4,7 @@
 
 Apply the user's Rust standards to the whole fork, not only to new lines (user instruction, 2026-12-14). The standards are rust-practices.md (doc-version 6), formal-verification.md, clippy.toml and anti-ai-slop.md. They live in `.local/rust-standards/` in the user's checkout, which git excludes, so they are not in this repository. Existing code is brought up in small `refactor(<crate>): ...` commits, one crate and one rule each.
 
-The pass only changes structure. Behaviour bugs it finds are written down in [BUGS.md](BUGS.md), not fixed; each needs a decision and its own `fix:` commit with docs/, CHANGELOG.md and a test.
+The pass itself only changes structure. Behaviour bugs it finds are written down in [BUGS.md](BUGS.md); each needs its own `fix:` commit with docs/, CHANGELOG.md and a test. Bugs with a security impact are fixed first and are not listed there before the fix is pushed.
 
 ## State on develop-3.x
 
@@ -12,44 +12,40 @@ The pass only changes structure. Behaviour bugs it finds are written down in [BU
 | --- | --- | --- | --- |
 | Pilot: ferron-fmt, ferron-tls-local, ferron-http-fcgi | 3 crates | 22 | 6b7dec9e |
 | Batch 1: small crates, entrypoint, config-ferronconf, http-ratelimit, http-abuseban, http-replace, http-response, tls-http | 14 | 167 | 5afd63ba |
-| Batch 2: ferron-core, tls-acme, observability-prometheus, observability-otlp, http-fproxy, http-fauth, admin-api, ocsp-stapler, observability-statsd, http-static (part 1) | 14 | 140 | 09052aec (then this handoff commit) |
+| Batch 2: ferron-core, tls-acme, observability-prometheus, observability-otlp, http-fproxy, http-fauth, admin-api, ocsp-stapler, observability-statsd, http-static (part 1) | 14 | 140 | 09052aec, then notes |
+| Batch 3: http-static (part 2), http-cache, http-basicauth, http-server, http-compression, http-canary | 14 | 110 | pushed together with the security fixes below |
 
 Checks run on each pushed tree: `cargo fmt --check`, clippy (default, `--all-features`, and the `x86_64-pc-windows-gnu` target), `cargo test --workspace`, `cargo doc` with `-D warnings`, `cargo shear`, fuzz clippy, the doctest crate, `rumdl`, `npx aislop scan`, and the e2e suite.
 
 - Workspace tests after batch 2: 1541 passed, 0 failed.
-- e2e after batch 2: 314 passed, plus the 2 known failures listed below.
+- e2e after batch 2: 314 passed, 2 failed (both fixed since).
+
+After batch 3 came about 180 `fix:` commits for the security bugs of batches 1 to 3 and for what their reviews found: `client_auth` and mTLS to upstreams, cache keys and purging, forwarded headers, routing of encoded paths, forward proxy, basic and forwarded authentication, CGI-type gateways, admin and metrics endpoints, DNS, health checks, reload and signals. CHANGELOG.md describes each one.
 
 ## e2e baseline
 
-314 passed, 2 known failures. The failures also happen on the tree before the pass started:
-
-- `test_fcgiwrap_cgi_hello_world` (e2e/tests/fcgi.rs:193)
-- `test_config_reload` (e2e/tests/reload.rs:123)
+No known failures. Any e2e failure needs an explanation before a push. The integration test `a_port_can_move_between_modules` can fail in about 1 of 25 runs, because of the admin API entry at the end of BUGS.md.
 
 Docker Hub rate-limits anonymous pulls (HTTP 429). In the cloud container, `/etc/docker/daemon.json` sets `{"registry-mirrors": ["https://mirror.gcr.io"]}`; without it about 30 e2e tests fail on image pulls. Treat 429 failures as infrastructure and rerun those test files.
 
-## Remaining units (32)
+## Remaining units (18)
 
-Unit boundaries keep each unit under about 4,000 lines. The full list with file paths is in [units.json](units.json) (indices 21 to 52). The file lists were made before batch 1. Refresh them before a run, because the pass has added files (for example `modules/config-ferronconf/src/error.rs`), and a unit must list every file of its crate part.
+Unit boundaries keep each unit under about 4,000 lines. The full list with file paths is in [units.json](units.json) (indices 35 to 52). Indices 0 to 34 are done. The file lists were made before batch 1. Refresh them before a run, because the pass has added files (for example `modules/config-ferronconf/src/error.rs`), and a unit must list every file of its crate part.
 
 | Index | Unit | Index | Unit |
 | --- | --- | --- | --- |
-| 21 | http-static part 2 | 37 | http-proxy part 3 |
-| 22-25 | http-cache (4 parts) | 38 | http-proxy part 4 |
-| 26 | http-basicauth | 39 | http-proxy part 5 |
-| 27-31 | http-server (5 parts) | 40 | observability |
-| 32-33 | http-compression (2 parts) | 41 | ferron-http |
-| 34 | http-canary | 42 | ferron-tls |
-| 35 | http-proxy part 1 | 43 | compression-dictionary |
-| 36 | http-proxy part 2 | 44 | kdl2ferron |
-| | | 45 | precompress |
-| | | 46-52 | e2e test crate (7 parts) |
+| 35-39 | http-proxy (5 parts) | 43 | compression-dictionary |
+| 40 | observability | 44 | kdl2ferron |
+| 41 | ferron-http | 45 | precompress |
+| 42 | ferron-tls | 46-52 | e2e test crate (7 parts) |
 
-Suggested batches: 21-34 (14 units), 35-45 (11 units), 46-52 (7 units). Each batch of 14 took about 2 to 3 hours of agent time and 4 to 7 million subagent tokens, plus 1 to 2 hours for reviewer fixes, checks and e2e.
+Suggested batches: 35-45 (11 units), then 46-52 (7 units). Each batch of 14 took about 2 to 3 hours of agent time and 4 to 7 million subagent tokens, plus 1 to 2 hours for reviewer fixes, checks and e2e.
 
 ## How a batch runs
 
 [standards-wf.js](standards-wf.js) is the workflow script (Claude Code Workflow tool). Its constants at the top point at paths in the cloud container: the worktree `/home/user/ferron-strict` on branch `standards`, the standard at `/home/user/ferron/.local/rust-standards/rust-practices.md`, a commit helper `cm.sh` and a message directory in the session scratchpad. Adjust them for a new session. Pass `{"units": [...]}` with entries from units.json.
+
+The script sets a model tier and an effort for each stage: a cheaper tier reads and lists, a stronger one edits and reviews. Batch 3 cost less than half of batch 2 this way.
 
 Per unit, the script runs three agents:
 
@@ -88,5 +84,6 @@ The fixer prompt in standards-wf.js already carries these. They are the mistakes
 
 ## Open decisions for the user
 
-1. Which behaviour bugs in BUGS.md to fix, and in what order. Candidates with security or data impact: tls-local CA overwrite and key-file mode, `ferron-passwd --stdin` hashing an empty password on a read error, `ferron-serve` config interpolation of `{{...}}` in paths, and the http-map and http-jsonerror layer-precedence reversals.
+1. Which of the remaining bugs in BUGS.md to fix, and in what order.
 2. The `redesign` findings that the fixers skipped (per-configuration caches that the Stage API cannot hold, global statics with no owner, typed error classes across crates). They are listed in the workflow results, not in BUGS.md; most need a change to the Stage or loader API first.
+3. Whether the proxy `limit` should count per server instead of per worker thread.
