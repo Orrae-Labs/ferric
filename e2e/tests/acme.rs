@@ -14,6 +14,8 @@ use testcontainers::{
 
 mod common;
 
+const WRITABLE_CACHE: &str = "/var/cache/ferron-acme";
+
 #[derive(Debug, Clone)]
 struct DnsConfig {
     key_name: String,
@@ -28,11 +30,16 @@ enum Challenge {
     Dns01(DnsConfig),
 }
 
+struct KeyOids {
+    algorithm: &'static [u32],
+    named_curve: Option<&'static [u32]>,
+}
+
 #[derive(Debug, Clone, Copy)]
 enum CsrConfig {
     Unspecified,
     Rsa,
-    Ecdsa,
+    EcdsaP384,
 }
 
 #[derive(Debug)]
@@ -143,7 +150,7 @@ async fn create_ferron_container(
         ))
         .with_mount(Mount::bind_mount(
             cache_dir.to_string_lossy().to_string(),
-            "/var/cache/ferron-acme",
+            WRITABLE_CACHE,
         ));
 
     if let Some(resolv_path) = resolv_conf {
@@ -399,9 +406,10 @@ async fn wait_for_https(hostname: &str, port: u16, attempts: usize) -> bool {
 async fn test_acme_common(
     challenge: Challenge,
     hostname: &str,
+    cache_path: &str,
     extra_host_config: &str,
     csr_config: CsrConfig,
-) {
+) -> String {
     common::ensure_crypto_provider();
 
     let webroot_dir = crate::common::create_temp_dir();
@@ -412,7 +420,7 @@ async fn test_acme_common(
     let mut pebble_config = crate::common::create_temp_file();
 
     let (cert, key) = match csr_config {
-        CsrConfig::Unspecified => {
+        CsrConfig::Unspecified | CsrConfig::EcdsaP384 => {
             let cert_key =
                 rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
             (cert_key.cert, cert_key.signing_key)
@@ -431,14 +439,6 @@ async fn test_acme_common(
             let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
 
             let cert = params.self_signed(&key).unwrap();
-            (cert, key)
-        }
-        CsrConfig::Ecdsa => {
-            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-            let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
-                .unwrap()
-                .self_signed(&key)
-                .unwrap();
             (cert, key)
         }
     };
@@ -489,7 +489,7 @@ async fn test_acme_common(
     let csr_ferron_config = match csr_config {
         CsrConfig::Unspecified => "",
         CsrConfig::Rsa => "key_algo PKCS_RSA_SHA256\nkey_size 2048",
-        CsrConfig::Ecdsa => "key_algo PKCS_ECDSA_P256_SHA256",
+        CsrConfig::EcdsaP384 => "key_algo PKCS_ECDSA_P384_SHA384",
     };
 
     ferron_config
@@ -497,10 +497,14 @@ async fn test_acme_common(
         .write_all(
             format!(
                 r#"
+{{
+  console_log
+}}
+
 {} {{
   tls {{
     provider acme
-    cache "/var/cache/ferron-acme"
+    cache "{}"
     directory "https://pebble:14000/dir"
     no_verification true
     challenge "{}"
@@ -511,7 +515,12 @@ async fn test_acme_common(
   root "/var/www/ferron"
 }}
 "#,
-                hostname, challenge_type, extra_host_config, csr_ferron_config, dns_provider_config
+                hostname,
+                cache_path,
+                challenge_type,
+                extra_host_config,
+                csr_ferron_config,
+                dns_provider_config
             )
             .as_bytes(),
         )
@@ -560,12 +569,18 @@ async fn test_acme_common(
         "Failed to connect to Ferron via HTTPS with auto-obtained certificate"
     );
 
-    let requested_key_algorithm: Option<&[u32]> = match csr_config {
+    let requested_key = match csr_config {
         CsrConfig::Unspecified => None,
-        CsrConfig::Rsa => Some(&[1, 2, 840, 113549, 1, 1, 1]),
-        CsrConfig::Ecdsa => Some(&[1, 2, 840, 10045, 2, 1]),
+        CsrConfig::Rsa => Some(KeyOids {
+            algorithm: &[1, 2, 840, 113549, 1, 1, 1],
+            named_curve: None,
+        }),
+        CsrConfig::EcdsaP384 => Some(KeyOids {
+            algorithm: &[1, 2, 840, 10045, 2, 1],
+            named_curve: Some(&[1, 3, 132, 0, 34]),
+        }),
     };
-    if let Some(key_algorithm) = requested_key_algorithm {
+    if let Some(requested_key) = requested_key {
         let tcp_socket = tokio::net::TcpStream::connect((
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
             port,
@@ -589,16 +604,23 @@ async fn test_acme_common(
         let leaf = peer_certificates.first().cloned().unwrap();
         let leaf_asn = rasn::der::decode::<rasn_pkix::Certificate>(&leaf).unwrap();
 
+        let leaf_key_algorithm = &leaf_asn.tbs_certificate.subject_public_key_info.algorithm;
         assert_eq!(
-            &*leaf_asn
-                .tbs_certificate
-                .subject_public_key_info
-                .algorithm
-                .algorithm,
-            key_algorithm,
+            &*leaf_key_algorithm.algorithm, requested_key.algorithm,
             "Obtained TLS certificate doesn't use the public key algorithm of {csr_config:?}"
         );
+        if let Some(named_curve) = requested_key.named_curve {
+            let parameters = leaf_key_algorithm.parameters.as_ref().unwrap();
+            let leaf_curve =
+                rasn::der::decode::<rasn::types::ObjectIdentifier>(parameters.as_bytes()).unwrap();
+            assert_eq!(
+                &*leaf_curve, named_curve,
+                "Obtained TLS certificate doesn't use the curve of {csr_config:?}"
+            );
+        }
     }
+
+    String::from_utf8(ferron.stdout_to_vec().await.unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -606,6 +628,7 @@ async fn test_acme_http01() {
     test_acme_common(
         Challenge::Http01,
         "ferron-http01",
+        WRITABLE_CACHE,
         "",
         CsrConfig::Unspecified,
     )
@@ -614,7 +637,14 @@ async fn test_acme_http01() {
 
 #[tokio::test]
 async fn test_acme_http01_rsa() {
-    test_acme_common(Challenge::Http01, "ferron-http01-rsa", "", CsrConfig::Rsa).await;
+    test_acme_common(
+        Challenge::Http01,
+        "ferron-http01-rsa",
+        WRITABLE_CACHE,
+        "",
+        CsrConfig::Rsa,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -622,8 +652,9 @@ async fn test_acme_http01_ecdsa() {
     test_acme_common(
         Challenge::Http01,
         "ferron-http01-ecdsa",
+        WRITABLE_CACHE,
         "",
-        CsrConfig::Ecdsa,
+        CsrConfig::EcdsaP384,
     )
     .await;
 }
@@ -633,6 +664,7 @@ async fn test_acme_tls_alpn_01() {
     test_acme_common(
         Challenge::TlsAlpn01,
         "ferron-tlsalpn01",
+        WRITABLE_CACHE,
         "",
         CsrConfig::Unspecified,
     )
@@ -641,15 +673,24 @@ async fn test_acme_tls_alpn_01() {
 
 #[tokio::test]
 async fn test_acme_broken_cache() {
-    // We attempt to use a directory that is likely not writable by the user running Ferron in the container.
-    // Since Ferron typically runs as a non-root user (e.g. nobody or ferron), /root/cache should be inaccessible.
-    test_acme_common(
+    // Requirement: a cache that cannot be written does not stop issuance.
+    // Ferron runs as `nobody` in the test image, which has no access to /root.
+    let ferron_log = test_acme_common(
         Challenge::Http01,
         "ferron-brokencache",
-        "cache \"/root/cache\"",
+        "/root/cache",
+        "",
         CsrConfig::Unspecified,
     )
     .await;
+
+    assert!(
+        ferron_log.contains(
+            "Failed to acquire ACME provisioning lock for ferron-brokencache, \
+             proceeding without it: Permission denied"
+        ),
+        "Ferron did not report the unwritable cache:\n{ferron_log}"
+    );
 }
 
 #[tokio::test]
@@ -657,6 +698,7 @@ async fn test_acme_ondemand() {
     test_acme_common(
         Challenge::TlsAlpn01,
         "ferron-ondemand",
+        WRITABLE_CACHE,
         "on_demand",
         CsrConfig::Unspecified,
     )
@@ -668,6 +710,7 @@ async fn test_acme_http01_ondemand() {
     test_acme_common(
         Challenge::Http01,
         "ferron-http01-ondemand",
+        WRITABLE_CACHE,
         "on_demand",
         CsrConfig::Unspecified,
     )
@@ -684,6 +727,7 @@ async fn test_acme_dns01_basic() {
     test_acme_common(
         Challenge::Dns01(dns_config),
         "ferron-dns01",
+        WRITABLE_CACHE,
         "",
         CsrConfig::Unspecified,
     )
@@ -700,6 +744,7 @@ async fn test_acme_dns01_ondemand() {
     test_acme_common(
         Challenge::Dns01(dns_config),
         "ferron-dns01-ondemand",
+        WRITABLE_CACHE,
         "on_demand",
         CsrConfig::Unspecified,
     )
@@ -811,8 +856,8 @@ ferron-fallback {
 }
 
 /// Two nodes share one cache directory. Exactly one must win the certificate
-/// lock and place the order; the peer reuses the resulting certificate, so no
-/// duplicate orders or lockfiles remain.
+/// lock and obtain the certificate; the peer reuses it, so the CA issues one
+/// certificate and no lockfiles remain.
 #[tokio::test]
 async fn test_acme_http01_shared_cache_two_nodes() {
     common::ensure_crypto_provider();
@@ -885,7 +930,7 @@ async fn test_acme_http01_shared_cache_two_nodes() {
 
     let network = "e2e-test-ferronacme-shared";
 
-    let _pebble = create_pebble_container(network, pebble_config.path(), cert_dir.path(), None)
+    let pebble = create_pebble_container(network, pebble_config.path(), cert_dir.path(), None)
         .await
         .unwrap();
 
@@ -954,10 +999,19 @@ async fn test_acme_http01_shared_cache_two_nodes() {
     assert_eq!(
         cert_files.len(),
         1,
-        "Expected exactly one shared certificate file (single order), found: {cert_files:?}"
+        "Expected exactly one shared certificate file, found: {cert_files:?}"
     );
     assert!(
         lock_files.is_empty(),
         "Expected no leftover lockfiles after issuance, found: {lock_files:?}"
+    );
+
+    // Nodes that order separately overwrite the same cache file, so only the CA
+    // sees a duplicate.
+    let pebble_log = String::from_utf8(pebble.stdout_to_vec().await.unwrap()).unwrap();
+    assert_eq!(
+        pebble_log.matches("Issued certificate serial ").count(),
+        1,
+        "Expected one issued certificate for both nodes:\n{pebble_log}"
     );
 }
