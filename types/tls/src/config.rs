@@ -196,7 +196,7 @@ pub struct TlsServerConfig {
     pub ocsp: OcspConfig,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct OcspConfig {
     pub enabled: bool,
 }
