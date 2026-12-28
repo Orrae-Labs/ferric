@@ -344,6 +344,7 @@
 - **HTTP/1 connections end in order**: over TLS, Ferron now sends the closure alert after the last response, so that clients can tell a complete response from one that broke off. If the client is still sending when Ferron ends the connection, Ferron reads and drops up to 1 MiB for at most 2 seconds, so that the client gets the response (RFC 9112 section 9.6).
 - **Responses to `HEAD` never carry a file**: over plain HTTP/1, a response that is sent from a file, such as an error page, now ends with its header section if the request method is `HEAD` (RFC 9110 section 9.3.2).
 - **Responses with status `1xx`, `204` or `304` end with their header section**: over HTTP/1, Ferron sends no body, no `Transfer-Encoding` and no `Content-Length` with them. Only a `304` keeps a `Content-Length` that it already has (RFC 9110 section 8.6).
+- **Error handlers get a request without a body as such**: a `handle_error` block gets the request without its body if the request had already been sent to a backend. The request still announced the body, so a backend in that block could wait for it. Ferron now removes `Content-Length`, `Transfer-Encoding`, `Trailer` and `Expect` there.
 
 #### HTTP basic authentication
 

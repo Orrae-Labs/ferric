@@ -309,3 +309,70 @@ fn a_file_that_becomes_shorter_ends_the_connection() {
         assert_eq!(responses.count(), 1, "{coding}");
     }
 }
+
+// Requirement: an error handler gets the request without its body, and also
+// without what announces the body. The backend of the error handler answers
+// before it has read a body, and gets the next request in full.
+#[test]
+fn an_error_handler_does_not_wait_for_the_body() {
+    let framing = Framing::new();
+    let port = free_port();
+    // Takes the request, and ends the connection without an answer.
+    let broken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = broken.local_addr().unwrap();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = broken.accept() {
+            let mut request: Vec<u8> = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(80).any(|part| part == [b'x'; 80]) {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(length) => request.extend(&buffer[..length]),
+                }
+            }
+        }
+    });
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\nproxy {{\ncircuit_breaker false\n\
+         upstream \"http://{address}\"\n}}\n\
+         handle_error 502 503 {{\nproxy {{\n{}\n}}\n}}\n}}\n",
+        framing.proxy()
+    );
+    let _edge = Ferron::start(framing.lab.path(), "edge", port, &config);
+    let content = "x".repeat(80);
+    for (fields, body) in [
+        ("Content-Length: 80\r\n", content.clone()),
+        (
+            "Transfer-Encoding: chunked\r\nTrailer: a\r\nExpect: 100-continue\r\n",
+            format!("50\r\n{content}\r\n0\r\na: b\r\n\r\n"),
+        ),
+    ] {
+        for method in ["GET", "PUT", "POST"] {
+            let request = format!(
+                "{method} /upload HTTP/1.1\r\nHost: app.example\r\nConnection: close\r\n\
+                 {fields}\r\n{body}"
+            );
+            let answer = statuses(port, &request);
+            assert_eq!(answer.last().unwrap(), "200", "{answer:?}");
+            let next = "GET /next HTTP/1.1\r\nHost: app.example\r\nContent-Length: 80\r\n\
+                        Connection: close\r\n\r\n";
+            assert_eq!(statuses(port, &format!("{next}{content}")), ["200"]);
+
+            let seen = framing.backend.take_seen();
+            let lines: Vec<_> = seen
+                .iter()
+                .map(|seen| seen.head.lines().next().unwrap_or_default().to_owned())
+                .collect();
+            let upload = format!("{} /upload http/1.1", method.to_lowercase());
+            assert_eq!(lines, [upload.as_str(), "get /next http/1.1"], "{fields}");
+            for name in [
+                "transfer-encoding",
+                "trailer",
+                "expect",
+                "content-length: 80",
+            ] {
+                assert!(!seen[0].head.contains(name), "{}", seen[0].head);
+            }
+        }
+    }
+}

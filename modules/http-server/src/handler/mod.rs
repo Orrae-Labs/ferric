@@ -1285,8 +1285,10 @@ async fn run_request_pipelines(
     let request_uri = request.uri().clone();
     let (request_parts, body) = request.into_parts();
     let cloned_request = resolution.has_error_config.then(|| {
+        let mut request_parts = request_parts.clone();
+        ferron_http::connection::remove_body_framing(&mut request_parts.headers);
         http::Request::from_parts(
-            request_parts.clone(),
+            request_parts,
             Empty::<Bytes>::new().map_err(|e| match e {}).boxed_unsync(),
         )
     });

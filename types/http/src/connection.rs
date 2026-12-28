@@ -45,6 +45,22 @@ pub fn remove_connection_fields(headers: &mut HeaderMap) {
     }
 }
 
+/// Removes the header fields that say how the body is sent.
+///
+/// Call this for a request that is sent on without its body. Otherwise the
+/// recipient waits for a body, and can take the next request on the connection
+/// for it.
+pub fn remove_body_framing(headers: &mut HeaderMap) {
+    for name in [
+        header::CONTENT_LENGTH,
+        header::TRANSFER_ENCODING,
+        header::TRAILER,
+        header::EXPECT,
+    ] {
+        headers.remove(name);
+    }
+}
+
 /// Whether the `Connection` header has `option`, on any of its lines.
 #[must_use]
 pub fn has_connection_option(headers: &HeaderMap, option: &str) -> bool {
