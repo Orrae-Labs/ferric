@@ -211,6 +211,14 @@ impl DynamicTable {
         self.len() as u64 - survivors
     }
 
+    /// The absolute index of the first entry that stays after the `evicted`
+    /// oldest ones are gone. An eviction is allowed only while this is not
+    /// above the Known Received Count (RFC 9204 Section 2.1.1).
+    #[inline]
+    pub(in crate::h3) fn first_kept(&self, evicted: u64) -> u64 {
+        self.inserted - self.len() as u64 + evicted
+    }
+
     /// Finds the most recent exact match and the most recent name match.
     /// The encoder uses both results when choosing a field-line
     /// representation, so this avoids scanning a busy dynamic table twice.

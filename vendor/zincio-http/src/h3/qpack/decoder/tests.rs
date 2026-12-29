@@ -699,6 +699,40 @@ fn eviction_into_unacknowledged_rejected() {
     assert_eq!(dec.feed_encoder_stream(&es), Err(QpackError::EncoderStream));
 }
 
+// Requirement: an entry may only be evicted once its insertion is acknowledged
+// (RFC 9204 Section 2.1.1), however many older entries are gone already.
+#[test]
+fn eviction_of_a_later_unacknowledged_entry_is_rejected() {
+    fn insert(name: u8) -> [u8; 4] {
+        [0x41, name, 0x01, name]
+    }
+    let new_decoder = || {
+        let mut dec = Decoder::new(88, 8);
+        // Set Dynamic Table Capacity 88: room for two 34-byte entries.
+        dec.feed_encoder_stream(&[0x3f, 0x39]).unwrap();
+        let first = [insert(b'a'), insert(b'b')].concat();
+        dec.feed_encoder_stream(&first).unwrap();
+        assert_eq!(dec.known_received(), 2);
+        dec
+    };
+    let replace_both = [insert(b'c'), insert(b'd')].concat();
+    // Set Dynamic Table Capacity 34: evicts one of two entries.
+    let shrink = [0x3f, 0x03];
+
+    // Only the acknowledged `a` and `b` are evicted, or `c` in a later batch.
+    for evicts_c in [&insert(b'e')[..], &shrink] {
+        let mut dec = new_decoder();
+        assert_eq!(dec.feed_encoder_stream(&replace_both), Ok(vec![]));
+        assert_eq!(dec.feed_encoder_stream(evicts_c), Ok(vec![]));
+
+        let mut dec = new_decoder();
+        assert_eq!(
+            dec.feed_encoder_stream(&[&replace_both, evicts_c].concat()),
+            Err(QpackError::EncoderStream)
+        );
+    }
+}
+
 #[test]
 fn decoder_stream_section_ack_classifies_high_stream_id() {
     // A Section Acknowledgment for stream ID 64 encodes to `0xC0`; the

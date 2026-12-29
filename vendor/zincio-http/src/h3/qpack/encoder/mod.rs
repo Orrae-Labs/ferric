@@ -336,9 +336,7 @@ impl Encoder {
             // needs (RFC 9204 Section 2.1.1): evicting below that floor is
             // what the decoder's mirror of this table permits.
             let boundary = min_rel_ref.unwrap_or(u64::MAX).min(self.evictable_floor());
-            let safe = self.dynamic.inserted() - self.dynamic.len() as u64
-                + self.dynamic.would_evict(size)
-                <= boundary;
+            let safe = self.dynamic.first_kept(self.dynamic.would_evict(size)) <= boundary;
             if usable && size <= self.table_capacity && safe && can_block {
                 // Set Dynamic Table Capacity (4.3.1), emitted lazily right
                 // before the first insert of this section.
@@ -623,9 +621,7 @@ impl Encoder {
         }
         if capacity < self.dynamic.capacity() {
             let evicted = self.dynamic.evict_for_capacity(capacity);
-            if self.dynamic.inserted() - self.dynamic.len() as u64 + evicted
-                > self.evictable_floor()
-            {
+            if self.dynamic.first_kept(evicted) > self.evictable_floor() {
                 return None;
             }
         }
@@ -641,8 +637,7 @@ impl Encoder {
     #[inline]
     #[cfg(test)]
     fn insert_would_evict_needed(&self, size: u64) -> bool {
-        self.dynamic.inserted() - self.dynamic.len() as u64 + self.dynamic.would_evict(size)
-            > self.evictable_floor()
+        self.dynamic.first_kept(self.dynamic.would_evict(size)) > self.evictable_floor()
     }
 
     /// Processes the decoder stream instructions in `buf`. Section

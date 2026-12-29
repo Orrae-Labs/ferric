@@ -472,10 +472,7 @@ impl Decoder {
                     if capacity > self.max_capacity {
                         return Err(QpackError::EncoderStream);
                     }
-                    let evicted = self.dynamic.evict_for_capacity(capacity);
-                    if evicted > self.known_received {
-                        return Err(QpackError::EncoderStream);
-                    }
+                    self.check_eviction(self.dynamic.evict_for_capacity(capacity))?;
                     self.dynamic.set_capacity(capacity);
                 } else {
                     // Duplicate (4.3.4): relative index, 0 being the most
@@ -794,17 +791,23 @@ impl Decoder {
         Self::read_string(buf, off, 8, header)
     }
 
-    /// Inserts an entry named `name` with `value`, enforcing the eviction
-    /// rules of RFC 9204 Sections 2.1.1 and 3.2.2: entries with an absolute
-    /// index at or above the Known Received Count are not evictable, so an
-    /// insert that would evict them is an encoder error.
+    /// Refuses to evict the `evicted` oldest entries when one of them has an
+    /// absolute index at or above the Known Received Count, as the encoder
+    /// must not do that (RFC 9204 Sections 2.1.1 and 3.2.2).
+    #[inline]
+    fn check_eviction(&self, evicted: u64) -> Result<(), QpackError> {
+        if self.dynamic.first_kept(evicted) > self.known_received {
+            return Err(QpackError::EncoderStream);
+        }
+        Ok(())
+    }
+
+    /// Inserts an entry named `name` with `value`, if the encoder may evict
+    /// what has to make room for it.
     #[inline]
     fn insert_entry(&mut self, name: Bytes, value: Bytes) -> Result<(), QpackError> {
         let size = DynamicTable::entry_size(&name, &value);
-        let evicted = self.dynamic.would_evict(size);
-        if evicted > self.known_received {
-            return Err(QpackError::EncoderStream);
-        }
+        self.check_eviction(self.dynamic.would_evict(size))?;
         self.dynamic
             .insert(name, value)
             .map_err(|_| QpackError::EncoderStream)
