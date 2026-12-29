@@ -110,10 +110,13 @@ When a client sends an HTTP request with an absolute URI, Ferric:
 2. Connects to the target host.
 3. Rewrites the request URI to path-only form, and sets the `Host` header to the host and port of that URI. The client's own `Host` header is not used, because the ACLs check the URI.
 4. Removes hop-by-hop headers, including every header that a `Connection` header names. Removes the credentials for the proxy (see [Authentication](#authentication)).
-5. Forwards the request over HTTP/1.1.
-6. Returns the upstream response to the client, without its hop-by-hop headers. `Upgrade` stays in a `426` response. Because Ferric does not forward an `Upgrade` of the client, a target that answers `101` gives `502`.
+5. Adds itself to `Via`, after the proxies that are already in it, such as `Via: 1.1 ferric` (RFC 9110 section 7.6.3). The version is that of the message that Ferric received.
+6. Forwards the request over HTTP/1.1.
+7. Returns the upstream response to the client, without its hop-by-hop headers, and with Ferric in `Via`. `Upgrade` stays in a `426` response. Because Ferric does not forward an `Upgrade` of the client, a target that answers `101` gives `502`.
 
 If the connection to the target fails, the client gets `503` or `502`. It gets `504` if the target does not accept the connection within 10 seconds, or does not respond within the [`timeout`](/docs/configuration/server/host) of the request.
+
+The forward proxy has no directive that changes the headers of requests, so `Via` can't be removed from them. For responses, set [`header -Via`](/docs/configuration/content/headers).
 
 Before the final response, Ferric passes interim responses of the target on to the client, such as `103 Early Hints`. HTTP/1.0 clients don't get them. Each request can have up to 32, and Ferric drops the others.
 

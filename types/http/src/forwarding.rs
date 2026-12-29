@@ -6,8 +6,8 @@ use http::{Method, Version};
 
 use crate::field_list::append_list_element;
 
-/// Adds Ferric to the `Via` of a request that it received with `version` and
-/// sends on (RFC 9110 section 7.6.3).
+/// Adds Ferric to the `Via` of a message that it received with `version` and
+/// sends on (RFC 9110 section 7.6.3). A gateway may leave it out of responses.
 ///
 /// Call it before the configured changes to the headers, so that they can remove
 /// the field.

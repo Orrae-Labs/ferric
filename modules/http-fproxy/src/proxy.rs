@@ -9,12 +9,13 @@ use ferric_http::HttpContext;
 use ferric_http::backend::{BoundedReads, on_interim_response};
 use ferric_http::connection::{remove_response_connection_fields, remove_transfer_coding};
 use ferric_http::credentials::AcceptedCredentials;
+use ferric_http::forwarding::add_via;
 use ferric_http::tunnel::{TunnelEnd, TunnelLimits, copy_tunnel};
 use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, UnsignedOrFloat,
 };
-use http::{HeaderName, HeaderValue, Request, Response, StatusCode, Uri, header};
+use http::{HeaderName, HeaderValue, Request, Response, StatusCode, Uri, Version, header};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -535,7 +536,6 @@ fn rewrite_for_backend(
     let request_path = parts.uri.path();
     let query = parts.uri.query().map_or_default(|q| format!("?{q}"));
 
-    parts.version = config.http_version.into();
     parts.uri = Uri::from_str(&format!("{request_path}{query}"))?;
 
     // RFC 9110 section 7.6.1. Upgrades are not forwarded, because clients use CONNECT for them.
@@ -559,6 +559,8 @@ fn rewrite_for_backend(
         parts.headers.remove(name);
     }
 
+    add_via(parts.version, &mut parts.headers);
+    parts.version = config.http_version.into();
     parts
         .headers
         .insert(header::CONNECTION, HeaderValue::from_static("close"));
@@ -652,7 +654,9 @@ async fn handle_http_forward(
 
     let mut proxy_request = Request::from_parts(parts, body);
     if let Some(client) = zincio_http::interim_responses(&proxy_request) {
-        on_interim_response(&mut proxy_request, move |status, headers| {
+        on_interim_response(&mut proxy_request, move |status, mut headers| {
+            // HTTP/1.0 has no interim responses.
+            add_via(Version::HTTP_11, &mut headers);
             client.send(status, headers);
         });
     }
@@ -722,6 +726,7 @@ async fn http_proxy_forward(
             let (mut parts, body) = response.into_parts();
             remove_transfer_coding(&mut parts.headers);
             remove_response_connection_fields(parts.status, &mut parts.headers);
+            add_via(parts.version, &mut parts.headers);
             let body = body.map_err(|e| std::io::Error::other(e.to_string()));
             Response::from_parts(parts, body.boxed_unsync())
         }
@@ -1155,7 +1160,7 @@ mod tests {
         assert_eq!(parts.version, http::Version::HTTP_11);
         let mut names: Vec<&str> = parts.headers.keys().map(HeaderName::as_str).collect();
         names.sort_unstable();
-        assert_eq!(names, ["accept", "connection", "host"]);
+        assert_eq!(names, ["accept", "connection", "host", "via"]);
         assert_eq!(parts.headers[header::CONNECTION], "close");
     }
 

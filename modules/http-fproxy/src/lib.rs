@@ -236,6 +236,8 @@ impl Stage<HttpContext> for ForwardProxyStage {
             "rate_limit",
             "basicauth",
             "forwarded_auth",
+            // It changes the headers of a response only if it ran before.
+            "headers",
         ]
         .into_iter()
         .map(|name| StageConstraint::After(name.to_owned()))

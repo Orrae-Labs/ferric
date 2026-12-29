@@ -476,3 +476,29 @@ fn interim_responses_of_the_target_reach_the_client() {
         assert!(last.starts_with("HTTP/1.1 200 "), "{response}");
     });
 }
+
+// Requirement: a proxy adds itself to the `Via` of each message that it passes on, with the version
+// that it received, after those before it (RFC 9110 section 7.6.3).
+#[test]
+fn every_message_names_the_proxy() {
+    run(async {
+        let (seen, response) = forward(
+            "GET http://{target}/ HTTP/1.1\r\nhost: {target}\r\nvia: 1.0 first\r\n\
+             connection: close\r\n\r\n",
+            "HTTP/1.1 103 Early Hints\r\nlink: </a.css>\r\n\r\n\
+             HTTP/1.0 200 OK\r\nvia: 1.1 last\r\ncontent-length: 0\r\n\r\n",
+        )
+        .await;
+        let seen = seen.unwrap();
+        assert!(
+            seen.contains("\r\nvia: 1.0 first, 1.1 ferric\r\n"),
+            "{seen}"
+        );
+        let (interim, last) = response.split_once("\r\n\r\n").unwrap();
+        assert!(interim.contains("\r\nvia: 1.1 ferric"), "{response}");
+        assert!(
+            last.contains("\r\nvia: 1.1 last, 1.0 ferric\r\n"),
+            "{response}"
+        );
+    });
+}
