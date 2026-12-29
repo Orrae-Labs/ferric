@@ -75,12 +75,26 @@ impl<S: Signal> GrpcSignal<S> {
     }
 }
 
+/// Whether tonic refused a response because it is larger than `MAX_RESPONSE_SIZE`.
+///
+/// Tonic reports this with a code that a receiver can send as well, so only the message tells them
+/// apart.
+fn is_oversized_response(status: &tonic::Status) -> bool {
+    status.code() == tonic::Code::OutOfRange
+        && status
+            .message()
+            .starts_with("Error, decoded message length too large")
+}
+
 /// Classify a `tonic::Status` into an [`ExportResult`], mapping the gRPC code
 /// to retryable per the OTLP specification. `RESOURCE_EXHAUSTED` is retryable
 /// only when the status carries a `google.rpc.RetryInfo` detail; its
 /// `retry_delay` is surfaced as the retry hint.
 #[inline]
 fn failure_from_status(status: &tonic::Status) -> ExportResult {
+    if is_oversized_response(status) {
+        return ExportResult::Failure(ExportFailure::Permanent(FailureReason::ResponseTooLarge));
+    }
     let reason = FailureReason::Grpc {
         code: status.code(),
         message: status.message().to_string(),
@@ -212,6 +226,7 @@ mod tests {
     use crate::proto::opentelemetry::proto::resource::v1::Resource;
     use crate::proto::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span};
 
+    use super::super::client::MAX_RESPONSE_SIZE;
     use super::super::signal::TracesSignal;
     use super::*;
 
@@ -234,6 +249,10 @@ mod tests {
         InvalidArgument,
         /// Answer with a partial-success response.
         PartialSuccess,
+        /// Answer with a response larger than `MAX_RESPONSE_SIZE`.
+        LargeResponse,
+        /// Fail with `OUT_OF_RANGE` this many times, then succeed.
+        OutOfRange { remaining: u32 },
     }
 
     /// State shared between the fake receiver (running in a server task) and
@@ -295,6 +314,20 @@ mod tests {
                 }
                 FakeMode::ResourceExhaustedNoDetails => {
                     Err(tonic::Status::resource_exhausted("slow down"))
+                }
+                FakeMode::LargeResponse => Ok(tonic::Response::new(ExportTraceServiceResponse {
+                    partial_success: Some(ExportTracePartialSuccess {
+                        rejected_spans: 0,
+                        error_message: "x".repeat(MAX_RESPONSE_SIZE),
+                    }),
+                })),
+                FakeMode::OutOfRange { remaining } => {
+                    if *remaining > 0 {
+                        *remaining -= 1;
+                        Err(tonic::Status::out_of_range("try again"))
+                    } else {
+                        Ok(tonic::Response::new(ExportTraceServiceResponse::default()))
+                    }
                 }
                 FakeMode::InvalidArgument => Err(tonic::Status::invalid_argument("bad request")),
                 FakeMode::PartialSuccess => Ok(tonic::Response::new(ExportTraceServiceResponse {
@@ -467,6 +500,26 @@ mod tests {
             }))
         );
         assert_eq!(state.call_count.load(Ordering::SeqCst), 1);
+    }
+
+    // Requirement: OTLP specification, "OTLP/gRPC Response": a response over the limit is a
+    // non-retryable error. `OUT_OF_RANGE` from the receiver is retryable.
+    #[tokio::test]
+    async fn grpc_response_larger_than_cap_is_not_retried() {
+        let state = Arc::new(FakeState::default());
+        let (signal, _addr) = new_test_signal(&state, FakeMode::LargeResponse).await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
+        assert_eq!(
+            result,
+            ExportResult::Failure(ExportFailure::Permanent(FailureReason::ResponseTooLarge))
+        );
+        assert_eq!(state.call_count.load(Ordering::SeqCst), 1);
+
+        let state = Arc::new(FakeState::default());
+        let (signal, _addr) = new_test_signal(&state, FakeMode::OutOfRange { remaining: 1 }).await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
+        assert_eq!(result, ExportResult::Success);
+        assert_eq!(state.call_count.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
