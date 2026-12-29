@@ -208,7 +208,7 @@ step_preflight() {
     if [ "$FERRIC_EXISTING_INSTALL" = 0 ] && [ -x /usr/sbin/ferric ]; then
         FERRIC_EXISTING_INSTALL=1
         FERRIC_EXISTING_METHOD="binary"
-        FERRIC_PREVIOUS_VERSION=$(/usr/sbin/ferric --version 2>/dev/null | head -1 || echo "unknown")
+        FERRIC_PREVIOUS_VERSION=$(/usr/sbin/ferric version 2>/dev/null | head -1 || echo "unknown")
         log_write "existing binary detected: /usr/sbin/ferric"
     fi
 

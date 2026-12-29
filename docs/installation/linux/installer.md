@@ -59,6 +59,15 @@ The Linux installer creates these files:
 
 Build a new archive, and run the installer script with it. The installer detects an existing installation and offers to update it.
 
+## Uninstalling Ferric
+
+```bash
+sudo FERRIC_INSTALL_MODE=uninstall ./dist/install.sh
+```
+
+> [!warning]
+> This also removes `/etc/ferric`, `/var/lib/ferric` with the ACME accounts and certificates in it, and `/var/log/ferric`. It keeps the websites in `/var/www/ferric`.
+
 ## Managing the Ferric service
 
 Stop the service:

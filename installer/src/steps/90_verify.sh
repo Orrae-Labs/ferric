@@ -8,11 +8,11 @@ step_verify() {
         log_write "warning: /usr/sbin/ferric does not exist or is not executable"
     fi
 
-    if /usr/sbin/ferric --version >/dev/null 2>&1; then
-        _version=$(/usr/sbin/ferric --version 2>/dev/null | head -1)
+    if /usr/sbin/ferric version >/dev/null 2>&1; then
+        _version=$(/usr/sbin/ferric version 2>/dev/null | head -1)
         log_write "ferric version: $_version"
     else
-        log_write "warning: ferric --version failed"
+        log_write "warning: ferric version failed"
     fi
 
     if [ "$FERRIC_INSTALL_METHOD" = "archive" ]; then

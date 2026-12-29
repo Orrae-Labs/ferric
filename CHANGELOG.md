@@ -87,6 +87,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 ### Fixed
 
+#### Installation
+
+- **The Linux installer can uninstall and update what it installed**: it did not record its installations, so it offered only an update, and `FERRIC_INSTALL_MODE=uninstall` ended with an error. It also asked for the version with an option that does not exist. The uninstallation keeps the websites in `/var/www/ferric`, and removes the configuration, the logs and the state.
+
 #### Static file serving
 
 - **`HEAD` for a compressed file has no `Content-Length: 0`**: for a file that Ferron compresses on the fly, and for several ranges, a `HEAD` response said that the body of a `GET` is empty. It now has no `Content-Length`, as the `GET` response doesn't have one either (RFC 9110 section 9.3.2).

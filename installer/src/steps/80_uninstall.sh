@@ -110,8 +110,7 @@ step_uninstall() {
         rm -rf /var/lib/ferric
         log_write "removed /var/lib/ferric"
 
-        rm -rf /var/www/ferric
-        log_write "removed /var/www/ferric"
+        log_write "kept /var/www/ferric, which can hold websites"
 
         rm -rf /run/ferric
         log_write "removed /run/ferric"

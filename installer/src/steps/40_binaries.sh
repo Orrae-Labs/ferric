@@ -53,6 +53,9 @@ step_install_binaries() {
         chmod 0755 "/usr/sbin/$_bin"
         log_write "installed /usr/sbin/$_bin (mode 0755)"
     done
+
+    # The next run of the installer finds the installation by this file.
+    printf '%s\n' "$FERRIC_VERSION" > /etc/.ferric-installer.version
 }
 
 if [ "$FERRIC_INSTALL_MODE" = "uninstall" ]; then
