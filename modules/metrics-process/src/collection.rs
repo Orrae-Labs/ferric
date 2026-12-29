@@ -57,7 +57,7 @@ struct ProcessStateSnapshot {
     cpu_system_time: f64,
     rss: u64,
     vms: u64,
-    /// `None` on platforms without a Unix file descriptor count.
+    /// `None` if the count cannot be read, and on platforms without Unix file descriptors.
     fds_open: Option<usize>,
 }
 

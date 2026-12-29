@@ -658,6 +658,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Invalid `traceparent` headers are ignored**: with `trace { trust_request }`, Ferric continued traces whose `traceparent` has the version `ff`, IDs of only zeros or uppercase letters, and so put unrelated requests into one trace. It now starts a new trace. A `traceparent` of a later version with more fields was refused, and is now read.
 - **`tracestate` and `baggage` on several lines are kept**: with `trace { trust_request }`, only the first line of these headers was passed on to backends and spans. All lines are now joined into one.
 - **Trusted traces stay sampled without an exporter**: with `trace { trust_request }` and no trace exporter, Ferric passed the parent ID of the caller on to backends, but always marked the trace as not sampled. Backends then recorded nothing of it. The flag now stays as it was.
+- **File descriptors that cannot be counted are not 0**: if Ferric could not read the number of its open file descriptors, `process.unix.file_descriptor.count` fell to 0 until the next reading. Ferric now leaves the metric as it is.
 
 #### CGI, FastCGI and SCGI
 
