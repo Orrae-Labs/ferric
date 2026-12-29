@@ -27,7 +27,6 @@ pub(crate) mod unused;
 mod tests;
 
 use ferric_observability::LogAttributeValue;
-use std::hash::BuildHasher;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -40,20 +39,13 @@ pub(crate) use affinity::AffinityMap;
 )]
 pub(crate) use resolution::{BackendSet, SelectionOutcome, resolve_upstreams};
 
-/// Returns an [`ahash::AHasher`] with a consistent seed.
+/// The hash that places affinity keys and backends.
 ///
-/// This is used for deterministic hashing of affinity keys,
-/// so that the same key always maps to the same backend.
+/// XXH3 gives every build of Ferric on every CPU the same value. Several
+/// instances behind one load balancer so send a client to the same backend.
 #[inline]
-fn get_ahasher() -> ahash::AHasher {
-    // Hard-coded seed values to ensure consistent hashing across deployments.
-    ahash::RandomState::with_seeds(
-        0x0f1f_dc6e_fcc9_7fd9,
-        0x942b_d4a9_d2ec_6246,
-        0xcf8d_27c1_af15_7eb4,
-        0xda2d_3937_288c_c846,
-    )
-    .build_hasher()
+fn stable_hash(bytes: &[u8], seed: u64) -> u64 {
+    xxhash_rust::xxh3::xxh3_64_with_seed(bytes, seed)
 }
 
 /// Obtains log attributes and upstream log ID for health checking

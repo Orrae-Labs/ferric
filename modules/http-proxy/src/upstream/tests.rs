@@ -612,6 +612,28 @@ fn affinity_backends(
         .collect()
 }
 
+// Requirement: instances on other CPUs and of other versions send a client to
+// the same backend. The first value is the test vector of the XXH3 authors.
+#[test]
+fn affinity_is_the_same_in_every_build() {
+    assert_eq!(stable_hash(b"", 0), 0x2d06_8005_38d3_94c2);
+    let backends = ["http://a", "http://b", "http://c"].map(make_upstream);
+    let choices = affinity_maps().map(|map| {
+        ["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"].map(|client| {
+            let key = client.as_bytes();
+            resolve_affinity_index(
+                &AffinityType::Ip,
+                key,
+                &backends,
+                &FxHashSet::default(),
+                &map,
+            )
+            .unwrap()
+        })
+    });
+    assert_eq!(choices, [[2, 0, 0, 1], [1, 1, 0, 0]]);
+}
+
 #[test]
 fn affinity_does_not_depend_on_the_order_of_the_backends() {
     let mut backends = ["http://a", "http://b", "http://c"].map(make_upstream);

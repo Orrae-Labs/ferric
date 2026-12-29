@@ -1621,6 +1621,7 @@ dependencies = [
  "tokio-util",
  "tower-service",
  "webpki-roots",
+ "xxhash-rust",
  "zincio",
  "zincio-http",
  "zincio-hyper",

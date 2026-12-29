@@ -1,12 +1,12 @@
 //! Ketama-style consistent hash ring for backend selection.
 
 use std::fmt::Write as _;
-use std::hash::Hasher;
 use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 
 use crate::types::upstream::ResolvedUpstream;
+use crate::upstream::stable_hash;
 
 /// Ketama-style consistent hash ring for backend selection.
 #[derive(Clone, Debug)]
@@ -79,10 +79,7 @@ impl ConsistentHashRing {
             let vnode_count = Self::vnode_count(backend.inner.weight);
             for vnode in 0..vnode_count {
                 let key = format!("{backend_key}#{vnode}");
-                let mut h = crate::upstream::get_ahasher();
-                h.write(key.as_bytes());
-                let hash = h.finish();
-                nodes.push((hash, idx));
+                nodes.push((stable_hash(key.as_bytes(), 0), idx));
             }
         }
 
@@ -104,9 +101,7 @@ impl ConsistentHashRing {
             return None;
         }
 
-        let mut h = crate::upstream::get_ahasher();
-        h.write(key);
-        let hash = h.finish();
+        let hash = stable_hash(key, 0);
 
         let start_idx = self.nodes.partition_point(|(h, _)| *h < hash);
 

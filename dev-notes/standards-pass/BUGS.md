@@ -468,7 +468,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `modules/http-proxy/src/types/health.rs:90` (medium confidence): `method: Head` with `body_match` is representable, and the body match is then silently ignored: probe_succeeded sets body_ok = true when the method is not GET. The `enabled: bool` beside all the other fields is the same product shape.
 - `modules/http-proxy/src/upstream/flapping.rs:18` (high confidence): No caller reads the returned bool: open_circuit, enter_half_open and record_circuit_breaker_success all discard it and then log unconditionally. The module doc, docs reverse-proxy.md:56 and the CHANGELOG promise that individual transition logs are suppressed while flapping, and they are not. The rule lived only in a comment.
 - `modules/http-proxy/src/upstream/flapping.rs:68` (high confidence): The flapping flag is recomputed only when another transition happens. A backend that flaps and then stays stable keeps is_flapping == true, so the flapping gauge reports 1 indefinitely. The 'flapping resolved ... stabilized' log fires only on the next instability, not when the backend stabilizes.
-- `modules/http-proxy/src/upstream/mod.rs:53` (high confidence): Fixed seeds do not give that guarantee. ahash's README (ahash-0.8.12/README.md:22) says different computers, or different versions of the code, observe different hash values. Instances on different CPU targets, or an ahash upgrade, can map the same affinity key to another backend.
 
 ### ferron-observability
 
@@ -483,7 +482,6 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - tls-http starts one more receive loop with each reload.
 - An upstream URL with an uppercase scheme (`HTTPS://`) answers 502.
 - Upstreams with `cert` or `ca` do not resume TLS sessions.
-- A request waits up to 15 s for a DNS server that does not answer, if no earlier records are known.
 - `environment` cannot override some CGI variables.
 - After a reload, open WebSocket connections and streams keep the configuration they started with.
 - The certificate expiry metric is sent only while a configuration loads, so it can be missing after a reload.

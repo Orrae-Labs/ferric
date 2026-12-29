@@ -412,6 +412,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A DNS server that doesn't answer delays requests less**: without records from an earlier lookup, a request waited about 15 seconds for each name that Ferric tried. The whole lookup now ends after 5 seconds.
 - **The log says why Ferric can't look up names**: it now gives the cause, for example an `/etc/resolv.conf` that is missing or names no DNS server. Before, Ferric went on without any DNS server in that case.
 - **An SRV record with the target `.` is no backend**: it means that the service is not available, but Ferric sent requests to a URL without a host.
+- **Session affinity is the same on every machine**: Ferric instances on other CPU models or of other versions could send a client to different backends, because the hash of `affinity` was not the same everywhere. The update to this version moves some clients to another backend once.
 
 #### Forward proxy
 

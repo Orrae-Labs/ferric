@@ -51,6 +51,7 @@ rustls-native-certs = "0.8"
 webpki-roots = "1.0"
 rand = "0.10"
 ahash = "0.8"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 hickory-resolver = "0.26"
 hickory-proto = "0.26"
 parking_lot = "0.12"

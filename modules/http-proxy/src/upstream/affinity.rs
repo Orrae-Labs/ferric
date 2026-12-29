@@ -1,6 +1,5 @@
 //! Session affinity (sticky session) implementation.
 
-use std::hash::Hasher;
 use std::sync::Arc;
 
 use ferric_core::cast::u64_to_f64;
@@ -9,6 +8,7 @@ use rustc_hash::FxHashSet;
 
 use crate::types::upstream::ResolvedUpstream;
 use crate::upstream::lb::ConsistentHashRing;
+use crate::upstream::stable_hash;
 
 /// How many rings a `proxy` block keeps. Around a DNS change, some requests
 /// still have the previous backends.
@@ -77,11 +77,9 @@ fn rendezvous(
     excluded: &FxHashSet<usize>,
 ) -> Option<usize> {
     let score = |backend: &ResolvedUpstream| {
-        let mut hasher = crate::upstream::get_ahasher();
-        hasher.write(ConsistentHashRing::backend_key(backend).as_bytes());
-        hasher.write(key);
+        let backend_hash = stable_hash(ConsistentHashRing::backend_key(backend).as_bytes(), 0);
         // Between 0 and 1, so the logarithm is negative.
-        let hash = u64_to_f64(hasher.finish()) / u64_to_f64(u64::MAX);
+        let hash = u64_to_f64(stable_hash(key, backend_hash)) / u64_to_f64(u64::MAX);
         -f64::from(backend.inner.weight) / hash.ln()
     };
     backends
