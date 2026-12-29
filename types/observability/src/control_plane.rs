@@ -1,7 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{
+    ServerConfigurationBlock, ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
+    Variables,
+};
 
 use crate::{HexId, SpanId, TraceId};
 
@@ -34,7 +38,8 @@ pub struct SpanLinkConfig {
 /// at multiple levels, the most specific level wins (location > host > global).
 #[derive(Clone, Debug, Default)]
 pub struct ControlPlaneConfig {
-    /// Arbitrary key-value metadata defined by the control plane.
+    /// Arbitrary key-value metadata defined by the control plane. A value with a variable that
+    /// has no value is left out.
     pub metadata: Arc<BTreeMap<String, String>>,
     /// Static OpenTelemetry span links defined by the control plane.
     pub span_links: Arc<Vec<SpanLinkConfig>>,
@@ -44,12 +49,13 @@ impl ControlPlaneConfig {
     /// Reads the last `control_plane` directive of a block.
     ///
     /// Returns `None` when there is no `control_plane` directive with a block.
-    /// The block itself may lack `metadata` and `span_links`.
+    /// The block itself may lack `metadata` and `span_links`. Only environment variables have a
+    /// value here, since there is no request yet.
     #[must_use]
-    pub fn from_block(block: &ferric_core::config::ServerConfigurationBlock) -> Option<Self> {
+    pub fn from_block(block: &ServerConfigurationBlock) -> Option<Self> {
         let cp_entry = block.directives.get("control_plane")?.last()?;
         let cp_children = cp_entry.children.as_ref()?;
-        Some(Self::extract(cp_children))
+        Some(Self::extract(cp_children, &HashMap::new()))
     }
 
     /// Reads the `control_plane` directive of a layered configuration.
@@ -57,46 +63,24 @@ impl ControlPlaneConfig {
     /// Uses the most specific (highest priority) `control_plane` directive
     /// across all layers. This implements the precedence: location > host > global.
     #[must_use]
-    pub fn from_layered(config: &LayeredConfiguration) -> Option<Self> {
+    pub fn from_layered(config: &LayeredConfiguration, variables: &impl Variables) -> Option<Self> {
         let entry = config.get_entry("control_plane", true)?;
         let children = entry.children.as_ref()?;
-        Some(Self::extract(children))
+        Some(Self::extract(children, variables))
     }
 
-    fn extract(cp_children: &ferric_core::config::ServerConfigurationBlock) -> Self {
-        let metadata = Self::extract_metadata(cp_children);
-        let span_links = Self::extract_span_links(cp_children);
-        Self {
-            metadata,
-            span_links,
-        }
-    }
-
-    fn extract_metadata(
-        cp_children: &ferric_core::config::ServerConfigurationBlock,
-    ) -> Arc<BTreeMap<String, String>> {
-        let Some(metadata_children) = cp_children
+    fn extract(cp_children: &ServerConfigurationBlock, variables: &impl Variables) -> Self {
+        let metadata = cp_children
             .directives
             .get("metadata")
             .and_then(|entries| entries.last())
             .and_then(|entry| entry.children.as_ref())
-        else {
-            return Arc::default();
-        };
-
-        let mut metadata = BTreeMap::new();
-        for (key, entries) in metadata_children.directives.iter() {
-            if let Some(entry) = entries.last()
-                && let Some(value) = entry
-                    .args
-                    .first()
-                    .and_then(|v| v.as_str())
-                    .map(std::string::ToString::to_string)
-            {
-                metadata.insert(key.clone(), value);
-            }
+            .map_or_default(|block| texts(block, variables));
+        let span_links = Self::extract_span_links(cp_children, variables);
+        Self {
+            metadata: Arc::new(metadata),
+            span_links,
         }
-        Arc::new(metadata)
     }
 
     /// Extract span links from `span_links { ... }` sub-blocks.
@@ -105,7 +89,8 @@ impl ControlPlaneConfig {
     /// optional `sampled`, and optional `attributes`. A block without two valid
     /// ids defines none.
     fn extract_span_links(
-        cp_children: &ferric_core::config::ServerConfigurationBlock,
+        cp_children: &ServerConfigurationBlock,
+        variables: &impl Variables,
     ) -> Arc<Vec<SpanLinkConfig>> {
         let Some(entries) = cp_children.directives.get("span_links") else {
             return Arc::new(Vec::new());
@@ -128,23 +113,12 @@ impl ControlPlaneConfig {
             // `true`, the same as every other boolean directive.
             let sampled = children.get_flag("sampled");
 
-            let mut attributes = BTreeMap::new();
-            if let Some(attrs_entries) = children.directives.get("attributes")
-                && let Some(attrs_entry) = attrs_entries.last()
-                && let Some(attrs_children) = attrs_entry.children.as_ref()
-            {
-                for (key, key_entries) in attrs_children.directives.iter() {
-                    if let Some(key_entry) = key_entries.last()
-                        && let Some(value) = key_entry
-                            .args
-                            .first()
-                            .and_then(|v| v.as_str())
-                            .map(std::string::ToString::to_string)
-                    {
-                        attributes.insert(key.clone(), value);
-                    }
-                }
-            }
+            let attributes = children
+                .directives
+                .get("attributes")
+                .and_then(|entries| entries.last())
+                .and_then(|entry| entry.children.as_ref())
+                .map_or_default(|block| texts(block, variables));
 
             links.push(SpanLinkConfig {
                 trace_id,
@@ -158,8 +132,42 @@ impl ControlPlaneConfig {
     }
 }
 
+/// The `key "value"` directives of a block, without those that have no text.
+fn texts(block: &ServerConfigurationBlock, variables: &impl Variables) -> BTreeMap<String, String> {
+    block
+        .directives
+        .iter()
+        .filter_map(|(key, entries)| {
+            let value = entries.last()?.args.first()?;
+            Some((key.clone(), text(value, variables)?))
+        })
+        .collect()
+}
+
+/// The text of a value, or `None` if it is no text or a variable in it has no value.
+fn text(value: &ServerConfigurationValue, variables: &impl Variables) -> Option<String> {
+    match value {
+        ServerConfigurationValue::String(text, _) => Some(text.clone()),
+        ServerConfigurationValue::InterpolatedString(parts, _) => parts
+            .iter()
+            .map(|part| match part {
+                ServerConfigurationInterpolatedStringPart::String(text) => Some(text.clone()),
+                ServerConfigurationInterpolatedStringPart::Variable(name) => {
+                    name.strip_prefix("env.").map_or_else(
+                        || variables.resolve(name),
+                        |env_name| variables.resolve_env(env_name),
+                    )
+                }
+            })
+            .collect(),
+        ServerConfigurationValue::Number(..)
+        | ServerConfigurationValue::Float(..)
+        | ServerConfigurationValue::Boolean(..) => None,
+    }
+}
+
 fn configured_id<const DIGITS: usize>(
-    link: &ferric_core::config::ServerConfigurationBlock,
+    link: &ServerConfigurationBlock,
     name: &str,
 ) -> Option<HexId<DIGITS>> {
     link.get_value(name)?.as_str()?.parse().ok()
@@ -167,9 +175,7 @@ fn configured_id<const DIGITS: usize>(
 
 #[cfg(test)]
 mod tests {
-    use ferric_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
-    };
+    use ferric_core::config::ServerConfigurationDirectiveEntry;
 
     use super::*;
 
@@ -229,5 +235,60 @@ mod tests {
             .map(|link| (link.trace_id.to_string(), link.span_id.to_string()))
             .collect();
         assert_eq!(ids, [(TRACE_ID.to_owned(), SPAN_ID.to_owned())]);
+    }
+
+    // Requirement: docs/configuration/observability/control-plane.md, "Variable interpolation":
+    // a value has the text of its variables, and is left out where one has no value.
+    #[test]
+    fn variables_are_replaced_or_the_value_is_left_out() {
+        let value = |parts: &[(&str, bool)]| {
+            let parts = parts
+                .iter()
+                .map(|&(text, is_variable)| {
+                    if is_variable {
+                        ServerConfigurationInterpolatedStringPart::Variable(text.to_owned())
+                    } else {
+                        ServerConfigurationInterpolatedStringPart::String(text.to_owned())
+                    }
+                })
+                .collect();
+            vec![ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::InterpolatedString(parts, None)],
+                ..ServerConfigurationDirectiveEntry::default()
+            }]
+        };
+        let texts = || {
+            nested(block(vec![
+                ("host", value(&[("at ", false), ("request.host", true)])),
+                // Cargo sets `CARGO_MANIFEST_DIR` for every test run.
+                ("directory", value(&[("env.CARGO_MANIFEST_DIR", true)])),
+                ("unset", value(&[("env.FERRIC_TEST_UNSET_METADATA", true)])),
+            ]))
+        };
+        let mut span_link = link(&[("trace_id", TRACE_ID), ("span_id", SPAN_ID)]);
+        let children = span_link.children.as_mut().unwrap();
+        Arc::make_mut(&mut children.directives).insert("attributes".to_owned(), vec![texts()]);
+        let control_plane = nested(block(vec![
+            ("metadata", vec![texts()]),
+            ("span_links", vec![span_link]),
+        ]));
+        let config = Arc::new(block(vec![("control_plane", vec![control_plane])]));
+        let directory = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+
+        let before_a_request = ControlPlaneConfig::from_block(&config).unwrap();
+        let expected = BTreeMap::from([("directory".to_owned(), directory.clone())]);
+        assert_eq!(*before_a_request.metadata, expected);
+        assert_eq!(*before_a_request.span_links[0].attributes, expected);
+
+        let mut layered = LayeredConfiguration::new();
+        layered.add_layer(config);
+        let request = HashMap::from([("request.host".to_owned(), "a.example".to_owned())]);
+        let in_a_request = ControlPlaneConfig::from_layered(&layered, &request).unwrap();
+        let expected = BTreeMap::from([
+            ("directory".to_owned(), directory),
+            ("host".to_owned(), "at a.example".to_owned()),
+        ]);
+        assert_eq!(*in_a_request.metadata, expected);
+        assert_eq!(*in_a_request.span_links[0].attributes, expected);
     }
 }

@@ -53,7 +53,7 @@ The most specific block replaces the others. Metadata and span links are not mer
 
 ## Variable interpolation
 
-Metadata values support `{{variable}}` interpolation with request variables:
+Metadata values and the `attributes` of span links support environment variables, such as `{{env.POD_NAME}}`. Metadata values also support request variables:
 
 ```ferric
 {
@@ -64,6 +64,8 @@ Metadata values support `{{variable}}` interpolation with request variables:
     }
 }
 ```
+
+Only access logs and OTLP traces belong to one request, so only they have the values with request variables. Ferric leaves a value out where one of its variables has no value.
 
 ## Examples
 

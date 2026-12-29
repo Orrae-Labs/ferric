@@ -77,10 +77,17 @@ pub(crate) fn convert_trace_event(
         ),
         TraceEvent::EndSpan {
             key,
+            name: _,
             error,
             attributes,
-            ..
-        } => end_span(key, error.as_deref(), attributes, correlation, now),
+            control_plane_metadata,
+        } => {
+            let mut span = end_span(key, error.as_deref(), attributes, correlation, now)?;
+            if let Some(metadata) = control_plane_metadata {
+                replace_metadata(&mut span.attributes, metadata);
+            }
+            Some(span)
+        }
     }
 }
 
@@ -140,12 +147,7 @@ fn start_span(
         attrs.push(trace_kv(key.clone(), value));
     }
     if let Some(metadata) = control_plane_metadata {
-        for (attr_key, value) in metadata.iter() {
-            attrs.push(kv(
-                format!("ferric.control_plane.{attr_key}"),
-                any_string(value),
-            ));
-        }
+        attrs.extend(metadata_attributes(metadata));
     }
     for (key, value) in attributes {
         attrs.push(trace_kv(Cow::Borrowed(*key), value));
@@ -229,6 +231,20 @@ fn end_span(
     }
     span.end_time_unix_nano = nanos(now).max(span.start_time_unix_nano);
     Some(span)
+}
+
+const METADATA_PREFIX: &str = "ferric.control_plane.";
+
+fn metadata_attributes(metadata: &BTreeMap<String, String>) -> impl Iterator<Item = KeyValue> {
+    metadata
+        .iter()
+        .map(|(key, value)| kv(format!("{METADATA_PREFIX}{key}"), any_string(value)))
+}
+
+/// Sets the metadata of the route and the request, which the start of the span did not know yet.
+fn replace_metadata(attributes: &mut Vec<KeyValue>, metadata: &BTreeMap<String, String>) {
+    attributes.retain(|attribute| !attribute.key.starts_with(METADATA_PREFIX));
+    attributes.extend(metadata_attributes(metadata));
 }
 
 #[inline]

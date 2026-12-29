@@ -623,7 +623,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-observability
 
-- `types/observability/src/control_plane.rs:96` (high confidence): Metadata (and span link attributes, line 153) are read with as_str(), which returns None for InterpolatedString. The core validator explicitly accepts InterpolatedString for control_plane.metadata (core/src/builtin/validator.rs:101). So `team "{{env.TEAM}}"` validates and is then silently dropped from every signal.
 - `types/observability/src/control_plane.rs` (high confidence): A span_links block without trace_id or span_id passes validation (validate_span_link_hex_id returns early when the directive is absent), and the block is then dropped with no diagnostic.
 - `types/observability/src/config.rs` (high confidence): A child `provider` overrides the one of the `log` and `console_log` aliases, so `log /a.log { provider console }` selects console. With `error_log` the alias wins over a child `provider`.
 - `types/observability/src/sink_builder.rs:59` (medium confidence): A provider error is discarded with no log, and an unknown or non-string provider name is skipped silently at lines 45 to 51. If a provider fails here, that global backend simply receives no events. The five current providers always return Ok, so the error half is latent.

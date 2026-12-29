@@ -543,6 +543,47 @@ fn start_span_includes_control_plane_metadata() {
     );
 }
 
+// Requirement: docs/configuration/observability/control-plane.md: the block of a `location`
+// replaces the one of the host, which is all that the start of the request span knows.
+#[test]
+fn end_span_replaces_the_metadata_of_the_host() {
+    let metadata = |key: &str| {
+        Some(Arc::new(BTreeMap::from([(
+            key.to_string(),
+            "value".to_string(),
+        )])))
+    };
+    for (at_end, expected) in [
+        (None, "ferric.control_plane.host"),
+        (metadata("location"), "ferric.control_plane.location"),
+    ] {
+        let mut correlation = CorrelationContext::new();
+        let start = start_event("test.span");
+        convert_trace_event(
+            &start,
+            &mut correlation,
+            &[],
+            metadata("host").as_ref(),
+            now(),
+        );
+        let end = TraceEvent::EndSpan {
+            key: Cow::Borrowed("test.span"),
+            name: Cow::Borrowed("test.span"),
+            error: None,
+            attributes: vec![],
+            control_plane_metadata: at_end,
+        };
+        let span = convert_trace_event(&end, &mut correlation, &[], None, now()).unwrap();
+        let keys: Vec<_> = span
+            .attributes
+            .iter()
+            .map(|attribute| attribute.key.as_str())
+            .filter(|key| key.starts_with("ferric.control_plane."))
+            .collect();
+        assert_eq!(keys, [expected]);
+    }
+}
+
 #[test]
 fn end_span_merges_attributes_and_error() {
     let mut correlation = CorrelationContext::new();

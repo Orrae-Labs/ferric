@@ -1383,8 +1383,11 @@ async fn request_handler_inner(
     let route = route_template(&resolution.location_path.path_segments);
 
     let resolved_control_plane_metadata =
-        ferric_observability::control_plane::ControlPlaneConfig::from_layered(&ctx.configuration)
-            .map(|cp| cp.metadata);
+        ferric_observability::control_plane::ControlPlaneConfig::from_layered(
+            &ctx.configuration,
+            &ctx,
+        )
+        .map(|cp| cp.metadata);
 
     if let Some(refusal) = needs_tls {
         return answer_without_tls(ctx, scope, request_policy, &refusal, route).await;
