@@ -228,13 +228,29 @@ mod tests {
     // Requirement: a value cannot add or change other variables.
     #[test]
     fn a_variable_with_a_nul_is_refused() {
-        for (name, value) in [("A\0B", "c"), ("A", "b\0REMOTE_USER\0admin")] {
+        let netstring = |name: &str, value: &str| {
             let request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new())
                 .map(|body| http_body_util::BodyExt::map_err(body, std::io::Error::other));
             let (environment, _) = CgiBuilder::new()
                 .var(name, value.to_string())
                 .build(request);
-            assert!(construct_environment_netstring(&environment).is_err());
+            construct_environment_netstring(&environment)
+        };
+        for (name, value) in [("A\0B", "c"), ("A", "b\0REMOTE_USER\0admin")] {
+            let error = netstring(name, value).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidInput);
+            assert_eq!(error.to_string(), "a variable contains a NUL character");
+        }
+        for (name, value, variable) in [
+            ("AB", "c", &b"AB\0c\0"[..]),
+            ("A", "bREMOTE_USERadmin", b"A\0bREMOTE_USERadmin\0"),
+        ] {
+            let netstring = netstring(name, value).unwrap();
+            assert!(
+                netstring
+                    .windows(variable.len())
+                    .any(|part| part == variable)
+            );
         }
     }
 }
