@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use ferric_http::HttpContext;
@@ -15,13 +16,16 @@ use http::{HeaderName, HeaderValue, Request, Response, StatusCode, Uri, header};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty};
 use tokio::io::{AsyncRead, AsyncWrite};
-use zincio::net::TcpStream;
+use zincio::net::{PollTcpStream, TcpStream};
 use zincio_hyper::ZincioIo;
 
 use crate::config::{ForwardProxyConfig, domain_matches, ip_denied, port_allowed};
 use crate::error::{ConnectErrorKind, ForwardErrorKind, ForwardProxyError};
 
 const LOG_TARGET: &str = "ferric-http-fproxy";
+
+/// How long it may take to connect to a target, with all of its addresses.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Type alias for the HTTP request body used by Ferric's HTTP pipeline.
 type HttpBody = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -136,6 +140,25 @@ fn respond_error(
     emit_forward_proxy_metric(ctx, mode, result, status, None);
 }
 
+/// Like [`respond_error`], for a target that cannot be connected to.
+fn respond_connect_error(
+    ctx: &mut HttpContext,
+    mode: ForwardProxyMode,
+    err: &ForwardProxyError,
+    status: StatusCode,
+) {
+    let status = status.as_u16();
+    emit_error_log(ctx, err);
+    ctx.res = Some(ferric_http::HttpResponse::BuiltinError(status, None));
+    emit_forward_proxy_metric(
+        ctx,
+        mode,
+        err.error_type(),
+        status,
+        Some(err.error_type().to_string()),
+    );
+}
+
 /// Applies the port and domain ACLs, then resolves `host` and applies the IP deny list.
 ///
 /// Returns the addresses to connect to, or `None` after answering with an error response.
@@ -231,22 +254,47 @@ async fn handle_connect(
         return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
     };
 
-    let events = ctx.events.clone();
-    let trace_context = ferric_http::trace_context::current_event_trace_context(ctx);
-
-    let (request, upgrade_future) = {
-        let mut req = request;
-        let upgrade = zincio_http::prepare_upgrade(&mut req);
-        (req, upgrade)
+    // A success tells the client that the target is connected (RFC 9110 section 9.3.6).
+    let target = match connect_to_target(ctx, &connect_address, &socket_addrs).await {
+        Ok(target) => target,
+        Err(error) => {
+            let status = if error.kind() == std::io::ErrorKind::TimedOut {
+                StatusCode::GATEWAY_TIMEOUT
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            let error = ForwardProxyError::ConnectError {
+                target: connect_address,
+                kind: ConnectErrorKind::Connect {
+                    error: error.to_string(),
+                },
+            };
+            respond_connect_error(ctx, ForwardProxyMode::Tunnel, &error, status);
+            return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
+        }
     };
 
+    let mut request = request;
+    let Some(upgrade_future) = zincio_http::prepare_upgrade(&mut request) else {
+        let error = ForwardProxyError::ConnectError {
+            target: connect_address,
+            kind: ConnectErrorKind::Upgrade,
+        };
+        respond_connect_error(
+            ctx,
+            ForwardProxyMode::Tunnel,
+            &error,
+            StatusCode::BAD_GATEWAY,
+        );
+        return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
+    };
     zincio::spawn_detached(run_tunnel(Tunnel {
         request,
         upgrade_future,
-        socket_addrs,
+        target,
         connect_address,
-        events,
-        trace_context,
+        events: ctx.events.clone(),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
 
     ctx.extensions
@@ -269,9 +317,9 @@ struct Tunnel<U> {
     /// The CONNECT request, kept alive until the tunnel ends.
     request: Request<HttpBody>,
     /// Resolves to the upgraded client connection.
-    upgrade_future: Option<U>,
-    /// Addresses of the CONNECT target.
-    socket_addrs: Vec<SocketAddr>,
+    upgrade_future: U,
+    /// The connection to the CONNECT target.
+    target: PollTcpStream,
     /// The CONNECT target as the client sent it.
     connect_address: String,
     /// Event sink for logs and metrics.
@@ -280,7 +328,7 @@ struct Tunnel<U> {
     trace_context: Option<ferric_observability::EventTraceContext>,
 }
 
-/// Records a failed tunnel setup or copy as a log and a metric.
+/// Records a failed client upgrade or copy as a log and a metric.
 fn report_tunnel_error(
     events: &CompositeEventSink,
     trace_context: Option<ferric_observability::EventTraceContext>,
@@ -303,7 +351,7 @@ fn report_tunnel_error(
     );
 }
 
-/// Waits for the client upgrade, connects to the target and copies bytes both ways.
+/// Waits for the client upgrade, and copies bytes both ways.
 #[expect(
     clippy::future_not_send,
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -316,17 +364,13 @@ where
     let Tunnel {
         request,
         upgrade_future,
-        socket_addrs,
+        mut target,
         connect_address,
         events,
         trace_context,
     } = tunnel;
 
-    let upgraded = match upgrade_future {
-        Some(future) => future.await,
-        None => None,
-    };
-    let Some(mut upgraded) = upgraded else {
+    let Some(mut upgraded) = upgrade_future.await else {
         report_tunnel_error(
             &events,
             trace_context,
@@ -337,57 +381,7 @@ where
         return;
     };
 
-    let backend_stream = match TcpStream::connect(&*socket_addrs).await {
-        Ok(stream) => stream,
-        Err(err) => {
-            report_tunnel_error(
-                &events,
-                trace_context,
-                &connect_address,
-                ConnectErrorKind::Connect {
-                    error: err.to_string(),
-                },
-                "backend_connect_error",
-            );
-            return;
-        }
-    };
-
-    ferric_core::tcp::enable_keepalive(&backend_stream);
-    if let Err(err) = backend_stream.set_nodelay(true) {
-        emit_log_to_events(
-            &events,
-            LogLevel::Warn,
-            "Forward proxy: cannot set TCP_NODELAY",
-            "Forward proxy: cannot set TCP_NODELAY",
-            vec![
-                (
-                    "forward_proxy.target",
-                    LogAttributeValue::String(connect_address.clone()),
-                ),
-                ("error.message", LogAttributeValue::String(err.to_string())),
-            ],
-            trace_context.clone(),
-        );
-    }
-
-    let mut backend_stream = match backend_stream.into_poll() {
-        Ok(stream) => stream,
-        Err(err) => {
-            report_tunnel_error(
-                &events,
-                trace_context,
-                &connect_address,
-                ConnectErrorKind::Connect {
-                    error: err.to_string(),
-                },
-                "backend_connect_error",
-            );
-            return;
-        }
-    };
-
-    match tokio::io::copy_bidirectional(&mut upgraded, &mut backend_stream).await {
+    match tokio::io::copy_bidirectional(&mut upgraded, &mut target).await {
         Ok(_) => {
             emit_forward_proxy_metric_to_events(
                 &events,
@@ -439,82 +433,66 @@ fn connect_error_status(err: &std::io::Error) -> StatusCode {
     }
 }
 
-/// Connects to the backend for a forwarded HTTP request.
+/// Connects to the target of a request, whose addresses the deny list allows.
 ///
-/// Returns `None` after answering with an error response.
+/// # Errors
+///
+/// Returns the error for the last address, which is `TimedOut` if it did not answer in time.
 #[expect(
     clippy::future_not_send,
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
 )]
-async fn connect_backend(
-    ctx: &mut HttpContext,
-    addr: &str,
-    socket_addrs: &[SocketAddr],
-) -> Option<zincio::net::PollTcpStream> {
-    let stream = match TcpStream::connect(socket_addrs).await {
-        Ok(stream) => stream,
-        Err(err) => {
-            let status = connect_error_status(&err);
-            let err = ForwardProxyError::ForwardError {
-                address: addr.to_string(),
-                kind: ForwardErrorKind::Connect {
-                    error: err.to_string(),
-                },
-            };
-            emit_error_log(ctx, &err);
-            ctx.res = Some(ferric_http::HttpResponse::BuiltinError(
-                status.as_u16(),
-                None,
-            ));
-            emit_forward_proxy_metric(
-                ctx,
-                ForwardProxyMode::Forward,
-                "backend_connect_error",
-                status.as_u16(),
-                Some("backend_connect_error".to_string()),
-            );
-            return None;
-        }
-    };
-
+async fn connect_to_target(
+    ctx: &HttpContext,
+    target: &str,
+    addresses: &[SocketAddr],
+) -> std::io::Result<PollTcpStream> {
+    let stream = connect_within(CONNECT_TIMEOUT, addresses, async |address| {
+        TcpStream::connect(address).await
+    })
+    .await?;
     ferric_core::tcp::enable_keepalive(&stream);
     if let Err(err) = stream.set_nodelay(true) {
         emit_log_with_attrs(
             ctx,
             LogLevel::Warn,
             "Forward proxy: cannot set TCP_NODELAY",
-            &format!("Forward proxy: cannot set TCP_NODELAY for {addr}: {err}"),
+            &format!("Forward proxy: cannot set TCP_NODELAY for {target}: {err}"),
             vec![
                 (
                     "upstream.address",
-                    LogAttributeValue::String(addr.to_string()),
+                    LogAttributeValue::String(target.to_string()),
                 ),
                 ("error.message", LogAttributeValue::String(err.to_string())),
             ],
         );
     }
+    stream.into_poll()
+}
 
-    match stream.into_poll() {
-        Ok(stream) => Some(stream),
-        Err(err) => {
-            let err = ForwardProxyError::ForwardError {
-                address: addr.to_string(),
-                kind: ForwardErrorKind::Connect {
-                    error: err.to_string(),
-                },
-            };
-            emit_error_log(ctx, &err);
-            ctx.res = Some(ferric_http::HttpResponse::BuiltinError(502, None));
-            emit_forward_proxy_metric(
-                ctx,
-                ForwardProxyMode::Forward,
-                "backend_connect_error",
-                502,
-                Some("backend_connect_error".to_string()),
-            );
-            None
-        }
+/// Connects with `connect` to the first of `addresses` that answers. Each one gets its share of the
+/// time that is left, so that one without an answer does not use up the time of the others.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+)]
+async fn connect_within<S>(
+    limit: Duration,
+    addresses: &[SocketAddr],
+    connect: impl AsyncFn(SocketAddr) -> std::io::Result<S>,
+) -> std::io::Result<S> {
+    let start = Instant::now();
+    let mut last_error = std::io::Error::from(std::io::ErrorKind::TimedOut);
+    for (&address, addresses_left) in addresses.iter().zip((1..=addresses.len()).rev()) {
+        let time_left = limit.saturating_sub(start.elapsed());
+        let share = time_left / u32::try_from(addresses_left).unwrap_or(u32::MAX);
+        last_error = match zincio::time::timeout(share, connect(address)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => error,
+            Err(_) => std::io::ErrorKind::TimedOut.into(),
+        };
     }
+    Err(last_error)
 }
 
 /// Rewrites an absolute-form request into origin form for the backend, sets `Host` to the host
@@ -620,8 +598,19 @@ async fn handle_http_forward(
     };
     let addr = format!("{host}:{port}");
 
-    let Some(stream) = connect_backend(ctx, &addr, &socket_addrs).await else {
-        return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
+    let stream = match connect_to_target(ctx, &addr, &socket_addrs).await {
+        Ok(stream) => stream,
+        Err(error) => {
+            let status = connect_error_status(&error);
+            let error = ForwardProxyError::ForwardError {
+                address: addr,
+                kind: ForwardErrorKind::Connect {
+                    error: error.to_string(),
+                },
+            };
+            respond_connect_error(ctx, ForwardProxyMode::Forward, &error, status);
+            return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
+        }
     };
 
     if let Err(err) = rewrite_for_backend(&mut parts, config) {
@@ -955,24 +944,6 @@ fn emit_log_with_attrs(
     }));
 }
 
-fn emit_log_to_events(
-    events: &CompositeEventSink,
-    level: LogLevel,
-    summary: &'static str,
-    message: &str,
-    attributes: Vec<(&'static str, LogAttributeValue)>,
-    trace_context: Option<ferric_observability::EventTraceContext>,
-) {
-    events.emit(Event::Log(LogEvent {
-        level,
-        message: message.to_string(),
-        summary: summary.into(),
-        target: LOG_TARGET,
-        attributes,
-        trace_context,
-    }));
-}
-
 fn emit_forward_proxy_metric(
     ctx: &HttpContext,
     mode: ForwardProxyMode,
@@ -1050,6 +1021,45 @@ mod tests {
             ("::1".to_string(), 8080)
         );
         assert_eq!(parse_host_port("[::1]", 443), ("::1".to_string(), 443));
+    }
+
+    // Requirement: an address without an answer leaves time for the next one, and a target without
+    // any answer fails with a timeout when the time is over.
+    #[test]
+    fn every_address_gets_a_share_of_the_time() {
+        const LIMIT: Duration = Duration::from_millis(400);
+        let silent = SocketAddr::from(([192, 0, 2, 1], 443));
+        let refusing = SocketAddr::from(([192, 0, 2, 2], 443));
+        let open = SocketAddr::from(([192, 0, 2, 3], 443));
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                for (addresses, result) in [
+                    (&[open, silent][..], Ok(open)),
+                    (&[silent, refusing, open], Ok(open)),
+                    (
+                        &[silent, refusing],
+                        Err(std::io::ErrorKind::ConnectionRefused),
+                    ),
+                    (&[refusing, silent], Err(std::io::ErrorKind::TimedOut)),
+                ] {
+                    let start = Instant::now();
+                    let connected = connect_within(LIMIT, addresses, async |address| {
+                        if address == silent {
+                            std::future::pending::<()>().await;
+                        }
+                        if address == refusing {
+                            return Err(std::io::ErrorKind::ConnectionRefused.into());
+                        }
+                        Ok(address)
+                    });
+                    let connected = connected.await.map_err(|error| error.kind());
+                    assert_eq!(connected, result, "{addresses:?}");
+                    assert!(start.elapsed() < LIMIT * 5, "{addresses:?}");
+                }
+            });
     }
 
     // Requirement: a response comes in pieces of at most 64 KiB, so that a client

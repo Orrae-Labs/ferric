@@ -1,0 +1,213 @@
+//! Requests of clients through the stage to targets on this machine.
+
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use ferric_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
+use ferric_core::pipeline::Stage as _;
+use ferric_http::{HttpContext, HttpResponse};
+use http::{Request, Response};
+use http_body_util::BodyExt as _;
+use http_body_util::combinators::UnsyncBoxBody;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+use zincio_http::HttpProtocol as _;
+
+use crate::ForwardProxyStage;
+
+fn block<'a>(
+    directives: impl IntoIterator<Item = (&'a str, ServerConfigurationDirectiveEntry)>,
+) -> ServerConfigurationBlock {
+    ServerConfigurationBlock {
+        directives: Arc::new(
+            directives
+                .into_iter()
+                .map(|(name, entry)| (name.to_owned(), vec![entry]))
+                .collect(),
+        ),
+        ..ServerConfigurationBlock::default()
+    }
+}
+
+/// A `forward_proxy` that allows targets on this machine with one of `ports`.
+fn configuration(ports: &[u16]) -> Arc<ServerConfigurationBlock> {
+    let entry = |args| ServerConfigurationDirectiveEntry {
+        args,
+        ..ServerConfigurationDirectiveEntry::default()
+    };
+    let text = |text: &str| vec![ServerConfigurationValue::String(text.to_owned(), None)];
+    let ports = ports
+        .iter()
+        .map(|&port| ServerConfigurationValue::Number(i64::from(port), None))
+        .collect();
+    let forward_proxy = ServerConfigurationDirectiveEntry {
+        children: Some(block([
+            ("allow_domains", entry(text("127.0.0.1"))),
+            ("allow_ports", entry(ports)),
+            ("deny_ips", entry(text("192.0.2.1"))),
+        ])),
+        ..ServerConfigurationDirectiveEntry::default()
+    };
+    Arc::new(block([("forward_proxy", forward_proxy)]))
+}
+
+fn context<B>(configuration: &Arc<ServerConfigurationBlock>, request: Request<B>) -> HttpContext
+where
+    B: hyper::body::Body<Data = Bytes, Error = std::io::Error> + Send + 'static,
+{
+    let mut ctx = HttpContext::default();
+    ctx.req = Some(request.map(http_body_util::BodyExt::boxed_unsync));
+    ctx.configuration.add_layer(Arc::clone(configuration));
+    ctx
+}
+
+/// Runs the stage as the HTTP server does.
+#[expect(
+    clippy::future_not_send,
+    reason = "the stage belongs to one thread, and `block_on` stays on it"
+)]
+async fn respond(
+    configuration: Arc<ServerConfigurationBlock>,
+    request: Request<zincio_http::Incoming>,
+) -> std::io::Result<Response<UnsyncBoxBody<Bytes, std::io::Error>>> {
+    let mut ctx = context(&configuration, request);
+    ForwardProxyStage.run(&mut ctx).await.unwrap();
+    match ctx.res.unwrap() {
+        HttpResponse::Custom(response) => Ok(response),
+        HttpResponse::BuiltinError(status, headers) => {
+            let empty = http_body_util::Empty::new().map_err(|never| match never {});
+            let mut response = Response::new(empty.boxed_unsync());
+            *response.status_mut() = http::StatusCode::from_u16(status).unwrap();
+            *response.headers_mut() = headers.unwrap_or_default();
+            Ok(response)
+        }
+        HttpResponse::Abort => Err(std::io::Error::other("aborted")),
+    }
+}
+
+/// Opens an HTTP/1 connection to a proxy, and returns the side of the client.
+fn connection(configuration: Arc<ServerConfigurationBlock>) -> DuplexStream {
+    let (client, server) = tokio::io::duplex(1 << 16);
+    zincio::spawn_detached(async move {
+        let options = zincio_http::Http1Options::new().send_date_header(false);
+        let _ended = zincio_http::Http1::new(server, options)
+            .handle(move |request| respond(Arc::clone(&configuration), request))
+            .await;
+    });
+    client
+}
+
+fn run<F>(future: F) -> F::Output
+where
+    F: Future<Output: 'static> + 'static,
+{
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread, and `block_on` stays on it"
+)]
+async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+    zincio::time::timeout(Duration::from_secs(10), future)
+        .await
+        .unwrap_or_else(|_| panic!("{what} takes too long"))
+}
+
+/// Starts a target that gives its connections to `serve`, one after the other.
+fn target(serve: impl Fn(TcpStream) + Send + 'static) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            serve(stream.unwrap());
+        }
+    });
+    address
+}
+
+/// Reads a message up to the end of its header section.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread, and `block_on` stays on it"
+)]
+async fn read_head(client: &mut DuplexStream) -> String {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(within("a response", client.read_u8()).await.unwrap());
+    }
+    String::from_utf8(head).unwrap()
+}
+
+// Requirement: a CONNECT only succeeds once the target is connected (RFC 9110 section 9.3.6). A
+// target that refuses gives 502, and a denied one 403.
+#[test]
+fn a_connect_succeeds_only_with_a_connection() {
+    let open = target(|mut stream| {
+        let mut word = [0; 4];
+        stream.read_exact(&mut word).unwrap();
+        stream.write_all(&word).unwrap();
+    });
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    run(async move {
+        let configuration = configuration(&[open.port(), closed.port()]);
+        for (address, status) in [
+            (open.to_string(), "200 OK"),
+            (closed.to_string(), "502 Bad Gateway"),
+            (format!("192.0.2.1:{}", open.port()), "403 Forbidden"),
+            ("127.0.0.1:1".to_owned(), "403 Forbidden"),
+        ] {
+            let mut client = connection(Arc::clone(&configuration));
+            let request = format!("CONNECT {address} HTTP/1.1\r\nhost: {address}\r\n\r\nping");
+            client.write_all(request.as_bytes()).await.unwrap();
+            let head = read_head(&mut client).await;
+            assert!(
+                head.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+                "{address}: {head}"
+            );
+            let mut rest = Vec::new();
+            within("the end", client.read_to_end(&mut rest))
+                .await
+                .unwrap();
+            let expected = if status == "200 OK" { "ping" } else { "" };
+            assert_eq!(rest, expected.as_bytes(), "{address}");
+        }
+    });
+}
+
+// Requirement: a request that the pipeline timeout drops while it waits for the target gets 504 (RFC
+// 9110 section 15.6.5), and a later timeout has nothing to do with the target.
+#[test]
+fn a_request_that_is_given_up_waited_for_the_target() {
+    let silent = target(|mut stream| {
+        let _until_it_ends = stream.read_to_end(&mut Vec::new());
+    });
+    let prompt = target(|mut stream| {
+        assert!(stream.read(&mut [0; 1024]).unwrap() > 0);
+        let response = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+        stream.write_all(response).unwrap();
+    });
+    run(async move {
+        let configuration = configuration(&[silent.port(), prompt.port()]);
+        for (address, waited) in [(silent, true), (prompt, false)] {
+            let body = http_body_util::Empty::new().map_err(|never| match never {});
+            let request = Request::get(format!("http://{address}/"));
+            let mut ctx = context(&configuration, request.body(body).unwrap());
+            let limit = Duration::from_millis(if waited { 200 } else { 10_000 });
+            let ended = zincio::time::timeout(limit, ForwardProxyStage.run(&mut ctx)).await;
+            assert_eq!(ended.is_err(), waited);
+            assert_eq!(ctx.waits_for_backend, waited);
+        }
+    });
+}

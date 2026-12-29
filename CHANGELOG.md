@@ -351,6 +351,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`deny_ips "::/0"` denies IPv6 only**: Ferron also compared the IPv4-mapped form of an IPv4 address with every IPv6 range, so `::/0` or `::/64` denied all IPv4 destinations. Only a range inside `::ffff:0:0/96` now applies to IPv4 addresses. To deny all IPv4 destinations, add `0.0.0.0/0`.
 - **More ranges are denied by default**: without `deny_ips`, the forward proxy now also denies the Azure platform address `168.63.129.16`, `192.88.99.0/24`, `2001::/23` (including Teredo), `3fff::/20` and `5f00::/16`. The deny list, built-in or your own, also applies to the IPv4 address in `::a.b.c.d` and `::ffff:0:a.b.c.d`, so `::10.0.0.1` is denied as `10.0.0.1`.
 - **Responses that clients do not read take less memory**: Ferron read pieces of up to 512 KiB ahead from the target, although the client did not read them. The pieces are now at most 64 KiB.
+- **`CONNECT` succeeds only with a connection to the target**: Ferric answered `200` first and connected then, so that a client took a target that is down for an open tunnel that breaks. It now connects first, and answers `502` if that fails, or `504` after 10 seconds. The limit of 10 seconds also applies to plain HTTP requests, which waited for as long as the operating system tries. A target that takes longer than the [`timeout`](/docs/configuration/server/host) of the request to respond now gives `504` instead of `503`.
 
 #### Forwarded authentication
 

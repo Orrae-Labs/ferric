@@ -9,6 +9,8 @@ mod config;
 mod error;
 mod inet_aton;
 mod proxy;
+#[cfg(test)]
+mod tests;
 mod validator;
 
 use std::collections::HashMap;
@@ -257,7 +259,10 @@ impl Stage<HttpContext> for ForwardProxyStage {
             }
         };
 
-        match proxy::execute_forward_proxy(ctx, &config).await {
+        ctx.waits_for_backend = true;
+        let result = proxy::execute_forward_proxy(ctx, &config).await;
+        ctx.waits_for_backend = false;
+        match result {
             proxy::ForwardProxyResult::Handled(mode) => {
                 ctx.get_span_attributes().insert(
                     "ferric.fproxy.mode",

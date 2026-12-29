@@ -88,6 +88,8 @@ When a client sends an HTTP CONNECT request, Ferric:
 3. Returns `200 Connection Established` to the client.
 4. Forwards raw TCP data in both directions between client and target.
 
+If the connection fails, the client gets `502`. If the target does not answer within 10 seconds, it gets `504`. If the name of the target has several addresses, Ferric tries them one after the other within that time.
+
 Only the forward proxy opens a tunnel for such a request. If another module answers it with a success, such as `status 200`, the client gets `501`, and Ferric logs a warning.
 
 If an HTTP/1.x client gets any response other than the tunnel, such as `403` for a denied destination or `407` from `basic_auth`, Ferric sends `Connection: close` and closes the connection. What the client sent after the `CONNECT` is not processed, as RFC 9931 requires. To try again, for example with credentials, the client opens a new connection.
@@ -102,6 +104,8 @@ When a client sends an HTTP request with an absolute URI, Ferric:
 4. Removes hop-by-hop headers, including every header that a `Connection` header names. Removes the credentials for the proxy (see [Authentication](#authentication)).
 5. Forwards the request over HTTP/1.1.
 6. Returns the upstream response to the client.
+
+If the connection to the target fails, the client gets `503` or `502`. It gets `504` if the target does not accept the connection within 10 seconds, or does not respond within the [`timeout`](/docs/configuration/server/host) of the request.
 
 Ferric supports only the `http` scheme. It rejects `https` requests with 400.
 
@@ -155,7 +159,6 @@ proxy.example.com {
 
 - `ERROR`: Ferric logs a CONNECT upgrade that produces no upgrade future. It also logs a failed backend TCP connection, a failed HTTP/1 handshake, or a failed request to the backend. The message includes the target address and error details.
 - `WARN`: Ferric logs an ACL denial by port or domain, a disabled CONNECT method, a malformed request, or an unsupported scheme. It also logs a failure to set TCP_NODELAY, a DNS resolution failure, or a CONNECT tunnel error.
-- `INFO`: Ferric logs a CONNECT tunnel that closes normally. The message includes byte counts for each direction.
 
 ### Structured logs
 
