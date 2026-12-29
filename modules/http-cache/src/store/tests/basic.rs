@@ -559,6 +559,7 @@ fn strip_store_headers_removes_hop_by_hop_and_age() {
         HeaderValue::from_static("nextnonce=\"n\""),
     );
     headers.insert(PROXY_AUTHORIZATION, HeaderValue::from_static("Basic abc"));
+    headers.insert("proxy-connection", HeaderValue::from_static("keep-alive"));
     headers.insert(TE, HeaderValue::from_static("trailers"));
     headers.insert(TRAILER, HeaderValue::from_static("X-Checksum"));
     headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
@@ -574,6 +575,7 @@ fn strip_store_headers_removes_hop_by_hop_and_age() {
     assert!(!headers.contains_key(PROXY_AUTHENTICATE));
     assert!(!headers.contains_key("proxy-authentication-info"));
     assert!(!headers.contains_key(PROXY_AUTHORIZATION));
+    assert!(!headers.contains_key("proxy-connection"));
     assert!(!headers.contains_key(TE));
     assert!(!headers.contains_key(TRAILER));
     assert!(!headers.contains_key(TRANSFER_ENCODING));

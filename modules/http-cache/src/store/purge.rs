@@ -100,6 +100,7 @@ const HOP_BY_HOP_HEADERS: &[&str] = &[
     "proxy-authenticate",
     "proxy-authentication-info",
     "proxy-authorization",
+    "proxy-connection",
     "te",
     "trailer",
     "transfer-encoding",
