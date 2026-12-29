@@ -49,6 +49,7 @@ impl Progress {
                 // Every other frame is an error here (RFC 9113 section 3.4),
                 // which `hyper` reports.
                 if kind != SETTINGS_FRAME || left == 0 {
+                    *self = Self::Done;
                     return Some(false);
                 }
                 *self = Self::Settings {
@@ -77,7 +78,12 @@ impl Progress {
                     }
                     *length = 0;
                 }
-                (*left == 0).then_some(*is_enabled)
+                if *left > 0 {
+                    return None;
+                }
+                let is_enabled = *is_enabled;
+                *self = Self::Done;
+                Some(is_enabled)
             }
             Self::Done => None,
         }
@@ -114,12 +120,12 @@ impl<I> FirstSettings<I> {
     }
 
     fn read(&mut self, bytes: &[u8]) {
-        if matches!(self.progress, Progress::Done) {
-            return;
+        match self.progress {
+            Progress::Done => return,
+            Progress::Header { .. } | Progress::Settings { .. } => {}
         }
         for &byte in bytes {
             if let Some(is_enabled) = self.progress.push(byte) {
-                self.progress = Progress::Done;
                 self.result.send_replace(Some(is_enabled));
                 return;
             }
