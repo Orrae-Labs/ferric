@@ -640,6 +640,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Breaking: settings without effect in nested blocks are refused**: `log`, `error_log`, `console_log`, `observability` and every setting of `http` except `options_allowed_methods` were accepted in `location`, `if`, `if_not` and `handle_error` blocks, where they did nothing. `ferric validate`, startup and reload now refuse them. Move them to the host block or to the global block.
 - **Unusable values are refused when the configuration is checked**: a `disable_symlinks` value other than `if_not_owner` or a boolean made every request for a file fail, and too large values of `h2_max_concurrent_streams` and `h2_max_header_list_size` were only found at startup. A `location` path with a `.` or `..` segment never matched, and a `backlog` of a `unix` socket that is no valid size was ignored or meant no limit.
 - **Variables in `index`**: Ferric ignored `index` names with variables, such as `"{{env.INDEX_FILE}}"`. It now fills them in, and refuses values that are no text.
+- **Local names get local certificates**: hosts such as `app.localhost`, `127.0.0.2` and `::ffff:127.0.0.1` without a port asked an ACME server for a public certificate, which it cannot issue. They now use the local TLS provider, like `localhost`.
+- **Reminder about hosts without TLS**: `ferric doctor` never gave the documented reminder for a hostname that is only served over HTTP. It now does, once per host.
 
 #### HTTP basic authentication
 

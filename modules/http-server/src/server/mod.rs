@@ -936,11 +936,10 @@ fn implicit_tls_entries<'a>(
     if covered_with_client_auth {
         return Vec::new();
     }
-    let ip = filters.ip.map(|ip| ip.to_string());
     let provider = match crate::tls_auto::select_auto_tls_provider(
         registry,
         filters.host.as_deref(),
-        ip.as_deref(),
+        filters.ip,
     ) {
         crate::tls_auto::TlsAutoSelection::Local => "local",
         crate::tls_auto::TlsAutoSelection::Acme => "acme",

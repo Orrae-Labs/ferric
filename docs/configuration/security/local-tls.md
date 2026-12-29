@@ -3,7 +3,7 @@ title: "Configuration: local TLS provider"
 description: "Locally trusted certificates for development and testing on loopback addresses."
 ---
 
-The `local` provider generates a local root CA and leaf certificates for development and testing. Ferric selects it automatically for loopback addresses (`localhost`, `127.0.0.1`, `::1`) when no explicit TLS configuration exists.
+The `local` provider generates a local root CA and leaf certificates for development and testing. Ferric selects it automatically for `localhost`, the names below it such as `app.localhost`, and loopback addresses such as `127.0.0.1` and `::1`, when no explicit TLS configuration exists.
 
 ## Options
 

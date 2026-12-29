@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
@@ -17,6 +19,23 @@ pub(crate) enum TlsAutoSelection {
     None,
 }
 
+/// Whether a host block is for this machine only: `localhost` and the names below
+/// it (RFC 6761, section 6.3), and loopback addresses.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_local_host(host: Option<&str>, ip: Option<IpAddr>) -> bool {
+    let is_loopback = |ip: IpAddr| ip.to_canonical().is_loopback();
+    ip.is_some_and(is_loopback)
+        || host.is_some_and(|host| {
+            let name = host.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost"
+                || name.ends_with(".localhost")
+                || name.parse().is_ok_and(is_loopback)
+        })
+}
+
 /// The provider that gives a host without a `tls` directive its certificate.
 /// Without a `registry`, as during validation, every provider counts as
 /// available.
@@ -27,7 +46,7 @@ pub(crate) enum TlsAutoSelection {
 pub(crate) fn select_auto_tls_provider(
     registry: Option<&ferric_core::registry::Registry>,
     host: Option<&str>,
-    ip: Option<&str>,
+    ip: Option<IpAddr>,
 ) -> TlsAutoSelection {
     let is_available = |provider| {
         registry.is_none_or(|registry| {
@@ -39,10 +58,7 @@ pub(crate) fn select_auto_tls_provider(
     let local_available = is_available("local");
     let acme_available = is_available("acme");
 
-    let is_localhost = host.is_some_and(|h| h == "localhost")
-        || ip.is_some_and(|i| i == "127.0.0.1" || i == "::1");
-
-    if is_localhost {
+    if is_local_host(host, ip) {
         if local_available {
             TlsAutoSelection::Local
         } else {
@@ -138,17 +154,43 @@ mod tests {
     fn test_localhost_selects_local_when_available() {
         let registry = create_test_registry(true, false);
 
-        // Test hostname localhost
         let selection = select_auto_tls_provider(Some(&registry), Some("localhost"), None);
         assert_eq!(selection, TlsAutoSelection::Local);
-
-        // Test IP 127.0.0.1
-        let selection = select_auto_tls_provider(Some(&registry), None, Some("127.0.0.1"));
+        let loopback = Some("127.0.0.1".parse().unwrap());
+        let selection = select_auto_tls_provider(Some(&registry), None, loopback);
         assert_eq!(selection, TlsAutoSelection::Local);
+    }
 
-        // Test IP ::1
-        let selection = select_auto_tls_provider(Some(&registry), None, Some("::1"));
-        assert_eq!(selection, TlsAutoSelection::Local);
+    // Requirement: names and addresses that no certificate authority can check
+    // do not get a public certificate (RFC 6761, section 6.3).
+    #[test]
+    fn localhost_names_and_loopback_addresses_are_local() {
+        for (host, is_local) in [
+            ("localhost", true),
+            ("LOCALHOST.", true),
+            ("app.localhost", true),
+            ("*.localhost", true),
+            ("notlocalhost", false),
+            ("localhost.example.com", false),
+            ("127.example.com", false),
+        ] {
+            assert_eq!(is_local_host(Some(host), None), is_local, "{host}");
+        }
+        for (ip, is_local) in [
+            ("127.0.0.1", true),
+            ("127.0.0.2", true),
+            ("::1", true),
+            ("::ffff:127.0.0.1", true),
+            ("192.168.1.1", false),
+            ("::", false),
+        ] {
+            assert_eq!(
+                is_local_host(None, Some(ip.parse().unwrap())),
+                is_local,
+                "{ip}"
+            );
+            assert_eq!(is_local_host(Some(ip), None), is_local, "{ip}");
+        }
     }
 
     #[test]
@@ -166,7 +208,8 @@ mod tests {
         let selection = select_auto_tls_provider(Some(&registry), Some("example.com"), None);
         assert_eq!(selection, TlsAutoSelection::Acme);
 
-        let selection = select_auto_tls_provider(Some(&registry), None, Some("192.168.1.1"));
+        let selection =
+            select_auto_tls_provider(Some(&registry), None, Some("192.168.1.1".parse().unwrap()));
         assert_eq!(selection, TlsAutoSelection::Acme);
     }
 

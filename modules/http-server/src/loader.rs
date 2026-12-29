@@ -1,9 +1,10 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use ferric_core::builtin::BuiltinConfigurationValidator;
 use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidatorDiagnostic,
+    ConfigurationValidatorDiagnosticKind,
 };
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
@@ -23,6 +24,7 @@ use crate::server::{
     check_tls_is_used, https_policies, turns_tls_off,
 };
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
+use crate::tls_auto::is_local_host;
 use crate::validator::HttpConfigurationValidator;
 
 const DEFAULT_HTTP_PORT: u16 = 80;
@@ -80,9 +82,8 @@ fn expand_default_ports(
 
     for (filters, block) in hosts {
         let hostname = filters.host.as_deref();
-        let ip = filters.ip.map(|s| s.to_string());
         let auto_selection =
-            crate::tls_auto::select_auto_tls_provider(registry, hostname, ip.as_deref());
+            crate::tls_auto::select_auto_tls_provider(registry, hostname, filters.ip);
 
         plain_hosts.push((filters.clone(), block.clone()));
         if auto_selection != crate::tls_auto::TlsAutoSelection::None
@@ -439,23 +440,74 @@ fn hosts_by_listener(
     if uses_unix_sockets(config) {
         return vec![hosts_of_all_ports(port_configs)];
     }
+    served_listeners(config, port_configs)
+        .into_iter()
+        .map(|listener| listener.hosts)
+        .collect()
+}
+
+/// The TCP listeners that a start opens when every TLS provider is available.
+fn served_listeners(
+    config: &ferric_core::config::ServerConfiguration,
+    port_configs: &NormalizedPorts,
+) -> Vec<MergedListener> {
     let default_http = resolve_default_http_port(config);
     let default_https = resolve_default_https_port(config);
     let is_served = |port: &&ServerConfigurationPort| {
         port.port.is_some() || default_http.is_some() || default_https.is_some()
     };
     let served_ports: Vec<_> = port_configs.iter().filter(is_served).cloned().collect();
-    let listeners = merged_listeners(
+    merged_listeners(
         None,
         &served_ports,
         &config.global_config,
         default_http,
         default_https,
-    );
-    listeners
-        .into_iter()
-        .map(|listener| listener.hosts)
-        .collect()
+    )
+}
+
+/// The reminders for public names that no listener serves over TLS, except the
+/// ones with a `tls` directive of their own, such as `tls false`.
+fn hosts_without_tls(
+    config: &ferric_core::config::ServerConfiguration,
+    port_configs: &NormalizedPorts,
+) -> Result<Vec<ConfigurationValidatorDiagnostic>, ConfigurationValidationError> {
+    // Only programs on this machine reach a socket, so TLS ends in front of it.
+    #[cfg(unix)]
+    if uses_unix_sockets(config) {
+        return Ok(Vec::new());
+    }
+    let listeners = served_listeners(config, port_configs);
+    let mut with_tls = HttpsPolicies::default();
+    for listener in &listeners {
+        add_hosts_with_tls(
+            &mut with_tls,
+            None,
+            &listener.hosts,
+            &config.global_config,
+            listener.port,
+            &listener.explicit_hosts,
+        )?;
+    }
+    let mut reported = HashSet::new();
+    Ok(listeners
+        .iter()
+        .flat_map(|listener| &listener.hosts)
+        .filter(|(filters, block)| {
+            let host = filters.host.as_deref();
+            host.is_some()
+                && !is_local_host(host, filters.ip)
+                && !block.directives.contains_key("tls")
+                && !with_tls.has_tls(filters.ip, host)
+                && reported.insert((filters.ip, host))
+        })
+        .map(|(filters, block)| ConfigurationValidatorDiagnostic {
+            kind: ConfigurationValidatorDiagnosticKind::BestPracticeViolation,
+            message: "Ferric serves this host only over HTTP. Make sure that a proxy or load balancer in front of it ends TLS".to_owned(),
+            span: block.span.clone(),
+            scope: Some(format!("http {}", block_name(filters, None))),
+        })
+        .collect())
 }
 
 fn queue_nested_blocks<'a>(
@@ -573,6 +625,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
         )?;
         let mut diagnostics = check_client_auth_suppliers(None, config, &normalized_ports)?;
         diagnostics.extend(replaced_settings(config, &normalized_ports)?);
+        diagnostics.extend(hosts_without_tls(config, &normalized_ports)?);
         Ok(diagnostics)
     }
 
@@ -1340,6 +1393,43 @@ mod tests {
         );
         assert!(listed[0].message.contains("at line 7"), "{listed:?}");
         assert_eq!(listed[0].scope.as_deref(), Some("http *"));
+    }
+
+    // Requirement: `ferric doctor` reminds of TLS for each public name that Ferric
+    // serves only over HTTP.
+    #[test]
+    fn hosts_that_are_only_served_over_http_are_reported() {
+        for (config, reported) in [
+            ("example.com:80 {\n}", &["http example.com"][..]),
+            (
+                "example.com:8080 {\nlocation /a {\nroot /a\n}\n}",
+                &["http example.com"],
+            ),
+            (
+                "example.com:80 {\n}\nexample.com:8080 {\n}",
+                &["http example.com"],
+            ),
+            (
+                "{\ndefault_https_port false\n}\nexample.com {\n}",
+                &["http example.com"],
+            ),
+            ("example.com {\n}", &[]),
+            ("example.com {\n}\nexample.com:80 {\n}", &[]),
+            ("example.com {\ntls false\n}", &[]),
+            (
+                "*.example.com:443 {\ntls \"/c.pem\" \"/k.pem\"\n}\na.example.com:80 {\n}",
+                &[],
+            ),
+            ("app.localhost:80 {\n}\n127.0.0.1:80 {\n}\n*:80 {\n}", &[]),
+        ] {
+            let warnings = BasicHttpModuleLoader::default()
+                .validate_configuration(&crate::config::testing::parse(config))
+                .map_err(|error| error.to_string())
+                .unwrap();
+            let scopes: Vec<_> = warnings.iter().filter_map(|w| w.scope.as_deref()).collect();
+            assert_eq!(scopes, reported, "{config}: {warnings:?}");
+            assert_eq!(warnings.len(), reported.len(), "{config}: {warnings:?}");
+        }
     }
 
     // Requirement: on a socket, the blocks of all ports of a host apply together.

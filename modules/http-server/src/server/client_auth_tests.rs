@@ -972,8 +972,8 @@ fn validation_warnings(config: &str) -> Vec<String> {
         .validate_configuration(&crate::config::testing::parse(config))
         .unwrap_or_else(|error| panic!("{error}\n{config}"))
         .into_iter()
+        .filter(|warning| !warning.kind.is_advisory())
         .map(|warning| {
-            assert!(!warning.kind.is_advisory());
             assert!(warning.span.is_some());
             warning.message
         })

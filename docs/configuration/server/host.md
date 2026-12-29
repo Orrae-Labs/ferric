@@ -24,7 +24,7 @@ These listeners share their ports with host blocks that name the same port expli
 
 On the HTTPS listener, Ferric enables TLS through the ACME provider, which is Let's Encrypt by default. The provider gets and renews certificates at startup. An explicit `tls` directive overrides this behavior.
 
-`localhost`, `127.0.0.1`, and `::1` use the local TLS provider instead of ACME. This gives HTTPS for development without public certificates.
+`localhost`, the names below it such as `app.localhost`, and loopback addresses such as `127.0.0.1` and `::1` use the local TLS provider instead of ACME. This gives HTTPS for development without public certificates.
 
 To serve a host over plain HTTP only, turn TLS off:
 
@@ -435,7 +435,7 @@ Every metric carries `http.request.method`, `url.scheme`, `network.protocol.name
 
 ### TLS deployment
 
-- HTTP-only host without TLS: for a non-localhost host block without `tls`, `ferric doctor` emits a reminder that an upstream proxy or load balancer should terminate TLS. The reminder is informational. HTTP-only is legitimate behind CDNs, load balancers, and Kubernetes ingress controllers that terminate TLS. If the host has TLS as well, see [Behind a proxy that ends TLS](#behind-a-proxy-that-ends-tls).
+- HTTP-only host without TLS: for a hostname that no listener serves over TLS, `ferric doctor` emits a reminder that an upstream proxy or load balancer should terminate TLS. `localhost` names, hosts with `tls false` and Unix sockets are left out. The reminder is informational. HTTP-only is legitimate behind CDNs, load balancers, and Kubernetes ingress controllers that terminate TLS. If the host has TLS as well, see [Behind a proxy that ends TLS](#behind-a-proxy-that-ends-tls).
 
 ## Observability
 
