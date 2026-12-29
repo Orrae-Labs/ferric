@@ -221,6 +221,21 @@ fn a_reload_replaces_a_unix_listener_only_if_it_has_to() {
 
     std::fs::remove_file(&socket).unwrap();
     reload(&private("restored"), "restored");
+
+    // Both listeners change, and their paths differ only in the last character.
+    let other = lab.path().join("ferric.soc2");
+    let two = |mode: &str, page| {
+        let first = format!("unix \"{}\"", socket.display());
+        let both = format!(
+            "{first} {{\n{mode}\n}}\nunix \"{}\" {{\n{mode}\n}}",
+            other.display()
+        );
+        unix_config(&socket, page).replacen(&first, &both, 1)
+    };
+    reload(&two("", "two"), "two");
+    reload(&two("mode \"0600\"", "two-private"), "two-private");
+    let response = get_unix(&other, "localhost").unwrap();
+    assert!(response.text.contains("<two-private>"));
 }
 
 // Requirement: a reload does not lose the first request of a connection that a

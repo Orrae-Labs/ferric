@@ -596,7 +596,6 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - A request waits up to 15 s for a DNS server that does not answer, if no earlier records are known.
 - `environment` cannot override some CGI variables.
 - After a reload, open WebSocket connections and streams keep the configuration they started with.
-- A reload that changes the options of two `unix` listeners whose paths differ only in the last character (`/run/web1`, `/run/web2`) is refused, because both use the same temporary name (`temporary_path` in `modules/http-server/src/server/unix.rs`).
 - The certificate expiry metric is sent only while a configuration loads, so it can be missing after a reload.
 - http-proxy starts another task for pool metrics and another for the DNS cleanup with each reload and never ends the old ones.
 - A CGI program is stopped when its client leaves or it is silent for too long, but not the processes that it started.

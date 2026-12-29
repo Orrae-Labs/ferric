@@ -653,6 +653,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **UDP port in use**: with HTTP/3, Ferric could share its UDP port with another program that allows this, and each got a part of the packets. This is now an error, as it is for TCP.
 - **Systems without IPv6**: Ferric did not start there without a `listen` directive. It now listens on all IPv4 addresses.
 - **Socket options**: Ferric said nothing if the system refused `send_buf` or `recv_buf`, or if a listener on `[::]` accepted only IPv6 clients. It now logs a warning.
+- **Reloads with several `unix` sockets**: Ferric refused a reload that changed two sockets whose paths differ only in the last character.
 
 #### HTTP basic authentication
 

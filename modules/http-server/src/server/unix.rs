@@ -92,12 +92,16 @@ impl BoundUnixListener {
     ///
     /// # Errors
     ///
-    /// Returns an error when the path exists and is not a socket, or when
-    /// creating, binding, setting the permissions of or listening on the
-    /// socket fails.
-    pub(super) fn bind(options: UnixListenerOptions, replaces_running: bool) -> io::Result<Self> {
+    /// Returns an error when the path exists and is not a socket, when there is
+    /// no free temporary path, or when creating, binding, setting the
+    /// permissions of or listening on the socket fails.
+    pub(super) fn bind(
+        options: UnixListenerOptions,
+        replaces_running: bool,
+        configured: &[PathBuf],
+    ) -> io::Result<Self> {
         let path = if replaces_running {
-            temporary_path(&options.path)
+            temporary_path(&options.path, configured)?
         } else {
             options.path.clone()
         };
@@ -129,14 +133,26 @@ impl BoundUnixListener {
     }
 }
 
-/// A path in the same directory that is as long as `path`, since a socket path
-/// has a maximum length.
-fn temporary_path(path: &Path) -> PathBuf {
-    let mut bytes = path.as_os_str().as_bytes().to_vec();
-    if let Some(last) = bytes.last_mut() {
-        *last = if *last == b'~' { b'-' } else { b'~' };
-    }
-    PathBuf::from(OsString::from_vec(bytes))
+/// A free path in the same directory that is as long as `path`, since a socket
+/// path has a maximum length. The paths in `configured` are not free, even if
+/// there is no file yet.
+///
+/// # Errors
+///
+/// Returns an error when every such path is taken.
+fn temporary_path(path: &Path, configured: &[PathBuf]) -> io::Result<PathBuf> {
+    let mut last_bytes = (b'!'..=b'~').rev().filter(|byte| *byte != b'/');
+    let candidate = last_bytes.find_map(|byte| {
+        let mut bytes = path.as_os_str().as_bytes().to_vec();
+        *bytes.last_mut()? = byte;
+        let candidate = PathBuf::from(OsString::from_vec(bytes));
+        // Another directive can have this file under another name.
+        let is_free = !configured.contains(&candidate)
+            && std::fs::symlink_metadata(&candidate)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        is_free.then_some(candidate)
+    });
+    candidate.ok_or_else(|| io::Error::other("no temporary name is free in its directory"))
 }
 
 /// A running Unix socket listener. Dropping it closes the listener.
@@ -915,8 +931,18 @@ fn resolve_gid(value: &ServerConfigurationValue) -> anyhow::Result<nix::unistd::
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
+
+    // Requirement: a temporary socket takes neither the file nor the path of
+    // another one.
+    #[test]
+    fn a_temporary_path_is_free() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name);
+        std::fs::write(path("web~"), "").unwrap();
+        let temporary = temporary_path(&path("web1"), &[path("web1"), path("web}")]).unwrap();
+        assert_eq!(temporary, path("web|"));
+    }
 
     fn options(directives: &str) -> anyhow::Result<Vec<UnixListenerOptions>> {
         let configuration = crate::config::testing::parse(&format!(

@@ -2080,7 +2080,10 @@ impl UnixHttpModule {
         let mut bound = Vec::new();
         // The socket files of the directives before the current one.
         let mut files = std::collections::HashSet::new();
-        for options in unix::resolve_unix_listener_options(global_config)? {
+        let all_options = unix::resolve_unix_listener_options(global_config)?;
+        let paths = all_options.iter().map(|options| options.path.clone());
+        let paths: Vec<_> = paths.collect();
+        for options in all_options {
             // The path of a running listener can now have another name, for
             // example through a symbolic link, so the file tells them apart.
             let file = unix::FileId::at(&options.path).ok();
@@ -2095,7 +2098,7 @@ impl UnixHttpModule {
             }
             let replaces_running = listeners.iter().any(|l| Some(l.file_id()) == file);
             let path = options.path.clone();
-            let listener = unix::BoundUnixListener::bind(options, replaces_running)
+            let listener = unix::BoundUnixListener::bind(options, replaces_running, &paths)
                 .map_err(|e| start_unix_error(&path, &e))?;
             files.insert(listener.file_id());
             bound.push(listener);
