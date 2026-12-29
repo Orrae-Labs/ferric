@@ -9,6 +9,9 @@ mod challenge;
 mod csr;
 pub mod dist_lock;
 mod keyed_lock;
+#[cfg(test)]
+mod order_tests;
+pub mod renewal;
 mod validity;
 
 use std::net::IpAddr;

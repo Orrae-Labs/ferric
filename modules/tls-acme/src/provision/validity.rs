@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
@@ -47,26 +47,45 @@ fn check_certificate_validity(
     Ok(false)
 }
 
+/// Whether `certificate` can stay in use. The ACME server is asked for its
+/// renewal information when that is due, and otherwise the last answer counts.
+async fn is_certificate_current(
+    config: &mut AcmeConfig,
+    certificate: &CertificateDer<'_>,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let is_due_by_lifetime = !check_certificate_validity(certificate)?;
+    let Ok(certificate_id) = cert_id_from_cert(certificate) else {
+        return Ok(!is_due_by_lifetime);
+    };
+
+    if config.renewal.is_check_due(certificate, Instant::now()) {
+        let answer = get_ari_renewal_info(config, &certificate_id).await;
+        config
+            .renewal
+            .record_check(certificate, answer, Instant::now());
+    }
+    Ok(!config
+        .renewal
+        .is_renewal_due(certificate, is_due_by_lifetime, SystemTime::now()))
+}
+
 /// Checks if the current certificate is valid. If a cached cert is valid, installs it.
 pub(super) async fn check_certificate_validity_or_install_cached(
-    config: &AcmeConfig,
+    config: &mut AcmeConfig,
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     // Check if currently loaded cert is still valid
-    if let Some(certified_key) = config.certified_key_lock.read().await.as_deref()
-        && let Some(certificate) = certified_key.cert.first()
+    let loaded = config
+        .certified_key_lock
+        .read()
+        .await
+        .as_deref()
+        .and_then(|certified_key| certified_key.cert.first().cloned());
+    if let Some(certificate) = &loaded
+        && is_certificate_current(config, certificate).await?
     {
-        if let Ok(certificate_id) = cert_id_from_cert(certificate) {
-            if let Some(renewal_info) = get_ari_renewal_info(config, &certificate_id).await {
-                if SystemTime::now() < renewal_info.0.suggested_window.start {
-                    return Ok(true);
-                }
-            } else if check_certificate_validity(certificate)? {
-                return Ok(true);
-            }
-        } else if check_certificate_validity(certificate)? {
-            return Ok(true);
-        }
+        config.renewal.keep_only(certificate);
+        return Ok(true);
     }
 
     let certificate_cache_key = get_certificate_cache_key(config);
@@ -75,24 +94,15 @@ pub(super) async fn check_certificate_validity_or_install_cached(
         && let Ok(certs) = CertificateDer::pem_slice_iter(data.certificate_chain_pem.as_bytes())
             .collect::<Result<Vec<_>, _>>()
         && let Some(certificate) = certs.first()
+        && loaded.as_ref() != Some(certificate)
+        && is_certificate_current(config, certificate)
+            .await
+            .unwrap_or(false)
+        && let Ok(private_key) =
+            rustls_pki_types::PrivateKeyDer::from_pem_slice(data.private_key_pem.as_bytes())
     {
-        let is_valid = if let Ok(certificate_id) = cert_id_from_cert(certificate) {
-            if let Some(renewal_info) = get_ari_renewal_info(config, &certificate_id).await {
-                SystemTime::now() < renewal_info.0.suggested_window.start
-            } else {
-                check_certificate_validity(certificate).unwrap_or(false)
-            }
-        } else {
-            check_certificate_validity(certificate).unwrap_or(false)
-        };
-
-        if is_valid
-            && let Ok(private_key) =
-                rustls_pki_types::PrivateKeyDer::from_pem_slice(data.private_key_pem.as_bytes())
-        {
-            install_certified_key(config, certs, private_key, &data, event_sink).await?;
-            return Ok(true);
-        }
+        install_certified_key(config, certs, private_key, &data, event_sink).await?;
+        return Ok(true);
     }
 
     Ok(false)

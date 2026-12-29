@@ -643,6 +643,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Slow orders no longer hold up new on-demand hostnames**: with `on_demand`, an approved hostname waited until all running certificate orders ended. Sixteen of them kept Ferron from asking the approval endpoint about further hostnames. Ferron now goes on with approvals and orders the approved certificates in the next cycle.
 - **`save` uses the path of the key**: `save <cert> <key>` in one directive ignored the second path and wrote the key next to the certificate, with a `.key` extension. Ferron now writes the key to the path that you set. More than two paths in all `save` directives of a `tls` block, or a `save` without one, are a configuration error. **Check your configuration**, also for programs that read the key at its old path.
 - **TLS-ALPN-01 for IP addresses**: Ferric did not recognize the validation of an IP address with `challenge tls-alpn-01`, because the ACME server sends the reverse DNS name of the address (such as `1.2.0.192.in-addr.arpa`) as the hostname (RFC 8738). It now answers with the challenge certificate.
+- **Fewer requests for renewal information**: Ferric asked the ACME server for the renewal information (ARI) of every certificate every 10 to 12 seconds. It now asks as often as the server requests with `Retry-After` (RFC 9773), at most once a minute and at least once a day, and after 6 hours when a request fails.
 
 #### Configuration migration
 

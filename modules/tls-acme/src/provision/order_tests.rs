@@ -1,0 +1,194 @@
+//! Renewal checks and orders against an ACME server on the loopback interface.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ferric_observability::CompositeEventSink;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use super::*;
+use crate::cache::tests::test_config;
+use crate::config::CertKeySpec;
+
+/// A request that the ACME server got.
+#[derive(Clone, Debug)]
+struct Received {
+    path: String,
+}
+
+struct Answer {
+    status: u16,
+    body: Value,
+}
+
+/// Answers requests other than those for the directory and a nonce.
+type Respond = dyn Fn(&Received) -> Answer + Send + Sync;
+
+struct AcmeServer {
+    url: String,
+    received: Arc<parking_lot::Mutex<Vec<Received>>>,
+}
+
+impl AcmeServer {
+    async fn start(respond: Box<Respond>) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let received = Arc::default();
+        tokio::spawn(serve(listener, url.clone(), respond, Arc::clone(&received)));
+        Self { url, received }
+    }
+
+    /// The requests for `path` and the paths below it.
+    fn requests(&self, path: &str) -> Vec<Received> {
+        let mut requests = self.received.lock().clone();
+        requests.retain(|request| request.path.starts_with(path));
+        requests
+    }
+
+    /// A configuration with an account on this server.
+    async fn config(&self) -> AcmeConfig {
+        let mut config = test_config(&["example.com"], CertKeySpec::Default);
+        let directory = format!("{}/directory", self.url);
+        config.provider_list.write().await.primary.directory = directory.clone();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let credentials = json!({
+            "id": format!("{}/account/1", self.url),
+            "key_pkcs8": URL_SAFE_NO_PAD.encode(key.serialize_der()),
+            "directory": directory,
+        });
+        config
+            .account_cache
+            .set(
+                &get_account_cache_key(&[], &directory),
+                credentials.to_string().into_bytes(),
+            )
+            .await
+            .unwrap();
+        config.directory = directory;
+        config
+    }
+}
+
+async fn serve(
+    listener: tokio::net::TcpListener,
+    url: String,
+    respond: Box<Respond>,
+    received: Arc<parking_lot::Mutex<Vec<Received>>>,
+) {
+    let directory = json!({
+        "newNonce": format!("{url}/nonce"),
+        "newAccount": format!("{url}/account"),
+        "newOrder": format!("{url}/order"),
+        "renewalInfo": format!("{url}/renewal"),
+    });
+    while let Ok((mut stream, _)) = listener.accept().await {
+        let Some(request) = read_request(&mut stream).await else {
+            continue;
+        };
+        received.lock().push(request.clone());
+        let answer = match request.path.as_str() {
+            "/directory" => Answer {
+                status: 200,
+                body: directory.clone(),
+            },
+            "/nonce" => Answer {
+                status: 200,
+                body: Value::Null,
+            },
+            _ => respond(&request),
+        };
+        let body = if request.path == "/nonce" {
+            String::new()
+        } else {
+            answer.body.to_string()
+        };
+        let response = format!(
+            "HTTP/1.1 {} Test\r\nContent-Length: {}\r\nConnection: close\r\n\
+             Replay-Nonce: nonce\r\nRetry-After: 21600\r\nLocation: {url}/order/1\r\n\r\n{body}",
+            answer.status,
+            body.len()
+        );
+        let _client_gone = stream.write_all(response.as_bytes()).await;
+    }
+}
+
+async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<Received> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.ok()?);
+    }
+    let head = String::from_utf8(head).ok()?;
+    let body_len = head
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map_or(0, |(_, value)| value.parse().unwrap());
+    let mut body = vec![0; body_len];
+    stream.read_exact(&mut body).await.ok()?;
+    Some(Received {
+        path: head.split(' ').nth(1)?.to_string(),
+    })
+}
+
+/// Caches a certificate that a CA issued `age` ago for `lifetime`.
+async fn cache_certificate(config: &AcmeConfig, age: Duration, lifetime: Duration) {
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::default();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let issuer = rcgen::Issuer::new(ca_params, ca_key);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(config.domains.clone()).unwrap();
+    params.use_authority_key_identifier_extension = true;
+    params.not_before = (std::time::SystemTime::now() - age).into();
+    params.not_after = params.not_before + lifetime;
+    let certificate = params.signed_by(&key, &issuer).unwrap();
+    let cached = CertificateCacheData {
+        certificate_chain_pem: certificate.pem(),
+        private_key_pem: key.serialize_pem(),
+    };
+    config
+        .certificate_cache
+        .set(
+            &get_certificate_cache_key(config),
+            serde_json::to_vec(&cached).unwrap(),
+        )
+        .await
+        .unwrap();
+}
+
+fn event_sink() -> Arc<CompositeEventSink> {
+    Arc::new(CompositeEventSink::new(vec![]))
+}
+
+const DAY: Duration = Duration::from_hours(24);
+
+// Requirement (RFC 9773 section 4.3): the renewal information is fetched again
+// after the time in Retry-After, six hours here, and not in every cycle. An
+// error does not lead to more requests.
+#[tokio::test]
+async fn renewal_information_is_not_fetched_in_every_cycle() {
+    for status in [200, 500] {
+        let server = AcmeServer::start(Box::new(move |_| Answer {
+            status,
+            body: json!({"suggestedWindow": {
+                "start": "2999-01-01T00:00:00Z",
+                "end": "2999-01-02T00:00:00Z",
+            }}),
+        }))
+        .await;
+        let mut config = server.config().await;
+        cache_certificate(&config, DAY, DAY * 90).await;
+
+        for _cycle in 0..3 {
+            let outcome = provision_certificate(&mut config, &event_sink())
+                .await
+                .unwrap();
+            assert_eq!(outcome, ProvisionOutcome::AlreadyValid);
+        }
+        assert_eq!(server.requests("/renewal").len(), 1);
+        assert_eq!(server.requests("/directory").len(), 1);
+    }
+}

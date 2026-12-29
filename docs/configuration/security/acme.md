@@ -208,6 +208,8 @@ To debug, run `ls lock_*`. Stuck entries show the owner as `host-pid`. Also chec
 
 Ferric checks for renewal in the background every 10 seconds. It uses the ACME `renewalInfo` endpoint (RFC 9773) when available. Otherwise it falls back to half of the certificate lifetime, capped at 24 hours before expiry.
 
+Ferric asks the `renewalInfo` endpoint at the start, after each issuance, and then as often as the ACME server requests it, between once a minute and once a day. After an error it asks again after 6 hours.
+
 A configuration reload does not cancel an order in progress. The order finishes under the previous configuration, or is cancelled if it is still running after 5 minutes. With a file-based `cache` (the default), the reloaded configuration then installs the certificate from the cache.
 
 The background task obtains and renews up to 4 certificates at once. Within one Ferric instance, orders that use the same ACME account create it only once. Orders that share a name run one after another, for example `example.com` and `*.example.com` in separate host blocks, because they share an `_acme-challenge` record.

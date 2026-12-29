@@ -189,6 +189,7 @@ pub async fn convert_on_demand_config(
         error_message: data.error_message.clone(),
         cert_key: data.cert_key,
         ocsp_handle: data.ocsp_handle.clone(),
+        renewal: crate::provision::renewal::RenewalState::default(),
     }
 }
 

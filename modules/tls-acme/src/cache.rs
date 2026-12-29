@@ -315,6 +315,7 @@ pub(crate) mod tests {
             post_obtain_command: None,
             error_message: Arc::new(parking_lot::RwLock::default()),
             ocsp_handle: None,
+            renewal: crate::provision::renewal::RenewalState::default(),
         }
     }
 

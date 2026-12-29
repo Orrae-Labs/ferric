@@ -21,6 +21,7 @@ use tokio::sync::RwLock;
 use crate::cache::{AcmeCache, MemoryCache};
 use crate::challenge::{ConfiguredChallenge, Http01DataLock, TlsAlpn01DataLock};
 use crate::on_demand::OnDemandBlock;
+use crate::provision::renewal::RenewalState;
 use crate::resolver::{OcspHandle, get_ocsp_handle_if_enabled};
 
 const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
@@ -156,6 +157,7 @@ pub struct AcmeConfig {
     pub cert_key: CertKeySpec,
     /// Set when OCSP stapling is enabled.
     pub ocsp_handle: OcspHandle,
+    pub renewal: RenewalState,
 }
 
 /// On-demand ACME configuration for lazy certificate issuance.
@@ -721,6 +723,7 @@ pub fn parse_acme_config(
             error_message: Arc::new(parking_lot::RwLock::new(None)),
             cert_key,
             ocsp_handle,
+            renewal: RenewalState::default(),
         }))
     }
 }
