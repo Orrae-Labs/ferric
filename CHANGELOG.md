@@ -358,6 +358,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Headers for the connection to the target stay there**: Ferric passed `Keep-Alive`, `Proxy-Connection`, `Upgrade` and every header that `Connection` names in the response on to the client. It now removes them. `Upgrade` stays in a `426` response. A target that answers `101 Switching Protocols`, although Ferric does not forward the `Upgrade` header of the client, now gives `502`.
 - **Interim responses reach the client**: Ferric dropped the interim responses of targets, such as `103 Early Hints`. It now passes them on to HTTP/1.1 and HTTP/2 clients.
 - **The forward proxy adds a `Via` header**: Ferric now adds itself to the `Via` of the HTTP requests and responses that it forwards, such as `Via: 1.1 ferric`, as HTTP requires of proxies. Targets can see from it that a request comes through a proxy. It is not added inside `CONNECT` tunnels.
+- **`Max-Forwards` is respected**: the forward proxy passed `OPTIONS` and `TRACE` requests on without a look at this header. It now lowers the number by one, and answers a request with `0` itself.
 
 #### Forwarded authentication
 

@@ -118,6 +118,8 @@ If the connection to the target fails, the client gets `503` or `502`. It gets `
 
 The forward proxy has no directive that changes the headers of requests, so `Via` can't be removed from them. For responses, set [`header -Via`](/docs/configuration/content/headers).
 
+An `OPTIONS` or `TRACE` request can say in `Max-Forwards` how many servers may forward it (RFC 9110 section 7.6.2). Ferric lowers the number by one. At `0` it does not ask the target and answers itself: `200` without content for `OPTIONS`, and `501` for `TRACE`.
+
 Before the final response, Ferric passes interim responses of the target on to the client, such as `103 Early Hints`. HTTP/1.0 clients don't get them. Each request can have up to 32, and Ferric drops the others.
 
 Ferric supports only the `http` scheme. It rejects `https` requests with 400.

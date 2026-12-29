@@ -502,3 +502,30 @@ fn every_message_names_the_proxy() {
         );
     });
 }
+
+// Requirement: a proxy counts `Max-Forwards` of an OPTIONS or TRACE request down, and answers itself
+// at 0 (RFC 9110 section 7.6.2).
+#[test]
+fn a_request_goes_through_no_more_proxies_than_it_allows() {
+    run(async {
+        for (method, limit, status, forwarded) in [
+            ("OPTIONS", 1, "204", Some("0")),
+            ("TRACE", 5, "204", Some("4")),
+            ("OPTIONS", 0, "200", None),
+            ("TRACE", 0, "501", None),
+            ("GET", 0, "204", Some("0")),
+        ] {
+            let request = format!(
+                "{method} http://{{target}}/ HTTP/1.1\r\nhost: {{target}}\r\nconnection: close\r\n\
+                 max-forwards: {limit}\r\n\r\n"
+            );
+            let (seen, response) = forward(&request, "HTTP/1.1 204 No Content\r\n\r\n").await;
+            assert_eq!(response.split(' ').nth(1), Some(status), "{method} {limit}");
+            let left = seen.as_deref().map(|seen| {
+                let (_, field) = seen.split_once("\r\nmax-forwards: ").unwrap();
+                field.lines().next().unwrap()
+            });
+            assert_eq!(left, forwarded, "{method} {limit}");
+        }
+    });
+}

@@ -9,7 +9,7 @@ use ferric_http::HttpContext;
 use ferric_http::backend::{BoundedReads, on_interim_response};
 use ferric_http::connection::{remove_response_connection_fields, remove_transfer_coding};
 use ferric_http::credentials::AcceptedCredentials;
-use ferric_http::forwarding::add_via;
+use ferric_http::forwarding::{NextHop, add_via, count_down_max_forwards};
 use ferric_http::tunnel::{TunnelEnd, TunnelLimits, copy_tunnel};
 use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
@@ -621,6 +621,11 @@ async fn handle_http_forward(
     };
     let addr = format!("{host}:{port}");
 
+    if count_down_max_forwards(&parts.method, &mut parts.headers) == NextHop::Refused {
+        ctx.res = Some(last_recipient_response(&parts.method));
+        return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
+    }
+
     let stream = match connect_to_target(ctx, &addr, &socket_addrs).await {
         Ok(stream) => stream,
         Err(error) => {
@@ -676,6 +681,18 @@ async fn handle_http_forward(
     );
     ctx.res = Some(ferric_http::HttpResponse::Custom(result));
     ForwardProxyResult::Handled(ForwardProxyMode::Forward)
+}
+
+/// The answer to an `OPTIONS` or `TRACE` request that may not be sent on (RFC 9110 section 7.6.2).
+fn last_recipient_response(method: &http::Method) -> ferric_http::HttpResponse {
+    if *method != http::Method::OPTIONS {
+        return ferric_http::HttpResponse::BuiltinError(StatusCode::NOT_IMPLEMENTED.as_u16(), None);
+    }
+    let mut response = empty_response(StatusCode::OK);
+    response
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    ferric_http::HttpResponse::Custom(response)
 }
 
 /// Forward an HTTP request to a backend over an established TCP stream.
