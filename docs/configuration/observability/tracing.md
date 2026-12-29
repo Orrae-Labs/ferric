@@ -245,7 +245,7 @@ Set `trace_sampling` per host. Ferric reads it before it routes the request, so 
 | `parentbased_always_on`    | Follow the parent sampling decision. Always sample root spans, which have no parent. This is the default. |
 | `traceidratio`             | Sample a fixed ratio of traces by trace ID.                                                     |
 | `parentbased_traceidratio` | Sample root spans by ratio and follow the parent decision for child spans. Recommended for production. |
-| `attribute_based`          | Sample by span attributes visible when Ferric creates the span.                                 |
+| `attribute_based`          | Sample by the attributes of the request span that Ferric knows when it creates that span.       |
 
 ```ferric
 example.com {
@@ -283,20 +283,20 @@ Use `parentbased_traceidratio` instead of bare `traceidratio` in distributed sys
 
 ### Attribute-based sampling
 
-`attribute_based` samples spans by the attributes that exist when Ferric creates the span. Configure rules in a `rules` block:
+`attribute_based` samples whole requests by the attributes that the `ferric.request` span has when Ferric creates it. The other spans of the request follow that decision. Configure rules in a `rules` block:
 
 ```ferric
 example.com {
     http {
         trace_sampling attribute_based {
-            # What to do with spans that don't match any rule
+            # What to do with requests that don't match any rule
             default_action sample
 
             rules {
-                # Always sample spans with http.request.method == POST
+                # Always sample requests with http.request.method == POST
                 rule exact http.request.method POST
 
-                # Sample spans where url.path starts with "/api/"
+                # Sample requests where url.path starts with "/api/"
                 rule prefix url.path /api/
             }
         }
@@ -309,18 +309,20 @@ Each `rule` takes 2 or 3 arguments:
 | Argument       | Description                                                                   |
 | -------------- | ----------------------------------------------------------------------------- |
 | `<match_type>` | One of `exact`, `prefix`, or `exists`.                                        |
-| `<attribute>`  | Span attribute key to match.                                                  |
+| `<attribute>`  | Attribute of the request span to match.                                       |
 | `<value>`      | Value to match. Required for `exact` and `prefix`, omitted for `exists`.      |
 
-Any matching rule samples the span. When no rule matches, `default_action` decides:
+The arguments are strings without variables. Put a number in quotes, for example `rule exact server.port "8443"`.
+
+Any matching rule samples the request. When no rule matches, `default_action` decides:
 
 | Value    | Behavior                                                    |
 | -------- | ----------------------------------------------------------- |
-| `drop`   | Drop spans that match no rule. This is the default.         |
-| `sample` | Sample spans even when they match no rule.                  |
+| `drop`   | Drop requests that match no rule. This is the default.      |
+| `sample` | Sample requests even when they match no rule.               |
 
 > [!warning]
-> `attribute_based` without an explicit `default_action` drops all non-matching spans silently. For example, rules that sample `/api/` routes also drop health checks, static assets, and everything else. Set `default_action sample` unless you deliberately want to drop non-matching spans.
+> `attribute_based` without an explicit `default_action` drops all non-matching requests from the traces silently. For example, rules that sample `/api/` routes also drop health checks, static assets, and everything else. Set `default_action sample` unless you deliberately want to drop non-matching spans.
 
 > [!note]
 > These HTTP request attributes exist during the sampling decision: `http.request.method`, `url.path`, `url.scheme`, `server.address`, `server.port`, `client.address`, `ferric.host`, `tls.protocol.version`, and `tls.cipher_suite`.

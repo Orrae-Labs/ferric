@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ferric_core::config::validator::ConfigurationValidatorContext;
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -24,7 +26,7 @@ pub enum TraceSamplingMode {
         /// Sampling ratio for root spans in [0.0, 1.0].
         ratio: f64,
     },
-    /// Sample based on span attributes set before the span is built.
+    /// Sample a trace based on the attributes of its root span set before the span is built.
     AttributeBased {
         /// Rules evaluated in order; the first matching rule causes sampling.
         rules: Vec<AttributeSamplingRule>,
@@ -37,8 +39,8 @@ impl TraceSamplingMode {
     /// The sampling probability this mode applies to a root trace.
     ///
     /// Returns `None` when the mode is not a probabilistic sampler, or when the
-    /// probability carries no information (`0.0` and `1.0` both mean "no traces
-    /// were dropped"). Backends use this to extrapolate counts from partially
+    /// probability carries no information: with `1.0` no trace is dropped, and
+    /// with `0.0` no trace has a probability to carry. Backends use this to extrapolate counts from partially
     /// sampled traces, so reporting a wrong value silently skews every
     /// aggregated number derived from traces.
     #[inline]
@@ -77,9 +79,9 @@ pub enum AttributeMatcher {
 /// Default action when no attribute-based sampling rules match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AttributeBasedDefaultAction {
-    /// Sample spans that don't match any rule.
+    /// Sample traces that don't match any rule.
     Sample,
-    /// Drop spans that don't match any rule.
+    /// Drop traces that don't match any rule.
     #[default]
     Drop,
 }
@@ -117,7 +119,8 @@ impl TraceSampler {
 
     /// Evaluate whether a span should be sampled.
     ///
-    /// - `parent`: The parent span reference, if any.
+    /// - `parent`: The parent span reference, if any. A [`Parent::ByKey`] is a
+    ///   span of the same request that was sampled, so its children are too.
     /// - `trace_id`: The trace ID from the event trace context.
     /// - `builder_attributes`: Attributes set on the `SpanBuilder` before build.
     #[inline]
@@ -128,6 +131,9 @@ impl TraceSampler {
         trace_id: Option<&TraceId>,
         builder_attributes: &[(&str, &TraceAttributeValue)],
     ) -> bool {
+        if let Some(Parent::ByKey(_)) = parent {
+            return true;
+        }
         match &self.mode {
             TraceSamplingMode::AlwaysOn => true,
             TraceSamplingMode::AlwaysOff => false,
@@ -204,10 +210,10 @@ fn attribute_based_sample(
                 return false;
             }
             match &rule.matcher {
-                AttributeMatcher::Exact(expected) => value.as_str() == Some(expected),
-                AttributeMatcher::Prefix(prefix) => value
-                    .as_str()
-                    .is_some_and(|text| text.starts_with(prefix.as_str())),
+                AttributeMatcher::Exact(expected) => attribute_text(value) == expected.as_str(),
+                AttributeMatcher::Prefix(prefix) => {
+                    attribute_text(value).starts_with(prefix.as_str())
+                }
                 AttributeMatcher::Exists => true,
             }
         })
@@ -218,6 +224,17 @@ fn attribute_based_sample(
             AttributeBasedDefaultAction::Sample => true,
             AttributeBasedDefaultAction::Drop => false,
         }
+}
+
+/// The text that a rule compares, such as `8443` for the number in `server.port`.
+fn attribute_text(value: &TraceAttributeValue) -> Cow<'_, str> {
+    match value {
+        TraceAttributeValue::String(text) => Cow::Borrowed(text),
+        TraceAttributeValue::StaticStr(text) => Cow::Borrowed(text),
+        TraceAttributeValue::Bool(flag) => Cow::Owned(flag.to_string()),
+        TraceAttributeValue::I64(number) => Cow::Owned(number.to_string()),
+        TraceAttributeValue::F64(number) => Cow::Owned(number.to_string()),
+    }
 }
 
 /// Parse the `trace_sampling` directive from an HTTP config block.
@@ -372,7 +389,7 @@ fn check_default_action_entry(
     }
 }
 
-/// Checks the argument count of an `attribute_based` sampling `rule`.
+/// Checks the arguments of an `attribute_based` sampling `rule`.
 fn check_rule_entry(
     rule_entry: &ServerConfigurationDirectiveEntry,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -382,6 +399,12 @@ fn check_rule_entry(
             "Invalid `rule` directive: expected 2 or 3 arguments (match_type, attribute, [value]), got {arg_count}"
         )
         .into());
+    }
+    if rule_entry.args.iter().any(|value| value.as_str().is_none()) {
+        return Err(
+            "Invalid `rule` directive: each argument must be a string without variables; put a number or a boolean in quotes"
+                .into(),
+        );
     }
     match rule_entry.args.first().and_then(|v| v.as_str()) {
         Some(match_type @ ("exact" | "prefix")) if arg_count != 3 => Err(format!(
@@ -433,7 +456,7 @@ pub fn validate_trace_sampling_directive(
                 if children.directives.get("default_action").is_none() {
                     validator_ctx.add_best_practice_violation(
                         "`attribute_based` sampling without explicit `default_action`; \
-                         spans not matching any rule are silently dropped",
+                         requests not matching any rule are silently left out of the traces",
                         entry.span.clone(),
                     );
                 }
@@ -693,6 +716,80 @@ mod tests {
             TraceAttributeValue::String("GET".to_string()),
         )];
         assert!(sampler.should_sample(None, None, &attrs(&get)));
+    }
+
+    // Requirement: docs/configuration/observability/tracing.md: the rules decide for the whole
+    // trace, so a child span, which has other attributes, follows the span of the request.
+    #[test]
+    fn attribute_based_children_follow_the_request_span() {
+        let sampler = TraceSampler::new(&TraceSamplingConfig {
+            mode: TraceSamplingMode::AttributeBased {
+                rules: Vec::new(),
+                default_action: AttributeBasedDefaultAction::Drop,
+            },
+        });
+        let child_of_the_request = Parent::ByKey("ferric.request".to_string());
+        let caller = Parent::ById {
+            trace_id: TraceId::from_low_nibbles([1; 32]),
+            span_id: SpanId::from_low_nibbles([1; 16]),
+            sampled: Some(true),
+            baggage: None,
+        };
+        assert!(sampler.should_sample(Some(&child_of_the_request), None, &[]));
+        assert!(!sampler.should_sample(Some(&caller), None, &[]));
+        assert!(!sampler.should_sample(None, None, &[]));
+    }
+
+    // Requirement: a rule can use every attribute that the docs list, and `server.port` is a
+    // number.
+    #[test]
+    fn a_rule_matches_the_text_of_a_number() {
+        for (matcher, matches) in [
+            (AttributeMatcher::Exact("8443".to_string()), true),
+            (AttributeMatcher::Exact("443".to_string()), false),
+            (AttributeMatcher::Prefix("84".to_string()), true),
+        ] {
+            let sampler = TraceSampler::new(&TraceSamplingConfig {
+                mode: TraceSamplingMode::AttributeBased {
+                    rules: vec![AttributeSamplingRule {
+                        attribute: "server.port".to_string(),
+                        matcher: matcher.clone(),
+                    }],
+                    default_action: AttributeBasedDefaultAction::Drop,
+                },
+            });
+            let port = [("server.port", TraceAttributeValue::I64(8443))];
+            let is_sampled = sampler.should_sample(None, None, &attrs(&port));
+            assert_eq!(is_sampled, matches, "{matcher:?}");
+        }
+    }
+
+    // Requirement: a rule that cannot be used is an error, not a rule that never matches.
+    #[test]
+    fn a_rule_takes_only_strings() {
+        let text = |value: &str| ServerConfigurationValue::String(value.to_string(), None);
+        let number = || ServerConfigurationValue::Number(1, None);
+        for (args, is_valid) in [
+            (vec![text("exact"), text("url.path"), text("5")], true),
+            (vec![text("exists"), text("url.path")], true),
+            (vec![number(), text("url.path")], false),
+            (vec![text("exists"), number()], false),
+            (vec![text("exact"), text("url.path"), number()], false),
+            (
+                vec![
+                    text("prefix"),
+                    text("url.path"),
+                    ServerConfigurationValue::InterpolatedString(Vec::new(), None),
+                ],
+                false,
+            ),
+        ] {
+            let entry = ServerConfigurationDirectiveEntry {
+                args,
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            assert_eq!(check_rule_entry(&entry).is_ok(), is_valid, "{entry:?}");
+        }
     }
 
     #[test]

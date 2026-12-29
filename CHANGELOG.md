@@ -678,6 +678,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **The end of configuration drift is logged**: Ferric logged `Configuration drift detected`, but after the reload that resolved it, the message `Configuration drift resolved` never came. A check that ran during a reload could also report drift for the new configuration.
 - **Variables in `control_plane` metadata work**: a value with a variable, such as `pod "{{env.POD_NAME}}"`, passed validation and was then left out, also in the `attributes` of span links. Environment variables now work everywhere, and request variables in access logs and OTLP traces.
 - **OTLP traces have the `control_plane` metadata of the `location`**: the `ferric.request` span had the metadata of the host or the global block, although the most specific block counts.
+- **`attribute_based` trace sampling keeps whole traces**: the rules were also applied to the inner spans of a request, which do not have the attributes of the request, so with `default_action drop` a sampled trace had only its `ferric.request` span. The inner spans now follow the decision for the request.
+- **Sampling rules work for `server.port`, and unusable rules are errors**: `rule exact server.port "8443"` never matched, because the attribute is a number. A rule with an argument that is not a plain string, such as `rule exact url.path 5`, was ignored and now fails configuration validation.
 
 #### CGI, FastCGI and SCGI
 
